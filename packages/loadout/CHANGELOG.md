@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.1.7 (2026-12-24)
+
+- The push asks each push address of its remote which branches and tags it has, and scans
+  every commit one of them lacks, 200 at a time, saying how far it is on a long push. The
+  question may ask you to sign in a second time. An address that doesn't answer within 90 s
+  fails the push, with git's reason and the command that shows what git says. It needs
+  repo's interface 4.
 - The page is drawn with the shell's ui kit: a header with its title, its counts, `Add…`
   and `Settings › loadout`; what needs you, the kept lines and the folder each in one box;
   a toolbar over the shelf; and each shelf section one table of the kit's rows, with a
@@ -15,8 +22,6 @@
 - The copies an install keeps, what it says of a harness file it can't use or that changed
   while it planned, and uninstall's fix for one come from what the core tells loadout, no
   longer from the core's sentences. This loadout needs the core that tells it.
-- The push takes its commits from repo's `outgoing`, and says how far it is on a long
-  one. It loads repo's interface 4.
 - Helper processes start with `-P`, so they run the same from every folder.
 - Once loadout has placed something, a loadout folder that isn't there, or has no
   `loadout.toml`, stops `moxi loadout install` before it changes anything (exit 3). Its
@@ -29,8 +34,7 @@
   still takes everything out.
 - loadout's git calls go through the core's `moxi.git`. A git that was ended before it
   finished counts as no answer, like one that ran out of time: `install` doesn't place the
-  target, and `status` says the would-commit check was skipped for it. Before, it read as
-  a folder outside git.
+  target, and `status` says the would-commit check was skipped for it.
 - With usage installed, the page shows how often each skill was loaded in the last 30
   days: a sparkline and count on its shelf row, the figure, the sessions and the last load
   in its pane, a `Most used` sort, and the skills loaded from outside your loadout with

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.2 (2026-12-24)
+
 - Tunnel's lock no longer gives up a few milliseconds before its timeout on Windows
   under Python 3.13 and later.
 

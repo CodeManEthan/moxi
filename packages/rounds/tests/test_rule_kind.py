@@ -7,8 +7,11 @@ Every quote and name is invented."""
 
 from __future__ import annotations
 
+import shlex
+
 import pytest
 from conftest import operator_words
+from test_page_acts import kit  # noqa: F401 -- a fixture
 
 from moxi_rounds import kind_guards, level_asks, levels, log, opening, ruling
 from moxi_rounds import settings as own
@@ -343,3 +346,345 @@ def test_the_verb_prints_the_kind_and_the_question(round_log, capsys):
     out = capsys.readouterr().out.splitlines()
     assert f"{ROUND}'s work: kind work (given by C1), level normal" in out
     assert "asked the operator as Q1" in out
+
+
+# -- a plain ruling by the command line, in a round that owes a kind ------------------------
+
+#: The shipped kinds, as a refusal lists them.
+KINDS = ("red-main (critical): a fix to a red target, lander (critical): a fix to the "
+         "lander or the merge queue, ruled (priority): work in a round the operator ruled "
+         "a priority round, unblocks (priority): work that unblocks urgent work, work "
+         "(normal): anything else, low (low): work that can wait behind every normal "
+         "build, backlog (parked): backlog and design-only work; it never builds until "
+         "released")
+#: The command a refusal for want of a kind gives.
+AGAIN = (f"moxi rounds rule {ROUND} --text TEXT [--said SAID unless PTR is comms:<digits>] "
+         "--build-kind KIND --record PTR")
+#: The line of a ruling in a round of the kind work.
+NORMAL = "goes in at: normal (kind work, the round's kind); say another level to change it"
+
+
+def plain(*more: str, by: str = "lead") -> int:
+    """`moxi rounds rule ROUND --text ... --said ... --record PTR`, with `more`."""
+    return main(["rule", ROUND, "--text", "Build the export.", "--said", SAID, "--record",
+                 PTR, *more, "--as", by])
+
+
+def owes(path) -> bool:
+    return level_asks.owes_kind(states.fold(log.read_round(path)))
+
+
+def refusal(capsys) -> list[str]:
+    """The lines of a refusal, with nothing printed to stdout."""
+    out, err = capsys.readouterr()
+    assert out == ""
+    return err.splitlines()
+
+
+def test_a_plain_ruling_with_no_kind_is_refused_and_its_command_is_taken(round_log, capsys):
+    before = round_log.read_bytes()
+    assert owes(round_log)
+
+    assert plain() == 3
+
+    assert round_log.read_bytes() == before
+    assert refusal(capsys) == [
+        "moxi rounds rule: refused, with nothing written:",
+        f"  - {ROUND} has stages not yet commissioned and no kind for its work; the "
+        f"kinds are: {KINDS}",
+        f"    run: {AGAIN}"]
+    # Filled in as a lead fills it in: SAID given, since PTR is no comms message.
+    words = shlex.split(AGAIN.replace(" [--said SAID unless PTR is comms:<digits>]",
+                                      " --said SAID"))
+    filled = {"TEXT": "Build the export.", "SAID": SAID, "KIND": "work", "PTR": PTR}
+    assert words[:2] == ["moxi", "rounds"]
+    assert main([*(filled.get(one, one) for one in words[2:]), "--as", "lead"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == NORMAL
+    assert not owes(round_log)
+    assert plain() == 0
+    assert rulings(round_log)[-1].get("build_kind") is None
+
+
+def test_every_command_of_the_refusal_names_the_kind(round_log, capsys):
+    assert main(["rule", ROUND, "--text", "Build it.", "--said", SAID, "--as", "lead"]) == 3
+    commands = [line.strip() for line in refusal(capsys) if "run: moxi" in line]
+    assert len(commands) == 2
+    assert all(" --build-kind KIND --record PTR" in one for one in commands)
+    assert plain("--stages", "B1,B9") == 3
+    lines = refusal(capsys)
+    assert any("B9 is not a stage of" in line for line in lines)
+    commands = [line.strip() for line in lines if "run: moxi" in line]
+    assert commands == [f"run: {AGAIN} [--stages LIST]", f"run: {AGAIN}"]
+    # A kind given is the one its commands name; with a kind on record, none.
+    assert plain("--stages", "B9", "--build-kind", "work") == 3
+    assert (f"run: moxi rounds rule {ROUND} --text TEXT [--said SAID unless PTR is "
+            "comms:<digits>] --build-kind work --record PTR [--stages LIST]") in \
+        capsys.readouterr().err
+    rule("work")
+    assert plain("--stages", "B9") == 3
+    assert (f"    run: moxi rounds rule {ROUND} --text TEXT [--said SAID unless PTR is "
+            "comms:<digits>] --record PTR [--stages LIST]") in refusal(capsys)
+
+
+def test_a_python_call_and_an_answer_are_never_refused_for_want_of_a_kind(round_log, capsys):
+    from moxi_rounds import asking
+
+    assert owes(round_log)
+    first = rule(None)
+    assert first.goes_in_at is None
+    for options in ((), ("a=Yes.", "b=No."), ()):
+        asking.ask(ROUND, "Should the export go in?", origin="comms:11", by="scout",
+                   options=options)
+    assert main(["rule", ROUND, "Q1", "--text", "Yes.", "--said", SAID, "--record", PTR,
+                 "--as", "lead"]) == 0
+    assert main(["rule", ROUND, "Q2", "--chose", "a", "--record", PTR, "--as", "lead"]) == 0
+    assert main(["rule", ROUND, "Q3", "--answered-by", first.id, "--as", "lead"]) == 0
+    out = capsys.readouterr().out
+    assert "goes in at" not in out
+    assert owes(round_log)
+
+
+@pytest.mark.parametrize("argv", [
+    ["skip:verify-build:B1", "--record", PTR],
+    ["park:Q1", "--record", PTR],
+    ["kind:ruled", "--record", PTR],
+    ["--text", "Build it.", "--said", SAID, "--standing", "--record", PTR],
+    ["--text", "Build it again.", "--said", SAID, "--supersedes", "C1", "--record", PTR],
+    ["revoke:C1", "--record", PTR],
+])
+def test_no_ruling_but_a_plain_one_is_refused_for_want_of_a_kind(round_log, capsys, argv):
+    from moxi_rounds import asking
+
+    asking.ask(ROUND, "Should the export go in?", origin="comms:11", by="scout")
+    rule(None)
+    capsys.readouterr()
+    assert main(["rule", ROUND, *argv, "--as", "lead"]) == 0
+    assert "goes in at" not in capsys.readouterr().out
+    assert owes(round_log)
+
+
+def test_a_decision_is_ruled_with_no_kind_in_a_round_whose_other_stage_is_built(
+        kit, capsys):
+    from test_page_acts import ROUND as BUILT
+
+    from moxi_rounds import folders
+
+    held = states.fold(log.read_round(log.round_log(
+        folders.home("atlas").round_dir("billing-export"))))
+    assert level_asks.owes_kind(held)
+    capsys.readouterr()
+    assert main(["rule", BUILT, "B1.M1=accept", "--record", PTR, "--as", "lead"]) == 0
+    assert "goes in at" not in capsys.readouterr().out
+
+
+def stage_round(path, how: str) -> None:
+    """B1 of the round as `how` leaves it."""
+    built = {"stage": "B1", "repo": "proj-a", "branch": "work", "base": "a" * 40,
+             "target": "main", "builder": "coder"}
+    if how in ("open", "finished", "dropped"):
+        log.append(path, "build.commissioned", built, by="lead")
+    if how == "finished":
+        log.append(path, "finish.done", {"stage": "B1", "tip": "b" * 40}, by="lead")
+    if how == "dropped":
+        log.append(path, "build.dropped", {"stage": "B1", "by": "lead", "record": PTR,
+                                           "tips": []}, by="lead")
+    if how == "left":
+        ruling.rule(ROUND, item="unstage:B1", record=PTR, by="lead")
+    if how == "parked":
+        from moxi_rounds import marking
+        marking.set_hold(ROUND, "B1", held=True, reason="later", by="lead")
+
+
+@pytest.mark.parametrize("how, refused", [
+    ("open", False), ("finished", False), ("left", False), ("dropped", True),
+    ("parked", True)])
+def test_which_rounds_owe_a_kind(round_log, capsys, how, refused):
+    stage_round(round_log, how)
+    capsys.readouterr()
+    assert owes(round_log) is refused
+    assert plain() == (3 if refused else 0)
+    assert "goes in at" not in capsys.readouterr().out
+    assert plain("--build-kind", "work") == 0
+    printed = capsys.readouterr().out.splitlines()
+    assert (printed[-1] == NORMAL) is refused
+
+
+def test_a_round_with_no_stage_or_a_child_rounds_stage_owes_none(tmp_path, add_project,
+                                                                 capsys):
+    add_project("proj-a", notes_root=tmp_path / "notes")
+    opening.open_round(ROUND, description="a placeholder round", by="planner", flow="fix")
+    path = log.round_log(tmp_path / "notes" / "rounds" / "a-round")
+    assert not owes(path)
+    assert plain() == 0
+    log.append(path, "stage.declared", {"id": "B1", "round": "proj-a/child", "after": []},
+               by="planner")
+    capsys.readouterr()
+    assert not owes(path)
+    assert plain() == 0
+    assert plain("--build-kind", "work") == 0
+    assert "goes in at" not in capsys.readouterr().out
+
+
+def test_an_ended_round_refuses_with_todays_words_alone_and_takes_a_correction(
+        round_log, capsys):
+    first = rule(None)
+    log.append(round_log, "round.dropped", {"by": "lead", "record": PTR}, by="lead")
+    capsys.readouterr()
+    assert not owes(round_log)
+    assert plain() == 3
+    lines = refusal(capsys)
+    assert len([line for line in lines if line.startswith("  - ")]) == 1
+    assert "was dropped and stays as it ended" in lines[1] and "KIND" not in "\n".join(lines)
+    assert plain("--supersedes", first.id) == 0
+
+
+def test_a_kind_taken_back_is_owed_again(round_log, capsys):
+    given = rule("work")
+    assert plain() == 0
+    ruling.rule(ROUND, item=f"revoke:{given.id}", record=PTR, by="lead")
+    capsys.readouterr()
+    assert plain() == 3
+    assert f"    run: {AGAIN}" in refusal(capsys)
+
+
+def test_a_kind_no_longer_configured_still_stands_and_the_line_says_so(
+        round_log, write_config, capsys):
+    rule("work")
+    write_config('[kinds.chore]\nlevel = "normal"\n')
+    capsys.readouterr()
+    assert plain() == 0
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "goes in at: no level (kind work, the round's kind, or its level is no longer "
+        "configured); give a kind with --build-kind KIND")
+
+
+# -- the line ------------------------------------------------------------------------------
+
+def test_the_line_ends_the_block_of_a_plain_ruling_a_correction_and_an_answer(
+        round_log, capsys):
+    from moxi_rounds import asking
+
+    assert plain("--build-kind", "work") == 0
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[-2:] == [f"{ROUND}'s work: kind work (given by C1), level normal",
+                            NORMAL]
+    assert plain() == 0
+    assert capsys.readouterr().out.splitlines()[-1] == NORMAL
+    assert plain("--supersedes", "C2") == 0
+    assert capsys.readouterr().out.splitlines()[-1] == NORMAL
+    asking.ask(ROUND, "Should the export go in?", origin="comms:11", by="scout",
+               options=("a=Yes.", "b=No."))
+    capsys.readouterr()
+    assert main(["rule", ROUND, "Q1", "--chose", "a", "--record", PTR, "--as",
+                 "lead"]) == 0
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[-1] == NORMAL and printed.count(NORMAL) == 1
+    done = rule(None)
+    assert done.goes_in_at == NORMAL
+
+
+def test_no_line_for_a_skip_a_decision_or_a_switch(round_log, capsys):
+    from moxi_rounds import switches
+
+    rule("work")
+    log.append(round_log, switches.RECORDED,
+               {"id": "N1", "what": "a row", "how": "fill it in", "needs": "lead"},
+               by="lead")
+    capsys.readouterr()
+    for item in ("skip:verify-build:B1", "N1=on", "kind:ruled"):
+        assert main(["rule", ROUND, item, "--record", PTR, "--as", "lead"]) == 0
+        assert "goes in at" not in capsys.readouterr().out
+    assert rule(None, standing=True).goes_in_at is None
+
+
+def test_a_decision_prints_no_line(kit, capsys):
+    from test_page_acts import ROUND as BUILT
+
+    ruling.rule(BUILT, text="Build the export.", said=SAID, record=PTR, by="lead",
+                build_kind="work")
+    capsys.readouterr()
+    assert main(["rule", BUILT, "--text", "Build it.", "--said", SAID, "--record", PTR,
+                 "--as", "lead"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == NORMAL
+    assert main(["rule", BUILT, "B1.M1=accept", "--record", PTR, "--as", "lead"]) == 0
+    assert "goes in at" not in capsys.readouterr().out
+
+
+#: The shipped levels with `unanswered` filled in.
+ASKING = ('[levels.critical]\norder = 1\nruns = "alone"\nasks = true\n'
+          'unanswered = "{unanswered}"\n'
+          '[levels.priority]\norder = 2\nruns = "batched"\n'
+          '[levels.normal]\norder = 3\nruns = "batched"\nplain = true\n'
+          '[levels.low]\norder = 4\nruns = "batched"\n'
+          '[levels.parked]\norder = 5\nruns = "never"\n')
+WHOSE = "(kind {kind}, the round's kind); say another level to change it"
+
+
+@pytest.mark.parametrize("unanswered, kind, line", [
+    ("below", "red-main", "priority, and critical once Q1 is answered yes"),
+    ("target-red", "red-main",
+     "priority, and critical once Q1 is answered yes or while its target reads red"),
+    ("target-red", "lander", "priority, and critical once Q1 is answered yes"),
+    ("reason", "lander",
+     "priority, and critical once Q1 is answered yes or when its commission gives a "
+     "reason"),
+    ("wait", "lander", "critical, once Q1 is answered yes"),
+])
+def test_the_line_of_a_level_that_asks_says_both_levels(round_log, write_config,
+                                                        unanswered, kind, line):
+    write_config(ASKING.format(unanswered=unanswered))
+    done = rule(kind)
+    assert done.goes_in_at == f"goes in at: {line} {WHOSE.format(kind=kind)}"
+
+
+@pytest.mark.parametrize("act", ["withdraw:Q1", "park:Q1"])
+def test_with_no_question_open_the_line_waits_for_a_yes(round_log, act):
+    rule("red-main")
+    ruling.rule(ROUND, item=act, record=PTR, by="lead")
+    assert rule(None).goes_in_at == (
+        "goes in at: priority, and critical once it has a yes "
+        f"{WHOSE.format(kind='red-main')}")
+
+
+def test_a_yes_and_a_no_give_the_line_the_level_answered(round_log):
+    rule("red-main")
+    no = ruling.rule(ROUND, item="Q1", chose="b", record=PTR, by="operator")
+    assert no.goes_in_at == f"goes in at: priority {WHOSE.format(kind='red-main')}"
+    again = rule("red-main")
+    assert again.goes_in_at.startswith("goes in at: priority, and critical once Q2 is "
+                                       "answered yes")
+    yes = ruling.rule(ROUND, item="Q2", chose="a", record=PTR, by="operator")
+    assert yes.goes_in_at == f"goes in at: critical {WHOSE.format(kind='red-main')}"
+
+
+def test_an_open_hurry_question_keeps_the_kinds_level_until_it_is_answered(round_log):
+    done = rule("work", text="Ship the export ASAP.")
+    assert done.kind_put == ("Q1",) and done.goes_in_at == NORMAL
+    assert rule(None).goes_in_at == NORMAL
+    picked = ruling.rule(ROUND, item="Q1", chose="b", record=PTR, by="operator")
+    assert picked.goes_in_at == f"goes in at: priority {WHOSE.format(kind='work')}"
+
+
+#: Levels and kinds of other names, the order and the declarations alone deciding.
+OTHER_NAMES = ('[levels.urgent]\norder = 1\nruns = "alone"\nasks = true\n'
+               'unanswered = "below"\n'
+               '[levels.soon]\norder = 2\nruns = "batched"\n'
+               '[levels.usual]\norder = 3\nruns = "batched"\nplain = true\n'
+               '[levels.shelved]\norder = 4\nruns = "never"\n'
+               '[kinds.hotfix]\nlevel = "urgent"\ndoc = "a fix that cannot wait"\n'
+               '[kinds.chore]\nlevel = "usual"\n')
+
+
+def test_the_refusal_and_the_line_with_other_names(round_log, write_config, capsys):
+    write_config(OTHER_NAMES)
+    assert plain() == 3
+    assert refusal(capsys)[1] == (
+        f"  - {ROUND} has stages not yet commissioned and no kind for its work; the kinds "
+        "are: hotfix (urgent): a fix that cannot wait, chore (usual)")
+    assert plain("--build-kind", "hotfix") == 0
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "goes in at: soon, and urgent once Q1 is answered yes (kind hotfix, the round's "
+        "kind); say another level to change it")
+    assert plain("--build-kind", "chore") == 0
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "goes in at: usual (kind chore, the round's kind); say another level to change it")

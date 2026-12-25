@@ -241,10 +241,13 @@ def test_a_dir_whose_socket_is_gone_goes_too(turns_env):
     assert not dead.exists()
 
 
-def test_a_live_endpoint_is_never_swept(make_endpoint):
+def test_a_live_endpoint_is_never_swept(make_endpoint, connect):
     ep, _ = make_endpoint()
     assert protocol.sweep(ep.dir, ep.address) == "live"
-    assert protocol.read_hello(ep.dir) is not None and os.path.lexists(ep.address)
+    assert protocol.read_hello(ep.dir) is not None
+    # Asked by a connect, which waits its turn: while a Windows pipe has no free instance,
+    # a look at its name finds nothing.
+    connect(ep)
 
 
 @_POSIX_SOCKET
@@ -362,7 +365,15 @@ def test_a_dir_left_with_no_hello_goes_once_its_endpoint_is_gone(turns_env):
         child.wait(PROC_WAIT_S)
         child.stdin.close()
         child.stdout.close()
-    assert turns.sessions() == []
+    # A venv's python.exe on Windows starts the real Python as a child of its own, which
+    # can hold the life lock a moment longer than the process killed here.
+    deadline = time.monotonic() + PROC_WAIT_S
+    while True:
+        assert turns.sessions() == []
+        if sys.platform != "win32" or not left.exists():
+            break
+        assert time.monotonic() < deadline, f"{left} was never swept"
+        time.sleep(0.05)
     assert not left.exists()
     assert list((runtime() / "v2").iterdir()) == []
 

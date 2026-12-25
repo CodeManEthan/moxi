@@ -1,8 +1,10 @@
-// <moxi-comms-page route="...">: comms' page. Under the shell's top line, from top to
-// bottom: the first row `The comms daemon isn't answering` (or the roster's error) while the
-// roster isn't up, with `Last read <time>` once a read had answered; the group `N agents`,
-// one `<moxi-ui-row>` per agent name; the empty state's sentences where there is no agent;
-// the foot, `Comms is answering · read <time>` and `Comms settings`; then one dim line for
+// <moxi-comms-page route="...">: comms' page, in the kit's frame. Under the shell's top line,
+// from top to bottom: the title `Comms` over a line of the roster's counts; the box `The
+// comms daemon isn't answering` (or the roster's error) while the roster isn't up, with
+// `Last read <time>` once a read had answered; the section `Agents`, one boxed table with a
+// `<moxi-ui-row layout="table">` per agent name, a plain mark before each state and a
+// chevron that opens it; the empty state's sentences where there is no agent; the expiry
+// notices, one `<moxi-ui-notice>` by kind; the messages in a box of their own; the foot, `Comms is answering · read <time>` and `Comms settings`; then one dim line for
 // each read that failed and for an address the page doesn't know.
 //
 // It places what the frame's model (`frame-model.ts`) and the rows' model
@@ -38,7 +40,9 @@
 // today's `/api/messages` and the opened address's `/api/queue` with them, when it opens, when the roster's waiting mail
 // or its bound names change, when its tab is shown again and every 30 s while the tab is
 // visible, and after a send or a take-back; a newly opened address's queue is read at once.
-// `/api/notices` is read on the same cadence and shown as `Expiry notices`, newest first.
+// `/api/notices` is read on the same cadence and shown as `Expiry notices`: the copies whose
+// owner refused them as one failure notice, the rest as one waiting notice, each folding its
+// list, newest first.
 // Today's read takes as many messages as the page shows, so a refresh leaves no gap; each
 // day before today the page added is read again from its cursor, as many as it shows, so
 // every message shown carries its read state as the books hold it now.
@@ -71,11 +75,11 @@
 import { css, html, LitElement, nothing } from "lit";
 import { ifDefined } from "lit/directives/if-defined.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, gateway, installed, navigate, subscribe, times, WaitClock } from "/m/ui/client.js";
+import { api, gateway, installed, kitStyles, navigate, subscribe, times, WaitClock } from "/m/ui/client.js";
 
 import { addressWrite, NOTHING_OPEN, parseAddress, sameAddress, threadAddress } from "./address-model.ts";
 import type { Address } from "./address-model.ts";
-import { launchRoute, operatorAddresses, parseMailState, parsePageRoster } from "./agents-model.ts";
+import { countsOf, launchRoute, markOf, operatorAddresses, parseMailState, parsePageRoster } from "./agents-model.ts";
 import type { Act, MailState, Owed, PageRoster } from "./agents-model.ts";
 import { SendBox, TAKE_BACK } from "./box-model.ts";
 import { failureWhy, Feed, parseRoster } from "./feed.ts";
@@ -89,7 +93,7 @@ import type { OtherName } from "./agents-model.ts";
 import { joinRunning, parseRunning, RUNNING_PATH, runningLine, SESSIONS_LINK } from "./launched-model.ts";
 import type { Running } from "./launched-model.ts";
 import { byHim, parseQueue } from "./messages-model.ts";
-import { noticeRow, parseNotices } from "./notices-model.ts";
+import { noticeGroups, parseNotices } from "./notices-model.ts";
 import type { Notices } from "./notices-model.ts";
 import { headerOf, isDue, keyOf, parseSessionHeader, rereadable, rereadAnswered, sessionLine, sessionOf, sessionPath,
   sessionWhere, wantedSessions } from "./session-model.ts";
@@ -114,11 +118,12 @@ const TICK_MS = 1000;
 /** How often the mail state is read while the tab is visible. */
 export const MAIL_EVERY_MS = 30_000;
 
-// The Sessions page's two-line rows under a dim label at the left, at its width. The accent
-// is the focus ring alone here; what only informs is dim.
+// The kit's frame: the title and its counts, the agents as one boxed table with a mark before
+// each state, the expiry notices framed by kind, and the other parts each in a box of its
+// own. State colour is on the marks and the notices' icons alone.
 const STYLES = css`
-  :host { display: block; min-width: 0; max-width: 680px; margin: 0 auto; padding: 4px 0 16px;
-          color: var(--moxi-text); font-family: var(--moxi-font-sans); font-size: 14px; line-height: 20px; }
+  :host { display: block; min-width: 0; color: var(--moxi-text); font-family: var(--moxi-font-sans); font-size: 14px;
+          line-height: 20px; }
   * { box-sizing: border-box; outline-color: var(--moxi-accent); }
   p { margin: 0; }
   button { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; cursor: pointer;
@@ -129,6 +134,29 @@ const STYLES = css`
 
   .waiting { padding: 12px 2px 0; color: var(--moxi-text-dim); }
   .grps { margin-top: 16px; border-top: 1px solid var(--moxi-border); }
+  .moxi-box > .grps { margin-top: 0; border-top: 0; }
+  .moxi-box > .grps > .grp:last-child { border-bottom: 0; }
+  .moxi-box > .grps .grp { padding: 5px 12px; }
+  .notices { display: grid; gap: 8px; }
+  .notices ul { margin: 0; padding: 0 0 0 18px; }
+  .notices li { overflow-wrap: anywhere; }
+  /* The roster's columns: Name, State, Where, Mail and cache, the acts. Where goes first under
+     960 px; at 720 px and under each row is a card. The shares are the room each one's words of
+     today take in a wide font as well as a narrow one, so from 1024 px a row is one line; only a
+     day beside a time, or a rarer state's longer words, wraps it. */
+  .agents { --moxi-row-columns: minmax(0, 1.54fr) minmax(0, 2.72fr) minmax(0, 2.42fr) minmax(0, 2.06fr) 160px; }
+  @container (max-width: 959px) {
+    .agents { --moxi-row-columns: minmax(0, 1.4fr) minmax(0, 2.7fr) minmax(0, 2fr) 160px; }
+    .agents .c-where { display: none; }
+  }
+  .agents [slot="cell"] { min-width: 0; overflow-wrap: anywhere; }
+  .agents .c-name { color: var(--moxi-text); }
+  .agents .c-state, .agents .c-where, .agents .c-fact { color: var(--moxi-text-dim); }
+  .agents .c-state .moxi-state { display: inline; }
+  .agents .c-state moxi-ui-mark { margin-right: 6px; }
+  .agents .moxi-need { color: var(--moxi-text); }
+  .agents .c-acts { display: flex; flex-wrap: wrap; gap: 4px 6px; justify-content: flex-end; }
+  .agents .det { margin-top: 0; }
   .grp { display: grid; grid-template-columns: 96px minmax(0, 1fr); border-bottom: 1px solid var(--moxi-border);
          padding: 5px 2px; }
   .grp .gk { color: var(--moxi-text-dim); padding-top: 7px; }
@@ -183,24 +211,24 @@ const STYLES = css`
   .one button:disabled { color: var(--moxi-text-dim); cursor: default; }
   .one .cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-  .quietline { font-size: 22px; line-height: 32px; text-align: center; letter-spacing: -0.005em; padding: 150px 0 14px; }
-  .first { color: var(--moxi-text-dim); line-height: 1.6; text-align: center; }
-  .first p { max-width: 520px; margin: 0 auto; }
+  .quietline { font-size: 15px; line-height: 20px; font-weight: 600; padding: 16px 16px 4px; }
+  .first { color: var(--moxi-text-dim); line-height: 1.6; padding: 0 16px 16px; }
+  .first p { max-width: 640px; }
   .first p + p { margin-top: 10px; }
   .first .x { color: var(--moxi-text); border-bottom: 1px solid var(--moxi-border); }
   .first button.x { line-height: inherit; }
 
-  .cfoot { display: flex; justify-content: space-between; gap: 14px; font-size: 13px; line-height: 18px;
+  .others { margin-bottom: var(--moxi-space-6); }
+  .cfoot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 14px; font-size: 13px; line-height: 18px;
            color: var(--moxi-text-dim); padding: 12px 2px 0; }
-  .cfoot a { flex: none; }
+  .cfoot a, .cfoot span { flex: none; max-width: 100%; }
   .last { font-size: 13px; line-height: 18px; padding: 12px 2px 0; overflow-wrap: anywhere; color: var(--moxi-text-dim); }
 
   @media (max-width: 720px) {
-    :host { padding-top: 10px; }
     .grp { display: block; padding: 4px 0 6px; }
     .grp .gk { padding-top: 9px; font-size: 13px; }
-    .quietline { padding-top: 60px; }
     .cfoot { padding-top: 14px; }
+    .agents .c-acts { justify-content: flex-start; }
   }
 `;
 
@@ -211,7 +239,7 @@ function mailKey(value: PageRoster): string {
 }
 
 export class CommsPage extends LitElement {
-  static styles = [SAID_STYLES, STYLES];
+  static styles = [kitStyles, SAID_STYLES, STYLES];
 
   static properties = {
     route: { type: String },
@@ -614,7 +642,7 @@ export class CommsPage extends LitElement {
    * comms name it is. */
   #launch(name: string) {
     const route = launchRoute(name);
-    return html`<a slot="acts" class="do" href=${`/m/ui/${route}`} data-action="launch" @click=${(event: MouseEvent) => {
+    return html`<a class="do moxi-button moxi-small" href=${`/m/ui/${route}`} data-action="launch" @click=${(event: MouseEvent) => {
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
       navigate("ui", route);
@@ -665,25 +693,45 @@ export class CommsPage extends LitElement {
       : opened?.kind === "mail" ? { a: opened.qualified, b: null } : null;
     if (frame === null || frame.state === "gone") return nothing;
     if (frame.state === "loading") {
-      return html`${frame.reading !== null ? html`<p class="waiting" data-line="reading" role="status">${frame.reading}</p>`
-        : nothing}${this.#lines(frame)}`;
+      return html`<div class="moxi-page">${this.#header(null)}${frame.reading !== null
+        ? html`<p class="waiting" data-line="reading" role="status">${frame.reading}</p>` : nothing}${this.#lines(frame)}</div>`;
     }
-    return html`
+    const others = frame.others.length > 0 && !frame.stale;
+    return html`<div class="moxi-page">
+      ${this.#header(frame)}
       ${frame.down !== null ? this.#down(frame.down) : nothing}
       ${frame.lastRead !== null ? html`<p class="note" data-line="last-read">${frame.lastRead}</p>` : nothing}
-      ${frame.label !== null ? html`<div class=${frame.stale ? "grps stale" : "grps"} data-part="agents">
-        <section class="grp" data-group="agents"><div class="gk" data-line="label">${frame.label}</div>
-          <div class="gl">${repeat(frame.rows, (item) => item.row.name,
-                                   (item) => this.#row(item, frame.stale, frame.opened.kind === "mail"))}</div>
-        </section>${frame.others.length > 0 && !frame.stale ? this.#others(frame) : nothing}</div>`
-        : frame.others.length > 0 && !frame.stale ? html`<div class="grps" data-part="agents">${this.#others(frame)}</div>`
-        : nothing}
+      ${frame.label !== null || others ? html`<div class=${frame.stale ? "stale" : ""} data-part="agents">
+        ${frame.label !== null ? this.#agents(frame) : nothing}${others ? this.#others(frame) : nothing}</div>` : nothing}
       ${frame.empty !== null ? this.#empty(frame.empty) : nothing}
       ${this.#noticesPart(frame.stale)}
       ${this.#messagesPart(frame.stale)}
       <div class="cfoot" data-part="foot"><span data-line="answering">${frame.foot ?? ""}</span>${
         this.#link("ui", SETTINGS_ROUTE, SETTINGS_LINK, { action: "settings" })}</div>
-      ${this.#lines(frame)}`;
+      ${this.#lines(frame)}</div>`;
+  }
+
+  /** The title, and the roster's counts once a roster is drawn. */
+  #header(frame: Frame | null) {
+    const counts = frame !== null && frame.label !== null ? countsOf(frame.rows.map((item) => item.row)) : [];
+    return html`<header class="moxi-header"><div><h1 class="moxi-title">Comms</h1>${counts.length > 0
+      ? html`<p class="moxi-summary" data-line="summary">${counts.map((count, at) =>
+        html`${at > 0 ? " · " : ""}<b>${count.n}</b> ${count.words}`)}</p>` : nothing}</div></header>`;
+  }
+
+  /** The agents: one boxed table, a row a name, with a mark before each state. */
+  #agents(frame: Frame) {
+    const mail = frame.opened.kind === "mail";
+    return html`<section class="moxi-section" data-group="agents" aria-labelledby="agents-head">
+      <div class="moxi-section-head"><h2 id="agents-head"><moxi-ui-icon name="mail"></moxi-ui-icon>Agents</h2><span
+        class="moxi-chip moxi-count" data-line="label">${frame.label}</span></div>
+      <div class="moxi-box"><div class="moxi-table agents" role="table" aria-labelledby="agents-head">
+        <div class="moxi-labels" role="row"><div role="columnheader">Name</div><div role="columnheader">State</div><div
+          role="columnheader" class="c-where">Where</div><div role="columnheader">Mail and cache</div><div
+          role="columnheader"><span class="moxi-visually-hidden">Acts</span></div><div role="columnheader"><span
+          class="moxi-visually-hidden">Open</span></div></div>
+        ${repeat(frame.rows, (item) => item.row.name, (item) => this.#row(item, frame.stale, mail))}
+      </div></div></section>`;
   }
 
   #lines(frame: Frame) {
@@ -701,13 +749,14 @@ export class CommsPage extends LitElement {
   #noticesPart(stale: boolean) {
     const notices = this.#notices?.value?.notices ?? [];
     if (notices.length === 0) return nothing;
-    return html`<div class=${stale ? "grps stale" : "grps"} data-part="notices">
-      <section class="grp" data-group="expiry-notices"><div class="gk">Expiry notices</div>
-        <div class="gl">${repeat(notices, (notice) => `${notice.message_id}:${notice.expired_recipient}`, (notice) => {
-          const row = noticeRow(notice, times);
-          return html`<moxi-ui-row name=${row.name} where=${row.where} fact=${row.fact} lead=${row.lead}></moxi-ui-row>`;
-        })}</div></section>
-    </div>`;
+    return html`<section class=${stale ? "moxi-section stale" : "moxi-section"} data-part="notices"
+        data-group="expiry-notices" aria-labelledby="notices-head">
+      <div class="moxi-section-head"><h2 id="notices-head"><moxi-ui-icon name="time"></moxi-ui-icon>Expiry notices</h2><span
+        class="moxi-chip moxi-count">${notices.length}</span></div>
+      <div class="notices">${repeat(noticeGroups(notices, times), (group) => group.kind, (group) => html`<moxi-ui-notice
+        kind=${group.kind} data-kind=${group.kind} summary=${group.summary} cause=${group.cause} more=${group.more}><ul
+        slot="detail">${group.lines.map((line) => html`<li data-key=${line.key}>${line.text}</li>`)}</ul></moxi-ui-notice>`)}</div>
+    </section>`;
   }
 
   // -- messages ----------------------------------------------------------------------------
@@ -740,7 +789,9 @@ export class CommsPage extends LitElement {
     if (view.groups.length === 0 && view.before === null && thread === null) return nothing;
     const show = (key: string, read: () => Promise<void>) => html`<button type="button" data-action=${key}
       ?disabled=${stale || this.#showing !== null} @click=${() => void this.#show(key, read)}>${SHOW}</button>`;
-    return html`<div class=${stale ? "grps msgs stale" : "grps msgs"} data-part="messages">
+    return html`<section class="moxi-section" aria-labelledby="messages-head"><div class="moxi-section-head"><h2
+      id="messages-head"><moxi-ui-icon name="mail"></moxi-ui-icon>Messages</h2></div><div class="moxi-box"><div
+      class=${stale ? "grps msgs stale" : "grps msgs"} data-part="messages">
       ${thread !== null && anchor === null ? html`<section class="grp" data-group="thread"><div class="gk">${THREAD_LABEL}</div>
         <div class="gl">${this.#threadPart(thread, him)}</div></section>` : nothing}
       ${view.groups.map((group) => html`<section class="grp" data-group=${group.key}><div class="gk">${group.label}</div>
@@ -761,7 +812,7 @@ export class CommsPage extends LitElement {
         <div class="gl"><div class="one" data-line="before"><span>${view.before.text}</span>${show("before", () =>
           this.#readDay(view.before?.earlier.day ?? "", view.before?.earlier.before ?? ""))}</div></div></section>`
         : nothing}
-    </div>`;
+    </div></div></section>`;
   }
 
   /** An opened thread: its header, `Show earlier`, its messages oldest first, each cut at
@@ -853,22 +904,22 @@ export class CommsPage extends LitElement {
 
   #down(down: Down) {
     const copy = down.copy;
-    return html`<div class="grps" data-part="down"><section class="grp"><div class="gk">${DOWN_LABEL}</div><div class="gl">
+    return html`<div class="moxi-box" data-part="down"><div class="grps"><section class="grp"><div class="gk">${DOWN_LABEL}</div><div class="gl">
       <div class="down"><div class="l1" data-line="down">${down.what}</div>${down.line !== null
         ? html`<div class="l2"><span>${copy !== null ? html`<code>${copy}</code>` : nothing}${down.line}</span>${copy !== null
           ? html`<button type="button" data-action="copy-doctor" @click=${() => void this.#copy("doctor", copy)}>${
             this.#copied === "doctor" ? COPIED : COPY}</button>` : nothing}</div>` : nothing}</div>
-    </div></section></div>`;
+    </div></section></div></div>`;
   }
 
   #empty(empty: Empty) {
     const command = empty.command;
-    return html`<div class="quietline" data-line="empty">${empty.line}</div>
+    return html`<div class="moxi-box"><div class="quietline" data-line="empty">${empty.line}</div>
       <div class="first" data-part="empty"><p>${empty.sentence}</p>
         ${empty.offersLaunch ? html`<p>${this.#link("ui", "", LAUNCH_FROM_HOME, { cls: "x", action: "launch-home" })}</p>` : nothing}
         ${command !== null ? html`<p><code>${command}</code> <button type="button" class="x" data-action="copy-command"
           @click=${() => void this.#copy("command", command)}>${this.#copied === "command" ? COPIED : COPY}</button></p>`
-          : nothing}</div>`;
+          : nothing}</div></div>`;
   }
 
   /** `Other names · <names> · Show`; shown, one row each, with `Message` on those that take
@@ -876,9 +927,10 @@ export class CommsPage extends LitElement {
   #others(frame: Frame) {
     const opened = frame.opened;
     if (opened.kind !== "others" && opened.kind !== "other") {
-      return html`<section class="grp" data-group="others"><div class="gk">${OTHER_NAMES}</div><div class="gl"><div
-        class="one" data-line="others"><span class="cut">${otherNamesWords(frame.others)}</span><button type="button"
-        data-action="show-others" @click=${() => this.open({ piece: "others" })}>${SHOW}</button></div></div></section>`;
+      return html`<div class="moxi-box others"><div class="grps"><section class="grp" data-group="others"><div
+        class="gk">${OTHER_NAMES}</div><div class="gl"><div class="one" data-line="others"><span class="cut">${
+        otherNamesWords(frame.others)}</span><button type="button" data-action="show-others"
+        @click=${() => this.open({ piece: "others" })}>${SHOW}</button></div></div></section></div></div>`;
     }
     const at = opened.kind === "other" ? opened.qualified : null;
     const row = (other: OtherName) => {
@@ -892,26 +944,38 @@ export class CommsPage extends LitElement {
         : other.writable ? html`<button type="button" slot="acts" class="do" data-action="message" @click=${() =>
           this.#act({ kind: "message", to: other.qualified })}>${ACT_WORDS.message}</button>` : nothing}</moxi-ui-row>`;
     };
-    return html`<section class="grp" data-group="others"><div class="gk">${OTHER_NAMES}</div><div class="gl">${
-      repeat(frame.others, (other) => other.qualified, row)}</div></section>`;
+    return html`<div class="moxi-box others"><div class="grps"><section class="grp" data-group="others"><div
+      class="gk">${OTHER_NAMES}</div><div class="gl">${repeat(frame.others, (other) => other.qualified, row)}</div></section>
+    </div></div>`;
   }
 
+  // A row of the agents' table. Its words also stay on the row's own attributes (`where`,
+  // `fact`, `lead`, `lead-more` and their weights), which the table form draws nothing of, so what the page
+  // worked out for a row can be read off the row itself.
   #row(item: FrameRow, stale: boolean, mail: boolean) {
     const { row } = item;
     const toggle = (): void => this.#toggle(item);
     const where = row.where ?? this.#sessionWhere(row.addresses.find((one) => one.qualified === row.lead)?.row ?? null);
-    return html`<moxi-ui-row ?toggles=${!stale} data-name=${row.name} name=${row.name} where=${ifDefined(where ?? undefined)}
-        fact=${ifDefined(row.fact?.text)} ?fact-heavy=${row.fact?.heavy ?? false} lead=${row.line.lead}
-        ?lead-heavy=${row.line.heavy} lead-more=${ifDefined(row.line.more ?? undefined)}
-        note=${ifDefined(item.note ?? undefined)} ?open=${item.open} @moxi-row-toggle=${toggle}>
-      ${stale ? nothing : item.open
-        ? html`${this.#drawnReply !== null && item.to !== null ? html`<button type="button" slot="acts" class="do"
+    const mark = markOf(row);
+    const acts = stale ? [] : item.open
+      ? this.#drawnReply !== null && item.to !== null ? [html`<button type="button" class="do moxi-button moxi-small"
           data-action="message" @click=${() => this.#act({ kind: "message", to: item.to as string })}>${ACT_WORDS.message
-          }</button>` : nothing}<button type="button" slot="acts" class="do" data-action="close" aria-expanded="true"
-          @click=${toggle}>${CLOSE}</button>`
-        : row.acts.map((act) => act.kind === "launch" ? this.#launch(row.name)
-          : html`<button type="button" slot="acts" class="do" data-action=${act.kind} @click=${() => this.#act(act)}>${
-            ACT_WORDS[act.kind]}</button>`)}
+          }</button>`] : []
+      : row.acts.map((act) => act.kind === "launch" ? this.#launch(row.name)
+        : html`<button type="button" class="do moxi-button moxi-small" data-action=${act.kind}
+          @click=${() => this.#act(act)}>${ACT_WORDS[act.kind]}</button>`);
+    return html`<moxi-ui-row layout="table" ?toggles=${!stale} data-name=${row.name} name=${row.name}
+        where=${ifDefined(where ?? undefined)} fact=${ifDefined(row.fact?.text)} ?fact-heavy=${row.fact?.heavy ?? false}
+        lead=${row.line.lead} ?lead-heavy=${row.line.heavy} lead-more=${ifDefined(row.line.more ?? undefined)} note=${ifDefined(item.note ?? undefined)} ?open=${item.open}
+        @moxi-row-toggle=${toggle}>
+      <div slot="cell" role="cell" class="c-name"><span class=${mark.need ? "moxi-need" : ""}>${row.name}</span></div>
+      <div slot="cell" role="cell" class="c-state" data-label="State"><span class="moxi-state"><moxi-ui-mark plain
+        state=${mark.state}></moxi-ui-mark><span class=${mark.need || row.line.heavy ? "moxi-need" : ""}>${row.line.lead
+        }</span></span>${row.line.more !== null ? html` <span class="more">· ${row.line.more}</span>` : nothing}</div>
+      <div slot="cell" role="cell" class="c-where" data-label="Where">${where ?? ""}</div>
+      <div slot="cell" role="cell" class="c-fact" data-label="Mail and cache"><span class=${row.fact?.heavy
+        ? "moxi-need" : ""}>${row.fact?.text ?? ""}</span></div>
+      <div slot="cell" role="cell" class="c-acts">${acts}</div>
       ${item.open && item.to !== null ? mail ? this.#mailPart() : this.opened(item, item.to) : nothing}
     </moxi-ui-row>`;
   }

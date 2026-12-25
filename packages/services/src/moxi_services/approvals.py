@@ -517,6 +517,13 @@ def _module_digest(row: ModuleRow, decline) -> Digest:
         return Digest(None, problem=f"{row.id}: its module no longer declares it here")
     body = {"form": "module", "switch": row.switch,
             "units": [[ident, kind, units.digest(entry)] for ident, kind, entry in found]}
+    from .daemons import drifts
+
+    # A daemon whose unit differs from what Moxi wrote: what it starts now is part of
+    # what is approved, and shown.
+    drifted = {d.ident: d for d in drifts(row)}
+    if drifted:
+        body["drift"] = {ident: d.body() for ident, d in sorted(drifted.items())}
     first = [u for u in found if u[0] == row.id]
     rest = [u for u in found if u[0] != row.id]
     lines: list[str] = []
@@ -536,6 +543,8 @@ def _module_digest(row: ModuleRow, decline) -> Digest:
             lines.append(_line("when", text or "no schedule declared"))
         else:
             lines.append(_line("when", DAEMON_WHEN))
+        if ident in drifted:
+            lines += drifted[ident].lines()
     lines += _tail(decline, launches_session=False)
     return Digest(_sha(body), tuple(lines))
 
@@ -796,7 +805,8 @@ def changed_timers(row: ModuleRow, approval: store.Approval) -> list[str]:
     """The timers of a module row's switch that changed since `approval`, by row id:
     what the core last wrote differs from what was approved (a unit the install held back
     is not written, so it ends nothing), or the supervisor's unit starts another program
-    than the one written. A module's daemons are never counted here."""
+    than the one written. A module's daemons are never counted here: `daemons` puts a
+    changed program back and tells of the rest."""
     recorded = approval.unit_digests()
     try:
         declared = {ident: (kind, entry) for ident, kind, entry in _module_units(row)}
@@ -837,8 +847,8 @@ def acted_change(row, approval: store.Approval, digest: Digest) -> bool:
     """Whether row `row` changed since `approval` in a way services acts on: its digest
     differs (`read_digest`); for a written timer also when the supervisor's unit starts
     another program than the one written; for a module row, when one of its switch's
-    timers changed (`changed_timers`). A module's own daemon is left alone. A digest that
-    can't be read is no change."""
+    timers changed (`changed_timers`). A module's own daemon keeps its approval here
+    (`daemons`). A digest that can't be read is no change."""
     if isinstance(row, ModuleRow):
         return bool(changed_timers(row, approval))
     if digest.value is not None and digest.value != approval.digest:

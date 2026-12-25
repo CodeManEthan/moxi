@@ -27,11 +27,20 @@ be, with the right mode and size. These look at what rounds needs and keeps:
 - queues: for each queue project (`land = "queue"`), `warn` while its queue is paused,
   with the reason and `moxi rounds queue --repo KEY --resume`, and while a member waits
   with no lander running, read from the pid in the lander's lock file without taking
-  the lock, with `moxi rounds queue --repo KEY`, which starts one; else `ok`. A queue
+  the lock, with `moxi rounds queue --repo KEY`, which starts one; while
+  `notices.timer` is off that row says nobody is told of it, since only the timer's
+  pass looks for a lander that is gone; else `ok`. A queue
   file that can't be read is a `warn` naming the file, and the fix: one that ends in a
   cut-off line, and one with a line that is not UTF-8, not JSON or no JSON object
   (`queue_file.bad_line`), naming that line. The lander stops at such a line; the
   doctor goes on with the other queues and rows.
+- notice timer: `warn` while the timer's passes fail (its record, `pass_record`, the
+  loop `pass_record.NOTICES_LOOP`), with how many in a row, the step and the words, and
+  that nobody is named to hear of it where its record found nobody, naming the
+  settings that name one; and while a round stays due for the driver with an error
+  (`driving.failed_rounds`), naming each round, how many calls in a row and the words.
+  While `notices.timer` is off, a count of failed passes left from when it ran is `ok`
+  and said so. No row while nothing is to be said.
 - finish locks: `warn` for each finish lock older than an hour, in the repo of any
   project, with its holder's line and the one git command that clears it, for the lead
   to run after asking the holder; else one `ok` row. Only a lock in the format `finish`
@@ -166,6 +175,7 @@ def rows() -> Iterator[Row]:
     yield _index(homes)
     yield from _ci()
     yield from _queues()
+    yield from _notice_timer()
     yield from _locks()
     yield _check_lock()
     yield from _lanes()
@@ -179,11 +189,16 @@ def rows() -> Iterator[Row]:
 
 def _queues() -> Iterator[Row]:
     from . import lander, pass_record, queue_file
+    from . import settings as own
 
     try:
         repos = lander.queue_repos()
+        settings = own.load()
     except config.ConfigError:
         return
+    told = ("" if settings["notices.timer"] else
+            "; notices.timer is off, so nobody is told of it: only the notice timer's "
+            "pass looks for a lander that is gone")
     for repo in repos:
         record = pass_record.read(pass_record.lander_loop(repo))
         failing = _failing_words(record, repo)
@@ -226,12 +241,61 @@ def _queues() -> Iterator[Row]:
                       f"and its log is {lander.log_file(repo)}")
         elif waiting and not lander.seen_running(repo):
             yield Row(MODULE, name, "warn",
-                      f"{len(waiting)} member(s) wait and no lander runs",
+                      f"{len(waiting)} member(s) wait and no lander runs{told}",
                       f"moxi rounds queue --repo {repo}, which starts one")
         else:
             yield Row(MODULE, name, "ok",
                       f"{len(waiting)} member(s) wait" + (", a lander runs" if waiting
                                                          else ""))
+
+
+def _notice_timer() -> Iterator[Row]:
+    from . import driving, pass_record
+    from . import settings as own
+
+    try:
+        timer_on = bool(own.load()["notices.timer"])
+    except config.ConfigError:
+        # The settings' own row says what is wrong with them.
+        return
+    record = pass_record.read(pass_record.NOTICES_LOOP)
+    failed = driving.failed_rounds()
+    said: list[str] = []
+    fixes: list[str] = []
+    if record.failing and timer_on:
+        said.append(f"the timer's {record.line()}" + _timer_nobody(record))
+        fixes.append("mend what the words name; the timer tries again at each pass, every "
+                     "15 minutes, and its own log has the words of each")
+    elif record.failing:
+        said.append(f"notices.timer is off, so no pass runs; its count of {record.failed} "
+                    f"failed pass(es) in a row (the newest at the step {record.step}) is "
+                    "from when one ran")
+    if failed:
+        said.append(f"{len(failed)} round(s) stay due for the driver with an error: "
+                    + "; ".join(_failed_words(name, entry)
+                                for name, entry in sorted(failed.items())))
+        fixes.append("mend what each round's words name; moxi rounds drive ROUND tries it "
+                     "now")
+    if not said:
+        return
+    yield Row(MODULE, "notice timer", "warn" if fixes else "ok", "; ".join(said),
+              "; ".join(fixes) or None)
+
+
+def _failed_words(name: str, entry: dict) -> str:
+    """One round the driver put back with an error, in a row's words."""
+    nobody = (", and nobody is named to hear of it: neither the round nor its project "
+              "names a lead") if entry.get("told") == [] else ""
+    return f"{name}, {entry.get('count')} in a row: {entry.get('words')}{nobody}"
+
+
+def _timer_nobody(record) -> str:
+    """What the timer's row says when its record found nobody to tell."""
+    if not record.nobody:
+        return ""
+    return (". Nobody is named to hear of it: comms' policy.queue_owner names the "
+            "queue owner, and with none set each round due for the driver is told to "
+            "its lead, its own or its project's")
 
 
 def _failing_words(record, repo: str) -> str:

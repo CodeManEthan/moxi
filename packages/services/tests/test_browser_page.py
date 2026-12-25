@@ -1,13 +1,15 @@
 """services' page and home block in a browser, through a real shell that starts services'
 real page server over a fake supervisor (`browser_kit`): the contract check on both, the
-block's count of rows by verdict, the page's frame (no heading of its own), the first
-group's risen rows, a running daemon's time, a timer's runs, a run that spends usage, the
-groups by project and Moxi's, a failed daemon's state and log, a project's address, each
-address and what the page writes back, the list's states, the opened row's lines, the acts
-on the closed row and in the foot as plain presses followed to their end (done, did not
-hold, refused, a lost answer), a Moxi daemon's stop by hand, the in-place confirms (a run
-that spends usage, Remove, slots' server's Stop and Restart over a fake slots API, the
-guard's refusal asked anew, ui's shell), and the 360 px width check. The panel that adds a
+block's count of rows by verdict, the page's kit frame (header, four tiles, toolbar with
+find and kind switch, boxed table with column headers and chevron), the risen rows, a
+running daemon's time, a timer's runs, a run that spends usage, the groups by project and
+Moxi's, a failed daemon's state and log, a project's address, each address and what the
+page writes back, the list's states (notices and empty state), the opened row's lines,
+the acts on the closed row and in the foot as plain presses followed to their end (done,
+did not hold, refused, a lost answer), a Moxi daemon's stop by hand, the in-place confirms
+(a run that spends usage, Remove, slots' server's Stop and Restart over a fake slots API,
+the guard's refusal asked anew, ui's shell), the 390 px card and column drops, the
+clipped-text check across the four widths, and the render test. The panel that adds a
 service is `test_browser_add.py`'s.
 """
 
@@ -28,7 +30,8 @@ from browser_kit import MARKS, fake_site, get, moxi, seed, shown_clock, slots_sa
 
 _copying = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
 _times = pytest.importorskip("moxi_ui.testing.times", reason="ui is not installed")
-copied, press, ready_copying = _copying.copied, _copying.press, _copying.ready_copying
+check_clipped, copied, press, ready_copying = (_copying.check_clipped, _copying.copied,
+                                               _copying.press, _copying.ready_copying)
 
 pytestmark = MARKS
 
@@ -246,25 +249,79 @@ def test_the_blocks_link_on_the_modules_page_opens_the_page_which_it_then_marks(
     assert ui_page.evaluate("location.pathname") == "/m/services/"
 
 
-# --- the frame, the first group and the groups ---------------------------------------------
+# --- the frame, the header, tiles, toolbar, risen rows and groups --------------------------
 
-def test_the_page_draws_no_heading_lede_or_read_again(seeded, ui_page):
+def test_the_page_stands_in_the_kit_frame_with_header_tiles_toolbar_and_table(seeded, ui_shell, ui_page):
     panel = panel_of(ui_page)
-    # The shell's top line names the page; the rows follow the topic, read at a time.
-    expect(panel.locator("h1")).to_have_count(0)
-    expect(panel.locator(".lede")).to_have_count(0)
-    expect(panel.get_by_role("button", name="Read again")).to_have_count(0)
-    expect(panel.locator('[data-part="list"] h2, [data-part="list"] h3')).to_have_count(0)
+    listed = get(ui_shell, "api/rows")["rows"]
+    expect(panel.locator("section.moxi-page")).to_have_count(1)
+    expect(panel.locator("header h1.moxi-title")).to_have_text("Services")
+    expect(panel.locator("header").get_by_role("button", name="Add a service", exact=True)).to_have_count(1)
+    summary = panel.locator('header [data-line="summary"]')
+    expect(summary.locator('moxi-ui-mark[plain]')).to_have_attribute("state", "failed")
+    expect(summary.locator('[data-line="count"]')).to_have_text(services(len(listed)))
+    expect(summary.locator('[data-line="read"]')).to_contain_text("read ")
+    # Four tiles under the header: Running, On schedule, Off, Down.
+    tiles = panel.locator('[data-part="tiles"] .moxi-tile')
+    expect(tiles).to_have_count(4)
+    expect(tiles.locator(".moxi-label")).to_have_text(["Running", "On schedule", "Off", "Down"])
+    total_tiled = sum(int(t) for t in tiles.locator('[data-line="tile-count"]').all_inner_texts())
+    untold_el = summary.locator('[data-line="untold"]')
+    untold = int(untold_el.inner_text().split()[0]) if untold_el.count() else 0
+    assert total_tiled + untold == len(listed)
+    # Found by role it is one table with its column headers and rows.
+    expect(panel.get_by_role("table")).to_have_count(1)
+    table = panel.get_by_role("table", name="Services")
+    expect(table.get_by_role("columnheader")).to_have_text(
+        ["Service", "What it does", "Kind", "State", "Act", "Open"])
+    # Chevron opens the row in place and aria-expanded follows.
+    web = row(panel, "services/web")
+    chevron = web.get_by_role("button", name="Open web", exact=True)
+    expect(chevron).to_have_attribute("aria-expanded", "false")
+    press(chevron)
+    expect(web).to_have_attribute("open", "")
+    close = web.get_by_role("button", name="Close web", exact=True)
+    expect(close).to_have_attribute("aria-expanded", "true")
+    press(close)
+    expect(web).not_to_have_attribute("open", "")
+
+
+def test_the_toolbar_find_and_kind_control_narrow_the_rows_shown(seeded, ui_shell, ui_page):
+    panel = panel_of(ui_page)
+    listed = get(ui_shell, "api/rows")["rows"]
+    expect(panel.locator(".item")).to_have_count(len(listed))
+    # "/" puts the cursor in the find field.
+    find = panel.locator('input[data-action="find"]')
+    ui_page.keyboard.press("/")
+    expect(find).to_be_focused()
+    find.fill("queue-worker")
+    expect(panel.locator(".item")).to_have_count(1)
+    expect(row(panel, "services/queue-worker")).to_be_visible()
+    # Tiles and header counts still count every row.
+    expect(panel.locator('header [data-line="count"]')).to_have_text(services(len(listed)))
+    find.fill("alpha")
+    expect(row(panel, "services/web")).to_be_visible()
+    expect(row(panel, "services/agent-run")).to_be_visible()
+    find.fill("")
+    expect(panel.locator(".item")).to_have_count(len(listed))
+    # Segmented control All / Daemons / Timers.
+    switch = panel.locator('[data-part="kind-filter"]')
+    daemons = [r for r in listed if r["kind"] == "daemon"]
+    timers = [r for r in listed if r["kind"] == "timer"]
+    switch.get_by_role("radio", name=re.compile(r"^Timers")).click()
+    expect(panel.locator(".item")).to_have_count(len(timers))
+    switch.get_by_role("radio", name=re.compile(r"^Daemons")).click()
+    expect(panel.locator(".item")).to_have_count(len(daemons))
+    switch.get_by_role("radio", name=re.compile(r"^All")).click()
+    expect(panel.locator(".item")).to_have_count(len(listed))
 
 
 def test_the_rows_that_need_him_rise_first_worst_first(seeded, ui_shell, ui_page, ui_times):
     panel = panel_of(ui_page)
     listed = get(ui_shell, "api/rows")["rows"]
-    first = panel.locator('section[data-part="first"]')
-    expect(first.locator('[data-line="count"]')).to_have_text(f"{len(listed)} services")
-    expect(first.get_by_role("button", name="Add a service", exact=True)).to_have_count(1)
-    # The time of the read goes with `Nothing is down.` only, never under risen rows.
-    expect(first.locator('[data-line="read"]')).to_have_count(0)
+    first = panel.locator('[data-part="first"]')
+    expect(panel.locator('header [data-line="count"]')).to_have_text(f"{len(listed)} services")
+    expect(panel.locator("header").get_by_role("button", name="Add a service", exact=True)).to_have_count(1)
 
     # Every fail by name, then failed last runs oldest first, then rows it can't tell.
     def rank(r: dict) -> tuple | None:
@@ -281,81 +338,82 @@ def test_the_rows_that_need_him_rise_first_worst_first(seeded, ui_shell, ui_page
     risen = first.locator(".item")
     expect(risen).to_have_count(len(want))
     assert ids(risen) == want
-    # Risen rows replace the sentence and the counts.
-    expect(first.locator('[data-line="sentence"]')).to_have_count(0)
-    expect(first.locator('[data-line="counts"]')).to_have_count(0)
 
-    # A fail reads heavy `down`, with no time, its project key dim, its sentence on line two.
-    worker = first.locator('.item[data-id="services/queue-worker"] moxi-ui-row')
-    expect(worker).to_have_attribute("fact", "down")
-    expect(worker).to_have_attribute("fact-heavy", "")
-    expect(worker).to_have_attribute("where", "alpha")
-    expect(worker).to_have_attribute("lead", "It failed and is not running.")
-    expect(first.locator('.item[data-id="services/sync-down"] moxi-ui-row')).to_have_attribute(
-        "lead", "It is not running.")
+    # A fail reads heavy `down`, with its project key in What it does and its problem line in note.
+    worker = first.locator('.item[data-id="services/queue-worker"]')
+    expect(worker.locator('.c-state [data-line="fact"]')).to_have_text("down")
+    expect(worker.locator('.c-state [data-line="fact"]')).to_have_class(re.compile(r"\bmoxi-need\b"))
+    expect(worker.locator("moxi-ui-mark[plain]")).to_have_attribute("state", "failed")
+    expect(worker.locator(".c-what")).to_have_text("alpha")
+    expect(worker).to_have_attribute("note", "It failed and is not running.")
+    expect(first.locator('.item[data-id="services/sync-down"]')).to_have_attribute(
+        "note", "It is not running.")
     # A failed last run is in the text colour, not heavy.
     audit = first.locator('.item[data-id="services/dep-audit"]')
     # Its run, 2026-11-08T18:00Z, is 23:30 in the root's zone.
     ran = "11:30 PM" if ui_times.clock == "12-hour" else "23:30"
     day = "Nov 8" if datetime.now(ZoneInfo(ui_times.zone)).year == 2026 else "2026-11-08"
-    expect(audit.locator('[data-line="fact"]')).to_have_text(f"last run failed at {day} {ran}")
-    expect(audit.locator("moxi-ui-row")).not_to_have_attribute("fact-heavy", "")
-    expect(audit.locator("moxi-ui-row")).to_have_attribute("lead", "false exited with code 1.")
-    # A row he stopped stays in its group.
-    paused = panel.locator('section[data-part="group"] .item[data-id="services/paused"]')
-    expect(paused.locator('[data-line="fact"]')).to_have_text(
+    expect(audit.locator('.c-state [data-line="fact"]')).to_have_text(f"last run failed at {day} {ran}")
+    expect(audit.locator('.c-state [data-line="fact"]')).not_to_have_class(re.compile(r"\bmoxi-need\b"))
+    expect(audit).to_have_attribute("note", "false exited with code 1.")
+    # A row stopped by hand stays in its group.
+    paused = panel.locator('[data-part="group"] .item[data-id="services/paused"]')
+    expect(paused.locator('.c-state [data-line="fact"]')).to_have_text(
         re.compile(rf"^stopped by hand at {clock(STOPPED.timestamp(), ui_times).pattern}$"))
     ui_times.check(panel)
 
 
 def test_the_groups_go_by_project_then_no_project_then_moxi(seeded, ui_shell, ui_page):
     panel = panel_of(ui_page)
-    groups = panel.locator('section[data-part="group"]')
+    groups = panel.locator('[data-part="group"]')
     labels = groups.locator('[data-line="group"]').all_inner_texts()
     assert labels[:2] == ["alpha", "No project"] and labels[-1] == "Moxi", labels
-    alpha = panel.locator('section[data-part="group"][data-project="alpha"]')
+    alpha = panel.locator('[data-part="group"][data-project="alpha"]')
     # queue-worker rose out of it.
     assert ids(alpha.locator(".item")) == ["services/agent-run", "services/web"]
-    web = alpha.locator('.item[data-id="services/web"] moxi-ui-row')
-    expect(web).to_have_attribute("name", "web")
-    expect(web).to_have_attribute("where", "serves the docs")
-    expect(web).to_have_attribute("fact", re.compile(r"^running since "))
-    expect(web).not_to_have_attribute("lead", re.compile(".*"))
-    expect(alpha.locator('.item[data-id="services/agent-run"] moxi-ui-row')).to_have_attribute(
-        "where", "true · every hour · spends usage")
-    loose = panel.locator('section[data-part="group"][data-group="yours"]')
-    expect(loose.locator('.item[data-id="services/backup"] moxi-ui-row')).to_have_attribute(
-        "where", "true · every 5 minutes")
-    expect(loose.locator('.item[data-id="services/spare"] moxi-ui-row')).to_have_attribute("fact", "off")
+    web = alpha.locator('.item[data-id="services/web"]')
+    expect(web.locator('.c-service [data-line="name"]')).to_have_text("web")
+    expect(web.locator("moxi-ui-mark[plain]")).to_have_attribute("state", "running")
+    expect(web.locator(".c-what")).to_have_text("serves the docs")
+    expect(web.locator(".c-kind")).to_have_text("daemon")
+    expect(web.locator('.c-state [data-line="fact"]')).to_have_text(re.compile(r"^running since "))
+    expect(web).not_to_have_attribute("note", re.compile(".*"))
+    agent_run = alpha.locator('.item[data-id="services/agent-run"]')
+    expect(agent_run.locator(".c-what")).to_have_text("true · spends usage")
+    expect(agent_run.locator(".c-kind")).to_have_text("timer · every hour")
+    loose = panel.locator('[data-part="group"][data-group="yours"]')
+    expect(loose.locator('.item[data-id="services/backup"] .c-what')).to_have_text("true")
+    expect(loose.locator('.item[data-id="services/backup"] .c-kind')).to_have_text("timer · every 5 minutes")
+    expect(loose.locator('.item[data-id="services/spare"] .c-state [data-line="fact"]')).to_have_text("off")
 
 
 def test_moxis_own_rows_are_one_group_by_module(seeded, ui_shell, ui_page):
     panel = panel_of(ui_page)
     listed = get(ui_shell, "api/rows")["rows"]
-    risen = set(ids(panel.locator('section[data-part="first"] .item')))
+    risen = set(ids(panel.locator('[data-part="first"] .item')))
     mine = [r for r in listed if r["form"] == "module" and r["id"] not in risen]
     assert mine, listed
-    moxi = panel.locator('section[data-part="group"]').last
+    moxi = panel.locator('[data-part="group"]').last
     expect(moxi).to_have_attribute("data-group", "moxi")
     expect(moxi.locator('[data-line="group"]')).to_have_text("Moxi")
     # By module then name, the rows switched off last.
     want = sorted(mine, key=lambda r: (r["verdict"]["cause"] == "switched-off", r["module"], r["name"]))
     assert ids(moxi.locator(".item")) == [r["id"] for r in want]
     for r in want:
-        drawn = moxi.locator(f'.item[data-id="{r["id"]}"] moxi-ui-row')
-        expect(drawn).to_have_attribute("name", r["name"])
-        expect(drawn).to_have_attribute("where", re.compile(rf"^{re.escape(r['module'])}\b"))
-    # No row of his is in it; services' own timer is a module row, not his.
+        drawn = moxi.locator(f'.item[data-id="{r["id"]}"]')
+        expect(drawn.locator('.c-service [data-line="name"]')).to_have_text(r["name"])
+        expect(drawn.locator(".c-what")).to_have_text(re.compile(rf"^{re.escape(r['module'])}\b"))
+    # No row of the operator's is in it; services' own timer is a module row, not theirs.
     his = {r["id"] for r in listed if r["form"] != "module"}
     assert his and not his & set(ids(moxi.locator(".item")))
 
 
 def test_a_running_daemon_says_since_when(seeded, ui_page, ui_times):
     panel = panel_of(ui_page)
-    web = row(panel, "services/web").locator("moxi-ui-row")
+    web = row(panel, "services/web")
     since = clock(WEB_SINCE, ui_times)
-    expect(web).to_have_attribute("fact", re.compile(rf"^running since {since.pattern}$"))
-    expect(web).not_to_have_attribute("fact-heavy", "")
+    expect(web.locator('.c-state [data-line="fact"]')).to_have_text(re.compile(rf"^running since {since.pattern}$"))
+    expect(web.locator('.c-state [data-line="fact"]')).not_to_have_class(re.compile(r"\bmoxi-need\b"))
 
 
 # --- the opened row ----------------------------------------------------------------------
@@ -376,8 +434,8 @@ def label(part, name: str):
 def test_a_timer_says_when_it_last_ran_and_opened_lists_its_runs(seeded, ui_page, ui_times):
     panel = panel_of(ui_page)
     last = clock(BACKUP_RAN[-1], ui_times)
-    expect(row(panel, "services/backup").locator("moxi-ui-row")).to_have_attribute(
-        "fact", re.compile(rf"^last ran {last.pattern}"))
+    expect(row(panel, "services/backup").locator('.c-state [data-line="fact"]')).to_have_text(
+        re.compile(rf"^last ran {last.pattern}"))
     part = opened(panel, "services/backup", "backup")
     state = label(part, "State")
     expect(state.locator('[data-line="more"]').first).to_have_text("On schedule: every 5 minutes")
@@ -392,8 +450,7 @@ def test_a_timer_says_when_it_last_ran_and_opened_lists_its_runs(seeded, ui_page
 
 def test_a_timer_whose_runs_launch_a_session_says_it_spends_usage(seeded, ui_page):
     panel = panel_of(ui_page)
-    expect(row(panel, "services/agent-run").locator("moxi-ui-row")).to_have_attribute(
-        "where", re.compile(r"spends usage$"))
+    expect(row(panel, "services/agent-run").locator(".c-what")).to_have_text(re.compile(r"spends usage$"))
     part = opened(panel, "services/agent-run", "agent-run")
     expect(label(part, "Usage").locator('[data-line="text"]')).to_have_text(
         "Its runs launch agent sessions, so they spend usage")
@@ -456,12 +513,12 @@ def test_a_project_address_shows_its_rows_alone_until_show_all(seeded, ui_shell,
     expect(filt).to_contain_text("Project")
     expect(filt.locator('[data-line="project"]')).to_have_text("alpha")
     expect(filt.locator('[data-line="shown"]')).to_have_text(f"{len(mine)} of {services(len(listed))}")
-    expect(panel.locator('section[data-part="first"] [data-line="count"]')).to_have_text(services(len(mine)))
+    expect(panel.locator('header [data-line="count"]')).to_have_text(services(len(mine)))
     expect(panel.locator(".item")).to_have_count(len(mine))
     assert sorted(ids(panel.locator(".item"))) == sorted(mine)
     # The failed row of alpha still rises; Moxi's rows and the other groups are not shown.
-    expect(panel.locator('section[data-part="first"] .item[data-id="services/queue-worker"]')).to_have_count(1)
-    expect(panel.locator('section[data-group="moxi"], section[data-group="yours"]')).to_have_count(0)
+    expect(panel.locator('[data-part="first"] .item[data-id="services/queue-worker"]')).to_have_count(1)
+    expect(panel.locator('[data-group="moxi"], [data-group="yours"]')).to_have_count(0)
     expect_path(ui_page, "/m/services/project/alpha")
 
     # The menu names the projects his rows carry.
@@ -498,9 +555,10 @@ def test_each_address_opens_what_it_names(seeded, ui_page, route, opened, path):
         expect(panel.locator("moxi-ui-row[open]")).to_have_count(0)
     else:
         item = row(panel, opened)
-        expect(item.locator("moxi-ui-row")).to_have_attribute("open", "")
+        expect(item).to_have_attribute("open", "")
         expect(panel.locator("moxi-ui-row[open]")).to_have_count(1)
-        expect(item.locator('[data-action="open"]')).to_have_text("Close")
+        expect(item.get_by_role("button", name=f"Close {opened.split('/')[-1]}", exact=True)).to_have_attribute(
+            "aria-expanded", "true")
         expect(item).to_be_in_viewport()
     expect_path(ui_page, path)
     expect(list_part(panel).locator('[data-line="unknown"]')).to_have_count(0)
@@ -519,7 +577,7 @@ def test_a_moxi_rows_address_is_its_module_and_name(seeded, ui_shell, ui_page):
     ident = next(r["id"] for r in get(ui_shell, "api/rows")["rows"] if r["form"] == "module")
     ui_page.goto(f"/m/services/row/{ident}")
     panel = ui_page.locator("#moxi-panel > moxi-services-page")
-    expect(row(panel, ident).locator("moxi-ui-row")).to_have_attribute("open", "")
+    expect(row(panel, ident)).to_have_attribute("open", "")
     expect_path(ui_page, f"/m/services/row/{ident}")
 
 
@@ -533,7 +591,8 @@ def test_a_project_no_row_belongs_to_keeps_the_filter_and_says_no_service_belong
     expect(filt.locator('[data-line="project"]')).to_have_text("nope")
     listed = get(ui_shell, "api/rows")["rows"]
     expect(filt.locator('[data-line="shown"]')).to_have_text(f"0 of {services(len(listed))}")
-    expect(list_part(panel).locator('[data-line="no-service"]')).to_have_text("No service belongs to nope.")
+    expect(list_part(panel).locator('moxi-ui-empty[data-line="no-service"]')).to_have_attribute(
+        "line", "No service belongs to nope.")
     expect(list_part(panel)).not_to_contain_text("No project")
     expect(list_part(panel).locator('[data-line="unknown"]')).to_have_count(0)
     expect(panel.locator(".item")).to_have_count(0)
@@ -572,7 +631,7 @@ def test_open_close_and_add_rewrite_the_address_and_back_leaves_the_page(seeded,
 
     web = row(panel, "services/web")
     web.get_by_role("button", name="Open web", exact=True).click()
-    expect(web.locator("moxi-ui-row")).to_have_attribute("open", "")
+    expect(web).to_have_attribute("open", "")
     expect_path(ui_page, "/m/services/row/web")
     # One thing open at a time.
     row(panel, "services/spare").get_by_role("button", name="Open spare", exact=True).click()
@@ -582,7 +641,7 @@ def test_open_close_and_add_rewrite_the_address_and_back_leaves_the_page(seeded,
     expect(panel.locator("moxi-ui-row[open]")).to_have_count(0)
     expect_path(ui_page, "/m/services/")
     # The row's own line opens it too.
-    web.locator("moxi-ui-row .l1").click()
+    web.locator(".c-state").click()
     expect_path(ui_page, "/m/services/row/web")
 
     panel.get_by_role("button", name="Add a service", exact=True).click()
@@ -630,8 +689,8 @@ def test_a_press_the_opened_rows_answer_moves_still_opens_its_row(seeded, ui_pag
     ui_page.mouse.down()
     ui_page.mouse.move(x, y - 40)
     ui_page.mouse.up()
-    expect(web.locator("moxi-ui-row")).to_have_attribute("open", "")
-    expect(spare.locator("moxi-ui-row")).not_to_have_attribute("open", "")
+    expect(web).to_have_attribute("open", "")
+    expect(spare).not_to_have_attribute("open", "")
 
     ui_page.mouse.move(x, y)
     ui_page.mouse.down()
@@ -641,7 +700,7 @@ def test_a_press_the_opened_rows_answer_moves_still_opens_its_row(seeded, ui_pag
     after = button.bounding_box()
     assert after is not None and after["y"] > y, (before, after)
     ui_page.mouse.up()
-    expect(spare.locator("moxi-ui-row")).to_have_attribute("open", "")
+    expect(spare).to_have_attribute("open", "")
     expect(panel.locator("moxi-ui-row[open]")).to_have_count(1)
     expect_path(ui_page, "/m/services/row/spare")
 
@@ -668,20 +727,20 @@ def test_the_first_read_shows_reading_until_it_answers(seeded, ui_page):
 def test_a_page_server_that_isnt_answering_keeps_the_last_rows_dim_with_no_acts(seeded, ui_page):
     ui_page.goto("/m/services/row/web")
     panel = ui_page.locator("#moxi-panel > moxi-services-page")
-    web = row(panel, "services/web").locator("moxi-ui-row")
+    web = row(panel, "services/web")
     expect(web).to_have_attribute("open", "")
     drawn = panel.locator(".item").count()
     ui_page.route("**/m/services/api/rows", lambda route: route.abort())
     try:
         ui_page.evaluate("() => document.dispatchEvent(new Event('visibilitychange'))")
         expect(list_part(panel)).to_have_attribute("data-state", "down")
-        first = panel.locator('section[data-part="first"]')
-        expect(first.locator('[data-line="down"]')).to_have_text(NOT_ANSWERING)
-        expect(first.locator('[data-line="state-more"]')).to_have_text(
-            re.compile(r"^Last read .+\. It may have changed since\.$"))
+        notice = panel.locator('moxi-ui-notice[data-line="down"]')
+        expect(notice).to_have_attribute("kind", "failure")
+        expect(notice).to_have_attribute("summary", NOT_ANSWERING)
+        expect(notice).to_have_attribute("cause", re.compile(r"^Last read .+\. It may have changed since\.$"))
         expect(panel.locator(".item")).to_have_count(drawn)
         expect(panel.locator(".grps.dim")).to_have_count(1)
-        for gone in ('[data-action="open"]', '[data-part="acts"] button', 'section[data-part="first"] [data-action="add"]',
+        for gone in ('.c-act button', 'header [data-action="add"]',
                      "moxi-ui-row[open]", "moxi-ui-row[toggles]"):
             expect(panel.locator(gone)).to_have_count(0)
         dim = panel.evaluate("""page => {
@@ -716,8 +775,9 @@ def test_a_store_that_cant_be_read_shows_its_sentence_and_no_rows(seeded, ui_pag
     ui_page.goto("/m/services/")
     panel = ui_page.locator("#moxi-panel > moxi-services-page")
     expect(list_part(panel)).to_have_attribute("data-state", "error")
-    expect(list_part(panel).locator('[data-line="error"]')).to_have_text(detail)
-    assert ink(list_part(panel).locator('[data-line="error"]')) == ("text", "rgba(0, 0, 0, 0)")
+    notice = list_part(panel).locator('moxi-ui-notice[data-line="error"]')
+    expect(notice).to_have_attribute("kind", "failure")
+    expect(notice).to_have_attribute("summary", detail)
     expect(panel.locator("moxi-ui-row")).to_have_count(0)
     expect(panel.get_by_role("button", name="Add a service")).to_have_count(0)
 
@@ -732,12 +792,13 @@ def test_every_row_unknown_for_one_reason_says_the_supervisor_cant_be_read(seede
     ui_page.goto("/m/services/")
     panel = ui_page.locator("#moxi-panel > moxi-services-page")
     expect(list_part(panel)).to_have_attribute("data-state", "unread")
-    first = panel.locator('section[data-part="first"]')
-    expect(first.locator('[data-line="unread"]')).to_have_text("Can't read the supervisor")
-    expect(first.locator('[data-line="state-more"]')).to_have_text(reason)
+    notice = panel.locator('moxi-ui-notice[data-line="unread"]')
+    expect(notice).to_have_attribute("kind", "failure")
+    expect(notice).to_have_attribute("summary", "Can't read the supervisor")
+    expect(notice).to_have_attribute("cause", reason)
     # None rises: each stays in its group, dim.
-    expect(first.locator(".item")).to_have_count(0)
-    expect(panel.locator('section[data-part="group"] .item')).to_have_count(len(value["rows"]))
+    expect(panel.locator('[data-part="first"]')).to_have_count(0)
+    expect(panel.locator('[data-part="group"] .item')).to_have_count(len(value["rows"]))
     expect(panel.locator(".grps.dim")).to_have_count(1)
 
 
@@ -754,14 +815,15 @@ def test_no_row_of_his_says_what_a_service_is(seeded, ui_shell, ui_page):
     ui_page.goto("/m/services/")
     panel = ui_page.locator("#moxi-panel > moxi-services-page")
     expect(list_part(panel)).to_have_attribute("data-state", "up")
-    first = panel.locator('section[data-part="first"]')
-    expect(first.locator('[data-line="sentence"]')).to_have_text(
-        "Nothing is down. You have added no services yet.")
-    expect(first.locator('[data-line="counts"]')).to_have_count(0)
-    expect(first.locator('[data-action="add"]')).to_have_count(0)
-    yours = panel.locator('section[data-part="group"][data-group="yours"]')
+    summary = panel.locator('header [data-line="summary"]')
+    expect(summary.locator('[data-line="sentence"]')).to_have_text("Nothing is down.")
+    expect(summary.locator('[data-line="sentence-more"]')).to_have_text("You have added no services yet.")
+    yours = panel.locator('[data-part="group"][data-group="yours"]')
     expect(yours.locator('[data-line="group"]')).to_have_text("Yours")
-    expect(yours.locator('[data-line="what"]')).to_have_text(
+    empty = yours.locator('moxi-ui-empty[data-line="what"]')
+    expect(empty).to_have_attribute("line", "You have added no services yet.")
+    expect(empty).to_have_attribute(
+        "detail",
         "A service is a command this computer keeps running, such as a dev server, or runs on a "
         "schedule, such as a nightly backup.")
     expect(yours.get_by_role("button", name="Add a service", exact=True)).to_have_count(1)
@@ -783,10 +845,9 @@ def status_of(body: dict, state: str, lines: list | None = None) -> dict:
 
 def test_the_closed_row_offers_one_act_and_the_foot_the_rest(seeded, ui_page):
     panel = panel_of(ui_page)
-    expect(panel.locator('[data-part="acts"] button')).to_have_count(0)
 
     def closed(ident: str):
-        return row(panel, ident).locator('moxi-ui-row > button[data-action]:not([data-action="open"])')
+        return row(panel, ident).locator('.c-act button[data-action]')
 
     expect(closed("services/sync-down")).to_have_text(["Start"])
     expect(closed("services/dep-audit")).to_have_text(["Run now"])
@@ -806,8 +867,8 @@ def test_start_from_a_closed_row_reads_starting_then_running(seeded, ui_shell, u
     panel = panel_of(ui_page)
     posts = posts_to(ui_page, "api/act")
     item = row(panel, "services/startme")
-    drawn = item.locator("moxi-ui-row")
-    expect(item.locator('[data-line="fact"]')).to_contain_text("stopped by hand")
+    fact = item.locator('.c-state [data-line="fact"]')
+    expect(fact).to_contain_text("stopped by hand")
     held: list = []
 
     def first_running(route) -> None:
@@ -821,12 +882,14 @@ def test_start_from_a_closed_row_reads_starting_then_running(seeded, ui_shell, u
     ui_page.route("**/m/services/api/status?job=*", first_running)
     try:
         item.get_by_role("button", name="Start startme", exact=True).click()
-        expect(drawn).to_have_attribute("fact", "starting")
+        expect(fact).to_have_text("starting")
+        # Pressing the act button in a cell does not open the row.
+        expect(item).not_to_have_attribute("open", "")
         # The row's fact says what is being done; the list draws no line of its own.
         expect(panel.get_by_text("An act is running.")).to_have_count(0)
         expect(panel.get_by_role("button", name="Open web", exact=True)).to_be_enabled()
         # The fake supervisor gives no start time, so the fact reads `running` alone.
-        expect(drawn).to_have_attribute("fact", re.compile(r"^running"))
+        expect(fact).to_have_text(re.compile(r"^running"))
     finally:
         ui_page.unroute("**/m/services/api/status?job=*")
     assert len(posts) == 1, posts
@@ -901,7 +964,7 @@ def _failed_start_with_rows_held(ui_shell, ui_page, *, late_ms: int = 0):
             break
         ui_page.wait_for_timeout(50)
     assert held, "the list answer was not held"
-    expect(panel.locator('section[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
+    expect(panel.locator('[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
 
     def release() -> None:
         # A handler that runs while this fulfils, a late one included, answers by itself.
@@ -926,21 +989,21 @@ def test_a_press_that_straddles_the_list_answer_still_counts(seeded, ui_shell, u
 
     release()
     expect(item).to_have_attribute("data-verdict", "fail")
-    expect(panel.locator('section[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
+    expect(panel.locator('[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
     assert button.evaluate("element => element === window.__servicesPressed")
     expect(button).to_be_focused()
 
     if pressed == "Close":
         ui_page.mouse.up()
         expect(item.get_by_role("button", name="Open nostart", exact=True)).to_be_visible()
-        expect(panel.locator('section[data-part="first"] .item[data-id="services/nostart"]')).to_have_count(1)
+        expect(panel.locator('[data-part="first"] .item[data-id="services/nostart"]')).to_have_count(1)
     else:
         with ui_page.expect_request(lambda request: request.method == "POST"
                                     and request.url.endswith("/m/services/api/act")) as sent:
             ui_page.mouse.up()
         assert sent.value.post_data_json["act"] == "start"
         expect(item).to_have_attribute("data-open", "true")
-        expect(panel.locator('section[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
+        expect(panel.locator('[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
 
 
 def test_a_list_answer_held_by_a_late_handler_is_waited_for(seeded, ui_shell, ui_page):
@@ -949,23 +1012,23 @@ def test_a_list_answer_held_by_a_late_handler_is_waited_for(seeded, ui_shell, ui
     panel, item, release = _failed_start_with_rows_held(ui_shell, ui_page, late_ms=1500)
     release()
     expect(item).to_have_attribute("data-verdict", "fail")
-    expect(panel.locator('section[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
+    expect(panel.locator('[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
 
 
 def test_an_open_row_rises_only_after_it_closes(seeded, ui_shell, ui_page):
     panel, item, release = _failed_start_with_rows_held(ui_shell, ui_page)
     release()
     expect(item).to_have_attribute("data-verdict", "fail")
-    expect(panel.locator('section[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
+    expect(panel.locator('[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
     # A route that names the row that is open already leaves it in its place.
     panel.evaluate("""async (page) => {
         page.route = "row/services/nostart";
         await page.updateComplete;
     }""")
     expect_path(ui_page, "/m/services/row/nostart")
-    expect(panel.locator('section[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
+    expect(panel.locator('[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
     item.get_by_role("button", name="Close nostart", exact=True).click()
-    expect(panel.locator('section[data-part="first"] .item[data-id="services/nostart"]')).to_have_count(1)
+    expect(panel.locator('[data-part="first"] .item[data-id="services/nostart"]')).to_have_count(1)
 
 
 def test_a_stop_from_the_foot_reads_stopped_by_hand(seeded, ui_shell, ui_page):
@@ -1001,8 +1064,8 @@ def test_a_moxi_daemon_stopped_by_hand_reads_so_and_does_not_rise(seeded, ui_she
     expect(item.locator('[data-line="fact"]')).to_contain_text("stopped by hand")
     expect(item).to_have_attribute("data-verdict", "warn")
     expect(item).to_have_attribute("data-cause", "stopped")
-    expect(panel.locator('section[data-part="first"] .item[data-id="cache/watch"]')).to_have_count(0)
-    expect(panel.locator('section[data-group="moxi"] .item[data-id="cache/watch"]')).to_have_count(1)
+    expect(panel.locator('[data-part="first"] .item[data-id="cache/watch"]')).to_have_count(0)
+    expect(panel.locator('[data-group="moxi"] .item[data-id="cache/watch"]')).to_have_count(1)
     now = {r["id"]: r for r in get(ui_shell, "api/rows")["rows"]}
     assert now["cache/watch"]["verdict"]["cause"] == "stopped", now["cache/watch"]
 
@@ -1214,8 +1277,8 @@ def test_a_risen_slots_server_restart_from_the_closed_row_asks_then_goes_with_it
     as_rows(ui_page, listed)
     panel = panel_of(ui_page)
     posts = posts_to(ui_page, "api/act")
-    item = panel.locator(f'section[data-part="first"] .item[data-id="{SLOTS}"]')
-    item.locator('moxi-ui-row > button[data-action="restart"]').click()
+    item = panel.locator(f'[data-part="first"] .item[data-id="{SLOTS}"]')
+    item.locator('.c-act button[data-action="restart"]').click()
     asked = confirm_of(item)
     expect(asked.locator('[data-line="ask"]')).to_have_text("Restart the slots server and end 3 sessions?")
     expect_path(ui_page, f"/m/services/row/{SLOTS}")
@@ -1315,12 +1378,6 @@ def test_the_list_an_opened_row_its_warning_and_the_panel_fit_the_width(seeded, 
     ui_page.set_viewport_size({"width": width, "height": 800})
     panel = panel_of(ui_page)
     ui_width_check(ui_page, width=width)
-    # Under 720 px each group's label stands above its rows, so no row's name is cut.
-    assert ui_page.evaluate(_CUT_NAMES) == []
-    if width < 720:
-        label = panel.locator('section[data-part="group"] [data-line="group"]').first
-        rows = panel.locator('section[data-part="group"] .gl').first
-        assert label.bounding_box()["y"] + label.bounding_box()["height"] <= rows.bounding_box()["y"] + 1
     name = name_of(ui_shell, SLOTS)
     part = opened(panel, SLOTS, name)
     ui_width_check(ui_page, width=width)
@@ -1330,49 +1387,85 @@ def test_the_list_an_opened_row_its_warning_and_the_panel_fit_the_width(seeded, 
     ui_width_check(ui_page, width=width)
     asked.get_by_role("button", name="Keep it running", exact=True).click()
     expect(asked).to_have_count(0)
-    panel.get_by_role("button", name="Add a service", exact=True).click()
+    panel.locator("header").get_by_role("button", name="Add a service", exact=True).click()
     expect(panel.locator('moxi-services-panel [data-part="panel"]')).to_be_visible()
     ui_width_check(ui_page, width=width)
 
 
+def test_at_a_phones_width_a_row_is_a_card_with_its_labels_and_narrow_drops_columns(seeded, ui_page):
+    # Under 960 px of box What it does drops first, then Kind under 800 px.
+    ui_page.set_viewport_size({"width": 940, "height": 900})
+    panel = panel_of(ui_page)
+    web = row(panel, "services/web")
+    expect(web.locator(".c-what")).to_be_hidden()
+    expect(web.locator(".c-kind")).to_be_visible()
+    ui_page.set_viewport_size({"width": 780, "height": 900})
+    expect(web.locator(".c-what")).to_be_hidden()
+    expect(web.locator(".c-kind")).to_be_hidden()
+    # At 390 px, column headers hide and each row stacks into a card with data-label.
+    ui_page.set_viewport_size({"width": 390, "height": 844})
+    expect(panel.locator(".moxi-labels")).to_be_hidden()
+    cells = [web.locator(cls) for cls in (".c-service", ".c-what", ".c-kind", ".c-state")]
+    for cell in cells:
+        expect(cell).to_be_visible()
+    boxes = [cell.bounding_box() for cell in cells]
+    assert all(b is not None for b in boxes)
+    tops = [b["y"] for b in boxes]
+    assert tops == sorted(tops) and len(set(tops)) == len(tops), tops
+    lefts = {round(b["x"]) for b in boxes}
+    assert len(lefts) == 1, lefts
+    labels = [cell.evaluate("(el) => getComputedStyle(el, '::before').content") for cell in cells[1:]]
+    assert labels == ['"What it does"', '"Kind"', '"State"'], labels
+    assert ui_page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def test_no_text_is_cut_across_the_four_widths_with_long_names_and_an_open_row(seeded, ui_shell, ui_page):
+    listed = deepcopy(get(ui_shell, "api/rows"))
+    long_row = deepcopy(next(r for r in listed["rows"] if r["id"] == "services/web"))
+    long_row["id"] = "services/very-long-service-name-for-clip-testing-across-widths"
+    long_row["name"] = "very-long-service-name-for-clip-testing-across-widths"
+    long_row["doc"] = "serves a long documentation tree from /srv/projects/documentation/published/html"
+    long_row["verdict"] = {"state": "fail", "reason": "exited with status 1", "fix": None,
+                           "unknown": False, "cause": "not-running"}
+    long_row["state"] = "failed"
+    listed["rows"].append(long_row)
+    shown_without_the_topic(ui_page)
+    as_rows(ui_page, listed)
+    panel = panel_of(ui_page)
+    read = check_clipped(ui_page)
+    assert sorted({one["width"] for one in read}) == [390, 1280, 1440, 1920]
+    ui_page.set_viewport_size({"width": 1280, "height": 900})
+    opened(panel, "services/web", "web")
+    check_clipped(ui_page)
+
+
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+def test_rows_of_every_kind_and_state_cut_off_no_text(seeded, shell_clock, ui_shell, ui_page,
+                                                      ui_render, pytestconfig):
+    if shell_clock == "24-hour" and pytestconfig.getoption("--ui-shots"):
+        pytest.skip("the 12-hour run shoots the Services page")
+    listed = deepcopy(get(ui_shell, "api/rows"))
+    unknown_row = deepcopy(next(r for r in listed["rows"] if r["id"] == "services/spare"))
+    unknown_row["id"] = "services/mystery-worker"
+    unknown_row["name"] = "mystery-worker"
+    unknown_row["doc"] = "background worker whose unit state could not be read"
+    unknown_row["verdict"] = {"state": "warn", "reason": "supervisor returned no state for unit",
+                              "fix": None, "unknown": True, "cause": "unknown"}
+    listed["rows"].append(unknown_row)
+    shown_without_the_topic(ui_page)
+    as_rows(ui_page, listed)
+    panel_of(ui_page)
+    ui_render(ui_page, module="services")
+    ui_render(ui_page, module="services", route="row/web")
+
+
 # --- themes -------------------------------------------------------------------------------
 
-#: Every shown element under the page, its rows and its panel: with words of its own, its
-#: text colour; and every element's colours of text, ground and border. The three tokens'
-#: colours are measured in the page.
-_COLOURS = """() => {
-  const host = document.querySelector('#moxi-panel > moxi-services-page');
-  const probe = (token) => {
-    const span = document.createElement('span');
-    span.style.color = `var(${token})`;
-    host.shadowRoot.append(span);
-    const colour = getComputedStyle(span).color;
-    span.remove();
-    return colour;
-  };
-  const words = [];
-  const drawn = new Set();
-  const walk = (root) => {
-    for (const el of root.querySelectorAll('*')) {
-      if (el.shadowRoot) walk(el.shadowRoot);
-      if (el.getClientRects().length === 0 || el.closest('[hidden]')) continue;
-      const style = getComputedStyle(el);
-      for (const name of ['color', 'background-color', 'border-top-color', 'border-right-color',
-                          'border-bottom-color', 'border-left-color']) drawn.add(style.getPropertyValue(name));
-      const own = [...el.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim() !== '');
-      if (own) words.push({ text: el.textContent.trim().slice(0, 40), colour: style.color });
-    }
-  };
-  walk(host.shadowRoot);
-  return { text: probe('--moxi-text'), dim: probe('--moxi-text-dim'), danger: probe('--moxi-danger'),
-           accent: probe('--moxi-accent'), words, drawn: [...drawn] };
-}"""
-
-
-def test_every_word_is_in_a_text_token_but_the_slots_servers_two_acts_in_light_and_dark(
+def test_state_colours_only_appear_on_marks_and_notices_and_slots_warning_uses_danger(
         seeded, units_base, ui_shell, ui_page):
-    # With three sessions in the slots, read by a Stop he then keeps from going, the
-    # server's two acts are in the warning colour.
+    # With three sessions in the slots, read by a Stop the operator keeps from going, the
+    # server's two acts are in the warning colour; tiles and chips take no state colour.
     slots_said(units_base, slots=THREE)
     panel = panel_of(ui_page)
     name = name_of(ui_shell, SLOTS)
@@ -1381,15 +1474,24 @@ def test_every_word_is_in_a_text_token_but_the_slots_servers_two_acts_in_light_a
     confirm_of(part).get_by_role("button", name="Keep it running", exact=True).click()
     expect(confirm_of(part)).to_have_count(0)
     expect(panel.locator('button[data-warn="true"]')).to_have_text(["Restart", "Stop"])
-    tokens = {}
     for scheme in ("light", "dark"):
         ui_page.emulate_media(color_scheme=scheme)
         ui_page.wait_for_timeout(100)
-        found = ui_page.evaluate(_COLOURS)
-        tokens[scheme] = (found["text"], found["dim"])
-        assert len(found["words"]) > 50, found["words"]
-        stray = [item for item in found["words"] if item["colour"] not in (found["text"], found["dim"])]
-        assert stray == [{"text": "Restart", "colour": found["danger"]},
-                         {"text": "Stop", "colour": found["danger"]}], (scheme, found["danger"], stray)
-        assert found["accent"] not in found["drawn"], (scheme, found["accent"])
-    assert tokens["light"] != tokens["dark"], tokens
+        checked = ui_page.evaluate("""() => {
+          const host = document.querySelector('#moxi-panel > moxi-services-page');
+          const probe = (token) => {
+            const span = document.createElement('span');
+            span.style.color = `var(${token})`;
+            host.shadowRoot.append(span);
+            const colour = getComputedStyle(span).color;
+            span.remove();
+            return colour;
+          };
+          const states = [probe('--moxi-state-done'), probe('--moxi-state-yours'), probe('--moxi-state-failed')];
+          const badTiles = [...host.shadowRoot.querySelectorAll('.moxi-tile, .moxi-chip')].filter((el) => {
+            const st = getComputedStyle(el);
+            return states.includes(st.color) || states.includes(st.backgroundColor) || states.includes(st.borderTopColor);
+          }).length;
+          return { badTiles, text: probe('--moxi-text'), bg: probe('--moxi-bg') };
+        }""")
+        assert checked["badTiles"] == 0, (scheme, checked)

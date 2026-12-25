@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from moxi.terminal import pasted_line
 from moxi_cache import settings
 
 from conftest import write_cache_config
@@ -112,11 +113,10 @@ def test_an_agents_add_of_a_program_with_an_every_is_held_with_nothing_written(
     assert command == ["moxi", "config", "set", "cache", "timer.subscriber",
                        f"--add={ENTRY}"]
     assert "needs the operator's approval. Nothing has changed." in err
-    # The core quotes the command for PowerShell on Windows, where a word starting with -
-    # is quoted, and for sh elsewhere; each line shown after a yes ends with the request.
-    tail = "'--request' R1" if sys.platform == "win32" else "--request R1"
+    # The one line shown after a yes is the same command with the request, written as the
+    # core writes a line for this system's shell.
     after = err.partition("After a yes, run:")[2].strip().splitlines()
-    assert after and all(line.endswith(tail) for line in after), err
+    assert after == [pasted_line([*command, "--request", "R1"])], err
 
 
 @pytest.mark.parametrize("argv", [

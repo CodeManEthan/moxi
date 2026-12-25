@@ -114,7 +114,8 @@ def reads(monkeypatch):
 
     monkeypatch.setattr(log, "read_round", reading)
     monkeypatch.setattr(needs, "log", SimpleNamespace(read_round=need_reading,
-                                                      round_log=log.round_log))
+                                                      round_log=log.round_log,
+                                                      read=log.read))
     return counted
 
 

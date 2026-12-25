@@ -1008,7 +1008,7 @@ read or filed.
 
 What a chat that reads these tools can do with what it read, and what redaction doesn't
 catch, is in the connector's
-[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-notes-v0.1.2/packages/connector/docs/security.md).
+[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-notes-v0.1.3/packages/connector/docs/security.md).
 Read it before you turn the tools on.
 
 ## Install
@@ -1049,4 +1049,4 @@ parses no module's printed output.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-notes-v0.1.2/packages/notes/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-notes-v0.1.3/packages/notes/LICENSE).

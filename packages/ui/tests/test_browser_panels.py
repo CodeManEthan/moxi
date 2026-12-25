@@ -626,19 +626,20 @@ def test_the_desk_column_narrows_beside_options_while_600_px_of_the_page_area_st
     _expect_column(page, named=_DESK)
 
 
-def test_the_frame_draws_its_rule_only_with_no_band_and_no_line_above_it(desk_shell, ui_contexts):
+def test_the_frame_draws_no_rule_of_its_own_and_starts_on_the_line_above_it(desk_shell, ui_contexts):
     page = ui_contexts(desk_shell, viewport={"width": 1440, "height": 900}).pages[0]
     _open(page, 1440)
     _seed(page, 0)
     body, band = page.locator(".moxi-body"), page.locator("#moxi-pages")
     expect(band).to_be_visible()
     expect(body).to_have_css("border-top-width", "0px")
+    # With the band hidden the top line's own edge is the one above the frame.
     press(page.locator("#moxi-pages-button"))
     expect(band).to_be_hidden()
-    expect(body).to_have_css("border-top-width", "1px")
+    expect(body).to_have_css("border-top-width", "0px")
     line, frame = page.locator(".moxi-top").bounding_box(), body.bounding_box()
     assert line is not None and frame is not None
-    _near(frame["y"] - (line["y"] + line["height"]), 12, "room under the top line")
+    _near(frame["y"], line["y"] + line["height"], "the frame's top")
     page.evaluate("""() => { const line = document.querySelector("#moxi-review");
       line.textContent = "One line more"; line.hidden = false; }""")
     expect(body).to_have_css("border-top-width", "0px")
@@ -688,6 +689,33 @@ def test_the_open_sides_and_the_strips_clip_nothing(ui_page, ui_clip_check):
     expect(ui_page.locator("#moxi-side-left")).to_have_attribute("data-pose", "docked")
     expect(ui_page.locator("#moxi-side-right")).to_have_attribute("data-pose", "docked")
     ui_clip_check(ui_page)
+
+
+def test_a_side_lying_over_the_page_starts_under_the_top_line_and_each_line_shown_above(ui_page):
+    _open(ui_page, 1024)
+    _seed(ui_page, 0)
+    press(_needs(ui_page))
+    side = ui_page.locator("#moxi-side-right")
+    expect(side).to_have_attribute("data-pose", "over")
+
+    def starts_under(what: str) -> None:
+        # The side's top follows the frame's, which follows the lines above it.
+        frame = ui_page.locator(".moxi-body").bounding_box()
+        top = ui_page.locator(".moxi-top").bounding_box()
+        assert frame["y"] >= top["y"] + top["height"] - 0.5, what
+        ui_page.wait_for_function(
+            "() => Math.abs(document.getElementById('moxi-side-right').getBoundingClientRect().top"
+            " - document.querySelector('.moxi-body').getBoundingClientRect().top) < 0.5", timeout=5_000)
+        # One edge between the side and what is above it: the side draws no top edge.
+        assert side.evaluate("el => getComputedStyle(el).borderTopWidth") == "0px", what
+
+    starts_under("with the band")
+    ui_page.evaluate("""() => { const line = document.getElementById("moxi-band");
+      line.hidden = false; line.textContent = "Message"; }""")
+    starts_under("with a line under the band")
+    ui_page.locator("#moxi-pages-button").click()
+    expect(ui_page.locator("#moxi-pages")).to_be_hidden()
+    starts_under("with the band hidden")
 
 
 # --- a module's right section: the tiles over one feed -----------------------------------

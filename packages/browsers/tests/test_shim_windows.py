@@ -236,10 +236,12 @@ def test_the_program_gets_the_env_of_the_command(lab, tmp_path):
     assert through == {key: value for key, value in plain.items() if key != setting}
 
 
+#: Loads the shim by a call: a `-c` text with an import statement of a Moxi package is one
+#: of Moxi's own programs, which looks programs up on PATH alone from its start.
 _LOOKUP = r"""
-import ctypes, json, os, shutil
+import ctypes, importlib, json, os, shutil
 before = shutil.which("madeupprog")
-from moxi_browsers import shim
+shim = importlib.import_module("moxi_browsers.shim")
 shim._path_alone()
 held = ctypes.create_unicode_buffer(64)
 ctypes.windll.kernel32.GetEnvironmentVariableW(shim._PATH_ALONE, held, 64)
