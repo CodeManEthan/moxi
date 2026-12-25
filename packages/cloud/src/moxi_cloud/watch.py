@@ -423,6 +423,7 @@ def _work_trees(path: str) -> list[str]:
 #   looked_at, look_why the last look that counted, and why the latest one didn't
 #   unmerged, not_carried, ignored, left_lock, no_log   what the last look that counted met
 #   refused             the notes whose older text or missing file had no proof
+#   left_out            those of them the tree has no copy of
 #   changing            the notes written while they were read, at every look since when
 #   listed              a catalogue the session had listed the clone's export
 #   push_error, push_error_since, pushed_tip, default_asked, reason
@@ -521,12 +522,12 @@ def _look(env, state: dict, info: dict, default_ref: str) -> None:
         info["waiting"] = {}
     changing = info.get("changing") or {}
     info["changing"] = {note: changing.get(note, time.time()) for note in look.changing}
+    refused = sorted(note for note, text in memory.refused.items()
+                     if (note in after if text is None else home.holder(note, text) is None))
     info.update(memory=dict(memory.__dict__), looked_at=time.time(),
                 unmerged=list(look.unmerged), not_carried=list(look.not_carried),
-                ignored=list(look.ignored),
-                refused=sorted(note for note, text in memory.refused.items()
-                               if (note in after if text is None
-                                   else home.holder(note, text) is None)),
+                ignored=list(look.ignored), refused=refused,
+                left_out=[note for note in refused if not home.family(note)],
                 left_lock=look.left_lock, no_log=not look.has_log)
     info.pop("look_why", None)
     _write_state(env, state)
@@ -1139,20 +1140,23 @@ def _of_clone(info: dict) -> list[Said]:
         out.append(Said(f"{path}: git keeps no log of HEAD there, so a note you delete stays "
                         "in what is saved", warns=True))
     if info.get("unmerged"):
-        out.append(Said(f"{path}: waiting until git's conflict markers are gone: "
+        out.append(Said(f"{path}: waiting until the conflict in it is settled: "
                         f"{_names(info['unmerged'])}", warns=True))
     if info.get("not_carried"):
-        out.append(Said(f"{path}: never saved, as only plain files are: "
+        out.append(Said(f"{path}: what stands there isn't saved, as only plain files are: "
                         f"{_names(info['not_carried'])}", warns=True))
-    if info.get("refused"):
+    left_out = info.get("left_out") or []
+    if stays := [note for note in info.get("refused") or () if note not in left_out]:
         out.append(Said(f"{path}: has an older text or no file there, which git may have "
-                        "brought, so what was saved before stays: "
-                        f"{_names(info['refused'])}"))
+                        f"brought, so what was saved before stays: {_names(stays)}"))
+    if left_out:
+        out.append(Said(f"{path}: has an older text there, which git may have brought, and "
+                        f"nothing of the note is in what is saved: {_names(left_out)}"))
     if info.get("ignored"):
         out.append(Said(f"{path}: not saved, as git is told to ignore it there: "
                         f"{_names(info['ignored'])}"))
-    out += [Said(f"{path}: {copy} is a second copy of {notesedits.copied_from(copy)}, made "
-                 "from another text of it")
+    out += [Said(f"{path}: {copy} is a second copy of {notesedits.copied_from(copy)}, kept "
+                 "under a name of its own")
             for copy in (info.get("memory") or {}).get("made") or ()]
     if not info.get("listed"):
         out.append(Said(f"{info['name']}: pulled by its repo; it comes home only where a "

@@ -813,7 +813,7 @@ def nested_repository(tmp_path, bare, clone):
     git("init", "-q", str(clone / "notes" / "inner"), cwd=clone)
     git("commit", "-q", "--allow-empty", "-m", "inner", cwd=clone / "notes" / "inner")
     passes(clone)
-    return f"{clone}: never saved, as only plain files are: notes/inner"
+    return f"{clone}: what stands there isn't saved, as only plain files are: notes/inner"
 
 
 def conflict(tmp_path, bare, clone):
@@ -826,7 +826,7 @@ def conflict(tmp_path, bare, clone):
     subprocess.run(["git", *IDENTITY, "merge", "-q", "claude/x"], cwd=clone,
                    capture_output=True)
     passes(clone)
-    return f"{clone}: waiting until git's conflict markers are gone: notes/a.md"
+    return f"{clone}: waiting until the conflict in it is settled: notes/a.md"
 
 
 def unknown_default(tmp_path, bare, clone):
@@ -1218,6 +1218,26 @@ def test_the_row_names_what_stays_out_and_does_not_warn(tmp_path, clock, said):
                  "not saved, as git is told to ignore it there: notes/private.md"):
         assert any(line in one for one in lines)
     assert "notes/private.md" not in on_remote(bare)
+
+
+def test_the_row_says_when_nothing_of_a_note_is_saved(tmp_path, clock, said):
+    bare, clone = export(tmp_path, more=("b.md",))
+    git("branch", "older", cwd=clone)
+    write(clone, "a.md", "newer\n")
+    (clone / "notes" / "b.md").unlink()
+    commit(clone)
+    passes(clone)
+    git("checkout", "-q", "older", cwd=clone)
+    passes(clone)
+    state, lines = said()
+    assert state == "ok"
+    for line in ("so what was saved before stays: notes/a.md",
+                 "nothing of the note is in what is saved: notes/b.md"):
+        assert [one for one in lines if one.endswith(line)]
+    assert held_texts(bare) == {branches(bare)[0]: {"a.md": "newer"}}
+    git("checkout", "-q", "main", cwd=clone)
+    passes(clone)
+    assert not any("in what is saved" in line or "before stays" in line for line in said()[1])
 
 
 def test_nothing_is_committed_when_secrets_cannot_be_loaded(tmp_path, monkeypatch):
