@@ -13,7 +13,8 @@
 // project, where each works, its state and when it last started, Start or Open, and Edit on
 // a seat; a row with a twin says where its settings come from. The 200 names only the
 // launch log knows that were last started come first, then `Show more`. The helpers (child
-// presets) are listed at its foot. `#agents` opens it.
+// presets) are listed at its foot. `#agents` opens it, and `#agents?project=<key>` opens
+// it filtered to one project.
 //
 // New agent asks for a name and where it works: no set place, or one of the user's projects
 // when projects is installed, and says in plain words what that means. It saves a seat
@@ -28,6 +29,7 @@ import type { PropertyValues } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { api, gateway, navigate, setAddress, subscribe, times } from "/m/ui/client.js";
 
+import { parseAgentsAddress, worksInProject } from "./agents-address.ts";
 import {
   actOf, allLabel, editable, editOf, FILTERS, filtered, fitting, helpersOf, markOf, nameProblem, newAgentBody, ordered,
   parseAgents, placeWords, projectChoices, rowReport, stateWord, twinLines, whereWords,
@@ -36,8 +38,6 @@ import type { Act, Agent, Agents, Fact, Filter, Helper, ProjectChoice } from "./
 import { go } from "./go.ts";
 
 const TAG = "moxi-launcher-agents";
-/** The address that opens All agents. */
-const ALL_ADDRESS = "#agents";
 /** The least time between two reads of `/api/agents`. */
 const READ_MS = 5_000;
 /** A tile's width and the gap between tiles, in px. */
@@ -106,6 +106,7 @@ export class LauncherAgents extends LitElement {
       border: 1px solid var(--moxi-border); border-radius: 4px; background: var(--moxi-bg); color: var(--moxi-text); }
     .problem { color: var(--moxi-error); font-size: 13px; margin: 6px 0; }
     .tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+    .scope { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; color: var(--moxi-text-dim); }
     .filters { display: inline-flex; flex-wrap: wrap; gap: 6px; }
     .filters .bt[aria-pressed="true"] { border-color: var(--moxi-text-dim); background: var(--moxi-selected-soft);
                                         font-weight: 600; }
@@ -133,6 +134,7 @@ export class LauncherAgents extends LitElement {
     width: { state: true },
     tail: { state: true },
     all: { state: true },
+    project: { state: true },
     filter: { state: true },
     query: { state: true },
     form: { state: true },
@@ -148,6 +150,7 @@ export class LauncherAgents extends LitElement {
   width = 0;
   tail = 0;
   all = false;
+  project: string | null = null;
   filter: Filter = "all";
   query = "";
   form: NewForm | null = null;
@@ -163,7 +166,10 @@ export class LauncherAgents extends LitElement {
     if (document.visibilityState === "visible") this.#soon();
   };
   #addressed = (): void => {
-    if (location.hash === ALL_ADDRESS) this.#openAll();
+    const address = parseAgentsAddress(location.hash);
+    if (address === null) return;
+    this.project = address.project;
+    this.#openAll();
   };
 
   connectedCallback(): void {
@@ -244,8 +250,13 @@ export class LauncherAgents extends LitElement {
   }
 
   #toggleAll(): void {
-    if (this.all) this.all = false;
-    else this.#openAll();
+    if (this.all) {
+      this.all = false;
+      this.project = null;
+    } else {
+      this.project = null;
+      this.#openAll();
+    }
   }
 
   #more(): void {
@@ -380,7 +391,9 @@ export class LauncherAgents extends LitElement {
   }
 
   #allView(value: Agents, agents: Agent[], facts: Record<string, Fact>) {
-    const rows = filtered(agents, this.filter, this.query);
+    const scoped = this.project === null ? agents
+      : agents.filter((agent) => worksInProject(agent, this.project as string));
+    const rows = filtered(scoped, this.filter, this.query);
     return html`<section class="all" aria-label="All agents">
       <h3>All agents</h3>
       <div class="tools">
@@ -389,6 +402,9 @@ export class LauncherAgents extends LitElement {
         <span class="filters" role="group" aria-label="Show">${FILTERS.map((one) => html`<button type="button" class="bt"
           aria-pressed=${this.filter === one.key ? "true" : "false"}
           @click=${() => { this.filter = one.key; }}>${one.label}</button>`)}</span>
+        ${this.project === null ? nothing : html`<span class="scope" data-project-filter=${this.project}>In ${this.project}
+          <button type="button" class="linky" data-clear-project
+            @click=${() => { this.project = null; }}>Show all</button></span>`}
       </div>
       ${rows.length === 0 ? html`<p class="quiet">No agent matches.</p>` : html`<table class="agents" role="table">
         <thead><tr><th>Name</th><th>Works in</th><th>Now</th><th>Last started</th><th></th></tr></thead>

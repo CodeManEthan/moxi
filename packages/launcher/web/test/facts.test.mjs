@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { agentsAddress, ALL_ADDRESS, parseAgentsAddress, worksInProject } from "../src/agents-address.ts";
+import { parseAgents } from "../src/agents-model.ts";
 import {
-  ACTIVITY, agentsOf, claimOf, clip, epochOf, factsReport, lastClause, LINES_MAX, nameLine, nameUp, NO_PRESET, ORDER,
-  parseGiven, presetClause, runningWhere, sessionLine, sessionsSection, staysLine, TEXT_MAX_CHARS, upOnly,
-  VERSION,
+  ACTIVITY, agentLine, AGENTS_HERE, agentsHereSection, agentsOf, ALL_AGENTS, claimOf, clip, epochOf, factsReport,
+  lastClause, LINES_MAX, nameLine, nameUp, NO_AGENTS_HERE, NO_PRESET, ORDER, parseGiven, presetClause, runningWhere,
+  sessionLine, sessionsSection, staysLine, TEXT_MAX_CHARS, upOnly, VERSION,
 } from "../src/facts-model.ts";
 import { parseLast } from "../src/fill-model.ts";
 import { parseName } from "../src/name-model.ts";
@@ -52,6 +54,15 @@ const named = (data) => parseName({ state: "up", detail: null, template: "<proje
 const OWN = named({ name: "kestrel-web-sonnet-Nov-19 20:00", from: "project", project: "kestrel-web" });
 const GLOBAL = named({ name: "kestrel-web-opus-Nov-19 20:00", from: "global", project: null });
 
+const agent = (name, more = {}) => ({
+  name, settings: "seat", sources: ["seat"], seat: name, seats: [name], presets: [], project_key: null, cwd: null,
+  works: null, folder_missing: false, harness: "claude", running: 0, open: null, session: null, last_started: null,
+  last_request: null, ...more,
+});
+const agents = (list, state = "up") =>
+  parseAgents({ state, detail: state === "up" ? null : "x", agents: list, total: list.length, more: 0, projects: true,
+                unread: null });
+
 /** Every read good: two running in kestrel-web (one the lead's in slot 4), one in atlas-api. */
 const reads = (over = {}) => ({
   running: running([
@@ -62,7 +73,14 @@ const reads = (over = {}) => ({
     entry("r3", "atlas-api", { activity: { at: local(19, 9), by: "you", text: null } }),
     entry("r4", null),
   ]),
-  presets: presets([KESTREL]), last: last(local(18, 45)), name: OWN, ...over,
+  presets: presets([KESTREL]), last: last(local(18, 45)), name: OWN,
+  agents: agents([
+    agent("builder-2", { project_key: "kestrel-web", works: "project", running: 1, open: "r1",
+                         session: "claude/r1-sid", last_started: local(18, 0) }),
+    agent("reviewer", { project_key: "kestrel-web", works: "project", last_started: local(17, 0) }),
+    agent("builder-1", { project_key: "atlas-api", works: "project", running: 1, open: "r3",
+                         session: "claude/r3-sid", last_started: local(19, 0) }),
+  ]), ...over,
 });
 const report = (over = {}, open = "kestrel-web") => factsReport(reads(over), GIVEN, open, WHEN);
 const kestrel = (over = {}, open = "kestrel-web") => report(over, open).projects["kestrel-web"];
@@ -262,13 +280,87 @@ test("sections, agents and stays are the opened project's only", () => {
   const found = report();
   assert.equal(found.projects["atlas-api"].sections, undefined);
   assert.equal(found.projects["atlas-api"].agents, undefined);
-  assert.deepEqual(found.projects["kestrel-web"].sections.map((row) => row.label), ["Launch", "Sessions"]);
+  assert.deepEqual(found.projects["kestrel-web"].sections.map((row) => row.label), ["Agents here", "Launch", "Sessions"]);
 });
 
-test("an opened project with nothing running gets its Launch row and nothing of running", () => {
+test("an opened project with nothing running gets its Agents here and Launch rows and nothing of running", () => {
   const found = factsReport(reads({ running: running([]) }), GIVEN, "atlas-api", WHEN).projects["atlas-api"];
   assert.deepEqual(Object.keys(found), ["sections"]);
-  assert.deepEqual(found.sections.map((row) => row.label), ["Launch"]);
+  assert.deepEqual(found.sections.map((row) => row.label), ["Agents here", "Launch"]);
+});
+
+// -- the Agents here row and project filter address --------------------------------------------
+
+test("Agents here lists agents that work in the project in All agents' order with their state and filtered link", () => {
+  const row = section(kestrel(), AGENTS_HERE);
+  assert.deepEqual(row.lines.map(texts), [["builder-2", "running"], ["reviewer", "not running"]]);
+  assert.deepEqual(row.link, { text: ALL_AGENTS, module: "ui", route: "#agents?project=kestrel-web" });
+  // Lines carry no claims and no runs so they never collide with Sessions' turn join.
+  for (const line of row.lines) {
+    assert.equal(line.claims, undefined);
+    assert.equal(line.runs, undefined);
+  }
+});
+
+test("Agents here uses stateWord for folder missing, multiple running, running and not running", () => {
+  const list = agents([
+    agent("missing", { project_key: "kestrel-web", works: "project", folder_missing: true }),
+    agent("two", { project_key: "kestrel-web", works: "project", running: 2, last_started: local(19, 0) }),
+    agent("one", { project_key: "kestrel-web", works: "project", running: 1, last_started: local(18, 0) }),
+    agent("idle", { project_key: "kestrel-web", works: "project", last_started: local(17, 0) }),
+    agent("preset-twin", { project_key: "atlas-api", works: "project",
+                           presets: [{ name: "kestrel-crew", project: "kestrel-web" }],
+                           last_started: local(16, 0) }),
+  ]);
+  const row = agentsHereSection(list, "kestrel-web");
+  assert.deepEqual(row.lines.map(texts), [
+    ["two", "2 running"], ["one", "running"], ["idle", "not running"],
+    ["preset-twin", "not running"], ["missing", "folder missing"],
+  ]);
+  assert.equal(agentLine(agent("a".repeat(250))).parts[0].text.length, TEXT_MAX_CHARS);
+});
+
+test("Agents here with no agent in the project says so with no link", () => {
+  const row = agentsHereSection(agents([agent("builder-1", { project_key: "atlas-api", works: "project" })]),
+                                "kestrel-web");
+  assert.deepEqual(row, { label: AGENTS_HERE, lines: [{ parts: [{ text: NO_AGENTS_HERE }] }] });
+  assert.equal(row.link, undefined);
+});
+
+test("Agents here keeps at most six lines: six as given, and past six the first five plus how many more", () => {
+  const six = agents(Array.from({ length: 6 }, (_, n) => agent(`a${n}`, { project_key: "kestrel-web", works: "project",
+                                                                          last_started: local(18, 50 - n) })));
+  assert.equal(agentsHereSection(six, "kestrel-web").lines.length, LINES_MAX);
+  assert.deepEqual(agentsHereSection(six, "kestrel-web").lines.map(texts)[5], ["a5", "not running"]);
+  const eight = agents(Array.from({ length: 8 }, (_, n) => agent(`a${n}`, { project_key: "kestrel-web", works: "project",
+                                                                            last_started: local(18, 50 - n) })));
+  const capped = agentsHereSection(eight, "kestrel-web");
+  assert.equal(capped.lines.length, LINES_MAX);
+  assert.deepEqual(capped.lines.map(texts), [
+    ["a0", "not running"], ["a1", "not running"], ["a2", "not running"],
+    ["a3", "not running"], ["a4", "not running"], ["3 more"],
+  ]);
+  assert.deepEqual(capped.link, { text: ALL_AGENTS, module: "ui", route: "#agents?project=kestrel-web" });
+});
+
+test("All agents' address carries odd project keys whole and an unknown project matches no agent", () => {
+  assert.equal(agentsAddress(), ALL_ADDRESS);
+  assert.equal(agentsAddress(null), ALL_ADDRESS);
+  assert.deepEqual(parseAgentsAddress("#agents"), { project: null });
+  assert.equal(parseAgentsAddress("#launches"), null);
+  assert.equal(parseAgentsAddress(""), null);
+  for (const key of ["Beta_1.2", "delta.web", "a+b&c=d"]) {
+    const hash = agentsAddress(key);
+    assert.deepEqual(parseAgentsAddress(hash), { project: key }, key);
+    const hit = agent("one", { project_key: key, works: "project" });
+    const other = agent("two", { project_key: "other", works: "project" });
+    assert.equal(worksInProject(hit, key), true, key);
+    assert.equal(worksInProject(hit, key.toLowerCase()), true, key);
+    assert.equal(worksInProject(other, key), false, key);
+    assert.equal(worksInProject(hit, "no-such-project"), false, key);
+  }
+  assert.deepEqual(parseAgentsAddress("#agents?project=no-such-project"), { project: "no-such-project" });
+  assert.equal(worksInProject(agent("one", { project_key: "kestrel-web" }), ""), false);
 });
 
 // -- each route failing in turn ----------------------------------------------------------------
@@ -279,8 +371,15 @@ test("`/api/running` failing drops `at`, the count, agents, the Sessions lines, 
   assert.deepEqual(Object.keys(found.projects), ["kestrel-web"]);
   const facts = found.projects["kestrel-web"];
   assert.deepEqual(Object.keys(facts), ["sections"]);
-  assert.deepEqual(facts.sections.map((row) => row.label), ["Launch"]);
+  assert.deepEqual(facts.sections.map((row) => row.label), ["Agents here", "Launch"]);
   assert.equal(section(facts, "Launch").lines.length, 2);
+});
+
+test("`/api/agents` failing drops Agents here, and only it", () => {
+  const facts = kestrel({ agents: null });
+  assert.equal(section(facts, AGENTS_HERE), undefined);
+  assert.deepEqual(facts.sections.map((row) => row.label), ["Launch", "Sessions"]);
+  assert.deepEqual(facts.agents, kestrel().agents);
 });
 
 test("`/api/running` failing with nothing opened reports null", () => {
@@ -310,14 +409,14 @@ test("`/api/name` failing drops the Launch row's second line, and only it", () =
 
 test("the Launch row is absent with neither of its lines", () => {
   const facts = kestrel({ presets: null, last: null, name: null });
-  assert.deepEqual(facts.sections.map((row) => row.label), ["Sessions"]);
-  const nothing = factsReport(reads({ running: running([]), presets: null, last: null, name: null }), GIVEN,
-                              "kestrel-web", WHEN);
+  assert.deepEqual(facts.sections.map((row) => row.label), ["Agents here", "Sessions"]);
+  const nothing = factsReport(reads({ running: running([]), presets: null, last: null, name: null, agents: null }),
+                              GIVEN, "kestrel-web", WHEN);
   assert.deepEqual(nothing.projects, { "kestrel-web": {} });
 });
 
 test("every route failing reports null", () => {
-  assert.equal(report({ running: null, presets: null, last: null, name: null }), null);
+  assert.equal(report({ running: null, presets: null, last: null, name: null, agents: null }), null);
 });
 
 // -- the module's judgment ----------------------------------------------------------------------

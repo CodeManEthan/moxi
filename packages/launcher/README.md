@@ -5125,6 +5125,8 @@ its session, `not running` or `folder missing`), with `Open` (its newest launch,
 `All N agents`, or `#agents` (`/m/ui/#agents`), opens All agents in place: search, the
 filters All, Running, Own folder and In a project, a row per agent with where its settings
 come from when two sources hold its name, and the helpers (child presets) at its foot.
+`#agents?project=<key>` opens it on the agents that work in that project only, with
+`In <key>` and `Show all` beside the filters; a key no agent works in shows none.
 `New agent` saves a seat preset under the name, its comms name the same, in one of your
 projects or with no set place. The row reads `GET /api/agents` when it is placed, when the
 page is shown again and on the `launches` topic, at most once in 5 seconds; on a launch
@@ -5153,6 +5155,12 @@ shows:
 - in `Agents`, after its lead, where the lead runs (`running now in slot 4`), when a
   launch under the lead's name runs there. The launcher knows only its own launches, so it
   says nothing of an agent with none: that agent may still run somewhere else.
+- `Agents here`: each agent from `/api/agents` that works in the project (its place is
+  the project, or one of the project's presets starts it) with All agents' state word
+  (`running`, `2 running`, `not running` or `folder missing`; the page has no session
+  words from Home's facts), in All agents' order, at most six lines: past six, the first
+  five and `<n> more`. Its link, `All agents`, opens `/m/ui/#agents?project=<key>`, where
+  Open and Start are. When no agent works there it says `no agents work here` with no link.
 - `Launch`: the project presets that name the project, by name, in the order Home's
   Project palette lists them (`presets atlas-api, atlas-api-review`; `preset atlas-api`
   for one), or `no preset`. None of them is what a launch there applies: a preset applies
@@ -5171,12 +5179,12 @@ shows:
 
 The component reads only the launcher's own routes: `/api/running` when it is placed, on
 the launcher's `running` topic and every 30 seconds; `/api/presets` when it is placed
-and every 30 seconds; and, for the opened project, `/api/last` and `/api/name` when it
-opens and every 30 seconds. While the page is hidden it reads nothing. A read that fails
-drops only what it fed, until the next one works: the presets failing drops the preset
-clause. A time that can't be read is left out, never guessed. The project's
-`last active` time comes from the sessions running there, so without sessions the
-launcher gives the row no time.
+and every 30 seconds; and, for the opened project, `/api/last`, `/api/name` and
+`/api/agents` when it opens and every 30 seconds. While the page is hidden it reads
+nothing. A read that fails drops only what it fed, until the next one works: the presets
+failing drops the preset clause. A time that can't be read is left out, never guessed.
+The project's `last active` time comes from the sessions running there, so without
+sessions the launcher gives the row no time.
 
 A launch from the box runs with the shell's environment, so its harness
 must be on the shell's `PATH`; the preview says which `PATH` it searched when it isn't.
