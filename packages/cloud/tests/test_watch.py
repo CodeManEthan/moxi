@@ -246,6 +246,23 @@ def test_the_loop_keeps_saving_across_a_restart(tmp_path, loop):
     assert branches(bare) == [watch.BRANCH_PREFIX + row(first, clone)["id"]]
 
 
+def test_the_loop_keeps_saving_when_the_folder_it_was_started_in_is_removed(tmp_path, loop):
+    bare, clone = export(tmp_path)
+
+    def made_again():
+        remove_clone(clone)
+        git("clone", "-q", str(bare), str(clone), cwd=tmp_path)
+        write(clone, "two.md")
+
+    # The third note is left to the last pass.
+    state = loop(clone, {2: lambda: write(clone, "one.md"), 32: made_again,
+                         70: lambda: write(clone, "three.md")}, stop_s=71)
+    assert "last_error" not in state
+    assert sorted(sorted(texts) for texts in held_texts(bare).values()) == [
+        ["a.md", "one.md"], ["a.md", "three.md", "two.md"]]
+    assert os.path.samefile(os.getcwd(), clone)
+
+
 def test_a_failed_push_is_tried_again_once_the_minute_is_over(tmp_path, clock, monkeypatch):
     bare, clone = export(tmp_path)
     monkeypatch.setattr(watch, "watcher_running", lambda env=None: True)

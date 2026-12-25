@@ -369,7 +369,7 @@ def test_shutdown_pass_without_an_alarm_runs_once_and_swallows_a_fault(monkeypat
 
     monkeypatch.setattr(watch, "one_pass", fail)
     watch._stop_pass({}, "test")
-    assert calls == [(({},), {"starter": "test", "last": True})]
+    assert calls == [(({},), {"cwd": None, "starter": "test", "last": True})]
 
 
 def test_a_discovery_fault_is_recorded_and_the_loop_reaches_shutdown(monkeypatch,
@@ -380,7 +380,7 @@ def test_a_discovery_fault_is_recorded_and_the_loop_reaches_shutdown(monkeypatch
                         lambda sig, fn: handlers.setdefault(sig, fn))
     monkeypatch.setattr(watch, "one_pass",
                         lambda env=None, **kwargs: (_ for _ in ()).throw(RuntimeError("broken")))
-    monkeypatch.setattr(watch, "_stop_pass", lambda env, starter: None)
+    monkeypatch.setattr(watch, "_stop_pass", lambda env, starter, cwd: None)
     monkeypatch.setattr(watch.time, "sleep",
                         lambda seconds: handlers[watch.signal.SIGTERM]())
     assert watch.run_loop(env, starter="test") == 0
@@ -402,7 +402,7 @@ def test_the_watcher_uses_only_posix_names_the_system_has(monkeypatch, tmp_path)
     monkeypatch.setattr(watch, "one_pass",
                         lambda env=None, **kwargs: (_ for _ in ()).throw(RuntimeError("broken")))
     monkeypatch.setattr(watch, "_stop_pass",
-                        lambda env, starter: stopped.append(starter))
+                        lambda env, starter, cwd: stopped.append(starter))
     monkeypatch.setattr(watch.time, "sleep",
                         lambda seconds: handlers[watch.signal.SIGTERM]())
     assert watch.run_loop(env, starter="test") == 0

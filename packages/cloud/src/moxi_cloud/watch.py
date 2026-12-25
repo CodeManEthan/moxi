@@ -23,6 +23,7 @@ ends at the same notes.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import hashlib
 import json
@@ -885,7 +886,7 @@ def _may_hold_up(state: dict, kind: str, key: str) -> tuple[bool, bool, bool]:
             _recorded_default(info.get("path", ".")) is None, "push_error" in info)
 
 
-def _stop_pass(env, starter: str) -> None:
+def _stop_pass(env, starter: str, cwd: str | None = None) -> None:
     """The last pass: every clone committed and every waiting push tried once, ended
     after `STOP_PASS_TIMEOUT_S` where the system has an alarm."""
     def expired(*_):
@@ -895,7 +896,7 @@ def _stop_pass(env, starter: str) -> None:
         previous = signal.signal(signal.SIGALRM, expired)
         signal.setitimer(signal.ITIMER_REAL, STOP_PASS_TIMEOUT_S)
         try:
-            one_pass(env, starter=starter, last=True)
+            one_pass(env, cwd=cwd, starter=starter, last=True)
         except (Exception, _StopPassExpired):  # noqa: BLE001 -- shutdown keeps ending
             pass
         finally:
@@ -903,7 +904,7 @@ def _stop_pass(env, starter: str) -> None:
             signal.signal(signal.SIGALRM, previous)
         return
     try:
-        one_pass(env, starter=starter, last=True)
+        one_pass(env, cwd=cwd, starter=starter, last=True)
     except Exception:  # noqa: BLE001 -- shutdown keeps ending
         pass
 
@@ -928,6 +929,11 @@ def run_loop(env=None, starter: str = "script") -> int:
         except (ValueError, OSError):
             pass
     def locked_loop() -> int:
+        # The session may remove the folder the watcher was started in, and Windows removes
+        # none a process stands in. A home given as a relative path is read from that folder.
+        start_dir = os.getcwd()
+        if lock.is_absolute():
+            os.chdir(lock.parent)
         try:
             state = read_state(env)
             state["started_by"] = starter
@@ -936,7 +942,7 @@ def run_loop(env=None, starter: str = "script") -> int:
             _write_pid(env)
             while not stop["flag"]:
                 try:
-                    one_pass(env, settle=True, starter=starter)
+                    one_pass(env, cwd=start_dir, settle=True, starter=starter)
                     state = read_state(env)
                     state.pop("last_error", None)
                     _write_state(env, state)
@@ -948,10 +954,12 @@ def run_loop(env=None, starter: str = "script") -> int:
                     if stop["flag"]:
                         break
                     time.sleep(1)
-            _stop_pass(env, starter)
+            _stop_pass(env, starter, start_dir)
             return 0
         finally:
             _clear_pid(env)
+            with contextlib.suppress(OSError):
+                os.chdir(start_dir)
 
     try:
         with files.lock(lock, timeout_s=0):
