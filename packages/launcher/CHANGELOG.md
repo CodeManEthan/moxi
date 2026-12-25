@@ -20,31 +20,6 @@
   and leaves none of the three when one fails (`GET /api/agents-dir`,
   `POST /api/new-agent`). While the agents folder can't be used the form says why, with
   `Open Settings`. Needs the moxi-projects released with it (interface 4).
-
-## 0.1.6 (2026-12-24)
-
-- One job that faults no longer stops the run queue: the tick keeps the fault on that job,
-  under the name of the part of the work it was raised in, and goes on with the rest. The
-  README names the parts ("A fault in a tick"). A job whose holds can't be read is passed
-  over. A store that can't be used ends the pass, and a launch it stops leaves its job
-  `launching` where it ended `failed`; the store's refusals of one request end or hold that
-  job as before.
-- A job that faults three ticks in a row at a part another job finished is put aside: held
-  with reason `put aside: <words>`, and its notify name gets one notice with the error and
-  `moxi launcher queue release ID`. A launching or running job keeps its state and is told
-  once. The count is the job's `faults` settings key, which `queue show` prints, `queue
-  release` clears and a `queue add --again` copy leaves behind. The held-job reminder says
-  "put aside" for such a job, with the release command. A tick in which the job only
-  waited doesn't end its count.
-- A fault that isn't one job's own (no other job finished that part, another job faulted
-  there too or is put aside for it, or the step belongs to no job) fails the tick instead,
-  so at most one job is put aside or told for a part at a time. The tick's other steps still
-  run; with the rotation unreadable, command jobs still start. A failed tick prints `this
-  tick failed at <step>: <words>`, with the ids of three jobs at most, and
-  `queue-tick.json` reads `raised` with `step`, `words`, `launched`, `launched_in_row`,
-  `since` and `failed_passes`, the ticks in a row that failed. **Such a tick now exits 0
-  while `watch.queue_stop` is on, since the watch tells it, where it exited non-zero;**
-  with it off it exits 1. A tick that can't run its pass at all still ends non-zero.
 - A queue run's start gives its git reads 20 seconds in all, its `--pre-merge` apart, and
   starts as before when git gives no answer; a slow `git status` can cost it the count of
   uncommitted paths and a build job's progress, but not its branch and HEAD. A run with no
@@ -75,6 +50,31 @@
   git's own variables from the caller's shell dropped, a time limit on every call.
   `queue add --pre-merge` in a folder git gives no answer about is refused
   `pre-merge-git-unread`, with why, and a stub hand-off says why it has no HEAD line.
+
+## 0.1.6 (2026-12-24)
+
+- One job that faults no longer stops the run queue: the tick keeps the fault on that job,
+  under the name of the part of the work it was raised in, and goes on with the rest. The
+  README names the parts ("A fault in a tick"). A job whose holds can't be read is passed
+  over. A store that can't be used ends the pass, and a launch it stops leaves its job
+  `launching` where it ended `failed`; the store's refusals of one request end or hold that
+  job as before.
+- A job that faults three ticks in a row at a part another job finished is put aside: held
+  with reason `put aside: <words>`, and its notify name gets one notice with the error and
+  `moxi launcher queue release ID`. A launching or running job keeps its state and is told
+  once. The count is the job's `faults` settings key, which `queue show` prints, `queue
+  release` clears and a `queue add --again` copy leaves behind. The held-job reminder says
+  "put aside" for such a job, with the release command. A tick in which the job only
+  waited doesn't end its count.
+- A fault that isn't one job's own (no other job finished that part, another job faulted
+  there too or is put aside for it, or the step belongs to no job) fails the tick instead,
+  so at most one job is put aside or told for a part at a time. The tick's other steps still
+  run; with the rotation unreadable, command jobs still start. A failed tick prints `this
+  tick failed at <step>: <words>`, with the ids of three jobs at most, and
+  `queue-tick.json` reads `raised` with `step`, `words`, `launched`, `launched_in_row`,
+  `since` and `failed_passes`, the ticks in a row that failed. **Such a tick now exits 0
+  while `watch.queue_stop` is on, since the watch tells it, where it exited non-zero;**
+  with it off it exits 1. A tick that can't run its pass at all still ends non-zero.
 - A continued queue run whose launch is past a size limit (the launch log's cap or the
   system's command line) no longer fails its job. It is launched once more with the
   last run's hand-off given by its path, one line that says to read the file first

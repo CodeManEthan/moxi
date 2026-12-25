@@ -19,6 +19,12 @@
   Moxi's program: the restart loads the plist again instead of restarting the job
   launchd still holds. `moxi.units.read_env_line` and `moxi.units.plist_json` read back
   a systemd `Environment=` line and a plist value as values.
+- `moxi.config.switch_problem` is the switch check `moxi.units` has offered, which stays
+  there too; it loads none of `moxi.units`. `moxi.modules.extensions` reads the metadata of
+  the distributions with an entry in the group only.
+
+## 0.1.16 (2026-12-24)
+
 - `moxi.place.apply` takes `on_moved`, a function told of each path of the user's that a step
   moved aside and that has not gone back whole, with the step and the copy's path. A
   refusal of `moxi.harnessfile` says why as a word (`Refused.cause`: `unread`, `not-json`
@@ -34,11 +40,6 @@
 - The README's install example is `moxi install memory`. Before, it was
   `moxi install comms`, which `moxi install` refuses while the catalogue marks comms
   unreleased.
-- `moxi.config.switch_problem` is the switch check `moxi.units` has offered, which stays
-  there too; it loads none of `moxi.units`. `moxi.modules.extensions` reads the metadata of
-  the distributions with an entry in the group only.
-- The README's install example is `moxi install memory`, which PyPI holds. Before, it was
-  `moxi install comms`, which `moxi install` refuses until comms' first release.
 - `moxi uninstall <module>` in a uv tool environment now checks that it can remove the
   package before it runs the module's teardown: uv on PATH, a uv new enough for the call,
   and a receipt it can write back. A no stops it with nothing changed, and names the fix.
