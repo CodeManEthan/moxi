@@ -103,9 +103,8 @@ def test_what_needs_him_comes_first_each_with_its_fix(cast, page, ui_shell, ui_t
 def test_an_opened_repo_says_what_runs_in_its_commits_and_pushes(cast, page, ui_times):
     panel = kit.open_page(page)
     atlas = cast["atlas-api"]
-    expect(kit.row(panel, atlas)).to_have_attribute(
-        "where", "gate · commit-rules · commit-proof · commit-proof-record · "
-                 "commit-proof-replay · push-check")
+    expect(kit.cell(kit.row(panel, atlas), "pieces")).to_have_text(
+        "gate · commit-rules · commit-proof · commit-proof-record · commit-proof-replay · push-check")
     opened = kit.opened(panel, atlas)
     page.wait_for_url("**/m/repo/repo/~!2Fcode!2Fatlas-api")
     events = opened.locator("[data-event]")
@@ -332,6 +331,6 @@ def test_a_repo_says_what_else_runs_on_its_commits(cast, page, ui_times):
         "then its own hook, ~/code/harbor-infra/.git/hooks/pre-commit")
     expect(opened.locator("[data-event=commit-msg] [data-line=own]")).to_have_count(0)
     loadout = cast["my-loadout"]
-    expect(kit.row(panel, loadout)).to_have_attribute(
-        "where", "commit-rules · its own hook before a commit")
+    expect(kit.cell(kit.row(panel, loadout), "pieces")).to_have_text(
+        "commit-rules · its own hook before a commit")
     ui_times.check(panel)
