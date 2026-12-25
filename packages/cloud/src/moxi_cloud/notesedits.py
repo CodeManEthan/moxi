@@ -948,20 +948,24 @@ class _Judge:
             return False
         if state is None and (look.left_lock or was.is_first and note in self.head):
             return False
-        # What puts HEAD's own state back with no trace: a reset to HEAD on a detached HEAD, also
-        # one this look has left again, a `--skip` of a command that stops again at once, a merge
-        # that fails.
-        unnoticed = (look.is_detached or look.opens - {_SQUASHED}
-                     or any(line.left_detached for line in look.lines))
-        if state == self.head.get(note) and (
-                note in look.marked or unnoticed and note not in self.touched
-                or any(line.loose and line.stays for line in look.lines)):
+        if self._is_from_head(note, state):
             return False
         for entry in look.stash:            # the same as the last look's
             texts, before, _ = self.clone.stashed(entry)
             if texts.get(note) == state != before.get(note):
                 return False
         return True
+
+    def _is_from_head(self, note: str, state: str | None) -> bool:
+        """Whether git may have put HEAD's own state of `note` back with no trace: by a reset to
+        HEAD, on a detached HEAD also one this look has left again, by a `--skip` of a command
+        that stops again at once, or by a merge that fails."""
+        look = self.look
+        unnoticed = (look.is_detached or look.opens - {_SQUASHED}
+                     or any(line.left_detached for line in look.lines))
+        return state == self.head.get(note) and bool(
+            note in look.marked or unnoticed and note not in self.touched
+            or any(line.loose and line.stays for line in look.lines))
 
     # -- the log
 
@@ -1315,9 +1319,12 @@ class _Judge:
                 and any(entry in self.was.stash
                         and self.clone.stashed(entry)[1].get(note) == was
                         for entry in back["entries"])
-                and self.look.has_log and self._only_commits()):
+                and self.look.has_log and self._only_commits()
+                and not self._is_from_head(note, state)
+                and not (state == self.head.get(note) and any(
+                    self.clone.stash_holds(entry, note) for entry in self.added))):
             # The stash brings the hand's change back, which git does as it is only over the
-            # text the entry was made on.
+            # text the entry was made on. HEAD's own state may be a reset's or a new entry's.
             self.given_up[note], copy = back["given_up"], back["given_up"]["copy"]
             del self.given_back[note], texts[copy]
             if state is not None:
