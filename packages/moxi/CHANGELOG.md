@@ -4,6 +4,16 @@
 
 ## 0.1.16 (2026-12-24)
 
+- `moxi.units.differs`, new: each part of a module's unit that is not as Moxi wrote it,
+  its files, drop-ins of the person's on Linux, and a pending reload, and whether a
+  restart still loads it again. `moxi.units.put_back` takes `whole=True` to copy and
+  restore all of them, and its result names each copy beside the file it was taken of
+  (`PutBack.copied`). On Windows a task, and each of its triggers, that is off stays off
+  when it is put back, with or without `whole`. On Linux a drop-in folder a put-back
+  leaves empty goes with the drop-in. On macOS a restart after a put-back of a changed program starts
+  Moxi's program: the restart loads the plist again instead of restarting the job
+  launchd still holds. `moxi.units.read_env_line` and `moxi.units.plist_json` read back
+  a systemd `Environment=` line and a plist value as values.
 - `moxi.place.apply` takes `on_moved`, a function told of each path of the user's that a step
   moved aside and that has not gone back whole, with the step and the copy's path. A
   refusal of `moxi.harnessfile` says why as a word (`Refused.cause`: `unread`, `not-json`
