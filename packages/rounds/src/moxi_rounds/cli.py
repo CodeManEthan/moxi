@@ -3155,8 +3155,9 @@ def _hand_in(args, out) -> int:
 
 def _declare_merge_target(verbs) -> None:
     said = ("Merge a build's target into its branch, in the build's worktree, rebuilding "
-            "the generated files the merge left conflicted, in a repo that names "
-            "generated_files. A conflict on generated files alone is rebuilt by the "
+            "the generated files the merge left conflicted and running the repo's own "
+            "commands over the files settled_files names, in a repo that names generated_files or "
+            "settled_files. A conflict on generated files alone is rebuilt by the "
             "repo's commands and committed as the merge. A conflict on a source is left "
             "under way for you: resolve and stage the sources, then run it again, and it "
             "rebuilds the generated files and commits the merge. A rebuild that fails "
@@ -3196,6 +3197,10 @@ def _merge_target(args, out) -> int:
         print(f"the branch already holds {at}; nothing to merge", file=out)  # noqa: MX7 -- at names a target and commit
     elif done.outcome == merging.MERGED:
         print(f"merged {at}: {str(done.commit)[:12]}", file=out)  # noqa: MX7 -- at names a target and commit
+        if done.rebuilt:
+            print(f"settled: {', '.join(done.rebuilt)}", file=out)
+        if done.no_line is not None:
+            print(f"no Commit-Check line: {done.no_line}", file=out)
     elif done.outcome == merging.REBUILT:
         print(f"merged {at}, rebuilding the generated files: {str(done.commit)[:12]}",  # noqa: MX7 -- at names a target and commit
               file=out)
@@ -3212,11 +3217,14 @@ def _merge_target(args, out) -> int:
     elif done.outcome == merging.FAILED:
         if done.output:
             print(done.output, file=out)
-        print(f"the rebuild of the generated files failed: {done.failure}", file=out)
+        what = ("settling files" if done.unsettled
+                else "the rebuild of the generated files")
+        print(f"{what} failed: {done.failure}", file=out)
         print("nothing was committed: the merge is under way as before, your staged "
-              "resolution kept and the generated files as git's merge left them",
+              "resolution kept and every other file as git's merge left it",
               file=out)
-        print("next: fix the sources and run moxi rounds merge-target again, or git "
+        fix = "command" if done.unsettled else "sources"
+        print(f"next: fix the {fix} and run moxi rounds merge-target again, or git "
               "merge --abort", file=out)
     else:
         if done.output:
@@ -3329,6 +3337,11 @@ def _finish(args, out) -> int:
                   f": {one.landing[:12]} on the target, which was at "
                   f"{str(one.target_before)[:12]}")
         print(f"{one.id}: {how}{landed}", file=out)
+        if one.not_settled:
+            print(f"{one.id}: both sides changed {', '.join(one.not_settled)}, which "
+                  "settled_files names and finish's own merge doesn't settle; look at "
+                  "them on the target. moxi rounds merge-target before the check settles "
+                  "them", file=out)
         if one.kept is not None:
             print(f"{one.id}: kept the checkout it added, {one.kept.place}: "
                   f"{one.kept.line()}", file=out)

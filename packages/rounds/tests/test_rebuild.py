@@ -410,7 +410,7 @@ def test_with_no_command_the_install_runs_nothing(git_repo):
 
 
 def test_the_way_to_merge_the_target_names_merge_target_only_with_generated_files():
-    assert rebuilding.merge_way("main", has_generated_files=True) == (
+    assert rebuilding.merge_way("main", has_merge_target=True) == (
         "moxi rounds merge-target in the build's worktree")
-    assert rebuilding.merge_way("main", has_generated_files=False) == (
+    assert rebuilding.merge_way("main", has_merge_target=False) == (
         "git merge --no-ff main in the build's worktree")

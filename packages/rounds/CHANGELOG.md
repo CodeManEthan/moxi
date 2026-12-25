@@ -30,6 +30,16 @@
   `startup` are gone from the chat app and `moxi connector status` shows a failed `rounds`
   row. Such a connector may give its version as 0.1.2 too. The cure is to install
   connector 0.1.2 or later from its release.
+- A project can name files its own commands settle in a merge: `settled_files`, with
+  `paths`, `commands` (`{target}` and `{tip}` filled in with the two commits merged) and
+  `timeout_s`. Where both sides changed one, the lander's merges (a batch's candidate and
+  the carry of a green batch onto a target that moved) and `moxi rounds merge-target` stop
+  before the commit, run the commands and commit what they wrote. A command that fails
+  counts against a build only where the same commands changed a file in another build's
+  merge in that pass; else the pass fails at the new step `settle` and blames none, while
+  builds with nothing to settle go on landing. `merge-target` also works in a repo that
+  names `settled_files` alone, and `finish` prints a line when its own merge, which settles
+  nothing, had such a file. Without the setting every merge is as before.
 - The Rounds page's first board, and each later one, take less work: inside one gather
   each round's log, each project's own log and each index summary is read once while
   unchanged and let go when the gather ends; what a reader asks of every stage of a round

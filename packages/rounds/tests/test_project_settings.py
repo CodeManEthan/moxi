@@ -63,7 +63,8 @@ def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():
         "keep_branch": False,
         "landed_to": [],
         "lock_ref": None, "brief": [], "director": "", "private_files": [],
-        "generated_files": None, "batches_at_once": 1, "ci_server_error_minutes": 15,
+        "generated_files": None, "settled_files": None,
+        "batches_at_once": 1, "ci_server_error_minutes": 15,
         "let_finish_minutes": 10,
         "role_brief": {"build": [], "fix": [], "merge": [], "check": []},
         "bookkeeping": None,
@@ -730,6 +731,37 @@ def test_generated_files_is_a_projects_own_key_with_no_default():
     error = refusal('[defaults]\ngenerated_files = { paths = ["out/*"], '
                     'commands = ["make"] }\n')
     assert error.key == "defaults.generated_files"
+
+
+# -- settled_files ------------------------------------------------------------------------
+
+def test_settled_files_passes_the_check_and_reads_with_its_default_time_limit(write_config):
+    text = project('settled_files = { paths = ["NEWS"], commands = ["sort {target} {tip}"] }')
+    assert settings.check_text(text) is None
+    write_config(text)
+    read = settings.load()
+    assert settings.settled_files(read, "proj-a") == {
+        "paths": ["NEWS"], "commands": ["sort {target} {tip}"], "timeout_s": 60}
+    assert settings.settled_files(read, "proj-b") is None
+    assert settings.generated_files(read, "proj-a") is None
+    assert settings.has_merge_target(read, "proj-a")
+    assert not settings.has_merge_target(read, "proj-b")
+
+
+@pytest.mark.parametrize("value, key, words", [
+    ('["NEWS"]', "", "is a list, not a table"),
+    ('{ paths = ["NEWS"] }', ".commands", "is missing"),
+    ('{ paths = ["*"], commands = ["sort"] }', ".paths",
+     "so the commands would run at every merge"),
+    ('{ paths = ["NEWS"], commands = ["sort"], timeout_s = 0 }', ".timeout_s",
+     "is not a number of seconds"),
+    ('{ paths = ["NEWS"], commands = ["sort"], when = "always" }', ".when",
+     "is not a key of settled_files"),
+])
+def test_a_settled_files_table_that_is_not_paths_and_commands_is_refused(value, key, words):
+    error = refusal(project(f"settled_files = {value}"))
+    assert error.key == f"projects.proj-a.settled_files{key}"
+    assert words in error.problem
 
 
 # -- bookkeeping -------------------------------------------------------------------------

@@ -148,7 +148,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds render [ROUND B<n>] [--max-pages N] [--at base] [--no-wait]` | run the project's `render.command` for a build at its tip, in its worktree, to take a set of screenshots of the pages it changes for the render judge, and record the run as `render.ran`. It is refused, with nothing run, unless the build is open and has work (it reads `building` or `merged`), it owes the render step at its tip (open findings never refuse it), the project sets `render.command`, the worktree was made on this machine, is there and is on the build's branch with nothing uncommitted, its scratch folder is there, and no commit from the tip not on the target holds a private file of the repo. The command holds a place of the machine's check lock while it runs, as a check does, under `render.timeout_s`, with its output in `render-<n>.log` in the build's scratch folder; `--no-wait` refuses at once when no place can be taken now. Nothing is recorded when the tip or the worktree changed while it ran. It checks the set's `index.json`, copies it into the round's folder and prints the set's folder, the index and the copy, with a line for each page the index names missing; a set with no page and no missing page, taken while no render finding is open, prints `nothing to shoot at <tip>` and is the render verdict at that tip. With no set (a non-zero exit, or an index missing or failing a check) it prints the index's problems, or else the command's last 20 lines, and exits 1. `--max-pages` sets the cap of the shared-kit sample for one run; `--at base` shoots the pages of the open render findings marked `before` at the build's merge base. It names each older set it removed, and each folder it could not remove, with why (see The render index). With no round, in a build's worktree, it shoots that build |
 | `moxi rounds finish [ROUND B<n>] [--again ID]` | finish a build at its branch's tip once every gate of finish holds there: take the repo's finish lock, the ref `refs/rounds/finishing/<into>` or the repo's `lock_ref`; read again the gates a move of the target can change; run the repo's finish actions in order, each recorded under its `id` before the next starts, an action recorded `ok` or `found` at the tip not run again; a merge already on the target (made by hand, by a fast-forward of the target, or by a finish that stopped before recording it) is recorded `found` with where it landed and is not made again, and a hand merge is printed as `found hand merge <commit>:` with what it put on the target; and record the finish when the gates read on the log still hold at the tip it merged, though the branch moved since. The `merge` action merges the tip, by its commit id, into the target with a merge commit, in the checkout that has the target, or in one it adds under `worktree_dir` and removes after. A conflict is aborted and refused with the way through; a failed action is recorded, undoes nothing, and exits 1. A refusal or failure after anything was recorded names each thing done and recorded, and says the build reads merged, not finished, when its merge is on the target. A lock left by a process on this machine that has ended is cleared and recorded; any other holder is named, with the git command that clears it, and finish exits 75 for a live holder on this machine (another finish running) and 3 for any other. A `push` pushes the target at the merge's landing, or with no merge before it the build's branch at the tip, both by commit id. A push of the target git refuses still passes when the remote's target already holds the landing, so a rerun does not fail because the target moved on there; nothing is forced, so the remote's target never moves back. To read that, finish fetches the remote's target when the repo lacks its commit, which refreshes the repo's remote-tracking branch for it (`refs/remotes/<remote>/<into>`), as a push that succeeds would; no other ref changes. A `command` runs its argv with no shell in the build's worktree, placeholders filled as for a check, its output yours, with `started` recorded before it runs. A command that started and has no result may have done its work: it is run again, saying so, when its `repeat` is true, or once with `--again ID` after you have looked at what it did; otherwise it is refused with both ways on, that and the operator's `skip-action`. `--again` is refused for any other action. An action the operator skipped for the stage is not run and counts as done. Then it cleans up: after a merge, and only while the branch is still at the tip it finished, it removes the build's worktree and scratch folder and deletes the branch with `git branch -d` (not with `keep_branch`); with no merge it removes only the scratch folder. Whatever became of the merge, it removes the build's screenshot sets, its folder in rounds' `shots` store (see The render index). Each removal obeys the removal rule below, and a folder the rule keeps is named with the check that kept it. Whatever the cleanup leaves is recorded on the round's log, a `finish.kept` event for each thing: the worktree or scratch folder the rule kept, and the branch whenever it stays (`keep_branch`, a kept worktree, a branch git won't delete, no merge, or a branch that moved), and the build's shots folder when it can't be removed, each with where it is and why, in the words finish prints; a checkout of the target the merge added and could not remove is recorded in the merge's own record, as its `kept`. The build is finished all the same, and a later sweep or a removal by hand records nothing more. Before anything is written, finish is refused while a process of yours uses the build's scratch folder (its working folder, an open file, an argument or an environment value), naming the process: end it or leave the folder, then finish again. A scratch folder a process came to use after that read is not moved and is left for the sweep, named with the process. Where the processes can't be read, finish says the scratch gate was not run and goes on. Last, it removes from the remote CI's own refs of the build (see `ref` and `full_ref` under Config), each named with what became of it. A finish whose merge is on the target sends the Landed line to the `landed_to` names (see The merge queue). With no round, in a build's worktree, it finishes that build |
 | `moxi rounds hand-in ROUND B<n> FILE [--job ID [--run N]]` | record the hand-in of a build or fix pass: the block FILE holds (a hand-off file, or a report's last `## Hand-in` section) and the count of the files the build changed, read from git (see The hand-in) |
-| `moxi rounds merge-target [ROUND B<n>]` | in a repo that names `generated_files`: merge the build's target into its branch, in the build's worktree, rebuilding the generated files the merge left conflicted; a conflict on a source is left under way for you to resolve and stage, then run it again (see Generated files) |
+| `moxi rounds merge-target [ROUND B<n>]` | in a repo that names `generated_files` or `settled_files`: merge the build's target into its branch, in the build's worktree, rebuilding the generated files the merge left conflicted; a conflict on a source is left under way for you to resolve and stage, then run it again (see Generated files) |
 | `moxi rounds serve [--probe]` | the far side of a lane, which a lane's machine runs when another machine sends it a check over ssh; not typed by hand. With `--probe` it answers the doctor's round trip (see Lanes) |
 | `moxi rounds switch ROUND (--key MODULE:KEY \| --what TEXT) --how TEXT --needs lead\|operator [--stage B<n>]`, `switch ROUND N<n> [--stage B<n>] [--how TEXT] [--needs lead\|operator]` | record a switch, something that must be done after landing before the work runs as built, and print its id; with `N<n>`, attach a stage or say `how` or `needs` again (see Switches) |
 | `moxi rounds installed` | close the install steps this environment carries: when its source record's state is done, mark done each open install step of every open round whose prefix and host are this environment's and whose landing the record carries; prints each step closed, or `nothing closed` (see Switches) |
@@ -3809,7 +3809,8 @@ path that differs from the index and the untracked files, and put back after the
 failure, even when a hook refused after the rebuild was staged. So the merge stays
 under way with your staged resolution, and the generated files are as git's merge left
 them; fix the sources and run it again, or `git merge --abort`. It refuses, doing
-nothing, in a repo with no `generated_files` (merge by hand there), when the worktree is
+nothing, in a repo with neither `generated_files` nor `settled_files` (merge by hand
+there), when the worktree is
 not the build's or has another branch checked out, while a rebase, cherry-pick or revert
 is under way or a merge of anything but the target or a commit under it, with no merge
 under way when the worktree holds any change, with one under way when a source is still
@@ -3823,17 +3824,50 @@ rebuild or the target moved on past the commit it merged, and 3 when refused.
 What reads merge-target's merge before it lands is the build's own check at its tip,
 which finish requires: in a queue project the scoped check, then the candidate's CI; in a
 project that lands by finish (`land = "finish"`), `moxi rounds check` (the repo's
-declared check, or its CI). In a repo with `generated_files`, the commission block lists
-`moxi rounds merge-target` among the builder's commands, and every text that tells a
-builder to merge the target (finish's drift and target gates, its refusal of a
-conflicted merge, the lander's ejection and its message after a landing) names it.
+declared check, or its CI). In a repo with `generated_files` or `settled_files`, the
+commission block lists `moxi rounds merge-target` among the builder's commands, and
+every text that tells a builder to merge the target (finish's drift and target gates,
+its refusal of a conflicted merge, the lander's ejection and its message after a
+landing) names it.
+
+**Settled files.** Some files merge without a conflict and still come out wrong. Take a
+list the project keeps numbered: both sides add an entry, git keeps both lines, and two
+entries carry one number. Or a release log whose merge keeps both sides' lines: it puts a
+build's new line under a version the target released after the build began. `settled_files`
+(see Config) names such files and the project's own commands that settle them. rounds runs
+them in the merges it rebuilds generated files in: the lander's (the candidate, and the
+carry of a green batch onto a target that moved, which come out alike) and
+`moxi rounds merge-target`'s, whenever both sides changed one of the files since their
+merge-base. The merge is stopped before its commit, after any rebuild of generated files.
+The commands run in its checkout as a rebuild's do, `{target}` in them the commit the build
+merges with and `{tip}` the build's own, whichever of the two is checked out. What they
+changed is staged, and the merge is committed as a rebuilt one is, with the same hooks and
+`Commit-Check:` line. rounds knows nothing of the files' form. A merge with no such file to
+settle, and every merge of a project that names none, is git's own.
+
+A command that exits other than 0, runs out of time or writes a path outside `paths` fails
+the merge; it is no conflict of the build's. In `merge-target` the merge stays under way as
+git left it. In the lander it counts against its build, held aside at the third in a row,
+only where the same commands went through for another build's merge at the same head in the
+same pass and changed a file there: a merge with nothing to settle, or a run that changed
+nothing, doesn't show that they work. Without that, the lander first tries the merges of up
+to five waiting builds that have files to settle, and drops each. When none shows it,
+nothing is counted and those builds stay in the line; the pass fails at the step `settle`,
+which is told as any stop of the lander is, to those builds' leads too. Builds with nothing
+to settle go on landing, and a green batch waiting to be carried stays as it is. Mend the
+command, or take the build out with `moxi rounds finish ROUND B<n> --leave`.
 
 **What never rebuilds.** finish's own merge action lands with no CI run of its own, in
 whichever checkout has the target checked out, often your own, so it never rebuilds: a
 conflict there is refused as before, pointing at `moxi rounds merge-target`. Nor does a
-hand `git merge`. Drift leaves out every path `paths` matches, as it leaves out a
+hand `git merge`. Neither runs the commands of `settled_files`: in a project that lands by
+finish, `moxi rounds merge-target` before the check is what settles those files, and
+finish prints a line naming them when both sides of the merge it made had changed one.
+
+Drift leaves out every path `generated_files.paths` matches, as it leaves out a
 bookkeeping file: two builds that change different sources of one page meet on its
-outputs alone, which a merge rebuilds, and owe no re-check for that.
+outputs alone, which a merge rebuilds, and owe no re-check for that. A path of
+`settled_files` is read as the source it is.
 
 ## Dropping a round
 
@@ -4645,6 +4679,20 @@ not a non-empty list of command lines:
 ```toml
 [projects.web-app]
 generated_files = { paths = ["packages/*/dist/*", "build-stamp.txt"], commands = ["npm ci --prefer-offline", "npm run build"], timeout_s = 300 }
+```
+
+A project's `settled_files` names files its own commands settle in a merge before it is
+committed (see **Settled files** under Generated files). It takes the same keys: `paths`,
+globs of the files, which are also all the commands may write; `commands`, run as
+`generated_files`' are, with `{target}` filled in with the commit the build merges with (not
+the target branch's name, which is `{into}` in a check's command) and `{tip}` with the
+build's own; and `timeout_s`, 60 by default. It has no `defaults` entry,
+and with none every merge is git's own. The config check refuses what it refuses of
+`generated_files`:
+
+```toml
+[projects.web-app]
+settled_files = { paths = ["CHANGELOG.md"], commands = ["python3 tools/settle_changelog.py {target} {tip}"], timeout_s = 60 }
 ```
 
 A project's `bookkeeping` table names its bookkeeping files: files nearly every build

@@ -547,7 +547,7 @@ TYPES = _types(
               required=("stage", "reason")),
     # A member was taken into a batch: the batch's id, the target's head it was built on
     # and its candidate commit; `rebuilt`, every path its merge's rebuild of the
-    # generated files staged, when its merge was rebuilt.
+    # generated files, or the project's own commands over its `settled_files`, staged.
     EventType("queue.batch", ("stage", "tip", "batch", "main", "candidate", "rebuilt"),
               required=("stage", "batch")),
     # A member landed in its batch, at its landing commit, with the failures its
