@@ -326,11 +326,11 @@ from .. import words as _words
 from ..adapters.headless import HEADLESS, parse_exit
 from ..claimhold import ClaimServer
 from ..client import DaemonError, DaemonOffline
-from ..context import leaves_start_text_out
 from ..constants import (BACKEND_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, DIRECTORS_ENV,
                          GLOBAL_ENV, MOCK_BACKEND_ENV, NAME_ENV, OPERATOR_ENV,
                          POLICY_DIRECTORS_ENV, PROJECT_ENV, SCOPE_ENV, SECRET_PREFIX_ENV, SHELL_REACH_ENV,
                          SHIM_SOCKET_ENV, TOKEN_ENV, TOKEN_STORE_ENV, URL_ENV)
+from ..context import leaves_start_text_out
 from ..scoping import GLOBAL, NAME_RE, is_auto_name, qualify, split_tag
 from ..ring import RINGING_STATES, Ringing
 from .operator import RING_WAIT_MAX_S as OPERATOR_RING_WAIT_MAX_S
