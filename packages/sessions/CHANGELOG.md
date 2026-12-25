@@ -12,6 +12,22 @@
   hand, or given without one) is nobody's previous session and pulls none. A session
   handed over under another identifier takes the newer one, and when its copy is stored
   the child tells the hearers of `moxi.sessions.stored` its store id at once.
+- The Sessions list's columns are retuned so a stored row's `not running in Moxi · 2
+  subagents` and a running launch's state, cache and launcher state stay on one line from
+  1280 px up, in DejaVu Sans too; the Running table has column widths of its own, with room
+  for its place and cache time. Its Harness cell leaves a running launch's model out while
+  the table is narrower than 1200 px, and the opened row names it on its `Session` line,
+  from the launch where the session's read gives none or fails.
+- The Sessions list is drawn in the ui kit: the 1200 px page column, a header with
+  `Sessions`, the counts (`3 running · 1 working · 62 sessions`) and the `Live sessions`
+  and `Upload` acts, a toolbar of the find field and the filter buttons, and a section per
+  group (`Running`, `Active recently`, each day, `Earlier`) with an icon, a count chip and
+  a note over one boxed table. Each row is a line of six columns (Session, Project, State
+  with a plain mark, Last message, Cache, Harness with a running launch's model) and the
+  chevron, named `Open <name>`, in place of `Open`; comms' held mail moves to the row's
+  problem line beside turns' trouble, and launcher's state chip into the Harness cell. An
+  opened row shows the row's own message from the start, before the session's read answers
+  and when it fails. The empty list is the kit's empty state.
 - A stored copy of a cloud session is placed in the folder its repository is checked out
   in on this machine: every stored line's `cwd` names it, and no line keeps the pull's
   `entrypoint`, so the copy lists in the recent group and under its project, and memory
