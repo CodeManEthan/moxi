@@ -197,7 +197,10 @@ def test_every_tool_declares_an_output_schema():
 # ======================================================================= send, reply
 
 def test_a_send_answers_its_fields_and_the_verbs_lines(rig, planner, reviewer, tools):
+    # The send reads the wall clock, in whole seconds, between these two readings.
+    before = math.floor(time.time())
     got = send(tools, ["reviewer"], "hello", expires="6h", interrupt=True)
+    after = time.time()
     assert not got.is_error, text_of(got)
     s = got.structured_content
     assert s["outcome"] == "sent" and s["message_id"].isdigit()
@@ -205,7 +208,7 @@ def test_a_send_answers_its_fields_and_the_verbs_lines(rig, planner, reviewer, t
     assert s["interrupt"] is True
     posted = rig.record.get_message(s["message_id"])
     assert "[interrupt]" in posted.content.splitlines()[0]
-    assert abs(s["expires_at"] - (rig.clock() + 6 * 3600)) <= 2
+    assert before + 6 * 3600 <= s["expires_at"] <= after + 6 * 3600
     assert text_of(got).startswith(f"sent {s['message_id']} to reviewer")
     wait_until(lambda: any(s["message_id"] in d for d in reviewer.digests)
                or reviewer.digests)
