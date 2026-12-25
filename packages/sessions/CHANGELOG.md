@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-## 0.2.13 (2026-12-24)
-
 - Interface 22: one short line for a session. `save_description(harness, session_id,
   text)` keeps it, made one line, without control or format characters, redacted when
   secrets is installed and cut at 120 characters between two words; `descriptions(keys, *,
@@ -12,14 +10,6 @@
   while a cut list is configured. A line that an installed secrets can't redact or scan is
   neither kept nor given. The lines are in a new private store, `descriptions.db` in
   sessions' state folder, made by the first one kept.
-- A cloud session id a chat's `startup` gives is kept with the identifier the call named
-  (the agent's name): the entry's `identity`, which the entries `cloud_sessions()` gives
-  hold. The provider takes the id through `on_identified_session(identifier, session)` for
-  every grant, and the child takes `--identity NAME`. The previous session a hand-over
-  pulls is the one the same identifier gave before; an entry without a name (added by
-  hand, or given without one) is nobody's previous session and pulls none. A session
-  handed over under another identifier takes the newer one, and when its copy is stored
-  the child tells the hearers of `moxi.sessions.stored` its store id at once.
 - The Sessions list's columns are retuned so a stored row's `not running in Moxi · 2
   subagents` and a running launch's state, cache and launcher state stay on one line from
   1280 px up, in DejaVu Sans too; the Running table has column widths of its own, with room
@@ -36,6 +26,17 @@
   problem line beside turns' trouble, and launcher's state chip into the Harness cell. An
   opened row shows the row's own message from the start, before the session's read answers
   and when it fails. The empty list is the kit's empty state.
+
+## 0.2.13 (2026-12-24)
+
+- A cloud session id a chat's `startup` gives is kept with the identifier the call named
+  (the agent's name): the entry's `identity`, which the entries `cloud_sessions()` gives
+  hold. The provider takes the id through `on_identified_session(identifier, session)` for
+  every grant, and the child takes `--identity NAME`. The previous session a hand-over
+  pulls is the one the same identifier gave before; an entry without a name (added by
+  hand, or given without one) is nobody's previous session and pulls none. A session
+  handed over under another identifier takes the newer one, and when its copy is stored
+  the child tells the hearers of `moxi.sessions.stored` its store id at once.
 - A stored copy of a cloud session is placed in the folder its repository is checked out
   in on this machine: every stored line's `cwd` names it, and no line keeps the pull's
   `entrypoint`, so the copy lists in the recent group and under its project, and memory

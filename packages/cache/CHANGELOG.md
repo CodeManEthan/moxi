@@ -2,14 +2,15 @@
 
 ## Unreleased
 
-## 0.1.9 (2026-12-24)
-
 - A Watcher that is stopped or not reading, with no session to list, stands alone on the
   Cache page: no `Sessions` heading over an empty box.
 - The Cache page takes the kit's look: a title over a line of counts, the sessions as one
   boxed table grouped warm and cold with a status mark before each state and a chevron
   that opens a row in place, the empty state inside the sessions' section, and the
   Watcher in a box of its own.
+
+## 0.1.9 (2026-12-24)
+
 - A Codex session with memories off reads its clock: the `memory_mode` key on its line 1
   no longer makes it `unknown`, `not-whole`.
 - A Claude clock's `response_s` runs from the newest stamped input before the clock
