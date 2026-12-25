@@ -231,6 +231,24 @@ def test_three_changes_in_three_passes_reach_one_branch(tmp_path):
     assert branches(bare) == [watch.BRANCH_PREFIX + ids[0]]
 
 
+@pytest.mark.parametrize("steps, undo", [
+    ([("rm", "-q", "notes/a.md")], ("stash",)),
+    ([("rm", "-q", "notes/a.md"), ("commit", "-qm", "gone")],
+     ("reset", "-q", "--hard", "origin/main")),
+], ids=["stashed", "reset"])
+def test_a_deletion_the_watcher_has_saved_is_undone_with_the_note(tmp_path, steps, undo):
+    """The watcher's own branch is one of the clone's, and it still has the deletion."""
+    bare, clone = export(tmp_path)
+    watch.one_pass(cwd=str(clone))
+    for step in steps:
+        git(*step, cwd=clone)
+    watch.one_pass(cwd=str(clone))
+    assert "notes/a.md" not in on_remote(bare)
+    git(*undo, cwd=clone)
+    watch.one_pass(cwd=str(clone))
+    assert "notes/a.md" in on_remote(bare)
+
+
 def test_the_loop_keeps_saving_across_a_restart(tmp_path, loop):
     bare, clone = export(tmp_path)
     seen = []

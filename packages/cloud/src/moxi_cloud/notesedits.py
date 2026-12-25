@@ -370,11 +370,10 @@ class Clone:
         return self.read("rev-list", "--reverse", "--topo-order", "--stdin",
                          stdin_data=_lines([*tips, *without])).decode("ascii").split()
 
-    def is_from_here(self, tip: str, base: str, note: str, text: str | None) -> bool:
-        """Whether a commit up to `tip` that origin's branches don't have gave `note` that
-        text, None for no file."""
-        without = [f"^{other}" for other in self.origin_tips(base)]
-        return (note, text) in self._changes([tip, *without], f":(literal){note}")
+    def last_change(self, tip: str, note: str) -> str | None:
+        """The commit up to `tip` that gave `note` the state it has there."""
+        raw = self.read("rev-list", "-1", tip, "--", f":(literal){note}")
+        return raw.decode("ascii").strip() or None
 
     def old_tip(self, finish: Line) -> str | None:
         """The commit a finished rebase's own branch stood on, by that branch's log."""
@@ -440,7 +439,8 @@ class Memory:
     #: home had given up before the first change since.
     command: dict | None = None
     #: What home gave up for the hand's older text or deletion, per note: the `copy`, the
-    #: `texts` it had, in order, and what the hand `put` there last.
+    #: `texts` it had, in order, what the hand `put` there last, and per text how many
+    #: commits had been read `before` the look that gave it up.
     given_up: dict[str, dict] = field(default_factory=dict)
     #: What home got back as a stash was made, per note: the stash's `entries`, the `text`
     #: and what was `given_up`.
@@ -833,6 +833,9 @@ class _Judge:
         self.now = {**look.states, **{note: self.before.get(note) for note in look.waits}}
         self.seen = {note: list(texts) for note, texts in memory.seen.items()}
         self.commits_read = dict.fromkeys(memory.commits_read)
+        self.read_before = len(memory.commits_read)
+        #: What home had before this look.
+        self.home_before = dict(home.texts)
         self.made = {path for path in memory.made if path in home.texts}
         self.given_up, self.given_back = dict(memory.given_up), dict(memory.given_back)
         self.refused = {note: state for note, state in memory.refused.items()
@@ -1172,7 +1175,7 @@ class _Judge:
                 self._put(one.note, one.text, [], None)
                 continue
             made_from, made_on = list(one.made_from), one.made_on
-            todo, done = list(one.before), set()
+            todo, done, parents = list(one.before), set(), set(one.before)
             while todo:
                 text = todo.pop()
                 for other in brought[:position]:
@@ -1181,22 +1184,32 @@ class _Judge:
                         done.add(text)
                         made_from += other.made_from
                         todo += other.before
+                        parents.update(other.before)
             left_out = {self.home.holder(one.note, text)
-                        for text in self._edits(one.note) if text != one.text}
+                        for text in self._edits(one.note, parents, brought[position + 1:])
+                        if text != one.text}
             if left_out.intersection(self._sources(one.note, made_from, made_on)):
-                if self.is_quiet:
-                    continue            # a step on the way to the file's text
+                if self.is_quiet:       # a step on the way to the file's text
+                    state = self.now.get(one.note)
+                    if state in parents and self.home.holder(one.note, state):
+                        # Or taken back by the file alone: new to a later look then.
+                        self._forget(one.note, {one.text, *done})
+                    continue
                 made_from, made_on = [], None
             self._put(one.note, one.text, made_from, made_on)
         for position, one in enumerate(brought):
             texts = [other.text for other in brought[:position]
                      if other.note == one.note and other.is_new]
             if one.text in texts:       # what it was put back over is new to a later look
-                for text in {*texts[texts.index(one.text):]} - {one.text}:
-                    if not self.home.holder(one.note, text) and text in self.seen[one.note]:
-                        self.seen[one.note].remove(text)
+                self._forget(one.note, {*texts[texts.index(one.text):]} - {one.text})
             elif one.is_held and not one.is_new:
                 self._forget_withdrawn(one, brought[:position])
+
+    def _forget(self, note: str, texts: Iterable[str]) -> None:
+        """Take texts that never were at home for new when git brings them again."""
+        for text in texts:
+            if text in self.seen[note] and self.home.holder(note, text) is None:
+                self.seen[note].remove(text)
 
     def _forget_withdrawn(self, back: _Brought, earlier: list[_Brought]) -> None:
         """`back` put a text home has over newer ones of this look. They were never at home, so
@@ -1211,14 +1224,21 @@ class _Judge:
                 self.seen[back.note].remove(text)
                 todo += [before for other in made for before in other.before]
 
-    def _edits(self, note: str) -> list[str]:
+    def _edits(self, note: str, parents: set[str | None], later: list[_Brought]) -> list[str]:
         """The edits of `note` that a commit of this look may have left out: the one open in
-        its file, and those the stash entries added in this look hold."""
-        state = self.now.get(note)
-        is_open = state != self.head.get(note) and note not in self.look.waits
+        its file, those the stash entries added in this look hold, and what home had before
+        this look, if no parent of the commit has it but the file, HEAD or a later commit of
+        this look does."""
+        state = self.now.get(note) if note not in self.look.waits else None
         stashed = [self.clone.texts(entry).get(note) for entry in self.added
                    if self.clone.stash_holds(entry, note)]
-        return [text for text in (state if is_open else None, *stashed) if text]
+        here = {state, self.head.get(note), *stashed,
+                *(other.text for other in later if other.note == note and not other.is_new)}
+        had = [self.home_before[path] for path in self.home.family(note)
+               if path in self.home_before]
+        return [text for text in (
+            state if state != self.head.get(note) else None, *stashed,
+            *(text for text in had if text in here and text not in parents)) if text]
 
     def _was_sent(self, note: str, text: str) -> bool:
         """Whether home had HEAD's text of `note` already and has the file's in its place: by
@@ -1240,6 +1260,9 @@ class _Judge:
             self.command["differs"][note] = state
         texts, made_on = self._had_before(note) if state is None else self._made_from(note)
         if state is not None and not self._is_known(note, state):
+            if state == self.head.get(note) and note not in self.touched:
+                # A commit's text that wasn't sent: git put it there, over whatever the file had.
+                texts, made_on = [], self.look.head
             self._put(note, state, [texts], made_on)
             self._note_seen(note, state)
             self.unborn.add(note)
@@ -1270,12 +1293,13 @@ class _Judge:
             self._keep_for_command(note)
             self._place(note, up["copy"], state)
             del self.given_up[note]
-            if kept := up["texts"][:up["texts"].index(state)]:
-                self.given_up[note] = {"copy": up["copy"], "texts": kept, "put": state}
+            if place := up["texts"].index(state):
+                self.given_up[note] = {"copy": up["copy"], "texts": up["texts"][:place],
+                                       "put": state, "before": up["before"][:place]}
         elif up and state not in (None, was) and was == up["put"] == texts.get(up["copy"]) and (
                 state in up["texts"] or state == self.head.get(note)) and (
                 not self.stash_stood or any(line.loose for line in self.look.lines)) and (
-                not self._stands_elsewhere(note, was)):
+                not self._stands_elsewhere(note, was, up["before"][-1])):
             self._keep_for_command(note)
             text = state if state in up["texts"] else up["texts"][0]
             self._place(note, up["copy"], text)
@@ -1300,13 +1324,17 @@ class _Judge:
             return True
         return False
 
-    def _stands_elsewhere(self, note: str, put: str | None) -> bool:
-        """Whether a branch HEAD isn't on has the note as the hand put it, by a commit made
-        here: then no reset and no stash took it back, HEAD only left it."""
+    def _stands_elsewhere(self, note: str, put: str | None, read_before: int) -> bool:
+        """Whether a branch HEAD isn't on has the hand's change, or the old tip of one that an
+        open rebase moves: then no reset and no stash took it back. It has the change when it
+        has the note as the hand put it by a commit read since home gave its text up; one read
+        before is another change, and the watcher's own are never read."""
+        tips = [tip for branch, tip in self.clone.branches().items() if branch != self.look.branch]
+        if self.look.in_rebase and self.look.stood_on:
+            tips.append(self.look.stood_on)
+        since = {*list(self.commits_read)[read_before:]}
         return any(self.clone.texts(tip).get(note) == put
-                   and self.clone.is_from_here(tip, self.was.base, note, put)
-                   for branch, tip in self.clone.branches().items()
-                   if branch != self.look.branch)
+                   and self.clone.last_change(tip, note) in since for tip in tips)
 
     # -- a command git stands open in
 
@@ -1388,7 +1416,7 @@ class _Judge:
             elif note not in texts and note in self.home.saved and note not in self.given_up:
                 # A pass that ended before it was remembered took it away already.
                 self.given_up[note] = {"copy": note, "texts": [self.home.saved[note]],
-                                       "put": None}
+                                       "put": None, "before": [self.read_before]}
             return
         if self.home.holder(note, text):
             return
@@ -1411,10 +1439,12 @@ class _Judge:
         """Keep the text a copy loses to the hand's older text or deletion, after those it
         lost right before."""
         had, up = self.home.texts.get(copy), self.given_up.pop(note, None)
-        before = up["texts"] if up and up["copy"] == copy and up["put"] == had else []
-        if had is not None or before:
-            self.given_up[note] = {"copy": copy, "put": put,
-                                   "texts": [*before, *([had] if had is not None else [])]}
+        goes_on = up is not None and up["copy"] == copy and up["put"] == had
+        texts, before = (up["texts"], up["before"]) if goes_on else ([], [])
+        if had is not None:
+            texts, before = [*texts, had], [*before, self.read_before]
+        if texts:
+            self.given_up[note] = {"copy": copy, "put": put, "texts": texts, "before": before}
 
 
 @dataclass
