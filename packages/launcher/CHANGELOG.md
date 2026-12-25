@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `start_text_off` (`--start-text-off NAME`, once for each) names the start texts an agent
+  goes without, each as turns' start list writes it. The module or program still does its
+  work at the start; only its text stays out. It is empty by default, works in presets and
+  on every harness, and refuses `launcher`. `moxi launcher preview` prints what is off, and
+  a launch warns of what it can't leave out: with a turns or a comms too old for it, or a
+  name nothing answers to. It needs the moxi-turns released with it.
+
 ## 0.1.6 (2026-12-24)
 
 - One job that faults no longer stops the run queue: the tick keeps the fault on that job,
