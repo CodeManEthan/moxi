@@ -53,7 +53,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from . import attribution, constants, directory, machine_line, replies, spans
+from . import attribution, constants, directory, kept_asks, machine_line, replies, spans
 from .owed import epoch_of
 from .paths import comms_db
 from .provision import NAMES
@@ -480,7 +480,7 @@ def mail_state(call: Any) -> dict[str, Any]:
             rows += [(name, mid, "handed") for mid, name in _open_hands(store.conn, "1", [])]
             him = directory.operator_names(store.conn)
             out["queued"] = _queued(store, rows, {e.id: who for _, who, e in items}, him)
-            out["owed"] = _owed(items, now)
+            out["owed"] = _owed(items, now, store.conn)
             out["asks"] = _asks(items, now, {(name, str(mid)) for name, mid, _ in rows})
             out["last"] = _last(items)
             out["operator_names"] = sorted(him)
@@ -514,9 +514,9 @@ def _queued(store: Store, rows, known: dict[str, Authored],
     return [out[name] for name in sorted(out)]
 
 
-def _owed(items, now: float) -> list[dict[str, Any]]:
+def _owed(items, now: float, conn: sqlite3.Connection) -> list[dict[str, Any]]:
     # The asks to the operator, oldest first, that no message from the operator answers by
-    # the shared rule.
+    # the shared rule, each with who keeps its questions when a module does (`kept_asks`).
     his = [e for _, who, e in items if who.is_operator]
     out = []
     for r, who, ask in items:
@@ -528,6 +528,9 @@ def _owed(items, now: float) -> list[dict[str, Any]]:
             continue
         out.append({"message_id": ask.id, "author": ask.author, "at": float(ask.at),
                     "text": r.line.text})
+    marks = kept_asks.kept(conn, [one["message_id"] for one in out])
+    for one in out:
+        one["kept_by"] = marks.get(str(one["message_id"]))
     return out
 
 

@@ -14,10 +14,22 @@
   at a phone's width) with its own bottom edge, each line under it shows one edge, and the
   band's current page is in the accent at 600 with an underline, each name keeping its
   width at 600 so the band wraps the same on every page.
+- In the gateway's audit log, the `summary` row that counts a day's last collapsed rows is
+  written to that day's file. After midnight it went to the new day's file before.
+- A module can fill Home's side panels. A block component that declares `panel`
+  (`left` or `right`), with an `order` and an `icon`, is placed in that side. A right
+  section sends `moxi-panel-feed`, and the right side shows its tile beside Waiting on
+  you over one feed in time order: All, Needs you and Live, with runs of one kind in a
+  minute folded to one line and `N new` while scrolled. Waiting on you shows the number
+  Home's count line does, from one list the shell keeps, and names its parts by an
+  item's new optional `noun`. `panels.open` now puts the focus inside the side's content.
 - Home can show a collapsible panel at each side. Nothing is drawn until a section fills
   a side, so Home is unchanged until then. With one installed, each side opens and closes
   to a 44 px strip, the page area is the window less what the sides take, and
   `panels.shows` and `panels.open` in `/m/ui/client.js` report and open the right side.
+- `moxi ui shots` runs git through the core. `--root` alone decides the repository it
+  reads, not a `GIT_DIR` its caller had set, and a git that hangs ends the run after ten
+  minutes with exit 1 and a line that says so.
 - The second half of the kit. `<moxi-ui-row layout="table">` is a row of a dense table:
   the page's cells in a slot on the columns of `--moxi-row-columns`, a chevron that is the
   row's one control, the problem line under it, and a card at 720 px and under.

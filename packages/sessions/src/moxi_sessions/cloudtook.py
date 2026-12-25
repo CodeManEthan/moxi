@@ -2,25 +2,32 @@
 the hand-off, which starts a child and waits on nothing, and the child's pull of the
 session before it.
 
-**The hand-off** (`hand_off(session)`), which sessions' connector provider calls for each
-id `startup` is given, does nothing while `cloud.enabled` is off or the config can't be
-read. Otherwise it checks the id's form (`cloud.parse`), a string test, and starts one
-detached child by its path in this environment (`moxi.paths.script`):
+**The hand-off** (`hand_off(session, identity)`), which sessions' connector provider calls
+for each id `startup` is given, with the identifier that call gave, does nothing while
+`cloud.enabled` is off or the config can't be read. Otherwise it checks the id's form
+(`cloud.parse`), a string test, and starts one detached child by its path in this
+environment (`moxi.paths.script`):
 
-    moxi-sessions-cloud --took <session_ key> --at <time>
+    moxi-sessions-cloud --took <session_ key> --at <time> --identity <name>
 
 `--at` is when `startup` handed the id over, in UTC to the microsecond
-(`cloud.handover_stamp`), so two children that run at once keep `startup`'s order. The
+(`cloud.handover_stamp`), so two children that run at once keep `startup`'s order.
+`--identity` is the identifier, left out when there is none; its form is the connector's
+to check (an identifier never begins with `-`), and the hand-off checks it no further. The
 child's output is appended to sessions' cloud log (`cloud.log_path()`), which the core's
 logging rolls. The hand-off takes no lock, reads no file but the config, and never
 raises. A child that can't start leaves one line in sessions' log, and `start_failure()`
 says so until a later hand-off starts one: that start's id is not recorded.
 
-**The child** (`moxi_sessions.cloudcli`) records the id and its hand-over under the list
-lock alone (`cloud.record_handover`), and, when that made another session the previous
-one, pulls it with `pull_previous`: the way a hand pull goes (the pull lock, the stored
-ids told to the hearers of `moxi.sessions.stored`, the stop's notice), except that a
-session removed meanwhile is not recorded again.
+**The child** (`moxi_sessions.cloudcli`) records the id, its hand-over and its name under
+the list lock alone (`cloud.record_handover`). When the entry's name changed and a copy of
+the session is stored, it tells the hearers of `moxi.sessions.stored` its store id
+(`cloudpull.tell_stored`), so memory has the name without waiting for a pull. Then, when
+the hand-over made another session of the same identifier the previous one, it pulls it
+with `pull_previous`: the way a hand pull goes (the pull lock, the look for
+its copy's folder, `cloudpull.place_copies`, the stored ids told once to the hearers of
+`moxi.sessions.stored`, the stop's notice), except that a session removed meanwhile is not
+recorded again.
 """
 
 from __future__ import annotations
@@ -48,9 +55,12 @@ _failure_lock = threading.Lock()
 _failure: str | None = None
 
 
-def took_argv(script: str | os.PathLike, key: str, at: str) -> list[str]:
-    """The child's command line for the session `key` handed over at `at`."""
-    return [os.fspath(script), "--took", key, "--at", at]
+def took_argv(script: str | os.PathLike, key: str, at: str,
+              identity: str | None = None) -> list[str]:
+    """The child's command line for the session `key` handed over at `at` for the
+    identifier `identity`, which is left out when it is None or empty."""
+    argv = [os.fspath(script), "--took", key, "--at", at]
+    return [*argv, "--identity", identity] if identity else argv
 
 
 def start_failure() -> str | None:
@@ -66,10 +76,10 @@ def _keep_failure(line: str | None) -> None:
         _failure = line
 
 
-def hand_off(session: str, *, now: Callable[[], datetime] = lambda: datetime.now(UTC)
-             ) -> bool:
-    """Start the child that records `session` (see the module's docs), and return whether
-    one started. Never raises."""
+def hand_off(session: str, identity: str | None = None, *,
+             now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> bool:
+    """Start the child that records `session` for the identifier `identity` (see the
+    module's docs), and return whether one started. Never raises."""
     try:
         if not settings.cloud_enabled():
             return False
@@ -80,7 +90,7 @@ def hand_off(session: str, *, now: Callable[[], datetime] = lambda: datetime.now
         at = cloud.handover_stamp(now())
         log_file = cloud.log_path()
         files.private_dir(log_file.parent)
-        proc.spawn(took_argv(paths.script(SCRIPT), key, at), detached=True,
+        proc.spawn(took_argv(paths.script(SCRIPT), key, at, identity), detached=True,
                    output=log_file, env={**os.environ, LOG_FILE_ENV: str(log_file)})
     except Exception as exc:  # noqa: BLE001 -- the hand-off never fails startup
         line = NOT_STARTED.format(why=str(exc) or type(exc).__name__)
@@ -95,12 +105,13 @@ def hand_off(session: str, *, now: Callable[[], datetime] = lambda: datetime.now
 
 def pull_previous(key: str, *, wait_s: float,
                   now: Callable[[], float] = time.time) -> cloudpull.Pulled:
-    """Pull the previous session `key` as a hand pull does, but never record it again: one
-    removed meanwhile answers `failed` with `cloudpull.NOT_LISTED`. Raises
-    `cloudstop.Stopped`, and starts nothing, while pulls are stopped."""
+    """Pull the previous session `key` and look for its copy's folder as a hand pull
+    does, but never record it again: one removed meanwhile answers `failed` with
+    `cloudpull.NOT_LISTED`. Raises `cloudstop.Stopped`, and starts nothing, while pulls are
+    stopped."""
     pulled = cloudpull.pull(key, wait_s=wait_s, now=now)
-    if pulled.ok and pulled.written not in (None, "same"):
-        cloudpull.tell_stored([pulled.store_id])
+    cloudpull.tell_stored([*cloudpull.changed_ids([pulled]),
+                           *cloudpull.place_copies([key], now=now())])
     if pulled.stop is not None:
         cloudstop.tell(pulled.stop)
     return pulled

@@ -9,6 +9,9 @@
                         past the next, and each seat preset's held state, from one comms
                         read; empty without comms. With `project` or `name`, the names of
                         a project preset as the side sheet has it, saved or not
+    GET  /api/agents    every agent: each seat preset, each name a project preset starts,
+                        each name a launch carried and each agent project, one row per
+                        name, running first
     GET  /api/catalog   the rows a launch may set on this install, per harness, as the
                         UI shell's form reads them
     POST /api/child-attachment
@@ -138,6 +141,8 @@ QUERY_MAX = 128
 #: The longest folder and the longest name template a query takes, in characters.
 PATH_MAX = 4096
 TEMPLATE_MAX = 512
+#: The most names only the launch log knows one `/api/agents` read gives.
+AGENTS_MAX = 100_000
 
 
 def _text(*, nullable: bool = False, mark: str | None = None) -> Out:
@@ -274,6 +279,28 @@ AGENT_NAMES = {**STANDING, "comms": Out("bool"), "checked": Out("bool"),
                "projects": Out("list", items=PROJECT_NAMES),
                "seats": Out("list", items=SEAT_NAME),
                "asked": Out("table", items=ASKED_NAMES.items, nullable=True)}
+#: One agent of `/api/agents`: a name something starts. `settings` is the source its
+#: settings come from (`seat`, `preset`, `log` or `agent`) and `sources` every source that
+#: names it, in that order; `seat` the seat preset's name and `presets` each project preset
+#: that starts it, with its project. Its place is `project_key` and `cwd`; `works` is `own`
+#: (its own agent project), `project`, `folder` or null, and `folder_missing` that its
+#: folder is gone. `running` is how many live launches carry the name, `open` the newest
+#: one's request id and `session` its claim, `<harness>/<session id>`; `last_started` and
+#: `last_request` are its newest launch's.
+AGENT = _table(name=_text(), settings=_text(), sources=_texts(), seat=_text(nullable=True),
+               seats=_texts(),
+               presets=Out("list", items=_table(name=_text(), project=_text(nullable=True))),
+               project_key=_text(nullable=True), cwd=_text(nullable=True, mark="path"),
+               works=_text(nullable=True), folder_missing=Out("bool"),
+               harness=_text(nullable=True), running=Out("int"), open=_text(nullable=True),
+               session=_text(nullable=True), last_started=_text(nullable=True),
+               last_request=_text(nullable=True))
+#: The agents, running first: `total` counts every one, `more` the names only the launch
+#: log knows that `limit` left out; `projects` is whether projects was read, and `unread`
+#: says which source could not be read.
+AGENTS = {**STANDING, "agents": Out("list", items=AGENT), "total": Out("int"),
+          "more": Out("int"), "projects": Out("bool"),
+          "unread": _text(nullable=True, mark="scrub")}
 
 #: One row of the launch form as the layers fill it, spelled as a preset's value is:
 #: `source` is `shipped`, `defaults` or `preset`. A brief or standing instructions that
@@ -849,6 +876,9 @@ PAGE = lb.Page(
                  query={"project": Field("string", required=False, max=QUERY_MAX),
                         "name": Field("string", required=False, max=QUERY_MAX)},
                  returns=AGENT_NAMES),
+        lb.Route("/api/agents", "read", "moxi_launcher.agents_read:read_agents",
+                 query={"limit": Field("int", required=False, max=AGENTS_MAX)},
+                 returns=AGENTS),
         lb.Route("/api/catalog", "read", _target("read_catalog"), returns=CATALOG),
         lb.Route("/api/child-attachment", "act", _target("save_child_attachment"),
                  body=CHILD_ATTACHMENT_SAVE, returns=CHILD_PRESET_SAVED),
@@ -954,6 +984,8 @@ __all__ = [
     "ACCOUNTS",
     "ACTED",
     "ACTIVITY",
+    "AGENT",
+    "AGENTS",
     "AGENT_NAME",
     "AGENT_NAMES",
     "CACHE",

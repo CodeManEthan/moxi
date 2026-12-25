@@ -1604,11 +1604,11 @@ def test_a_move_back_that_fails_says_where_the_occupant_is_kept(home, skill, mon
     real_move = place._move
     moves = []
 
-    def move(path, dest):
+    def move(path, dest, *more):
         moves.append(dest)
         if len(moves) > 1:
             raise OSError("no way back")
-        real_move(path, dest)
+        real_move(path, dest, *more)
     monkeypatch.setattr(place, "_move", move)
     monkeypatch.setattr(place, "_place", lambda step, ledger: (_ for _ in ()).throw(
         OSError("disk full")))
@@ -1851,3 +1851,215 @@ def test_a_move_that_fails_otherwise_places_nothing(home, skill, monkeypatch):
     assert place.apply([step], replace=True, accept_diff=True, say=say) == []
     assert (target / "mine.txt").read_text() == "the user's\n" and not is_link(target)
     assert "in use" in said[-1]
+
+
+# -- what `apply` tells its caller it moved aside ------------------------------------------
+
+@pytest.fixture
+def occupied(home, skill):
+    """A `refuse` step whose target holds a folder of the user's, and that target."""
+    target = home / ".claude" / "skills" / "comms-send"
+    target.mkdir(parents=True)
+    (target / "a.txt").write_text("the user's\n")
+    (target / "b.txt").write_text("the user's too\n")
+    return one(place.plan("comms", [Item(skill(), "claude", "comms-send")]), "refuse"), target
+
+
+@pytest.fixture
+def edited(home, skill):
+    """A `remove` step for a copy that was edited after it was placed, and its target."""
+    place.apply(place.plan("comms", [Item(skill(), "claude", "comms-send")], form="copy"))
+    target = home / ".claude" / "skills" / "comms-send"
+    (target / "a.txt").write_text("the user's\n")
+    return one(place.plan("comms", []), "remove"), target
+
+
+def displaced_copies() -> list[Path]:
+    return list((moxi.paths.core().data_dir() / "displaced").glob("*/claude/comms-send"))
+
+
+def told():
+    """A list, and an `on_moved` function that adds each step and copy it is called with."""
+    calls: list[tuple[place.Step, Path]] = []
+    return calls, lambda step, copy: calls.append((step, copy))
+
+
+def cross_device_from(monkeypatch, *sources):
+    """Every rename of a path in `sources` fails as one from another volume does."""
+    import errno
+
+    real_rename = os.rename
+
+    def rename(a, b):
+        if Path(a) in sources or "displaced" in sources and "displaced" in Path(a).parts:
+            raise OSError(errno.EXDEV, "cross-device")
+        real_rename(a, b)
+    monkeypatch.setattr(place.os, "rename", rename)
+
+
+def removal_ends_partway(monkeypatch, exc, holds):
+    """Removing a path `holds` accepts takes its `a.txt`, then raises `exc`."""
+    real_remove = place._remove_path
+
+    def remove_part(path):
+        if holds(Path(path)):
+            (Path(path) / "a.txt").unlink()
+            raise exc
+        real_remove(path)
+    monkeypatch.setattr(place, "_remove_path", remove_part)
+
+
+def place_fails(monkeypatch, exc):
+    def half_place(step, ledger):
+        Path(step.target).mkdir()
+        (Path(step.target) / "half").write_text("x")
+        raise exc
+    monkeypatch.setattr(place, "_place", half_place)
+
+
+def replace(step, on_moved, say=lambda line: None):
+    return place.apply([step], replace=True, accept_diff=True, say=say, on_moved=on_moved)
+
+
+def test_a_replaced_occupant_is_told_with_its_step_and_copy(occupied):
+    step, target = occupied
+    calls, on_moved = told()
+    said, say = lines()
+    assert [p.state for p in replace(step, on_moved, say)] == ["ok"]
+    [copy] = displaced_copies()
+    assert calls == [(step, copy)] and step.occupant == target
+    assert (copy / "a.txt").read_text() == "the user's\n"
+    assert said == [f"moved {target} to {copy}"]
+
+
+def test_an_edited_copy_a_remove_step_moves_aside_is_told(edited):
+    step, target = edited
+    calls, on_moved = told()
+    said, say = lines()
+    place.apply([step], say=say, on_moved=on_moved)
+    [copy] = displaced_copies()
+    assert calls == [(step, copy)] and step.target == target
+    assert (copy / "a.txt").read_text() == "the user's\n" and not target.exists()
+    assert said == [f"{target} was modified; moved it to {copy}"]
+
+
+def test_a_move_aside_is_told_after_the_ledger_is_written(occupied):
+    step, target = occupied
+    seen = []
+    replace(step, lambda step, copy: seen.append(ledger()["comms"]["placed"]))
+    assert [list(placed) for placed in seen] == [[str(target)]]
+
+
+def test_a_step_that_moves_nothing_tells_nothing(home, skill, occupied):
+    refused, _ = occupied
+    calls, on_moved = told()
+    src = skill("other")
+    item = Item(src, "claude", "other")
+    place.apply([refused, *place.plan("comms", [item])], say=lambda line: None, on_moved=on_moved)
+    (src / "SKILL.md").write_text("# newer\n")
+    place.apply(place.plan("comms", [item], form="copy"), on_moved=on_moved)   # an update
+    place.apply(place.plan("comms", [item], form="copy"), on_moved=on_moved)   # a keep
+    place.apply(place.plan("comms", []), on_moved=on_moved)                    # an unedited remove
+    assert calls == [] and place.status("comms") == []
+
+
+@pytest.mark.parametrize("across", [False, True], ids=["renamed", "copied"])
+def test_an_occupant_put_back_whole_is_not_told(occupied, monkeypatch, across):
+    step, target = occupied
+    place_fails(monkeypatch, OSError("disk full"))
+    if across:
+        cross_device_from(monkeypatch, target, "displaced")
+    calls, on_moved = told()
+    assert replace(step, on_moved) == []
+    assert calls == [] and displaced_copies() == []
+    assert sorted(p.name for p in target.iterdir()) == ["a.txt", "b.txt"]
+
+
+@pytest.mark.parametrize("exc", [PermissionError(13, "in use"), KeyboardInterrupt()],
+                         ids=["fails", "interrupted"])
+def test_a_part_left_after_the_occupant_went_back_whole_is_not_told(occupied, monkeypatch,
+                                                                    exc):
+    step, target = occupied
+    place_fails(monkeypatch, OSError("disk full"))
+    cross_device_from(monkeypatch, "displaced")
+    removal_ends_partway(monkeypatch, exc, lambda path: "displaced" in path.parts)
+    calls, on_moved = told()
+    if isinstance(exc, OSError):
+        assert replace(step, on_moved) == []
+    else:
+        with pytest.raises(KeyboardInterrupt):
+            replace(step, on_moved)
+    [part] = displaced_copies()
+    assert [p.name for p in part.iterdir()] == ["b.txt"]
+    assert sorted(p.name for p in target.iterdir()) == ["a.txt", "b.txt"]
+    assert calls == []
+
+
+def test_an_occupant_that_cant_go_back_is_told(occupied, monkeypatch):
+    step, target = occupied
+    place_fails(monkeypatch, OSError("disk full"))
+    real_rename = os.rename
+
+    def rename(a, b):
+        if "displaced" in Path(a).parts:
+            raise PermissionError(13, "no way back")
+        real_rename(a, b)
+    monkeypatch.setattr(place.os, "rename", rename)
+    calls, on_moved = told()
+    assert replace(step, on_moved) == []
+    [copy] = displaced_copies()
+    assert calls == [(step, copy)] and not target.exists()
+    assert sorted(p.name for p in copy.iterdir()) == ["a.txt", "b.txt"]
+
+
+def test_an_interrupt_before_the_occupant_is_back_whole_is_told(occupied, monkeypatch):
+    step, _ = occupied
+    place_fails(monkeypatch, KeyboardInterrupt())
+    cross_device_from(monkeypatch, "displaced")
+    real_copy = shutil.copytree
+
+    def copytree(src, dst, **kw):
+        if "displaced" in Path(src).parts:
+            raise KeyboardInterrupt
+        return real_copy(src, dst, **kw)
+    monkeypatch.setattr(shutil, "copytree", copytree)
+    calls, on_moved = told()
+    with pytest.raises(KeyboardInterrupt):
+        replace(step, on_moved)
+    [copy] = displaced_copies()
+    assert calls == [(step, copy)]
+    assert sorted(p.name for p in copy.iterdir()) == ["a.txt", "b.txt"]
+
+
+@pytest.mark.parametrize("which", ["occupied", "edited"])
+def test_an_interrupt_while_the_move_aside_is_said_is_told(request, which):
+    step, target = request.getfixturevalue(which)
+
+    def say(line):
+        raise KeyboardInterrupt
+    calls, on_moved = told()
+    with pytest.raises(KeyboardInterrupt):
+        replace(step, on_moved, say)
+    [copy] = displaced_copies()
+    assert calls == [(step, copy)] and not target.exists()
+
+
+@pytest.mark.parametrize("which", ["occupied", "edited"])
+@pytest.mark.parametrize("partway", [False, True], ids=["whole", "partway"])
+def test_a_move_aside_that_fails_is_not_told(request, monkeypatch, which, partway):
+    step, target = request.getfixturevalue(which)
+    if partway:
+        cross_device_from(monkeypatch, target)
+        removal_ends_partway(monkeypatch, PermissionError(13, "in use"),
+                             lambda path: path == target)
+    else:
+        def rename(a, b):
+            raise PermissionError(13, "in use")
+        monkeypatch.setattr(place.os, "rename", rename)
+    calls, on_moved = told()
+    said, say = lines()
+    assert replace(step, on_moved, say) == []
+    assert calls == [] and (target / "b.txt").exists() is (which == "occupied")
+    copies = displaced_copies()
+    assert len(copies) == partway
+    assert "in use" in said[-1] and all(str(copy) in said[-1] for copy in copies)

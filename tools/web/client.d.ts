@@ -49,10 +49,15 @@ export interface ComponentInfo {
      * component, the kinds of thing it draws and takes facts about: a session (by claim)
      * or a harness (by name). Null on any other component, and on one that takes no facts. */
     about: Array<"session" | "harness"> | null;
+    /** The side panel on Home a block takes a place in; null on any other component. */
+    panel: "left" | "right" | null;
+    /** On a panel block, the glyph its section's heading and strip item show; null for none. */
+    icon: string | null;
     /** A page's group in the band of pages; null on a component that is no page. */
     group: "daily" | "setup" | null;
-    /** From 0 to 999, lower first: a page's place in its group, a main piece's rank or a
-     * row's place among rows. Null on any other component. */
+    /** From 0 to 999, lower first: a page's place in its group, a main piece's rank, a
+     * row's place among rows or a panel block's place in its side. Null on any other
+     * component. */
     order: number | null;
     /** The modules whose presence takes a page's entry out of the band; its address still
      * opens it. Null on a component that is no page. */

@@ -16,12 +16,8 @@ Every line goes through secrets' `chat_redact` before it is returned, reached th
 needs it nowhere else. When that can't run, the section is off with the interface's
 `why`, and a line that comes back unscanned is dropped and counted.
 
-On a host whose section is keyed (interface 6 and later), the read gets the chat's
-identifier and comms reads the line of the name it picks. An identifier comms refuses
-gets `NO_NAME` instead (`read_fixed`). On an older host, while `[connector] identities`
-lists names, the section can't tell which name the chat chose, so it shows `NAMELESS`
-(`read_fixed` again): it names no name, counts no mail and reads no link, the same line
-for every chat.
+The section is keyed: the read gets the chat's identifier and comms reads the line of
+the name it picks. An identifier comms refuses gets `NO_NAME` instead (`read_fixed`).
 
 On a host offering interface 11, the read gets the sign-in's identity as well. A sign-in
 that names one reads that name's line, whatever its identifier, or `NOT_OURS` for an
@@ -52,9 +48,6 @@ OFF_WHY = "secrets can't be checked"
 NAMES_SHOWN = 4
 #: The line while the identity's binding isn't live.
 UNREACHABLE = "comms isn't reachable from the connector now."
-#: The line while `[connector] identities` lists names.
-NAMELESS = ("comms acts for several names here; check_messages with your Moxi identifier "
-            "reads your own mail.")
 #: The line for a chat whose identifier comms refuses.
 NO_NAME = "This chat's Moxi identifier names no comms identity here."
 #: The line for a sign-in whose identity isn't one of comms' names.
@@ -163,8 +156,8 @@ def read(link: Any, reading: Callable[..., Any], *,
 def read_fixed(line: str, reading: Callable[..., Any], *,
                redact: Callable[[], tuple[Callable[[str], str] | None, str | None]]
                = redaction) -> Any:
-    """The section's `Reading` of one fixed line that reads no link (`NAMELESS`,
-    `NO_NAME`), redacted like every line, and off when secrets can't redact."""
+    """The section's `Reading` of one fixed line that reads no link (`NO_NAME`,
+    `NOT_OURS`), redacted like every line, and off when secrets can't redact."""
     return _redacted(reading, redact, lambda: ((line,), {}))
 
 
@@ -203,6 +196,6 @@ def _senders(pending: Sequence[dict]) -> str:
     return shown[0] if len(shown) == 1 else ", ".join(shown[:-1]) + " and " + shown[-1]
 
 
-__all__ = ["KIND", "NAMELESS", "NAMES_SHOWN", "NO_NAME", "OFF_WHY", "READ_WAIT_S",
+__all__ = ["KIND", "NAMES_SHOWN", "NO_NAME", "OFF_WHY", "READ_WAIT_S",
            "SECRETS_INTERFACE", "TITLE", "UNCOUNTED", "UNREACHABLE", "UNSCANNED", "read",
            "read_fixed", "redaction", "summary"]

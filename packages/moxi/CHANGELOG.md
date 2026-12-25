@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `moxi.place.apply` takes `on_moved`, a function told of each path of the user's that a step
+  moved aside and that has not gone back whole, with the step and the copy's path. A
+  refusal of `moxi.harnessfile` says why as a word (`Refused.cause`: `unread`, `not-json`
+  or `not-object`), and its `write` takes `changed_line`, the line to return for a file that
+  changed since it was read. So a caller no longer has to read any of it out of a
+  sentence; the sentences are the same, and a caller that asks for none of it sees no
+  change.
+- On Windows, a program named without a folder is looked up on `PATH`, as on Linux and
+  macOS. A program of yours that imports a Moxi package finds programs as it did before;
+  the README says which programs are Moxi's own.
+- Programs start with the environment the command was given: the command `moxi run`
+  runs, and a child of `moxi.proc.tie` given no `env`, get a copy of it.
 - The README's install example is `moxi install memory`, which PyPI holds. Before, it was
   `moxi install comms`, which `moxi install` refuses until comms' first release.
 - `moxi uninstall <module>` in a uv tool environment now checks that it can remove the

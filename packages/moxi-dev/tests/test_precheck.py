@@ -17,7 +17,7 @@ import pytest
 from moxi import proc
 from moxi_dev import cap, check, durations, gitcalls, passes, precheck, scope, testing
 from test_check import (  # noqa: F401 -- the repo fixture
-    LOG, Runs, commit_file, git, program, released_since, repo, run_check)
+    LOG, Runs, commit_file, git, program, released_since, repo, run_check, silent)
 
 
 def identity(root: Path) -> tuple[str, str]:
@@ -825,6 +825,26 @@ def test_show_and_check_owe_the_same_on_a_pass_at_an_earlier_commit(listed, caps
                        "package": "sessions", "selected": 2, "shard": "1/1"}))
     assert "sessions" not in owed_tests(precheck.plan(listed, "main", given,
                                                       given=[earlier]))
+
+
+def test_a_pass_git_gives_no_answer_about_leaves_the_suite_owed_and_is_said(listed, silent,
+                                                                            capsys):
+    earlier = line_pass(listed)
+    commit_file(listed, "packages/comms/src/moxi_comms/two.py")
+    silent("merge-base", "--is-ancestor")
+    capsys.readouterr()
+    one = precheck.plan(listed, "main", handed(listed), given=[earlier])
+    assert one.standing == {} and owed_tests(one)["sessions"] == "whole"
+    out, err = capsys.readouterr()
+    assert out == "" and "moxi-dev precheck: sessions: git did not say whether" in err
+
+
+def test_the_shards_of_a_suite_are_not_guessed_from_a_silent_git(repo, silent):
+    assert precheck._shard_count(repo, "cache", 2, 10.0) == 1
+    silent("rev-parse", "--path-format=absolute")
+    with pytest.raises(precheck.PrecheckError, match="git gave no answer") as caught:
+        precheck._shard_count(repo, "cache", 2, 10.0)
+    assert caught.value.fix == precheck.FIX_AGAIN
 
 
 def test_show_and_check_owe_nothing_of_what_stands_at_the_tip(listed):

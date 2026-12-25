@@ -792,8 +792,38 @@ shows a message's text. `/api/mail` is the one route of comms the phone's gatewa
 so the row shows on the phone too, and nothing else of the page does.
 
 Its report to Home (ui's `docs/home.md`, "Items and figures") also carries one count
-figure while mail waits: `label` `waiting`, `value` the number of messages. It sends no
-items: the line itself is what needs you.
+figure while mail waits: `label` `waiting`, `value` the number of messages. On Home's rows
+layout, which the phone's Home always is, it sends no items: the line itself is what needs
+you.
+
+On the desk layout (while a module declares a `tools` component), it also reads
+`GET /api/mail-state` and sends one item for each thing it counts, so Home's count line
+and its list name each one:
+
+| what waits | its item |
+|---|---|
+| mail for a name no session runs | the name, `3 messages, nobody runs this name`, `since 14:02`, linked to the name's row here |
+| an ask to you that waits and whose questions no module keeps | the asker's name, `waits for your reply`, `asked 14:02`, linked to the box set to answer it |
+
+An ask is a `[reply-once]` message to you that nothing has answered, for at most a day.
+An ask whose questions rounds recorded is counted there, as its questions, and not here:
+right after a send's questions are recorded, the sending process marks the message in
+comms' store as kept (the `kept_asks` table), and `/api/mail-state` gives that ask
+`kept_by`. A send whose questions were all refused, one sent where no rounds folder keeps
+them, one cut off after it posted, and one from before this mark are not marked, so a gap
+counts an ask twice for a while and never loses one. No item says what a message says.
+
+While `/api/mail` or `/api/mail-state` can't be read, or the daemon is offline or erroring,
+the desk's report keeps the last good items and says `unread`, so the count line says
+`couldn't read Comms`.
+
+### Facts for Home
+
+The `session-facts` component (`home_as` `facts`, about sessions) reads `/api/mail-state`
+and gives Home one fact for each name whose ask to you waits, whoever keeps its questions:
+the key `@<name>`, the name as comms spells it (`planner@proj-a`, or the bare name of a
+global one), and the words `waiting on you`. A row that draws sessions says that for a
+session started by that name. It counts nothing, and reads nothing on the phone.
 
 ## In chat apps
 
@@ -845,8 +875,9 @@ held mail, at most `64 or more`. The lines hold no message text and no id, and m
 nothing read, so `check_messages` still returns the mail. Each line goes through
 secrets' chat redaction; while that can't run
 (secrets removed, say) the section is off and the `comms mail section` row of
-`moxi connector status` says why. A connector older than 0.1.1 gets the four tools and no
-section.
+`moxi connector status` says why. A connector without provider interface 8, which 0.1.2 is
+the first release to offer, gets none of comms' tools, and its status shows a failed
+`comms` row.
 
 With the connector 0.1.2, comms takes the session id a chat passes to `startup` and keeps
 it as that name's chat address, in `chat-address.json` in comms' state folder. The newest
@@ -894,11 +925,7 @@ four tools takes it as an optional `identifier`, and `startup` hands it to comms
   name, it records the chat's session as `identity`'s chat address, which `identity`'s
   mail then rings until `identity`'s own chat runs `startup` again;
 - an identifier that isn't a Moxi identifier is refused `bad-input`, and nothing is sent
-  or read;
-- on a connector older than provider interface 6, a listed name other than `identity`
-  waits unbound, its mail waiting in comms, and a call naming it is refused
-  `needs-interface-6`. `startup`'s line there names no name, and `startup` records no
-  chat's session while names are listed.
+  or read.
 
 List a name before you give a chat its identifier: until the name is listed, that chat
 acts for `identity`. A name taken out of the list is unbound at the next start and stays

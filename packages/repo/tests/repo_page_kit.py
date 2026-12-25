@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -257,10 +258,20 @@ def row(panel, root: Path):
     return panel.locator(f'[data-group=repos] moxi-ui-row[data-key="{root}"]')
 
 
+def cell(one, column: str):
+    """A row's cell of `column`: `repo`, `pieces`, `state`, `latest` or `act`."""
+    return one.locator(f"[slot=cell].c-{column}")
+
+
+def chevron(one):
+    """A row's chevron, its one control for opening: `Open <name>` or `Close <name>`."""
+    return one.get_by_role("button", name=re.compile(r"^(?:Open|Close) "))
+
+
 def opened(panel, root: Path):
-    """The repo's row opened with its `Open`; returns its opened part."""
+    """The repo's row opened with its chevron; returns its opened part."""
     one = row(panel, root)
-    one.locator("button[data-action=open]").click()
+    chevron(one).click()
     expect(one).to_have_attribute("open", "")
     return one.locator("[data-part=opened]")
 

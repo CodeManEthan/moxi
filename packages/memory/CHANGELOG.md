@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- A pulled cloud copy's row in the session table takes its identity from the entry of
+  sessions' list of cloud sessions with its store id (sessions' interface 18, read once in
+  a child's run that reads `claude`): the identifier the chat whose `startup` gave the id
+  named. So the copy is in that agent's own start list, with a folder or without one, and
+  is named in its project's. Each walk first writes the names on the rows it already has,
+  so a copy that hasn't changed is named too, and writes only where a name differs; an
+  entry without a name clears nothing. With an older sessions, or a list that can't be
+  read (one warning in the log), there are no names and the walk goes on.
+- A pulled cloud copy whose lines carry a folder gets its project label from it, so
+  `search --project`, the project's start list and the export take it as a local session.
+  Its label follows its folder: while the folder exists, a read that finds another label
+  replaces it on the session's row and, for lines read from the cloud store under the same
+  session, on its rows and tails. A local session keeps its first label, and a line a hand
+  teleport owns keeps its session and label. A copy with no folder has no label, as before.
 - `moxi memory export` and the doctor's `export` row no longer read a git that gave no
   answer, or that refused to read the folder, as a folder outside git: the refusal or the
   row says all that git said, its own way out included, or that it gave no answer. A `GIT_DIR` or another of git's own

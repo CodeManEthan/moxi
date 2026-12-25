@@ -43,6 +43,7 @@ ROUTES = [
     # keep-sorted start
     "/api/accounts",
     "/api/agent-names",
+    "/api/agents",
     "/api/catalog",
     "/api/child-attachment",
     "/api/child-preset",
@@ -244,7 +245,7 @@ def test_the_removed_keep_warm_route_is_not_found():
 
 def test_the_export_lists_the_built_assets():
     exported = loopback().export(page.PAGE)
-    assert exported["assets"] == ["build-stamp.txt", "launches.js",
+    assert exported["assets"] == ["agents.js", "build-stamp.txt", "launches.js",
                                   "project-facts.js", "prompt.js", "queue-row.js", "queue.js",
                                   "running.js", "sessions.js", "state.js"]
 
@@ -1688,11 +1689,11 @@ def test_the_announcement_names_the_page_server_and_the_ui_link():
 def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_no_panel():
     from moxi_launcher import module
 
-    assert set(module.COMPONENTS) == {"prompt", "running", "launches", "queue", "queue-row",
-                                      "sessions", "state", "project-facts"}
+    assert set(module.COMPONENTS) == {"agents", "prompt", "running", "launches", "queue",
+                                      "queue-row", "sessions", "state", "project-facts"}
     # No panel: the launcher's work is on Home, so nothing of it sits in the band.
     assert {name: decl["place"] for name, decl in module.COMPONENTS.items()} == {
-        "prompt": "block", "running": "block", "launches": "block",
+        "agents": "block", "prompt": "block", "running": "block", "launches": "block",
         "queue": "block", "queue-row": "block", "sessions": "block", "state": "inline",
         "project-facts": "inline"}
     facts = module.COMPONENTS["project-facts"]
@@ -1706,9 +1707,14 @@ def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_
     assert (running["title"], running["home"], running["home_as"], running["order"]) == (
         "Sessions", True, "row", 100)
     assert running["attributes"]["open"]["type"] == "bool"
-    # It takes Home's facts about sessions; no other component of the launcher does.
-    assert {name for name, decl in module.COMPONENTS.items() if "about" in decl} == {"running"}
+    # It and the Agents section take Home's facts about sessions; no other component does.
+    assert {name for name, decl in module.COMPONENTS.items() if "about" in decl} == {
+        "agents", "running"}
     assert running["about"] == "session"
+    agents = module.COMPONENTS["agents"]
+    assert (agents["title"], agents["home"], agents["home_as"], agents["order"], agents["about"]) == (
+        "Agents", True, "agents", 10, "session")
+    assert "attributes" not in agents
     assert running["attributes"]["needs-drawn"]["type"] == "bool"
     # The Launches row comes after every other row a module may place on Home.
     launches = module.COMPONENTS["launches"]
@@ -1731,8 +1737,9 @@ def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_
         assert decl["contract"] == 1
         assert decl["title"].strip() and "\n" not in decl["doc"]
     found = modules.load("launcher")
-    assert found.ok and set(found.components) == {"prompt", "running", "launches", "queue",
-                                                  "queue-row", "sessions", "state", "project-facts"}
+    assert found.ok and set(found.components) == {"agents", "prompt", "running", "launches",
+                                                  "queue", "queue-row", "sessions", "state",
+                                                  "project-facts"}
 
 
 def test_each_components_script_is_a_built_asset_that_defines_its_element():
@@ -1787,6 +1794,14 @@ def test_the_components_reach_data_only_through_their_routes_and_topics():
     assert '"launcher","state"' in launches
     assert "fetch(" not in launches and "WebSocket" not in launches
     assert "EventSource" not in launches
+    # Home's Agents section reads the agents, the places and the presets, saves a seat
+    # preset for New agent, and follows the launch log's topic.
+    agents = (WEB / "agents.js").read_text(encoding="utf-8")
+    for route in ("api/agents?limit=", "api/places", "api/presets", "api/preset"):
+        assert f'"{route}' in agents or f"`{route}" in agents, route
+    assert '"launcher","launches"' in agents
+    assert "fetch(" not in agents and "WebSocket" not in agents
+    assert "EventSource" not in agents
     # The Projects page's facts read the launcher's own routes through the client and
     # follow only its own topic.
     facts = (WEB / "project-facts.js").read_text(encoding="utf-8")

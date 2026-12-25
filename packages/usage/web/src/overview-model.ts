@@ -151,7 +151,7 @@ export interface FanLine {
   chosen: boolean;
   /** Where it ends in words, beside its end: `74%`, or `full 6:20 PM` over the 100% line.
    * Null where another pace ends at the same words, which names that end once. */
-  end: { x: number; y: number; text: string; anchor: "start" | "middle" } | null;
+  end: { x: number; y: number; text: string; anchor: "start" | "middle" | "end" } | null;
   /** A dot where it reaches 100% before the reset. */
   fills: boolean;
 }
@@ -199,6 +199,8 @@ const CHAR_PX = 7;
  * end's first place under the line is. */
 const LINE_PX = 14;
 const FILL_UNDER = 21;
+/** The room between a fill end's words and the reset line, in px. */
+const RESET_GAP = 4;
 
 /** The box words take, from where they are anchored: their right end (`end`), their
  * middle, or their left end (`start`), at their baseline. */
@@ -212,6 +214,13 @@ function wordsBox(text: string, at: Point, anchor: "start" | "middle" | "end"): 
 
 function touches(a: Box, b: Box): boolean {
   return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+}
+
+/** A fill time's words, over the end of its line; one that would pass the reset line at
+ * `right` ends left of it. */
+function fillEnd(text: string, to: Point, right: number): FanLine["end"] {
+  const past = wordsBox(text, to, "middle").right > right - RESET_GAP;
+  return { x: past ? right - RESET_GAP : to.x, y: to.y - 6, text, anchor: past ? "end" : "middle" };
 }
 
 /** Where a pace's line starts: at the newest reading for a pace run from it, else at its
@@ -300,7 +309,7 @@ export function curveDraw(readings: Readings, chosen: Basis | null, width: numbe
     const endP = fills ? 100 : pace.at_reset ?? start.p;
     const to = point(endT, endP);
     const end: FanLine["end"] = fills
-      ? { x: to.x, y: to.y - 6, text: `full ${clock.clock(full)}`, anchor: "middle" }
+      ? fillEnd(`full ${clock.clock(full)}`, to, plotRight)
       : { x: plotRight + 6, y: to.y + 4, text: `${Math.round(endP)}%`, anchor: "start" };
     fan.push({ basis, from: point(start.t, start.p), to, chosen: basis === chosen, end, fills });
     if (basis === chosen && !fills && endP < 100) {
@@ -415,8 +424,8 @@ export function paceWords(readings: Readings, basis: Basis, today: string | null
 /** A plan window other than the leading one, as a line under the head. */
 export interface OtherLine {
   key: string;
-  /** The harness's name, on the first of its lines: `Codex`; null on the others. */
-  name: string | null;
+  /** The harness's name, `Codex`, over each window's tile. */
+  name: string;
   /** A fresh window: `42% left`; null on a window whose period has ended. */
   left: string | null;
   /** `of the week`, `of the weekly Opus`. */
@@ -444,11 +453,9 @@ export function otherRows(rows: Window[], lead: Window, others: Window[]): Windo
 
 export function otherLines(rows: Window[], readings: Map<string, Readings | null>, now: number, today: string | null,
                            clock: Clock ): OtherLine[] {
-  let last: string | null = null;
   return rows.map((row) => {
     const key = `${row.harness}/${row.limit_id}/${row.window_minutes ?? ""}`;
-    const name = row.harness === last ? null : harnessName(row.harness);
-    last = row.harness;
+    const name = harnessName(row.harness);
     const of = `of the ${windowWord(row)}`;
     const resets = seconds(row.resets_at);
     if (row.state !== "fresh" || row.used_percent === null) {
@@ -545,8 +552,6 @@ export interface Look {
   key: string;
   lead: string;
   rest: string;
-  /** The model `Price it` opens the price form for; absent or null on another row. */
-  price?: string | null;
   compare?: [SessionKey, SessionKey] | null;
 }
 
@@ -616,17 +621,42 @@ export function pastLook(given: readonly PastSession[]): Look | null {
   };
 }
 
-/** A row for each model of the last 30 days that has tokens and no price, each with
- * `Price it` but the model of requests that named none. */
-export function unpricedLooks(models: Report<ModelRow> | null): Look[] {
-  if (models === null) return [];
-  return models.unpriced_models.map((model) => {
+/** One model with tokens and no price, as the unpriced notice lists it. */
+export interface UnpricedModel {
+  model: string;
+  /** `1.20M tokens`; null when the answer gives no count of them. */
+  tokens: string | null;
+  /** The model `Price it` opens the price form for; null for the one of requests that
+   * named none, which can't be priced. */
+  price: string | null;
+}
+
+/** The models of the last 30 days with tokens and no price, told once: the notice's
+ * summary and cause, and each model with its `Price it`. */
+export interface UnpricedNotice {
+  /** `acme-large-1 has no price`, or `3 models have no price`. */
+  summary: string;
+  /** What those tokens do to the totals, said once. */
+  cause: string;
+  models: UnpricedModel[];
+}
+
+/** One notice for the models of the last 30 days that have tokens and no price; null with
+ * none or no answer. With one model the cause counts its tokens; with several it says
+ * once what theirs do, and each model's line counts its own. */
+export function unpricedNotice(models: Report<ModelRow> | null): UnpricedNotice | null {
+  if (models === null || models.unpriced_models.length === 0) return null;
+  const listed = models.unpriced_models.map((model): UnpricedModel => {
     const row = models.rows.find((one) => one.model === model);
-    const tokens = row === undefined || row.unpriced_tokens <= 0 ? "Its tokens" : `${fmtTokens(row.unpriced_tokens)} tokens`;
-    return { key: `unpriced:${model}`, lead: model,
-             rest: ` has no price: ${tokens} in the last 30 days count as $0, so 30-day totals read "at least".`,
-             price: priceable(model) ? model : null };
+    const tokens = row === undefined || row.unpriced_tokens <= 0 ? null : `${fmtTokens(row.unpriced_tokens)} tokens`;
+    return { model, tokens, price: priceable(model) ? model : null };
   });
+  const totals = `in the last 30 days count as $0, so 30-day totals read "at least".`;
+  if (listed.length === 1) {
+    const [one] = listed;
+    return { summary: `${one.model} has no price`, cause: `${one.tokens ?? "Its tokens"} ${totals}`, models: listed };
+  }
+  return { summary: `${listed.length} models have no price`, cause: `Their tokens ${totals}`, models: listed };
 }
 
 // --- what the rest buys -----------------------------------------------------------------

@@ -9,6 +9,7 @@ import ast
 import dataclasses
 import json
 import os
+import re
 import stat
 import threading
 import time
@@ -1221,6 +1222,41 @@ def test_a_second_request_file_for_one_id_is_refused():
     request_file()
     with pytest.raises(FileExistsError):
         request_file()
+
+
+def test_a_request_file_is_written_through_a_temp_name_shorter_than_its_own(monkeypatch):
+    request_id = str(uuid.uuid4())
+    handed: list[str] = []
+    real = job.files.atomic_write
+
+    def atomic_write(path, *args, **kwargs):
+        handed.append(Path(path).name)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(job.files, "atomic_write", atomic_write)
+    path = request_file(request_id)
+    assert len(handed) == 1 and re.fullmatch(r"\.[0-9a-f]{8}\.tmp", handed[0]), handed
+    # atomic_write's own temp beside it: `.<name>.<8 hex>.tmp`.
+    assert len(f".{handed[0]}.{'0' * 8}.tmp") < len(path.name)
+    assert [entry.name for entry in path.parent.iterdir()] == [path.name]
+
+
+def test_a_request_file_whose_path_is_just_inside_windows_limit_is_written(tmp_path,
+                                                                           monkeypatch):
+    request_id = str(uuid.uuid4())
+    # A folder deep enough that the request file's path is 255 characters, under the
+    # 260 of a Windows without long paths.
+    left = 255 - len(f"{request_id}{targets.REQUEST_FILE}") - 1 - len(str(tmp_path))
+    if left < 2:
+        pytest.skip(f"the temp folder {tmp_path} is too deep for this test")
+    deep = tmp_path
+    while left > 52:
+        deep, left = deep / ("d" * 50), left - 51
+    deep = deep / ("e" * (left - 1))
+    monkeypatch.setattr(targets, "runs_dir", lambda env=None: deep)
+    path = request_file(request_id)
+    assert len(str(path)) == 255
+    assert json.loads(path.read_text(encoding="utf-8"))["request_id"] == request_id
 
 
 @pytest.mark.parametrize("typed,code", [

@@ -22,7 +22,7 @@ moxi projects find ~/code/alpha/src     # alpha
 | `moxi projects set KEY [--root DIR] [--kind KIND] [--lead NAME \| --no-lead] [--notes-root DIR \| --no-notes-root] [--dir NAME=PATH]... [--no-dir NAME]...` | change a project's fields |
 | `moxi projects remove KEY` | remove a project; its files stay |
 | `moxi projects list [--kind KIND]` | every project, by key |
-| `moxi projects show KEY` | one project with its lead, associated agents and when it was added |
+| `moxi projects show KEY` | one project with its lead, associated agents, GitHub repo and when it was added |
 | `moxi projects find [PATH]` | the key of the project PATH (default: here) is in, or nothing |
 | `moxi projects kinds` | the kinds, built in and contributed, and any contribution that won't load |
 | `moxi projects agents add KEY NAME`, `agents remove KEY NAME` | add or remove an associated agent |
@@ -49,6 +49,18 @@ key is a Windows device name (`con`, `nul`, `com1`), since other modules use a k
 folder name. A root is an absolute directory, unique among projects, and may not exist
 yet: a project can be added before it is cloned. `find` matches the deepest root a path
 is under, and a linked git worktree counts as its main work tree.
+
+A project's GitHub repo, `github`, is no field you set: `moxi projects show` and the
+opened project on the page ask git for it each time, so it never goes stale. It is the
+`owner/name` that the `origin` remote of the root's own git repository names, in any of
+the forms the core's `moxi.github` reads (HTTPS, SSH, an SSH host alias whose `ssh -G`
+hostname is GitHub's, a cloud session's git proxy). A root that is no repository, has no
+`origin`, or whose `origin` is not on GitHub has none, and so does a root below the top
+of another repository's work tree (a home folder kept in git, say): that repository isn't
+the project's own. When git doesn't answer within a few seconds there is none either. Only
+the `owner/name` is shown, never the address, which can carry a user name or a token.
+`show` prints `github none` for none, and `show --json` carries `github`, a string or
+`null`; `list`, `find`, the read API and the chat apps' tools don't carry it.
 
 An agent name is any word without spaces. The lead is never also an associated agent.
 Whether a name is a live agent anywhere is not projects' question.
@@ -167,7 +179,10 @@ would run in a terminal, and refuses where that command refuses, before it makes
   failing service, say) first; `Folder`, its folder and kind, or that it doesn't exist,
   with `Change folder`; `Agents`, who leads, whether the lead is running where a module
   can say so, and who else works there; the other modules' rows; and `Notes`, while the
-  notes module is installed. A module's row links to that module's page. The foot holds
+  notes module is installed. Under `Folder`, `GitHub` shows the repo the root's `origin`
+  names (see Keys, roots and agents), a link to it on github.com that opens in a new tab;
+  with none there is no row. The page asks for it only once the project is opened, apart
+  from the list, so the list never waits on git and the row comes when git answers. A module's row links to that module's page. The foot holds
   `Edit` and `Remove`, and, with launcher installed, `Start a session`, which opens
   Home's box on that project (`/m/ui/box/project/<key>`) and applies no preset. Without
   launcher, and on the phone, where Home seats no box, the link is absent.
@@ -241,14 +256,24 @@ would run in a terminal, and refuses where that command refuses, before it makes
 
 ### Components
 
+On the desktop Home layout, projects announces a `home-projects` section
+(`<moxi-projects-home-projects>`, `home_as: "projects"`): one row of as many project tiles
+as fit the column, ordered by last activity (reading launcher's `/api/running` and one
+page of `/api/launches` optionally when launcher is installed, and falling back to
+projects' own time without it), with `All N projects` (opening the Projects page) and
+`Add project` (opening the add form in a modal dialog). Each tile opens its project on the
+Projects page (`/m/projects/open/<key>`). With no projects yet it shows `No projects yet`
+and `Add project`.
+
 Other modules' pages can place three of projects' parts with the shell's `place()`, from
 `/m/ui/client.js`:
 
 | Component | Element | Attributes | What it shows |
 | --- | --- | --- | --- |
+| `home-projects` | `<moxi-projects-home-projects>` | — | Home's Projects row: tiles by last activity, link to all projects, and Add project |
 | `picker` | `<moxi-projects-picker>` | `kind` | the projects, each by key with its root, to choose one |
 | `card` | `<moxi-projects-card>` | `key` (required) | one project's key, kind, root, lead and associated agents |
-| `add` | `<moxi-projects-add>` | `kind` (the kind it starts with) | the add form, with create |
+| `add` | `<moxi-projects-add>` | `kind` (the kind it starts with) | the add form: folder (existing or new), name filled from the folder's last segment until typed in, and More settings |
 
 ```js
 import { place } from "/m/ui/client.js";

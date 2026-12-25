@@ -57,9 +57,11 @@ row's).
 `launch` runs one launch in this order: resolve its values (`presets.resolve`), for a slot
 launch run crash discovery (`parks.discover_before_launch`, which may reserve crashed
 slots and settle others, or refuse `park or restore is running`), check the
-live state (`check`), compose it (`compose.build`, the call `preview` makes), find the
-command its target runs, copy the cut session a seat's `memory_snapshot_session` names
-into the home its harness starts with and compose the resume of the copy, write its row to
+live state (`check`), compose it (`compose.build`, the call `preview` makes), run a
+Claude or Codex command found as npm's Windows cmd-shim as the program the shim runs
+(`targets.runnable`, as `preview` shows it), find the command its target runs, copy
+the cut session a seat's `memory_snapshot_session` names into the home its harness
+starts with and compose the resume of the copy, write its row to
 the launch log (state `spawning`), make a memory snapshot seat's run
 (`memory_seat.start_run`) for a launch on one, then start it in its target (`targets`),
 which records the process and moves the row on. The session's readiness and its first
@@ -661,6 +663,11 @@ class LaunchRequest:
     stable_prefix: bool | None = None
     #: Extra queue-owned words after the hand-off destination instruction.
     context_handoff: str | None = None
+    #: Whether the first turn gives the `handoff` row's file by its path alone
+    #: (`first.HANDOFF_BY_PATH`) in place of its text, set only by the queue on a run
+    #: whose launch with the text is past a size limit (`common.check_sizes`). False for
+    #: every other launch.
+    handoff_by_path: bool = False
     #: A queued run's exact hand-off file, set only by the queue: the run's `stop_at` is
     #: then the queue's stop, whose way out is the queue's next run, so it needs no slot
     #: and no `recycle_at_limit = relaunch`. None for every other launch.
@@ -911,9 +918,11 @@ def launch(request, *, env: Mapping[str, str] | None = None,
         made = compose.build(ids, resolved, env=env, child_env=child, create=True,
                              fork_of_name=_parent_name(reuse_parent), seat=seat)
         made_env = common.child_env(child, made, moxi_modules.session_env())
-        if remote is None:
-            return made, made_env, None
-        return made, *_remote_harness(made, made_env)
+        located = None
+        if remote is not None:
+            made_env, located = _remote_harness(made, made_env)
+        # What the record, the result and the target hold is the argv that runs.
+        return targets.runnable(made, made_env), made_env, located
 
     composition, launch_env, located = composed()
     target = targets.get(composition.target)
@@ -1064,12 +1073,15 @@ def check(request, *, env: Mapping[str, str] | None = None) -> list[Refusal]:
 
 def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
     """The composition `request` would launch: argv, the stamped environment, target and
-    mode. Starts nothing and writes nothing of the launcher's. Its `warnings` are the
-    ones `launch` gives, the resolver's then the composer's, and then, when the children
-    it turns on set `parent_instructions`, the start context's: those that pass the
-    harness's start total or take more than half of it, or the line that turns is too old
-    to keep them whole. Its `start_plan` is then turns' start plan for the session, the
-    instructions taken off first as kept text, and `start_kept` the length asked."""
+    mode. Its argv is the one `launch` records and runs: a Claude or Codex command the
+    child's `PATH` finds as npm's Windows cmd-shim is what the shim itself runs
+    (`targets.runnable`). Starts nothing and writes nothing of the launcher's. Its
+    `warnings` are the ones `launch` gives, the resolver's then the composer's, and then,
+    when the children it turns on set `parent_instructions`, the start context's: those
+    that pass the harness's start total or take more than half of it, or the line that
+    turns is too old to keep them whole. Its `start_plan` is then turns' start plan for
+    the session, the instructions taken off first as kept text, and `start_kept` the
+    length asked."""
     from . import children
 
     bad_id = (_request_id_refusal(getattr(request, "request_id", None))
@@ -1087,6 +1099,7 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
     else:
         composition = compose.build(request, resolved, env=env,
                                     fork_of_name=_parent_name(reuse_parent))
+    composition = targets.runnable(composition, child_env(request, composition, env))
     kids = tuple(getattr(resolved, "children", ()) or ())
     start, lines = children.seat_start(composition.harness, kids, env=env)
     seat = tuple(f"start context: {line}" for line in lines)
@@ -2273,9 +2286,9 @@ def _with_ids(request, harness: str, target: str = ""):
                                    request_id=request.request_id or str(uuid.uuid4()),
                                    session_id=session_id)
     names = ("seat", "project_preset", "typed", "extra", "off_posture", "from_page",
-             "from_cli", "left_out", "filled", "cwd", "actor", "stamps", "children", "reuse", "append_flags",
-             "stable_prefix", "context_handoff", "queue_stop", "queue_job", "queued",
-             "child", "queue_dirs", "queue_dirs_line")
+             "from_cli", "left_out", "filled", "cwd", "actor", "stamps", "children", "reuse",
+             "append_flags", "stable_prefix", "context_handoff", "handoff_by_path", "queue_stop",
+             "queue_job", "queued", "child", "queue_dirs", "queue_dirs_line")
     names += ("scratch_job",)
     given = {name: getattr(request, name, None) for name in names}
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())

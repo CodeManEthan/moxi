@@ -873,13 +873,23 @@ nothing reports is pulled only once someone adds it.
 Two ways need no one to type the id, and each records only while `cloud.enabled` is on:
 
 - **A chat's `startup`.** With the `connector` extra, a chat in the Claude apps that passes
-  its session id to the connector's `startup` has it handed to sessions, which starts one
-  detached child, `moxi-sessions-cloud --took SESSION --at TIME`, and waits on nothing.
-  The child records the id (source `startup`) and when `startup` handed it over. When
-  `startup` gave another session's id before, that previous session is pulled at once,
-  as `pull` would, so its last turns are copied when a new chat starts; the same id
-  again pulls nothing, and two children that run out of order leave the list as in
-  order. While copying is stopped the child records the id and pulls nothing. A child
+  its session id to the connector's `startup` has it handed to sessions with the
+  identifier the call gave (the agent's name), whatever the grant, and sessions starts one
+  detached child, `moxi-sessions-cloud --took SESSION --at TIME --identity NAME`
+  (`--identity` left out when there is no name), and waits on nothing. The child records
+  the id (source `startup`), when `startup` handed it over, and the name, which the list
+  keeps as the entry's `identity`. When the same identifier gave another session's id
+  before, that previous session is pulled at once, as `pull` would, so its last turns are
+  copied when that agent's new chat starts; another identifier's sessions are never its
+  previous one. An id given without a name, or added by hand, is nobody's previous session
+  and pulls none. The same id again pulls nothing; the same id under another identifier
+  takes the new name, and the one before it among that identifier's sessions is pulled.
+  Two children that run out of order leave the list as in order. While copying is stopped
+  the child records the id and its name and pulls nothing. When the name changed and a
+  copy is stored, the child tells memory at once, without a pull, so the copy is in that
+  agent's start list. An agent whose name is qualified by its project (`name@project`)
+  isn't told apart from another of the same name: an identifier can't hold the `@`, so its
+  copies carry the bare name. A child
   that can't start leaves a line in sessions' log, `<sessions state dir>/logs/cloud.log`
   (where the children write), and a `warn` row in `moxi connector status` until a later
   hand-off starts one; that id isn't recorded. sessions takes no part in agents' mail,
@@ -924,6 +934,29 @@ folder of sessions' own, `<sessions state dir>/cloud-pull`, made an empty git re
 for every run, with `origin` naming the session's repository once Claude Code asks for it,
 and with git kept from fetching anything. So a pull brings the conversation and no code.
 
+**The copy's folder.** A stored copy is placed in the folder its repository is checked
+out in on this machine: every stored line's `cwd` names it, so the copy lists in the recent
+group and under its project, `moxi memory search --project` finds it, and the project's
+start list and `moxi memory export` take it, as they do a local session. `cwd` is that
+folder here, not the folder the cloud session ran in, which no copy holds. The repository
+is the one Claude Code asked a checkout of, when it is a GitHub `owner/name`; nothing is
+guessed from the conversation. sessions asks git, never the folder itself, in this order:
+the folder the copy already has, the roots in projects' list (with the `projects` extra),
+then the working folders of this machine's own sessions, newest first, those with a part
+named as the repository first. A folder whose `origin` names the repository (an https, an
+SSH or an SSH alias's remote) is its checkout; a subfolder or a linked worktree stands
+for its main work tree, and sessions' own pull folder never does. A projects root wins
+over everything, then a checkout named as the repository, then the newest. Each git call
+gets 3 seconds and one repository's look 20 in all; a folder that doesn't answer is
+passed over. The look runs after the pulls, without their locks, at each run for a copy
+that was never placed, and once a day for each repository; within the day a new copy of
+a repository only asks for the folder the others have. A copy whose folder is gone keeps
+it until another checkout is found. A copy has no folder when it has no repository,
+when none is checked out here, or when its repository is on a host other than GitHub;
+it then lists with the folders of no project, and memory gives it no label. A pull is a
+program's run, so the line's `entrypoint`, which would say so, is never stored: a copy
+reads as a person's session, also one of a cloud session a program started.
+
 **When a pull might have used a model, everything stops.** After every run sessions reads
 Claude Code's own count of turns, cost and model use. All three must be zero, or Claude Code
 must have refused before a session began, with no answer and no transcript. Anything else,
@@ -941,7 +974,10 @@ terminal of their own:
 **Privacy.** Every pull downloads the session's transcript to this machine, up to a few MB,
 and sends nothing of it anywhere. The store, the list and the stop file are private to your account (mode
 0700 and 0600 where the system has modes), outside any repository. Logs and the list hold
-ids, times, counts and Claude Code's first error line, never a transcript's text.
+ids, times, counts and Claude Code's first error line, never a transcript's text; the list
+also holds the folder each copy is placed in. `moxi memory export` takes a copy whose
+folder is in the project, redacted, as it takes the project's local sessions, so its turns
+go to the project's export repo.
 
 **The store.** Every pull of a session merges into one stored copy, matched by each
 line's id. No merge drops a stored line or puts a shorter version in its place, so what the
@@ -961,7 +997,8 @@ page shows `cloud` after the row's name and offers `Open in Claude` instead of `
 Its `gaps` are the turns no pull brought. Above a copy, `moxi sessions read`, `read_session`
 and the page say what it lacks: the turns missing before a compaction, with the session's
 link, and that a subagent's own turns are never in a cloud copy (`lacks` in `read --json`).
-`claude --resume` can't open a stored copy. A session you also teleported by hand lists
+`claude --resume` can't open a stored copy, and its row's `folder` is its checkout's
+folder here, or none. A session you also teleported by hand lists
 twice: once as the local copy Claude Code left, once as `cloud`. When memory is installed
 it indexes each stored copy on its next walk, which a pull that stored lines starts.
 
@@ -979,7 +1016,8 @@ it indexes each stored copy on its next walk, which a pull that stored lines sta
 
 Each refuses, exit 3, while `cloud.enabled` is off, except `list`, `enable` and `remove`.
 `moxi-sessions-cloud --due` is the `cloud` timer's script, and `moxi-sessions-cloud --took
-SESSION --at TIME` the child a chat's `startup` starts; neither is a command to type.
+SESSION --at TIME [--identity NAME]` the child a chat's `startup` starts; neither is a
+command to type.
 
 **Removing.** `remove`, or a `cloud.keep_days` you set, doesn't take a copy's rows out
 of memory's search: they stay until `moxi memory reindex`, which reads the store without
@@ -2110,12 +2148,15 @@ Interface 18 is interface 17 plus the cloud sessions' list: `cloud_add(session, 
 records a cloud Claude Code session (raising `CloudRefused` for a form Moxi can't pull;
 for the sources `startup` and `cloud-cli` it records nothing and returns None while
 `cloud.enabled` is off),
-`cloud_sessions()` gives every entry of the list, and `cloud_pull(session=None)` pulls one
+`cloud_sessions()` gives every entry of the list (one whose copy was placed also holds
+`folder` and `folder_looked_at`, and one a chat's `startup` named also holds `identity`,
+see [Cloud sessions](#cloud-sessions)), and
+`cloud_pull(session=None)` pulls one
 session, or every due one, now, and raises `moxi_sessions.cloudstop.Stopped` while copying
 is stopped; a module that calls them loads sessions with
-`interface=18`. After a pull that stored lines, sessions calls each entry point of
-`moxi.sessions.stored` as after an upload, with `claude` and the store ids that changed;
-memory's starts its walk.
+`interface=18`. After a run whose pulls or looks wrote a copy, sessions calls each entry
+point of `moxi.sessions.stored` once, as after an upload, with `claude` and the store ids
+that changed, each once; memory's starts its walk.
 
 Interface 19 is interface 18 plus two reads of a
 Claude Code subagent's end as a hook gets it, and `Subagent.plugin_steered` (see the

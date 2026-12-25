@@ -121,9 +121,11 @@ SEGMENT = None
 #: since nothing sweeps them; the stall record, which the notice pass writes and which
 #: nothing rebuilds; `notices.jsonl`, an old store nothing reads or writes, kept so
 #: uninstalling rounds still removes it; the trial merges' kept answers, which a finish
-#: runs again whenever it reads one, kept to a size; and the cloud sessions, one small
+#: runs again whenever it reads one, kept to a size; the cloud sessions, one small
 #: file a project with a row for each check's session this machine has going, which only
-#: bounds how many go at once. The logs themselves are the user's files, in the folders
+#: bounds how many go at once; and the passes, one small file a loop (a repo's lander)
+#: with how many of its passes failed in a row, which starts again at 0 when lost. The
+#: logs themselves are the user's files, in the folders
 #: the user chose, and the lock files hold nothing, so neither is a store.
 STORES = {"ci_times": {"root": "cache", "path": "ci-times", "kind": "dir", "private": True,
                        "retention": "keep", "rebuildable": True, "lazy": True},
@@ -132,6 +134,8 @@ STORES = {"ci_times": {"root": "cache", "path": "ci-times", "kind": "dir", "priv
                              "lazy": True},
           "index": {"root": "data", "path": "index.db", "kind": "sqlite", "private": True,
                     "retention": "keep", "rebuildable": True, "lazy": True},
+          "passes": {"root": "state", "path": "passes", "kind": "dir", "private": True,
+                     "retention": "keep", "rebuildable": True, "lazy": True},
           "shots": {"root": "data", "path": "shots", "kind": "dir", "private": True,
                     "rebuildable": True, "lazy": True},
           "stalls": {"root": "state", "path": "stalls.jsonl", "kind": "jsonl",
@@ -150,7 +154,9 @@ STORES = {"ci_times": {"root": "cache", "path": "ci-times", "kind": "dir", "priv
 PAGE = "moxi_rounds.page:PAGE"
 #: What rounds offers the browser UI shell: its page; the round block, one round as the
 #: page draws it; the answers block, open questions answered into the page's tray, each
-#: block placed by attributes; and the Questions row on Home, the open questions' count.
+#: block placed by attributes; the Questions row on Home, the open questions and the
+#: decisions put to the operator, one item each; and the session facts on Home, which
+#: build a session works on and which rounds a lead leads.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Rounds", "contract": 1, "place": "page",
              "group": "daily", "order": 45,
@@ -184,6 +190,11 @@ COMPONENTS = {
                 }},
     "questions": {"script": "questions.js", "title": "Questions", "contract": 1,
                   "place": "block", "home": True, "home_as": "row", "order": 150,
-                  "doc": "How many questions wait on the operator, and in which rounds, "
-                         "for Home's row"},
+                  "doc": "The questions and decisions that wait on the operator, one item "
+                         "each, and in which rounds, for Home's row"},
+    "session-facts": {"script": "session-facts.js", "title": "Rounds", "contract": 1,
+                      "place": "block", "home": True, "home_as": "facts",
+                      "about": "session", "order": 40,
+                      "doc": "Which build a session works on, and which rounds a lead "
+                             "leads, for Home's facts"},
 }

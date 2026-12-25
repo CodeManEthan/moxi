@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- A cloud session id a chat's `startup` gives is kept with the identifier the call named
+  (the agent's name): the entry's `identity`, which the entries `cloud_sessions()` gives
+  hold. The provider takes the id through `on_identified_session(identifier, session)` for
+  every grant, and the child takes `--identity NAME`. The previous session a hand-over
+  pulls is the one the same identifier gave before; an entry without a name (added by
+  hand, or given without one) is nobody's previous session and pulls none. A session
+  handed over under another identifier takes the newer one, and when its copy is stored
+  the child tells the hearers of `moxi.sessions.stored` its store id at once.
+- A stored copy of a cloud session is placed in the folder its repository is checked out
+  in on this machine: every stored line's `cwd` names it, and no line keeps the pull's
+  `entrypoint`, so the copy lists in the recent group and under its project, and memory
+  labels and exports it as a local session. Only a GitHub `owner/name` that Claude Code
+  asked a checkout of is looked for, through git alone (`rev-parse` and the `origin`
+  remote, an SSH alias's included), in the folder the copy has, then projects' roots, then
+  the local sessions' folders, newest first, within 3 seconds a call and 20 a repository,
+  after the pulls and outside their locks, once a day for each repository and at once for
+  a copy never placed. The entries `cloud_sessions()` gives gain `folder` (`""` when none
+  was found) and `folder_looked_at`. Copies stored before are written again once, at the
+  next run. A copy now reads as a person's session, also one a program started. Needs the
+  core version that has `moxi.github`.
+- Inside sessions, `claude.find_for_session`, `claude.search_roots`' `archives` option,
+  `catalog.GATHERERS` and `SUBAGENT_ENDS`, `antigravity.tracking_files` and
+  `strictread.simple_commands`, which nothing used, are gone. None was in the API's
+  list of names; `claude.probe_root` finds a session's transcript.
 - GitHub Copilot CLI is one of sessions' harnesses (`copilot`, in interface 21): its
   sessions, `<session>/events.jsonl` under `${COPILOT_HOME:-~/.copilot}/session-state`
   or sessions' new `copilot.sessions` setting, are found, listed and read by `find`,
@@ -117,9 +141,10 @@
   changed or gone since the cut is refused with nothing written. `cut_list_holds(cut_list, session, *, harness)` says whether a list
   holds a session.
 - A chat's cloud session id given to the connector's `startup` joins the list of cloud
-  sessions while `cloud.enabled` is on: the provider's `on_chat_session_as` (where the
+  sessions while `cloud.enabled` is on: the provider's `on_identified_session` (where the
   host offers its interface 11; it answers False, not taken, for every grant) starts one
-  detached child, `moxi-sessions-cloud --took SESSION --at TIME`, and waits on nothing.
+  detached child, `moxi-sessions-cloud --took SESSION --at TIME [--identity NAME]`, and
+  waits on nothing.
   The child records the id and its hand-over (the entry's `handover_at` and
   `next_handover_at`) and pulls at once the session `startup` was given before. A child
   that can't start logs a line and gives the provider a `warn` status row. `cloud_add`

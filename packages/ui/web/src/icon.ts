@@ -70,6 +70,11 @@ const GLYPHS: ReadonlyMap<string, readonly IconShape[]> = new Map([
  * of them: it is a part of a control. */
 export const ICON_NAMES: readonly string[] = Object.freeze([...GLYPHS.keys()]);
 
+/** `value` when it is a name of the icon set, else "", as for a block that names none. */
+export function iconName(value: unknown): string {
+  return typeof value === "string" && GLYPHS.has(value) ? value : "";
+}
+
 /** The shapes `name` draws: a glyph of the set or `chevron`; null for any other name. */
 export function iconShapes(name: string | null): readonly IconShape[] | null {
   if (name === "chevron") return [DOWN];

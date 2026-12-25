@@ -18,7 +18,7 @@ from moxi_dev.testing import time_settings
 from test_queue_join import FULL, SCOPED
 
 from moxi_rounds import (build_count, ci_times, flows, folders, lander, log, queue_file,
-                         queue_view, write)
+                         queue_view, session_work, workers, write)
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
 from moxi_rounds.errors import Unreadable
@@ -185,6 +185,37 @@ def test_each_step_holds_one_build_and_the_started_line_names_all_five(world, ca
         build_count.QUIET: ["B5"]}
     every = [one.stage for builds in found.steps.values() for one in builds]
     assert sorted(every) == sorted(set(every)) and len(every) == found.started == 5
+
+
+def test_step_of_gives_the_step_count_files_each_build_under_and_a_claim_s_fact_says_it(world):
+    events = opened()
+    for stage, hours in (("B1", 1), ("B2", 2), ("B3", 2), ("B4", 2), ("B5", 13)):
+        events.add("build.commissioned", hours, stage=stage, repo=REPO,
+                   branch=f"work-{stage.lower()}", build=f"build-{stage}")
+        events.add("build.claimed", hours - 0.5, stage=stage, build=f"build-{stage}",
+                   role="builder", harness="claude", session=f"session-{stage}",
+                   act=f"act-{stage}")
+    events.verdict("B2", "fold-first", 1).verdict("B3", "publishable", 1)
+    write_round(world, ROUND, events)
+    join(ROUND, "B4")
+    members = [one.key for one in queue_file.read(REPO).queued()]
+    found = build_count.count(build_count.read(own.load()), REPO, members=members,
+                              since=SIX_HOURS_BACK, now=NOW)
+    filed = {one.stage: step for step, held in found.steps.items() for one in held}
+    assert filed == {"B1": build_count.BUILDING, "B2": build_count.BEING_FIXED,
+                     "B3": build_count.IN_CHECKS, "B4": build_count.WAITING,
+                     "B5": build_count.QUIET}
+    quiet_after = timedelta(hours=build_count.QUIET_HOURS)
+    for step, held in found.steps.items():
+        assert [build_count.step_of(one, set(members), NOW, quiet_after)
+                for one in held] == [step]
+    # The fact of the session that claimed each build says the same word.
+    made, _spans = build_count.builds_of(ROUND, events)
+    held = session_work.RoundWork(ROUND, "a-round", None, tuple(
+        session_work.OpenBuild(one, f"build-{one.stage}", None) for one in made))
+    work = session_work.work([held], workers.read({ROUND: events}), {REPO: members}, NOW)
+    assert {one["stage"]: one["text"] for one in work} == {
+        stage: f"a-round {stage} · {step}" for stage, step in filed.items()}
 
 
 def test_one_build_in_one_round_is_said_in_the_singular(world, capsys):

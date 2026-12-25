@@ -77,7 +77,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds fix back PROJECT NAME --reason TEXT` | send a fix of a group back to wait, before the group's build has finished |
 | `moxi rounds fix off PROJECT NAME --reason TEXT` | take a waiting fix off the list |
 | `moxi rounds next [ROUND] [--json]` | what is done next: the step the round is at, then the first step not done of each other stage (and a stage's re-check that is ready while its check waits) and each other step of the round's own that is ready, each with who does it, what they read, the command that completes it and what it waits for, and for a stage with an open build the launcher's queue jobs of its step; with no round, in a build's worktree, the round of the open build on the branch checked out there |
-| `moxi rounds queue [--repo KEY] [--resume \| --drop-undelivered] [--since WHEN] [--json]` | show each queue project's queue, its lander, a pause, the running batch, members and unresolved notice sources; start a lander where a member waits and none runs; with `--resume`, lift a pause; with `--drop-undelivered`, explicitly resolve every listed notice by appending dropped records without deleting the log; under each queue, how many of the repo's builds aren't completed, started or not, and in how many rounds, the started ones by step, and how many are new, landed and dropped since `--since` (6 hours back by default); `--json` prints those figures alone, as data (see Builds not completed) |
+| `moxi rounds queue [--repo KEY] [--resume \| --drop-undelivered] [--since WHEN] [--json]` | show each queue project's queue, its lander, a pause, the lander's failed passes in a row (see A pass that fails), the running batch, members and unresolved notice sources; start a lander where a member waits and none runs; with `--resume`, lift a pause; with `--drop-undelivered`, explicitly resolve every listed notice by appending dropped records without deleting the log; under each queue, how many of the repo's builds aren't completed, started or not, and in how many rounds, the started ones by step, and how many are new, landed and dropped since `--since` (6 hours back by default); `--json` prints those figures alone, as data (see Builds not completed) |
 | `moxi rounds line --first ROUND STAGE [--as NAME]` | raise a waiting check ticket's priority above its peers, the tickets of its own level and rank, and record who set it; while a part of that build's pre-check holds a place, its run's next ticket takes the priority, and where none follows the raise is refused |
 | `moxi rounds line --hold REPO --name NAME [--workers N] [--wait-s S] -- COMMAND...` | run a command of your own in one place of the machine's check line, in this folder, and exit as it did; with `--wait-s`, give up after that many seconds in line, with nothing run and exit code 3 (see The machine's check lock) |
 | `moxi rounds land --repo KEY` | run a queue project's lander; `finish`, `next` and `queue` start it, and it exits at once when another holds the repo's lock |
@@ -139,7 +139,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds mark ROUND B<n> --resync` | read a build's base again from git: moved only after the target's history was rewritten under it |
 | `moxi rounds mark ROUND REPORT.md --reread` | read a recorded report again and add the findings, waiting items and decisions its verdict's record lacks; never removes or changes one |
 | `moxi rounds mark ROUND --restamp --record PTR` | re-stamp the design's current version with the digest of its frozen copy, when an edit outside the round rewrote the copy and `design.md` alike; changes no standing, and an ended round takes it too |
-| `moxi rounds commission ROUND --repo KEY --branch NAME --builder NAME [--slice ID=TEXT --minutes N]... [--render-page PAGE]... [--system SYSTEM]...` | in a flow that does not verify its design: declare a stage under the lowest `B<n>` not used, with the pages its build's shots always take in and the systems its fix targets (see Stages), and commission it as below; each `--render-page`, `<module>` or `<module>:<route>`, is a page its build's shots always take in, as a `[[stage]]`'s `render_pages` |
+| `moxi rounds commission ROUND --repo KEY --branch NAME --builder NAME [--slice ID=TEXT --minutes N]... [--render-page PAGE]... [--system SYSTEM]... [--kind KIND [--rank N] [--unblocks REF] [--reason TEXT]]` | in a flow that does not verify its design: declare a stage under the lowest `B<n>` not used, with the pages its build's shots always take in and the systems its fix targets (see Stages), and commission it as below; each `--render-page`, `<module>` or `<module>:<route>`, is a page its build's shots always take in, as a `[[stage]]`'s `render_pages` |
 | `moxi rounds commission ROUND B<n> --builder NAME [--record PTR] [--existing] [--kind KIND [--rank N] [--unblocks REF] [--reason TEXT]]` | build a stage, at the level its kind gives (see Urgency levels and kinds): cut its branch from the target, add its worktree under `worktree_dir` as `<repo>/<branch>` and its scratch folder in rounds' cache directory, each with a marker naming the build, copy the repo's `private_files` into the worktree (see Config), and record the build with the project's render settings as they stand (`render.enabled`, `paths`, `widths`, `dark_widths`, `pages` and `max_pages`, and whether it sets `render.command`), which the build keeps whatever the config says later; `--existing` builds on a branch that is there, one strictly inside or around another open build's branch included, and refuses one that overlaps another open build's or that a recorded landing already brought onto the target. It prints the commission block, which goes first in the builder's brief and names `moxi rounds claim` as the builder's first command, then tells you which of the block's rulings the operator has not been shown. Where turns finds the session the command runs in (see Who works on a build), it records it as the build's `started_in` and prints the act's line last |
 | `moxi rounds brief ROUND B<n> --role build\|fix\|merge\|check [--slices FILE] [--report FILE] [--goes fix] [--base-read PATH]... [--note TEXT] [--out FILE]` | write the briefs a worker of a stage's open build is handed, each sized as `mark --brief` sizes one, and print their paths one a line, in order (see Briefs); `--goes fix`, with `--role fix` only, holds only the findings the checker sent to a fixer |
 | `moxi rounds claim [ROUND B<n>] [--role ROLE] [--no-session]` | record that you work on a stage's open build, in a role: run it first, from the build's worktree, where ROUND and B<n> may be left out. `--role` takes a role the round's flow gives one of a stage's steps from `build` on (`builder`, the default, or `checker` in the shipped flows; any `by` of a step of your own); another is refused, naming the roles there are. It records the session turns finds above the command and prints `claimed B<n> of ROUND as ROLE; act <id>` last; with no session found it says so and records the claim with none. With `--step STEP` for a round's own step it makes that step's scratch folder and prints `scratch folder for STEP: <path>` (or `no scratch folder for STEP: <why>`) before the act line. `--no-session` records the claim for a builder working where this machine can't see it, in the role of the flow's `build` step, with no session, and prints `claimed B<n> of ROUND as ROLE, with no session; act <id>` (see A claim for a builder elsewhere, under Who works on a build); it is refused with `--step`, and with a `--role` other than the build step's |
@@ -2746,6 +2746,16 @@ member is not recorded complete until its finish is in the round log. A finish r
 for any other cause is said once in the lander's log, and the member is recorded
 landed without its Landed notice.
 
+A member whose round can't be read (no log, a log that can't be read, or git failing to
+read its branch) stays where it is too: it isn't merged into a new batch, a batch that
+holds it doesn't move on or land in that pass, and a hold on it stays. Where another
+member's round was read in the pass, each such member gets a `merge failed` event of its
+own, marked `unread`, and at the third in a row it is held with `cause: merge` (a batch
+it was in then ends, the others going on as a survivors group); where no round was read,
+the pass fails at the step `round` and nobody is blamed. A round that is closed or
+dropped, an ended build and a moved branch leave the queue as before. Such a member
+leaves by `finish --leave` once its round reads again, or by an edit of the queue file.
+
 **The quiet gate.** A check, a command step and a pre-check part from the moment they have
 their place, here or on a lane, a finish, a verdict, each lander pass and a carry's
 background check write a holder ticket under `STATE/rounds/quiet/holders/` before they work. They then read `pending.json` and the
@@ -2835,13 +2845,50 @@ given-up base is a running batch, so the lander stays until a run there is read 
 target moves; the director was told when the base was given up, so a lander that does
 not exit then is waiting on that, not stuck.
 
+**A pass that fails.** Each turn of the lander's loop is one pass: it reads the config,
+works the queue, and reads the queue file after it to decide whether to go on. Any error in
+these but the test fence's is a failed pass, and the lander stays and tries again each
+minute; a line of the queue file that can't be read is counted and told where it used to
+end the lander. The pass fails at a step: `config` (rounds' config can't be read),
+`pass` (any other error in the work), `read` (the queue file after the pass), `merge`
+(no build's merge went through, see **A merge that fails**), `round` (no member's round
+could be read), `worktree` (work that can't start in one of the lander's worktrees: git's
+leftover `index.lock` that stays, a failed install in the check's worktree, a local
+check's worktree that can't be reset, a local or carry check that can't start) and
+`ended` (a pass whose process was stopped or crashed in it). A full check line, or a
+process still ending, is no fault. The lander keeps its count in `passes/lander-<repo>.json`
+in rounds' state directory: how many passes in a row failed, at which step, since when,
+the last words, and whether and to whom it was told. The file is rebuildable; lost, it
+starts at 0. A pass that met only a busy round lock or an install update changes nothing.
+The streak ends when a pass gets through the step that failed, not when it merely had no
+cause to try it. A pass counted at `ended` ends when a later pass gets through `pass`,
+since no pass's through set holds `ended`. When nothing waits any more, the record is cleared. At the third failed
+pass in a row the lander tells comms' queue owner and the project's `director` once, or,
+with neither set, the lead of each round with a member waiting; a stop at `merge` goes to
+the leads of the builds whose merge failed too, and one on a merge past its time limit is
+told at the first. The end of the streak is told to the same names: that the step went through
+again, or that nothing waits any more and the fault wasn't seen to go away. A tell that
+fails is tried again at the next pass. The lander does not pause the queue. While the
+count is above 0, `moxi rounds queue` prints a `failing:` line after a pause, and the
+doctor's row for the queue warns with the members waiting and the count, naming the two
+settings when nobody is named to hear of it.
+
+Before anything else in one of its own worktrees, `merge --abort` included, the lander
+looks for git's `index.lock` in that worktree's own git folder. It removes it, and says so
+in its log, only while it holds the repo's lander lock, when the file is over 2 minutes
+old, and when no process of this user has that worktree as its working folder or in its
+arguments; a process of this user that can't be read counts as one that has it when it
+may be a git (its name starts with `git`, or can't be read). Else the pass fails at
+`worktree`, said once a pass, nothing is done there, and the next pass looks again. A lock
+in the shared git folder or in another worktree is never touched.
+
 **A batch.** Each minute the lander takes the members that wait (the urgent ones alone
 when there are any; by level where members carry one, see Urgency levels and kinds) and
 merges each one's joined tip, in turn and with `--no-ff`, onto
 the target's head on a branch `queue-<M12>-<n>` in its own worktree, `<worktree_dir>/
 <repo>/.queue`. A member that conflicts is ejected with the member before it that it
-conflicts with, one a commit hook refuses with the hook's output, and one whose branch
-moved or whose build ended leaves. In a repo with `generated_files`, a merge that
+conflicts with, and one whose branch moved or whose build ended leaves; a merge that
+fails with no conflict is judged as under **A merge that fails**. In a repo with `generated_files`, a merge that
 conflicts on generated files alone is rebuilt into the candidate instead, and the
 member's `queue.batch` names the paths the rebuild staged as `rebuilt` (see Generated
 files). It pushes the candidate to its own ref (the `ci.ref`
@@ -2903,7 +2950,20 @@ the merge reads them. Shared paths are the drift globs and the path of every wor
 files of one package are carried, and the check tests that package. The merges are
 git's own, on `<batch branch>-carry`; in a repo with `generated_files`, a merge whose
 every conflict is a generated file is rebuilt as the candidate's build rebuilds it, and
-any other conflict, a failed rebuild or a hook that refuses a merge ends the carry.
+any other conflict, or a rebuild that fails short of its commit, ends the carry. A merge
+that fails with no conflict obeys the table under **A merge that fails**, at the head the
+carry merges onto: the other merges are the batch's other members, then trials of other
+waiting members, and a trial is never kept as the carry's merge. A hook's refusal where
+another merge went through ends the carry, and so does a merge put aside by the table.
+Any other failure is a `carry merge failed` run of the batch, with the head, the member
+and git's words, counted per head and member; the batch stays for the next pass, and at
+the third in a row the member is held and the carry ends. A failure only on top of the
+batch's other members, which then merges alone, is the same event with `only_on_top` set
+and is counted for itself: the batch and its green run stay until the third, and then
+the carry ends without holding the member. With no merge
+through, the pass fails at the step `merge`, and the batch, its green run and the batches
+beside it stay as they are. The count of a batch's failed CI reads passes over `carry
+merge failed`.
 The check of the merge starts at the carry's own step, and the rest of that pass is short
 as below, so nothing it builds stands on the head the carry is about to move. It runs in the
 background, in a thread of the lander, in a worktree of its own (`.queue-carry` beside
@@ -2946,6 +3006,39 @@ queue file and git. If the round lock blocks those records, the landed batch end
 the finish owed; a later pass takes the finish lock, writes the records and finish, and
 sends the landing notices once.
 
+**A merge that fails** with no conflict (a hook that refuses, signing that fails, a
+merge past its time limit) is aborted and the worktree cleaned (`reset --hard`, `clean
+-fd`), and every member is tried first. A member is blamed only once another build's merge
+went through at the same head in the same pass. One that failed on top of another member
+is tried once more at the batch's base (not one past its time limit); if it goes through or
+conflicts there it waits for the next batch, uncounted. With members failed and none
+merged, the lander tries the merges of up to 5 other waiting members at that head, those
+not tried in this streak of failed passes first, and drops each result until one goes
+through; a trial counts against nobody and is told to nobody, and the batch's candidate is
+the same commit after the trials as before them. A merge past its time limit with none
+through makes no trials: each one would wait up to an hour before the stop is told. Then:
+
+| Another merge went through | The member's merge | What is done |
+|---|---|---|
+| yes | exit 1 with `MERGE_HEAD` there | a hook refused this build: ejected with the hook's output |
+| yes | past its time limit | held at once, since each try costs up to an hour |
+| yes | any other failure | the member stays, a `merge failed` event is recorded, and it is held at the third in a row |
+| no | any | the pass fails at the step `merge` with git's words; nobody leaves |
+
+So a build a hook rightly refuses, alone in the queue, waits and holds up nobody: the next
+build to join proves the merge works, and the refused one is ejected in that pass. The
+notice of a stop at `merge` gives git's words, says that no build is blamed yet, and names
+both ways out: mend the setup, or fix the build and finish it again (`--leave` takes it
+out). git's words are shown and never read to guess a cause. A member held is recorded
+with the queue's `hold` event and `cause: merge`, written before the cleanup a killed
+git's `index.lock` may stop, and told with git's words and its ways back: `moxi rounds
+finish ROUND B<n>`, or `--leave`. The release of holds by a later comparison passes over
+that cause; a held member that left (its round closed, its build ended, its branch moved)
+still leaves. `merge failed` is counted on the member's newest join while it waits or is in
+a running batch, and a batch that takes it clears the count; a lander from before it passes
+over the event. A commit after a rebuild of generated files that a hook refuses is a failed
+merge too (see Generated files).
+
 `batches_at_once` lets a project run more than one batch by stacking each new one on the
 newest running candidate. The default, 1, keeps one batch at a time. With a higher cap,
 the lander takes waiting members eagerly once the newest batch has been pushed and has
@@ -2972,8 +3065,10 @@ candidate when it was built on the place before it, else its merge onto that pla
 lander makes that merge ahead, once, by the carry's path rule, and records it as a
 `carry merge`; when the batch's own carry comes, the target is at that place, and the
 carry checks that same commit. A batch on the carried batch's stack that has no place
-and is sure to end, because its failures are listed, the path rule refuses it or the
-merge fails, ends at once as moved, and its members are taken for the new batch. A
+and is sure to end, because its failures are listed, the path rule refuses it, or the
+merge ends the carry (a conflict, a hook's refusal, a member put aside, or a third
+failure only on top), ends at once as moved, and its members are taken for the new batch.
+A failure still being counted leaves the batch. A
 batch off that stack with no place keeps the pass from building, since it may still
 land where it stands. The cap then counts only the batches whose deciding jobs still
 run: one that reads green, or is red past its rerun with its failures listed, does not
@@ -3360,10 +3455,15 @@ each such stage from its first day. To keep a stage out on purpose, put it on ho
 
 ```text
 2 stages are ready and nobody has started them.
-- proj/accounts-list B4: ready since Dec 14, 3:25 AM (8 days), lead planner. Next: moxi rounds commission proj/accounts-list B4 --builder NAME
-- proj/file-sync B2: ready since Dec 15, 6:54 PM (7 days), no lead. Next: moxi rounds commission proj/file-sync B2 --builder NAME
+- proj/accounts-list B4: ready since Dec 14, 3:25 AM (8 days), lead planner. Next: moxi rounds commission proj/accounts-list B4 --builder NAME --kind KIND
+- proj/file-sync B2: ready since Dec 15, 6:54 PM (7 days), no lead. Next: moxi rounds commission proj/file-sync B2 --builder NAME --kind KIND
+The kinds are: red-main (critical): a fix to a red target, lander (critical): a fix to the lander or the merge queue, ruled (priority): work in a round the operator ruled a priority round, unblocks (priority): work that unblocks urgent work, work (normal): anything else, low (low): work that can wait behind every normal build, backlog (parked): backlog and design-only work; it never builds until released
 If one waits on purpose: moxi rounds mark ROUND STAGE --park --record PTR
 ```
+
+Where any line's kind is `KIND`, one line under the list names the configured kinds,
+each `name (level): doc`. Where a round has a kind and that kind's guards pass, its
+line names the kind, and adds `--unblocks REF` when the kind names what it unblocks.
 
 `moxi rounds list` shows every such stage on its round's line, with how long it has
 been ready (`B4 ready since DATE (8 days), not started`), from the record of the last
@@ -3384,7 +3484,8 @@ $ moxi-rounds-notices --ready-list
 Nothing is due now. The next list would go out at the first pass from Dec 29, 3:25 AM, if nothing changes:
 To owner-a, the queue owner:
 1 stage is ready and nobody has started it.
-- proj/accounts-list B4: ready since Dec 22, 3:25 AM (7 days), lead planner. Next: moxi rounds commission proj/accounts-list B4 --builder NAME
+- proj/accounts-list B4: ready since Dec 22, 3:25 AM (7 days), lead planner. Next: moxi rounds commission proj/accounts-list B4 --builder NAME --kind KIND
+The kinds are: red-main (critical): a fix to a red target, lander (critical): a fix to the lander or the merge queue, ruled (priority): work in a round the operator ruled a priority round, unblocks (priority): work that unblocks urgent work, work (normal): anything else, low (low): work that can wait behind every normal build, backlog (parked): backlog and design-only work; it never builds until released
 If one waits on purpose: moxi rounds mark ROUND STAGE --park --record PTR
 ```
 
@@ -3583,10 +3684,13 @@ otherwise it carries none.
 
 **In the lander**, a member whose merge into the candidate conflicts on generated files
 alone is rebuilt and stays in the batch; a later member's rebuild runs on the candidate
-with the earlier ones in it. A rebuild that fails gives the conflict's outcome: the merge
-is aborted, the worktree cleaned with `git clean -fdq` (ignored files such as
-`node_modules` stay), and the member ejected for the conflict, the reason naming the
-failure and the record holding the failing step's output. The candidate's CI reads the
+with the earlier ones in it. A rebuild whose commit a hook refuses is a failed merge,
+judged as under **A merge that fails** with the rebuild's output. Any other rebuild that
+fails gives the conflict's outcome: the merge is aborted, the worktree cleaned with `git
+clean -fdq` (ignored files such as `node_modules` stay), and the member ejected for the
+conflict, the reason naming the step that failed (`restore`, `commands`, `check`, `stage`
+or `commit`) and saying to settle the generated files of that merge by hand, and the
+record holding the failing step's output. The candidate's CI reads the
 rebuilt bytes as it reads any candidate.
 
 **`moxi rounds merge-target [ROUND B<n>]`** merges the target into the build's branch in
@@ -5678,7 +5782,9 @@ the questions put or named.
 **A kind at commission.** `moxi rounds commission ROUND B<n> --builder NAME --kind KIND
 [--rank N] [--unblocks REF] [--reason TEXT]` gives the build its kind when it is made.
 `--rank`, `--unblocks` and `--reason` go only with `--kind`, and are refused before
-anything is read without it; `--reason` is recorded, not demanded. Once the stage is
+anything is read without it; `--reason` is demanded when the kind's level differs from
+the level the round's kind goes in at, and recorded whenever it is given; the round's
+own kind needs none. Once the stage is
 found and may be commissioned, the kind's guards run as at a mark (a kind that names
 nothing it unblocks refuses `--unblocks`, and no stage unblocks itself), and a refusal
 makes nothing. The build goes in at its kind's level: for the round's kind, the level the
@@ -5700,7 +5806,11 @@ Below the block the command prints the question put or named, as `mark` does. Wi
 kind, one line names the round's kind and the `mark` that gives it. `brief` prints the
 block as it was, and `level now: LEVEL, kind KIND, rank N` among what changed since where
 a mark or an answer moved it. A release of a parked build with a kind gives it the level
-a commission would. The self-start commissions with no kind.
+a commission would. The self-start commissions with no kind. Every `moxi rounds
+commission` line rounds prints carries `--kind`: the round's kind where that kind's
+guards pass, with `--unblocks REF` when the kind names what it unblocks, otherwise
+`--kind KIND` and the configured kinds, each `name (level): doc` (once under a ready
+list). `--kind` on the command stays optional.
 
 **The critical hold.** While a member at a level that runs alone is in the lander, no
 other batch runs CI, until that build lands, is ejected, leaves, is lowered (once its
@@ -5889,7 +5999,7 @@ command. Its routes, none open to the phone gateway:
 
 | Route | Gives |
 |---|---|
-| `GET /api/rounds` | the whole board, with the server's clock |
+| `GET /api/rounds` | the whole board, with what of the operator's is counted (`counted`) and what each session and lead works on (`work`), with the server's clock |
 | `GET /api/record` | one marker's record, a waiting item's or a round's card; `{"gone": true}` for a round no longer open. A question answers in every state, with the ruling that put it there; a ruling (`what=ruling`) answers with the newest ruling that replaces it |
 | `GET /api/events` | the stream, topic `rounds`: the board, published when it changes |
 | `GET /api/name` | `?name=&since=&until=`: the rounds one agent's name leads or builds in, with the step each is at, their events from `since` to `until` (left out: to now), and the operator's open questions asked in that span that the name asked or that its rounds hold (below) |
@@ -5966,24 +6076,72 @@ the phone's gateway it draws nothing.
 ### The Questions row on Home
 
 rounds takes a row on Home, `Questions`, through its `questions` component (`home_as:
-"row"`, `order` 150). While a question waits on the operator it reports, by ui's row
-contract (ui's `docs/home.md`):
+"row"`, `order` 150). It counts what `moxi rounds list --waiting --summary` counts, as
+the board's `counted` gives it: each open question and each decision put to the operator,
+by holder and id, and how many jobs and switches. It reports, by ui's row contract (ui's
+`docs/home.md`):
 
-- the line: `3 questions` (heavy), then `wait on you` and the rounds that hold them;
-- `needs` 20, something that waits for the user;
-- one figure, `open questions`, the count;
-- one item, key `questions`, for every open question: its title the count, its words
-  `3 questions wait on you`, and its detail the first two questions, each after the name
-  of the round that holds it and cut at a word to 120 characters, then `and 1 more` when
-  there are more.
+- the line: `3 questions` (heavy), then `wait on you` and the rounds that hold them, with
+  one figure, `open questions`, the count; both speak of questions only;
+- one item for every counted question, then one for every counted decision: its key its
+  address on this page (`question/kestrel/billing-export/Q1`), linked there; its title the
+  item's text on one line, cut at a word to 120 characters; its words `waits for your
+  answer` or `waits for your ruling`; its detail the round that holds it;
+- `needs` 20, something that waits for the user, while there is an item;
+- `also`, what is held and not counted, linked to this page: `125 jobs and 66 switches
+  also wait on the Rounds page`, `1 job also waits on the Rounds page`.
 
-A round is named by its slug while the open rounds and the questions' holders are of one
-project, and as `<project>/<slug>` once they are of more than one; a project's own question
-shows the project's name, and counts that project even when none of its rounds is open. Parked questions are not counted. With no open question, or when rounds
-can't read its rounds, it reports nothing and the row is not on Home. The row sends no
-`href`, so it links to this page. It reads `/api/rounds` and follows the topic `rounds`.
-It sends only question texts, round names and counts. On the phone, which reaches no
-route of rounds', it reports nothing.
+A round is named by its slug while the open rounds and the holders are of one project, and
+as `<project>/<slug>` once they are of more than one; a project's own question shows the
+project's name, and counts that project even when none of its rounds is open. The line
+counts the questions' holders, the items the decisions' too. Parked questions, decisions
+not put to the operator and the fixes a rejected decision owes are not counted.
+
+Which layout Home is in comes from ui's topic `modules`: the desk layout while a present
+module declares a `tools` component, else the rows.
+
+- **On the desk layout** the row reports while it has a line, an item or an `also`: with
+  only jobs or switches, `also` alone. A read that fails, or a board rounds couldn't read
+  (`state` `error`), gives the last good report with `unread`, or `unread` alone when
+  there was none, until the next good read. A board that names some rounds it couldn't
+  read is not `unread`: this page names those.
+- **On the rows** the row reports only while a question waits, with the line, `needs` 20
+  and the figure, and never `unread`, since that Home draws a line for every report. With
+  no open question, or when rounds can't read its rounds, it reports nothing and the row
+  is not on Home; a read that fails keeps the last report.
+
+A route that answers 404 reports nothing. The row's own `href` is absent, so it links to
+this page. It reads `/api/rounds` and follows the topic `rounds`. It sends only item
+texts, round names and counts. On the phone, which reaches no route of rounds', it
+reports nothing.
+
+### The session facts on Home
+
+rounds' `session-facts` component (`home_as: "facts"`, `about: "session"`, `order` 40)
+draws nothing. It tells Home, as facts by key, what a session works on, from the board's
+`work`, for the rows that draw sessions:
+
+- **A session that holds an open build**, by its claim, `<harness>/<session id>`: the
+  build's claims that have not ended and name a harness and a session, made by the
+  session's main loop or by an agent not known (a subagent's claim is not its session's
+  work). Its line is `billing-export B3 · building`: the round's slug, the stage and its
+  step, as `moxi rounds queue` files it (`building`, `being fixed`, `in checks`, `waiting
+  to land` or `quiet`), linked to that step on this page. A session with several such
+  claims shows the newest.
+- **A lead**, by `@<name>`, the round's lead or else its project's, as recorded:
+  `billing-export · 2 builds`, the builds of the round that have not ended and are not
+  quiet, linked to the round; with none, the slug alone. A name that leads several open
+  rounds is one fact: of its rounds, those with such a build, or all of them when none
+  has one; more than one reads `3 rounds · 5 builds` (or `3 rounds`), linked to this
+  page.
+
+A claim never starts with `@`, so the two kinds never meet; a reader that draws a session
+looks its claim up first. A round whose log has a time that doesn't read gives no fact.
+The component reads `/api/rounds` and follows the topic `rounds`; it reports only a change,
+and always once after its first read. A read that fails, a 404 and a board in `state`
+`error` report nothing. While the page is followed the server gathers at least once a
+minute, so a build that turns quiet shows within that minute. On the phone it reads and
+reports nothing.
 
 ### Acting from the page
 
@@ -6348,7 +6506,7 @@ refuse and show nothing. `tools.withheld` turns either off.
 | `logs` | fails for each log that can't be read, with the file, the line and the way back |
 | `index` | warns when the index says something else than the logs do; `moxi rounds list` brings it up to them |
 | `ci <repo>` | for each repo that declares `ci`: warns when the commands that read CI are not on PATH, or, with the default `gh` commands, when `gh auth status` does not exit 0, with `check --full` as the way through; says so when the repo meets the check gate on CI alone |
-| `queue <repo>` | for each queue project: warns while its queue is paused, with `moxi rounds queue --repo KEY --resume`, and while a member waits with no lander running, with `moxi rounds queue --repo KEY`; warns, naming the file and the fix, when the queue file can't be read: it ends in a cut-off line, or a line is not UTF-8, not JSON or no JSON object, named by its number. The lander stops at such a line; the doctor goes on with the other queues and rows |
+| `queue <repo>` | for each queue project: warns while its queue is paused, with `moxi rounds queue --repo KEY --resume`, and while a member waits with no lander running, with `moxi rounds queue --repo KEY`; warns, naming the file and the fix, when the queue file can't be read: it ends in a cut-off line, or a line is not UTF-8, not JSON or no JSON object, named by its number. Each pass of the lander fails at such a line; the doctor goes on with the other queues and rows. While passes of the lander fail in a row, warns with how many members wait, how many passes failed, at which step, since when and the last words, and names comms' `policy.queue_owner` and the project's `director` when nobody is named to hear of it (see A pass that fails, under The merge queue) |
 | `finish locks` | warns for each finish lock older than an hour in a project's repo, with its holder and the one git command that clears it, for you to run after asking the holder |
 | `check lock` | the machine's check lock, read without taking a lock: each of its places (`check lock k of N` when there is more than one, a held place above `check_lock.at_once` included), who holds it, for how long, its output file's size and last write, or the orphaned run that keeps it taken; each run waiting in line, in the line's order, a lander's first; the first in line read as the line's own poll reads it, the first ticket that is live and touched within a minute, a lander's leaving out the places of pre-check parts and held commands as its own poll does; and when the window after a whole check holds it back, that; when it waits beside running checks for memory, the reading and the need, or for test workers, those in use and its own, or for memory pressure, the reading and the figure; when the gate before any start holds it, with or without a place held, the free memory under `check_lock.start_free_mib`, the load at or above the highest of `check_lock.start_spacing_s`, or the seconds between starts; whether places follow memory (`check_lock.by_memory`), with the core memory gate's pressure reading against `memory_gate.psi_some_avg60_max`, that the gate reads none on this system, or that no pressure limit is read while that figure is 0, the test workers the holders use against `check_lock.workers_max`, and the free disk against `check_lock.disk_need_mib`, or that a limit set is not read; a holder whose table says `alone` is named so, and a first in line that waits for disk or on a run that must run alone says so. Warns, for each place, when the holder's output has not been written for 30 minutes (it may be hung: end it, and the next in line takes the place), for a place held with no holder record, and for an orphan, a run whose rounds process is gone while it still runs, naming its pid; and for a waiter's ticket not touched for a minute (a waiter stopped or suspended, passed over until it runs again). A holder or waiter whose run another machine sent here, as a lane, names that machine |
 | `lane <name>` | for each lane a project names: a `warn` with the reason and fix when its machine can't be used (not in the machines record, reached by no ssh, or the record unreadable); else a real round trip: ssh with machines' words for a session to the lane's machine, to `<moxi> rounds serve --probe` there, a payload of every byte value, then the input's end. Says the lane's machine, its version, CPUs, free memory, git, and its check lock's holders, each with the machine it came from, and its line. Warns, naming the first that fails: no ssh client here, the host not reached, `serve` missing there, of another version or failing to start (with the last lines it wrote), a session that changes the bytes or doesn't pass on the input's end, no git there, and a preflight line of a project that names the lane, run there in a tree of the project's newest branch when the lane holds one repository of it, else in an empty folder, where a line that exits other than 0 is said not to be tried, only one that can't start or runs past its limit warning (see The preflight). It never fails: a lane that is down costs only its own checks |

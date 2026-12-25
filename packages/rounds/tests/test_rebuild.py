@@ -97,6 +97,7 @@ def test_a_command_that_writes_a_source_fails_the_rebuild(git_repo, no_repo):
     assert done.state == rebuilding.FAILED
     assert done.failure == ("a command wrote a path outside generated_files.paths: "
                             "src/extra.txt")
+    assert done.step == rebuilding.CHECK_STEP
     assert rebuilding.unmerged(rebuilding.Git(git_repo.root)) == [kit.STAMP]
 
 
@@ -166,6 +167,8 @@ def test_a_command_that_fails_names_its_first_line_and_keeps_its_output(git_repo
     assert done.failure == (f"{kit.command('fail')!r} exited 3: broken build: src/a.txt "
                             "does not parse")
     assert "broken build" in done.output
+    assert done.step == rebuilding.COMMANDS_STEP
+    assert not done.refused
 
 
 def test_a_command_not_on_path_or_past_the_time_limit_fails_the_rebuild(git_repo,
@@ -193,6 +196,7 @@ def test_a_hook_that_refuses_the_commit_fails_the_rebuild_with_its_output(git_re
     assert done.state == rebuilding.FAILED
     assert done.failure == ("the commit was refused: scan refused: a secret (the repo "
                             "module is not installed)")
+    assert (done.step, done.code, done.refused) == (rebuilding.COMMIT_STEP, 1, True)
     assert rebuilding.Git(git_repo.root)._run(
         "rev-parse", "--verify", "--quiet", "MERGE_HEAD", ok=(0, 1))[0] == 0
 
@@ -214,6 +218,7 @@ def test_a_file_error_or_a_process_error_fails_the_rebuild_with_the_merge_under_
     assert done.failure.startswith("the rebuild could not read or write a file: "
                                    "[Errno 13] Permission denied")
     assert done.generated_paths == (kit.STAMP,)
+    assert done.step == rebuilding.COMMANDS_STEP
 
     def unreadable(place):
         raise psutil.AccessDenied(4321)

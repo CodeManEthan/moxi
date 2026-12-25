@@ -43,10 +43,6 @@ def world(ui_shells, ui_shell_options, ui_contexts):
     shell.stop()
 
 
-def shelf_row(panel, name: str):
-    return panel.get_by_role("button", name=re.compile(rf"^{re.escape(name)}(?:agent|hook|permission|MCP|\s)"))
-
-
 def written_under_home(shell) -> None:
     """Every harness file loadout names, its placements and the global files, lies under
     the shell's home."""
@@ -70,13 +66,13 @@ def test_shelf_leads_with_needs_and_groups_every_source(world):
     expect(needs.locator(".prob")).to_have_count(2)
     expect(panel.get_by_role("heading", name="Yours")).to_be_visible()
     expect(panel.get_by_role("heading", name=re.compile("Held by projects"))).to_be_visible()
-    expect(shelf_row(panel, "tidy-notes")).to_contain_text("A skill.")
-    expect(shelf_row(panel, "tidy-notes")).to_contain_text("Not committed yet")
+    expect(kit.shelf_row(panel, "tidy-notes")).to_contain_text("A skill.")
+    expect(kit.shelf_row(panel, "tidy-notes")).to_contain_text("Not committed yet")
     expect(panel.get_by_role("button", name=re.compile("Global instructions"))).to_be_visible()
     # A note only where a harness doesn't get the item, by why.
-    expect(shelf_row(panel, "write-changelog")).to_contain_text("Off for Codex")
-    expect(shelf_row(panel, "review-diff")).to_contain_text("Claude Code and Codex only")
-    expect(shelf_row(panel, "write-changelog")).not_to_contain_text("Not read by")
+    expect(kit.shelf_row(panel, "write-changelog")).to_contain_text("Off for Codex")
+    expect(kit.shelf_row(panel, "review-diff")).to_contain_text("Claude Code and Codex only")
+    expect(kit.shelf_row(panel, "write-changelog")).not_to_contain_text("Not read by")
 
 
 def test_lens_find_and_claude_only_shape_the_shelf(world):
@@ -84,18 +80,18 @@ def test_lens_find_and_claude_only_shape_the_shelf(world):
     panel.get_by_label("Show").select_option("codex")
     expect(panel.locator(".legend")).to_have_text(
         re.compile(r"Codex gets \d+ of your \d+ skills\. Dimmed items are not given to it\."))
-    expect(shelf_row(panel, "write-changelog")).to_have_class(re.compile("dimmed"))
+    expect(kit.shelf_row(panel, "write-changelog")).to_have_class(re.compile("dimmed"))
     panel.get_by_label("Find").fill("tidy")
-    expect(panel.locator("button[data-shelf-row]")).to_have_count(2)  # Global, then tidy-notes.
+    expect(panel.locator("moxi-ui-row[data-shelf-row]")).to_have_count(2)  # Global, then tidy-notes.
     panel.get_by_label("Find").fill("")
     panel.get_by_role("button", name=re.compile("Claude only")).click()
-    expect(panel.locator("button[data-shelf-row]")).to_have_count(1)  # Global stays first.
+    expect(panel.locator("moxi-ui-row[data-shelf-row]")).to_have_count(1)  # Global stays first.
     expect(panel.locator(".empty-shelf")).to_have_text("No items match.")
 
 
 def test_item_opens_in_the_reading_pane_with_lanes_tabs_and_document(world):
     panel = kit.open_page(world.page)
-    shelf_row(panel, "code-reviewer").click()
+    kit.shelf_row(panel, "code-reviewer").click()
     frame = panel.locator("moxi-ui-frame")
     expect(frame).to_have_attribute("open", "")
     pane = panel.locator('[slot="pane"]')
@@ -183,7 +179,7 @@ def test_replace_remove_and_global_off_use_the_shared_confirm_sheet(world):
     expect(world.page).to_have_url(re.compile(r"/m/loadout/?$"))
     sheet.get_by_role("button", name="Cancel").click()
 
-    shelf_row(panel, "tidy-notes").click()
+    kit.shelf_row(panel, "tidy-notes").click()
     panel.locator('[slot="pane"]').get_by_role("button", name=re.compile(r"^Remove")).click()
     expect(world.page.locator("body > moxi-ui-confirm")).to_contain_text("Remove")
     world.page.locator("body > moxi-ui-confirm").get_by_role("button", name="Cancel").click()
@@ -201,7 +197,7 @@ def test_wide_small_desk_and_phone_width_have_no_horizontal_spill(world, width, 
     world.page.set_viewport_size({"width": width, "height": 860})
     world.page.emulate_media(color_scheme=colour)
     panel = kit.open_page(world.page)
-    shelf_row(panel, "tidy-notes").click()
+    kit.shelf_row(panel, "tidy-notes").click()
     expect(panel.locator('[slot="pane"]')).to_be_visible()
     assert world.page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     if width <= 720:
@@ -214,7 +210,7 @@ def test_wide_small_desk_and_phone_width_have_no_horizontal_spill(world, width, 
 
 def test_turn_off_runs_as_a_page_job_and_refreshes_the_lane(world):
     panel = kit.open_page(world.page)
-    shelf_row(panel, "tidy-notes").click()
+    kit.shelf_row(panel, "tidy-notes").click()
     pane = panel.locator('[slot="pane"]')
     lane = pane.locator('[data-part="opened"] .r[data-harness="codex"]')
     lane.get_by_role("button", name="Turn off").click()
@@ -243,7 +239,7 @@ def test_the_facts_line_says_when_the_item_changed_and_a_hook_shows_what_it_writ
     expect(pane.locator("moxi-ui-markdown")).to_have_count(0)
     expect(pane.locator(".changes")).to_have_count(0)
     expect(pane).not_to_contain_text("[user]")
-    expect(shelf_row(panel, "guard-rm")).not_to_contain_text("Not committed yet")
+    expect(kit.shelf_row(panel, "guard-rm")).not_to_contain_text("Not committed yet")
 
 
 def test_the_pop_out_shows_an_agents_and_the_globals_forms_side_by_side(world):
@@ -272,9 +268,9 @@ def test_the_pop_out_shows_an_agents_and_the_globals_forms_side_by_side(world):
     expect(panel.locator('[slot="pane"] [data-part="side-by-side"]')).to_have_count(0)
 
 
-def test_settings_on_the_yours_heading_opens_settings(world):
+def test_settings_in_the_header_opens_settings(world):
     panel = kit.open_page(world.page, "item/user/skill/tidy-notes")
-    link = panel.locator('[data-shelf-section="yours"] [data-action="settings"]')
+    link = panel.locator('[data-part="header"] [data-action="settings"]')
     expect(link).to_have_attribute("href", "/m/ui/settings/loadout")
     link.click()
     expect(world.page).to_have_url(re.compile(r"/m/ui/settings/loadout$"))
@@ -321,7 +317,7 @@ def test_move_in_lists_a_stray_for_every_harness(world):
     panel = kit.open_page(world.page)
     section = panel.locator('[data-shelf-section="strays"]')
     expect(section).to_contain_text("Loaded, but not in your loadout")
-    shelf_row(section, "loose-end").click()
+    kit.shelf_row(section, "loose-end").click()
     expect(world.page).to_have_url(re.compile(r"/m/loadout/stray/claude/loose-end$"))
     pane = panel.locator('[slot="pane"]')
     pane.get_by_role("button", name="Move into your loadout…").click()
@@ -329,7 +325,7 @@ def test_move_in_lists_a_stray_for_every_harness(world):
     expect(sheet).to_contain_text("It will be listed for every harness.")
     sheet.get_by_role("button", name="Move in").click()
     expect(panel.locator('[data-shelf-section="strays"]')).to_have_count(0, timeout=70_000)
-    expect(shelf_row(panel.locator('[data-shelf-section="yours"]'), "loose-end")).to_be_visible()
+    expect(kit.shelf_row(panel.locator('[data-shelf-section="yours"]'), "loose-end")).to_be_visible()
     manifest = (world.dir / "loadout.toml").read_text(encoding="utf-8")
     assert '"loose-end"' in manifest
     assert "loose-end@" not in manifest
@@ -337,7 +333,7 @@ def test_move_in_lists_a_stray_for_every_harness(world):
 
 def test_esc_closes_the_dialog_first_then_the_pane(world):
     panel = kit.open_page(world.page)
-    shelf_row(panel, "tidy-notes").click()
+    kit.shelf_row(panel, "tidy-notes").click()
     frame = panel.locator("moxi-ui-frame")
     expect(frame).to_have_attribute("open", "")
     panel.locator('[slot="pane"]').get_by_role("button", name=re.compile(r"^Remove")).click()
@@ -376,7 +372,7 @@ def test_every_address_the_page_writes_loads_again_and_the_retired_ones_still_op
     # `kind/<section>/<kind>` opens the shelf at that section's heading, with nothing open.
     page.set_viewport_size({"width": 1280, "height": 400})
     panel = kit.open_page(page, "kind/atlas-api/skill")
-    heading = panel.locator('[data-shelf-section="project:atlas-api"] h2')
+    heading = panel.locator('[data-shelf-section="project:atlas-api"] .moxi-group')
     expect(heading).to_be_in_viewport()
     expect(panel.locator("moxi-ui-frame")).not_to_have_attribute("open", "")
     expect(page).to_have_url(re.compile(r"/m/loadout/?$"))
@@ -494,3 +490,156 @@ def test_the_pop_out_offers_no_copy_your_edit(world):
     windowed = world.page.locator("#moxi-panel > moxi-loadout-page")
     expect(windowed.locator('[slot="pane"]').get_by_role("heading", name="code-reviewer", exact=True)).to_be_visible()
     expect(windowed.locator('[slot="pane"] [data-action="copy-back"]')).to_have_count(0)
+
+
+# -- the page on the kit ----------------------------------------------------------------------
+
+#: A skill listed in Your items whose name and description are long, so its cells wrap; it
+#: is not placed, so its problem line is long too.
+LONG = "a-skill-whose-name-runs-on-and-on-past-what-any-column-of-the-shelf-could-hold"
+LONG_DOES = ("Reads every note in the folder, the ones under drafts and archive included, and "
+             "rewrites each heading so the table of contents lines up with what the pages say.")
+#: A skill file in the folder that no section lists, its name long.
+UNLISTED = "an-unlisted-skill-in-the-folder-with-a-name-that-wraps-on-every-width-there-is"
+
+
+def with_long_names(world) -> None:
+    """The long-named skill listed for the user, and the long-named file no section lists."""
+    for name, does in ((LONG, LONG_DOES), (UNLISTED, "Unlisted.")):
+        (world.dir / "skills" / name).mkdir(parents=True)
+        (world.dir / "skills" / name / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: {does}\n---\nBody.\n", encoding="utf-8")
+    manifest = world.dir / "loadout.toml"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace(
+        '"release-checklist"]', f'"release-checklist", "{LONG}"]', 1), encoding="utf-8")
+
+
+def focused_row(panel) -> str | None:
+    """The name of the shelf row that has the focus, if a row has it."""
+    return panel.evaluate("""(page) => {
+      const row = page.shadowRoot.activeElement;
+      return row?.matches("moxi-ui-row[data-shelf-row]") ? row.getAttribute("name") : null;
+    }""")
+
+
+def test_the_page_stands_in_the_kits_frame_with_its_header_and_a_table_per_section(world):
+    panel = kit.open_page(world.page)
+    page = panel.locator(".shelf-list.moxi-page")
+    assert page.evaluate("(el) => el.getBoundingClientRect().width") <= 1200
+    header = page.locator("header.moxi-header")
+    expect(header.get_by_role("heading", level=1)).to_have_text("Loadout")
+    expect(header.locator("[data-line=summary]")).to_have_text(
+        re.compile(r"^\d+ items · \d+ placements? needs? you$"))
+    expect(header.get_by_role("button", name="Add…")).to_be_visible()
+    expect(header.get_by_role("link", name="Settings › loadout")).to_be_visible()
+    # One table a section, named by its heading, with its column labels; Yours leads with
+    # the global instructions.
+    yours = panel.get_by_role("table", name="Yours")
+    expect(yours).to_have_count(1)
+    labels = [text.strip() for text in yours.get_by_role("columnheader").all_text_contents()]
+    assert labels[:5] == ["Item", "Kind", "What it does", "Note", "Changed"], labels
+    assert labels[-1] == "Open", labels
+    rows = yours.locator("moxi-ui-row[data-shelf-row]")
+    expect(rows.first).to_have_attribute("name", "Global instructions")
+    for one in rows.all():
+        expect(one.locator("[slot=cell][role=cell]")).to_have_count(len(labels) - 1)
+    projects = panel.get_by_role("table", name="Held by projects")
+    expect(projects.locator('[data-shelf-section="project:atlas-api"] .moxi-group')).to_contain_text("atlas-api")
+    expect(projects.locator('[data-shelf-section="project:atlas-api"] moxi-ui-row')).to_have_count(2)
+    # A row's cells: its kind for a skill too, the first sentence, the note.
+    tidy = kit.shelf_row(panel, "tidy-notes")
+    expect(tidy.locator(".c-kind")).to_have_text("skill")
+    expect(tidy.locator(".c-does")).to_have_text("A skill.")
+    expect(tidy.locator(".c-note")).to_have_text("Not committed yet")
+
+
+def test_the_chevron_opens_the_item_in_the_pane_and_closes_it(world):
+    panel = kit.open_page(world.page)
+    tidy = kit.shelf_row(panel, "tidy-notes")
+    chevron = kit.chevron(tidy)
+    expect(chevron).to_have_accessible_name("Open tidy-notes")
+    expect(chevron).to_have_attribute("aria-expanded", "false")
+    chevron.click()
+    frame = panel.locator("moxi-ui-frame")
+    expect(frame).to_have_attribute("open", "")
+    expect(panel.locator('[slot="pane"]').get_by_role("heading", name="tidy-notes")).to_be_visible()
+    expect(tidy).to_have_attribute("open", "")
+    expect(chevron).to_have_attribute("aria-expanded", "true")
+    expect(chevron).to_have_accessible_name("Close tidy-notes")
+    # The row's own opened part: one dim line.
+    expect(tidy.locator("[data-line=row-opened]")).to_have_text(re.compile(r"^A skill\. · changed "))
+    chevron.click()
+    expect(frame).not_to_have_attribute("open", "")
+    expect(tidy).not_to_have_attribute("open", "")
+    # A press on the line opens the item too; a press on a filter opens nothing.
+    tidy.locator(".c-does").click()
+    expect(frame).to_have_attribute("open", "")
+    expect(world.page).to_have_url(re.compile(r"/m/loadout/item/user/skill/tidy-notes$"))
+    panel.get_by_role("button", name=re.compile("Claude only")).click()
+    expect(panel.get_by_role("button", name=re.compile("Claude only"))).to_have_attribute("aria-pressed", "true")
+
+
+def test_j_k_enter_and_escape_work_by_keyboard_alone_and_the_focus_comes_back(world):
+    panel = kit.open_page(world.page)
+    keys = world.page.keyboard
+    keys.press("j")
+    assert focused_row(panel) == "Global instructions"
+    keys.press("j")
+    second = focused_row(panel)
+    assert second not in (None, "Global instructions"), second
+    keys.press("k")
+    assert focused_row(panel) == "Global instructions"
+    keys.press("j")
+    keys.press("Enter")
+    frame = panel.locator("moxi-ui-frame")
+    expect(frame).to_have_attribute("open", "")
+    row = kit.shelf_row(panel, second)
+    expect(row).to_have_attribute("open", "")
+    keys.press("Escape")
+    expect(frame).not_to_have_attribute("open", "")
+    expect(row).not_to_have_attribute("open", "")
+    assert focused_row(panel) == second
+    # Enter on the row that the pane reads closes the pane.
+    keys.press("Enter")
+    expect(frame).to_have_attribute("open", "")
+    keys.press("Enter")
+    expect(frame).not_to_have_attribute("open", "")
+    assert focused_row(panel) == second
+
+
+def test_no_text_is_cut_with_long_names_and_with_the_pane_open(world, ui_clip_check):
+    with_long_names(world)
+    panel = kit.open_page(world.page)
+    expect(kit.shelf_row(panel, LONG).locator(".c-does")).to_have_text(LONG_DOES)
+    expect(panel.locator(f'[data-unlisted*="{UNLISTED}"]')).to_have_count(1)
+    expect(panel.locator('[data-group="placed"] .prob')).to_have_count(3)
+    ui_clip_check(world.page)
+    # With the long skill open, at the desk's widths: in a phone's pane the kit's four
+    # `Read it as` tabs scroll sideways, as the kit's tabs do.
+    kit.chevron(kit.shelf_row(panel, LONG)).click()
+    frame = panel.locator("moxi-ui-frame")
+    expect(frame).to_have_attribute("open", "")
+    ui_clip_check(world.page, widths=(1280, 1440, 1920))
+    expect(frame).to_have_attribute("open", "")
+    # With a hook open, which has no tabs, at every width.
+    kit.chevron(kit.shelf_row(panel, "guard-rm")).click()
+    expect(panel.locator('[slot="pane"]').get_by_role("heading", name="guard-rm")).to_be_visible()
+    ui_clip_check(world.page)
+    expect(frame).to_have_attribute("open", "")
+
+
+# The Loadout page's render test: every section, with needs, the folder's lines, long names
+# and descriptions; then with an item open in the pane (a hook: no `Read it as` tabs, which
+# scroll sideways in a phone's pane).
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
+    with_long_names(world)
+    stray = world.home / ".claude" / "skills" / "loose-end"
+    stray.mkdir(parents=True)
+    (stray / "SKILL.md").write_text("---\nname: loose-end\ndescription: Loose.\n---\nBody.\n",
+                                    encoding="utf-8")
+    panel = kit.open_page(world.page)
+    expect(panel.locator('[data-shelf-section="strays"]')).to_contain_text("loose-end")
+    ui_render(world.page, module="loadout")
+    ui_render(world.page, module="loadout", route="item/user/hook/guard-rm")

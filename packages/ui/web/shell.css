@@ -334,6 +334,104 @@ a:focus-visible, button:focus-visible {
   line-height: 20px;
 }
 
+/* A count of what waits on you is amber, as the right toggle's is. */
+.moxi-strip-count[data-waits] { background: var(--moxi-state-yours); }
+.moxi-strip-item .moxi-panel-diamond { color: var(--moxi-state-yours); }
+
+/* The right side: the count tiles over one feed. */
+.moxi-feed { display: flex; flex-direction: column; gap: 12px; }
+.moxi-tiles { display: flex; flex-wrap: wrap; gap: 8px; }
+.moxi-tile {
+  display: flex;
+  flex: 1 1 88px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--moxi-border);
+  border-radius: 8px;
+  background: var(--moxi-bg-raised);
+  color: var(--moxi-text);
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+div.moxi-tile { cursor: default; }
+.moxi-tile:hover { border-color: var(--moxi-border-strong); }
+.moxi-tile-label { color: var(--moxi-text-dim); font-size: 12px; overflow-wrap: anywhere; }
+.moxi-tile-figure { min-height: 1.2em; font-size: var(--moxi-font-size-figure); font-weight: 600; line-height: 1.2; }
+.moxi-tile-figure[data-waits] { color: var(--moxi-state-yours); }
+.moxi-tile-words { color: var(--moxi-text-dim); font-size: 12px; overflow-wrap: anywhere; }
+.moxi-feed-filters { display: flex; gap: 4px; border-bottom: 1px solid var(--moxi-border); }
+.moxi-feed-filters button {
+  margin-bottom: -1px;
+  padding: 6px 8px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--moxi-text-dim);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.moxi-feed-filters button[aria-selected="true"] { border-bottom-color: var(--moxi-accent); color: var(--moxi-text); }
+/* It stays in sight over the list and takes no room in it, so no line moves when it comes. */
+.moxi-feed-new {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  box-sizing: border-box;
+  align-self: center;
+  height: 26px;
+  margin-bottom: -38px;
+  padding: 0 12px;
+  border: 1px solid var(--moxi-border-strong);
+  border-radius: 12px;
+  background: var(--moxi-bg-raised);
+  color: var(--moxi-accent);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.moxi-feed-new[hidden] { display: none; }
+.moxi-feed-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.moxi-feed-item {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 6px 0;
+  border-top: 1px solid var(--moxi-border);
+  font-size: 13px;
+  line-height: 18px;
+}
+.moxi-feed-item:first-child { border-top: 0; }
+.moxi-feed-item > a, .moxi-feed-item > button {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  align-items: baseline;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--moxi-text);
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.moxi-feed-item > a:hover .moxi-feed-title, .moxi-feed-item > button:hover .moxi-feed-title { text-decoration: underline; }
+.moxi-feed-item .moxi-panel-diamond { flex: none; width: 9px; height: 9px; color: var(--moxi-state-yours); }
+.moxi-feed-time { flex: none; color: var(--moxi-text-dim); font-variant-numeric: tabular-nums; }
+.moxi-feed-title { font-weight: 600; overflow-wrap: anywhere; }
+.moxi-feed-words { color: var(--moxi-text-dim); overflow-wrap: anywhere; }
+.moxi-feed-empty { margin: 0; color: var(--moxi-text-dim); font-size: 13px; }
+.moxi-feed-empty[hidden] { display: none; }
+.moxi-feed-also p { margin: 0 0 4px; font-size: 12px; }
+.moxi-feed-also a { color: var(--moxi-accent); text-decoration: none; }
+
 /* Over the page area's edge too, so its whole width drags. */
 .moxi-sep {
   position: absolute;

@@ -11,7 +11,8 @@ from moxi import cli, config, modules
 from moxi.units import switch_problem
 
 import moxi_rounds.api
-from moxi_rounds import ci_times, cloud_send, module, notices, paths, render_step, sweeping, trial
+from moxi_rounds import (ci_times, cloud_send, module, notices, pass_record, paths,
+                         render_step, sweeping, trial)
 
 
 def test_the_module_loads_at_interface_one_with_its_read_api():
@@ -72,10 +73,14 @@ def test_the_announcement_declares_the_variables_rounds_reads_of_itself():
     assert dict(found.session_env) == {}
 
 
-def test_the_stores_are_the_eight_rounds_keeps():
+def test_the_stores_are_the_nine_rounds_keeps():
     found = modules.load("rounds")
-    assert set(found.stores) == {"ci_times", "cloud_sessions", "index", "shots", "stalls",
-                                 "sweeps", "notices", "trials"}
+    assert set(found.stores) == {"ci_times", "cloud_sessions", "index", "passes", "shots",
+                                 "stalls", "sweeps", "notices", "trials"}
+    passes = found.stores["passes"]
+    assert (passes["root"], passes["path"], passes["kind"]) == (
+        "state", pass_record.RECORDS_DIR, "dir")
+    assert passes["rebuildable"] is True
     sessions = found.stores["cloud_sessions"]
     assert (sessions["root"], sessions["path"], sessions["kind"]) == (
         "state", cloud_send.SESSIONS_DIR, "dir")
@@ -182,3 +187,21 @@ def test_the_questions_row_is_a_home_row_between_the_launchers_and_comms():
     assert refused == []
     [row] = [one for one in placed if one["name"] == "questions"]
     assert (row["element"], row["home_as"], row["order"]) == ("moxi-rounds-questions", "row", 150)
+
+
+def test_the_session_facts_are_a_home_facts_component_about_sessions():
+    snapshot = pytest.importorskip("moxi_ui.snapshot", reason="ui is not installed")
+    facts = module.COMPONENTS["session-facts"]
+    assert {key: facts[key] for key in ("script", "title", "contract", "place", "home", "home_as",
+                                        "about", "order")} == {
+        "script": "session-facts.js", "title": "Rounds", "contract": 1, "place": "block",
+        "home": True, "home_as": "facts", "about": "session", "order": 40}
+    web = importlib.resources.files("moxi_rounds") / "web"
+    assets = sorted(one.name for one in web.iterdir() if one.name.endswith(".js"))
+    assert "session-facts.js" in assets
+    placed, refused = snapshot.check_components("rounds", module.COMPONENTS, has_page=True,
+                                                assets=assets)
+    assert refused == []
+    [found] = [one for one in placed if one["name"] == "session-facts"]
+    assert (found["element"], found["home_as"], found["about"], found["order"]) == (
+        "moxi-rounds-session-facts", "facts", ["session"], 40)

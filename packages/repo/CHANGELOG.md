@@ -2,9 +2,20 @@
 
 ## Unreleased
 
+- On Windows, a program named without a folder is looked up on `PATH` by the git hook
+  runner, as on Linux and macOS. Programs start with the environment the command was
+  given: a git hook piece's `ctx.git` gives git a copy of it.
+- Inside repo, `gitconf.check_shims`, which nothing used, is gone. `add` still refuses a
+  shim it can't place, and `refresh` and `enable` still name it, in the same words.
+- The Git hooks page is drawn with the shell's ui kit: a header with its title, a summary
+  of its counts and when it was read, and `Add a repo`; what needs you in one box; and
+  `Repos` as one table of the kit's rows, with columns for the repo, its pieces, its state,
+  its latest news and its act, the projects with no hooks in a `No hooks` group of their
+  own, and a chevron that opens a row in place. A need's news is the row's problem line;
+  the rest is its latest news.
 - repo's `git()`, `git_env()` and `RefTransaction` run git through the core's `moxi.git`,
-  with the same arguments, results and exceptions. A git in the current folder is never
-  started on Windows, and a background process opens no console window for each one there.
+  with the same arguments, results and exceptions. Git is looked up on `PATH` on every
+  system, and a background process opens no console window for each one on Windows.
   The read of `core.sshCommand` before a command that reaches a remote now counts toward
   that command's time limit, and when git doesn't answer it the command isn't started,
   where before it went on in ssh's batch mode without the repo's own ssh. The committer
