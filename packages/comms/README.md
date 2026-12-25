@@ -571,11 +571,17 @@ With Moxi's browser UI shell installed (the `ui` extra), comms shows a page ther
 ### The page
 
 The page shows who can be messaged, what waits on whom, and today's mail, and lets you
-write to an agent. It has no heading of its own: the shell's top line names it. Top to
-bottom:
+write to an agent. Under its title, `Comms`, one line counts the agents, those waiting on
+you and those in a session. Top to bottom:
 
-- **The agents**, `N agents`: one row per agent name, the part of an address before
-  `@`. An address with a scope (`builder-2@kestrel-web`) is never a row of its own; it
+- **The agents**, `N agents`: one boxed table, one line per agent name, the part of an
+  address before `@`, with the columns Name, State, Where, Mail and cache, and its acts
+  (Where goes first on a narrow window; on a phone each row is a card). A mark stands
+  before each state: the amber diamond, with heavier words, for a name waiting on you (a
+  reply it wants, mail no session takes, a launch waiting with nothing keeping it warm), a
+  filled dot for one whose session has work waiting, a ring for one whose session has
+  none, and a dashed ring for one no session holds. The chevron at a row's end opens it
+  in place, as its acts do. An address with a scope (`builder-2@kestrel-web`) is never a row of its own; it
   shows under its name's row while it holds mail or a session. You are never a row,
   though mail to you shows in the messages below. A row is a name that holds a session,
   has mail waiting, or wrote to you asking for a reply; the rest are `Other names`.
@@ -593,10 +599,12 @@ bottom:
   Show` adds thirty more of today; `Before today · N messages, back to <day> · Show`
   adds the day it names under its own label, and the line moves below it to count the
   days before that (`Before yesterday`, `Before <date>`).
-- **Expiry notices**, when any remain unresolved: one row per recipient copy, newest
-  first, with the source message, expired recipient, queue owner, delivery state and any
-  refusal reason. `moxi comms notices` shows the same list and is where a row is
-  explicitly resolved.
+- **Expiry notices**, when any remain unresolved: one framed notice for the copies
+  whose owner refused them and one waiting notice for the rest, each folding its list
+  behind `Show the N copies` with Copy: one line per recipient copy, newest first, with
+  the source message, expired recipient, queue owner, delivery state and any refusal
+  reason. `moxi comms notices` shows the same list and is where a copy is explicitly
+  resolved.
 - **`Other names · <names> · Show`**: the standing names with no session, mail or ask;
   a scoped address with neither mail nor a session, by its full address; and the
   send-only names, `sent by <module>` for a module's and `sent by a program` for one a

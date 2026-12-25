@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The Comms page takes the kit's look: a title over a line of counts, the agents as one
+  boxed table with a status mark before each state and a chevron that opens a row in
+  place, the expiry notices as one failure notice and one waiting notice that fold their
+  copies, and the messages, other names and a daemon that isn't answering each in a box.
 - The README says how to install comms today, from the repository's main branch with
   `--from`, and that `uv tool install moxi` and `moxi install comms` work as written once
   comms is released. Before, it gave only those, which `moxi install` refuses until then.
