@@ -1284,7 +1284,8 @@ class _Judge:
         texts = self.home.texts
         if self._is_aborted(note, state, was):
             self._undo(note)
-            return True
+            # A commit's text that home never had goes home as any new one.
+            return state is None or self._is_known(note, state)
         up = self.given_up.get(note)
         back = self.given_back.get(note)
         if (up and self.is_quiet and state != was and state in up["texts"]
