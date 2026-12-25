@@ -280,6 +280,11 @@ every other refusal and comms' `unknown` end the send.
   `--exit` values, in order); raises `ValueError` with the wrapper's words for a value
   the wrapper would refuse, and for a harness `HEADLESS` doesn't name. Its `cold_gap` says whether the rule warns that mail sent
   once the cache is cold waits for the name's next holder.
+* `leaves_start_text_out(env)`: whether the session with this launch environment goes
+  without comms' start text: its launch named comms under turns' `START_TEXT_OFF_ENV`.
+  comms then gives it no layer one, at a start or in a wrapper's instructions file, and
+  tells it no joins and leaves; messages arrive as in any session. A comms without this
+  name gives its text all the same where its own wrapper writes it.
 * `BIND_WAIT`: the longest a wrapper the launcher starts waits for its bind, in seconds,
   read from the wrappers' own waits, the ACP and terminal wrapper's included.
 * `DaemonError`, `DaemonOffline`: what a read raises when the daemon refuses or is down.
@@ -326,6 +331,7 @@ from ..constants import (BACKEND_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, DIRECTORS_E
                          GLOBAL_ENV, MOCK_BACKEND_ENV, NAME_ENV, OPERATOR_ENV,
                          POLICY_DIRECTORS_ENV, PROJECT_ENV, SCOPE_ENV, SECRET_PREFIX_ENV, SHELL_REACH_ENV,
                          SHIM_SOCKET_ENV, TOKEN_ENV, TOKEN_STORE_ENV, URL_ENV)
+from ..context import leaves_start_text_out
 from ..scoping import GLOBAL, NAME_RE, is_auto_name, qualify, split_tag
 from ..ring import RINGING_STATES, Ringing
 from ..session_names import (READ_DEADLINE, DaemonError, DaemonOffline, caller_identity,
@@ -1621,6 +1627,7 @@ __all__ = [
     "end_replies",
     "keeps_marked_replies",
     "keeps_person_mark",
+    "leaves_start_text_out",
     "queue_owner",
     "replies_to",
     "effective", "POLICY_DIRECTORS_ENV",

@@ -7,6 +7,13 @@
   `moxi.memory.session_names`, so memory can ask for them without loading the rest of
   comms. `moxi_comms.api` has the same names as before. The new `memory` extra brings
   memory with comms: `moxi install comms --with memory`.
+- A launch can go without comms' start text: where the launcher's `start_text_off` names
+  `comms`, no session on any tool gets the block on how to send and reply, the roster, or
+  the later lines on who joined and left. A caller's own instructions still reach the tool,
+  messages arrive as before, and a Claude Code session whose comms adapter was replaced at
+  a start is told at its next prompt if mail is still stopped. `moxi_comms.api` says so
+  with `leaves_start_text_out(env)`. Needs the moxi-turns released with it; without the
+  setting nothing changes.
 - The README and the reason for the missing Windows classifier no longer say that turns'
   Claude leg is POSIX only: a turns whose Claude runner starts on Windows reaches Claude
   Code sessions there, but mail into them isn't proved yet, so the status table still says
