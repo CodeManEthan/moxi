@@ -80,7 +80,7 @@ import functools
 import hashlib
 import json
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -898,36 +898,45 @@ def ordered(values: Iterable[Mapping]) -> list[Mapping]:
 
 # -- the strip ---------------------------------------------------------------------------
 
-def _names_stage(event: Mapping, stage: str) -> bool:
-    if event.get("stage") == stage:
-        return True
+def _stages_named(event: Mapping) -> Iterator[object]:
+    """What `event` may name as its stage: its `stage`, and what stands before a dot of
+    its `id` and of what it `rules`, as `B2` in `B2.M1`."""
+    yield event.get("stage")
     for key in ("id", "rules"):
         value = event.get(key)
-        if isinstance(value, str) and value.startswith(f"{stage}."):
-            return True
-    return False
+        if isinstance(value, str):
+            at = value.find(".")
+            while at != -1:
+                yield value[:at]
+                at = value.find(".", at + 1)
 
 
 def acts(part_: Part) -> list[dict]:
     """Each build of the round with its act: the newest event of the log that names its
     stage, from its commission up to the next commission of that stage, a record of
-    what its finish left behind apart."""
-    history = part_.state.history
-    made = []
+    what its finish left behind apart. One pass over the log finds them all."""
     every = builds.builds(part_.state)
-    for one in every:
+    # Each stage's builds with the line each ends before, by their place in `every`.
+    spans: dict[object, list[tuple[int, int, int | None]]] = {}
+    for place, one in enumerate(every):
         later = [other.n for other in every if other.stage == one.stage and other.n > one.n]
-        end = min(later) if later else None
-        newest = None
-        for event in history:
-            n = event.get("n", 0)
-            if n < one.n or (end is not None and n >= end):
+        spans.setdefault(one.stage, []).append(
+            (place, one.n, min(later) if later else None))
+    newest: dict[int, dict] = {}
+    for event in part_.state.history:
+        if event.get("type") == finish_actions.KEPT:
+            continue
+        n = event.get("n", 0)
+        for stage in _stages_named(event):
+            try:
+                held = spans.get(stage, ())
+            except TypeError:  # a stage that is no build's
                 continue
-            if _names_stage(event, one.stage) and event.get("type") != finish_actions.KEPT:
-                newest = event
-        if newest is not None:
-            made.append({"build": one, "event": newest})
-    return made
+            for place, begins, end in held:
+                if n >= begins and (end is None or n < end):
+                    newest[place] = event
+    return [{"build": one, "event": newest[place]}
+            for place, one in enumerate(every) if place in newest]
 
 
 #: Each type of event in a few words, as the strip says it when the type's fields add

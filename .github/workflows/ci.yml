@@ -160,7 +160,9 @@ jobs:
         include: ${{ fromJSON(needs.pick.outputs.other) }}
     name: other (${{ matrix.os }}, ${{ matrix.group }})
     runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
-    timeout-minutes: 60
+    # Longer than rounds-macos's hour: the launcher's group takes about 54 minutes on
+    # Windows, and its suite may take 7 more. rounds on macOS has room in the hour.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -272,7 +274,8 @@ jobs:
         include: ${{ fromJSON(needs.pick.outputs.rounds_macos) }}
     name: rounds-macos (${{ matrix.leg }})
     runs-on: ${{ vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || 'macos-latest' }}
-    timeout-minutes: 60
+    # The `rest` leg's tests took 50 minutes on 2026-12-25 and were cut at 54 in another run.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -304,7 +307,7 @@ jobs:
       - name: check the rest of rounds' test files, its run bounded by what the job's limit leaves
         if: matrix.leg == 'rest'
         env:
-          MOXI_TEST_SUITE_BOUND_S: "3240"
+          MOXI_TEST_SUITE_BOUND_S: "4140"
         run: uv run --locked moxi-dev check --full --package rounds --leave-out-test-file test_finish.py --leave-out-test-file test_queue_batch.py --leave-out-test-file test_queue_main.py --leave-out-test-file test_ci_refs.py --leave-out-test-file test_sweep.py --leave-out-test-file test_queue_stack.py --leave-out-test-file test_private_files.py --leave-out-test-file test_stacked_finish.py --leave-out-test-file test_page_answers.py --leave-out-test-file test_queue_carry.py --leave-out-test-file test_check.py --leave-out-test-file test_finish_actions.py --leave-out-test-file test_queue_telling.py --leave-out-test-file test_waits.py
       - name: a cut rounds run's evidence
         if: failure()

@@ -272,7 +272,8 @@ def row(page, key: str):
 
 
 def line_two(item):
-    return item.locator(".l2")
+    """The closed row's Status cell, which draws what the old second line did."""
+    return item.locator('[data-line="status"]')
 
 
 def open_list(page):
@@ -424,7 +425,7 @@ def test_each_row_counts_what_runs_there_and_draws_no_time_it_was_not_given(
     for key in KEYS:
         # The launcher knows only what runs now and, here, no latest message: no time,
         # and never `not used yet`.
-        assert row(panel.page, key).get_attribute("fact") is None, key
+        expect(row(panel.page, key).locator('[data-line="active"]')).to_have_count(0)
 
 
 def test_the_opened_project_shows_who_runs_where_its_launch_and_its_running_sessions(

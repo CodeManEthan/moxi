@@ -219,7 +219,7 @@ def test_the_foots_edit_and_remove_each_have_their_address(small_page):
     expect_path(small_page, "/m/projects/remove/orbit-cli")
     expect(aside).to_have_count(0)
     expect(item.locator('[data-part="remove"]')).to_be_visible()
-    item.locator('[slot="acts-one"]').click()
+    item.get_by_role("button", name="Close orbit-cli").click()
     expect_path(small_page, "/m/projects/")
 
 
@@ -273,8 +273,8 @@ def test_the_change_act_takes_a_missing_root_through_to_a_saved_one(small_shell,
     try:
         small_page.goto("/m/projects/")
         item = row(small_page, kit.MISSING)
-        expect(item).to_have_attribute("lead", "Its folder doesn't exist")
-        item.locator('[slot="acts"]').click()
+        expect(item).to_have_attribute("note", re.compile("Its folder doesn't exist"))
+        item.get_by_role("button", name="Change folder").click()
         expect(item).to_have_attribute("open", "")
         expect_path(small_page, f"/m/projects/edit/{kit.MISSING}")
         root_words = words(item, "Folder")
@@ -294,8 +294,8 @@ def test_the_change_act_takes_a_missing_root_through_to_a_saved_one(small_shell,
         expect_path(small_page, f"/m/projects/open/{kit.MISSING}")
         expect(root_words).to_have_text("~/code/quill-moved · a code project")
         expect(item.locator('[data-label="Folder"] [data-action="change-folder"]')).to_have_count(0)
-        assert item.get_attribute("lead") is None
-        expect(item.locator('[slot="acts"]')).to_have_count(0)
+        assert item.get_attribute("note") is None
+        expect(item.locator('[data-action="change-folder"]')).to_have_count(0)
         assert saved_root(small_shell, kit.MISSING) == str(moved)
     finally:
         kit.seed(small_shell, with_notes=False)

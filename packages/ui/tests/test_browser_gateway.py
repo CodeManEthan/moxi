@@ -612,7 +612,7 @@ def test_on_the_phone_the_modules_page_only_reads_and_an_opened_row_counts_its_c
     # Each problem one line, its module and its name, a path in the name cut to its last
     # folder name; no detail, no fix, and nothing to press.
     health = view.locator("[data-group=health]")
-    expect(health.locator(".check")).to_have_text([re.compile(r"^\s*turns\s*·\s*guard\s*failing\s*$"),
+    expect(health.locator(".notice")).to_have_text([re.compile(r"^\s*turns\s*·\s*guard\s*failing\s*$"),
                                                    re.compile(r"^\s*projects\s*·\s*roots\s*warning\s*$"),
                                                    re.compile(r"^\s*repo\s*·\s*hooks proj-b\s*warning\s*$")],
                                                   use_inner_text=True)
@@ -626,7 +626,7 @@ def test_on_the_phone_the_modules_page_only_reads_and_an_opened_row_counts_its_c
     # ui's row opens read-only: its checks as counts, its Servers, Requires and Used by,
     # and no foot.
     ui = view.locator(".item[data-module=ui]")
-    ui.locator("[data-action=open]").click()
+    ui.locator(".chev button").click()
     opened = ui.locator("[data-part=opened]")
     expect(opened).not_to_have_attribute("data-waiting", "")
     expect(ui.locator("[data-line=Checks]")).to_have_text(re.compile(r"^\s*Checks\s*1 check passes\s*$"))
@@ -635,7 +635,7 @@ def test_on_the_phone_the_modules_page_only_reads_and_an_opened_row_counts_its_c
     expect(opened.locator("[data-part=foot], [data-action=check-one], [data-action=copy]")).to_have_count(0)
     # The fixture's Components still place its blocks.
     fixture = view.locator(".item[data-module=fixture]")
-    fixture.locator("[data-action=open]").click()
+    fixture.locator(".chev button").click()
     fixture.locator("[data-action=show-components]").click()
     block = fixture.locator(".blocks section[data-block='fixture.block']")
     expect(block.locator("moxi-fixture-block").get_by_test_id("count")).to_have_text(re.compile(r"^Count: \d+$"))

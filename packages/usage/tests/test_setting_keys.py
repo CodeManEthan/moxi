@@ -47,8 +47,9 @@ stop_at = "1.5x"
 '''
 BRIEF = "Brief for a build: the parser"
 
-#: The fields of `Guard` in moxi-turns 0.2.11, the lowest turns usage admits, and the
-#: most a judge's bound may be there (its `guards.max_wait_ms` by default).
+#: The fields of `Guard` in moxi-turns 0.2.11, the first turns on PyPI, older than the
+#: lowest usage admits, and the most a judge's bound may be there (its
+#: `guards.max_wait_ms` by default).
 FLOOR_FIELDS = ("name", "calls", "who", "match", "match_flags", "judge", "deny", "wants",
                 "on_error", "deadline_ms", "switch", "sessions", "doc", "step")
 FLOOR_MAX_WAIT_MS = 3000

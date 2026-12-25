@@ -67,13 +67,18 @@ def configured(settings=None) -> dict[str, Kind]:
         unblocks_level=spec.get("unblocks_level")) for name, spec in table.items()}
 
 
+def listed(kinds: dict[str, Kind]) -> str:
+    """The kinds `kinds` holds, in its order, each with its level and its doc, as a
+    refusal lists them."""
+    return ", ".join(f"{kind.name} ({kind.level})" + (f": {kind.doc}" if kind.doc else "")
+                     for kind in kinds.values())
+
+
 def unknown(name: str, kinds: dict[str, Kind]) -> Unmet | None:
     """Refuses a kind `kinds` doesn't hold, listing the ones it does."""
     if name in kinds:
         return None
-    listed = ", ".join(f"{kind.name} ({kind.level})" + (f": {kind.doc}" if kind.doc else "")
-                       for kind in kinds.values())
-    return Unmet(f"no kind {name}; the kinds are: {listed}", "give one of them")
+    return Unmet(f"no kind {name}; the kinds are: {listed(kinds)}", "give one of them")
 
 
 def target_red(kind: Kind, repo: str | None, *, settings, env=None) -> Unmet | None:
@@ -325,5 +330,5 @@ def _level_name(state: states.State, stage: str,
     return levels.plain(configured_levels).name if placed is None else placed["level"]
 
 
-__all__ = ["RULING_PREFIX", "Kind", "change", "configured", "rank", "refusals", "ruled",
-           "run", "target_red", "unblocked", "unknown"]
+__all__ = ["RULING_PREFIX", "Kind", "change", "configured", "listed", "rank", "refusals",
+           "ruled", "run", "target_red", "unblocked", "unknown"]

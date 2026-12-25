@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## 0.2.10 (2026-12-24)
+
+- The Settings and Modules pages are drawn with the shared kit. Each has a page header with
+  its title and a summary line of counts; the Modules page's checked time and Check again
+  sit at the header's right. Settings lists its modules in two groups, Core and shell and
+  Modules, with count chips and All changed at the foot; a module's settings are one box,
+  each row its text and a 340 px control, a changed row edged in the text colour, More the
+  box's foot, and the Save line held at the window's foot. Modules' Health shows failing
+  checks as failure notices and warnings as waiting notices; Installed is one table whose
+  rows open by their chevron, a plain mark before each state, columns left out in a
+  narrow window and each row a card at a phone's width. The top line is 52 px tall (40 px
+  at a phone's width) with its own bottom edge, each line under it shows one edge, and the
+  band's current page is in the accent at 600 with an underline, each name keeping its
+  width at 600 so the band wraps the same on every page.
 - In the gateway's audit log, the `summary` row that counts a day's last collapsed rows is
   written to that day's file. After midnight it went to the new day's file before.
 - A module can fill Home's side panels. A block component that declares `panel`
@@ -24,20 +38,15 @@
   `<moxi-ui-mark plain>` draws a state's shape alone before its word, and marks gain the
   row states `running`, `scheduled`, `idle`, `held` and `off`. New `<moxi-ui-empty>` and
   `<moxi-ui-notice>`, and `kitStyles`, a stylesheet for a page's header, sections, tables,
-  chips, buttons, tiles and links. No page uses them yet; the kit page shows each.
-
+  chips, buttons, tiles and links. No page of Moxi's uses them yet.
 - An icon whose name isn't in the set now takes no room in a flex or grid row either; it
   took the parent's gap before.
-
 - Charts are drawn in six cool colours in every palette: `--moxi-series-1` to
   `--moxi-series-6` are now blues, violets and a pink, the same in each light set and in
   each dark set. Plain's series were greys, and midnight-neon's held its green and amber,
   which read as states. Each holds 3:1 on `--moxi-bg-raised`.
-
 - `<moxi-ui-icon>`, a set of 24 small line glyphs in `currentColor`, with `chevron` for a
-  disclosure, and `ICON_NAMES` in `/m/ui/client.js`. The kit page shows each beside its
-  name.
-
+  disclosure, and `ICON_NAMES` in `/m/ui/client.js`.
 - The theme gains sizes: `--moxi-font-size-xs`, `-lg`, `-xl` and `-figure`, the spacing
   scale `--moxi-space-1` to `--moxi-space-7`, `--moxi-page-width`, `--moxi-control-height`,
   `--moxi-row-height` and `--moxi-strip-width`. No token changes but the chart series.
@@ -60,7 +69,6 @@
   gain `notes`, its items at `needs` 40 or more. A refused component's entry carries its
   `title` and `home_as`. The `needs-drawn` attribute is gone from the docs: no Home ever set
   it. See docs/home.md.
-
 - The sign-in link `moxi ui open` makes works for 5 minutes, not 30 seconds, so a browser
   that starts cold, or a link from `--print` typed into another browser, gets there in
   time. It still works once, and an unused one is still removed once its time is over.
@@ -70,7 +78,6 @@
   60 s now waits at most 30 s; before, its wait of up to two minutes ran past its bound
   and ended its pytest-xdist worker. A `margin_s` given to `Days` or `wait_out_midnight`
   is kept as it is.
-
 - A page server whose stop its watchdog has to end now waits for its last line, "the stop
   passed its exit deadline", until the exit deadline itself. Before, it waited only
   0.05 s, so on a loaded machine the process could end with exit 1 and no line saying
@@ -138,6 +145,9 @@
   program ahead of the machine's programs on `PATH`. A fake harness a test put first in
   its temporary files still wins. Page servers and commands they start can no longer
   reach a real harness merely because it is installed on the machine running the tests.
+  `TestShell(without=…)`, and `without` in `ui_shell_options`, names harness programs the
+  shell must not find: their stand-ins are left out, and so is every `PATH` directory that
+  holds one.
 
 ## 0.2.9 (2026-12-18)
 

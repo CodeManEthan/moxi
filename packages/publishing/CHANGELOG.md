@@ -2,10 +2,16 @@
 
 ## Unreleased
 
-- The push piece takes the remote's branches and tags from the address git hands it,
-  works for a push to a bare URL, and judges a long push in parts, saying how far it
-  is. With a moxi-repo that lacks `outgoing`, the push piece and push approval refuse,
-  naming the command that updates it.
+## 0.1.1 (2026-12-24)
+
+- The push piece asks the address the push goes to which branches and tags it has, at each
+  push. Having no tracking refs for the remote, as in a push to a bare URL, is no longer a
+  refusal by itself; deleting a branch, moving one whose remote tip isn't here, and pushing
+  a release tag still need a named remote you have fetched. The question may ask you to sign
+  in a second time. An address that doesn't answer within 90 s refuses the push, unless
+  every ref pushed moves on from a tip this repo holds. A long push is judged 200 commits at
+  a time and says how far it is. With a moxi-repo that lacks `outgoing`, the push piece and
+  push approval refuse, naming the command that updates it.
 - The release workflow's build takes its build tools from `.github/build-constraints.txt`
   when the repo has it (`uv build --build-constraints FILE --require-hashes`), so each is
   the version the file names, checked against its hashes; without the file it builds as
@@ -19,7 +25,6 @@
   and `verify` waits for both. A repo with the older `release.yml` keeps working as it
   is; the doctor says it differs from the template, and `moxi publishing workflows
   write` brings the new text.
-
 - `ci notes` keeps the release notes within GitHub's limit on a release's text, where a
   long CHANGELOG section used to make the release job's `gh release create` fail: the
   section is cut after its last whole entry that fits and closed by a line linking the

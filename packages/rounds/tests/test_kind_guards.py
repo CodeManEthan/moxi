@@ -369,4 +369,5 @@ def test_only_the_commands_that_set_a_kind_import_the_guards():
     naming = sorted(path.name for path in source_dir.rglob("*.py")
                     if path.name != "kind_guards.py"
                     and "kind_guards" in path.read_text(encoding="utf-8"))
-    assert naming == ["commissioning.py", "level_asks.py", "marking.py", "ruling.py"]
+    assert naming == ["commissioning.py", "level_asks.py", "marking.py", "ruling.py",
+                      "start_kinds.py", "starting.py"]
