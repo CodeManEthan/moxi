@@ -48,12 +48,13 @@
    indexed before its account's sign-in changed is put right without a read. The OpenCode
    database has no reuse key: the pass always reads it from its stored cursor, which
    costs little when nothing changed.
-   **Archive ranks.** Before any lane runs, every row of every archive lane in the config
-   takes that lane's rank now, in one transaction with the claim of its keys, whether
-   the lane runs in this pass or not and whether it is online, offline or held. So when
-   the ranks move (the config reorders its archive roots, or a new lane before them
-   moves every archive rank one on) no archive row keeps its old rank between passes, and two
-   archives holding the same session keep the order their config gives.
+   **The late lanes' ranks.** Before any lane runs, every row of the cloud lane and of
+   every archive lane in the config takes that lane's rank now, in one transaction with
+   the claim of its keys, whether the lane runs in this pass or not and whether it is
+   online, offline or held. So when the ranks move (the config reorders its archive roots,
+   or a new lane before them moves each of these ranks one on) none of these rows keeps its
+   old rank between passes, and two archives holding the same session keep the order their
+   config gives.
 4. **The read.** Otherwise `records_since(source, cursor)` until the batch is complete, in
    one `moxi.store.transaction` per source: on `reset` the source's requests go first,
    each request is upserted on `(file_id, key)` so one that comes again replaces its
@@ -181,8 +182,8 @@ CLOUD = store.CLOUD_LANE
 
 #: The rank of each live lane; the cloud lane takes `CLOUD_RANK`, and archive lanes take
 #: `ARCHIVE_RANK` on, in config order. A rank is an order only: the cloud lane ranks
-#: after every live lane, every archive lane after the cloud lane, and a pass gives each
-#: archive lane's rows the rank its config place gives now (`_rank_archives`).
+#: after every live lane, every archive lane after the cloud lane, and a pass gives the
+#: rows of both kinds of lane the rank their lane has now (`_rank_late_lanes`).
 RANKS = {CLAUDE: 0, CODEX: 1, OPENCODE: 2, MUSE: 3, GROK: 4, ANTIGRAVITY: 5, PI: 6,
          COPILOT: 7}
 CLOUD_RANK = 8
@@ -648,7 +649,7 @@ def pass_(*, lanes: Iterable[str] | None = None, rebuild: bool = False,
         _read_spans(run)
         if wanted is None:
             _drop_unconfigured(run, {lane.id for lane in every})
-        _rank_archives(run, every)
+        _rank_late_lanes(run, every)
         for lane in chosen:
             if run.cancelled():
                 break
@@ -787,18 +788,18 @@ def _drop_unconfigured(run: _Pass, configured: set[str]) -> None:
     run.result.dropped_lanes.extend(sorted(lanes_gone))
 
 
-def _rank_archives(run: _Pass, lanes: Iterable[Lane]) -> None:
-    """Step 3's archive ranks: every row of each archive lane in `lanes` whose rank is
-    not its lane's now takes it, listed or not, and the claim of its keys is worked out
-    again, all in one transaction."""
+def _rank_late_lanes(run: _Pass, lanes: Iterable[Lane]) -> None:
+    """Step 3's ranks of the lanes after the live ones: every row of the cloud lane and of
+    each archive lane in `lanes` whose rank is not its lane's now takes it, listed or not,
+    and the claim of its keys is worked out again, all in one transaction."""
     import moxi.store
 
-    archives = [lane for lane in lanes if lane.archive]
-    if not archives:
+    late = [lane for lane in lanes if lane.archive or lane.id == CLOUD]
+    if not late:
         return
     touched: set[int] = set()
     with moxi.store.transaction(run.conn):
-        for lane in archives:
+        for lane in late:
             moved = [row[0] for row in run.conn.execute(
                 "SELECT id FROM files WHERE lane = ? AND rank != ?", (lane.id, lane.rank))]
             for file_id in moved:
