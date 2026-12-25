@@ -627,11 +627,11 @@ nothing. It also answers `{}` when there is no store, when a newer sessions wrot
 it is broken, and while sessions' config names a [cut list](#the-cut-list), since a line
 may be newer than the moment the list was cut for. Neither call raises for any of these.
 
-**Redaction.** With secrets installed, the text as given and the line made of it pass
-through the sets `moxi sessions read` uses before the line is kept, and the line again each
-time it is given, so one kept before secrets was installed comes out redacted. A line
-secrets can't redact, or can't scan in its time, is not kept, so an earlier one stays, and
-isn't given. Without secrets a line is kept as written.
+**Redaction.** With secrets installed, the text as given and the line made of it each pass
+through the sets `moxi sessions read` uses, and only what both leave standing is kept. The
+line passes through them again each time it is given, so one kept before secrets was
+installed comes out redacted. A line secrets can't redact, or can't scan in its time, is
+not kept, so an earlier one stays, and isn't given. Without secrets a line is kept as written.
 
 The store is `descriptions.db` in sessions' state folder, private to your account, and
 made by the first line kept. Nothing rebuilds it, so `moxi uninstall sessions --purge` is

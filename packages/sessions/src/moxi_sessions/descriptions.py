@@ -7,16 +7,16 @@ holds the line as such.
 
 **The line** (`cleaned`) is made from the text in this order:
 
-1. secrets redacts the text as given, with the sets `moxi sessions read` uses
-   (`view.redactor`), so a credential the read knows is known here too, also one split by
-   a carriage return or another control character that step 2 makes a space;
-2. each run of line breaks, tabs and spaces becomes one space, and control, format and
-   surrogate characters go;
-3. secrets redacts the line, which may hold a credential whole that the text held split;
-4. it is cut at `LINE_MAX_CHARS` characters, the `…` that ends a cut line included.
+1. it is put on one line: each run of line breaks, tabs and spaces becomes one space, and
+   control, format and surrogate characters go;
+2. secrets redacts it twice, with the sets `moxi sessions read` uses (`view.redactor`):
+   the text as given, which is then put on one line, and the line of step 1. Only what
+   both answers show stays (`_shown_by_both`). So a credential that is whole in either
+   form goes whole, and what one redaction replaced hides nothing from the other;
+3. it is cut at `LINE_MAX_CHARS` characters, the `…` that ends a cut line included.
 
-With no secrets module here steps 1 and 3 change nothing, and a credential split by white
-space stays split. With one that can't redact, or whose answer holds its placeholder for a
+With no secrets module here step 2 changes nothing, and a credential split by white space
+stays split. With one that can't redact, or whose answer holds its placeholder for a
 text it couldn't scan, there is no line (`Unredacted`).
 
 **The cut** falls at a space, or between two wide characters (Chinese, Japanese and
@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import atexit
 import logging
+import re
 import threading
 import time
 import unicodedata
@@ -108,6 +109,8 @@ STEPS = (
 _DROPPED = frozenset({"Cc", "Cf", "Cs"})
 #: The Hangul fillers that are wide: they show as nothing, also inside a credential.
 _WIDE_BLANKS = frozenset("\u115f\u3164")
+#: What secrets writes in the place of a hit.
+_PLACEHOLDER = re.compile(r"\[REDACTED:[^\[\]\s]+\]")
 
 
 class Unredacted(Exception):
@@ -270,9 +273,34 @@ def connect() -> sqlite3.Connection:
 def cleaned(text: str) -> str:
     """The line `text` gives (module doc), or `""` when it gives none. Raises `Unredacted`."""
     redactor = view.redactor()
-    line = one_line(redacted(text, redactor))
-    kept = "".join(ch for ch in line if unicodedata.category(ch) not in _DROPPED)
-    return _cut(redacted(one_line(kept), redactor))
+    return _cut(_shown_by_both(_flat(redacted(text, redactor)),
+                               redacted(_flat(text), redactor)))
+
+
+def _flat(text: str) -> str:
+    """`text` on one line, without the characters no line holds."""
+    kept = "".join(ch for ch in one_line(text) if unicodedata.category(ch) not in _DROPPED)
+    return one_line(kept)
+
+
+def _shown_by_both(one: str, other: str) -> str:
+    """What two redactions of one text both show: the words they start with alike and the
+    words they end with alike. For all that stands between, the placeholders of the one
+    that leaves fewer other characters there."""
+    if one == other:
+        return one
+    ones, others = one.split(), other.split()
+    most = min(len(ones), len(others))
+    start = 0
+    while start < most and ones[start] == others[start]:
+        start += 1
+    end = 0
+    while end < most - start and ones[-1 - end] == others[-1 - end]:
+        end += 1
+    between = min((" ".join(words[start:len(words) - end]) for words in (ones, others)),
+                  key=lambda part: len(_PLACEHOLDER.sub("", part)))
+    return " ".join([*ones[:start], *_PLACEHOLDER.findall(between),
+                     *ones[len(ones) - end:]])
 
 
 def redacted(text: str, redactor: view.Redactor) -> str:

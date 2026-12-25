@@ -171,6 +171,47 @@ def test_a_credential_split_by_a_space_secrets_reads_past_is_redacted_as_in_the_
     assert descriptions.save_description(*KEY, text) and lines() == {KEY: redacted}
 
 
+def made_up(size: int, seed: int) -> str:
+    return "".join(random.Random(seed).choices(string.ascii_letters + string.digits, k=size))
+
+
+SLACK = "xoxb-" + "123456789012-" + "210987654321-" + made_up(24, 1)
+BEARER = made_up(50, 2)
+JWT = f"eyJ{made_up(33, 5)}.eyJ{made_up(57, 6)}.{made_up(43, 7)}"
+URL_PASSWORD = made_up(18, 8)
+
+
+@pytest.mark.parametrize("before, credential, after, place, split, rule", [
+    ("used ", SLACK, " here", 32, "\ud800", "slack-bot-token"),
+    ("sent Authorization: Bearer ", BEARER, " here", 7, "\udcff", "authorization-bearer"),
+    # No rule knows the three characters after the space, which stay.
+    ("got ", JWT, " here", -3, "\xa0", "jwt"),
+    ("got ", JWT, " here", -3, "\u2028", "jwt"),
+    ("got ", JWT, " here", -3, "\u3000", "jwt"),
+    # Whole only while the space isn't a plain one.
+    ("at https://bob:", URL_PASSWORD, "@example.com/x here", 9, "\xa0", "url-credential"),
+], ids=["slack", "bearer", "jwt-a0", "jwt-2028", "jwt-3000", "url"])
+def test_what_one_redaction_replaces_hides_no_credential_from_the_other(
+        before, credential, after, place, split, rule):
+    line = descriptions.cleaned(before + credential[:place] + split + credential[place:]
+                                + after)
+    left = line.replace(f"[REDACTED:{rule}]", "")
+    assert left != line and line.startswith(before.split()[0]) and line.endswith(" here")
+    assert not any(credential[n:n + 4] in left for n in range(len(credential) - 3))
+
+
+@pytest.mark.parametrize("one, other, both", [
+    ("a b c", "a b c", "a b c"),
+    ("a [REDACTED:x]rest b", "a [REDACTED:y] b", "a [REDACTED:y] b"),
+    ("a [REDACTED:x] b", "a [REDACTED:x] rest b", "a [REDACTED:x] b"),
+    ("a [REDACTED:x] m rest z", "a h m [REDACTED:y] z", "a [REDACTED:y] z"),
+    ("a a", "a", "a"), ("", "a", ""),
+])
+def test_only_what_both_redactions_show_stays(one, other, both):
+    assert descriptions._shown_by_both(one, other) == both
+    assert descriptions._shown_by_both(other, one) == both
+
+
 def test_the_same_characters_between_two_words_are_spaces():
     assert descriptions.cleaned("one\rtwo\x0bthree\x85four") == "one two three four"
 
