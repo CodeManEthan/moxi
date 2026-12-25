@@ -52,6 +52,7 @@ be read never turns anything on.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import re
 import secrets
@@ -132,6 +133,11 @@ NONE, WAITING, DECLINED, APPROVED = "none", "waiting", "declined", "approved"
 UNAPPROVED = "running without approval"
 CHANGED = "changed since approved"
 ENDED = "ended"
+#: A module daemon's approval stands, but its files couldn't be read, so whether it is
+#: still the approved version is not known.
+NOT_KNOWN = "not known"
+#: The reason a `NOT_KNOWN` row reads so.
+UNREAD = "its files couldn't be read"
 
 #: The reasons an approval ends with.
 ENDED_CHANGED = "the row changed since it was approved"
@@ -305,6 +311,9 @@ class Digest:
     value: str | None
     block: tuple[str, ...] = ()
     problem: str | None = None
+    #: The module daemons of the row whose files couldn't be read: what differs there
+    #: is not known.
+    unread: tuple[str, ...] = ()
 
 
 def _sha(body: object) -> str:
@@ -511,17 +520,54 @@ def _module_units(row: ModuleRow) -> list[tuple[str, str, Mapping]]:
     return sorted(out, key=lambda unit: unit[0])
 
 
+def _units_body(switch: str | None, found: Sequence[tuple[str, str, str]]) -> dict:
+    """What a module row's digest holds of the units its switch turns on, `(id, kind,
+    declaration digest)` each, sorted by id."""
+    return {"form": "module", "switch": switch,
+            "units": [[ident, kind, digest] for ident, kind, digest in sorted(found)]}
+
+
+#: The most units an approval names that its module no longer declares here for which
+#: `held_own` tries each kind.
+_KINDS_TRIED = 4
+
+
+def held_own(row: ModuleRow, approval: store.Approval) -> bool:
+    """Whether `approval` of module row `row` held a change of the operator's own: its
+    digest is not that of the units it covered alone, as the core wrote them. An approval
+    that names no units, or more units the module no longer declares than `_KINDS_TRIED`,
+    counts as one that did."""
+    held = approval.unit_digests()
+    if not held:
+        return True
+    try:
+        kinds = {ident: kind for ident, kind, _entry in _module_units(row)}
+    except Exception:  # noqa: BLE001 - declarations that can't be read can't tell
+        return True
+    unknown = sorted(ident for ident in held if ident not in kinds)
+    if len(unknown) > _KINDS_TRIED:
+        return True
+    for choice in itertools.product(("daemon", "timer"), repeat=len(unknown)):
+        kind_of = {**kinds, **dict(zip(unknown, choice, strict=True))}
+        body = _units_body(row.switch, [(ident, kind_of[ident], digest)
+                                        for ident, digest in held.items()])
+        if _sha(body) == approval.digest:
+            return False
+    return True
+
+
 def _module_digest(row: ModuleRow, decline) -> Digest:
     found = _module_units(row)
     if not any(ident == row.id for ident, _kind, _entry in found):
         return Digest(None, problem=f"{row.id}: its module no longer declares it here")
-    body = {"form": "module", "switch": row.switch,
-            "units": [[ident, kind, units.digest(entry)] for ident, kind, entry in found]}
-    from .daemons import drifts
+    body = _units_body(row.switch, [(ident, kind, units.digest(entry))
+                                    for ident, kind, entry in found])
+    from .daemons import readings
 
     # A daemon whose unit differs from what Moxi wrote: what it starts now is part of
     # what is approved, and shown.
-    drifted = {d.ident: d for d in drifts(row)}
+    found_drifts, unread = readings(row)
+    drifted = {d.ident: d for d in found_drifts}
     if drifted:
         body["drift"] = {ident: d.body() for ident, d in sorted(drifted.items())}
     first = [u for u in found if u[0] == row.id]
@@ -546,7 +592,7 @@ def _module_digest(row: ModuleRow, decline) -> Digest:
         if ident in drifted:
             lines += drifted[ident].lines()
     lines += _tail(decline, launches_session=False)
-    return Digest(_sha(body), tuple(lines))
+    return Digest(_sha(body), tuple(lines), unread=tuple(unread))
 
 
 # --- the code and the phrase -------------------------------------------------------------
@@ -913,7 +959,7 @@ class State:
     reason: str | None = None
 
 
-STATES = (NONE, WAITING, DECLINED, APPROVED, UNAPPROVED, CHANGED, ENDED)
+STATES = (NONE, WAITING, DECLINED, APPROVED, UNAPPROVED, CHANGED, ENDED, NOT_KNOWN)
 
 
 def _switch_of(row) -> tuple[str, str] | None:
@@ -1018,6 +1064,17 @@ def ended_by_read(row, approval: store.Approval, digest: Callable[[], Digest], *
     return None
 
 
+def _once(digest: Callable[[], Digest]) -> Callable[[], Digest]:
+    """`digest`, read at most once."""
+    seen: list[Digest] = []
+
+    def read() -> Digest:
+        if not seen:
+            seen.append(digest())
+        return seen[0]
+    return read
+
+
 def state_of(row, ledger: store.Ledger, *, flag: bool | None, st,
              digest: Callable[[], Digest]) -> State | None:
     """Row `row`'s approval state, worked out and never written; None for a row with no
@@ -1025,6 +1082,7 @@ def state_of(row, ledger: store.Ledger, *, flag: bool | None, st,
     needs it."""
     if not applies(row):
         return None
+    digest = _once(digest)
     standing = ledger.standing(row.id)
     waiting = ledger.waiting(row.id)
     decline = ledger.decline(row.id)
@@ -1036,6 +1094,8 @@ def state_of(row, ledger: store.Ledger, *, flag: bool | None, st,
             return State(ENDED, waiting, standing, decline, why)
         if standing.paused and _taken_up(row, standing, flag=flag, st=st):
             standing = replace(standing, paused=None, paused_by=None)
+        if isinstance(row, ModuleRow) and digest().unread:
+            return State(NOT_KNOWN, waiting, standing, decline, UNREAD)
         return State(APPROVED, waiting, standing, decline)
     if ledger.mark(row.id) is not None or ledger.hold(row.id) is not None:
         # A turn-off or hold still to finish, or a daemon's new version held back: never
@@ -1111,7 +1171,7 @@ def state_lines(found: State | None) -> list[str]:
     elif found.state == DECLINED and found.decline is not None:
         head = (f"declined by {escape(found.decline.declined_by)} at "
                 f"{times.moment(found.decline.declined)}")
-    elif found.state == APPROVED and found.approval is not None:
+    elif found.state in (APPROVED, NOT_KNOWN) and found.approval is not None:
         approval = found.approval
         how = ("on the services page" if approval.way == WAY_PAGE
                else "at the terminal" if not approval.pointer
@@ -1120,6 +1180,8 @@ def state_lines(found: State | None) -> list[str]:
         head = f"approved {how} at {times.moment(approval.given)}"
         if approval.paused:
             head += f"; paused at {times.moment(approval.paused)}"
+        if found.state == NOT_KNOWN:
+            head += f"; whether it still is is {NOT_KNOWN}: {found.reason}"
     elif found.reason:
         head = f"{found.state}: {found.reason}"
     out = [head]
@@ -1376,6 +1438,7 @@ __all__ = [
     "MARK_INTERFACE",
     "NEGATIONS",
     "NONE",
+    "NOT_KNOWN",
     "NO_SESSION",
     "PAGE_PERSON",
     "PERSON",
@@ -1383,6 +1446,7 @@ __all__ = [
     "State",
     "UI_MARK_INTERFACE",
     "UNAPPROVED",
+    "UNREAD",
     "WAITING",
     "WAY_PAGE",
     "WAY_TERMINAL",
@@ -1404,6 +1468,7 @@ __all__ = [
     "declined_text",
     "escape",
     "forget",
+    "held_own",
     "install_approval",
     "install_yes",
     "instant",

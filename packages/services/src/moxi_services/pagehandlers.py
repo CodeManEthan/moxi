@@ -118,9 +118,9 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 import moxi.paths
-from moxi import modules, times
+from moxi import modules, times, units
 
-from . import acts, approvals, jobs, rows, slotsuse, state, store, verdict
+from . import acts, approvals, daemons, jobs, rows, slotsuse, state, store, verdict
 from .cli import split_command
 from .errors import Busy, ServicesError, TooNew, Unreadable, UpgradeRefused
 from .page import STATUS_ROUTE, TOPIC, lb
@@ -599,6 +599,8 @@ def row(call: Any) -> dict[str, Any]:
                              streak=_streaks_of([view], is_every_row=False)[found.id],
                              approval=held),
             "approve": to_approve,
+            "put_back": put_back_value(found, held, ledger, marked=marked),
+            "restarted": restarted_value(found),
             "runs": [{"at": r.get("at"), "result": r.get("result"), "exit": r.get("exit"),
                       "seconds": r.get("seconds")} for r in runs],
             "log": None if view.st is None else view.st.log,
@@ -619,7 +621,7 @@ def approve_value(found, held: approvals.State | None, ledger: store.Ledger, *,
     if not marked:
         return {**none, "why": NO_BLOCK_MARK}
     request = held.request
-    if request is None and held.state == approvals.APPROVED:
+    if request is None and held.state in (approvals.APPROVED, approvals.NOT_KNOWN):
         return {**none, "why": NO_BLOCK_APPROVED}
     if request is not None:
         block, digest, code = request.block.split("\n"), request.digest, request.code
@@ -633,6 +635,81 @@ def approve_value(found, held: approvals.State | None, ledger: store.Ledger, *,
     return {"block": block, "code": code,
             "request": None if request is None else request.id, "digest": digest,
             "why": None}
+
+
+#: Why `/api/row` gives no lines for a press of Put it back: no person mark on the
+#: request.
+NO_PUT_BACK_MARK = "mark"
+
+
+def _approved(line: str, block: str) -> bool:
+    """Whether a file's line stands in the approved block `block`: as it is, or as the
+    block shows its setting (`NAME=value`)."""
+    text = line.strip()
+    seen = [text]
+    key, eq, value = text.partition("=")
+    if eq and key == "Environment":
+        try:
+            seen.append("=".join(units.read_env_line(text)))
+        except (ValueError, AttributeError):
+            seen.append(value.strip('"'))
+    elif eq:
+        seen.append(f"{key.strip()}={value.strip()}")
+    return any(approvals.escape(one) in block for one in seen if one)
+
+
+def put_back_value(found, held: approvals.State | None, ledger: store.Ledger, *,
+                   marked: bool) -> dict[str, Any] | None:
+    """A row's `page.PUT_BACK`: what a press of Put it back puts back, for a module
+    daemon's row that reads changed since approved, whose approval stands, and that a
+    whole put-back would change; None for any other row, and from a core that can't say
+    what differs."""
+    if not (isinstance(found, ModuleRow) and found.kind == "daemon" and held is not None
+            and held.state == approvals.CHANGED):
+        return None
+    standing = ledger.standing(found.id)
+    if standing is None:
+        return None
+    offered = daemons.offered(found)
+    if not offered:
+        return None
+    if not marked:
+        return {"digest": None, "lines": None, "notes": [], "why": NO_PUT_BACK_MARK}
+    block = "\n".join(approvals.approved_lines(ledger, standing))
+    lines, notes = [], []
+    for ident, reading in offered:
+        for item in reading.files:
+            now = list(item.now or ())
+            then = list(item.recorded or ())
+            path = str(item.path)
+            lines += [{"file": path, "text": line, "goes": True,
+                       "approved": _approved(line, block)}
+                      for line in now if line not in then and line.strip()]
+            lines += [{"file": path, "text": line, "goes": False, "approved": False}
+                      for line in then if line not in now and line.strip()]
+        if reading.reload:
+            notes.append(f"{ident}: systemd holds an older version than its files; it is "
+                         "loaded again.")
+        notes += [f"{ident}: set outside this unit by {p}, which stays." for p in
+                  reading.beside]
+        if reading.backend == "schtasks":
+            notes.append(f"{ident}: the task is registered again whole from what Moxi "
+                         "wrote, so any other change made in the task goes too.")
+        if reading.load_again:
+            notes.append(f"{ident}: {daemons.LOAD_AGAIN}")
+    return {"digest": approvals.read_digest(found).value, "lines": lines, "notes": notes,
+            "why": None}
+
+
+def restarted_value(found) -> dict[str, Any] | None:
+    """A row's `page.RESTARTED`: how a module daemon's last detached restart went in this
+    login, as the core keeps it; None for any other row and for none tried."""
+    if not (isinstance(found, ModuleRow) and found.kind == "daemon"):
+        return None
+    tried = daemons.load_try(found.module, found.name)
+    if tried is None:
+        return None
+    return {"ok": bool(tried.ok), "line": daemons.restart_lines(tried)[0]}
 
 
 def unit(call: Any) -> dict[str, Any]:
@@ -871,6 +948,22 @@ def decline(call: Any) -> Any:
     return _approval_route(call, "decline")
 
 
+def _put_back(i: str, body: Mapping[str, Any]) -> acts.Outcome:
+    """Put it back on the job thread, for the person, at the digest the press drew."""
+    return _changing(lambda: acts.put_back(i, caller=approvals.PAGE_PERSON,
+                                           digest=body["digest"], by=BY))
+
+
+def put_back(call: Any) -> Any:
+    """`POST /api/put-back`, confirmed: the operator's whole put-back of a module
+    daemon's switch, from a page with the person mark, at `digest` as the page drew it;
+    refused without the mark (`NO_MARK`)."""
+    if not page_person():
+        raise lb.Refused(NO_MARK)
+    body = dict(call.body)
+    return _confirmed(call, "put_back", lambda i: _put_back(i, body), is_timer=False)
+
+
 def _run_act(i: str, *, restart: bool) -> acts.Outcome:
     return (acts.restart if restart else acts.start)(i, by=BY)
 
@@ -886,6 +979,7 @@ _ACTS: dict[str, tuple[_Act, bool | None]] = {
         lambda: acts.disable(i, by=BY, caller=who)), None),
     "enable": (lambda i, body, who: _changing(
         lambda: acts.enable(i, by=BY, caller=who)), None),
+    "put_back": (lambda i, body, who: _put_back(i, body), False),
     "remove": (lambda i, body, who: _changing(
         lambda: acts.remove(i, by=BY, caller=who)), None),
     "restart": (lambda i, body, who: acts.restart(i, by=BY), False),
@@ -895,10 +989,11 @@ _ACTS: dict[str, tuple[_Act, bool | None]] = {
 }
 #: The acts that need the person mark, refused without it before anything is queued,
 #: and whose body carries what the press showed.
-_SHOWN_ONLY = ("approve", "decline")
+_SHOWN_ONLY = ("approve", "decline", "put_back")
 #: Why an `/api/act` body's `request` or `digest` was refused.
-SHOWN_APPROVAL_ONLY = "request and digest go with approve and decline only"
-DIGEST_NEEDED = "approve and decline send the digest the page drew"
+SHOWN_APPROVAL_ONLY = "request and digest go with approve, decline and put_back only"
+REQUEST_APPROVAL_ONLY = "request goes with approve and decline only"
+DIGEST_NEEDED = "approve, decline and put_back send the digest the page drew"
 
 
 def act(call: Any) -> Any:
@@ -917,6 +1012,8 @@ def act(call: Any) -> Any:
         raise lb.Refused(ENDS_STOP_ONLY)
     if ("request" in body or "digest" in body) and name not in _SHOWN_ONLY:
         raise lb.Refused(SHOWN_APPROVAL_ONLY)
+    if "request" in body and name == "put_back":
+        raise lb.Refused(REQUEST_APPROVAL_ONLY)
     if name in _SHOWN_ONLY and not body.get("digest"):
         raise lb.Refused(DIGEST_NEEDED)
     who = caller()
@@ -1096,10 +1193,10 @@ def _feed() -> _Feed:
 
 
 __all__ = ["BY", "DAEMON_STARTS", "ENDS_NEGATIVE", "ENDS_ONE_CONFIRM", "ENDS_SLOTS_ONLY", "ENDS_STOP_ONLY",
-           "HEALTH_PERIOD", "JOBS", "JOB_SHAPE", "KEY_REUSED", "ON_OFF_IN_SETTINGS",
-           "PERIOD", "REPUBLISH_S", "RESTART_RUN_ONLY", "ROWS_WAIT_S", "RUNS_SHOWN", "SLOTS_IN_USE",
+           "HEALTH_PERIOD", "JOBS", "JOB_SHAPE", "KEY_REUSED", "NO_PUT_BACK_MARK", "ON_OFF_IN_SETTINGS",
+           "PERIOD", "REPUBLISH_S", "REQUEST_APPROVAL_ONLY", "RESTART_RUN_ONLY", "ROWS_WAIT_S", "RUNS_SHOWN", "SLOTS_IN_USE",
            "SLOTS_SERVER", "SLOTS_UNREAD", "STATUS_SECONDS", "STREAK_LINES", "TIMER_RUNS",
            "TODAY_LINES", "UNKNOWN", "act", "add", "count_streak", "count_today", "disable", "enable",
            "ends", "ends_slots", "events", "every_row", "gather", "guard_slots", "in_use",
-           "listing", "not_a_full_path", "projects", "read_ends", "restart",
-           "row", "row_value", "run", "start", "status", "stop", "unit", "with_settings"]
+           "listing", "not_a_full_path", "projects", "put_back", "put_back_value", "read_ends", "restart",
+           "restarted_value", "row", "row_value", "run", "start", "status", "stop", "unit", "with_settings"]

@@ -97,6 +97,11 @@ SITECUSTOMIZE = textwrap.dedent('''\
             _installed, _kept = moxi.modules.installed, set(_spec["installed"])
             moxi.modules.installed = lambda: [e for e in _installed() if e.name in _kept]
 
+        if _spec.get("setup"):
+            # The test module's own code, run once here with the fake in place.
+            with open(_spec["setup"], encoding="utf-8") as _file:
+                exec(compile(_file.read(), _spec["setup"], "exec"), {{"fake": _fake}})
+
         if _spec.get("slots"):
             import types
 
@@ -131,7 +136,9 @@ def fake_site(base: Path, spec: dict[str, Any]) -> Path:
     API answers from `<base>/slots.json`, which `slots_said` writes. `installed`, when
     given, names the only modules the page server finds installed, as on a small install.
     Every request to that server carries the person mark, as from a page opened at the
-    operator's own terminal, unless `person` is false or `unmarked` took it away."""
+    operator's own terminal, unless `person` is false or `unmarked` took it away.
+    `setup`, the path of a Python file, is run once in that server after all of this,
+    with the fake as `fake`."""
     site = base / "site"
     site.mkdir(parents=True)
     path = base / "units.json"

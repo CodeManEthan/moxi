@@ -48,16 +48,9 @@ def _record(fake, name="relay", *, program=OWN, module_text=SCHED,
     fake.programs[ref] = tuple(program)
 
 
-def _plain(value):
-    # The form the core's launchd definition gives a value JSON has none for.
-    return value.hex() if isinstance(value, bytes) else str(value)
-
-
 def _plist_fields(ref, body):
     """A plist's definition as the core's launchd backend reads it."""
-    return tuple((ref, key, json.dumps(body[key], sort_keys=True, ensure_ascii=False,
-                                       separators=(",", ":"), default=_plain))
-                 for key in sorted(body))
+    return tuple((ref, key, moxi.units.plist_json(body[key])) for key in sorted(body))
 
 
 def _systemd_fields(ref, **set_):
@@ -714,7 +707,7 @@ def test_a_change_approved_as_it_stood_that_goes_is_told_as_not_approved(
 
 
 @pytest.mark.parametrize("relay", SYSTEMS, indirect=True)
-def test_a_program_approved_as_it_stood_that_an_install_writes_back_keeps_the_approval(
+def test_an_install_that_writes_back_a_program_approved_as_it_stood_is_not_approved(
         fake, relay, clock, teller):
     row, _ = relay
     _record(fake, at=store.stamp(clock.at - 3600))
@@ -726,9 +719,440 @@ def test_a_program_approved_as_it_stood_that_an_install_writes_back_keeps_the_ap
     _record(fake, at=store.stamp(clock.at))
     a_pass()
     a_pass()
+    # The approval held a change of the operator's own: it was for that version alone.
     [text] = _texts(teller)
     assert "moxi install changed sched/relay" in text
+    assert "it doesn't go on" in text and "Its code is" in text
     found = standing(row.id)
     assert found is not None and found.given == given
-    assert _state(row) == approvals.APPROVED
+    assert _state(row) == approvals.CHANGED
+    assert store.read_ledger().waiting(row.id) is not None
     assert [c for c in fake.calls if c[0] == "put_back"] == []
+
+
+# --- the page's Put it back ---------------------------------------------------------------
+
+DROP_IN = Path("/home/you/.config/systemd/user/moxi-sched-relay.service.d/mine.conf")
+
+
+def _own_line(fake, row, *, value="/home/you/bin", path=DROP_IN):
+    """A drop-in of the operator's own that sets PATH, as the supervisor loads it and as
+    the core's `differs` reads it."""
+    ref = _ref(fake, row.name)
+    fake.definitions[ref] = _systemd_fields(ref, Environment=f"PATH={value}")
+    fake.differences[("sched", row.name)] = moxi.units.Difference(
+        "sched", row.name, "systemd",
+        files=(moxi.units.DiffFile(path, ("[Service]", f'Environment="PATH={value}"'),
+                                   None),))
+
+
+def _press(row, digest=None):
+    value = digest if digest is not None else approvals.read_digest(row).value
+    return acts.put_back(row.id, caller=approvals.PAGE_PERSON, digest=value)
+
+
+def _keys(ident):
+    return sorted(k for k in store.read_told() if k.startswith(f"{daemons.CHANGED_HEAD}{ident}:"))
+
+
+def test_a_recorded_value_with_a_newline_or_tab_is_no_change(fake, relay, clock, teller):
+    row, _ = relay
+    ref = _ref(fake)
+    text = f'[Service]\nExecStart={OWN[0]}\nEnvironment="PATH=/usr/bin"\nEnvironment="X=a\\nb\\tc"\n'
+    _record(fake, files=((Path(ref), text),))
+    fake.definitions[ref] = _systemd_fields(ref, Environment='PATH=/usr/bin "X=a\\nb\\tc"')
+    assert daemons.drift("sched", "relay") is None
+
+
+def test_a_line_drift_doesnt_read_is_a_change_by_its_file(fake, relay, clock, teller):
+    row, _ = relay
+    fake.with_differs()
+    approve(row)
+    before = approvals.read_digest(row).value
+    fake.differences[("sched", "relay")] = moxi.units.Difference(
+        "sched", "relay", "systemd",
+        files=(moxi.units.DiffFile(DROP_IN, ("[Service]", "MemoryMax=1G"), None),))
+    found = daemons.drift("sched", "relay")
+    assert found.files == ((str(DROP_IN), "+", "MemoryMax=1G"),)
+    assert approvals.read_digest(row).value != before
+    a_pass()
+    a_pass()
+    [text] = _texts(teller)
+    assert "MemoryMax=1G" in text and "is not approved" in text
+    # A line drift reads itself (the program, the environment) is not counted twice.
+    fake.differences[("sched", "relay")] = moxi.units.Difference(
+        "sched", "relay", "systemd",
+        files=(moxi.units.DiffFile(DROP_IN, ("[Service]", "Environment=PATH=/usr/bin"),
+                                   None),))
+    assert daemons.drift("sched", "relay") is None
+    assert approvals.read_digest(row).value == before
+
+
+def test_a_press_puts_it_back_and_the_row_reads_approved_with_no_message(
+        fake, relay, clock, teller):
+    row, _ = relay
+    fake.with_differs()
+    approve(row)
+    _own_line(fake, row)
+    a_pass()
+    [told_of] = _texts(teller)
+    assert "PATH=/home/you/bin" in told_of
+    # The message names the button in place of undoing the change by hand.
+    assert daemons.UNDO_BUTTON in " ".join(told_of.split())
+    assert "undo the change by hand" not in told_of
+    assert store.read_ledger().waiting(row.id) is not None and _keys(row.id)
+    out = _press(row)
+    assert out.ok, out.lines
+    assert ("put_back_whole", "sched", "relay") in fake.calls
+    [keep] = [k for k in fake.kept if daemons.is_whole(k)]
+    assert keep.is_relative_to(daemons.copies_dir()) and (keep / DROP_IN.name).is_file()
+    said = "\n".join(out.lines)
+    assert str(DROP_IN) in said and str(keep / DROP_IN.name) in said
+    assert daemons.AS_WRITTEN_HOLDS in said
+    # Nothing approved, nothing sent: the approval that stood holds again.
+    assert _state(row) == approvals.APPROVED
+    assert store.read_ledger().waiting(row.id) is None and _keys(row.id) == []
+    a_pass()
+    assert len(_texts(teller)) == 1
+    # The same change made again is told again.
+    _own_line(fake, row)
+    a_pass()
+    assert len(_texts(teller)) == 2
+
+
+def test_a_press_where_the_approval_held_the_change_leaves_it_to_approve(
+        fake, relay, clock, teller):
+    row, _ = relay
+    fake.with_differs()
+    # Written before the approval, and not since: no install changed it.
+    _record(fake, at=store.stamp(clock.at - 3600))
+    _own_line(fake, row)
+    approve(row)
+    given = standing(row.id)
+    _own_line(fake, row, value="/home/you/other")
+    a_pass()
+    assert len(_texts(teller)) == 1
+    out = _press(row)
+    assert out.ok, out.lines
+    said = "\n".join(out.lines)
+    assert daemons.AS_WRITTEN_OTHER in said
+    assert _state(row) == approvals.CHANGED
+    assert standing(row.id).digest == given.digest
+    # The watch sends nothing of it, as nothing differs.
+    a_pass()
+    a_pass()
+    assert len(_texts(teller)) == 1, _texts(teller)[1:]
+
+
+def test_a_core_without_differs_says_to_undo_the_change_by_hand(fake, relay, clock, teller):
+    row, _ = relay
+    approve(row)
+    _own_line(fake, row)
+    a_pass()
+    [told_of] = _texts(teller)
+    assert "undo the change by hand" in told_of and daemons.UNDO_BUTTON not in told_of
+
+
+def test_a_row_whose_files_cant_be_read_reads_not_known(fake, relay, clock, teller):
+    row, _ = relay
+    fake.with_differs()
+    approve(row)
+    given = standing(row.id)
+    fake.differences[("sched", "relay")] = moxi.units.Difference(
+        "sched", "relay", "systemd", problem="its unit file can't be read")
+    found = approvals.state_of(row, store.read_ledger(), flag=state.flag(row),
+                               st=state.read_one(row),
+                               digest=lambda: approvals.read_digest(row))
+    assert (found.state, found.reason) == (approvals.NOT_KNOWN, approvals.UNREAD)
+    assert approvals.NOT_KNOWN in approvals.state_lines(found)[0]
+    # The watch tells nothing of it, and moves no approval on.
+    a_pass()
+    a_pass()
+    assert _texts(teller) == []
+    assert standing(row.id) == given
+    # B13's reading still makes a changed program changed.
+    fake.programs[_ref(fake)] = OTHER
+    assert _state(row) == approvals.CHANGED
+
+
+def _broke(fake, at="2026-12-25T10:00:00Z"):
+    fake.differences[("sched", "relay")] = moxi.units.Difference(
+        "sched", "relay", "launchd",
+        load_try=moxi.units.LoadTry(at=at, ok=False,
+                                    answer="Bootstrap failed: 5: Input/output error"))
+
+
+@pytest.mark.parametrize("relay", ["launchd"], indirect=True)
+def test_a_restart_that_didnt_bring_it_back_is_on_the_row_and_told_once(
+        fake, relay, clock, teller):
+    from moxi_services import pagehandlers
+
+    row, _ = relay
+    fake.with_differs()
+    approve(row)
+    assert pagehandlers.restarted_value(row) is None
+    fake.differences[("sched", "relay")] = moxi.units.Difference(
+        "sched", "relay", "launchd", load_try=moxi.units.LoadTry(at="2026-12-25T09:00:00Z",
+                                                                  ok=True, answer="loaded"))
+    seen = pagehandlers.restarted_value(row)
+    assert seen["ok"] is True and "loaded again" in seen["line"]
+    # One that worked is only seen on the row.
+    a_pass()
+    assert _texts(teller) == []
+    _broke(fake)
+    seen = pagehandlers.restarted_value(row)
+    assert seen == {"ok": False, "line": f"{daemons.RESTART_BROKE} Bootstrap failed: 5: "
+                    "Input/output error"}
+    a_pass()
+    a_pass()
+    [text] = _texts(teller)
+    assert "sched/relay" in text and daemons.RESTART_BROKE in text
+    assert "Input/output error" in text and "Restart" in text
+    # A later restart that fails again is told again.
+    _broke(fake, at="2026-12-25T11:00:00Z")
+    a_pass()
+    assert len(_texts(teller)) == 2
+
+
+def test_restarts_that_didnt_bring_daemons_back_are_one_message():
+    tried = moxi.units.LoadTry(at="2026-12-25T10:00:00Z", ok=False, answer="no such file")
+    subject, text = daemons.broke_text([("sched/relay", tried), ("sched/other", tried)])
+    assert subject == "2 daemons didn't come back after a restart"
+    assert "sched/relay and sched/other" in text and text.count(daemons.RESTART_BROKE) == 2
+
+
+def test_a_press_is_refused_unless_the_row_is_as_drawn_and_the_persons(fake, relay, clock,
+                                                                         teller):
+    row, _ = relay
+    approve(row)
+    _own_line(fake, row)
+    # A core with no `differs`: no put-back.
+    assert _press(row).code == 3
+    fake.with_differs()
+    drawn = approvals.read_digest(row).value
+    other = acts.put_back(row.id, caller=approvals.other(name="an agent"), digest=drawn)
+    assert other.code == 3 and acts.PUT_BACK_PERSON_ONLY in other.lines
+    _own_line(fake, row, value="/home/you/other")
+    assert _press(row, drawn).code == 3
+    assert not [c for c in fake.calls if c[0] == "put_back_whole"]
+    # One that reads approved has nothing to put back.
+    approve(row)
+    assert _press(row).code == 3
+
+
+def test_a_failed_press_leaves_the_request_and_the_keys(fake, relay, clock, teller):
+    row, _ = relay
+    fake.with_differs()
+    approve(row)
+    _own_line(fake, row)
+    a_pass()
+    keys, waiting = _keys(row.id), store.read_ledger().waiting(row.id)
+    fake.put_backs[("sched", "relay")] = {"copy_fails": True}
+    out = _press(row)
+    assert out.code == 1 and "could not copy" in "\n".join(out.lines)
+    assert _keys(row.id) == keys and store.read_ledger().waiting(row.id) == waiting
+
+
+def test_a_press_cut_off_before_its_write_is_told_once_by_the_watch(
+        fake, relay, clock, teller, monkeypatch):
+    row, _ = relay
+    fake.with_differs()
+    approve(row)
+    _own_line(fake, row)
+    a_pass()
+    real, cut = daemons.settle_whole, [True]
+    monkeypatch.setattr(daemons, "settle_whole",
+                        lambda *a, **k: None if cut[0] else real(*a, **k))
+    assert _press(row).ok
+    cut[0] = False
+    a_pass()
+    a_pass()
+    texts = _texts(teller)
+    assert len(texts) == 2 and "was cut off before it finished" in texts[1]
+    assert "starts a program" not in texts[1]
+    assert store.read_ledger().waiting(row.id) is None and _keys(row.id) == []
+
+
+def test_an_install_after_a_press_on_an_approved_change_is_told_not_approved(
+        fake, relay, clock, teller, site):
+    row, _ = relay
+    fake.with_differs()
+    _record(fake, at=store.stamp(clock.at - 3600))
+    _own_line(fake, row)
+    approve(row)
+    _own_line(fake, row, value="/home/you/other")
+    clock.advance(60)
+    _record(fake, at=store.stamp(clock.at))
+    out = _press(row)
+    assert out.ok, out.lines
+    assert daemons.AS_WRITTEN_GOES_ON not in "\n".join(out.lines)
+    a_pass()
+    a_pass()
+    [*_, text] = _texts(teller)
+    assert "moxi install changed sched/relay" in text and "it doesn't go on" in text
+    assert _state(row) == approvals.CHANGED
+    assert store.read_ledger().waiting(row.id) is not None
+
+
+EXTRA_DROP_IN = Path("/home/you/.config/systemd/user/moxi-sched-extra.service.d/mine.conf")
+
+
+def _two(fake, site):
+    """Daemons relay and extra under one switch, both as Moxi wrote them, approved."""
+    _add_extra(fake, site)
+    fake.with_differs()
+    row = acts.resolve("sched/relay")
+    approve(row)
+    return row, acts.resolve("sched/extra")
+
+
+def _settled(*idents):
+    ledger = store.read_ledger()
+    return all(ledger.waiting(i) is None and _keys(i) == [] for i in idents)
+
+
+def test_a_press_puts_back_both_daemons_of_a_switch_and_both_are_settled(
+        fake, relay, clock, teller, site):
+    row, extra = _two(fake, site)
+    _own_line(fake, row)
+    _own_line(fake, extra, path=EXTRA_DROP_IN)
+    a_pass()
+    assert len(_texts(teller)) == 1 and not _settled(row.id, extra.id)
+    out = _press(row)
+    assert out.ok, out.lines
+    assert sorted(c for c in fake.calls if c[0] == "put_back_whole") == [
+        ("put_back_whole", "sched", "extra"), ("put_back_whole", "sched", "relay")]
+    whole = [k for k in fake.kept if daemons.is_whole(k)]
+    assert len(set(whole)) == 2
+    said = "\n".join(out.lines)
+    assert str(DROP_IN) in said and str(EXTRA_DROP_IN) in said
+    assert _state(row) == approvals.APPROVED and _settled(row.id, extra.id)
+    a_pass()
+    assert len(_texts(teller)) == 1
+
+
+def test_a_press_where_one_daemon_of_the_switch_fails_puts_back_the_other(
+        fake, relay, clock, teller, site):
+    row, extra = _two(fake, site)
+    given = _held(standing(row.id))
+    _own_line(fake, row)
+    _own_line(fake, extra, path=EXTRA_DROP_IN)
+    a_pass()
+    fake.put_backs[("sched", "extra")] = {"copy_fails": True}
+    out = _press(row)
+    said = "\n".join(out.lines)
+    assert out.code == 1 and "sched/extra: not all of it is back" in said
+    assert "could not copy" in said and str(DROP_IN) in said
+    assert daemons.AS_WRITTEN_HOLDS not in said
+    # Relay is back; extra's line still differs, and the row reads changed.
+    assert fake.differences[("sched", "relay")].changed is False
+    assert _state(row) == approvals.CHANGED and _held(standing(row.id)) == given
+    # What is left is a version not told yet: the next pass tells it once.
+    a_pass()
+    a_pass()
+    texts = _texts(teller)
+    assert len(texts) == 2 and "PATH=/home/you/bin" in texts[1]
+
+
+def test_a_partial_put_back_says_what_is_left_and_the_watch_tells_it(
+        fake, relay, clock, teller):
+    row, _ = relay
+    fake.with_differs()
+    approve(row)
+    given = _held(standing(row.id))
+    _own_line(fake, row)
+    a_pass()
+    fake.put_backs[("sched", "relay")] = {
+        "problem": "the unit file couldn't be written",
+        "partial": (moxi.units.DiffFile(DROP_IN, ("[Service]", "MemoryMax=1G"), None),)}
+    out = _press(row)
+    said = "\n".join(out.lines)
+    assert out.code == 1 and "not all of it is back" in said and "MemoryMax=1G" in said
+    assert daemons.AS_WRITTEN_HOLDS not in said and daemons.AS_WRITTEN_OTHER not in said
+    assert _state(row) == approvals.CHANGED and _held(standing(row.id)) == given
+    a_pass()
+    a_pass()
+    texts = _texts(teller)
+    assert len(texts) == 2 and "MemoryMax=1G" in texts[1]
+
+
+def test_two_presses_at_once_put_back_once(fake, relay, clock, teller, monkeypatch):
+    import threading
+
+    row, _ = relay
+    fake.with_differs()
+    approve(row)
+    _own_line(fake, row)
+    a_pass()
+    drawn = approvals.read_digest(row).value
+    real, second, threads = daemons.put_back_whole, [], []
+
+    def with_a_second_press(*args, **kwargs):
+        if not threads:
+            threads.append(threading.Thread(target=lambda: second.append(_press(row, drawn))))
+            threads[0].start()
+            # The second press waits on the core lock while this one acts.
+            threads[0].join(0.3)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(daemons, "put_back_whole", with_a_second_press)
+    assert _press(row, drawn).ok
+    threads[0].join(30)
+    [late] = second
+    assert late.code == 3, late.lines
+    assert len([c for c in fake.calls if c[0] == "put_back_whole"]) == 1
+    assert _state(row) == approvals.APPROVED
+    a_pass()
+    assert len(_texts(teller)) == 1
+
+
+def test_a_press_between_a_passs_read_and_its_act_is_the_one_put_back(
+        fake, relay, clock, teller, monkeypatch):
+    row, _ = relay
+    fake.with_differs()
+    approve(row)
+    _own_line(fake, row)
+    a_pass()
+    drawn, pressed = approvals.read_digest(row).value, []
+    _interleaved(monkeypatch, lambda: pressed.append(_press(row, drawn)))
+    daemons.run([])
+    [out] = pressed
+    assert out.ok, out.lines
+    assert [c for c in fake.calls if c[0] in ("put_back", "put_back_whole")] == [
+        ("put_back_whole", "sched", "relay")]
+    assert len(store.read_messages()) == 1 and _state(row) == approvals.APPROVED
+
+
+def test_a_press_after_an_install_moved_the_row_changes_nothing(
+        fake, relay, clock, teller, site):
+    row, _ = relay
+    fake.with_differs()
+    approve(row)
+    _own_line(fake, row)
+    a_pass()
+    drawn = approvals.read_digest(row).value
+    _upgrade(site, SCHED.replace("moxi-sched-relay", "moxi-sched-new"))
+    _record(fake, program=("/opt/moxi/bin/moxi-sched-new",))
+    out = _press(acts.resolve("sched/relay"), drawn)
+    assert out.code == 3 and "not as the page showed it" in out.lines[0]
+    assert not [c for c in fake.calls if c[0] == "put_back_whole"]
+    assert not [k for k in fake.kept if daemons.is_whole(k)]
+    a_pass()
+    a_pass()
+    assert not any("was cut off" in t for t in _texts(teller))
+
+
+def test_a_press_on_a_module_upgraded_and_not_installed_approves_nothing(
+        fake, relay, clock, teller, site):
+    row, _ = relay
+    fake.with_differs()
+    approve(row)
+    given = _held(standing(row.id))
+    _own_line(fake, row)
+    a_pass()
+    _upgrade(site, SCHED.replace("moxi-sched-relay", "moxi-sched-new"))
+    row = acts.resolve("sched/relay")
+    out = _press(row)
+    assert daemons.AS_WRITTEN_HOLDS not in "\n".join(out.lines)
+    assert _held(standing(row.id)) == given and _state(row) != approvals.APPROVED
+    assert store.read_ledger().standing(row.id).digest == given[0]
