@@ -429,7 +429,7 @@ def test_the_consoles_comms_send_child_sends_as_on_main(rig, console):
     mid = sent_line(out, BOB)
     wait_for_queue(bob, 1)
     assert bob.queue[0]["author"]["name"] == "relay@proj-a"
-    live = rig.daemon.attribute(message(rig, mid), live=True)
+    live = rig.daemon.attribute(message(rig, mid))
     assert live.attribution == attribution.VERIFIED
 
 

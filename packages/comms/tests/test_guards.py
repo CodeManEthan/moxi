@@ -1,4 +1,4 @@
-"""The guards: the `block` setting, 429-then-loud, the rescan."""
+"""The guards: the `block` setting, a post that fails, the rescan."""
 
 import itertools
 import shutil
@@ -13,10 +13,9 @@ from conftest import (UNIX_SOCKETS, cursor_of, put_cursor, queued, raw_connectio
 
 from moxi_comms import constants, daemon as daemon_mod
 from moxi_comms.daemon import Daemon
-from moxi_comms.record import RateLimited
 from moxi_comms.mock_record import MockRecord
 from moxi_comms.paths import cursors_dir, daemon_socket
-from moxi_comms.sender import SendFailed, _bounded
+from moxi_comms.sender import SendFailed
 from moxi_dev.testing import PROC_WAIT_S
 
 
@@ -48,32 +47,7 @@ def test_send_verb_block_check_is_advisory_and_says_so(rig):
     assert rig.record.history(rig.names_channel) == []
 
 
-# --------------------------------------------------------------------------- 429
-
-def test_429_is_retried_honouring_retry_after(rig):
-    refusals = [0.5, 0.5]
-
-    def send():
-        if refusals:
-            raise RateLimited(refusals.pop(0))
-        return rig.post_as("planner", ["nobody"], "hi")
-
-    slept = []
-    msg = _bounded(send, as_="planner", attempts=constants.RETRY_ATTEMPTS,
-                   sleep=slept.append)
-    assert msg is not None
-    assert slept == [0.5, 0.5], "Retry-After is honoured, not guessed"
-
-
-def test_429_exhaustion_is_loud_and_the_message_is_not_in_the_record(rig):
-    def send():
-        raise RateLimited(0.0)
-
-    with pytest.raises(SendFailed, match="SEND FAILED"):
-        _bounded(send, as_="planner", attempts=constants.RETRY_ATTEMPTS,
-                 sleep=lambda _seconds: None)
-    assert rig.record.history(rig.names_channel) == []
-
+# --------------------------------------------------------------------------- a post that fails
 
 def test_the_verb_reports_the_loud_failure(rig, monkeypatch):
     rig.shim(name="reviewer", scope="proj-a")
