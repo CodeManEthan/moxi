@@ -246,7 +246,7 @@ def test_the_loop_keeps_saving_across_a_restart(tmp_path, loop):
     assert branches(bare) == [watch.BRANCH_PREFIX + row(first, clone)["id"]]
 
 
-def test_the_loop_keeps_saving_when_the_folder_it_was_started_in_is_removed(tmp_path, loop):
+def test_the_loop_keeps_saving_when_the_clone_it_was_started_in_is_removed(tmp_path, loop):
     bare, clone = export(tmp_path)
 
     def made_again():
@@ -263,8 +263,8 @@ def test_the_loop_keeps_saving_when_the_folder_it_was_started_in_is_removed(tmp_
     assert os.path.samefile(os.getcwd(), clone)
 
 
-def test_a_home_given_as_a_relative_path_is_read_from_the_start_folder(tmp_path, loop,
-                                                                       monkeypatch):
+def test_a_home_given_as_a_relative_path_is_read_from_where_the_loop_starts(tmp_path, loop,
+                                                                            monkeypatch):
     bare, clone = export(tmp_path)
     monkeypatch.setenv("MOXI_CLOUD_HOME", os.path.join("..", "relative"))
     state = loop(clone, {1: lambda: write(clone, "one.md")}, stop_s=30)
