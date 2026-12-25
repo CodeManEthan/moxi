@@ -73,7 +73,7 @@ class FakeComms:
 
 def settings(minutes=60, *, tell_stalls=True):
     return {"defaults.stall_notice_minutes": minutes, "notices.tell_stalls": tell_stalls,
-            "defaults.ready_notice_days": 7,
+            "defaults.ready_notice_days": 7, "defaults.small_fixes": "any",
             "defaults.director": "", "projects": {}, "models": {}}
 
 
