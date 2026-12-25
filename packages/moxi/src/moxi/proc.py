@@ -2179,13 +2179,6 @@ def _cmdline(pid: int) -> list[str]:
     raise OSError(f"no reader of another process's command line on {sys.platform}")
 
 
-def _linux_env(pid: int, root: str = "/proc") -> dict[str, str] | None:
-    try:
-        return _linux_read_env(pid, root)
-    except OSError:
-        return None
-
-
 def _linux_read_env(pid: int, root: str) -> dict[str, str]:
     raw = _linux_file(pid, root, "environ")
     # A zombie reads as an empty environment; it has ended, so it is gone.
@@ -2294,27 +2287,12 @@ def _exists(pid: int) -> bool:
     return True
 
 
-def _mac_env(pid: int) -> dict[str, str] | None:
-    try:
-        return _pairs(_procargs2_parts(_mac_procargs(pid))[1])
-    except OSError:
-        return None
-
-
 # macOS's sysctl names: <sys/sysctl.h>.
 _CTL_KERN = 1
 _KERN_ARGMAX = 8
 _KERN_PROCARGS2 = 49
 #: The size of a pointer in a 64-bit process, the boundary the path is padded to.
 _POINTER = 8
-
-
-def _procargs2(raw: bytes) -> dict[str, str] | None:
-    """The environment in a `KERN_PROCARGS2` answer, or None for an answer cut short."""
-    try:
-        return _pairs(_procargs2_parts(raw)[1])
-    except OSError:
-        return None
 
 
 def _procargs2_parts(raw: bytes) -> tuple[list[str], list[bytes]]:
