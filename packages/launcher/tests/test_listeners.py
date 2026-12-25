@@ -529,24 +529,32 @@ def test_an_old_endpoint_alive_past_the_wait_keeps_the_claim_until_the_next_read
 
 def test_a_clear_inside_the_overlap_is_learned_in_arrival_order(
         conn, endpoint, sibling, monkeypatch):
-    # The wait doesn't look again until the test lets it, so the old endpoint ends and a
-    # third event arrives while the first two are still queued, however slow the machine.
-    look_again = threading.Event()
+    # The wait doesn't look again until the test lets it, and its clock stands still until
+    # then, so the old endpoint ends and a third event arrives while the first two are
+    # still queued, however slow the machine.
+    waiting, look_again = threading.Event(), threading.Event()
 
     def step(_step_s):
-        look_again.wait(listen_ready.OVERLAP_WAIT_S)
+        waiting.set()
+        look_again.wait(PROC_WAIT_S)
+
+    def clock():
+        return float("inf") if look_again.is_set() else 0.0
     monkeypatch.setattr(listen_ready, "time",
-                        SimpleNamespace(monotonic=time.monotonic, sleep=step))
-    held_by(conn, sibling.name)
-    endpoint(NEW, parent=SEAT)
-    listen_ready.observe(load("claude", CLAUDE_ID, "r1"))
-    listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="clear"))
-    assert store.session_ids(conn, "r1") == [(CLAUDE_ID, "minted")]
-    sibling.end()
-    assert store.endpoint_gone(sibling.name)
-    listen_ready.observe(ready("claude", COMPACTED_ID, "r1", source="compact"))
-    assert len(listen_ready._queue) == 3
-    look_again.set()
+                        SimpleNamespace(monotonic=clock, sleep=step))
+    try:
+        held_by(conn, sibling.name)
+        endpoint(NEW, parent=SEAT)
+        listen_ready.observe(load("claude", CLAUDE_ID, "r1"))
+        listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="clear"))
+        assert store.session_ids(conn, "r1") == [(CLAUDE_ID, "minted")]
+        assert waiting.wait(PROC_WAIT_S), "the wait never looked at the old endpoint"
+        sibling.end()
+        assert store.endpoint_gone(sibling.name)
+        listen_ready.observe(ready("claude", COMPACTED_ID, "r1", source="compact"))
+        assert len(listen_ready._queue) == 3
+    finally:
+        look_again.set()
     drained()
     row = store.get(conn, "r1")
     assert (row.endpoint, row.state) == (NEW, "ready")

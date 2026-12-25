@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `moxi doctor usage` no longer shows a failed row in place of its last rows, and a text
+  that names a usage command no longer fails, where turns is installed but the part of it
+  that answers which commands a session is refused can't be loaded: nothing is refused
+  then, as where turns lacks it.
+
+## 0.2.3 (2026-12-24)
+
 - The token index reads sessions' store of pulled cloud Claude Code sessions as a `cloud`
   lane, ranked after the live lanes and before the archives. A request a copy shares with
   another lane's file is counted by that file, so a session teleported by hand counts once
@@ -62,12 +69,13 @@
   yet" before it has one. On any harness, a newest request that gives no input count is
   reported as a record that can't be read, with sessions' reason.
 - The index's worker processes start the same way from every folder.
+- With this release's sessions, usage counts the tokens of Muse Code's helpers, which it
+  left out, so Muse totals can rise at the next pass. A Grok Build helper is filed as a
+  subagent under its parent session, where it was a session of its own; Grok's totals
+  don't change.
 - The stop's commit switch reads `HEAD` through the core's git call (`moxi.git`), within
   the same 2 seconds. The folder a tool call runs in now decides which repository is read,
   where a `GIT_DIR` in the session's environment did before.
-- `moxi usage limits` and the page name the day of both times of a reset ahead of
-  schedule when they fall on different days in the shown zone: `reset early at Dec 19
-  4:01 PM, 88% used before, ahead of today 6:52 PM`, where the second time had no day.
 - `moxi usage` reads the launch's `usage_cli` level (`MOXI_USAGE_CLI`) before it runs a
   command: `off` refuses every one, `own` admits only `context`, `restart-point`, `marks`,
   `requests` and `terms --session` naming the agent's own session (as the launcher's
@@ -139,29 +147,26 @@
   through, and a new subagent whose record isn't written yet still passes. The ceiling
   waits up to 2 seconds for a check. Each guards file names the settings its guards read,
   `SETTING_KEYS`.
-- A window's rate still turns `changed` when one of its climbs had no use on this machine:
-  such a climb among the newest three counts as above any rate. A job whose requests
-  reported no token count at all has no recorded tokens, so its cost is unknown, not 0.
 - `moxi usage points` counts in points: a point is 1% of one usage account's window. A
   job's, a burn's and a profile's figure is its cost at the model table's prices, turned
   into points by the window's rate, the percent the provider moved per cost. The rate
   collects until 5 complete intervals and 3 percentage points of movement, reads
   typical, conservative (highest) and optimistic (lowest), and says `changed` when the
-  latest intervals fall outside its bounds. A model with no price makes the figure
-  unknown and is named with its fix; the cost itself is never shown. Text gives one
-  decimal and a table per window length, 5h, then 7d, then any other; JSON keeps full
-  precision. `points jobs` profiles 30 days by label and harness, leaves out runs that
-  failed to launch or ended in a synthetic error unless a model's tokens were recorded,
-  and counts runs with no end beside the profile. An account whose harness has no usage
-  reader (OpenCode, Pi) and an Antigravity group read with no rate and say why. Python
-  interface 19 exports the new shapes, and interfaces 14 and 15 load with them; the
-  fixed token bundle, its fingerprint, its class rates and `NormalizedTokenVector` are
-  gone, so a script reading `bundle`, `capacity` or class rates from the old JSON finds
-  them missing. A plan window's allowance is refused when usage loads its accounts,
-  naming the row, the window and the fix: remove `allowance` and `unit`, with its
-  `period` and `reset_anchor`. The plan's fingerprint changes with it, so a new plan
-  epoch starts and the window's rate collects again. Doctor's `points` row counts
-  accounts with no usage reader and the evidence the rates collect from.
+  latest intervals fall outside its bounds; an interval with no use on this machine counts
+  as above any rate. A model with no price makes the figure unknown and is named with its
+  fix, and a job whose requests reported no token count has an unknown cost, not 0; the
+  cost itself is never shown. Text gives one decimal and a table per window length, 5h,
+  then 7d, then any other; JSON keeps full precision. `points jobs` profiles 30 days by
+  label and harness, leaves out runs that failed to launch or ended in a synthetic error
+  unless a model's tokens were recorded, and counts runs with no end beside the profile.
+  An account whose harness has no usage reader (OpenCode, Pi) and an Antigravity group
+  read with no rate and say why. `points.burn_hours` (24) sets the recent burn's window.
+  Python interface 19 exports the shapes, and interfaces 14 and 15 load with them.
+  Doctor's `points` row counts accounts with no usage reader and the evidence the rates
+  collect from.
+- A plan window's `allowance` is refused when usage loads its accounts, naming the row,
+  the window and the fix: remove `allowance` and `unit`. No harness documents a counter
+  they could be measured by.
 - The model table knows Gemini 4 Neon's Standard prices, under every thinking level
   Antigravity records it with (`gemini-4-neon-low` to `-xhigh`): $3 input, $0.15 cached
   input and $15 output per million tokens. Before, a cost report counted Antigravity's
@@ -170,7 +175,7 @@
   straight line over the last 60 minutes`, the minutes being `limits.projection_minutes`.
 - With no accounts list, usage reads the sign-in of the folder the harness's own variable
   names (`CLAUDE_CONFIG_DIR` for Claude), the one its transcripts and limits readings come
-  from. Before, it read the default folder's.
+  from.
 - Usage notes who each account's folder is signed in to, as a digest of the name the
   sign-in read gives, and when a folder is signed in to another account it files the
   readings and session files of that time under no account, takes no tier from that
@@ -222,17 +227,6 @@
   notice tick refreshes sign-ins at most hourly, doctor and `/api/limits` (`signin_state`)
   show the state, and interface 15 exports `signin_state`, `signin_states` and
   `SigninResult`.
-- `moxi usage points` gives every account and harness the same fixed four-class work
-  unit: 1,000 fresh-input, 10,000 cache-read, 800 cache-write and 200 output tokens per
-  whole bundle. It passively calibrates account-window capacity from attributed token
-  flow and provider percentage movement, keeps absent classes and provenance labels
-  explicit, shows bounded capacity, burn, provider pace, reset and labelled fill time,
-  and profiles recent queued jobs with `points jobs`. JSON keeps the jobs' source rows
-  and exact model audit fields. Python interface 14 exposes the converter, planner
-  results, class calibration rates and immutable bundle fingerprint. Account plan
-  allowances may name a matching period and reset anchor, and `points.burn_hours` sets
-  the recent burn window.
-
 - Usage reads Grok's weekly limit off the `/usage` screen of Grok's dashboard. Once an
   hour (`limits.grok_pull_after_s`, 3600, at least 900) it starts `grok dashboard` in
   the background, off-screen, on a private terminal with Grok's self-update off. It types

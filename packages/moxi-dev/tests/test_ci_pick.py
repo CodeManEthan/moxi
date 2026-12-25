@@ -125,7 +125,8 @@ def test_nothing_picked_runs_no_job_and_names_every_pattern():
 
 def test_a_group_leg_holds_only_its_picked_packages_in_the_group_s_order():
     [windows, macos] = PICK.rows(["ui", "turns"])["other"]
-    assert windows == {"os": "windows-latest", "group": "group-2", "packages": ["turns", "ui"]}
+    assert (windows["os"], windows["group"]) == ("windows-latest", "group-2")
+    assert windows["packages"] == ["turns", "ui"]
     assert macos["os"] == "macos-latest" and macos["packages"] == ["turns", "ui"]
 
 

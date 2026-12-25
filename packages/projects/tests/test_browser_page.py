@@ -150,9 +150,9 @@ def row(panel, key: str):
 
 
 def open_row(panel, key: str):
-    """Opens `key`'s row with its `Open`, and gives the row."""
+    """Opens `key`'s row with its chevron, and gives the row."""
     item = row(panel, key)
-    item.locator('[data-action="open"]').click()
+    item.get_by_role("button", name=f"Open {key}").click()
     expect(item).to_have_attribute("open", "")
     return item
 
@@ -259,7 +259,7 @@ def test_a_terminal_whose_store_is_elsewhere_refuses_the_add_with_the_store_line
     # The list still reads: the shell's store, which has no rows.
     expect(panel.locator('section[data-part="list"]')).to_have_attribute("data-state", "empty")
     # The empty sentence is whole once the facts components have reported.
-    expect(panel.locator('[data-line="sentence"]')).to_have_text(FULL_SENTENCE)
+    expect(panel.locator('[data-part="empty"]')).to_have_attribute("detail", FULL_SENTENCE)
 
     aside = add_panel(panel)
     # The panel says above its button that a change would be refused, and why.

@@ -865,7 +865,7 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
             with self._lock:
                 if binds == self.in_hand.binds:
                     self.queue = rest + self.queue
-        batch = self._open_batch(batch, None, binds=binds)
+        batch = self._open_batch(batch, binds=binds)
         if not batch:
             return None
         ids = tuple(str(p["message_id"]) for p in batch)

@@ -88,8 +88,9 @@ def test_the_page_draws_its_groups_rows_and_foot_and_no_id(shell, ui_contexts, u
         expect(one.get_by_role("button", name="Open")).to_be_visible()
     expect(panel.get_by_text(re.compile(r"^Last reading "))).to_be_visible()
     expect(panel.get_by_role("link", name="Cache settings")).to_be_visible()
-    # no second heading, no chip, and no session's id anywhere on the page
-    expect(panel.locator("h1")).to_have_count(0)
+    # the title and its counts, no chip, and no session's id anywhere on the page
+    expect(panel.locator("h1")).to_have_text("Cache")
+    expect(panel.locator('[data-line="summary"]')).to_have_text("1 warm · 1 cold")
     expect(panel.locator("moxi-cache-chip")).to_have_count(0)
     for session in (A, B):
         expect(panel.get_by_text(session)).to_have_count(0)
@@ -103,15 +104,105 @@ def test_the_page_draws_its_groups_rows_and_foot_and_no_id(shell, ui_contexts, u
     ui_times.check(panel)
 
 
-def test_a_fresh_reading_and_no_record_is_the_empty_state(shell, ui_page):
+# The Cache page's render test: with `--ui-shots` it shoots the page for the render judge.
+@pytest.mark.render
+@pytest.mark.timeout(300, method="thread")
+def test_the_sessions_are_one_table_grouped_warm_and_cold_with_marks(shell, ui_contexts, ui_times, ui_render):
+    page_kit.put_reading(shell)
+    write(shell, record(A), record(B, age=4000), record("c" * 128, age=900))
+    page = ui_times.context(shell).pages[0]
+    panel = open_panel(page)
+    expect(panel.locator('[data-line="summary"]')).to_have_text("2 warm · 1 cold")
+    table = panel.get_by_role("table", name="Sessions")
+    expect(table.get_by_role("columnheader")).to_have_text(["Session", "State", "Where", "Last request", "If cold", "Open"])
+    expect(table.locator("moxi-ui-row[layout=table]")).to_have_count(3)
+    # Each group is a heading row in the one box; a mark before each state.
+    expect(group(panel, "warm").locator('.moxi-group [data-line="label"]')).to_have_text("2 warm")
+    for one in group(panel, "warm").locator("moxi-ui-row").all():
+        expect(one.locator(".c-state moxi-ui-mark")).to_have_attribute("state", "running")
+        expect(one.locator(".c-last")).to_have_text(re.compile(r"^last request "))
+    cold = group(panel, "cold").locator("moxi-ui-row")
+    expect(cold.locator(".c-state moxi-ui-mark")).to_have_attribute("state", "off")
+    expect(cold.locator(".c-state")).to_have_text(re.compile(r"^cold since "))
+    # The chevron is the row's one control; it opens the row in place.
+    chevron = cold.get_by_role("button", name=re.compile(r"^Open "))
+    expect(chevron).to_have_attribute("aria-expanded", "false")
+    chevron.click()
+    expect(cold.locator('[data-part="opened"]')).to_have_count(1)
+    expect(cold.get_by_role("button", name=re.compile(r"^Close "))).to_have_attribute("aria-expanded", "true")
+    ui_times.check(panel)
+    # No text or control cut off at 390 to 1920 px, the band hidden and shown; or, with
+    # `--ui-shots`, the page shot for the judge.
+    ui_render(page, module="cache")
+
+
+#: A row's cells that carry a label and show something: each one's label, and what its
+#: `::before` draws.
+CELL_LABELS = """(row) => [...row.querySelectorAll(':scope > [slot="cell"][data-label]')]
+  .filter((cell) => cell.checkVisibility() && cell.textContent.trim() !== "")
+  .map((cell) => [cell.dataset.label, getComputedStyle(cell, "::before").content])"""
+
+
+@pytest.mark.render
+@pytest.mark.timeout(300, method="thread")
+def test_a_fresh_reading_and_no_record_is_the_empty_state(shell, ui_contexts, ui_render, pytestconfig):
+    if pytestconfig.getoption("--ui-shots"):
+        pytest.skip("the render test with rows shoots the Cache page")
     page_kit.put_reading(shell)
     page_kit.published(shell, lambda d: d["state"] == "up" and d["reading"] is not None
                        and d["clocks"] == [])
-    panel = open_panel(ui_page)
+    page = ui_contexts(shell).pages[0]
+    panel = open_panel(page)
     expect(panel.get_by_text(EMPTY, exact=True)).to_be_visible()
     expect(panel.get_by_text(re.compile(r"^A session shows here"))).to_be_visible()
+    # The empty state is drawn inside the Sessions section, in its own frame and no second one.
+    empty = panel.locator('section[data-part="groups"] > moxi-ui-empty')
+    expect(panel.locator(".moxi-box")).to_have_count(0)
+    expect(empty).to_have_attribute("line", EMPTY)
+    expect(empty).to_have_attribute("icon", "cache")
+    expect(panel.get_by_role("table")).to_have_count(0)
     expect(panel.get_by_text("Cache settings")).to_have_count(0)
     expect(panel.get_by_text("Watcher")).to_have_count(0)
+    # No text or control cut off at 390 to 1920 px, the band hidden and shown.
+    ui_render(page, module="cache")
+
+
+@pytest.mark.parametrize(("tick", "listed", "said"), [(600, 600, r"^Stopped at "), (1, None, r"^Not reading$")],
+                         ids=["stopped", "not-reading"])
+def test_a_watcher_that_is_not_reading_and_no_record_is_the_watcher_alone(shell, ui_page, tick, listed, said):
+    page_kit.put_reading(shell, tick=tick, listed=listed)
+    page_kit.published(shell, lambda d: d["state"] == "up" and d["reading"] is not None
+                       and d["clocks"] == [])
+    panel = open_panel(ui_page)
+    watcher = panel.locator('section[data-part="watcher"]')
+    expect(watcher.get_by_text(re.compile(said))).to_be_visible()
+    # No Sessions heading over an empty box: the Watcher stands alone.
+    expect(panel.locator('section[data-part="groups"]')).to_have_count(0)
+    expect(panel.get_by_role("heading", name="Sessions")).to_have_count(0)
+    expect(panel.locator(".moxi-box")).to_have_count(1)
+    expect(panel.locator("moxi-ui-empty")).to_have_count(0)
+
+
+def test_at_390_px_each_session_is_a_card_its_cells_labelled(shell, ui_contexts):
+    page_kit.put_reading(shell)
+    write(shell, record(A), record(B, age=4000))
+    page = ui_contexts(shell, viewport={"width": 1280, "height": 900}).pages[0]
+    panel = open_panel(page)
+    table = panel.get_by_role("table", name="Sessions")
+    labels = table.locator(".moxi-labels")
+    expect(labels).to_be_visible()
+    warm = group(panel, "warm").locator("moxi-ui-row")
+    assert {content for _, content in warm.evaluate(CELL_LABELS)} == {"none"}
+    page.set_viewport_size({"width": 390, "height": 844})
+    # The column labels go; each cell that shows something says its own label first.
+    expect(labels).to_be_hidden()
+    for one in (warm, group(panel, "cold").locator("moxi-ui-row")):
+        shown = one.evaluate(CELL_LABELS)
+        assert [label for label, _ in shown][:2] == ["State", "Last request"], shown
+        assert all(content == f'"{label}"' for label, content in shown), shown
+        # Stacked: the state under the name, not beside it.
+        name, state = one.locator(".c-name").bounding_box(), one.locator(".c-state").bounding_box()
+        assert state["y"] >= name["y"] + name["height"] - 1, (name, state)
 
 
 def test_with_no_reading_and_no_record_the_watcher_row_says_how_to_start_it(shell, ui_page):
