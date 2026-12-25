@@ -26,6 +26,9 @@ LEAD = "lead-1"
 #: its own by name.
 OPERATOR = "operator"
 ON = "[defaults]\nstart_when_ready = true\n"
+#: The end of the line told for a build of the shipped start kind.
+GOES_IN = ("; it goes in at normal, kind work: the configured start kind; change it with "
+           f"moxi rounds mark {ROUND} B2 --kind KIND --reason TEXT")
 
 
 class FakeComms:
@@ -147,7 +150,7 @@ def test_a_stage_whose_after_finished_is_commissioned_once_and_its_lead_told(
     assert told.to == [LEAD]
     assert told.text == (f"{ROUND} B2 is commissioned and ready to start: its commission "
                          f"block is in {block}; start its builder, or queue it with mark "
-                         "--step build --queued --brief")
+                         "--step build --queued --brief" + GOES_IN)
     assert not events(own_dir, step_workers.EVENT)
     assert start(comms) == []
     assert len(events(own_dir, "build.commissioned")) == 1
@@ -192,7 +195,8 @@ def test_a_body_given_ahead_is_queued_after_the_commission_with_the_block_first(
         "build", "B2", True, "claude")
     assert Path(places_expand(marked["brief"])) == done.brief
     [key] = comms.told
-    assert comms.told[key].text == f"{ROUND} B2 is commissioned and queued: brief {done.brief}"
+    assert comms.told[key].text == (f"{ROUND} B2 is commissioned and queued: brief "
+                                    f"{done.brief}{GOES_IN}")
 
 
 def test_mark_queued_is_never_called_before_the_commission(planned, comms, tmp_path,
@@ -657,7 +661,8 @@ def test_a_queued_start_cut_off_at_its_tell_is_told_and_not_queued_twice(
     assert done.outcome == starting.QUEUED
     assert len(events(own_dir, step_workers.EVENT)) == 1
     [key] = comms.told
-    assert comms.told[key].text == f"{ROUND} B2 is commissioned and queued: brief {done.brief}"
+    assert comms.told[key].text == (f"{ROUND} B2 is commissioned and queued: brief "
+                                    f"{done.brief}{GOES_IN}")
     assert starting.start_ready(by="timer", comms=comms) == []
 
 

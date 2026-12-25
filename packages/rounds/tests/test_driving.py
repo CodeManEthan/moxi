@@ -689,7 +689,9 @@ def test_the_ready_line_is_today_s_with_drive_off_and_names_the_driver_with_it_o
               "queue it with mark --step build --queued --brief F, or start its builder "
               "(and claim it); the driver takes it from its hand-in: first verification, "
               "fixes, re-checks, landing")
-    assert told.text == (driven if drive else today)
+    goes_in = ("; it goes in at normal, kind work: the configured start kind; change it "
+               f"with moxi rounds mark {SELF_ROUND} B2 --kind KIND --reason TEXT")
+    assert told.text == (driven if drive else today) + goes_in
     assert done.line == told.text
 
 
