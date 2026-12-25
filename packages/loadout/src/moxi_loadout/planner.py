@@ -62,7 +62,7 @@ from pathlib import Path
 
 from moxi.exit import ERROR, REFUSED, TEMPFAIL
 
-from moxi_loadout import convert, ledger
+from moxi_loadout import convert, ledger, takes
 from moxi_loadout.manifest import USER, Manifest, Section, is_module_skill
 
 OWNER = "loadout"
@@ -252,12 +252,9 @@ def build(manifest: Manifest, machine, data: dict, *,
     from moxi import place
 
     rows, skipped = place.harnesses()
-    # Pi's skills folder follows PI_CODING_AGENT_DIR on this run. The core placer has no
-    # built-in Pi folder, so Pi is loadout's own adapter row and _want gives its skill an
-    # explicit destination below.
-    every = list(rows)
-    if "pi" not in every:
-        every.append("pi")
+    # A harness the core's table has no folder for (Pi) is loadout's own adapter row, and
+    # its placements get an explicit destination (`harness.place_dir`).
+    every = takes.names(rows)
     plan = Plan(manifest, Path(machine.source), data, lines=list(skipped),
                 harnesses=every, project_dirs=dict(machine.project_dirs))
     plan.lines += [r.line for r in manifest.refused]
@@ -448,8 +445,8 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
     if section.is_disabled(kind, name, harness):
         want.state, want.reason = "off", "disabled"
         return want
-    if kind == "agent" and harness == "pi":
-        want.state, want.reason = "off", "Pi doesn't read loadout agent files"
+    if kind == "agent" and harness in takes.ROWS and takes.ROWS[harness].agent.form is None:
+        want.state, want.reason = "off", takes.ROWS[harness].agent.note
         return want
     refusal = plan.refused.get(section.name) if section.where == "key" else None
     if refusal is not None:
@@ -466,7 +463,7 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
     want.description = description if isinstance(description, str) else None
     filename = name + (convert.SOURCE_SUFFIX if kind == "agent" else "")
     if kind == "agent" and convert.is_toml(source):
-        if harness != convert.TOML_HARNESS:
+        if harness != takes.TOML_HARNESS:
             want.state = "off"
             want.reason = (f"{source.name} is a Codex agent; {harness} doesn't read a "
                            f"{convert.TOML_SUFFIX} agent")
@@ -486,12 +483,9 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
     elif kind == "agent" and harness in convert.SUFFIX:
         source, filename = _generate(plan, want, root, name, source, fields, body)
         held = False
-    dest = None
-    if harness == "pi" and kind == "skill" and root is None:
-        from moxi.paths import pi_agent_dir
-
-        dest = pi_agent_dir() / "skills" / filename
-    elif root is not None:
+    if root is None:
+        dest = _own_dest(harness, kind, filename)
+    else:
         project_dir = machine.project_dirs.get(harness, {}).get(_KIND_DIRS[kind])
         if project_dir is None:
             return _carry(plan, want, "blocked",
@@ -546,13 +540,18 @@ def _module_want(plan: Plan, want: Want, user_skills) -> Want:
         fields = {}
     description = fields.get("description")
     want.description = description if isinstance(description, str) else None
-    dest = None
-    if want.harness == "pi":
-        from moxi.paths import pi_agent_dir
-
-        dest = pi_agent_dir() / "skills" / skill
-    want.item = Item(want.source, want.harness, skill, dest=dest)
+    want.item = Item(want.source, want.harness, skill,
+                     dest=_own_dest(want.harness, "skill", skill))
     return want
+
+
+def _own_dest(harness: str, kind: str, filename: str) -> Path | None:
+    """Where `filename` goes at user scope for a harness loadout places for by itself;
+    None where the core's harness table gives the folder."""
+    from moxi_loadout import harness as hz
+
+    place_dir = hz.place_dir(harness, kind)
+    return None if place_dir is None else place_dir / filename
 
 
 class _BadSource(Exception):
@@ -612,13 +611,11 @@ def _theirs(machine, root, kind, name) -> list[Path]:
     the kind, and for an agent also its `.toml` form in Codex's. Empty outside a project."""
     if root is None:
         return []
-    forms = [("claude", convert.SOURCE_SUFFIX if kind == "agent" else "")]
-    if kind == "agent":
-        forms.append((convert.TOML_HARNESS, convert.TOML_SUFFIX))
     out = []
-    for harness, suffix in forms:
-        project_dir = machine.project_dirs.get(harness, {}).get(_KIND_DIRS[kind])
-        if project_dir is not None:
+    for row in takes.ROWS.values():
+        suffix = row.source_suffixes.get(kind)
+        project_dir = machine.project_dirs.get(row.name, {}).get(_KIND_DIRS[kind])
+        if suffix is not None and project_dir is not None:
             out.append(Path(root) / project_dir / (name + suffix))
     return out
 
