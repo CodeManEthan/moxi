@@ -59,6 +59,17 @@ def tree(base: Path) -> list[tuple[str, str]]:
     return sorted(found)
 
 
+def kept(base: Path) -> list[tuple]:
+    """Every entry under `base` with what it is, its bytes for a file and its modified
+    time, to show that nothing in it changed."""
+    found = []
+    for path, what in tree(base):
+        full = os.path.join(base, path)
+        data = Path(full).read_bytes() if what == "file" else None
+        found.append((path, what, data, os.lstat(full).st_mtime_ns))
+    return found
+
+
 def stored() -> tuple[bool, list[api.Project]]:
     where = store.path()
     return os.path.exists(where), (api.list_projects() if os.path.exists(where) else [])
@@ -290,6 +301,20 @@ def test_an_entry_of_the_agents_dir_in_another_case_is_refused_and_stays(
     assert os.path.lexists(entry)
 
 
+@pytest.mark.parametrize("entry", ["scout", "SCOUT"])
+def test_a_folder_with_notes_in_it_is_refused_and_left_as_it_was(agents, work, entry):
+    # An agents folder already in use holds a folder per agent, with notes in it.
+    held = Path(agents) / entry
+    (held / "notes").mkdir(parents=True)
+    (held / "handoff.md").write_bytes(b"# kept\r\nline two\n")
+    (held / "notes" / "today.md").write_bytes(b"kept too\n")
+    before = kept(work)
+    refused_with(work, "scout", f"The agents folder already holds {entry}, and Moxi leaves "
+                                "what it didn't make alone.",
+                 "Pick another name, or add that folder yourself on the Projects page.")
+    assert kept(work) == before
+
+
 @pytest.mark.parametrize("what", ["folder", "file"])
 def test_an_entry_made_at_the_last_moment_is_refused_by_what_it_is(agents, work, monkeypatch,
                                                                     what):
@@ -311,6 +336,12 @@ def test_an_entry_made_at_the_last_moment_is_refused_by_what_it_is(agents, work,
     assert caught.value.fix == ("Pick another name, or add that folder yourself on the "
                                 "Projects page." if what == "folder" else "Pick another name.")
     assert os.path.lexists(root) and api.list_projects() == []
+    # What the other process made stays as it made it, and so does the agents folder.
+    assert tree(work) == [("agents", "dir"),
+                          (os.path.join("agents", "scout"), "dir" if what == "folder"
+                           else "file")]
+    if what == "folder":
+        assert os.listdir(root) == []
 
 
 def _mkdir_failing(monkeypatch, target: str, exc: OSError) -> None:

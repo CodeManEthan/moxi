@@ -180,6 +180,27 @@ def test_a_dir_already_there_refuses_and_stays(agents, work):
     assert os.path.isdir(os.path.join(agents, "Scout"))
 
 
+@pytest.mark.parametrize("entry", ["scout", "Scout"])
+def test_a_dir_with_notes_in_it_refuses_and_is_left_as_it_was(agents, work, entry):
+    # An agents folder already in use holds a folder per agent, with notes in it.
+    held = Path(agents) / entry
+    (held / "notes").mkdir(parents=True)
+    (held / "handoff.md").write_bytes(b"# kept\r\nline two\n")
+    (held / "notes" / "today.md").write_bytes(b"kept too\n")
+
+    def kept() -> list[tuple]:
+        """Each entry under `work`, the agents folder included, with its bytes for a file
+        and its modified time."""
+        return [(path, (work / path).read_bytes() if (work / path).is_file() else None,
+                 os.lstat(work / path).st_mtime_ns) for path in tree(work)]
+
+    before = kept()
+    refused(work, "scout", "agent-not-made",
+            f"The agents folder already holds {entry}, and Moxi leaves what it didn't make "
+            "alone.", "Pick another name, or add that folder yourself on the Projects page.")
+    assert kept() == before
+
+
 # --- the preset's save failing -----------------------------------------------------------------
 
 @pytest.fixture
