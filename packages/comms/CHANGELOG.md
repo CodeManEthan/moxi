@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Inside comms, the daemon's `_position`, which nothing called, and the `live` argument of
+  its `attribute`, which was ignored, are gone. What comms does is unchanged.
 - On Home's desk layout, comms' row sends one item for each name with mail that no
   session runs, and one for each ask to the operator that waits and whose questions no
   module keeps, so the count line names each; it says `unread` while it can't read

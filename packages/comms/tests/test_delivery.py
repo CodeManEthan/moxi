@@ -678,16 +678,16 @@ def test_a_failed_author_read_leaves_mail_waiting_and_feeds_indexes_at_release(
 
     real_attribute = rig.daemon.attribute
     fail_for: set[str] = set()
-    fail_next_live = [True]
+    fail_first = [True]           # the first read is the live route's
 
-    def flaky_attribute(msg, *, live=False):
-        if live and fail_next_live[0]:
-            fail_next_live[0] = False
+    def flaky_attribute(msg):
+        if fail_first[0]:
+            fail_first[0] = False
             raise RuntimeError("author lookup failed live")
-        if not live and msg.id in fail_for:
+        if msg.id in fail_for:
             fail_for.discard(msg.id)
             raise RuntimeError("author lookup failed at release")
-        return real_attribute(msg, live=live)
+        return real_attribute(msg)
 
     monkeypatch.setattr(rig.daemon, "attribute", flaky_attribute)
     body = machine_line.compose(["reviewer@proj-a", "planner@proj-a"],
