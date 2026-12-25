@@ -8,6 +8,12 @@
   on every harness, and refuses `launcher`. `moxi launcher preview` prints what is off, and
   a launch warns of what it can't leave out: with a turns or a comms too old for it, or a
   name nothing answers to. It needs the moxi-turns released with it.
+- The launcher's `work` section of the connector's `startup` needs a connector with
+  provider interface 8, which the released connector 0.1.2 is the first to offer. Beside
+  an older one, a connector installed from the repository before mid-December, the section
+  is gone from the chat app and `moxi connector status` shows a failed `launcher` row. Such
+  a connector may give its version as 0.1.2 too. The cure is to install connector 0.1.2 or
+  later from its release.
 
 ## 0.1.6 (2026-12-24)
 

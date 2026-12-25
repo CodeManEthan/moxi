@@ -24,6 +24,12 @@
   `merge_queue` and `jobs` on each build and `builder_queue_unread` on the round; `list
   --json`'s `levels` and `kinds_ruled`; `next --json`'s `level` and `release`. The index
   keeps each open round's levels and kinds ruled (`level` items).
+- rounds' tools in the chat apps need a connector with provider interface 8, which the
+  released connector 0.1.2 is the first to offer. Beside an older one, a connector
+  installed from the repository before mid-December, rounds' tools and its section of
+  `startup` are gone from the chat app and `moxi connector status` shows a failed `rounds`
+  row. Such a connector may give its version as 0.1.2 too. The cure is to install
+  connector 0.1.2 or later from its release.
 - The Rounds page's first board, and each later one, take less work: inside one gather
   each round's log, each project's own log and each index summary is read once while
   unchanged and let go when the gather ends; what a reader asks of every stage of a round

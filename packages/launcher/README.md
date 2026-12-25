@@ -5262,8 +5262,7 @@ names fewer sessions.
 While secrets is missing, or one of its chat sets can't run, the section is off: it
 shows nothing, and the `launcher redaction` row of `moxi connector status` and `moxi
 doctor connector` says why. A launch log that can't be read shows the section as one
-line saying it couldn't be read. A connector without its interface 2 gets no section,
-and the `launcher section` row says so.
+line saying it couldn't be read.
 
 ## Commands
 
