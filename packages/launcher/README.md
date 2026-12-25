@@ -4280,8 +4280,8 @@ when its run never claimed it; a job queued by hand that never claimed ends as b
 **The tick.** The launcher's timer `queue`, whose command
 `moxi-launcher-queue` runs one tick every minute while the switch `queue.enabled` is on
 (`moxi config set launcher queue.enabled true`, refused from inside an agent's session; off
-is never refused). Turn on `watch.enabled` too to have the queue owner told when the
-queue stops (see "The watch"). The tick finds a harness on the PATH its timer runs with, and `moxi doctor
+is never refused). While `watch.queue_stop` is on, as shipped, the watch tells the queue
+owner when the queue stops (see "The watch"). The tick finds a harness on the PATH its timer runs with, and `moxi doctor
 launcher`'s `queue.path` row says when one is missing there. What a tick starts outlives it on every system (the timer's
 `stop = "process"`). A tick takes the queue's lock (`queue.lock` beside the launch log)
 without waiting, so a slow tick never runs twice, and writes `queue-tick.json` beside
@@ -4324,6 +4324,64 @@ the launch log as it leaves (when, its outcome and whether the switch was on), t
    that would take its work. Where comms offers a tell's `heads_up` (its interface 6),
    a stall notice passes its subject as one, so a notify name whose session is cold
    gets the heads-up name a line saying so.
+
+**A fault in a tick.** Each read or act on one job goes through one guard, and the work on
+a job is split into acts, each a part that can fail for a reason of its own: `reap` (its
+run's row and end read), `settle`, `check`, `holds` with three acts inside it for the
+reads only some jobs make there (`after`, a binding not yet released; `scope`, a lost last
+run's job scope; `place`, the job's place), `room <entry>` (that entry's room read for the
+job), `walk` (it came out with an entry), `fork base <entry>`, `start
+<harness>` (one for each harness), `command`, `base build`, `base entry`, `displace`,
+`wrap-up`, `notice`, `stall`, `no-entry` and `reminder`. A fault is kept on the job that
+was read under the name of the act it was raised in, and the pass goes on with the rest. Only a store that can't be used (busy, no
+launch log, too new, or an SQLite error of the store itself) is the pass's fault at once;
+it ends the pass where it is met, and a launch it stops leaves its job `launching`, never
+`failed`. The store's refusals of one request (too large, a session taken or live, a
+declaration used, a run open) end or hold that job as before. A job counts its faults on
+its `faults` settings key: the step, the passes in a row it faulted there, since when, the
+words, and whether another job finished that act in the streak. A pass that takes the job
+through the act removes the key, and `queue show` prints it. A job goes through an act only
+where the code that does it says the act is finished: a start only when it launches (a
+launching job started again from the reap counts as its start), a walk only when it comes
+out with an entry, a reap only once its row and end were read, a settle only once it came
+back, a notice only once it was told, an `after`, a `scope` or a `place` only for a job
+that made that read. Nothing counts by itself: a job that only waited
+there (held, passed over, held by the memory gate or a full lane) goes through nothing and
+keeps its key as it is. A part that only some jobs do and that is no act (keeping why a job
+waits, failing a job whose launch failed, latching a base's generation) has no job to blame:
+a fault there is the pass's.
+
+At the third fault in a row at an act another job finished, a waiting or continuing
+job is put aside: held as `queue hold` holds it, reason `put aside: <words>`, and its
+notify name gets one notice with the error and `moxi launcher queue release ID`. A
+launching or running job, whose run may be alive, keeps its state and is told once in the
+streak, and so is an ended job a check is owed for; each is tried again at every later
+tick. A job already held when it is read again is left as it is. Jobs `after` a job put
+aside wait, as they do behind one held by hand, and the reminder after
+`queue.stall_notice_minutes` says it remains put aside, with the release command.
+
+While no other job has finished the act, the fault is the pass's: nothing is held or
+told, the job keeps its state and its count, and the tick has failed. At most one job is
+blamed for an act at a time: a job is put aside or told only while it is the only one at
+that act (by its full name, `room a1`). While another job faulted there in the same tick,
+or is put aside already for a fault there (until `queue release` or its removal), the
+fault is the tick's for each job that faulted there: nothing is held or told, each keeps
+its state and goes on counting, the rest of the queue goes on, and the tick has failed. A
+job alone there again is blamed in that tick once its count allows. So a fault of the
+machine that reaches only some jobs holds one job for each act at most. So do faults in the
+steps that belong to no job (the marks' sweep, the store's sweep, rounds' pull, results,
+the allow list's answers, the room file and the like), each guarded on its own so the
+later steps still run. When the rotation can't be read the pick runs as with a
+presets.toml that can't be: command jobs start, and what needs an entry waits. Each
+fork-base build is guarded on its own, so one that breaks holds up no other. A failed tick
+prints `this tick failed at <step>: <words>` (with `; it still launched N job(s)` when it
+did; for a job's fault the words end with the jobs that faulted there, `(jobs a, b, c and
+2 more)`, since no lead hears of it alone), and `queue-tick.json` reads outcome `raised` with the first fault's `step` and
+`words`, `launched`, `launched_in_row`, `since` (the first failed tick's time) and
+`failed_passes`, the ticks in a row that failed (0 after a clean one). It exits 0 while
+`watch.queue_stop` is on, since the watch then tells it, so services' alerts don't tell it
+twice, and 1 while it is off. A tick that can't run its pass at all stamps `raised` at step
+`tick` and ends non-zero.
 
 **Wrap-up.** A running job other than a fork-base build is asked to wrap up once per run:
 when its rotation entry's rule has `wrap_marks` and usage answers `wrap` (the tick asks
@@ -4464,9 +4522,11 @@ jobs marked `first`, and held jobs with no position) and the last ended.
 whether it was moved first, its declared name and declaration when it has one, its runs (each with its hand-off file and that file's first
 line, or `none written`) and its events; `--json` gives them as `handoffs`. A command has
 no hand-off and instead shows its whole quoted argv, folder, exit status and run log.
-Launching, running and ended jobs have no position.
+Launching, running and ended jobs have no position. A job that faults tick after tick at
+one step shows a `faults:` line (see "A fault in a tick"), and a `queue add --again` copy
+starts without it.
 `queue hold JOB [--reason TEXT]` holds a waiting job by hand, and `queue release JOB` lets
-it go; for a job waiting re-queued it clears the wait, and any other waiting job is
+it go, or a job the tick put aside, its `faults` key cleared; for a job waiting re-queued it clears the wait, and any other waiting job is
 refused `not-held`. `queue release --room ENTRY` clears an active quota-card hold for that rotation
 entry's harness and account, for example after an upgrade or an early reset. `queue
 remove JOB` takes out a job with no run going; a running one is refused
@@ -4479,16 +4539,19 @@ queue's events, newest first.
 
 The launcher's second timer, `watch`, runs `moxi-launcher-watch` every 5 minutes. It tells
 the queue owner (comms' `policy.queue_owner`) when the queue stops, and a round's lead
-when its launched session goes cold with work out. Those two checks act only while
-`watch.enabled` is on (`moxi config set launcher watch.enabled true`). Every pass also
+when its launched session goes cold with work out. The queue's check acts while
+`watch.queue_stop` is on, as shipped (`moxi config set launcher watch.queue_stop false`
+turns it off), and the cold-lead check only while `watch.enabled` is on (`moxi config set
+launcher watch.enabled true`, off as shipped). Every pass also
 reads each live launch keep-warm is on for and tells an unread-cache spell as described
 under "What a timer ask writes," even while `watch.enabled` is off, and tells a launch's
 directors when its session runs on a model usage can't price (below), on or off too. With
 `relaunch.stuck = "restart"`, every pass also ends and tells stale or overdue outside
 relaunch jobs and retries eligible holds, even while `watch.enabled` is off. `moxi
 launcher watch` runs one pass by hand, `--dry-run` reads and prints what it would tell and
-writes and sends nothing, and `--json` prints `{queue: {reading, at, told}, cold: [{lead,
-session, since, told}], cold_failed}` on stdout, where `cold_failed` is null or why the
+writes and sends nothing, and `--json` prints `{queue: {reading, at, told}, queue_checked,
+leads_checked, cold: [{lead, session, since, told}], cold_failed}` on stdout, where
+`queue_checked` and `leads_checked` say whether each check was made, where `cold_failed` is null or why the
 cold-lead half failed, and `tells` lists what the pass told or, in a dry run, would
 tell; the lines the pass says go to stderr.
 
@@ -4511,7 +4574,9 @@ lines (`STATE/launcher/runs.jsonl`, which the core's gate writes when a run ends
 2. the last `watch.queue_failed_runs` ticks (default 3, 1 to 60) failed, or couldn't read
    the launcher's config; or ticks run while the config holds a value of the wrong type
    (the gate reads only the switch, but a tick reads the whole file, takes the queue as
-   off and launches nothing);
+   off and launches nothing); or the newest tick ran and its fresh `queue-tick.json`
+   counts `watch.queue_failed_runs` failed passes in a row (see "A fault in a tick"),
+   which a tick that tells its own fault exits 0 for;
 3. ticks run but none has taken the queue's lock for `watch.queue_stop_minutes`;
 4. the queue was switched off (`queue.enabled`), after the watch has seen it run.
 
@@ -4529,13 +4594,24 @@ told under the new reading.
 `launcher: the queue has stopped: <why>. Jobs waiting: <n>. Check: moxi launcher queue
 list` goes once per stop, under `console`, to the queue owner and each name in
 `watch.queue_stop_to` (default none); a name that is both is told once, and with no queue
-owner set only those names hear. When the queue runs again they get one more line,
-`launcher: the queue runs again (stopped <how long>).` With no run line at all nothing
-reads as a stop. What the watch can't cover: with the system's supervisor down, the
+owner set only those names hear. A failed tick's `<why>` names its step and words. When
+the failed ticks still launched jobs, the line reads `launcher: the queue's ticks fail at
+one step, and the rest goes on: <why>`, and `<why>` ends `; they still launched <n>
+job(s)`. With no queue owner and no `watch.queue_stop_to`, the stop goes to the notify
+names of the jobs that wait or hold a lane (waiting, continuing, launching or running),
+each once; with none of those it goes to nobody. The names a stop went to are kept with
+it, and when the queue runs again they get one more line, `launcher: the queue runs again
+(stopped <how long>).` (`launcher: the queue's ticks get through again (they failed for
+<how long>).` for ticks that still launched). With no run line at all nothing reads as a
+stop. What the watch can't cover: with the system's supervisor down, the
 machine asleep, or an install so broken neither script runs, both timers stop and nothing
-is told; with comms down nothing can be sent. `moxi doctor launcher`'s `queue` row says
-`on; nobody is told if it stops (watch.enabled is off)` while the queue is on and the
-watch off.
+is told; with comms down nothing can be sent. `moxi doctor launcher`'s `queue` row warns
+from the first failed tick, by the run lines or `queue-tick.json`: how many in a row,
+since when, the step and its words. It warns too while `watch.queue_stop` is off (`on;
+nobody is told if it stops`), and while nobody is named to hear (no queue owner, no
+`watch.queue_stop_to`, no job's notify name), when it names `policy.queue_owner` and
+`watch.queue_stop_to`. Its `queue.put-aside` row is there while the tick has put jobs
+aside, and lists each one's id and words with `moxi launcher queue release ID`.
 
 **A cold lead.** With rounds installed, each launch running now whose comms name leads an
 open round is read: when cache reads its session cold for `watch.cold_notice_minutes`

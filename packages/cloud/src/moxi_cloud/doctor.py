@@ -113,11 +113,19 @@ def loadout_dir_row() -> Row:
     if not source:
         return Row(MODULE, name, "warn", "loadout's source is not set",
                    "moxi config set loadout source <folder>")
-    top = git.top(source) if os.path.isdir(source) else None
+    told = git.ask_top(source) if os.path.isdir(source) else git.Told(None)
+    if told.unread:
+        return Row(MODULE, name, "warn", f"not checked: git gives no work tree for "
+                   f"{source}: {told.unread}", "moxi doctor cloud")
+    top = told.value
     if top is None:
         return Row(MODULE, name, "warn", f"{source} is in no git work tree, so a session "
                    f"can't get it from {repo}", f"make it a clone of {repo}")
-    for remote, url in git.remotes(top):
+    remotes = git.ask_remotes(top)
+    if remotes.unread:
+        return Row(MODULE, name, "warn", f"not checked: git can't list the remotes of "
+                   f"{top}: {remotes.unread}", "moxi doctor cloud")
+    for remote, url in remotes.value or ():
         if (github.repo_of_remote(url, resolve_alias=True) or "").lower() == repo.lower():
             return Row(MODULE, name, "ok", f"{top}, remote {remote} is {repo}")
     return Row(MODULE, name, "warn", f"{top} has no remote for {repo}",
@@ -251,15 +259,21 @@ def memory_export_row() -> Row:
         return Row(MODULE, name, "warn", f"memory's settings can't be read: {exc}",
                    "moxi doctor memory")
     held: dict[str, str] = {}
+    unread = ""
     for out_dir in out_dirs:
-        top = git.top(out_dir) if os.path.isdir(out_dir) else None
-        if top is None:
-            continue
-        for _, url in git.remotes(top):
+        told = git.ask_top(out_dir) if os.path.isdir(out_dir) else git.Told(None)
+        if told.value is not None:
+            told = git.ask_remotes(told.value)
+        if told.unread:
+            unread = unread or f"{out_dir}: {told.unread}"
+        for _, url in told.value or ():
             repo = github.repo_of_remote(url, resolve_alias=True)
             if repo:
                 held.setdefault(repo.lower(), out_dir)
     missing = [repo for repo in wanted if repo.lower() not in held]
+    if missing and unread:
+        return Row(MODULE, name, "warn", f"not checked: git can't list the remotes of "
+                   f"{unread}", "moxi doctor cloud")
     if missing:
         return Row(MODULE, name, "warn", (
             f"no export folder in memory's export.dirs has a remote for "
