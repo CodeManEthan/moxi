@@ -53,6 +53,8 @@ _AUTOSTASHES = ("MERGE_AUTOSTASH", *(f"{name}/autostash" for name in _REBASE_DIR
 #: Where an open command keeps the commit HEAD stood on before it.
 _STOOD_ON = (*(f"{name}/orig-head" for name in _REBASE_DIRS), "sequencer/head")
 _UNMERGED = frozenset(("DD", "AU", "UD", "UA", "DU", "AA", "UU"))
+#: In place of a text's hash: an open edit that no move can have carried here.
+_NOT_CARRIED = "not carried"
 #: What a log line's message begins with, before its first colon, for a commit that is no
 #: trace of git's own.
 _QUIET_COMMITS = frozenset(("commit", "commit (amend)", "revert"))
@@ -1022,7 +1024,8 @@ class _Judge:
 
     def _put_there(self, note: str, until: Line | None = None) -> str | None:
         """The text the file had after git's last move, or its last one before the line
-        `until`. None when that can't be known."""
+        `until`. None when that can't be known. Git carries an open edit only between commits
+        that have the same text of the note: over any other move a stash brought it."""
         text, position = self._last(note), self.was.head
         for line in self.steps:
             if line.old != position:            # git moved with no line, to another commit
@@ -1039,6 +1042,8 @@ class _Judge:
                     return None                 # git may have put its text there, or not
             elif old != new and (text == old or line.kind in ("commit", "rebase")):
                 text = new
+            elif old != new and text is not None:
+                text = _NOT_CARRIED
         if until is not None:
             if any(self.clone.stash_holds(entry, note)
                    and self.clone.is_ancestor(self.clone.stashed(entry)[2], until.old)
@@ -1046,7 +1051,7 @@ class _Judge:
                 return self.clone.texts(until.old).get(note)
         elif self._is_added(note) or position != self.look.head:
             return self.head.get(note)
-        return text
+        return None if text == _NOT_CARRIED else text
 
     def _is_added(self, note: str) -> bool:
         return any(self.clone.stash_holds(entry, note) for entry in self.added)
