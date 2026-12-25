@@ -1,0 +1,19 @@
+{
+  "tip": "32891dfe598b2add414587faa13126edaf1364b1",
+  "base": "9994d643c27dd02ff5e5bdd4501ff9702dc71526",
+  "command": "uv run --locked moxi-dev check --base 9994d643c27dd02ff5e5bdd4501ff9702dc71526",
+  "exit": 0,
+  "packages": {
+    "projects": "passed",
+    "ui": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "projects": 5,
+    "ui": 24
+  },
+  "duration_s": 1013,
+  "notes": "All static steps and both suites passed, browser tests included (Chromium 1243 linked as 1248). git 2.43.0 (git-core PPA blocked by proxy), older than 2.54."
+}
