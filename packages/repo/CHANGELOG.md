@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The Git hooks page is drawn with the shell's ui kit: a header with its title, a summary
+  of its counts and when it was read, and `Add a repo`; what needs you in one box; and
+  `Repos` as one table of the kit's rows, with columns for the repo, its pieces, its state,
+  its latest news and its act, the projects with no hooks in a `No hooks` group of their
+  own, and a chevron that opens a row in place. A need's news is the row's problem line;
+  the rest is its latest news.
 - repo's `git()`, `git_env()` and `RefTransaction` run git through the core's `moxi.git`,
   with the same arguments, results and exceptions. A git in the current folder is never
   started on Windows, and a background process opens no console window for each one there.

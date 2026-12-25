@@ -92,11 +92,10 @@ def test_what_needs_him_comes_first_each_with_its_fix(cast, page, ui_shell, ui_t
     first = rows(panel).first
     expect(first).to_have_attribute("data-key", str(lumen))
     expect(first).to_have_attribute("name", "~/code/lumen-docs")
-    expect(first).to_have_attribute("fact", "refuses every commit")
-    expect(first).to_have_attribute("fact-heavy", "")
-    expect(first).to_have_attribute("lead", f"lint broke at {when}")
+    expect(kit.cell(first, "state").locator(".moxi-need")).to_have_text("refuses every commit")
+    expect(first).to_have_attribute("note", f"lint broke at {when}")
     for other in ("atlas-api", "harbor-infra", "kestrel-web", "my-loadout"):
-        expect(kit.row(panel, cast[other])).not_to_have_attribute("fact", re.compile("."))
+        expect(kit.cell(kit.row(panel, cast[other]), "state").locator(".moxi-need")).to_have_count(0)
     ui_times.check(panel)
 
 
@@ -158,7 +157,7 @@ def test_pieces_and_the_rows_say_where_a_piece_is_on_and_where_it_isnt(cast, pag
                         ("kestrel-web", "gate off · commit-rules"),
                         ("lumen-docs", "prose-check · lint"),
                         ("my-loadout", "commit-rules · its own hook before a commit")):
-        expect(kit.row(panel, cast[name])).to_have_attribute("where", where)
+        expect(kit.cell(kit.row(panel, cast[name]), "pieces")).to_have_text(where)
     # Opened, the piece that is off says so and offers to turn it on.
     opened = kit.opened(panel, cast["kestrel-web"])
     off = opened.locator('[data-piece="demo/gate"]')
@@ -230,7 +229,7 @@ def test_a_refusal_leaves_no_line_and_a_break_shows_its_last_time(
     when = kit.shown_when(kit.record_at(shell, "demo/lint broke"), ui_times)
     expect(broke.locator("[data-line=time]")).to_have_text(when)
     row = kit.row(panel, atlas)
-    expect(row).to_have_attribute("lead", f"lint broke at {when}")
+    expect(row).to_have_attribute("note", f"lint broke at {when}")
     opened = kit.opened(panel, atlas)
     expect(opened.locator("[data-line=today]")).to_have_count(1)
     for text in ("says no", "refused"):
@@ -310,8 +309,8 @@ def test_an_auto_commit_says_what_it_committed_and_what_it_pushed(
     expect(push.locator("[data-line=fix]")).to_have_text("The next pass pushes.")
 
     row = kit.row(panel, notes)
-    expect(row).to_have_attribute("fact", "auto-commit refused")
-    expect(row).to_have_attribute("lead", re.compile(
+    expect(kit.cell(row, "state").locator(".moxi-need")).to_have_text("auto-commit refused")
+    expect(row).to_have_attribute("note", re.compile(
         r"^Auto-commit notes/snapshot: refused since .+ · last commit "))
     auto = kit.opened(panel, notes).locator('[data-part=auto-commit] [data-spec="notes/snapshot"]')
     expect(auto.locator("[data-line=state]")).to_contain_text("refused since ")
@@ -327,7 +326,7 @@ def test_an_auto_commit_says_what_it_committed_and_what_it_pushed(
 def test_a_repo_says_what_else_runs_on_its_commits(cast, page, ui_times):
     panel = kit.open_page(page)
     harbor = cast["harbor-infra"]
-    expect(kit.row(panel, harbor)).to_have_attribute("where", "gate, then its own hook · commit-rules")
+    expect(kit.cell(kit.row(panel, harbor), "pieces")).to_have_text("gate, then its own hook · commit-rules")
     opened = kit.opened(panel, harbor)
     expect(opened.locator("[data-event=pre-commit] [data-line=own]")).to_have_text(
         "then its own hook, ~/code/harbor-infra/.git/hooks/pre-commit")
