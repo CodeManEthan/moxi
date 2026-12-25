@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- On Windows, a program named without a folder is looked up on `PATH`, as on Linux and
+  macOS. A program of yours that imports a Moxi package finds programs as it did before;
+  the README says which programs are Moxi's own.
+- Programs start with the environment the command was given: the command `moxi run`
+  runs, and a child of `moxi.proc.tie` given no `env`, get a copy of it.
 - The README's install example is `moxi install memory`, which PyPI holds. Before, it was
   `moxi install comms`, which `moxi install` refuses until comms' first release.
 - `moxi uninstall <module>` in a uv tool environment now checks that it can remove the
