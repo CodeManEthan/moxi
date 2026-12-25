@@ -154,17 +154,21 @@ With the `ui` extra (`moxi-ui`, the browser UI shell), projects has a page in th
 `/m/projects/`. Each change on it runs the same code as the `moxi projects` command you
 would run in a terminal, and refuses where that command refuses, before it makes anything.
 
-- **The list.** One row per project: its key, its folder in `~` form, its kind when it is
-  not a code project (`agent's home`, or a contributed kind's name), at the right when it
-  was last active, and `Open`. A row has a second line only when there is something to
-  say: a folder that doesn't exist, with `Change folder`, and what other modules report
-  of it (see Facts on the Projects page). With a module that knows when each project was
-  worked in, projects with bad news come first and the rest follow by latest activity;
-  without one the list is by key, and bad news stays on its row's second line. Past
-  twelve projects the list gains a find field (by name or folder), a `Kind` filter when
-  it holds more than one kind, and an `Earlier` fold for the projects not used in 30
-  days, which only a module that knows all activity can say. Its times and day words
-  follow the core's time zone and clock settings, as the CLI's do.
+- **The list.** A page header (`Projects`, counts of projects, missing folders, rows
+  needing attention and folded rows, and `Add a project`) over a boxed table with columns
+  Project (plain status mark and key), Folder (in `~` form), Kind, Status (what other
+  modules report of it; see Facts on the Projects page), Last active, the closed row's
+  act (`Change folder` when the folder doesn't exist), and the row's chevron. Under 960 px
+  of box Kind drops first, then Folder (both stay readable in the opened row), and at
+  720 px and under each row is a stacked card with its column labels. A folder that
+  doesn't exist or a failed report draws as the row's problem line under it. With a module
+  that knows when each project was worked in, projects with bad news come first and the
+  rest follow by latest activity; without one the list is by key, and bad news stays on
+  its row. Past twelve projects the toolbar adds a find field (by name or folder; `/`
+  focuses it), a `Kind` filter when the list holds more than one kind, and a boxed
+  `Earlier` fold for the projects not used in 30 days, which only a module that knows all
+  activity can say. Its times and day words follow the core's time zone and clock
+  settings, as the CLI's do.
 - **Reading.** The page reads its list when it opens, when its tab is shown again, after
   each change and on `moxi-projects-changed`; a read still out after 400 ms shows
   `Reading…`. While the page server isn't answering, the last list stays, dim and with

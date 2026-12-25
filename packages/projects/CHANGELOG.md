@@ -4,6 +4,13 @@
 
 ## 0.1.6 (2026-12-24)
 
+- The Projects page now uses the shared UI kit: a page header (`Projects`, counts and
+  `Add a project`), a toolbar for the find field (`/` focuses it) and `Kind` filter past
+  twelve projects, one boxed table (`Project`, `Folder`, `Kind`, `Status`, `Last active`,
+  `Change folder` for missing folders, and each row's chevron) with plain status marks,
+  problem lines under rows in trouble, a boxed `Earlier` fold, a boxed `Not a project` /
+  `Worked in this week` table, failure notices, empty state, and stacked cards with
+  column labels on narrow screens.
 - Home gains a `Projects` section (`home-projects`, `home_as: "projects"`): one row of as
   many project tiles as fit the column, ordered by last activity (running sessions from
   launcher's `/api/running` and recent launches from one page of `/api/launches` when
