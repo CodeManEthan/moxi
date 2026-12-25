@@ -352,11 +352,17 @@ def test_a_long_name_wraps_whole(ui_shell, ui_contexts, seeded):
     for size in (WIDE, PHONE):
         page = ui_contexts(ui_shell, viewport=size).pages[0]
         _open(page)
-        names = _box(page, "claude").locator(".n a")
+        cells = _box(page, "claude").locator(".n")
+        names = cells.locator("a")
         expect(names.filter(has_text=long)).to_have_text(long)
         expect(names.filter(has_text=words)).to_have_text(words)
-        for name in names.all():
-            assert name.evaluate("el => el.scrollWidth <= el.clientWidth + 1 && getComputedStyle(el).textOverflow !== 'ellipsis'")
+        for cell in cells.all():
+            measured = cell.evaluate(
+                "el => ({scroll: el.scrollWidth, client: el.clientWidth,"
+                " overflow: getComputedStyle(el).textOverflow,"
+                " link: getComputedStyle(el.querySelector('a')).textOverflow})")
+            assert (measured["client"] > 0 and measured["scroll"] <= measured["client"] + 1
+                    and measured["overflow"] != "ellipsis" and measured["link"] != "ellipsis"), measured
         browser.check_clipped(page, widths=[size["width"]], toggle_band=False)
 
 
