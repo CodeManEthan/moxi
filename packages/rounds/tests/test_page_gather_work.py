@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import threading
+import types
 import weakref
 from collections import Counter
 from pathlib import Path
@@ -21,9 +22,9 @@ import pytest
 from page_kit import append, design, stage
 from test_switch_landing import core
 
-from moxi_rounds import (at_once, board, builds, decisions, findings, folders, freezing,
-                         gitreads, index, listing, log, needs, opening, stages, switches,
-                         timing)
+from moxi_rounds import (at_once, board, builds, decisions, findings, finish_actions,
+                         folders, freezing, gitreads, index, listing, log, needs, opening,
+                         stages, switches, timing)
 from moxi_rounds import state as states
 from moxi_rounds.errors import UnfencedTest
 
@@ -157,6 +158,36 @@ def walked_finished(state, build):
                for event in state.history)
 
 
+def walked_of_build(state, build):
+    keys = {f"{stage}.{one['id']}"
+            for event in states.with_rereads(state)
+            if event.get("type") == "verdict.recorded"
+            and findings.within(state, build, event.get("n"))
+            for stage, one in decisions.listed(event) if stage == build.stage}
+    return tuple(one for one in decisions._of_round(state) if one.key in keys)
+
+
+def walked_acts(part_):
+    def names(event, stage):
+        return event.get("stage") == stage or any(
+            isinstance(event.get(key), str) and event[key].startswith(f"{stage}.")
+            for key in ("id", "rules"))
+
+    made = []
+    every = builds._builds(part_.state.history)
+    for one in every:
+        later = [other.n for other in every if other.stage == one.stage and other.n > one.n]
+        newest = None
+        for event in part_.state.history:
+            if event.get("n", 0) < one.n or (later and event.get("n", 0) >= min(later)):
+                continue
+            if names(event, one.stage) and event.get("type") != finish_actions.KEPT:
+                newest = event
+        if newest is not None:
+            made.append({"build": one, "event": newest})
+    return made
+
+
 def walked_of_type(self, kind):
     return [event for event in self.history if event.get("type") == kind]
 
@@ -190,6 +221,9 @@ def walking(monkeypatch) -> None:
     read each time a reader asks, and one part made after another."""
     monkeypatch.setattr(stages, "build_of", walked_build_of)
     monkeypatch.setattr(decisions, "finished", walked_finished)
+    monkeypatch.setattr(decisions, "of_round", decisions._of_round)
+    monkeypatch.setattr(decisions, "of_build", walked_of_build)
+    monkeypatch.setattr(board, "acts", walked_acts)
     monkeypatch.setattr(timing._Reading, "_of_type", walked_of_type)
     monkeypatch.setattr(switches, "_fold", switches._folded)
     monkeypatch.setattr(builds, "builds", lambda state: builds._builds(state.history))
@@ -209,6 +243,10 @@ def _assert_kept_answers_are_the_walk_s(state) -> None:
         assert stages.build_of(state, stage_id) == walked_build_of(state, stage_id)
     for build in builds._builds(state.history):
         assert decisions.finished(state, build) == walked_finished(state, build)
+        assert decisions.of_build(state, build) == walked_of_build(state, build)
+    assert decisions.of_round(state) == decisions._of_round(state)
+    part_ = types.SimpleNamespace(state=state)
+    assert board.acts(part_) == walked_acts(part_)
     assert builds.builds(state) == builds._builds(state.history)
     reading = timing._Reading(state, (), None, None)
     for kind in sorted({event.get("type") for event in state.history}):
@@ -258,6 +296,30 @@ def test_one_more_event_or_another_history_gives_a_new_answer(rich):
                      state.history[-1]]
     assert stages.build_of(state, "B1") is None
     assert builds.builds(state) == builds._builds(state.history)
+
+
+def test_each_build_s_decisions_and_act_are_its_own_lines_and_a_new_event_counts(rich):
+    state = states.fold(log.read_round(log.round_log(rich / "tally")))
+    first, second = builds.builds(state)
+    assert (first.stage, second.stage) == ("B1", "B1")
+    assert [one.key for one in decisions.of_build(state, first)] == ["B1.M1", "B1.M2"]
+    assert decisions.of_build(state, second) == ()
+    part_ = types.SimpleNamespace(state=state)
+    before = board.acts(part_)
+    assert [one["build"].n for one in before] == [first.n, second.n]
+    n = state.history[-1]["n"]
+    # A record of what a finish left behind is no act; a ruling on a decision is one.
+    state.history.append({"type": "finish.kept", "stage": "B1", "n": n + 1,
+                          "what": "branch", "where": "here", "why": "in use"})
+    assert board.acts(part_) == before
+    state.history.append({"type": "ruling.recorded", "id": "C99", "rules": "B1.M1=accept",
+                          "n": n + 2, "at": "2026-02-01T00:00:00Z"})
+    assert [one["event"]["n"] for one in board.acts(part_)] == [
+        before[0]["event"]["n"], n + 2]
+    state.history.append({"type": "verdict.recorded", "stage": "B1", "n": n + 3,
+                          "at": "2026-02-01T00:00:00Z", "decisions": [
+                              {"id": "M3", "text": "Tallies are kept.", "weight": "minor"}]})
+    assert [one.key for one in decisions.of_build(state, second)] == ["B1.M3"]
 
 
 def test_the_board_is_the_one_the_walks_make_first_after_a_log_grew_and_at_a_git_pass(
