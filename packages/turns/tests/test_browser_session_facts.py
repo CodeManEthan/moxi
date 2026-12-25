@@ -2,13 +2,15 @@
 server, on the small install (core, ui and turns). Placed alone, as Home places it, it takes
 no room, asks turns for its script, `/api/sessions` and the topic `sessions` and nothing
 else, and reports to Home a fact per session turns can read, keyed by the session's claim:
-`working` while a turn is open and `idle` after it ends.
+`working` while a turn is open and `idle` after it ends, with `since` the turn's start while
+it works and its end once idle.
 
 The shell, the stand-in endpoints and the helpers are `panel_kit`'s.
 """
 
 from __future__ import annotations
 
+import time
 from urllib.parse import urlsplit
 
 import pytest
@@ -65,6 +67,13 @@ _ATTACH_UNDER_GATEWAY = """async () => {
 }"""
 
 
+#: The last report's fact for `want`'s key with `want`'s mark and words and a `since`: that
+#: time in epoch seconds, else null while there is none yet.
+_SINCE_OF = """(want) => { const f = (window.__reports.at(-1)?.facts ?? []).find((one) => one.key === want.key);
+  if (f === undefined || f.mark !== want.mark || f.words !== want.words || typeof f.since !== "string") return null;
+  return Date.parse(f.since) / 1000; }"""
+
+
 @pytest.fixture
 def small_panel(small, turns_env, monkeypatch):
     return on(small, monkeypatch)
@@ -95,18 +104,19 @@ def test_it_reports_each_session_working_or_idle_by_claim_and_reads_only_turns(
     page.wait_for_function(
         """(want) => { const last = window.__reports.at(-1);
           return last !== undefined && last !== null && JSON.stringify(
-            [...last.facts].sort((a, b) => a.key < b.key ? -1 : 1)) === JSON.stringify(want.facts); }""",
+            [...last.facts].map(({ key, mark, words }) => ({ key, mark, words }))
+              .sort((a, b) => a.key < b.key ? -1 : 1)) === JSON.stringify(want.facts); }""",
         arg=both_idle)
+    # No turn has ended at either session id yet, so turns names no time.
+    assert all("since" not in f for f in page.evaluate("() => window.__reports.at(-1).facts"))
 
     fake.start_turn()
-    page.wait_for_function(
-        "(want) => (window.__reports.at(-1)?.facts ?? []).some((f) => JSON.stringify(f) === JSON.stringify(want))",
-        arg=fact(moving, "working"))
+    working = page.wait_for_function(_SINCE_OF, arg=fact(moving, "working")).json_value()
 
     fake.end_turn()
-    page.wait_for_function(
-        "(want) => (window.__reports.at(-1)?.facts ?? []).some((f) => JSON.stringify(f) === JSON.stringify(want))",
-        arg=fact(moving, "idle"))
+    ended = page.wait_for_function(_SINCE_OF, arg=fact(moving, "idle")).json_value()
+    # Working, the time is the turn's start; idle again, its end, which comes after it.
+    assert time.time() - 120 < working <= ended <= time.time() + 1, (working, ended)
     # A report goes out only when what it says changed.
     reports = page.evaluate("() => window.__reports.map((r) => JSON.stringify(r))")
     assert all(a != b for a, b in zip(reports, reports[1:], strict=False)), reports

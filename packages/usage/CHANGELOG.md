@@ -9,6 +9,10 @@
   listing of the store lets its rows go, and a copy whose folder changed has its project
   looked up again. Reports, their `--json` (`lower_bound`) and a copy's session tab say once
   that figures counting a copy are a lower bound, with what sessions says a copy lacks.
+- usage's new `session-facts` component tells Home how full each recent session's context
+  is: by session claim, one `context` figure, tokens over the window with the 1x mark as
+  its tick, and no fact where the context or window is not known. It needs the moxi-ui
+  released with it, which reads facts' figures.
 - The worker ceiling covers Grok Build's and Muse Code's subagents. A Grok subagent is
   read from its own session, found by its own id over turns' ACP host and through turns'
   hook in Grok's own folder alike, and its context is the size Grok writes on each tool

@@ -254,12 +254,6 @@ def heading_lists(body: str) -> dict[str, list[str]]:
     return lists
 
 
-def heading_items(body: str) -> dict[str, int]:
-    """How many `- ` items each `## ` list of a handoff's body holds, by heading
-    (`heading_lists`)."""
-    return {heading: len(items) for heading, items in heading_lists(body).items()}
-
-
 def title(body: str) -> str:
     """The text of a handoff body's first `# ` heading, or empty when it has none."""
     for line in body.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
@@ -270,5 +264,5 @@ def title(body: str) -> str:
 
 __all__ = ["DIGEST_CHARS", "FILED_AT_FORMAT", "HANDOFF_CAP_BYTES", "HANDOFF_PATH_CHARS",
            "Handoff", "Misplaced", "NAME", "PATH_LINE", "Place", "candidates", "check",
-           "digest", "filed_at", "heading_items", "heading_lists", "name_time", "newest",
+           "digest", "filed_at", "heading_lists", "name_time", "newest",
            "open_checked", "path_line", "place", "recent", "title"]

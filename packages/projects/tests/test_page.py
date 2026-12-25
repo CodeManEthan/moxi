@@ -192,7 +192,7 @@ def test_the_gate_matrix_passes():
 def test_the_page_declares_its_reads_and_acts_none_the_gateways():
     routes = {r["path"]: r for r in LB.export(page.PAGE)["routes"]}
     assert {p for p, r in routes.items() if r["kind"] == "read"} == {
-        "/api/projects", "/api/project", "/api/folder", "/api/kinds", "/api/questions",
+        "/api/projects", "/api/project", "/api/github", "/api/folder", "/api/kinds", "/api/questions",
         "/api/where", "/api/remove-check", "/api/remove-status"}
     assert {p for p, r in routes.items() if r["kind"] == "act"} == {
         "/api/add", "/api/set", "/api/agents-add", "/api/agents-remove", "/api/remove"}
@@ -1613,3 +1613,38 @@ def test_an_answer_out_of_shape_is_refused_before_the_add(site, tmp_path, store_
                                      "answers": ["clean=yes"]}))
     assert "is not module.key=value" in said
     assert not store_path.exists()
+
+
+# -- the GitHub repo ----------------------------------------------------------------------
+
+def test_the_route_answers_the_repo_and_422_for_no_such_key(tmp_path, monkeypatch):
+    monkeypatch.setattr(pagestat, "_GITHUB_POOL",
+                        pagestat.Pool(ask=lambda path: "acme/widget" if path.endswith("web")
+                                      else None))
+    root = tmp_path / "web"
+    other = tmp_path / "other"
+    store.write(lambda conn: [store.insert(conn, key="web", root=str(root)),
+                              store.insert(conn, key="other", root=str(other))])
+    assert read("/api/github", "key=WEB") == {"github": "acme/widget"}
+    assert read("/api/github", "key=other") == {"github": None}
+    status, _body = get("/api/github", "key=nosuch")
+    assert status == 422
+    assert all("github" not in p for p in read("/api/projects")["projects"])
+    assert "github" not in read("/api/project", "key=web")["project"]
+
+
+def test_the_list_read_asks_no_git_while_the_github_ask_hangs(tmp_path, monkeypatch):
+    let_go = threading.Event()
+    pool = pagestat.Pool(ask=lambda path: let_go.wait(30) and None)
+    monkeypatch.setattr(pagestat, "_GITHUB_POOL", pool)
+    monkeypatch.setattr(pagestat, "GITHUB_BOUND_S", 0.2)
+    rows = [(f"p{n:02}", tmp_path / f"p{n:02}") for n in range(70)]
+    store.write(lambda conn: [store.insert(conn, key=k, root=str(r)) for k, r in rows])
+    try:
+        assert read("/api/github", "key=p00") == {"github": None}
+        start = time.monotonic()
+        assert len(read("/api/projects")["projects"]) == 70
+        assert time.monotonic() - start < 5
+        assert list(pool._out) == [str(tmp_path / "p00")]
+    finally:
+        let_go.set()
