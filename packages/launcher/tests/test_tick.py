@@ -1832,7 +1832,10 @@ def test_a_failure_after_usage_begin_closes_the_observation(
 # -- a run that selects no account is watched under the account its own root belongs to --
 
 #: The harnesses whose sessions usage reads (usage's `session_readers`).
-SESSION_HARNESSES = ("claude", "codex", "opencode", "muse", "grok", "antigravity", "pi")
+SESSION_HARNESSES = ("claude", "codex", "opencode", "muse", "grok", "antigravity", "pi",
+                     "copilot")
+#: Those a queued run takes: Copilot runs over ACP only, which the queue doesn't launch.
+QUEUED_HARNESSES = tuple(name for name in SESSION_HARNESSES if name != "copilot")
 #: A harness's home variable, as a caller's environment names it, for the harnesses whose
 #: launch home a caller names in these tests.
 CALLER_HOMES = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "grok": "GROK_HOME",
@@ -2014,7 +2017,7 @@ def test_the_session_harnesses_here_are_the_ones_usage_reads():
     assert tuple(found.api.session_readers()) == SESSION_HARNESSES
 
 
-@pytest.mark.parametrize("harness", SESSION_HARNESSES)
+@pytest.mark.parametrize("harness", QUEUED_HARNESSES)
 def test_watching_a_run_leaves_its_whole_launch_as_it_is(
         brief, tmp_path, monkeypatch, harness):
     monkeypatch.setattr(tick, "start_slot_waiter", lambda request_id, **kwargs: None)
@@ -2358,9 +2361,10 @@ def test_a_core_listed_harness_whose_selection_fails_is_never_watched(brief, tmp
 
 
 def test_a_harness_usage_reads_no_sessions_of_is_never_watched():
-    """Copilot runs over ACP only, which no queued run takes, so the tick's call into
-    usage is asked for it directly."""
+    """usage reads every harness the launcher launches, so this one reads Grok's sessions
+    alone, as an older usage names fewer than the launcher knows."""
     usage = Watching()
+    usage.session_readers = lambda: ("grok",)
     assert usage_client.observe("copilot", api=usage) is None
     assert usage_client.observe("copilot", api=usage, launch_env={}) is None
     assert usage.observed == []

@@ -6,16 +6,6 @@
   that names a usage command no longer fails, where turns is installed but the part of it
   that answers which commands a session is refused can't be loaded: nothing is refused
   then, as where turns lacks it.
-
-## 0.2.3 (2026-12-24)
-
-- The token index reads sessions' store of pulled cloud Claude Code sessions as a `cloud`
-  lane, ranked after the live lanes and before the archives. A request a copy shares with
-  another lane's file is counted by that file, so a session teleported by hand counts once
-  and no account's figures move; a schema step claims every request again. An empty
-  listing of the store lets its rows go, and a copy whose folder changed has its project
-  looked up again. Reports, their `--json` (`lower_bound`) and a copy's session tab say once
-  that figures counting a copy are a lower bound, with what sessions says a copy lacks.
 - usage counts GitHub Copilot CLI's sessions. `copilot` joins usage's harness list, last,
   so the index gains a `copilot` lane after `pi` and every archive lane ranks one on
   (from 8); the reports, `context`, the marks and the page take `copilot`. A session's one
@@ -27,6 +17,16 @@
   file, a helper's (`<agent>:line:<n>`) too. Every other harness's rows and keys read as
   before. The allowlist reads a Copilot call by its own fields (`Bash` by `command`, the
   file tools by `path`), but the worker ceiling still names no Copilot call.
+
+## 0.2.3 (2026-12-24)
+
+- The token index reads sessions' store of pulled cloud Claude Code sessions as a `cloud`
+  lane, ranked after the live lanes and before the archives. A request a copy shares with
+  another lane's file is counted by that file, so a session teleported by hand counts once
+  and no account's figures move; a schema step claims every request again. An empty
+  listing of the store lets its rows go, and a copy whose folder changed has its project
+  looked up again. Reports, their `--json` (`lower_bound`) and a copy's session tab say once
+  that figures counting a copy are a lower bound, with what sessions says a copy lacks.
 - usage's new `session-facts` component tells Home how full each recent session's context
   is: by session claim, one `context` figure, tokens over the window with the 1x mark as
   its tick, and no fact where the context or window is not known. It needs the moxi-ui
