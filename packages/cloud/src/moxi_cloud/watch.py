@@ -53,6 +53,8 @@ PUSH_ONLY_INTERVAL_S = 100 * 365 * 86400
 #: in a row was, the last commit a push sent, and, while the default branch isn't known,
 #: when origin was asked for it and what came of that.
 KEPT_KEYS = ("push_error", "push_error_since", "pushed_tip", "default_asked")
+#: The reason a clone gets while git gives no count of what waits there.
+UNPUSHED_UNKNOWN = "git can't say what here is not pushed yet"
 
 
 class _StopPassExpired(BaseException):
@@ -191,18 +193,14 @@ def _current_branch(clone: str) -> str | None:
 
 
 def _tip_text(clone: str, path: str) -> str | None:
-    """The tip copy: the file at `path` on the remote-tracking default branch."""
+    """The tip copy: the file at `path` on the remote-tracking default branch. None both
+    when it has no such file and when git can't say: without a tip copy the scan allows
+    nothing, so None can only hold a file back."""
     ref = _default_ref(clone)
     if not ref:
         return None
-    try:
-        done = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=clone,
-                              capture_output=True, timeout=15)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if done.returncode != 0:
-        return None
-    return done.stdout.decode("utf-8", "replace")
+    ran = git.run(["show", f"{ref}:{path}"], cwd=clone)
+    return ran.answer.shown if ran.ok else None
 
 
 def _repo_api():
@@ -236,14 +234,12 @@ def prepare(ctx):
             if change.path != "notes" and not change.path.startswith("notes/"):
                 drop.append((change.path, "cloud/not-notes"))
             continue
-        # staged text
-        try:
-            done = subprocess.run(["git", "cat-file", "-p", change.blob], cwd=clone,
-                                  capture_output=True, timeout=15)
-            text = done.stdout.decode("utf-8", "replace") if done.returncode == 0 else ""
-        except (OSError, subprocess.TimeoutExpired):
+        # The staged text. Whatever keeps git from giving it, the file wasn't scanned.
+        staged = git.run(["cat-file", "-p", change.blob], cwd=clone)
+        if not staged.ok:
             drop.append((change.path, "credentials/unscanned"))
             continue
+        text = staged.answer.shown
         tip = _tip_text(clone, change.path)
         allow = None
         if tip is not None:
@@ -277,10 +273,11 @@ def _hand_commit_block(clone: str, rev: str, default_ref: str) -> bool:
                                  for line in ran.out.splitlines())
 
 
-def _dirty_notes(clone: str) -> list[str]:
+def _dirty_notes(clone: str) -> list[str] | None:
+    """The changed paths under the clone's notes, or None when git can't say."""
     ran = git.run(["status", "--porcelain", "--", "notes"], cwd=clone)
     if not ran.ok:
-        return []
+        return None
     return [line[3:] for line in ran.out.splitlines() if len(line) > 3]
 
 
@@ -289,18 +286,19 @@ def _tip(clone: str, ref: str) -> str | None:
     return (ran.out or None) if ran.ok else None
 
 
-def _unpushed(clone: str, branch: str, pushed_tip: str | None) -> tuple[int, bool]:
-    """How many commits on `branch` its remote doesn't have, and whether the branch is
-    known to be there. A clone that doesn't track the branch goes by `pushed_tip`, the
-    last commit a push sent; for a branch never pushed, the commits are those on none of
-    the remote's branches."""
+def _unpushed(clone: str, branch: str,
+              pushed_tip: str | None) -> tuple[int | None, bool]:
+    """How many commits on `branch` its remote doesn't have, None when git can't say, and
+    whether the branch is known to be there. A clone that doesn't track the branch goes by
+    `pushed_tip`, the last commit a push sent; for a branch never pushed, the commits are
+    those on none of the remote's branches."""
     ref = f"refs/heads/{branch}"
     for there in (f"refs/remotes/origin/{branch}", pushed_tip):
         if there and _tip(clone, there):
             ran = git.run(["rev-list", "--count", f"{there}..{ref}"], cwd=clone)
-            return (int(ran.out) if ran.ok else 0), True
+            return (int(ran.out) if ran.ok else None), True
     ran = git.run(["rev-list", "--count", ref, "--not", "--remotes=origin"], cwd=clone)
-    return (int(ran.out) if ran.ok else 0), False
+    return (int(ran.out) if ran.ok else None), False
 
 
 def _is_data_repo(clone_path: str, env) -> bool:
@@ -378,7 +376,8 @@ def _save_clone(env, state: dict, item, info: dict, *, commit: bool, push: bool,
         return None
     committing = commit and bool(_dirty_notes(clone))
     due = committing or (
-        push and branch == want and _unpushed(clone, want, info.get("pushed_tip"))[0] > 0)
+        push and branch == want
+        and (_unpushed(clone, want, info.get("pushed_tip"))[0] or 0) > 0)
     if due and not _recorded_default(clone):
         asked = info.get("default_asked")
         if not asked or time.time() - asked["at"] >= PUSH_RETRY_S:
@@ -450,16 +449,28 @@ def _save_clone(env, state: dict, item, info: dict, *, commit: bool, push: bool,
 
 def _note_unpushed(state: dict, item, info: dict, error: str | None) -> None:
     """Write into `info` what is not pushed after a pass, and the failed push: `error`
-    when the pass's own failed, else the earlier one for as long as anything waits."""
-    info["dirty"] = _dirty_notes(item.path)
+    when the pass's own failed, else the earlier one for as long as anything waits, or as
+    git can't say whether anything does."""
+    dirty = _dirty_notes(item.path)
+    info["dirty"] = dirty or []
     want = BRANCH_PREFIX + str(state.get("branch_id"))
     count, there = 0, False
-    if _tip(item.path, f"refs/heads/{want}"):
+    held = git.run(["rev-parse", "-q", "--verify", f"refs/heads/{want}"], cwd=item.path)
+    if held.ok:
         count, there = _unpushed(item.path, want, info.get("pushed_tip"))
-    info["not_pushed_count"] = count
+    elif held.code != 1:  # git's answer for a branch that isn't there
+        count = None
+    info["not_pushed_count"] = count or 0
+    unknown = dirty is None or count is None
+    if unknown:
+        info.setdefault("reason", UNPUSHED_UNKNOWN)
+    elif info.get("reason") == UNPUSHED_UNKNOWN:
+        info.pop("reason")
     if error:
         info["push_error"] = error
         info.setdefault("push_error_since", _now_stamp())
+    elif unknown:
+        return
     elif not count and (there or not info["dirty"]):
         info.pop("push_error", None)
         info.pop("push_error_since", None)
@@ -550,7 +561,11 @@ def _settled_paths(present, first_seen: dict[str, float],
     dirty_paths = set()
     for item in present:
         path = os.path.realpath(item.path)
-        if not _dirty_notes(item.path):
+        dirty = _dirty_notes(item.path)
+        if dirty is None:
+            dirty_paths.add(path)  # not known: what was seen of it before stands
+            continue
+        if not dirty:
             continue
         dirty_paths.add(path)
         signature = _dirty_signature(item.path)

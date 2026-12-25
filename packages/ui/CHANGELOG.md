@@ -6,6 +6,9 @@
   a side, so Home is unchanged until then. With one installed, each side opens and closes
   to a 44 px strip, the page area is the window less what the sides take, and
   `panels.shows` and `panels.open` in `/m/ui/client.js` report and open the right side.
+- `moxi ui shots` runs git through the core. `--root` alone decides the repository it
+  reads, not a `GIT_DIR` its caller had set, and a git that hangs ends the run after ten
+  minutes with exit 1 and a line that says so.
 - The second half of the kit. `<moxi-ui-row layout="table">` is a row of a dense table:
   the page's cells in a slot on the columns of `--moxi-row-columns`, a chevron that is the
   row's one control, the problem line under it, and a card at 720 px and under.

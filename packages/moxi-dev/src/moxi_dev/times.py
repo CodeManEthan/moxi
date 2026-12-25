@@ -18,11 +18,11 @@ import ast
 import collections
 import re
 import string
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Mapping
 
+from . import gitcalls
 from .marks import marked_lines
 
 CODE = "MX7"
@@ -482,32 +482,22 @@ def _pending(root: Path) -> dict[str, tuple[Path, list[str]]]:
     return pending
 
 
+def _git(root: Path, *args: str, what: str) -> str:
+    return gitcalls.read(root, *args, refusal=lambda answer: OSError(
+        f"git {what}: {gitcalls.words(answer)}")).text
+
+
 def _base_rows(root: Path, base: str) -> Mapping[str, int] | None:
-    """Pending row counts at the fork, or None before this check first landed."""
-    fork = subprocess.run(["git", "merge-base", base, "HEAD"], cwd=root,
-                          capture_output=True, text=True, encoding="utf-8")
-    if fork.returncode:
-        raise OSError(f"git merge-base {base} HEAD: {fork.stderr.strip()}")
-    commit = fork.stdout.strip()
-    owner = "packages/moxi-dev/src/moxi_dev/times.py"
-    exists = subprocess.run(["git", "cat-file", "-e", f"{commit}:{owner}"], cwd=root,
-                            capture_output=True, text=True, encoding="utf-8")
-    if exists.returncode:
+    """Pending row counts at the fork, or None before this check first landed: when the
+    fork's tree holds no such file. A git that can't be read is an `OSError`."""
+    commit = _git(root, "merge-base", base, "HEAD", what=f"merge-base {base} HEAD").strip()
+    names = _git(root, "ls-tree", "-r", "-z", "--name-only", "--full-tree", commit, "packages",
+                 what=f"ls-tree {commit}").split("\0")
+    if "packages/moxi-dev/src/moxi_dev/times.py" not in names:
         return None
-    counts = {}
-    listed = subprocess.run(["git", "ls-tree", "-r", "--name-only", commit, "packages"],
-                            cwd=root, capture_output=True, text=True, encoding="utf-8")
-    if listed.returncode:
-        raise OSError(f"git ls-tree {commit}: {listed.stderr.strip()}")
-    for rel in listed.stdout.splitlines():
-        if not rel.endswith("/times-pending.txt"):
-            continue
-        shown = subprocess.run(["git", "show", f"{commit}:{rel}"], cwd=root,
-                               capture_output=True, text=True, encoding="utf-8")
-        if shown.returncode:
-            raise OSError(f"git show {commit}:{rel}: {shown.stderr.strip()}")
-        counts[rel] = len(shown.stdout.splitlines())
-    return counts
+    return {rel: len(_git(root, "show", f"{commit}:{rel}",
+                          what=f"show {commit}:{rel}").splitlines())
+            for rel in names if rel.endswith("/times-pending.txt")}
 
 
 def scan(root: Path, base: str | None = None) -> list[Finding]:

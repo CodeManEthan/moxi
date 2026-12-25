@@ -322,7 +322,9 @@ Which sessions:
   memory records each session's folder when it reads the session; a session read before
   memory recorded it has none, is left out and counted, and `moxi memory reindex` records
   it. A session that ran in a linked worktree of the root's repo counts as inside, also
-  after the worktree is removed.
+  after the worktree is removed. A pulled cloud copy's folder is the checkout of its
+  repository on this machine that sessions placed it in, so a copy placed inside the root
+  is taken as the project's local sessions are; one with no folder is left out.
 - A session in a nested project goes to the nearest root: one inside another root of
   `export.dirs`, or inside a git work tree nested in this root, is left out and counted.
 - A session launched as scratch or child (a child preset's launch) is left out, as
@@ -821,9 +823,14 @@ runs that work doesn't run it again; a killed rebuild shows in the doctor's `ind
 - `moxi memory ingest`, `moxi memory reindex`, and setup's offer of the first full read.
 
 Cloud sessions whose transcripts sessions pulls (`moxi sessions cloud`) are indexed with
-the rest, redacted the same way, from sessions' store of copies. A copy has no working
-folder, so it has no project label: a search without `--project` finds it, and no start
-list or export takes it. Its hits carry `cloud` beside the harness, and `is_cloud` true
+the rest, redacted the same way, from sessions' store of copies. A copy's lines carry the
+folder sessions found its repository checked out in on this machine, so its project
+label, `--project`, the project's start list and the export follow from that folder as a
+local session's do. A local session keeps the label it first got; a copy's folder can
+move, so while the folder exists its label is made from it at each read, on its row and on
+its lines, and a line a teleport by hand owns keeps its own. A copy with no folder (no
+repository, none checked out here, a host other than GitHub) has no project label: a
+search without `--project` finds it, and no start list or export takes it. Its hits carry `cloud` beside the harness, and `is_cloud` true
 in `--json` and `search_memory`; `moxi sessions read <id> --around <time>` opens one as
 it opens any session. When a copy is removed, its rows stay searchable until `moxi
 memory reindex`.

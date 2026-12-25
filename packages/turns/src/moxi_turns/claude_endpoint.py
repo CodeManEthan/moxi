@@ -46,7 +46,12 @@ entry, or a Claude Code fault can hold an admitted window that long; nothing is 
 a caller that will not wait that long frees itself with its own `wait_*` timeout.
 
 The endpoint's life, a rule: it ends on its own SIGTERM, an EPIPE on its stdout, or
-a change of parent, and never on a `session.end` hook. It takes its session id from the
+a change of parent, and never on a `session.end` hook. On Windows, where none of those
+comes, it ends when the Claude Code process `--claude-pid` names ends (with no live one
+named, its own parent), watched through `moxi.proc.Handle`, and when a blank line it
+writes each `BLANK_LINE_S` fails: nobody reads its stdout any more. There a session-end
+hook's `/report/session-end` settles a report the session holds, and the endpoint goes
+on; it sweeps turns' runtime directory once after it starts. It takes its session id from the
 runner on every load, and opens its caller socket (answers `hello`) once it has the id.
 The first id it learns raises the `load` listener event, once per endpoint process: at
 the runner's `session` line, or, when that line carries no id, just before the next
@@ -242,6 +247,11 @@ CARRY_TICK_S = 1.0
 LIVE_WAIT_S = 1.0
 #: How often the endpoint looks at its parent when no pidfd can watch it.
 PARENT_POLL_S = 0.5
+#: On Windows, how often the endpoint writes a blank line to learn that its reader is gone.
+BLANK_LINE_S = 1.0
+#: The longest `/report/session-end` waits for a report's settling: under Claude Code's
+#: 30 second cap on one mod HTTP request.
+SESSION_END_WAIT_S = 20.0
 #: How many closed windows the endpoint remembers, to name a late entry's delivery.
 CLOSED_KEPT = 64
 #: How many ordered report answers are replayed when the runner lost an HTTP response.
@@ -460,7 +470,14 @@ class ClaudeHarness(Harness):
             run_limit_refused(body, session_id=self.endpoint.ledger.session_id,
                               env=self.endpoint.env)
             return {}
+        if path == leg.PATH_SESSION_END:
+            why = _opt_str(body, "reason") or "unknown"
+            return {"settled": self.endpoint.settle_report(
+                f"Claude Code's session ended ({why})", timeout_s=SESSION_END_WAIT_S)}
         raise leg.BadRequest(f"no such path {path!r}")
+
+    def blank_line(self) -> bool:
+        return self._lines.write_blank()
 
     def close(self) -> None:
         self._closing.set()
@@ -1504,12 +1521,15 @@ class GuardsOnly:
         self.server: leg.LegServer | None = None
         #: The directory `mod.sock` was made in by `make_dir`, removed at `close`.
         self.endpoint_dir: Path | None = None
+        #: On Windows, the hold on the directory's `protocol.life_lock`, from `make_dir`
+        #: until `close` has removed the directory.
+        self._life: contextlib.ExitStack | None = None
         self._lines = leg.LineWriter(out, on_broken=on_end)
 
     def make_dir(self) -> Path:
         """Make a directory of its own (0700) under version 2's root, named as an
         endpoint's: it holds no `hello.json`, so no caller finds it. On Windows both are
-        made as `Endpoint.prepare` makes them."""
+        made as `Endpoint.prepare` makes them, its life lock held first."""
         from moxi.paths import Layout
 
         from . import config as turns_config
@@ -1522,6 +1542,9 @@ class GuardsOnly:
             from moxi import files
 
             protocol.private_real_dir(root)
+            life = contextlib.ExitStack()
+            life.enter_context(files.lock(protocol.life_lock(endpoint_dir), timeout_s=0))
+            self._life = life
             files.private_dir(endpoint_dir)
             self.endpoint_dir = endpoint_dir
             return endpoint_dir
@@ -1570,7 +1593,12 @@ class GuardsOnly:
             return {"reason": None}
         if path in (leg.PATH_USAGE, leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT):
             return {}
+        if path == leg.PATH_SESSION_END:
+            return {"settled": True}
         raise leg.BadRequest(f"{path} is not served by a host's run's endpoint")
+
+    def blank_line(self) -> bool:
+        return self._lines.write_blank()
 
     def _report(self, body: dict[str, Any]) -> None:
         kind = body.get("kind")
@@ -1601,17 +1629,23 @@ class GuardsOnly:
                 self.server.close()
             with contextlib.suppress(OSError):
                 os.unlink(self.server.path)
-        if self.endpoint_dir is not None:
-            from . import protocol
+        from . import protocol
 
+        if self.endpoint_dir is not None:
             protocol.remove_endpoint_dir(self.endpoint_dir)
+        life, self._life = self._life, None
+        if life is not None:
+            life.close()
+            if self.endpoint_dir is not None and not os.path.lexists(self.endpoint_dir):
+                protocol.remove_free_lock(str(protocol.life_lock(self.endpoint_dir)))
 
 
 # -- the process ------------------------------------------------------------------------
 
 
 class Life:
-    """What ends the endpoint: its SIGTERM, an EPIPE on its stdout, a change of parent."""
+    """What ends the endpoint: its SIGTERM, an EPIPE on its stdout, a change of parent;
+    on Windows, the end of the Claude Code process and a blank line nobody reads."""
 
     def __init__(self):
         self.ended = threading.Event()
@@ -1662,6 +1696,88 @@ class Life:
                 os.close(fd)
 
 
+    def watch_process(self, handle) -> threading.Thread:
+        """End when the process `handle` (a `moxi.proc.Handle`) holds ends."""
+        thread = threading.Thread(target=self._watch_process, args=(handle,), daemon=True,
+                                  name="turns-claude-process")
+        thread.start()
+        return thread
+
+    def _watch_process(self, handle) -> None:
+        try:
+            while not self.ended.is_set():
+                if handle.wait(PARENT_POLL_S):
+                    self.end(f"Claude Code's process {handle.pid} ended")
+                    return
+        finally:
+            handle.close()
+
+    def write_blanks(self, harness) -> threading.Thread:
+        """Write a blank line through `harness` each `BLANK_LINE_S` until the end; one
+        that fails ends the endpoint, through the writer's `on_broken`."""
+        def beat() -> None:
+            while not self.ended.wait(BLANK_LINE_S):
+                if not harness.blank_line():
+                    return
+
+        thread = threading.Thread(target=beat, daemon=True, name="turns-claude-blank")
+        thread.start()
+        return thread
+
+
+def session_process(claude_pid: int | None) -> tuple[int, Any]:
+    """The session's process: Claude Code's, `claude_pid`, while a process of that pid
+    runs, else the endpoint's parent, logged. On Windows also a `moxi.proc.Handle` on it,
+    taken with its start time so a reused pid never stands in (None where none can be
+    taken); elsewhere None, since the parent watch reads a change of parent."""
+    from moxi import proc as moxi_proc
+
+    windows = sys.platform == "win32"
+    for pid in (claude_pid, os.getppid()):
+        if pid is None:
+            if windows:
+                log.info("no --claude-pid: the endpoint's parent stands for Claude Code")
+            continue
+        if not windows:
+            return pid, None
+        try:
+            found = moxi_proc.identity(pid)
+            if found is None:
+                raise ProcessLookupError(f"no process {pid}")
+            return pid, moxi_proc.Handle.open(pid, found)
+        except OSError as exc:
+            log.warning("cannot watch process %s (%s)%s", pid, exc,
+                        "; the endpoint's parent stands for Claude Code"
+                        if pid == claude_pid else "")
+    return os.getppid(), None
+
+
+def _sweep_once() -> None:
+    """Sweep turns' runtime directory once, as a finder does, off the main thread:
+    `/exit` on Windows leaves a directory every time, and a user may run no finder."""
+    def sweep() -> None:
+        from . import client
+
+        try:
+            for found in client.sessions():
+                found.close()
+        except Exception:  # noqa: BLE001 - a sweep that fails never stops the endpoint
+            log.exception("the endpoint's sweep at its start failed")
+
+    threading.Thread(target=sweep, daemon=True, name="turns-claude-sweep").start()
+
+
+def _watch(life: Life, harness, ppid: int, handle) -> None:
+    """Start what ends the endpoint besides its signal: the parent watch, and on Windows
+    the session process's handle and the blank lines."""
+    if sys.platform != "win32":
+        life.watch_parent(ppid)
+        return
+    if handle is not None:
+        life.watch_process(handle)
+    life.write_blanks(harness)
+
+
 def mod_sock_path(ep) -> str:
     """Where endpoint `ep` listens for its runner: `mod.sock` in its directory, or, when
     that path is too long for a socket address (a long `MOXI_HOME` or runtime directory),
@@ -1699,6 +1815,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--harness", choices=("claude", "pi"), default="claude",
                         help="the harness whose runner spawned the endpoint")
     parser.add_argument("--plugin-file", help=argparse.SUPPRESS)
+    parser.add_argument("--claude-pid", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     if args.harness == "pi":
         from . import pi_endpoint
@@ -1721,9 +1838,10 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, lambda *_: life.end("SIGTERM: Claude Code ended the "
                                                       "endpoint"))
     ppid = os.getppid()
-    if args.headless and hosted(os.environ, ppid):
-        return _guards_only(leg_out, life, ppid)
-    harness = ClaudeHarness(leg_out, pid=ppid, on_end=life.end, watched=not args.headless)
+    pid, handle = session_process(args.claude_pid)
+    if args.headless and hosted(os.environ, pid):
+        return _guards_only(leg_out, life, ppid, handle)
+    harness = ClaudeHarness(leg_out, pid=pid, on_end=life.end, watched=not args.headless)
 
     from moxi.config import ConfigError
 
@@ -1757,8 +1875,10 @@ def main(argv: list[str] | None = None) -> int:
                                        "error": f"mod.sock: {exc}"})
         ep.stop(f"mod.sock: {exc}")
         return 2
-    life.watch_parent(ppid)
+    _watch(life, harness, ppid, handle)
     harness.first_line()
+    if sys.platform == "win32":
+        _sweep_once()
     # Callers find the endpoint only once it has its session id.
     life.wait(harness.session_known)
     if not life.ended.is_set():
@@ -1771,8 +1891,10 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _guards_only(leg_out: BinaryIO, life: Life, ppid: int) -> int:
+def _guards_only(leg_out: BinaryIO, life: Life, ppid: int, handle) -> int:
     """A host's run's endpoint's life: its first line, `/ask/guard`, then its end."""
+    from moxi import files
+
     harness = GuardsOnly(leg_out, on_end=life.end)
     sock: str | None = None
     try:
@@ -1780,14 +1902,16 @@ def _guards_only(leg_out: BinaryIO, life: Life, ppid: int) -> int:
 
         sock = protocol.endpoint_socket(harness.make_dir(), protocol.MOD_SOCK)
         serve_private(harness, sock)
-    except OSError as exc:
+    except (OSError, files.LockTimeout) as exc:
         log.error("cannot listen on %s: %s", sock or "mod.sock", exc)
         leg.LineWriter(leg_out).write({"op": leg.LINE_FAILED, "leg": leg.LEG,
                                        "error": f"mod.sock: {exc}"})
         harness.close()
         return 2
-    life.watch_parent(ppid)
+    _watch(life, harness, ppid, handle)
     harness.first_line()
+    if sys.platform == "win32":
+        _sweep_once()
     life.wait()
     harness.close()
     log.info("a host's run's endpoint ended: %s", life.reason or "the endpoint ended")

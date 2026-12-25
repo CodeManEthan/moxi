@@ -10,6 +10,7 @@ import contextlib
 import dataclasses
 import json
 import re
+import tempfile
 import tomllib
 import uuid
 from pathlib import Path
@@ -164,14 +165,20 @@ def probe_ready(harness, monkeypatch):
 
 
 def probe_batch_prompt(harness, monkeypatch):
-    """A first turn on the command line of a command found as a batch file."""
-    monkeypatch.setattr(targets, "find", lambda command, env: f"C:\\bin\\{command}.cmd")
-    composition = SimpleNamespace(argv=[harness], prompt="Start.", harness=harness)
-    try:
-        targets.command_of(composition, {})
-    except targets.BatchPrompt:
-        return "refused"
-    return "runs"
+    """A first turn on the command line of a command found as npm's cmd-shim."""
+    with tempfile.TemporaryDirectory() as npm_dir:
+        Path(npm_dir, "node.exe").write_text("", encoding="utf-8")
+        Path(npm_dir, "cli.js").write_text("", encoding="utf-8")
+        shim = Path(npm_dir, f"{harness}.cmd")
+        shim.write_text('@ECHO off\r\nSET "_prog=node"\r\n'
+                        '"%_prog%"  "%dp0%\\cli.js" %*\r\n', encoding="utf-8")
+        monkeypatch.setattr(targets, "find", lambda command, env: str(shim))
+        composition = SimpleNamespace(argv=[harness], prompt="Start.", harness=harness)
+        try:
+            targets.command_of(composition, {})
+        except targets.BatchPrompt:
+            return "refused"
+        return "runs"
 
 
 def probe_resume(harness, monkeypatch):
@@ -367,10 +374,14 @@ def probe_transcripts_root(harness, monkeypatch):
 
 
 def probe_joiner_work(harness, monkeypatch):
-    """Home reads a launch when either cache or turns can give it facts."""
-    monkeypatch.setattr(joiner, "READS", ())
+    """Home makes a launch's reads when either cache or turns can give it facts; a plain
+    harness's launch gets at most the activity read (`joiner.reads_activity`)."""
+    made = []
+    monkeypatch.setattr(joiner, "READS", (lambda each, launch: made.append(1) or {},))
+    monkeypatch.setattr(joiner, "read_activity", lambda each, launch: {})
     launch = SimpleNamespace(session_id=SID, row=launch_row(harness))
-    return bool(joiner.work(SimpleNamespace(), launch))
+    joiner.work(SimpleNamespace(), launch)
+    return bool(made)
 
 
 def probe_name_sequence(harness, monkeypatch):

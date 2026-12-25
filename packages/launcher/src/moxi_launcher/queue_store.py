@@ -20,7 +20,8 @@ yet ended, compared without case; an ended job's id may be taken again.
 `shared_order` merges the walk's order project by project, so each lane's places are
 shared between projects (`share`), and `positions` numbers the walked jobs in it.
 
-A job's states: `waiting`, `held` (by hand), `launching` (its request id stored, its
+A job's states: `waiting`, `held` (by hand, or put aside by the tick, its reason
+`put aside: <words>`), `launching` (its request id stored, its
 launch not yet known to have started), `running`, `continuing` (waiting again to go on),
 and the end states `done`, `failed` and `removed`. `reason` says why a job is held or how
 it ended.
@@ -106,6 +107,14 @@ COUNT_KEYS = (COUNT_APART, COUNT_WAIT)
 KEPT = (FIRST_RANK, *COUNT_KEYS)
 #: The settings key that marks a job urgent (`queue add --urgent`): true, or absent.
 URGENT = "urgent"
+#: The settings key of the step a job faults at pass after pass (the tick's
+#: `_Tick._keep_faults`): the step, the passes in a row it faulted there (`passes`),
+#: since when (`since`, UTC), the last fault's words, and whether another job went
+#: through that step in a pass of the streak (`others_through`). A pass that takes the
+#: job through the step, `queue release` and an `--again` copy each leave it behind.
+FAULTS = "faults"
+#: The reason of a job the tick put aside starts with it: `put aside: <words>`.
+PUT_ASIDE = "put aside"
 
 #: A base build's states and the failures in a row that latch its generation.
 BASE_STATES = ("building", "ready", "failed", "expired", "displaced")
@@ -1593,6 +1602,7 @@ __all__ = [
     "DRIVE_OWED_TRIES",
     "Demand",
     "ENDED",
+    "FAULTS",
     "FIRST_RANK",
     "FirstRefused",
     "HELD",
@@ -1611,6 +1621,7 @@ __all__ = [
     "NewEvent",
     "NewJob",
     "PICKABLE",
+    "PUT_ASIDE",
     "QueueEvent",
     "REQUEUES",
     "REQUEUE_AT",

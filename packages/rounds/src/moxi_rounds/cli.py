@@ -3841,7 +3841,7 @@ def _queue(args, out) -> int:
     import json
     import time
 
-    from . import build_count, joining, lander, queue_file, queue_view, telling
+    from . import build_count, joining, lander, pass_record, queue_file, queue_view, telling
     from . import settings as own
 
     settings = own.load()
@@ -3906,7 +3906,9 @@ def _queue(args, out) -> int:
                                      batches_at_once=own.build_setting(
                                          settings, repo, "batches_at_once"),
                                      still_urgent=lambda name, stage: joining.still_urgent(
-                                         name, stage, settings=settings)):
+                                         name, stage, settings=settings),
+                                     passes=pass_record.read(
+                                         pass_record.lander_loop(repo))):
             print(line, file=out)
         if logs is None:
             continue
@@ -4024,11 +4026,13 @@ def _land(args, out) -> int:
 
     watcher = throughput.Watcher(args.repo, say=say)
 
-    def step(repo: str) -> None:
-        batching.step(repo, say=say)
+    def step(repo: str) -> batching.Outcome:
+        outcome = batching.step(repo, say=say)
         watcher.tell_if_due()
+        return outcome
 
-    lander.run(args.repo, say=say, step=step)
+    lander.run(args.repo, say=say, step=step,
+               teller=batching.pass_telling(args.repo, say=say))
     return codes.OK
 
 
