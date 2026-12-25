@@ -13,7 +13,8 @@ from conftest import GitRepo
 
 from moxi import git as core_git
 from moxi import proc
-from moxi_rounds import checking, ci_refs, cloud_check, gitreads, log, queue_ci
+from moxi_rounds import (checking, ci_refs, cloud_check, finishing, gitreads, log, queue_ci,
+                         rebuilding)
 from moxi_rounds.gitreads import Git
 
 
@@ -391,3 +392,40 @@ def test_what_git_printed_is_its_output_then_its_errors_with_plain_line_ends(
              "sys.stderr.buffer.write(b'n\\xe3o\\rdone\\n')\nsys.exit(1)\n")
     answer = gitreads.remote(tmp_path, "push", timeout_s=60)
     assert gitreads.told(answer, "push") == "one\ntwo\nn\ufffdo\ndone"
+
+
+# -- the calls that make a commit ----------------------------------------------------------
+
+MAKES = {
+    "the merge": lambda root: finishing.MergeGit(root).merge("1" * 40, "a message"),
+    "the commit": lambda root: rebuilding._commit(root, "a message"),
+}
+
+
+@pytest.mark.parametrize("what", MAKES)
+def test_a_merge_or_a_commit_past_its_limit_is_a_failure_that_says_so(
+        only_git, tmp_path, monkeypatch, what):
+    only_git(SLEEPS)
+    monkeypatch.setattr(finishing, "MERGE_TIMEOUT_S", 0.3)
+    assert MAKES[what](tmp_path) == (124, f"{what} gave no answer in 0.3 seconds")
+
+
+@pytest.mark.parametrize("what", MAKES)
+def test_a_merge_or_a_commit_gives_git_s_own_code_and_words(only_git, tmp_path, what):
+    only_git("import sys\nprint('out')\nprint('a hook', 'said no', sep='\\n', "
+             "file=sys.stderr)\nsys.exit(3)\n")
+    assert MAKES[what](tmp_path) == (3, "out\na hook\nsaid no")
+
+
+@pytest.mark.parametrize("what", MAKES)
+def test_a_merge_or_a_commit_with_no_git_to_start_raises(only_git, tmp_path, what):
+    only_git(None)
+    with pytest.raises(gitreads.GitError, match="could not run: ") as failed:
+        MAKES[what](tmp_path)
+    assert failed.value.argv[:3] == ["git", "-C", str(tmp_path)]
+
+
+def test_merges_git_gives_no_answer_for_are_not_clean(only_git, tmp_path):
+    only_git(None)
+    said = checking.merges_since(tmp_path, "proj-a", "1" * 40, "2" * 40, "3" * 40)
+    assert said == checking.HAND

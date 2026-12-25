@@ -4521,17 +4521,10 @@ def merges_since(root: str | os.PathLike, key: str, since: str, tip: str, base: 
 def _merges(git: Git, since: str, tip: str, base: str) -> list[tuple[str, tuple[str, ...]]]:
     """Each merge commit reachable from `tip` and from neither `since` nor `base`, with
     its parents, the first first."""
-    argv = ["git", "-C", str(git.root), "rev-list", "--merges", "--parents", tip,
-            f"^{since}", f"^{base}"]  # noqa: MX7 -- since is a commit id
-    try:
-        done = proc.run(argv, timeout_s=gitreads.GIT_TIMEOUT_S, env=gitreads.git_env(),
-                        stdin_data="")
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise GitError(argv, f"could not run: {exc}") from None
-    if done.returncode != 0:
-        raise GitError(argv, f"exited {done.returncode}")
+    _code, out = git._run("rev-list", "--merges", "--parents", tip,
+                          f"^{since}", f"^{base}")  # noqa: MX7 -- since is a commit id
     found = []
-    for line in _said(done.stdout).splitlines():
+    for line in out.splitlines():
         words = line.split()
         if words:
             found.append((words[0], tuple(words[1:])))

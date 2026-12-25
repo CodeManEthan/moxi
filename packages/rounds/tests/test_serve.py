@@ -22,6 +22,7 @@ from moxi_dev.testing import PROC_WAIT_S, wait_for
 from test_check_slots import refuse_holder_reads
 
 from moxi_rounds import check_line, checking, frames, paths, serving
+from moxi_rounds.errors import RoundsError
 
 POSIX = pytest.mark.skipif(sys.platform == "win32",
                            reason="POSIX signals: Windows ends the run's job at once")
@@ -533,6 +534,37 @@ def test_refs_no_send_named_for_fourteen_days_are_dropped(fenced, work, tmp_path
                           encoding="utf-8", check=True).stdout.split()
     assert "refs/heads/other" in said and "refs/heads/main" in said
     assert "refs/heads/work" not in said
+
+
+def test_a_lane_s_git_says_whether_it_ran_out_of_time_or_could_not_run(only_git):
+    with pytest.raises(serving.NoAnswer) as slow:
+        serving._git(["--version"], timeout_s=0)
+    assert slow.value.reason == "git --version gave no answer in 0 seconds"
+    only_git(None)
+    with pytest.raises(serving.NoAnswer) as missing:
+        serving._git(["--version"])
+    assert missing.value.reason.startswith("git --version could not run: ")
+    only_git("import sys\nprint('refused', file=sys.stderr)\nsys.exit(3)\n")
+    with pytest.raises(RoundsError) as refused:
+        serving._git(["--version"])
+    assert not isinstance(refused.value, serving.NoAnswer)
+    assert refused.value.reason == "git --version failed: refused"
+
+
+def test_a_commit_git_gives_no_answer_about_is_not_told_as_one_not_sent(
+        fenced, work, tmp_path, monkeypatch):
+    bare = tmp_path / "bare.git"
+    serving.ensure_bare(bare)
+    wanted = serving.read_request(request(work, [PY], branch="work"))
+    with pytest.raises(RoundsError, match="is not in what was sent"):
+        serving.take_bundle(bare, None, wanted, now_s=0.0)
+
+    def silent(args, **_options):
+        raise serving.NoAnswer(f"git {args[2]} gave no answer in 600 seconds")
+
+    monkeypatch.setattr(serving, "_git", silent)
+    with pytest.raises(serving.NoAnswer, match="git cat-file gave no answer"):
+        serving.take_bundle(bare, None, wanted, now_s=0.0)
 
 
 # -- each way serve ends -----------------------------------------------------------------

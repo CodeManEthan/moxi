@@ -142,7 +142,7 @@ from . import (builds, checking, ci_refs, cut_notices, finish_actions, finish_ga
 from . import settings as own
 from . import state as states
 from .errors import Locked, RoundsError, Refused, UnfencedTest, Unmet
-from .gitreads import Git, GitError, git_env
+from .gitreads import Git, GitError
 
 #: The event of one finish action's result, of a whole finish done, and of one thing a
 #: finish left behind.
@@ -1157,19 +1157,9 @@ class MergeGit(Git):
 
     def merge(self, tip: str, message: str) -> tuple[int, str]:
         """Merge the commit `tip` with a merge commit whose message is `message`: the
-        exit code and what git printed."""
-        argv = ["git", "-C", str(self.root), "merge", "--no-ff", "--no-edit", "-m",
-                message, tip]
-        try:
-            done = proc.run(argv, timeout_s=MERGE_TIMEOUT_S, env=git_env(),
-                            stdin_data="")
-        except subprocess.TimeoutExpired:
-            return 124, f"the merge gave no answer in {MERGE_TIMEOUT_S:g} seconds"
-        except OSError as exc:
-            raise GitError(argv, f"could not run: {exc}") from None
-        said = "\n".join(part.strip() for part in (done.stdout or "", done.stderr or "")
-                         if part.strip())
-        return done.returncode, said
+        exit code and what git printed, or 124 for one that ran past its time limit."""
+        return gitreads.make_commit(self.root, "the merge", "merge", "--no-ff", "--no-edit",
+                                    "-m", message, tip, timeout_s=MERGE_TIMEOUT_S)
 
 
 __all__ = ["ACTION", "DONE", "QUESTION", "KEPT", "KEEP_BRANCH", "OK", "FAILED", "FOUND", "STARTED",

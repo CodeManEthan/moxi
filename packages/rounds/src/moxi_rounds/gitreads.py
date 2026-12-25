@@ -14,6 +14,7 @@ and how many files a commit tracks. It writes nothing.
 
 `remote` runs every git call of rounds that reaches a remote, and gives its answer
 whatever it was; `told`, `printed` and `entered` put that answer as its callers tell it.
+`make_commit` runs a merge or a commit.
 
 `Git.snapshot()` reads every branch head of the repo once, and gives a `Git` that answers
 `branch` from that read and every other question as `Git` does. Branch heads move, so a
@@ -125,6 +126,20 @@ def told(answer: core_git.Answer, verb: str) -> str:
     if answer.state == core_git.NOT_RUN:
         return f"git could not run: {answer.error}"
     return printed(answer)
+
+
+def make_commit(root: str | os.PathLike, what: str, *args: str,
+                timeout_s: float) -> tuple[int, str]:
+    """Run the git command `args`, one that makes a commit, in the repo or worktree at
+    `root`: git's own exit code and what it printed (`printed`). One that ran past
+    `timeout_s` gives 124 and says so of `what`, as in "the merge". Raises `GitError` when
+    git can't run."""
+    answer = Git(root).answer(*args, timeout_s=timeout_s)
+    if answer.state == core_git.TIMED_OUT:
+        return 124, f"{what} gave no answer in {timeout_s:g} seconds"
+    if answer.state == core_git.NOT_RUN:
+        raise GitError(["git", "-C", str(root), *args], f"could not run: {answer.error}")
+    return answer.code, printed(answer)
 
 
 def is_id(value: object) -> bool:
@@ -521,4 +536,4 @@ class Snapshots:
 
 
 __all__ = ["GIT_TIMEOUT_S", "PASSED_ENV", "GitError", "Git", "Snapshots", "entered",
-           "failure", "git_env", "is_id", "printed", "remote", "told"]
+           "failure", "git_env", "is_id", "make_commit", "printed", "remote", "told"]
