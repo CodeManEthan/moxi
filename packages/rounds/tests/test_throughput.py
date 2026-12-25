@@ -427,7 +427,7 @@ def test_a_raising_read_is_said_and_the_landers_step_goes_on(monkeypatch, capsys
     def check(self, now):
         raise RuntimeError("gh broke")
 
-    def run(repo, *, say, step):
+    def run(repo, *, say, step, teller=None):
         step(repo)
         step(repo)
 
