@@ -149,7 +149,7 @@ class History:
         for i, x in zip(SLOTS, slots):
             lines[i] = x
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text("\n".join(lines) + "\n")
+        f.write_text("\n".join(lines) + "\n", newline="\n")
 
     def write(self, f, who="s", rnd=random):
         old = self.parse(f.read_text()) if f.is_file() else None

@@ -96,7 +96,9 @@ def made_shallow(made_export, tmp_path_factory):
     """The same with a shallow clone, which has the newest commit and nothing before it."""
     top = tmp_path_factory.mktemp("shallow")
     shutil.copytree(made_export / "origin", top / "origin")
-    git(top, "clone", "-q", "--depth", "1", (top / "origin").as_uri(), "clone")
+    # This runs before `plain_git`, and git for Windows writes `\r\n` when told nothing.
+    git(top, "clone", "-q", "-c", "core.autocrlf=false", "--depth", "1",
+        (top / "origin").as_uri(), "clone")
     git(top / "clone", "remote", "set-url", "origin", "../origin")
     return top
 
