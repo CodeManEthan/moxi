@@ -841,6 +841,32 @@ def test_a_wildcard_a_scoped_install_adds_overrules_no_deny_that_stands(lo):
     assert decides("rm x") == "deny" and decides("ls") == "ask"
 
 
+def test_a_scoped_install_keeps_an_allow_that_an_item_outside_it_also_wrote(lo):
+    mine = {"cat *": "ask"}
+    have({"bash": mine})
+    items(lo, a=rule("allow", "ls"), b=rule("allow", "ls"))
+    ok(install.install())
+    have({"ba*": "ask", **permission()})
+    before = path().read_bytes()
+    out = install.install(Scope(item=("permissions", "a")))
+    ok(out)
+    assert states(out) == {("a", "ok")} and path().read_bytes() == before
+    install.install()
+    assert states(install.status()) == {("a", "blocked"), ("b", "blocked")}
+    assert permission() == {"ba*": "ask", "bash": mine}
+
+
+def test_an_ask_that_lifts_a_limit_of_another_items_is_written_and_the_limit_named(lo):
+    have({"bash": {"rm *": "deny"}})
+    items(lo, a=native('"ba*" = { "*" = "ask", "git *" = "deny" }'), b=rule(*PUSH))
+    out = install.install()
+    ok(out)
+    assert list(permission()) == ["ba*", "bash"] and decides("rm x") == "deny"
+    assert decides("git push") == "ask" and decides("git x") == "deny"
+    [note] = named(out)
+    assert '"git *": "deny" in ba*' in note and '"git push *": "ask" in bash' in note
+
+
 @pytest.mark.parametrize("one, other, meets", [
     ("git *", "git push *", True), ("git *", "git", True), ("git *", "gitk", False),
     ("*push*", "git *", True), ("g?t *", "git push", True), ("a*b", "b*a", False),
