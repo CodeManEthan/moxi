@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Which harnesses loadout writes for, and what each one takes, is now one table in its code,
+  and the folders come from the core's harness table. Every file, state and note stays as it
+  was.
 - Fixed: in OpenCode, which obeys the last rule that matches, an allow or ask could undo a
   deny written before it. loadout now places its rules so that the stricter of two rules
   for one command holds, yours or another item's; your own entries keep their order. Rules
