@@ -108,6 +108,7 @@ sentence, or a few, saying what is built or not built.
   copy them as heard, with the ask; they print marked typed.
 - If a ruling's sentence and the operator's words differ, or the words read two ways,
   ask which before recording or acting.
+- Show the operator the ruling as printed, with the level the work goes in at.
 
 ## Writing a question
 

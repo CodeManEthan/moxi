@@ -49,6 +49,22 @@
   queue file with a line that is no event, or one that can't be read, no longer takes the
   board down: that repo has no members and no notices on it, the failure is logged once,
   and the other repos' are there.
+- `moxi rounds rule` refuses a plain ruling of a round that has a stage not yet
+  commissioned and no kind for its work, with nothing written and exit 3, listing the
+  kinds configured; a script that records plain rulings by the command line may now be
+  refused, and adds `--build-kind KIND` to the first plain ruling of such a round (a later
+  one needs none once a kind stands). An answer to a question, a correction with
+  `--supersedes`, a ruling of an item and a standing ruling are never refused for it, nor
+  is a call of `ruling.rule` without `asks_kind`, the page or the connector. A plain
+  ruling, a correction of one and an answer to a question of a round with a kind and a
+  stage not yet commissioned print last the level the round's work goes in at
+  (`goes in at: normal (kind work, the round's kind); say another level to change it`),
+  which `Ruled.goes_in_at` holds. `level_asks` gains `has_uncommissioned`, `owes_kind`,
+  `kind_ruling` and `goes_in_at`, `kind_guards` gains `listed`, and `ruling` gains
+  `kinds_owed`. The command the page and the connector give a lead for the operator's
+  words on an item that is no question carries `--build-kind KIND` in such a round, with
+  the kinds listed under it, and so does the way out from correcting a taking back of a
+  plain ruling, on the page and at the command line.
 - The lander's turn is guarded: the config, the pass and the reads of the queue file after
   it. Any error but the test fence's is a failed pass at a step (`config`, `pass`,
   `read`, `merge`, `round`, `worktree`, or `ended` for a pass whose process died in it),
