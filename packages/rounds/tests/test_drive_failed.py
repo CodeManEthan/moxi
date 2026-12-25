@@ -346,15 +346,15 @@ def test_the_timers_sweep_keeps_the_count_of_a_round_only_the_self_start_drives(
     monkeypatch.setattr(driving, "lead_of", lambda name, *, settings: "lead-b")
     due.outcome[alone] = OSError(WORDS)
 
-    def call(start: bool) -> None:
+    def call(*, start: bool) -> None:
         clock[0] += 61
         driving._drive_due((), settings=own.load(), comms=comms, start=start)
 
     for _ in range(3):
         for start in (True, True, False):
-            call(start)
+            call(start=start)
     assert failed(alone)["count"] == 6 and len(told(comms)) == 1
 
     write_config(switches.format("false"))
-    call(False)
+    call(start=False)
     assert failed(alone) is None
