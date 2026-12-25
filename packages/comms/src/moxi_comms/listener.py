@@ -26,7 +26,8 @@ work there (it seeds the roster memory and replaces a gone adapter), takes no no
 answers None. The notes wait for the next prompt, which also tells what went wrong with
 the new adapter: a refusal leaves its own note, an adapter that can't be started is tried
 again by the prompt, and the listener itself leaves the note for `OFFLINE`, which nothing
-else would tell. One that bound, or was still binding when the wait ended, is not told of.
+else would tell. One it started here that bound, or was still binding when the wait ended,
+is not told of; on Windows, and when the daemon started it, the adapter's own note tells.
 A prompt leaves out the joins and leaves and nothing else.
 
 **comms' tools.** A session whose launch carries comms' MCP entry (the wrapper stamped
