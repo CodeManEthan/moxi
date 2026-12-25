@@ -369,11 +369,12 @@ def test_a_held_first_gather_answers_how_far_it_is_and_then_the_board_behind(
     assert waiting == {"mark": f"{board_.start}.0", "behind": False}
     # The rounds with no open build are read beside the held read of the open builds.
     assert reading["of"] == 3 and reading["done"] < 3
-    # What every row shares is read before any row; rows are drawn once a route asked.
+    # What every row shares is read before any row, and the rows made so far are there.
     assert set(so_far) == {"today", "waiting", "counted", "closed", "notices", "columns",
                            "rounds"}
-    assert so_far["rounds"] == []
     go.set()
+    held = {one.round for one in open_builds.read().builds}
+    assert held and not {one["name"] for one in so_far["rounds"]} & held
     first = board_.current()
     assert so_far["waiting"] == first["waiting"] and so_far["counted"] == first["counted"]
     assert so_far["closed"] == first["closed"] and so_far["notices"] == first["notices"]
@@ -488,6 +489,7 @@ def test_an_asker_while_the_new_board_is_marked_never_gets_the_old_one_as_presen
 def test_a_change_made_while_a_gather_runs_is_in_the_first_answer_not_behind(
         kit, monkeypatch):
     monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 30.0)
+    monkeypatch.setattr(ph, "FIRST_ROWS_AFTER_S", 30.0)
     board_ = ph.Board(clock=Clock())
     board_.current()
     ask(OTHER)
@@ -533,6 +535,7 @@ def test_files_that_change_during_every_gather_give_each_finished_board(
 
 def test_requests_past_the_waiting_cap_are_answered_at_once(kit, monkeypatch):
     monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 30.0)
+    monkeypatch.setattr(ph, "FIRST_ROWS_AFTER_S", 30.0)
     board_ = ph.Board(clock=Clock())
     monkeypatch.setattr(ph, "BOARD", board_)
     started, go = _held(monkeypatch)
@@ -575,6 +578,7 @@ def test_a_gather_that_raises_gives_each_waiting_asker_error_and_the_next_gather
 
     monkeypatch.setattr(board_, "_gather", gather)
     monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 30.0)
+    monkeypatch.setattr(ph, "FIRST_ROWS_AFTER_S", 30.0)
 
     async def run():
         tasks = [asyncio.ensure_future(board_.answer()) for _ in range(2)]
@@ -643,6 +647,7 @@ def test_a_refusal_raised_in_a_failed_gather_s_handling_reaches_its_waiter(
 def test_a_refusal_in_taking_the_next_gather_s_token_reaches_its_waiter(
         kit, monkeypatch):
     monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 30.0)
+    monkeypatch.setattr(ph, "FIRST_ROWS_AFTER_S", 30.0)
     board_ = ph.Board(clock=Clock())
     started, go = _held(monkeypatch)
     first, _first_got = _asked(board_)

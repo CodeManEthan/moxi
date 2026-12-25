@@ -876,7 +876,7 @@ def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
              "version": None if version is None else version.n,
              "step": None if step is None else dict(step), "counts": dict(counts),
              "stalls": [dict(one) for one in stalls],
-             "on_hold": [{**one, "said": held_marks.said(one)} for one in on_hold],
+             "on_hold": _on_hold(on_hold),
              "lead": part_.lead, "group": group(part_, found, items),
              "phrase": phrase(part_, found, items), "mine": items.count,
              "last_at": last_at(part_), "lines": made_lines, "folds": folds,
@@ -885,6 +885,46 @@ def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
              "versions": [{"n": one.n, "at": one.at} for one in state.versions]}
     value["rev"] = rev(value)
     return value
+
+
+def line_builds(part_: Part, value: Mapping) -> tuple[str | None, ...]:
+    """The id of each line's stage's current build, for the lines of `value`
+    (`round_value`) in their order; None for a stage with no build."""
+    found = []
+    for line in value["lines"]:
+        one = None if line["stage"] is None else builds.current(part_.state, line["stage"])
+        found.append(None if one is None else workers.build_id(part_.state, one))
+    return tuple(found)
+
+
+def handed(value: Mapping, was: Sequence[Mapping], line_builds_: Sequence[str | None],
+           columns_: Sequence[Mapping], *, counts: Mapping, stalls: Sequence[Mapping],
+           on_hold: Sequence[Mapping], known: workers.Workers) -> Mapping:
+    """`value`, a round as `round_value` made it under the columns `was`, as it makes it
+    under `columns_` with these `counts`, `stalls` and `on_hold` and the workers `known`,
+    without the round's log: `was` holds a column for each step of the round's own, so
+    a column it lacks has no cell of this round; `line_builds_` is what `line_builds`
+    gives of it. `value` itself when nothing differs."""
+    at = {(one["part"], one["id"]): place for place, one in enumerate(was)}
+    places = [at.get((one["part"], one["id"])) for one in columns_]
+    made = {**value, "counts": dict(counts), "stalls": [dict(one) for one in stalls],
+            "on_hold": _on_hold(on_hold),
+            "lines": [{**line,
+                       "cells": [None if place is None else line["cells"][place]
+                                 for place in places],
+                       "workers": known.of(value["name"], build),
+                       "started_in": known.started_in(value["name"], build)}
+                      for line, build in zip(value["lines"], line_builds_, strict=True)]}
+    if made == value:
+        return value
+    del made["rev"]
+    made["rev"] = rev(made)
+    return made
+
+
+def _on_hold(on_hold: Sequence[Mapping]) -> list[dict]:
+    """The parked stages, each with what parks it in the words the list says it in."""
+    return [{**one, "said": held_marks.said(one)} for one in on_hold]
 
 
 def ordered(values: Iterable[Mapping]) -> list[Mapping]:

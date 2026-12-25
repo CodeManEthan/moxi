@@ -16,9 +16,12 @@ appended during the making reads as changed at the next look. What reaches a lis
 - each answer that touches no file: a project's home or root by the projects list
   (`HOME`, `ROOT`), whether another round is closed (`CLOSED`), what git answered
   (`GIT`), a module's settings (`MODULE`) and which timers a key switches (`TIMERS`);
-- what the gather hands a row: its open builds as they were read (`BUILDS`), its
-  operator's items (`ITEMS`), what the listing gives it (`LISTED`), the board's
-  columns (`COLUMNS`) and each build's workers it asked for (`WORKERS`).
+- what the gather hands a row's making: its open builds as they were read (`BUILDS`)
+  and its operator's items (`ITEMS`).
+
+What needs every row is on no list: the board's columns, each build's workers and what
+the listing gives a round are laid over the finished row in each gather, with no log
+read (`Row.handed`).
 
 A block inside another hands its list to the outer one as it ends. Outside any block
 nothing is recorded and every call here costs one context look.
@@ -36,11 +39,13 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import dataclasses
 import os
 import sys
 import threading
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 #: A file opened or looked for: its absolute path, `(size, mtime_ns)` or None.
@@ -65,19 +70,12 @@ TIMERS = "timers"
 BUILDS = "builds"
 #: The round's operator's items as what waits gives them.
 ITEMS = "items"
-#: The round's counts, stalls and holds as the listing gives them.
-LISTED = "listed"
-#: The board's columns.
-COLUMNS = "columns"
-#: A build's workers and where it was started: `(round, build)`.
-WORKERS = "workers"
 
 #: The kinds asked again only on a git pass.
 GIT_KINDS = frozenset({GIT, MODULE, TIMERS})
-#: The kinds the gather hands a row after every row is made.
-HANDED_KINDS = frozenset({ITEMS, LISTED, COLUMNS, WORKERS})
 
 Answer = tuple[str, Any, Any]
+_NONE: Mapping = MappingProxyType({})
 
 
 class Recorder:
@@ -241,33 +239,24 @@ def _audit(event: str, args: tuple) -> None:
 class Asked:
     """Each kind of answer as it stands now, each key asked once: the files, folders,
     homes and roots, closed rounds (`on_closed`), the open builds the gather read
-    (`builds`, by round and stage) and, on a git pass (`git_pass`), git, the modules'
-    settings and the timers. The handed kinds are set with `hand_over` once the gather
-    has them."""
+    (`builds`, by round and stage), the operator's items (`items`, by round) and, on a
+    git pass (`git_pass`), git, the modules' settings and the timers."""
 
     def __init__(self, *, settings: Any, on_closed: Callable[[str], bool],
-                 builds: Mapping[str, Mapping[str, Any]], git_pass: bool) -> None:
+                 builds: Mapping[str, Mapping[str, Any]], items: Callable[[str], Any],
+                 git_pass: bool) -> None:
         self.settings = settings
         self.on_closed = on_closed
         self.builds = builds
+        self.items = items
         self.git_pass = git_pass
         self.memo: dict[tuple[str, Any], Any] = {}
         self.lock = threading.Lock()
-        self.items: Callable[[str], Any] | None = None
-        self.listed: Callable[[str], Any] | None = None
-        self.columns: Any = None
-        self.known: Any = None
 
-    def hand_over(self, *, items: Callable[[str], Any], listed: Callable[[str], Any],
-                  columns: Any, known: Any) -> None:
-        self.items, self.listed, self.columns, self.known = items, listed, columns, known
-
-    def holds(self, answers: Iterable[Answer], *, handed: bool = False) -> bool:
-        """Whether every answer of `answers` is as it was: of the handed kinds only
-        with `handed`, of the git kinds only on a git pass."""
+    def holds(self, answers: Iterable[Answer]) -> bool:
+        """Whether every answer of `answers` is as it was, the git kinds asked only on a
+        git pass."""
         for kind, key, value in answers:
-            if kind in HANDED_KINDS and not handed:
-                continue
             if kind in GIT_KINDS and not self.git_pass:
                 continue
             if self.now(kind, key) != value:
@@ -282,13 +271,6 @@ class Asked:
             return builds_data(self.builds.get(key, {}))
         if kind == ITEMS:
             return self.items(key)
-        if kind == LISTED:
-            return frozen(self.listed(key))
-        if kind == COLUMNS:
-            return frozen(self.columns)
-        if kind == WORKERS:
-            name, build = key
-            return (self.known.of(name, build), self.known.started_in(name, build))
         with self.lock:
             if (kind, key) in self.memo:
                 return self.memo[(kind, key)]
@@ -325,12 +307,8 @@ def builds_data(by_stage: Mapping[str, Any]) -> tuple:
     return tuple(sorted((stage, _frozen(one.data())) for stage, one in by_stage.items()))
 
 
-def frozen(value: Any) -> Any:
-    """`value` with its mappings and lists made tuples, so two can be compared."""
-    return _frozen(value)
-
-
 def _frozen(value: Any) -> Any:
+    """`value` with its mappings and lists made tuples, so two can be compared."""
     if isinstance(value, Mapping):
         return tuple(sorted((str(key), _frozen(one)) for key, one in value.items()))
     if isinstance(value, (list, tuple)):
@@ -377,15 +355,18 @@ def git_answer(root: str, args: tuple[str, ...], stdin: Any) -> Any:
 @dataclass(frozen=True)
 class Row:
     """One open round's row as the board keeps it, with no log or fold of it: the
-    answers its making used; its `value` as the board shows it (`board.round_value`);
-    its flow's `steps`, for the board's columns; its history cut to what the workers
-    read (`claims`, `workers.READS`); its strip entries (`acts`,
+    answers its making used; its `value` as the board shows it (`board.round_value`),
+    with the `columns` it is laid under and each line's build (`builds`,
+    `board.line_builds`); its flow's `steps`, for the board's columns; its history cut to
+    what the workers read (`claims`, `workers.READS`); its strip entries (`acts`,
     `board.strip_entries`); its `work` (`session_work.of_part`); what was read of its
     open builds (`seen`); what the name read needs of it (`facts`, `by_name.facts`)."""
 
     name: str
     answers: tuple[Answer, ...]
     value: Mapping
+    columns: Sequence[Mapping]
+    builds: tuple[str | None, ...]
     steps: tuple
     claims: tuple
     acts: tuple
@@ -393,87 +374,32 @@ class Row:
     seen: Mapping
     facts: Any = None
 
-
-class Workers:
-    """`known`'s answers, each recorded as the row asks it (`WORKERS`)."""
-
-    def __init__(self, known: Any) -> None:
-        self.known = known
-
-    def _asked(self, name: str, build: str | None) -> None:
-        record(WORKERS, (name, build),
-               (self.known.of(name, build), self.known.started_in(name, build)))
-
-    def of(self, name: str, build: str | None) -> list[dict]:
-        self._asked(name, build)
-        return self.known.of(name, build)
-
-    def started_in(self, name: str, build: str | None) -> dict | None:
-        self._asked(name, build)
-        return self.known.started_in(name, build)
-
-
-class Made:
-    """A round's part made under its own recording, waiting for what the gather hands
-    every row (`row`). It holds the round's fold until then."""
-
-    def __init__(self, part: Any, recorder: Recorder, *, work: Any, acts: tuple,
-                 facts: Any = None) -> None:
-        self.part = part
-        self.recorder = recorder
-        self.work = work
-        self.acts = acts
-        self.facts = facts
-        self.steps = tuple(part.state.steps)
-        from . import workers
-
-        self.claims = tuple(one for one in part.state.history
-                            if one.get("type") in workers.READS)
-
-    def draft(self, columns: Any, items: Any, known: Any) -> Mapping:
-        """The row's value as the first rows show it before every row is read: drawn
-        with the columns and workers of the rows read so far and no counts, stalls or
-        holds of the listing, and recorded on no list."""
+    def handed(self, columns: Sequence[Mapping], known: Any, *, counts: Mapping = _NONE,
+               stalls: Sequence[Mapping] = (), on_hold: Sequence[Mapping] = ()) -> Row:
+        """The row with what needs every row laid over it (`board.handed`): the board's
+        columns, the builds' workers and what the listing gives the round. This row
+        itself when that changes nothing, since the records are kept under the row."""
         from . import board
 
-        token = _CURRENT.set(None)
-        try:
-            return board.round_value(
-                self.part, columns, items, step=board.step_of(self.part), counts={},
-                stalls=(), on_hold=(), known=known)
-        finally:
-            _CURRENT.reset(token)
-
-    def row(self, columns: Any, items: Any, listed: Any, known: Any) -> Row:
-        """The row, `board.round_value` made with what the gather hands it, each handed
-        answer on its list."""
-        from . import board
-
-        counts, stalls, on_hold = listed
-        token = _CURRENT.set(self.recorder)
-        try:
-            record(COLUMNS, None, frozen(columns))
-            record(ITEMS, self.part.name, items)
-            record(LISTED, self.part.name, frozen(listed))
-            value = board.round_value(
-                self.part, columns, items, step=board.step_of(self.part), counts=counts,
-                stalls=stalls, on_hold=on_hold, known=Workers(known))
-        finally:
-            _CURRENT.reset(token)
-        return Row(self.part.name, self.recorder.answers(), value, self.steps,
-                   self.claims, self.acts, self.work, self.part.seen, self.facts)
+        value = board.handed(self.value, self.columns, self.builds, columns,
+                             counts=counts, stalls=stalls, on_hold=on_hold, known=known)
+        if value is self.value:
+            return self
+        return dataclasses.replace(self, value=value, columns=columns)
 
 
 def make(name: str, part: Callable[[Callable[[str], bool]], Any], *,
-         on_closed: Callable[[str], bool], read: Mapping, config_file: str | os.PathLike,
-         config_stat: tuple[int, int] | None) -> Made:
-    """The round `name`'s row up to what the gather hands it, made under a recording of
-    its own: its part as `part(on_closed)` makes it, with `read` the gather's reading
-    of its open builds (`BUILDS`), its work, its strip entries and its facts for the name
-    read (`by_name.facts`). Each question whether
-    another round is closed is recorded (`CLOSED`), and the config file at the stat its
-    settings were read at. Raises what making the part raises."""
-    from . import board, by_name, session_work
+         on_closed: Callable[[str], bool], read: Mapping, items: Any,
+         config_file: str | os.PathLike, config_stat: tuple[int, int] | None) -> Row:
+    """The round `name`'s row, made under a recording of its own and holding nothing of
+    its part once made: its part as `part(on_closed)` makes it, with `read` the gather's
+    reading of its open builds (`BUILDS`) and `items` its operator's items (`ITEMS`); its
+    value under the columns of its own steps, with no workers and nothing of the listing
+    until `Row.handed`; its work, its strip entries and its facts for the name read
+    (`by_name.facts`). Each question whether another round is closed is recorded
+    (`CLOSED`), and the config file at the stat its settings were read at. Raises what
+    making the part raises."""
+    from . import board, by_name, session_work, workers
 
     def asked(other: str) -> bool:
         found = bool(on_closed(other))
@@ -483,11 +409,18 @@ def make(name: str, part: Callable[[Callable[[str], bool]], Any], *,
     with recording() as made:
         record(FILE, os.path.abspath(config_file), config_stat)
         record(BUILDS, name, builds_data(read))
-        made_part = part(asked)
-        work = session_work.of_part(made_part)
-        acts = tuple(board.strip_entries(made_part))
-        facts = by_name.facts(made_part)
-    return Made(made_part, made, work=work, acts=acts, facts=facts)
+        record(ITEMS, name, items)
+        found = part(asked)
+        columns = board.columns([found.state.steps])
+        value = board.round_value(found, columns, items, step=board.step_of(found),
+                                  counts={}, known=workers.read({}))
+        work = session_work.of_part(found)
+        acts = tuple(board.strip_entries(found))
+        facts = by_name.facts(found)
+    return Row(name, made.answers(), value, columns, board.line_builds(found, value),
+               tuple(found.state.steps),
+               tuple(one for one in found.state.history if one.get("type") in workers.READS),
+               acts, work, found.seen, facts)
 
 
 __all__ = [
@@ -495,28 +428,21 @@ __all__ = [
     "Asked",
     "BUILDS",
     "CLOSED",
-    "COLUMNS",
     "DIR",
     "FILE",
     "GIT",
     "GIT_KINDS",
-    "HANDED_KINDS",
     "HOME",
     "IS_DIR",
     "ITEMS",
-    "LISTED",
     "MODULE",
-    "Made",
     "ROOT",
     "Recorder",
     "Row",
     "TIMERS",
-    "WORKERS",
-    "Workers",
     "builds_data",
     "current",
     "file",
-    "frozen",
     "git_answer",
     "hand",
     "home_answer",

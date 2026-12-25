@@ -364,6 +364,40 @@ def test_no_fold_of_a_log_is_alive_after_a_gather(kit, monkeypatch):
     assert [one for one in folds if one() is not None] == []
 
 
+def test_a_gather_lets_go_of_each_round_s_fold_once_its_row_is_made(kit, monkeypatch):
+    """When every row is made, no open round's fold is alive any more, a cited one's
+    neither, and its citations read its log no second time."""
+    folds: list[tuple[str, weakref.ref]] = []
+    reads: list[str] = []
+    alive: list[str] = []
+    real_fold, real_read, real_strip = states.fold, log.read_round, ph.Board._strip_closed
+
+    def read(path):
+        reads.append(Path(path).parent.name)
+        return real_read(path)
+
+    def fold(events):
+        events = list(events)
+        found = real_fold(events)
+        if events and events[0]["type"] == log.OPENED:
+            folds.append((events[0]["at"], weakref.ref(found)))
+        return found
+
+    def strip(self, *args):
+        gc.collect()
+        alive.extend(at for at, one in folds if one() is not None)
+        return real_strip(self, *args)
+
+    monkeypatch.setattr(states, "fold", fold)
+    monkeypatch.setattr(log, "read_round", read)
+    monkeypatch.setattr(ph.Board, "_strip_closed", strip)
+    value = ph.Board(clock=Clock()).current()
+    assert len(value["rounds"]) > 3 and len(folds) >= len(value["rounds"])
+    assert alive == []
+    slugs = [one["slug"] for one in value["rounds"]]
+    assert sorted(name for name in reads if name in slugs) == sorted(slugs)
+
+
 def test_the_records_keep_eight_rounds_closed_ones_too_each_for_a_minute(kit, monkeypatch):
     clock = Clock()
     board_ = ph.Board(clock=clock)
@@ -520,6 +554,59 @@ def _so_far(board_: ph.Board, size: int) -> dict:
             return answer
         time.sleep(0.05)
     raise AssertionError(f"the first rows never held {size}: {answer}")
+
+
+def test_each_asker_gets_the_first_rows_as_soon_as_there_are_some(kit, monkeypatch):
+    """While no board is whole, an ask is answered once a row is made and not at the end
+    of its wait: askers that came before any row, and one that comes after; none sooner
+    than the least wait, so a page that asks again at once is slowed."""
+    monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 30.0)
+    monkeypatch.setattr(ph, "FIRST_ROWS_AFTER_S", 0.3, raising=False)
+    rows_go, builds_go = threading.Event(), threading.Event()
+    real_make, real_read = ph._make, open_builds.read
+
+    def make(name, *args, **kwargs):
+        rows_go.wait(20)
+        return real_make(name, *args, **kwargs)
+
+    def read(*args, **kwargs):
+        builds_go.wait(20)
+        return real_read(*args, **kwargs)
+
+    monkeypatch.setattr(ph, "_make", make)
+    monkeypatch.setattr(open_builds, "read", read)
+    board_ = ph.Board(clock=Clock())
+
+    async def run():
+        asked = [asyncio.ensure_future(board_.answer()) for _ in range(3)]
+        await asyncio.sleep(0.6)
+        early = [one.done() for one in asked]
+        rows_go.set()
+        first = await asyncio.wait_for(asyncio.gather(*asked), 10)
+        begun = time.monotonic()
+        later = await asyncio.wait_for(board_.answer(), 10)
+        return early, first, later, time.monotonic() - begun
+
+    try:
+        early, first, later, took = asyncio.run(run())
+        assert board_.value is None
+    finally:
+        rows_go.set()
+        builds_go.set()
+    assert early == [False] * 3
+    for answer in (*first, later):
+        assert answer["reading"] is not None and "rounds" not in answer
+        assert answer["so_far"]["rounds"]
+    assert took >= 0.29
+    assert board_.row_waiters == []
+    board_.current()
+
+
+def test_a_board_whole_within_the_least_wait_is_given_whole(kit, monkeypatch):
+    monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 60.0)
+    monkeypatch.setattr(ph, "FIRST_ROWS_AFTER_S", 60.0)
+    answer = asyncio.run(ph.Board(clock=Clock()).answer())
+    assert answer["reading"] is None and answer["rounds"] and "so_far" not in answer
 
 
 def test_the_first_gather_gives_rows_while_a_slow_round_is_held_the_operator_s_first(

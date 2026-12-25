@@ -1185,6 +1185,38 @@ def test_a_round_serves_its_parked_stages_with_what_parks_each(kit):
         ("B2", "level", "level parked, kind backlog, reason later work")]
 
 
+def test_a_round_s_value_is_handed_what_needs_every_round_without_its_log(kit):
+    """`handed` lays other columns, workers, counts, stalls and holds over a value as
+    `round_value` makes it with them, and gives the value itself when nothing differs."""
+    round_dir = kit()
+    verified(round_dir, stage("B1"), stage("B2"))
+    commission(round_dir, "B1")
+    append(round_dir, "hold.marked", stage="B2", state="held", record="comms:9")
+    append(round_dir, "build.claimed", stage="B1", build="0123456789abcdef", role="build",
+           harness="claude", session="s-1", act="a-1")
+    made = part()
+    own = board.columns([made.state.steps])
+    wide = board.columns([made.state.steps,
+                          [{"step": "their-own-step", "kind": "user", "command": "x"}]])
+    known = workers.read({made.name: made.state.history})
+    listed = {"counts": {"open": 2}, "stalls": [{"stage": "B1", "days": 3}],
+              "on_hold": [{"stage": "B2", **on_hold.of(made.state, None, "B2").data()}]}
+    bare = board.round_value(made, own, board.Items(), step=None, counts={},
+                             known=workers.read({}))
+    builds_ = board.line_builds(made, bare)
+    assert "0123456789abcdef" in builds_ and None in builds_
+
+    given = board.handed(bare, own, builds_, wide, known=known, **listed)
+    assert given == board.round_value(made, wide, board.Items(), step=None, known=known,
+                                      **listed)
+    assert any(line["workers"] for line in given["lines"])
+    again = board.handed(given, wide, builds_, wide, known=known, **listed)
+    assert again is given
+    # Back under its own columns with nothing handed it is the value it was made as.
+    assert board.handed(given, wide, builds_, own, known=workers.read({}), counts={},
+                        stalls=(), on_hold=()) == bare
+
+
 def test_a_fix_round_with_no_design_serves_when_it_opened_and_no_versions(kit):
     kit("fix")
     made = part()

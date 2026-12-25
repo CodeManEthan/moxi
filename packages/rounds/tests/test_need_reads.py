@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import design_kit
 import pytest
 
-from moxi_rounds import (api, folders, freezing, log, needs, notice_timer, numbers,
+from moxi_rounds import (answering, api, folders, freezing, log, needs, notice_timer, numbers,
                          opening, pagehandlers, ruling, step_workers)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
@@ -254,6 +254,37 @@ def test_a_block_resolves_the_needed_project_home_once(planned, monkeypatch):
     assert calls == ["proj-a", "proj-a"]
     assert needs.read(f"{OTHER}:B1") == needs.WAITING
     assert calls == ["proj-a", "proj-a", "proj-a"]
+
+
+def test_a_fold_let_go_leaves_what_a_need_and_a_citation_read(repo, tmp_path,
+                                                              monkeypatch):
+    """What a citation reads of a round is what its whole fold gives, and stays with the
+    need's reading once the fold is let go; the fold itself is read again."""
+    where = needed_round(tmp_path, 1)
+    append(where, "question.asked", {"id": "Q1", "text": "Which?", "from": "lead",
+                                     "blocks": "all", "state": "open",
+                                     "options": {"a": "the first", "b": "the second"},
+                                     "asked_by": "scout", "asked_at": "2026-01-01T00:00:00Z"})
+    append(where, "ruling.recorded", {"id": "C9", "text": "the second", "rules": "Q1",
+                                      "chose": "b", "kind": "answer", "record": "comms:1"})
+    path = log.round_log(where)
+    whole = states.fold(log.read_round(path))
+    count = []
+    real = log.read_round
+    monkeypatch.setattr(log, "read_round", lambda one: count.append(one) or real(one))
+    with needs.reading():
+        needs.round_state(path)
+        needs.let_go(path)
+        needs.let_go(path)
+        cited = needs.cited(path)
+        assert needs._needed(path).status == whole.status
+        assert len(count) == 1
+        needs.round_state(path)
+        assert len(count) == 2
+    assert list(cited.rulings) == list(whole.rulings) and cited.rulings
+    assert [answering.of(one, cited) for one in cited.rulings] == [
+        answering.of(one, whole) for one in whole.rulings]
+    assert answering.of(cited.rulings[-1], cited)["line"] == "the second"
 
 
 def test_a_block_inside_another_shares_the_outer_one_s_reads(planned, reads):

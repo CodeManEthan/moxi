@@ -30,7 +30,9 @@ so a file that changed is read again: the fold of each round's log a reader asks
 through `round_state` (a need, a ruling of another round a trace row cites, whether a
 round is closed, a round shown), the fold of each project's own log (`project_state`),
 shared by every round of the project, and the index's summary of each log
-(`kept_summary`). A read that fails is not kept. What the block gives is shared by its
+(`kept_summary`). A fold takes several times its log's size, so a walk that goes through
+many rounds whole lets go of each one's once done with it (`let_go`); what a need or a
+citation reads of that round (`cited`) stays. A read that fails is not kept. What the block gives is shared by its
 readers, and none of them changes it. Several threads handed one block read each file
 once between them: one reads it while the others wait for what it read.
 """
@@ -45,12 +47,15 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import ending, folders, kept_rows, log, questions, write
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, NoLog, NoRound, RoundsError, Unmet
+
+if TYPE_CHECKING:
+    from . import answering
 
 #: A need: the round, `<project>/<slug>`, and the stage of it, `B<n>`.
 NEED = re.compile(r"(?P<name>[^\s/:]+/[a-z0-9-]+):(?P<stage>B[1-9][0-9]*)")
@@ -115,11 +120,12 @@ Stamp = tuple[int, int, int]
 class _Block:
     """What one `reading()` block keeps, each entry by its key with the stamp of the file
     it was read from and the answers its read used (`kept_rows.recorded`): `needed`,
-    what each needed round's log said; `folds`, each log's
-    fold; `summaries`, the index's summary of each log. `lock` guards the dicts, and each
+    what each needed round's log said; `cited`, what a citation reads of each cited
+    round; `folds`, each log's fold; `summaries`, the index's summary of each log. `lock` guards the dicts, and each
     key's own lock (`locks`) is held while that key is read, so one thread reads it."""
 
     needed: dict[Path, tuple[Stamp, Needed, tuple]] = field(default_factory=dict)
+    cited: dict[Path, tuple[Stamp, answering.Cited, tuple]] = field(default_factory=dict)
     folds: dict[tuple[str, Path], tuple[Stamp, states.State, tuple]] = field(
         default_factory=dict)
     summaries: dict[tuple, tuple[Stamp, Any, tuple]] = field(default_factory=dict)
@@ -167,6 +173,7 @@ def reading() -> Iterator[None]:
         # A context copied inside the block may outlive it: what it read goes now.
         with block.lock:
             block.needed.clear()
+            block.cited.clear()
             block.folds.clear()
             block.summaries.clear()
             block.locks.clear()
@@ -262,6 +269,39 @@ def project_state(path: Path) -> states.State:
         return states.fold(log.read(path))
     return _once(block, block.folds, ("project", Path(path)), Path(path),
                  lambda: states.fold(log.read(path)))
+
+
+def cited(path: Path) -> answering.Cited:
+    """What a round that cites rulings of the round whose log is `path` reads of it:
+    inside `reading()` the block's while the log is unchanged, also once the fold was let
+    go (`let_go`), else read and folded now. Raises as `log.read_round` does."""
+    # The answering module reads through the write path, which reaches this one: it is
+    # loaded when a citation is first read.
+    from . import answering
+
+    block = _READS.get()
+    if block is None:
+        return answering.cited(round_state(path))
+    return _once(block, block.cited, Path(path), Path(path),
+                 lambda: answering.cited(round_state(path)))
+
+
+def let_go(path: Path) -> None:
+    """Let go of the fold the block keeps of the round's log `path`, once the walk that
+    goes through that round whole is done with it, so the walk doesn't hold every round
+    at once. What a need and a citation read of the round is taken from the fold first
+    and stays; whoever asks for the fold itself later reads the log again. Nothing
+    outside a block, or when the block keeps no fold of it."""
+    block, key = _READS.get(), ("round", Path(path))
+    if block is None or key not in block.folds:
+        return
+    try:
+        _needed(Path(path))
+        cited(path)
+    except RoundsError:  # written since and not readable now: its next reader says so
+        pass
+    with block.lock:
+        block.folds.pop(key, None)
 
 
 def kept_summary(key: tuple, path: Path, read: Callable[[], Any]):
@@ -432,5 +472,6 @@ def add(target: str, stage_id: str, text: str, *, by: str, settings=None,
 
 __all__ = ["NEED", "UNFINISHED", "FINISHED", "WAITING", "GONE", "WAIT_KIND", "GONE_KIND",
            "Needed", "Needing", "Reader",
-           "add", "handed", "home", "in_block", "is_need", "kept_summary", "parse", "project_state",
+           "add", "cited", "handed", "home", "in_block", "is_need", "kept_summary", "let_go",
+           "parse", "project_state",
            "read", "reading", "round_state", "split", "unmet", "waits"]

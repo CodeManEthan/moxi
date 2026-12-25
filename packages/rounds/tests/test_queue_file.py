@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import logging
+import tracemalloc
 
 import pytest
 
@@ -206,3 +207,22 @@ def test_a_board_keeps_no_queue_file_open_for_a_repo_with_no_open_build(two_queu
     assert sorted(board_.queues) == [str(queue_file.queue_file(REPO))]
     assert str(queue_file.queue_file(OTHER)) not in {
         key if isinstance(key, str) else key[0] for key in queue_file._kept_open}
+
+
+def test_the_short_form_never_holds_every_whole_event_at_once():
+    """What the short form leaves out goes as each line is parsed: reading a file takes
+    little more memory at its most than its short events."""
+    path = queue_file.queue_file(REPO)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    line = json.dumps({"event": queue_file.RUN, "at": "2026-01-01T00:00:00Z",
+                       "workflows": [{"name": f"job {n}", "url": "u" * 90}
+                                     for n in range(200)]})
+    path.write_text((line + "\n") * 200, encoding="utf-8")
+    tracemalloc.start()
+    try:
+        with queue_file.kept(REPO, short=True):
+            assert len(queue_file.read(REPO, short=True).events) == 200
+            peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < path.stat().st_size / 4
