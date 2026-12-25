@@ -78,12 +78,13 @@ out of the harness. This package is turns' whole public API, the announcement's
     names = turns.mcp_server_names(harness, *, cwd, env)
                               # {server name: module}: each MCP server a launch of harness
                               # registers through the additions; asks as the doctor does
-    p = turns.start_plan(harness, env=None, *, kept_chars=None)
+    p = turns.start_plan(harness, env=None, *, kept_chars=None, off=())
                               # StartPlan(harness, total, limit, ceiling, entries,
                               # skipped): the start list as a session would get it, each
                               # StartEntry(name, kind, share, size, kept_chars) with its
                               # nominal share, kept_chars {entry: length} of the kept
                               # text its caller says an entry answers taken off first;
+                              # the entries `off` names take no share and are skipped;
                               # runs no listener
     turns.KeptText(text)      # a start row's answer the start keeps whole: its length
                               # comes off the total first, cut only when kept texts

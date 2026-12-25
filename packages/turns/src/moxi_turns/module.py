@@ -25,7 +25,7 @@ read-only.
 #: Interface 14 adds `PutIn.sessions`, how many sessions a terminal host's terminal holds
 #: open, said by `Session.put_in` with no text.
 #: Interface 15 adds `START_TEXT_OFF_ENV`, the per-launch list of start-list entries whose
-#: text a session goes without, and its reader `start_text_off`.
+#: text a session goes without, its reader `start_text_off`, and `start_plan`'s `off`.
 INTERFACES = frozenset({
     2,
     3,

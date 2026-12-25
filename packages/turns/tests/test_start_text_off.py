@@ -125,3 +125,38 @@ def test_an_endpoint_reads_the_stamp_of_its_session_at_every_start(make_endpoint
     ep, _ = make_endpoint(registry=reg, env=dict(os.environ, **{OFF_ENV: '["comms"]'}))
     assert [ep.ready(source, "s-1") for source in SOURCES] == ["cache context"] * 4
     assert [c[3] for c in listener_targets.CALLS if c[0] == "comms"] == list(SOURCES)
+
+
+# -- the start plan ------------------------------------------------------------------------
+
+@pytest.fixture
+def listed(monkeypatch, turns_env):
+    """Three modules with a start row, the last one not on the computer's start list."""
+    from conftest import write_config
+    from moxi import modules
+
+    held = [Entry("comms", "listener_targets:comms"), Entry("memory", "listener_targets:cache"),
+            Entry("notes", "listener_targets:cache")]
+    monkeypatch.setattr(modules, "extensions", lambda group: held)
+    monkeypatch.setattr(modules, "present", lambda name: name in {e.name for e in held})
+    write_config(turns_env, '[start]\norder = ["comms", "memory", "gone"]\nlimit_chars = 1000\n')
+
+
+def test_the_plan_skips_the_entries_its_caller_names_and_shares_their_room(listed):
+    got = turns.start_plan("claude", off=["comms", "gone", "notes", "never"])
+    assert got.entries == (turns.StartEntry("memory", "listener", 1000),)
+    assert got.skipped == (("gone", "not installed"), ("comms", "off for this launch"),
+                           ("notes", "registers a start row but is not on start.order"))
+    # A kept length given for an entry that is off takes no room either.
+    assert turns.start_plan("claude", off=["comms"], kept_chars={"comms": 400}).entries \
+        == got.entries
+    assert turns.start_plan("claude", off=["comms", "memory"]).entries == ()
+    assert listener_targets.CALLS == []
+
+
+def test_the_plan_never_reads_the_stamp_of_the_session_it_is_asked_in(listed, monkeypatch):
+    plain = turns.start_plan("claude")
+    assert [e.name for e in plain.entries] == ["comms", "memory"]
+    monkeypatch.setenv(OFF_ENV, '["comms", "memory"]')
+    assert turns.start_plan("claude") == plain
+    assert turns.start_plan("claude", dict(os.environ)) == plain
