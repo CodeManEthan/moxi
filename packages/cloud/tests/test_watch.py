@@ -1151,6 +1151,68 @@ def test_a_work_tree_made_again_keeps_both_notes(tmp_path, clock, seen_gone, sav
         "the first helper's", "the second helper's"]
 
 
+def test_a_clone_made_anew_between_two_looks_is_a_new_one_and_what_was_lost_is_named(
+        tmp_path, clock, said):
+    bare, clone = export(tmp_path)
+    write(clone, "one.md")
+    away(bare)
+    first = row(passes(clone), clone)["id"]
+    back(bare)
+    shutil.move(clone, tmp_path / "gone")
+    git("clone", "-q", str(bare), str(clone), cwd=tmp_path)
+    write(clone, "two.md")
+    state = passes(clone)
+    assert row(state, clone)["id"] != first and state["retired"][first]["lost"]
+    assert on_remote(bare) == {"notes/a.md", "notes/two.md"}
+    warns, lines = said()
+    assert warns == "warn" and any("what was not pushed: notes/one.md" in line
+                                   for line in lines)
+
+
+def test_a_state_of_an_older_form_is_read_as_a_lost_one(tmp_path):
+    bare, clone = export(tmp_path)
+    write(clone, "one.md")
+    state = passes(clone)
+    branch_id = row(state, clone)["id"]
+    row(state, clone)["memory"] = {"base": "", "left_behind": {}, "deleted": {}}
+    watch._write_state(None, state)
+    (clone / "notes" / "a.md").unlink()
+    write(clone, "one.md", "later\n")
+    state = passes(clone)
+    assert row(state, clone)["id"] == branch_id
+    # What the new text was made from isn't known, and the deletion has no proof.
+    assert held_texts(bare) == {watch.BRANCH_PREFIX + branch_id: {
+        "a.md": "hello", "one.md": "written", "one.copy-2.md": "later"}}
+
+
+def test_the_row_names_what_stays_out_and_does_not_warn(tmp_path, clock, said):
+    bare, clone = export(tmp_path)
+    git("checkout", "-q", "--detach", cwd=clone)
+    write(clone, "a.md", "mine\n")
+    passes(clone)
+    git("checkout", "-q", "--", "notes/a.md", cwd=clone)
+    write(clone, "private.md")
+    (clone / ".gitignore").write_text("notes/private.md\n")
+    passes(clone)
+    state, lines = said()
+    assert state == "ok"
+    for line in ("so what was saved before stays: notes/a.md",
+                 "not saved, as git is told to ignore it there: notes/private.md"):
+        assert any(line in one for one in lines)
+    assert "notes/private.md" not in on_remote(bare)
+
+
+def test_nothing_is_committed_when_secrets_cannot_be_loaded(tmp_path, monkeypatch):
+    bare, clone = export(tmp_path)
+    write(clone, "one.md")
+    with monkeypatch.context() as patch:
+        patch.setattr(watch, "_secrets_api", lambda: None)
+        assert "secrets can't be loaded" in row(passes(clone), clone)["reason"]
+    assert on_remote(bare) == {"notes/a.md"}
+    passes(clone)
+    assert on_remote(bare) == {"notes/a.md", "notes/one.md"}
+
+
 def test_a_clone_whose_log_was_cut_is_saved_as_a_new_one(tmp_path):
     bare, clone = export(tmp_path)
     write(clone, "one.md")
