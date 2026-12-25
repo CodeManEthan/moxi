@@ -287,7 +287,8 @@ def _dump(value: object) -> str:
 
 def _request(args: argparse.Namespace):
     """The launch request the typed words ask for, its flags read against the catalog of
-    the harness the launch starts. Prints the warning for flags passed on unknown."""
+    the harness the launch starts, marked as the command line's own (`from_cli`). Prints
+    the warning for flags passed on unknown."""
     from . import api, catalog, presets
 
     left_out = tuple(args.leave_out or ())
@@ -308,7 +309,7 @@ def _request(args: argparse.Namespace):
                              children=tuple(getattr(args, "child", None) or ()),
                              cwd=os.getcwd(),
                              declaration=getattr(args, "declaration", None),
-                             round_step=mark)
+                             round_step=mark, from_cli=True)
 
 
 def _round_step(args: argparse.Namespace, typed: dict, harness: str) -> dict | None:
@@ -1317,7 +1318,8 @@ def _resume(args: argparse.Namespace, prog: str) -> int:
     # A brief file is read against this directory, as a launch's is.
     brief_file = catalog.cli_path(args.brief_file) if args.brief_file is not None else None
     return _said(resume.resume(args.session_id, slot=args.slot, brief=args.brief,
-                               brief_file=brief_file, plain=args.plain, warn=_warn), args)
+                               brief_file=brief_file, plain=args.plain, warn=_warn,
+                               from_cli=True), args)
 
 
 def _clear_expired(args: argparse.Namespace, prog: str) -> int:
@@ -2127,9 +2129,10 @@ def _act_parsers(verbs) -> None:
         allow_abbrev=False,
         description="Run one pass of the launcher's watch, as its timer does every 5 "
                     "minutes: tell the queue owner and watch.queue_stop_to when the queue "
-                    "has stopped, and once more when it runs again; tell a round's lead "
-                    "whose launched session went cold with work out. While watch.enabled is "
-                    "off it makes neither check. Either way it tells a launch's directors "
+                    "has stopped, and once more when it runs again, while "
+                    "watch.queue_stop is on (as shipped); tell a round's lead whose "
+                    "launched session went cold with work out, while watch.enabled is "
+                    "on. Either way it tells a launch's directors "
                     "and the operator, once per spell, when keep-warm can't read its "
                     "session's cache, its directors, else the operator, once per "
                     "model, when its session runs on a model usage can't price, and "

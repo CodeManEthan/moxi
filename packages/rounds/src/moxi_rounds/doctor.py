@@ -178,13 +178,15 @@ def rows() -> Iterator[Row]:
 # -- queues ------------------------------------------------------------------------------
 
 def _queues() -> Iterator[Row]:
-    from . import lander, queue_file
+    from . import lander, pass_record, queue_file
 
     try:
         repos = lander.queue_repos()
     except config.ConfigError:
         return
     for repo in repos:
+        record = pass_record.read(pass_record.lander_loop(repo))
+        failing = _failing_words(record, repo)
         if queue_file.ends_partly(repo):
             yield Row(MODULE, f"queue {repo}", "warn",
                       "the queue file ends in a line with no line end, so nothing joins "
@@ -196,7 +198,8 @@ def _queues() -> Iterator[Row]:
         if bad is not None:
             yield Row(MODULE, name, "warn",
                       f"line {bad.line} of the queue file can't be read ({bad.why}), so "
-                      "the lander stops at it and nothing of the queue moves",
+                      "each pass of the lander fails at it and nothing of the queue "
+                      f"moves{failing}",
                       f"mend or remove line {bad.line} of {queue_file.queue_file(repo)}")
             continue
         try:
@@ -205,7 +208,8 @@ def _queues() -> Iterator[Row]:
             # A line `bad_line` passes whose fields can't be folded.
             yield Row(MODULE, name, "warn",
                       f"the queue file can't be read ({type(exc).__name__}: {exc}), so "
-                      "the lander stops at it and nothing of the queue moves",
+                      "each pass of the lander fails at it and nothing of the queue "
+                      f"moves{failing}",
                       f"find the line of {queue_file.queue_file(repo)} whose fields "
                       "don't fold, and mend or remove it")
             continue
@@ -214,6 +218,12 @@ def _queues() -> Iterator[Row]:
             yield Row(MODULE, name, "warn", f"the queue is paused: {queue.paused}",
                       f"moxi rounds queue --repo {repo} --resume, once that is dealt "
                       "with")
+        elif record.failing:
+            yield Row(MODULE, name, "warn",
+                      f"{len(waiting)} member(s) wait, and the lander's {record.line()}"
+                      + _nobody_words(record, repo),
+                      "mend what the words name; the lander tries again each minute, "
+                      f"and its log is {lander.log_file(repo)}")
         elif waiting and not lander.seen_running(repo):
             yield Row(MODULE, name, "warn",
                       f"{len(waiting)} member(s) wait and no lander runs",
@@ -222,6 +232,21 @@ def _queues() -> Iterator[Row]:
             yield Row(MODULE, name, "ok",
                       f"{len(waiting)} member(s) wait" + (", a lander runs" if waiting
                                                          else ""))
+
+
+def _failing_words(record, repo: str) -> str:
+    """The lander's count of failed passes as a tail of a row's words, empty for none."""
+    if not record.failing:
+        return ""
+    return f"; the lander's {record.line()}" + _nobody_words(record, repo)
+
+
+def _nobody_words(record, repo: str) -> str:
+    """What a row says when the lander found nobody to tell of its failed passes."""
+    if not record.nobody:
+        return ""
+    return (". Nobody is named to hear of it: comms' policy.queue_owner names the "
+            f"queue owner, and rounds' projects.{repo}.director the project's director")
 
 
 # -- ci ----------------------------------------------------------------------------------
@@ -601,7 +626,7 @@ def _waiter(ticket) -> str:
         lanes = ", ".join(check_line.lane_names(ticket))
         elsewhere = f", not for this machine ({f'lanes {lanes}' if lanes else 'no place'} now)"
     if fields.get(check_line.FOR_CLOUD) is True:
-        elsewhere += ", waits for its project's cloud to take checks again"
+        elsewhere += ", waits for a place in its project's cloud"
     return (f"pid {fields.get('pid')} {check_line.run_name(fields)}{came} "
             f"for {check_line.age(fields.get('since'))}{elsewhere}")
 

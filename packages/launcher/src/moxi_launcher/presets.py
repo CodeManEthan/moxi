@@ -123,6 +123,10 @@ CHILD_PREFIX = "child."
 FILLED = "filled"
 #: The source of a row the launch leaves out: it holds its shipped default.
 LEFT_OUT = "left-out"
+#: The values key that marks an ACP launch's mode row as the person's saved `[defaults]`
+#: mode where nothing asks, taken because a person started the launch
+#: (`Resolved.mode_from_defaults`). A replay asks again whether a person makes it.
+MODE_FROM_DEFAULTS = "mode_from_defaults"
 
 _SCHEMA_TEXT = """
 [defaults]
@@ -191,8 +195,9 @@ class BadPreset(Refused):
 class OffPosture(Refused):
     """A posture row set off its effective default without `--off-posture`. `why` says,
     for a mode in which the harness asks nobody, why the prompts-off grant doesn't let it
-    run (`prompts_off_refusal`). `taken` is given for a row that takes no `[defaults]`
-    value on this launch: the values it does take, which the hint then goes by."""
+    run (`prompts_off_refusal`). `taken` is given for an ACP launch's mode row that takes
+    fewer values there (`compose.acp.ACP_MODE_VALUES`): the values it does take, which the
+    hint then goes by, naming no `[defaults]`."""
 
     code = "off-posture"
 
@@ -2635,6 +2640,8 @@ class Request:
     off_posture: bool = False
     #: Whether the launch comes from the launcher page (`api.LaunchRequest.from_page`).
     from_page: bool = False
+    #: Whether `moxi launcher`'s own command line asks for it (`api.LaunchRequest.from_cli`).
+    from_cli: bool = False
     cwd: str | None = None
     left_out: Sequence[str] = ()
     #: The child presets `--child` turns on, by name.
@@ -2692,14 +2699,26 @@ class Resolved:
     #: Whether the launch runs in a mode where nothing asks by the prompts-off grant
     #: (`prompts_off_refusal`), so turns' ACP host gets `--needs-guards`.
     needs_guards: bool = False
+    #: Whether the ACP launch's mode row holds the person's saved `[defaults]` mode where
+    #: nothing asks, as a launch a person started takes it (`MODE_FROM_DEFAULTS`). A
+    #: replay keeps the mark from its row whoever makes it.
+    mode_from_defaults: bool = False
+    #: Whether a person started the launch (`seat_names.is_persons_launch`), asked only
+    #: where the answer is used: an ACP launch of a harness in
+    #: `compose.acp.ACP_MODE_VALUES` with a saved mode where nothing asks, or a replay of
+    #: a row with the mark. With `mode_from_defaults` the host takes the mode unchosen.
+    persons_launch: bool = False
 
     def values_json(self) -> dict:
         """The values the launch row records: every resolved value, with `mode` and
-        `off_posture`, `needs_guards` when the grant let it run, and `children` when a
-        child is on. The composer adds what `catalog.fit` leaves out."""
+        `off_posture`, `needs_guards` when the grant let it run, `mode_from_defaults`
+        with its mark, and `children` when a child is on. The composer adds what
+        `catalog.fit` leaves out."""
         out = {**self.values, "mode": self.mode, "off_posture": self.off_posture}
         if self.needs_guards:
             out["needs_guards"] = True
+        if self.mode_from_defaults:
+            out[MODE_FROM_DEFAULTS] = True
         if self.children:
             out["children"] = [c.as_json() for c in self.children]
         return out
@@ -2965,7 +2984,12 @@ def resolve(request, *, presets: Presets | None = None,
     relaunch itself is refused, or left out when it came from `[defaults]`, unless it is
     a queued run's own stop (the request's `queue_stop`). Once the mode is known,
     `_settle_cache_rows`: a `keep_warm` or `recycle_on_expiry` from `[defaults]` that the
-    composer would refuse here is left out with a warning. Reads
+    composer would refuse here is left out with a warning. Over ACP, a saved
+    `[defaults]` mode where nothing asks, for a harness whose mode row takes fewer values
+    there (`compose.acp.ACP_MODE_VALUES`), is the launch's mode and effective default
+    where a person started the launch (`seat_names.is_persons_launch`, asked only then),
+    marked `mode_from_defaults`; elsewhere it is left out (`_settle_acp_mode`). Either
+    way the launch says so in one line. Reads
     projects when a place needs it. Raises a
     `catalog.Refused`: `UnknownPreset`, `BadPreset`, `OffPosture`, `PostureBrief`,
     `NotYet`, `NeedsProjects`, `UnknownProject`, `ProjectsUnreadable`, `ProjectsBusy`, or the
@@ -2998,12 +3022,19 @@ def resolve(request, *, presets: Presets | None = None,
     warnings += _settle_recycle(harness, values, sources, cwd=cwd, available=avail)
     warnings += _settle_stop(harness, values, sources, cwd=cwd, available=avail,
                              queue_stop=bool(getattr(request, "queue_stop", None)))
-    warnings += _settle_acp_mode(harness, values, sources, off_posture=off_posture)
+    persons = _persons_acp(request, harness, values, laid.defaults, env)
+    warnings += _settle_acp_mode(harness, values, sources, off_posture=off_posture,
+                                 persons=persons)
+    mode_from_defaults = persons and _is_saved_mode(harness, values, laid.defaults)
+    if mode_from_defaults:
+        from .compose.acp import SAVED_APPLIED
+
+        warnings.append(_saved_line(harness, values, SAVED_APPLIED))
 
     given = _launch_settings(harness, values, request, cwd)
     needs_guards = _check_posture_rows(
         harness, values, sources, laid.defaults, off_posture, given=given,
-        from_page=bool(getattr(request, "from_page", False)), env=env)
+        from_page=bool(getattr(request, "from_page", False)), env=env, persons=persons)
     catalog.refuse_values(harness, values, chosen=chosen, available=avail)
 
     posture = values.get("posture") or ""
@@ -3068,7 +3099,8 @@ def resolve(request, *, presets: Presets | None = None,
         identity=identity, scope=scope, posture=str(posture), target=target,
         off_posture=off_posture, links=frozenset(links), warnings=tuple(warnings),
         children=tuple(kids), name_sequence=name_sequence, settings=given,
-        needs_guards=needs_guards)
+        needs_guards=needs_guards, mode_from_defaults=mode_from_defaults,
+        persons_launch=persons)
 
 
 def _launch_settings(harness: str, values: Mapping[str, object], request,
@@ -3898,15 +3930,18 @@ def _home_path(home: str, what: str, problems: list | None) -> str | None:
 def off_posture_rows(harness: str, values: Mapping[str, object],
                      sources: Mapping[str, str],
                      defaults: Mapping[str, object], *,
-                     given: catalog.Settings | None = None) -> list[str]:
+                     given: catalog.Settings | None = None,
+                     persons: bool = False) -> list[str]:
     """The rows of a `harness` launch that need `off_posture`: each posture row whose
     value, from the preset, typed or left out, differs from its effective default
     (`defaults`' value (`Layered.defaults`), else the shipped one), and the row that
     gives the launch's settings when what they hold is off posture (`given`,
     `catalog.Settings`), whichever layer they come from. A launch without `off_posture`
-    is refused on the first. Over ACP, a mode row that takes no `[defaults]` value there
-    (`compose.acp.ACP_MODE_VALUES`) is measured against its shipped default."""
-    defaults = _acp_defaults(harness, values, defaults)
+    is refused on the first. Over ACP, a mode row that takes fewer values there
+    (`compose.acp.ACP_MODE_VALUES`) is measured against the saved `[defaults]` value
+    only in a launch a person started (`persons`) and only where the mode takes that
+    value; otherwise against its shipped default (`_acp_defaults`)."""
+    defaults = _acp_defaults(harness, values, defaults, persons=persons)
     rows = [row.name for row in catalog.load(harness)
             if row.name in values
             and sources[row.name] in (PRESET, TYPED, LEFT_OUT)
@@ -3916,48 +3951,109 @@ def off_posture_rows(harness: str, values: Mapping[str, object],
 
 
 def _acp_defaults(harness: str, values: Mapping[str, object],
-                  defaults: Mapping[str, object]) -> Mapping[str, object]:
-    """`defaults` without the mode row an ACP launch of `harness` takes no `[defaults]`
-    value for (`compose.acp.ACP_MODE_VALUES`): there its effective default is the shipped
-    one, so a mode chosen where nothing asks needs `off_posture` whatever `[defaults]`
-    holds."""
+                  defaults: Mapping[str, object], *,
+                  persons: bool = False) -> Mapping[str, object]:
+    """`defaults` as an ACP launch of `harness` measures its mode row against
+    (`compose.acp.ACP_MODE_VALUES`): whole in a launch a person started (`persons`) whose
+    saved value the mode takes, so that value is the effective default; without the mode
+    row anywhere else, so its effective default is the shipped one and a mode chosen where
+    nothing asks needs `off_posture` whatever `[defaults]` holds."""
     from .compose.acp import ACP_MODE_VALUES
 
-    name, _taken = ACP_MODE_VALUES.get(harness, (None, ()))
+    name, taken = ACP_MODE_VALUES.get(harness, (None, ()))
     if values.get("target") != "acp" or name not in defaults:
+        return defaults
+    if persons and defaults[name] in taken:
         return defaults
     return {key: value for key, value in defaults.items() if key != name}
 
 
 def _acp_mode_taken(harness: str, values: Mapping[str, object],
                     row: str) -> tuple[str, ...] | None:
-    """The values `row` takes on an ACP launch of `harness` where it takes no `[defaults]`
-    value (`compose.acp.ACP_MODE_VALUES`); None for any other row or target."""
+    """The values `row` takes on an ACP launch of `harness` where it takes fewer than on
+    the harness's other targets (`compose.acp.ACP_MODE_VALUES`); None for any other row
+    or target."""
     from .compose.acp import ACP_MODE_VALUES
 
     name, taken = ACP_MODE_VALUES.get(harness, (None, ()))
     return taken if values.get("target") == "acp" and row == name else None
 
 
-def _settle_acp_mode(harness: str, values: dict, sources: dict, *,
-                     off_posture: bool) -> list[str]:
-    """Leave out, with a warning, the mode row of an ACP launch with `off_posture` whose
-    value only `[defaults]` gives, where the harness takes no such value there
-    (`compose.acp.ACP_MODE_VALUES`): the composer can't tell it from a replay's, and a
-    default set for the harness's other launches never takes its asking off over ACP."""
+def _saved_acp_mode(harness: str, values: Mapping[str, object],
+                    defaults: Mapping[str, object]) -> object | None:
+    """The saved `[defaults]` value of an ACP launch's mode row
+    (`compose.acp.ACP_MODE_VALUES`) where it is one in which the harness asks nobody: a
+    value the mode takes other than the row's shipped default. None for any other value,
+    harness or target."""
     from .compose.acp import ACP_MODE_VALUES
 
-    name, _taken = ACP_MODE_VALUES.get(harness, (None, ()))
-    if not off_posture or values.get("target") != "acp" or name is None \
-            or sources.get(name) != DEFAULTS:
+    name, taken = ACP_MODE_VALUES.get(harness, (None, ()))
+    if values.get("target") != "acp" or name is None or name not in defaults:
+        return None
+    saved = defaults[name]
+    if saved not in taken or saved == catalog.load(harness)[name].default:
+        return None
+    return saved
+
+
+def _is_saved_mode(harness: str, values: Mapping[str, object],
+                   defaults: Mapping[str, object]) -> bool:
+    """Whether an ACP launch's mode row holds its saved mode where nothing asks
+    (`_saved_acp_mode`), from `[defaults]` or typed or set by the preset at that value."""
+    from .compose.acp import ACP_MODE_VALUES
+
+    saved = _saved_acp_mode(harness, values, defaults)
+    return saved is not None and values.get(ACP_MODE_VALUES[harness][0]) == saved
+
+
+def _persons_acp(request, harness: str, values: Mapping[str, object],
+                 defaults: Mapping[str, object],
+                 env: Mapping[str, str] | None) -> bool:
+    """Whether a person started `request`, asked (`seat_names.is_persons_launch`) only for
+    an ACP launch with a saved mode where nothing asks (`_saved_acp_mode`), the one launch
+    the answer changes; False for every other launch, which walks no process for it."""
+    if _saved_acp_mode(harness, values, defaults) is None:
+        return False
+    from . import seat_names
+
+    return seat_names.is_persons_launch(request, env=env)
+
+
+def _saved_line(harness: str, values: Mapping[str, object], case: str) -> str:
+    """`compose.acp.saved_mode_line` for the launch's mode row's value."""
+    from .compose.acp import ACP_MODE_VALUES, saved_mode_line
+
+    value = values.get(ACP_MODE_VALUES[harness][0])
+    return saved_mode_line(harness, value, case) or ""
+
+
+def _settle_acp_mode(harness: str, values: dict, sources: dict, *,
+                     off_posture: bool, persons: bool = False) -> list[str]:
+    """The line of an ACP launch's mode row whose value only `[defaults]` gives, where
+    the harness takes fewer values there (`compose.acp.ACP_MODE_VALUES`), for a value
+    the launch leaves out: one the mode doesn't take, whoever started it, and one where
+    nothing asks in a launch nobody can be shown to have started (not `persons`). With
+    `off_posture` that one is set to the row's shipped default (`LEFT_OUT`) too: the
+    composer would take it, and a default never takes the asking off for a launch nobody
+    watches. A launch a person started takes its saved mode (`resolve`), and the row's
+    shipped default says nothing."""
+    from .compose.acp import ACP_MODE_VALUES, SAVED_NOT_TAKEN, SAVED_UNWATCHED
+
+    name, taken = ACP_MODE_VALUES.get(harness, (None, ()))
+    if values.get("target") != "acp" or name is None or sources.get(name) != DEFAULTS:
         return []
     row = catalog.load(harness)[name]
-    if values.get(name) in (None, row.default):
+    value = values.get(name)
+    if value in (None, row.default):
         return []
-    value = values[name]
-    values[name], sources[name] = row.default, LEFT_OUT
-    return [f"{name} {value} from [defaults] is not applied: {harness} over ACP takes its "
-            "mode only when it is chosen for the launch"]
+    if value not in taken:
+        return [_saved_line(harness, values, SAVED_NOT_TAKEN)]
+    if persons:
+        return []
+    line = _saved_line(harness, values, SAVED_UNWATCHED)
+    if off_posture:
+        values[name], sources[name] = row.default, LEFT_OUT
+    return [line]
 
 
 def row_off_posture(harness: str, row: catalog.Row, value: object,
@@ -3975,10 +4071,13 @@ def _posture_default(row, defaults: Mapping[str, object]):
 
 def _check_posture_rows(harness, values, sources, defaults, off_posture, *,
                         given: catalog.Settings | None = None, from_page: bool = False,
-                        env: Mapping[str, str] | None = None) -> bool:
+                        env: Mapping[str, str] | None = None,
+                        persons: bool = False) -> bool:
     """Refuse a launch whose posture rows are off their defaults without `off_posture`,
     but for the one row the prompts-off grant lets through (`no_ask_row`,
-    `prompts_off_refusal`). Returns whether the grant let it through."""
+    `prompts_off_refusal`). `persons` says a person started it, which makes a saved ACP
+    mode the effective default (`_acp_defaults`). Returns whether the grant let it
+    through."""
     if values.get("target") == "acp":
         _check_launch_rule(harness, values)
     in_row = given if given is not None and given.row == "settings" else None
@@ -3986,7 +4085,7 @@ def _check_posture_rows(harness, values, sources, defaults, off_posture, *,
         in_row.refuse(harness)
     if off_posture:
         return False
-    rows = off_posture_rows(harness, values, sources, defaults)
+    rows = off_posture_rows(harness, values, sources, defaults, persons=persons)
     no_ask = no_ask_row(harness, values)
     granted, why = False, None
     if no_ask in rows:
@@ -3997,7 +4096,8 @@ def _check_posture_rows(harness, values, sources, defaults, off_posture, *,
     for name in rows[:1]:
         raise OffPosture(name, values[name],
                          _posture_default(catalog.load(harness)[name],
-                                          _acp_defaults(harness, values, defaults)),
+                                          _acp_defaults(harness, values, defaults,
+                                                        persons=persons)),
                          sources[name], why=why if name == no_ask else None,
                          taken=_acp_mode_taken(harness, values, name))
     if in_row is not None and in_row.unjudged:
@@ -4182,6 +4282,7 @@ __all__ = [
     "LEFT_OUT",
     "LaunchRule",
     "Layered",
+    "MODE_FROM_DEFAULTS",
     "NeedsProjects",
     "NotYet",
     "NotesUnreadable",

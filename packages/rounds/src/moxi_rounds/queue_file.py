@@ -51,7 +51,12 @@ The kinds:
   `commit`, `tag` and `why` (the target moved, a member left, the batch ended, or the
   lander that started it ended), and `left`, the pids of an ended lander's check the
   next lander could not end, which hold the batch's carry until a record without them
-  follows. A `local check` records the start of a batch's local check, which runs in
+  follows. A `carry merge` is the batch's merge onto `onto`, made once and used again
+  while `onto` is where the batch goes: `onto`, `base`, `commit`, main's `paths`,
+  `shared`, `meeting`, `ignored` and `rebuilt`, as its `carry` holds them; the carry asks
+  its path rule again with the settings of the pass that uses it. A lander from before
+  the kind passes over it and merges again. A `local check` records the start of a
+  batch's local check, which runs in
   the background: `commit`, its `argv`, `place` (the local check's worktree), `tag`, and
   `head` for one at the batch's base; its `local` or `local wait` follows it, or a
   `local check ended`, which counts nothing: `commit`, `tag`, `why` (the batch ended, it
@@ -75,6 +80,15 @@ The kinds:
   when a red stacked batch waits on its lower batch.
 - `lock wait`: a member's round lock was busy for a read or write; a later `ready`
   state ends that wait.
+- `merge failed`: a waiting member's merge failed at `head` (no conflict, no hook's
+  refusal) while another build's merge went through there, with git's `code` and
+  `output`, or its round couldn't be read (`unread`) while another's was. It folds as a
+  count on the member's newest join (`Member.merge_failures`), which a batch that takes
+  the member clears. An older lander passes over it.
+- `hold`: a member was set aside: by the presence rule (its batch, `failures`,
+  `comparison`), or with `cause` "merge" for a merge or a read of its round that kept
+  failing (`reason` with git's words). It waits, held, until it is finished again or
+  leaves.
 - `round write`: a mirror into a member's round log is owed or done.
 - `finish owed`, `finish done`: a landed member's finish and notices are owed, then
   complete, or, with `refused`, given up for a cause other than a busy lock.
@@ -172,6 +186,7 @@ FLAKY = "flaky"
 FINISH_DONE = "finish done"
 FINISH_OWED = "finish owed"
 LOCK_WAIT = "lock wait"
+MERGE_FAILED = "merge failed"
 ROUND_WRITE = "round write"
 WAITING = "waiting"
 PAUSED = "paused"
@@ -199,6 +214,7 @@ KINDS = (
     LEFT,
     LEVEL,
     LOCK_WAIT,
+    MERGE_FAILED,
     PAUSED,
     RED,
     RELEASED,
@@ -220,12 +236,16 @@ HALVED = "halved"
 QUEUED = "queued"
 IN_BATCH = "in batch"
 HELD = "held"
+#: The `cause` of a hold for a merge or a round read that kept failing.
+MERGE_CAUSE = "merge"
 #: The reasons a member leaves that are not a gate: `finish --leave`, and a branch that
 #: moved after the member joined.
 BY_HAND = "by hand"
 MOVED = "moved"
 #: The kind of a `run` event that records a read of CI.
 READ_KIND = "read"
+#: The kind of a `run` event that lists a red batch's failures, once past its rerun.
+FAILURES_KIND = "failures"
 #: The start of a candidate's local branch name, `queue-<B12>-<n>`.
 BRANCH_PREFIX = "queue-"
 #: What a level's `as_set` may say of how its members run.
@@ -397,7 +417,9 @@ class Member:
     conflicts with; `landing` where it landed. `level`, `as_set` and `rank` are its
     newest `level` event's, else its join's; `level` is None for a member with no
     level on record. `batch_level` is the level it stood at when its newest batch was
-    built (None for no level), which that batch keeps until it ends."""
+    built (None for no level), which that batch keeps until it ends.
+    `merge_failures` counts its `merge failed` events since its join or the newest
+    batch that took it; `cause` is its hold's, for a held member."""
 
     name: str
     stage: str
@@ -418,6 +440,8 @@ class Member:
     as_set: dict = field(default_factory=dict)
     rank: int = 0
     batch_level: str | None = None
+    merge_failures: int = 0
+    cause: str | None = None
 
     @property
     def key(self) -> tuple[str, str]:
@@ -499,6 +523,19 @@ class Batch:
     comparison: str | None = None
     beside: bool = False
     alone: bool = False
+
+
+def deciding_jobs_run(batch: Batch) -> bool:
+    """Whether the jobs that decide `batch` may still run: false once its newest read is
+    green, or red or cancelled with its failures listed (past its rerun). A batch that
+    reads green may still hold runners for jobs that gate nothing."""
+    read = next((one for one in reversed(batch.runs) if one.get("kind") == READ_KIND),
+                None)
+    reading = None if read is None else read.get("reading")
+    if reading == GREEN:
+        return False
+    return not (reading in (RED, "cancelled")
+                and any(one.get("kind") == FAILURES_KIND for one in batch.runs))
 
 
 @dataclass(frozen=True)
@@ -862,6 +899,7 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
             one = queue.members.get((name, stage))
             if one is not None and one.state == QUEUED and one.tip == tip:
                 one.state, one.batch, one.batch_level = IN_BATCH, batch.id, one.level
+                one.merge_failures = 0
     elif kind == BATCH and event.get("state") == ENDED:
         batch = queue.batch(str(event.get("id")))
         if batch is not None:
@@ -911,10 +949,14 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
         queue.mains.append(event)
     elif kind == TOLD:
         queue.told.append(event)
+    elif kind == MERGE_FAILED and member is not None \
+            and member.state in (QUEUED, IN_BATCH) and event.get("tip") == member.tip:
+        member.merge_failures += 1
     elif kind == HOLD and member is not None and member.waiting:
         member.state = HELD
         member.batch = event.get("batch") or member.batch
         member.reason = event.get("reason")
+        member.cause = event.get("cause")
     elif kind == RELEASED and member is not None and member.state in (HELD, QUEUED):
         member.state = QUEUED
         batch = queue.batch(str(event.get("batch")))
@@ -1007,6 +1049,8 @@ __all__ = [
     "LEFT",
     "LEVEL",
     "LOCK_WAIT",
+    "MERGE_CAUSE",
+    "MERGE_FAILED",
     "MOVED",
     "NEVER",
     "NEVER_BAND",

@@ -519,6 +519,11 @@ The `dependents` key is itself new, and a copy of Moxi from before it refuses a 
 that holds it. So bring each environment level first (run its sync command), then add its
 row.
 
+On Windows, a program of yours that imports a Moxi package finds other programs as it did
+before; only Moxi's own programs search `PATH` alone. Moxi's own are its `moxi` and
+`moxi-...` commands and the modules named `moxi` or `moxi_...` run with `-m`, so give a
+module of yours that you run with `-m` another name.
+
 `moxi doctor moxi` (and `moxi doctor`) then shows a `dependent <name>` row for each: `ok`
 when its Moxi packages hold the same code as this install's, `warn` when they differ (by
 version, or by files at the same version), `fail` when that environment's own `moxi config

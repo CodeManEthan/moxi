@@ -70,7 +70,8 @@ class Serving:
 
     def _read(self) -> None:
         for line in self.process.stdout:
-            self.lines.put(json.loads(line))
+            if line.strip():                # on Windows a blank line comes each second
+                self.lines.put(json.loads(line))
         self.lines.put(None)
 
     def first(self) -> dict:
@@ -188,6 +189,16 @@ def test_a_junction_at_moxi_s_is_refused_with_nothing_made_in_it(
     assert first["error"].startswith("mod.sock: "), first
     assert "link or a junction" in first["error"], first
     assert os.listdir(target) == []
+
+
+@windows_only
+def test_a_socket_whose_list_names_others_is_refused_and_its_server_closed(turns_env):
+    patched = ("from moxi import files\nfiles.is_private = lambda path: False\n"
+               + ENDPOINT)
+    first = failed_line(started(patched))
+    assert first["error"].startswith("mod.sock: "), first
+    assert "grants access to others" in first["error"], first
+    assert [p for p in v2().iterdir() if p.is_dir()] == []      # closed and removed
 
 
 def test_a_v2_root_that_cannot_be_made_ends_in_a_failed_line(turns_env):

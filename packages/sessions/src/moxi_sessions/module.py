@@ -27,8 +27,10 @@ plugin started a subagent, `cut_list_holds`, whether a cut list holds a session,
 `copy_cut_session`, a cut session copied for its harness to resume; interface 20 is 19
 plus a prompt typed while the agent worked read as the person's message, and
 `Message.sent`; interface 21 is 20 plus Grok Build's and Muse Code's helpers listed under
-their session, `ToolCall.context_tokens`, and `last_context` and `first_context`, the
-newest and first size a source gives), the verb
+their session, `ToolCall.context_tokens`, `last_context` and `first_context`, the
+newest and first size a source gives, and GitHub Copilot CLI as a harness, a helper's
+lines read as its own source and `helpers=True` on `records` and `records_since`), the
+verb
 `moxi sessions`, whose `upload` reads export files into
 sessions' own upload store, a setup that prints how long each harness keeps its
 transcripts, and, with the `ui` extra, a page in the browser UI shell that lists the
@@ -69,7 +71,8 @@ OPTIONAL = {
                  "refuses.",
     "projects": "Sessions by project on the Projects page: each project's sessions active "
                 "recently and this week, its last activity, and the folders worked in "
-                "this week that are no project. Needs projects' read API at interface 2.",
+                "this week that are no project. A cloud copy's checkout is looked for "
+                "first in the projects' roots. Needs projects' read API at interface 2.",
     "comms": "The notice that Moxi stopped copying cloud sessions, sent to comms' queue "
              "owner. Without it `moxi doctor sessions` and `moxi sessions cloud list` say "
              "so. Needs comms' API at interface 5.",
@@ -146,7 +149,7 @@ COMPONENTS = {
                "attributes": {
                    "harness": {"type": "enum",
                                "values": ["claude", "codex", "opencode", "muse", "grok",
-                                          "antigravity", "pi"],
+                                          "antigravity", "pi", "copilot"],
                                "required": True, "doc": "the harness that wrote the session"},
                    "session": {"type": "string", "required": True,
                                "doc": "the harness's own session id (a Codex thread id)"},

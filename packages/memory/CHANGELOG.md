@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- A pulled cloud copy whose lines carry a folder gets its project label from it, so
+  `search --project`, the project's start list and the export take it as a local session.
+  Its label follows its folder: while the folder exists, a read that finds another label
+  replaces it on the session's row and, for lines read from the cloud store under the same
+  session, on its rows and tails. A local session keeps its first label, and a line a hand
+  teleport owns keeps its session and label. A copy with no folder has no label, as before.
+- `moxi memory export` and the doctor's `export` row no longer read a git that gave no
+  answer, or that refused to read the folder, as a folder outside git: the refusal or the
+  row says all that git said, its own way out included, or that it gave no answer. A `GIT_DIR` or another of git's own
+  variables in the shell no longer points either at another repository.
+- `moxi memory export`, with the push on, commits and pushes nothing when git can't say
+  whether the export folder shares the project's repo, where its `origin` pushes to, or
+  which addresses the project's remotes have. The files are written, the line says why,
+  the exit code is 1, and the next export tries again. Before, it went on as if they
+  shared nothing. With `--no-push`, or without repo, it goes on and says what git couldn't
+  say. The doctor's export row says the same, and now also names a project folder that
+  isn't there and an export folder that is the project's own checkout.
 - `moxi memory export`, with the push on, reads each push address of the export
   folder's `origin` before it writes. It refuses an address of the project's own repo.
   An https form and an ssh form of one address match, and so do a trailing slash, a

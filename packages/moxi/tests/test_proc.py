@@ -786,6 +786,16 @@ def test_tie_on_windows_starts_the_child_through_its_job_and_lets_it_run_once_in
     assert isinstance(child.lifeline, fake_job)
 
 
+@pytest.mark.parametrize("given", [{}, {"env": None}])
+def test_tie_with_no_env_gives_the_child_a_copy_of_this_process_s(monkeypatch, given):
+    _fake_windows(monkeypatch)
+    monkeypatch.setenv("MOXI_TIE_NOTE", "from-this-process")
+    child = proc.tie(["server"], **given)
+    assert child.options["env"] == dict(os.environ)
+    assert child.options["env"] is not os.environ
+    assert proc.tie(["server"], env={"ONLY": "given"}).options["env"] == {"ONLY": "given"}
+
+
 def test_tie_on_windows_ends_a_child_it_could_not_let_run(monkeypatch):
     events, _ = _fake_windows(monkeypatch, resume_fails=True)
     with pytest.raises(PermissionError):

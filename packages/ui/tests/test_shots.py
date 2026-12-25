@@ -431,6 +431,50 @@ def test_a_windows_batch_file_runs_through_cmd_with_its_command_line(tmp_path, m
     assert line == " ".join(argv)
 
 
+# -- git -------------------------------------------------------------------------------
+
+def test_the_root_given_decides_the_repository(site, tmp_path, monkeypatch):
+    other = tmp_path / "other"
+    other.mkdir()
+    git(other, "init", "-q")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+
+    assert sorted(shots.static_pages(site, "site", "site")) == [
+        "site", "site:about.html", "site:zebra.htm"]
+
+
+def test_a_page_named_outside_ascii_is_found_and_shot(site):
+    base = git(site, "rev-parse", "HEAD")
+    commit(site, {"site/über.html": "<p>u</p>"})
+    fake = Fake()
+
+    code, index = run(site, "--site", "site", since=base, fake=fake)
+
+    assert code == 0 and fake.statuses["/%C3%BCber.html"] == 200
+    assert by_page(index)["site:%C3%BCber.html"]["why"] == "changed"
+
+
+def test_a_git_that_gives_no_answer_takes_no_set_and_is_said(site, monkeypatch, capsys):
+    monkeypatch.setattr(shots, "GIT_TIMEOUT_S", 0)
+
+    code, index = run(site, "--site", "site")
+
+    assert code == 1 and index is None
+    assert (f"moxi ui shots: git rev-parse HEAD in {site.resolve()}: git gave no answer in "
+            "0 seconds") in capsys.readouterr().err
+
+
+def test_a_git_that_fails_or_is_not_there_takes_no_set_and_is_said(site, tmp_path,
+                                                                  monkeypatch, capsys):
+    assert run(site, "--site", "site", since="nosuch") == (1, None)
+    assert "git diff --name-only in " in (err := capsys.readouterr().err)
+    assert "nosuch" in err
+    (tmp_path / "empty").mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    assert run(site, "--site", "site", since="HEAD") == (1, None)
+    assert "moxi ui shots: could not run git (" in capsys.readouterr().err
+
+
 # -- exit codes ------------------------------------------------------------------------
 
 def test_no_browser_takes_no_set(site, capsys):

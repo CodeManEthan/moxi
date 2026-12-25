@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+- The lander's turn is guarded: the config, the pass and the reads of the queue file after
+  it. Any error but the test fence's is a failed pass at a step (`config`, `pass`,
+  `read`, `merge`, `round`, `worktree`, or `ended` for a pass whose process died in it),
+  and the lander stays and tries again each minute. A line of the queue file that can't be
+  read no longer ends the lander. The count is kept in `passes/lander-<repo>.json` in
+  rounds' state directory (`pass_record`), rebuildable. At the third failed pass in a row
+  comms' queue owner and the project's director are told once (with neither, the leads of
+  the waiting rounds), and again once when the failed step goes through or nothing waits
+  any more. A pass counted at `ended` ends when a later pass gets through `pass`. A busy
+  round lock or an install update counts nothing. The doctor's queue row
+  warns with the count, its old words for a bad queue line ("the lander stops at it") now
+  say each pass fails at it, and `moxi rounds queue` prints a `failing:` line.
+- A merge that fails with no conflict blames a build only once another build's merge went
+  through at the same head in the same pass. Every member is tried first, each failed
+  merge aborted and the worktree cleaned; one that failed on top of another is tried again
+  at the batch's base; with none through, up to 5 other waiting members are tried there
+  and dropped. A merge past its time limit with none through makes no trials. Then a
+  hook's refusal (exit 1 with `MERGE_HEAD`) ejects as before, a merge
+  past its time limit is held at once, and any other failure is a new queue event `merge
+  failed`, held at the third in a row with the `hold` event and `cause: merge`. With none
+  through, the pass fails at `merge`, nobody leaves, and the stop goes to the leads of
+  those builds too. The release of holds by comparison passes over `cause: merge`. Before,
+  a hook that failed for every build (signing broken, say) ejected each build in turn.
+- A carry's merge follows the same table at the head it merges onto. A failure still being
+  counted is a new run event of the batch, `carry merge failed`, with the head, counted per
+  head and member and held at the third. A failure only on top of the others, which then
+  merges alone, is that event with `only_on_top` set and is counted for itself: the batch
+  and its green run stay until the third, which ends the carry and holds nobody. The count
+  of failed CI reads passes over the event. With none through, the pass fails at `merge`
+  and the batch and its green run stay.
+- A round that can't be read (no log, a log that can't be read, git failing to read the
+  branch) keeps its member in line, where before it left: no batch with it moves on or
+  lands in that pass. Beside a round that was read it counts as a `merge failed` of its
+  own and is held at the third; with none read, the pass fails at `round`.
+- A rebuild of generated files names the step it failed at (`Rebuilt.step`); a rebuilt
+  merge whose commit a hook refuses is a failed merge, and any other failed rebuild ejects
+  for the conflict with a notice that names the step.
+- The lander removes git's leftover `index.lock` from its own worktrees (`index_lock`)
+  while it holds the lander lock, when the file is over 2 minutes old and no process of
+  the user works in that worktree; else that pass fails at `worktree`. A failed install in
+  the check's worktree, a local check's worktree that can't be reset and a check that
+  can't start fail the pass at `worktree` too.
+
 - What git gives no answer for is no longer told as a no. `moxi rounds brief
   --base-read` says why git couldn't look for the path, where it said the path isn't at
   the base commit; it also takes a submodule's path, and a path in a partial clone that
@@ -29,6 +72,26 @@
   switch so changed (`how before: ...   replaced by: ...`), and `--json` gives it as
   the switch's `how_replaced`, until `moxi rounds switch` states `how` again.
 
+- The merge queue's carry makes a batch's merge onto the moved target once and keeps
+  it (a `carry merge` record): after a machine's end of its check, a lander that ended,
+  a check line that wasn't clear or a carry worktree that wasn't ready, the next attempt
+  checks that same commit and merges nothing. The path rule is still asked at every
+  attempt, with that pass's settings. A `carry merge` between failed CI reads keeps
+  their count.
+- While a carry's check runs, the merge queue builds and pushes the next batch on the
+  commit the target will be at once the batches before it have landed (their place):
+  the carried batch's merge, or a later batch's merge onto it, made ahead. The cap
+  then counts only batches whose deciding jobs still run; at a `batches_at_once` of 1
+  nothing stacks. A batch on the carried batch's stack that has no place and is sure
+  to end (failures listed, a refused path rule, or a merge that ends the carry: a
+  conflict, a hook's refusal, a member put aside, or a third failure only on top) ends
+  at once and its members are built on the merge. A failure still being counted leaves
+  the batch. A batch whose base can no longer reach the target
+  ends ("the merge it stood on, ... was given up"). A red batch on its lower batch's
+  merge compares at that merge after a later move of the target too.
+- `moxi rounds queue` says `on <id>'s merge` for a batch built on its lower batch's
+  merge rather than its candidate, and while a carry's check runs its stack line counts
+  the batches whose deciding jobs still run, which is what the cap counts then.
 - `moxi rounds mark ROUND B<n> --done-when yes|wait --ran TEXT --saw TEXT --record PTR`
   records the lead's answer to a stage's done-when line, one `done_when.answered`
   event, where the step that would answer it is skipped or absent. A `wait` needs
@@ -62,6 +125,23 @@
 - A push that runs past its time limit gives the command to push once by hand.
 - Helper processes start with `-P`, so they run the same from every folder.
 - Programs start with the environment the command was given.
+- A cloud session's booking names the request it is for. A check that finds the cloud
+  full gives that booking away, at its own polls, once nothing is going for the request:
+  it was never sent, or its session has given its result. A booking someone is sending,
+  one whose session may still be going, one that can't be read, and one an older rounds
+  wrote, keep the place until `cloud_check.wait_s`. `at_once` is unchanged. One look
+  over the bookings reads the remote for 30 seconds at most and ends at the first read
+  that fails, so a remote that hangs never holds up the machines' polls or lets the
+  check's ticket go stale; the next look starts at the booking after that one.
+- A check whose cloud is full waits in the machines' line, beside the machines named
+  ahead of the cloud, and the first free place takes it. A try gives the turn back at
+  once when the turn is taken or the cloud is full, and records a request only when a
+  place looks free. While the cloud takes checks, full or not, only the machines named
+  ahead of it are asked, and a check goes to the cloud only when no earlier check waits
+  for a place there: a full cloud, a place that goes to an earlier check waiting for it,
+  and another check being sent are not reasons to ask a machine named after the cloud.
+  A session that ends, or a place that is taken, starts the stall clock again. A project
+  that names no machines still waits inside the turn.
 - `drive_due` takes a run's hand-off file as its hand-in only when the file holds a
   block; a hand-off with no `state:` line gives way to the build report, else to the
   end's own state.

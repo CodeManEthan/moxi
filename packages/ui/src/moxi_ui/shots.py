@@ -67,6 +67,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit
 
+from moxi import git
+
 #: The file the index is written to, in `--out`, and the index's version.
 INDEX_FILE = "index.json"
 INDEX_VERSION = 1
@@ -80,6 +82,8 @@ NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 PAGE_SUFFIXES = (".html", ".htm")
 #: The page a folder serves at its own path.
 ROOT_PAGE = "index.html"
+#: Seconds one git gets: far more than any read here takes.
+GIT_TIMEOUT_S = 600.0
 #: The browsers `--browser` takes, as the kit's `--ui-browser`.
 BROWSERS = ("chromium", "firefox", "webkit")
 #: The hosts a served site's URL may name: the loopback's.
@@ -202,14 +206,15 @@ def page_name(name: str, path: str) -> str:
 
 
 def _git(root: Path, *args: str) -> str:
-    try:
-        done = subprocess.run(["git", *args], cwd=root, capture_output=True,
-                              encoding="utf-8", errors="replace")
-    except OSError as exc:
-        raise NoSet(f"could not run git ({exc})") from exc
-    if done.returncode != 0:
-        raise NoSet(f"git {' '.join(args[:2])} in {root}: {done.stderr.strip()}")
-    return done.stdout
+    """What `git <args>` prints in `root`, or `NoSet` with git's words, or with why it gave
+    no answer. In a partial clone the read may fetch, so git may ask for a sign-in."""
+    answer = git.run(root, *args, timeout_s=GIT_TIMEOUT_S, asks=True)
+    if answer.state == git.NOT_RUN:
+        raise NoSet(f"could not run git ({answer.error})")
+    if not answer.ok:
+        wrote = answer.err.decode("utf-8", "replace").strip() if answer.answered else ""
+        raise NoSet(f"git {' '.join(args[:2])} in {root}: {wrote or answer.said}")
+    return answer.shown
 
 
 def changed_since(root: Path, since: str) -> list[str]:

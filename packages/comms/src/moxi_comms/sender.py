@@ -164,7 +164,7 @@ def _bounded(send, *, as_: str, attempts: int, sleep):
         "posted and is NOT in the record. Nothing will retry it for you.")
 
 
-def sender_from_env(env, project: str) -> SenderIdentity | None:
+def sender_from_env(env, project: str | None) -> SenderIdentity | None:
     """The identity a launch stamp claims. **Nothing is sent as it.** A send reads its
     identity from the session's claim socket (`cli._claim_sender`); with no socket the
     send verb reads this only to name, in its refusal, the identity the stamp claims,
