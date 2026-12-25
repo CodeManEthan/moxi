@@ -5,16 +5,27 @@
 import { mock } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-export const ROOT_COMMAND = ['/opt/env/bin/moxi-turns-endpoint']
 /** The plugin's root as this system writes a path: one on a drive letter takes backslashes. */
 function pluginRoot(): string {
   const path = decodeURIComponent(new URL('..', import.meta.url).pathname).replace(/\/$/, '')
   return /^\/[A-Za-z]:/.test(path) ? path.slice(1).replaceAll('/', '\\') : path
 }
+/** Whether the tests run on Windows, as the runner knows it: by its root's form. */
+export const ON_WINDOWS = /^[A-Za-z]:/.test(pluginRoot())
+/** An absolute command in this system's form, and one in the other system's. */
+export const LAUNCH_COMMAND = ON_WINDOWS ? 'C:\\launch\\Scripts\\moxi-turns-endpoint.exe' : '/opt/launch/bin/moxi-turns-endpoint'
+export const OTHER_FORM_COMMAND = ON_WINDOWS ? '/opt/launch/bin/moxi-turns-endpoint' : 'C:\\launch\\Scripts\\moxi-turns-endpoint.exe'
+export const ROOT_COMMAND = [ON_WINDOWS ? 'C:\\env\\Scripts\\moxi-turns-endpoint.exe' : '/opt/env/bin/moxi-turns-endpoint']
+/** Claude Code's process, as `$.process.hookEnv()` names it. */
+export const CLAUDE_PID = '4242'
+/** What the runner adds for it: `--claude-pid` on Windows alone. */
+export const PID_ARGS = ON_WINDOWS ? ['--claude-pid', CLAUDE_PID] : []
+/** How long a ready waits for the first line on this system. */
+export const HELLO_MS = ON_WINDOWS ? 6000 : 2000
 /** The runner's own file, which it names to the endpoint it spawns: its root, then
  *  `/hooks/register.ts`, as the runner joins it. */
 export const PLUGIN_FILE = `${pluginRoot()}/hooks/register.ts`
-export const ROOT_ARGV = [...ROOT_COMMAND, '--plugin-file', PLUGIN_FILE]
+export const ROOT_ARGV = [...ROOT_COMMAND, '--plugin-file', PLUGIN_FILE, ...PID_ARGS]
 export const SOCK = '/run/user/1000/moxi/turns/claude-n1/mod.sock'
 /** `path` with `/` between its parts, whichever separator the system wrote: a path on
  *  Windows may take backslashes, so the kit knows a file by its parts, not by its text. */
@@ -35,7 +46,7 @@ export function commandRow($: any, text: string) {
   })
 }
 
-export function world(on: On, options: { surfaces?: string[]; endpointJson?: string | null; files?: Record<string, string>; env?: Record<string, string>; envFails?: boolean; gate?: boolean; spinMs?: number } = {}) {
+export function world(on: On, options: { surfaces?: string[]; endpointJson?: string | null; files?: Record<string, string>; env?: Record<string, string>; envFails?: boolean; gate?: boolean; spinMs?: number; hookEnv?: Record<string, string> | 'fail' } = {}) {
   const clock = mock.clock(on, { now: 1_000 })
   // The session's environment: only what the test names, never the one the tests run in.
   // With `envFails`, every `$.env.get` throws instead.
@@ -193,6 +204,11 @@ export function world(on: On, options: { surfaces?: string[]; endpointJson?: str
   })
   on('session.measure', async ($, e) => ({ changed: e.changed }))
   on('session.end', async ($, e) => ({ sessionId: e.sessionId }))
+  // The variables a command hook gets: Claude Code's pid among them, unless the test names others.
+  on('process.hookEnv', async () => {
+    if (options.hookEnv === 'fail') throw new Error('no hook environment')
+    return { value: options.hookEnv ?? { CLAUDE_PID } } as never
+  })
   on('ui.log', async ($, e) => {
     w.logs.push(e.text)
     return { value: undefined } as never

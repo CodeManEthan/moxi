@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The README and the reason for the missing Windows classifier no longer say that turns'
+  Claude leg is POSIX only: a turns whose Claude runner starts on Windows reaches Claude
+  Code sessions there, but mail into them isn't proved yet, so the status table still says
+  not yet.
 - comms asks git for the project's folder through the core's `moxi.git.run`, so it needs
   the core version that has it. The folder decides, not a `GIT_DIR` in the environment. A
   git that gives no answer in 5 seconds, or can't start, no longer makes the project

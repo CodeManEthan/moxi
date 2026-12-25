@@ -23,8 +23,6 @@ from moxi_turns.results import ENV_MAX_NAMES, ERROR_CAPABILITY
 from test_codex_host import FakeAppServer, FakeClient
 from test_opencode_host import World
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="moxi.ipc's named pipe client comes later")
 
 #: The launch's own variables, stamped into the environment every host starts from.
 LAUNCH = {"MOXI_T_ENV_ONE": "one", "MOXI_T_ENV_EMPTY": "", "MOXI_T_ENV_SPACE": "a b=c"}

@@ -13,6 +13,14 @@
 // read of the variable that throws counts as unset, so the file is read. The file is read
 // at most once per module load, for the command and for the record's path (below).
 //
+// The system: the runner knows Windows by the form of `$.plugin.root`, a drive letter and
+// a slash of either kind, or two backslashes first. An absolute command there takes that
+// form; elsewhere it starts with `/`. One function judges both, the variable's and the
+// file's. On Windows the runner names Claude Code's process to the endpoint
+// (`--claude-pid`, the `CLAUDE_PID` of `$.process.hookEnv()`), waits up to 6 s for the
+// first line where it waits 2 s elsewhere (a first start after an install takes 4 s
+// there), and settles a held report at the session's end (session.end, below).
+//
 // The internal leg (not the socket contract; it changes only with the package). The
 // endpoint's half, moxi_turns.claude_leg, states it in full; the runner's part:
 //
@@ -127,7 +135,15 @@
 // own timer keeps, and a request that misses its bound counts as unanswered. A reporting
 // hook waits at most 1 s for its report; the Stop ask stop_wait_ms + 1 s; a ready's context
 // ask listen_wait_ms + 1 s; a prompt's prompt_wait_ms + 1 s (the session's prompt bound,
-// listen_wait_ms when the line names none); a ready waits at most 2 s for the first line.
+// listen_wait_ms when the line names none); a ready waits at most 2 s for the first line
+// (6 s on Windows).
+//
+// session.end, on Windows only: no signal reaches the endpoint there, so the runner posts
+// `/report/session-end {reason}` at once, outside the queue, ahead of what it holds, and
+// waits for its answer `{settled}` no longer than the hook's `next.budget` leaves (Claude
+// Code's one short bound for every session.end hook). It skips `clear` and `resume`, after
+// which the process goes on, and `unload`, after which the endpoint ends by itself. On
+// Linux and macOS the endpoint's SIGTERM settles it, and the hook does nothing.
 //
 // The queue: a report made before the first line waits in the queue and is sent after the
 // session report once the line comes; one whose hook stopped waiting (the 1 s) stays queued
@@ -238,7 +254,7 @@
 // late ready); if the decision came first, SessionStart makes it, headless or not.
 // The late ready: session.start, once it has spawned the endpoint, makes the missed
 // SessionStart's ready with that SessionStart's facts and checks (no wait and no ask once
-// the endpoint has ended, at most 2 s for the first line) before calling `next`. Its ask
+// the endpoint has ended, at most 2 s for the first line, 6 s on Windows) before calling `next`. Its ask
 // carries `late: true`, so the endpoint keeps a reporting child's duty line for the first
 // prompt's context. The rest of the answer's context has nowhere to go; the runner drops
 // it and logs that it did.
@@ -300,7 +316,7 @@
 // Each refusal's reason says the guard table or the guard didn't load and what to do; each
 // is logged, and the catches refuse the same way. Every other call and ask goes to the
 // table the runner holds, if any, else passes with no trip. In a headless session a call
-// or ask these rules refuse first waits for the endpoint's first line, at most 2 s (none
+// or ask these rules refuse first waits for the endpoint's first line, at most 2 s, 6 s on Windows (none
 // once the endpoint has ended or has no command), and is decided again once it comes. A
 // table that came stays when the endpoint ends; a headless session never holds question
 // mode's entry, even from an endpoint that sends it.
@@ -469,11 +485,19 @@ import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.19'
+const MOD_VERSION = '0.3.20'
 const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
 const HELLO_WAIT_MS = 2000
+/** The same on Windows, where a first start after an install took over 4 s. */
+const HELLO_WAIT_WINDOWS_MS = 6000
+/** The longest session.end waits for `/report/session-end` where its budget reads no
+ *  bound: under the hook's own 10 s. */
+const SESSION_END_WAIT_MS = 9000
+/** The session.end reasons after which nothing is owed: the process goes on (`clear`,
+ *  `resume`), or the endpoint ends by itself (`unload`). */
+const END_GOES_ON = new Set(['clear', 'resume', 'unload'])
 /** How long after the first line the runner reads the session record again for a carried
  *  turn (the carry, above). */
 const CARRY_RECHECK_MS = 2000
@@ -1769,6 +1793,67 @@ function endpointEnded($: Dollar, why: string): void {
   helloSeen()
 }
 
+/** Whether `path` is written in Windows' absolute form: a drive letter and a slash of
+ *  either kind, or two backslashes first. */
+export function windowsForm(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\')
+}
+
+/** Whether `path` is absolute on the system the runner runs on: in Windows' form there
+ *  (`windows`), else starting with `/`. */
+export function absoluteCommand(path: string, windows: boolean): boolean {
+  return windows ? windowsForm(path) : path.startsWith('/')
+}
+
+/** Whether this runner runs on Windows, by the form of its own root. */
+function onWindows($: Dollar): boolean {
+  return windowsForm($.plugin.root)
+}
+
+/** How long a ready, or a headless call, waits for the endpoint's first line. */
+export function helloWaitMs(windows: boolean): number {
+  return windows ? HELLO_WAIT_WINDOWS_MS : HELLO_WAIT_MS
+}
+
+/** Whether session.end asks the endpoint to settle its report: on Windows only, and not
+ *  for a reason after which nothing is owed. */
+export function settlesAtEnd(reason: unknown, windows: boolean): boolean {
+  return windows && !(typeof reason === 'string' && END_GOES_ON.has(reason))
+}
+
+/** `--claude-pid N` from `CLAUDE_PID`, on Windows only; none when it is not a pid or
+ *  cannot be read. */
+async function claudePidArgs($: Dollar): Promise<string[]> {
+  if (!onWindows($)) return []
+  let pid: string | undefined
+  try {
+    pid = (await $.process.hookEnv()).CLAUDE_PID
+  } catch (err) {
+    log($, `CLAUDE_PID was not read: ${String(err)}; the endpoint takes its parent for Claude Code`)
+    return []
+  }
+  if (pid === undefined || !/^[1-9][0-9]*$/.test(pid)) {
+    log($, `CLAUDE_PID is ${JSON.stringify(pid ?? null)}, not a pid; the endpoint takes its parent for Claude Code`)
+    return []
+  }
+  return ['--claude-pid', pid]
+}
+
+/** session.end on Windows: the endpoint settles a report the session holds, and answers.
+ *  Posted outside the queue, ahead of it; waited for at most `boundMs`. */
+async function settleAtEnd($: Dollar, reason: string, boundMs: number): Promise<void> {
+  if (hello === undefined || ended) return
+  const t0 = performance.now()
+  const sent = post($, hello.sock, '/report/session-end', { reason }).catch(err => {
+    log($, `/report/session-end failed: ${String(err)}`)
+    return null
+  })
+  const answer = await Promise.race([sent, after<Json>($, boundMs)])
+  const took = Math.round(performance.now() - t0)
+  const said = answer === undefined ? `no answer within ${Math.round(boundMs)} ms` : answer === null ? 'failed' : `settled ${String(answer.settled)}`
+  log($, `session.end (${reason}): the report the session holds: ${said}, after ${took} ms of ${Math.round(boundMs)} ms`)
+}
+
 async function readArgv($: Dollar): Promise<string[] | undefined> {
   // The launch's own name for the endpoint wins. Set but not absolute is no endpoint: the
   // file beside the plugin may name another environment's command. A `$.env.get` that
@@ -1781,7 +1866,7 @@ async function readArgv($: Dollar): Promise<string[] | undefined> {
     named = undefined
   }
   if (named !== undefined) {
-    if (!named.startsWith('/')) {
+    if (!absoluteCommand(named, onWindows($))) {
       log($, `no endpoint: MOXI_TURNS_ENDPOINT is ${JSON.stringify(named)}, not an absolute command`)
       return undefined
     }
@@ -1794,7 +1879,7 @@ async function readArgv($: Dollar): Promise<string[] | undefined> {
   }
   const d = (read.doc ?? {}) as Json
   const argv = Array.isArray(d.argv) ? d.argv : typeof d.command === 'string' ? [d.command] : undefined
-  if (argv === undefined || argv.length === 0 || !argv.every(a => typeof a === 'string') || !(argv[0] as string).startsWith('/')) {
+  if (argv === undefined || argv.length === 0 || !argv.every(a => typeof a === 'string') || !absoluteCommand(argv[0] as string, onWindows($))) {
     log($, 'no endpoint: endpoint.json names no absolute command')
     return undefined
   }
@@ -1862,7 +1947,7 @@ async function spawn($: Dollar): Promise<void> {
   // The endpoint compares the runner file this session loaded, named as its own argument;
   // a headless session's endpoint leaves question mode out of its table.
   const pluginFile = `${$.plugin.root}/hooks/register.ts`
-  const argv = [...command, '--plugin-file', pluginFile, ...(headless === true ? [HEADLESS] : [])]
+  const argv = [...command, '--plugin-file', pluginFile, ...await claudePidArgs($), ...(headless === true ? [HEADLESS] : [])]
   void (async () => {
     let buf = ''
     try {
@@ -2004,12 +2089,12 @@ async function sessionIdOf($: Dollar): Promise<string | null> {
   }
 }
 
-/** The ready: keep its transcript path, wait at most 2 s for the first line (not when the endpoint has ended), write
+/** The ready: keep its transcript path, wait at most 2 s for the first line, 6 s on Windows (not when the endpoint has ended), write
  *  the mod.sock path again, and ask the listeners. Their answer (undefined when the ask
  *  missed its bound), or null when no ask was made: no first line, or the endpoint ended. */
 async function ready($: Dollar, facts: ReadyFacts, late = false): Promise<Json | undefined | null> {
   await keepRecord($, facts)
-  if (hello === undefined && !ended) await Promise.race([helloP, after($, HELLO_WAIT_MS)])
+  if (hello === undefined && !ended) await Promise.race([helloP, after($, helloWaitMs(onWindows($)))])
   if (hello === undefined || ended) return null
   // A /clear empties $.state (and a resume or compaction may): the mod.sock path is
   // written again at every ready, for the gate.
@@ -2317,12 +2402,12 @@ function earlyAskDenyNow(e: Json): string | null {
 
 /** `early` again once the endpoint's first line has come, when the pre-table rule refused
  *  in a headless session: such a run's first call often comes at once, so it waits for
- *  that line at most HELLO_WAIT_MS. No wait once the endpoint has ended, or has sent its
+ *  that line at most `helloWaitMs`. No wait once the endpoint has ended, or has sent its
  *  first line. */
 async function afterHello<T>($: Dollar, early: () => T | null): Promise<T | null> {
   const d = early()
   if (d === null || headless !== true || hello !== undefined || ended) return d
-  await Promise.race([helloP, after($, HELLO_WAIT_MS)])
+  await Promise.race([helloP, after($, helloWaitMs(onWindows($)))])
   return early()
 }
 
@@ -3009,6 +3094,15 @@ export const register: Register = on => {
   // start does.
   on('session.append', async ($, e, next) => {
     if (e.door === 'command' && commandRowMarks(e.message)) tasksMarked = true
+    return next(e)
+  })
+
+  // The session ends: on Windows the endpoint settles the report it holds first (above).
+  on('session.end', async ($, e, next) => {
+    if (settlesAtEnd(e.reason, onWindows($))) {
+      const left = next.budget.remainingMs
+      await settleAtEnd($, e.reason, Number.isFinite(left) ? left : SESSION_END_WAIT_MS)
+    }
     return next(e)
   })
 

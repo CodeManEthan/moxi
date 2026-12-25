@@ -1,8 +1,8 @@
 """The Claude endpoint's life and what it leaves in turns' runtime directory.
 
 On Windows, where its parent never changes and no signal comes, the endpoint ends when
-the Claude Code process `--claude-pid` names ends and when nobody reads its leg any more,
-and clears up after itself. On every system a killed endpoint's files, another harness's
+the Claude Code process `--claude-pid` names ends (its parent, when no process has that
+pid) and when nobody reads its leg any more, and clears up after itself. On every system a killed endpoint's files, another harness's
 included, go at the next look, while a live and a starting endpoint's stay; on Windows a
 lone life lock file goes once it is a minute old. A session-end report settles a held
 report and ends nothing."""
@@ -20,8 +20,9 @@ from pathlib import Path
 
 import pytest
 
+from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S
-from claude_runner import post
+from claude_runner import post, python
 from moxi_turns import claude_endpoint as ce
 from moxi_turns import claude_leg as leg
 from moxi_turns import client, protocol
@@ -40,6 +41,12 @@ OTHER = ("import sys\nsys.path.insert(0, sys.argv[1])\n"
          "from moxi_turns.endpoint import Endpoint\n"
          "ep = Endpoint(FakeHarness(), registry=listeners.Registry()).open()\n"
          "print(ep.dir, flush=True)\nsys.stdin.read()\nep.stop('its stdin closed')\n")
+#: A parent that starts the helper with `--claude-pid` 999999999, a pid no process has,
+#: prints the helper's pid and waits.
+PARENT = ("import subprocess\n"
+          f"p = subprocess.Popen({python(ENDPOINT)!r} + ['--claude-pid', '999999999'],"
+          " stdin=subprocess.DEVNULL)\n"
+          "print(p.pid, flush=True)\np.wait()\n")
 #: An endpoint that has made its directory and never opens.
 STARTING = OTHER.replace(".open()", ".prepare()")
 
@@ -114,7 +121,7 @@ def child():
     made: list = []
 
     def start(source: str, *args: str) -> subprocess.Popen:
-        made.append(subprocess.Popen([sys.executable, "-c", source, *args],
+        made.append(subprocess.Popen([*python(source), *args],
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      text=True))
         return made[-1]
@@ -177,11 +184,27 @@ def test_the_helper_ends_and_clears_up_when_nobody_reads_its_leg(turns_env, help
     assert files_under(runtime()) == []
 
 
+@windows_only
 def test_a_claude_pid_that_names_no_process_leaves_the_parent_standing_in(turns_env,
-                                                                         helpers):
-    helper = helpers("--claude-pid", "999999999")
-    assert helper.first()["mod_sock"]
-    assert helper.process.poll() is None
+                                                                         child):
+    # The parent starts the helper with a pid no process has, then is killed; the
+    # helper and the parent's pid line share stdout, in either order.
+    parent = child(PARENT)
+    lines = []
+    while len(lines) < 2:
+        line = parent.stdout.readline()
+        assert line, "the parent's stdout closed"
+        if line.strip():
+            lines.append(json.loads(line))
+    first = next(x for x in lines if isinstance(x, dict))
+    helper = proc.identity(next(x for x in lines if isinstance(x, int)))
+    assert first["op"] == leg.LINE_HELLO and helper is not None
+    time.sleep(0.5)
+    assert proc.alive(helper)
+    parent.kill()
+    parent.wait(PROC_WAIT_S)
+    until(lambda: not proc.alive(helper))
+    until(lambda: files_under(runtime()) == [])
 
 
 # -- what a kill and a look leave ---------------------------------------------------------

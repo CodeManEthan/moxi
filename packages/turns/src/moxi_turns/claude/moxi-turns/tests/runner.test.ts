@@ -4,9 +4,9 @@
 // ask, and the session commands.
 
 import { describe, expect, test } from 'claude-code/testing'
-import { PLUGIN_FILE, ROOT_ARGV, SOCK, commandRow, world } from './world'
+import { CLAUDE_PID, HELLO_MS, LAUNCH_COMMAND, ON_WINDOWS, OTHER_FORM_COMMAND, PID_ARGS, PLUGIN_FILE, ROOT_ARGV, ROOT_COMMAND, SOCK, commandRow, world } from './world'
 import type { World } from './world'
-import { noteReached, noteStands, replyFromMessages, skipsHold, unsent } from '../hooks/register'
+import { absoluteCommand, helloWaitMs, noteReached, noteStands, replyFromMessages, settlesAtEnd, skipsHold, unsent, windowsForm } from '../hooks/register'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type E = any
@@ -435,16 +435,16 @@ describe('the non-interactive rule', () => {
   })
 
   test('MOXI_TURNS_ENDPOINT set and absolute is the command, and a launch never reads endpoint.json', async ($: E, on) => {
-    const w = world(on, { env: { MOXI_TURNS_ENDPOINT: '/opt/launch/bin/moxi-turns-endpoint', MOXI_TURNS_GUARDS_SEEN: '/state/turns/guards-seen.json' } })
+    const w = world(on, { env: { MOXI_TURNS_ENDPOINT: LAUNCH_COMMAND, MOXI_TURNS_GUARDS_SEEN: '/state/turns/guards-seen.json' } })
     await start($)
-    expect(w.spawned).toEqual([['/opt/launch/bin/moxi-turns-endpoint', '--plugin-file', PLUGIN_FILE]])
+    expect(w.spawned).toEqual([[LAUNCH_COMMAND, '--plugin-file', PLUGIN_FILE, ...PID_ARGS]])
     expect(w.reads.filter(p => p.endsWith('/endpoint.json'))).toEqual([])
   })
 
   test('MOXI_TURNS_ENDPOINT alone, with no endpoint.json, is enough', async ($: E, on) => {
-    const w = world(on, { endpointJson: null, env: { MOXI_TURNS_ENDPOINT: '/opt/launch/bin/moxi-turns-endpoint' } })
+    const w = world(on, { endpointJson: null, env: { MOXI_TURNS_ENDPOINT: LAUNCH_COMMAND } })
     await start($)
-    expect(w.spawned).toEqual([['/opt/launch/bin/moxi-turns-endpoint', '--plugin-file', PLUGIN_FILE]])
+    expect(w.spawned).toEqual([[LAUNCH_COMMAND, '--plugin-file', PLUGIN_FILE, ...PID_ARGS]])
   })
 
   test('MOXI_TURNS_ENDPOINT set but not absolute spawns nothing, even with a good endpoint.json', async ($: E, on) => {
@@ -486,7 +486,7 @@ describe('the report queue', () => {
     expect(w.got).toEqual([])
     await w.hello()
     expect(w.kinds()).toEqual(['session', 'turn.start', 'turn.complete'])
-    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.19' })
+    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.20' })
     expect(w.reports().map(r => r.seq)).toEqual([1, 2, 3])
     expect(w.reports()[2]).toEqual({ seq: 3, kind: 'turn.complete', turn_id: 't1', reason: 'answer', is_aborted: false, answer: 'done.' })
   })
@@ -562,11 +562,13 @@ describe('the context asks', () => {
     expect(w.got.find(g => g.path === '/ask/context')?.body).toEqual({ event: 'ready', source: 'startup', session_id: expect.any(String), transcript_path: '/home/u/.claude/projects/p/S-1.jsonl', is_interactive: true, abandon_ms: 3000, wait_ms: 3000 })
   })
 
-  test('SessionStart gives up on the first line after 2 s', async ($: E, on) => {
+  test('SessionStart gives up on the first line after 2 s, 6 s on Windows', async ($: E, on) => {
     const w = world(on)
     await start($)
     const r = $.classic.SessionStart({ source: 'startup' })
-    await w.clock.advance(2000)
+    await w.clock.advance(HELLO_MS - 1)
+    expect(await settled(w, r)).toBe(false)
+    await w.clock.advance(1)
     const out = await r
     expect(out.additionalContext ?? []).toEqual([])
     expect(w.got).toEqual([])
@@ -955,7 +957,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     await sessionStart($)
     expect(w.stateWrites).toContainEqual({ key: 'session', value: RECORD })
     // A fresh start has nothing kept yet, so its session report names no path.
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.19' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.20' })
   })
 
   test("a clear's ready keeps the new session's path in place of the old", async ($: E, on) => {
@@ -978,7 +980,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     const w = world(on)
     w.keptSession = RECORD
     await attached($, w)
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.19', transcript_path: '/p/S-1.jsonl' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.20', transcript_path: '/p/S-1.jsonl' })
     expect(readies(w)).toEqual([])
   })
 
@@ -1047,7 +1049,7 @@ describe('the session record: the open turn carried across a reload', () => {
     const w = world(on)
     w.keptSession = { session_id: 'S-1', turn_id: 'T1' }
     await attached($, w)
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.19', turn_id: 'T1' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.20', turn_id: 'T1' })
     // The carried turn is the runner's open turn: a typed prompt does not open one.
     await $.classic.UserPromptSubmit({ session_id: 'S-1', prompt: 'hi' })
     expect(w.got.find(g => g.body.event === 'prompt')?.body.opens).toBe(false)
@@ -1776,5 +1778,148 @@ describe('a synthetic turn', () => {
     await w.clock.settle()
     const report = w.reports().find(r => r.kind === 'turn.complete')
     expect(report).toMatchObject({ synthetic: true, error_kind: null, resets_at: null })
+  })
+})
+
+describe('the system', () => {
+  test('windowsForm: a drive letter and a slash of either kind, or two backslashes first', () => {
+    for (const p of ['C:\\Users\\u\\x.exe', 'c:/Users/u/x.exe', 'D:\\', '\\\\server\\share\\x.exe']) expect(windowsForm(p)).toBe(true)
+    for (const p of ['/opt/env/bin/x', 'C:x.exe', 'x.exe', '', '\\x', '//server/share/x', '1:\\x']) expect(windowsForm(p)).toBe(false)
+  })
+
+  test('absoluteCommand takes the form of the system it runs on, and only that', () => {
+    for (const p of ['C:\\env\\Scripts\\moxi-turns-endpoint.exe', 'D:/env/moxi-turns-endpoint.exe', '\\\\srv\\env\\moxi-turns-endpoint.exe']) {
+      expect(absoluteCommand(p, true)).toBe(true)
+      expect(absoluteCommand(p, false)).toBe(false)
+    }
+    expect(absoluteCommand('/opt/env/bin/moxi-turns-endpoint', false)).toBe(true)
+    expect(absoluteCommand('/opt/env/bin/moxi-turns-endpoint', true)).toBe(false)
+    for (const p of ['moxi-turns-endpoint', 'C:moxi-turns-endpoint.exe', '']) {
+      expect(absoluteCommand(p, true)).toBe(false)
+      expect(absoluteCommand(p, false)).toBe(false)
+    }
+  })
+
+  test('the first line is waited for 2 s, and 6 s on Windows', () => {
+    expect(helloWaitMs(false)).toBe(2000)
+    expect(helloWaitMs(true)).toBe(6000)
+  })
+
+  test('settlesAtEnd: on Windows for every end but clear, resume and unload; never elsewhere', () => {
+    for (const r of ['prompt_input_exit', 'other', 'logout', 'bypass_permissions_disabled', undefined]) {
+      expect(settlesAtEnd(r, true)).toBe(true)
+      expect(settlesAtEnd(r, false)).toBe(false)
+    }
+    for (const r of ['clear', 'resume', 'unload']) {
+      expect(settlesAtEnd(r, true)).toBe(false)
+      expect(settlesAtEnd(r, false)).toBe(false)
+    }
+  })
+
+  test('the runner knows its system by its own root', () => {
+    expect(windowsForm(PLUGIN_FILE)).toBe(ON_WINDOWS)
+  })
+
+  test('endpoint.json naming a command in the other system\'s form spawns nothing', async ($: E, on) => {
+    const w = world(on, { endpointJson: JSON.stringify({ argv: [OTHER_FORM_COMMAND] }) })
+    await start($)
+    expect(w.spawned).toEqual([])
+    expect(w.logs).toContain("moxi-turns: no endpoint: endpoint.json names no absolute command")
+  })
+
+  test('MOXI_TURNS_ENDPOINT in the other system\'s form spawns nothing', async ($: E, on) => {
+    const w = world(on, { env: { MOXI_TURNS_ENDPOINT: OTHER_FORM_COMMAND } })
+    await start($)
+    expect(w.spawned).toEqual([])
+  })
+
+  test('Claude Code\'s pid goes to the endpoint on Windows alone', async ($: E, on) => {
+    const w = world(on)
+    await start($)
+    expect(w.spawned).toEqual([[...ROOT_COMMAND, '--plugin-file', PLUGIN_FILE, ...(ON_WINDOWS ? ['--claude-pid', CLAUDE_PID] : [])]])
+  })
+
+  for (const [named, hookEnv] of [['a CLAUDE_PID that is not a pid', { CLAUDE_PID: 'x12' }], ['no CLAUDE_PID', {}], ['a hook environment that cannot be read', 'fail']] as const) {
+    test(`${named} names no pid, and the endpoint takes its parent`, async ($: E, on) => {
+      const w = world(on, { hookEnv })
+      await start($)
+      expect(w.spawned).toEqual([[...ROOT_COMMAND, '--plugin-file', PLUGIN_FILE]])
+    })
+  }
+
+  const ends = (w: World) => w.got.filter(g => g.path === '/report/session-end').map(g => g.body)
+
+  test('session.end at a /clear, a resume or an unload asks nothing, on any system', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    for (const reason of ['clear', 'resume', 'unload']) {
+      expect(await $.session.end({ reason, sessionId: 'S-1' })).toEqual({ sessionId: 'S-1' })
+    }
+    expect(ends(w)).toEqual([])
+  })
+
+  test('session.end at an exit asks the endpoint to settle on Windows alone, and waits for its answer', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    let answer: () => void = () => {}
+    w.answers['/report/session-end'] = () => new Promise(resolve => { answer = () => resolve({ settled: true }) })
+    const r = $.session.end({ reason: 'prompt_input_exit', sessionId: 'S-1' })
+    if (!ON_WINDOWS) {
+      expect(await r).toEqual({ sessionId: 'S-1' })
+      expect(ends(w)).toEqual([])
+      return
+    }
+    await w.clock.advance(300)
+    expect(ends(w)).toEqual([{ reason: 'prompt_input_exit' }])
+    expect(await settled(w, r)).toBe(false)
+    answer()
+    expect(await r).toEqual({ sessionId: 'S-1' })
+    expect(w.logs.some(l => l.startsWith('moxi-turns: session.end (prompt_input_exit): the report the session holds: settled true'))).toBe(true)
+    expect(w.logs.some(l => /the report the session holds: settled true, after \d+ ms of \d+ ms$/.test(l))).toBe(true)
+  })
+
+  test('session.end on Windows goes ahead of the queued reports', async ($: E, on) => {
+    if (!ON_WINDOWS) return
+    const w = world(on)
+    await attached($, w)
+    w.answers['/report'] = 'hang'
+    void turnStart($, 'T9')
+    await w.clock.settle()
+    await $.session.end({ reason: 'other', sessionId: 'S-1' })
+    expect(ends(w)).toEqual([{ reason: 'other' }])
+  })
+
+  test('session.end on Windows waits no longer than its bound for an endpoint that does not answer', async ($: E, on) => {
+    if (!ON_WINDOWS) return
+    const w = world(on)
+    await attached($, w)
+    w.answers['/report/session-end'] = 'hang'
+    const r = $.session.end({ reason: 'prompt_input_exit', sessionId: 'S-1' })
+    let done = false
+    let threw: string | undefined
+    void r.then(() => { done = true }, err => { done = true; threw = String(err) })
+    // The bound is the hook's budget (the kit gives session.end 40 s), or 9 s where it
+    // shows none: step until the hook returns.
+    let waited = 0
+    while (!done && waited < 120_000) {
+      await w.clock.advance(500)
+      waited += 500
+    }
+    const result = threw ?? (done ? await r : 'still waiting')
+    const line = w.logs.find(l => l.includes('the report the session holds: no answer within'))
+    const bound = Number(/no answer within (\d+) ms/.exec(line ?? '')?.[1])
+    // One look, so a failure shows every part of it with the hook's log.
+    expect({ result, found: line !== undefined, aBound: Number.isFinite(bound) && bound > 0, waitedItOut: waited >= bound, withinBound: waited <= bound + 1000, waited, logs: w.logs.filter(l => l.includes('session.end')) })
+      .toMatchObject({ result: { sessionId: 'S-1' }, found: true, aBound: true, waitedItOut: true, withinBound: true })
+  })
+
+  test('session.end before the first line, or after the endpoint ended, asks nothing', async ($: E, on) => {
+    const w = world(on)
+    await start($)
+    await $.session.end({ reason: 'prompt_input_exit', sessionId: 'S-1' })
+    await w.hello()
+    await w.end()
+    await $.session.end({ reason: 'prompt_input_exit', sessionId: 'S-1' })
+    expect(ends(w)).toEqual([])
   })
 })
