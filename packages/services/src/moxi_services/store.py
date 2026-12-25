@@ -1203,6 +1203,18 @@ def end_approval(conn: sqlite3.Connection, row: str, reason: str) -> bool:
                         "WHERE row = ? AND ended IS NULL", (now(), reason, row)).rowcount > 0
 
 
+def keep_approval(conn: sqlite3.Connection, row: str, *, digest: str,
+                  block: str | None, units: dict[str, str] | None) -> bool:
+    """Move row `row`'s standing approval to `digest`, with the block and the digest of
+    each unit its switch covers that go with it, keeping when, how and by whom it was
+    given; True when there was one. For a change `moxi install` wrote that the approval
+    goes on covering."""
+    return conn.execute("UPDATE approvals SET digest = ?, block = ?, units = ? "
+                        "WHERE row = ? AND ended IS NULL",
+                        (digest, block, None if units is None
+                         else json.dumps(units, sort_keys=True), row)).rowcount > 0
+
+
 def mark_used(conn: sqlite3.Connection, row: str, *, by: str) -> bool:
     """Record a use of row `row`'s standing approval now, by `by`, and clear its pause;
     True when there was one."""
@@ -1353,6 +1365,11 @@ def set_told(conn: sqlite3.Connection, key: str, message: str) -> None:
                  "ON CONFLICT (key) DO NOTHING", (key, message, now()))
 
 
+def forget_told(conn: sqlite3.Connection, head: str) -> None:
+    """Forget what the operator was told of under every key that starts with `head`."""
+    conn.execute("DELETE FROM told WHERE substr(key, 1, ?) = ?", (len(head), head))
+
+
 def set_taken(conn: sqlite3.Connection, row: str, digest: str) -> None:
     """Record that the yes typed at `moxi install` for row `row` at `digest` is taken."""
     conn.execute("INSERT INTO taken (row, digest, taken) VALUES (?, ?, ?) "
@@ -1409,7 +1426,7 @@ __all__ = [
     "migrate_existing", "fetch", "insert", "set_enabled", "set_removing", "set_stopped",
     "set_module_stop", "delete", "Request", "Approval", "Decline", "Ledger", "ledger_of",
     "read_ledger", "read_waiting_codes", "waiting_codes", "insert_request", "end_request", "insert_approval",
-    "end_approval", "mark_used", "mark_paused", "set_decline", "clear_decline",
+    "end_approval", "keep_approval", "mark_used", "mark_paused", "set_decline", "clear_decline",
     "forget_approvals",
     # keep-sorted start
     "ASKER_COMMS",
@@ -1439,6 +1456,7 @@ __all__ = [
     "clear_hold",
     "clear_mark",
     "clock",
+    "forget_told",
     "insert_message",
     "is_told_store",
     "is_told_store_at",

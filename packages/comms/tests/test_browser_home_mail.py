@@ -154,7 +154,7 @@ def test_a_click_on_the_comms_row_opens_comms_page(shell, rig, ui_contexts, ui_t
     _line(page, COMMS).click()
     expect(page).to_have_url(f"{shell.url}/m/comms/")
     expect(page.locator("#moxi-panel > moxi-comms-page [data-part=foot]")).to_be_visible()
-    expect(page.locator("#moxi-panel > moxi-comms-page h1")).to_have_count(0)
+    expect(page.locator("#moxi-panel > moxi-comms-page h1")).to_have_text("Comms")
     ui_times.check(target=page.locator("#moxi-panel > moxi-comms-page"))
 
 

@@ -133,8 +133,8 @@ takes mail into it. Claude Code's headless host is that
    coalesces into one digest, sorted by message id; live mail arrives one message at a
    time and takes the same path.
    - **When a batch goes back.** The flush puts a batch back on the queue, ahead of
-     anything newer and with its catch-up notice, only when the adapter's delivery
-     reports that nothing reached a live turn, so that trying again at once can't put
+     anything newer, only when the adapter's delivery reports that nothing reached a
+     live turn, so that trying again at once can't put
      the same digest into a turn it already reached. Any other outcome is a delivery:
      the digest is recorded, and whether it is acked is decided by the completion
      evidence. An error the adapter didn't expect drops the batch, which
@@ -242,12 +242,12 @@ The flush path, in order:
 
 1. Under the lock, return if catch-up is still arriving, the queue is empty,
    `can_inject()` is false, or the port holds one delivery at a time and one is running.
-   Otherwise take the queue sorted by message id, and the catch-up notice.
+   Otherwise take the queue sorted by message id.
 2. Open a digest with the daemon for those ids, keep the ids its answer keeps (a
    withdrawn or expired one is dropped), render the digest and call `deliver`. A batch
    taken before a bind is dropped instead of opened or recorded: the new binding hands
    its messages again. A `deliver` that raises puts nothing in hand.
-3. On `REQUEUE`, put the batch back ahead of the queue with its notice, wait
+3. On `REQUEUE`, put the batch back ahead of the queue, wait
    `retry_delay()`, and wake the flush loop.
 4. On any other value, record the digest and call `delivered` with the receipt. The base never
    reads a receipt's truth: `None` is a delivery too.

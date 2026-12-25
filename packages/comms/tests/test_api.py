@@ -582,6 +582,21 @@ def test_importing_the_api_imports_nothing_of_the_connector():
     assert done.stdout.strip() == "[]"
 
 
+def test_loading_the_api_loads_no_launch_wrapper():
+    """Every hook and command that asks comms something loads the api first, so it brings
+    in no wrapper that starts a harness, and nothing of turns, which each of them loads."""
+    code = ("import sys\n"
+            "from moxi import modules\n"
+            "assert modules.load('comms').api.BIND_WAIT\n"
+            "print(sorted(n for n in sys.modules if n.split('.')[0] == 'moxi_turns' "
+            "or n == 'moxi_comms.adapters.session' "
+            "or n.startswith('moxi_comms.adapters.') and n.endswith('_wrapper')))")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          env=dict(os.environ), timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "[]"
+
+
 def test_api_tokens_holds_the_store_calls():
     from moxi_comms import tokens
 

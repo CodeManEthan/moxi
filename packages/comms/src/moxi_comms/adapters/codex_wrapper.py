@@ -127,6 +127,7 @@ from moxi import files as moxi_files
 from .. import directors as directors_mod
 from ..claimhold import CLAIM_SOCKET_ENV
 from ..config import ConfigError
+from ..constants import CODEX_READY_WAIT_S
 from ..context import BARE_COMMS, comms_command, own_script
 from ..mcp.additions import SHELL_REACH_ENV, SHELL_REACH_OFF, TOKEN_ENV
 from ..paths import claim_socket, codex_threads_dir, log_dir
@@ -145,7 +146,7 @@ PROG = "moxi-comms-codex"
 HOST = "moxi-turns-codex-host"
 #: How long the wrapper waits for the adapter's word. A launch whose bind isn't answered
 #: in this time ends with `moxi.exit.TEMPFAIL` and never starts the host.
-READY_WAIT = 15.0
+READY_WAIT = CODEX_READY_WAIT_S
 #: The option comms always sets: Codex's multi-agent mode off.
 MULTI_AGENT_OFF = "agents.enabled=false"
 #: The sandbox a launch gets when it names neither a sandbox nor a profile.

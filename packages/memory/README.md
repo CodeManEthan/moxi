@@ -572,7 +572,7 @@ search`, and names no snapshot.
 A path is judged as written and by its real path, so a link into a live place, a bare
 word that is one and a `..` after one are followed. The guard reads a call's paths with
 sessions' reader, the one its transcript-read guard uses, in its strict reading (see
-[sessions' README](https://github.com/CodeManEthan/moxi/blob/moxi-memory-v0.1.1/packages/sessions/README.md#the-roots-a-call-reaches)).
+[sessions' README](https://github.com/CodeManEthan/moxi/blob/moxi-memory-v0.1.2/packages/sessions/README.md#the-roots-a-call-reaches)).
 A shell command running `moxi sessions` passes whatever paths its own arguments name,
 since in a seat sessions reads only through the cut list; its assignments and redirects
 are judged like any command's.
@@ -830,7 +830,12 @@ local session's do. A local session keeps the label it first got; a copy's folde
 move, so while the folder exists its label is made from it at each read, on its row and on
 its lines, and a line a teleport by hand owns keeps its own. A copy with no folder (no
 repository, none checked out here, a host other than GitHub) has no project label: a
-search without `--project` finds it, and no start list or export takes it. Its hits carry `cloud` beside the harness, and `is_cloud` true
+search without `--project` finds it, and no project's start list or export takes it. A
+copy whose id a chat's `startup` gave carries the identifier that chat named (sessions'
+list of cloud sessions holds it, and each walk writes it on the copy's row where it
+differs), so the copy is in that agent's own start list, with a folder or without one, and
+is named in its project's. A copy whose entry has no name (one added by hand, or
+recorded without one) is in no agent's list. Its hits carry `cloud` beside the harness, and `is_cloud` true
 in `--json` and `search_memory`; `moxi sessions read <id> --around <time>` opens one as
 it opens any session. When a copy is removed, its rows stay searchable until `moxi
 memory reindex`.
@@ -913,13 +918,15 @@ Claude Code's SDK or `codex exec`, a command line typed at the prompt (`/clear`)
 user messages in Codex and OpenCode are in tier 1, and a program's text submitted as a
 user turn there can't be told apart from a person's.
 
-Subagents are Claude Code's subagent files, the threads a Codex thread spawned, and
-OpenCode's child sessions. Pi has none: each Pi session is a main session. A Pi fork's
+Subagents are Claude Code's subagent files, the threads a Codex thread spawned,
+OpenCode's child sessions, and the Grok, Muse and Antigravity sessions that another
+session's own files name as its subagents. A Grok or Antigravity subagent's rows stand
+under its own session id, not its parent's. Pi has none: each Pi session is a main
+session. A Pi fork's
 file starts with a copy of its parent's entries; memory leaves that copy out, so a fork's
 rows are its own turns and the copied part is found once, under the parent (and not at
-all when the parent's file is gone or in a folder memory doesn't read). Grok's, Muse's
-and Antigravity's readers don't link a subagent to its parent, so each of their sessions
-is a main session, one a subagent ran included, and the turns a Grok fork copied from its
+all when the parent's file is gone or in a folder memory doesn't read). The turns a Grok
+fork copied from its
 parent are found under both. A subagent that ran as an earlier memory's recall fork is
 never indexed, even with `index.include_subagents` on: it holds a copy of its parent's
 conversation. memory knows it by the fork id in the old recall log, and takes out any
@@ -1670,7 +1677,7 @@ and `refusal`, never the words, the context or the label.
 
 What a chat that reads these tools can do with what it read, and what redaction doesn't
 catch, is in the connector's
-[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-memory-v0.1.1/packages/connector/docs/security.md).
+[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-memory-v0.1.2/packages/connector/docs/security.md).
 Read it before you turn the tools on.
 
 ## Install
@@ -1704,4 +1711,4 @@ The extra `secrets` names that set, `moxi-secrets[personal-data]`, and adds noth
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-memory-v0.1.1/packages/memory/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-memory-v0.1.2/packages/memory/LICENSE).

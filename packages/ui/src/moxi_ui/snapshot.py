@@ -120,6 +120,8 @@ _HOME_AS = (
 #: The words of `_HOME_AS` that are sections of the desk's Home, each drawn at the column's
 #: full width by its own component.
 _SECTIONS = ("agents", "log", "projects", "tools")
+#: The sides of Home a block may take a place in with `panel`.
+_PANELS = ("left", "right")
 #: The kinds of key a facts component reports about and a row component takes facts
 #: about: a harness name, or a session's claim (`<harness>/<session id>`).
 _ABOUT = ("harness", "session")
@@ -237,6 +239,15 @@ def _component(module: str, name: object, decl: object,
             return None, "it has about but is not a facts, row or section component on Home"
     elif home_as == "facts":
         return None, "it reports facts on Home but has no about to say what they are about"
+    panel = decl.get("panel")
+    if panel is not None:
+        if panel not in _PANELS:
+            return None, f"its panel is {panel!r}, not one of {', '.join(_PANELS)}"
+        if place != "block" or home_as is not None:
+            return None, "it has panel but is not a block, or it also has home_as"
+        if any(item["required"] for item in checked):
+            return None, "it takes a place in a panel but has a required attribute"
+    icon = decl.get("icon")
     group = decl.get("group")
     return {
         "name": name,
@@ -251,7 +262,9 @@ def _component(module: str, name: object, decl: object,
         "home_as": home_as,
         "about": about,
         "group": (group if group in _GROUPS else _GROUPS[-1]) if place == "page" else None,
-        "order": _order(decl.get("order")) if place == "page" or home_as else None,
+        "order": _order(decl.get("order")) if place == "page" or home_as or panel else None,
+        "panel": panel,
+        "icon": icon if panel and isinstance(icon, str) and _NAME.match(icon) else None,
         "band_unless": _band_unless(decl.get("band_unless")) if place == "page" else None,
         "attributes": checked,
     }, None
@@ -306,7 +319,11 @@ def check_components(module: str, components: object, *, has_page: bool,
     `about`, `session` or `harness` or a list of both, which it carries as a list, and a
     `facts` one must; any other `about`, one on another component, or a `facts` component
     without one refuses the component. A component the fields do not apply to carries them
-    as None. Lower `order` comes first. Home shows the one `main` piece with the lowest
+    as None. A block may carry `panel`, `left` or `right`, to take a place in that side
+    panel on Home, with an `order` read the same way and an `icon`, a glyph's name, which
+    reads as None when it is not lower-case words joined by hyphens; any other `panel`, or
+    one on a component that is not a block, has `home_as` or has a required attribute,
+    refuses the component. Lower `order` comes first. Home shows the one `main` piece with the lowest
     `order`: under 100 is for a piece that is the reason most people open Moxi.
     """
     placed: list[dict[str, Any]] = []

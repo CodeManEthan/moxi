@@ -160,11 +160,10 @@ test("shows is true only while the right side is docked open and has the section
   assert.equal(canOpen({ home: true, rightFilled: false, windowPx: 1440, optionsOpen: false }), false);
 });
 
-test("a section list keeps the good items, in order, and a count above 0", () => {
+test("a section list keeps the good items, in order", () => {
   assert.equal(readSections(null), null);
   assert.equal(readSections({}), null);
   const read = readSections({
-    needs: 3.9,
     sections: [
       { side: "right", id: "b", title: "Later", icon: "start", order: 20 },
       { side: "nope", id: "x", title: "No" },
@@ -175,12 +174,15 @@ test("a section list keeps the good items, in order, and a count above 0", () =>
       { side: "right", id: "c", title: "Plain" },
     ],
   });
-  assert.equal(read.needs, 3);
   assert.deepEqual(read.sections.map((item) => [item.side, item.id, item.order, item.count]), [
     ["left", "a", 0, 2], ["right", "b", 20, 0], ["right", "c", 500, 0],
   ]);
-  assert.equal(readSections({ sections: [], needs: 0 }).needs, 0);
-  assert.equal(readSections({ sections: [], needs: -2 }).needs, 0);
+  assert.deepEqual(readSections({ sections: [] }).sections, []);
+});
+
+test("a section's icon is a name of the icon set, and any other name reads as none", () => {
+  const icons = ["time", "chevron", "clock", "Time", 3, null].map((icon, at) => ({ side: "left", id: `s${at}`, title: "S", icon }));
+  assert.deepEqual(readSections({ sections: icons }).sections.map((item) => item.icon), ["time", "", "", "", "", ""]);
 });
 
 test("the strip's arrows move between its items and wrap", () => {

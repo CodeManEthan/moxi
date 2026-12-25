@@ -200,7 +200,7 @@ def test_the_page_declares_its_reads_and_acts():
     assert not routes["/api/mail"]["query"] and not routes["/api/mail"]["stream"]
     assert routes["/api/events"]["stream"] and list(routes["/api/events"]["topics"]) == ["roster"]
     assert exported["assets"] == ["build-stamp.txt", "mail.js", "page.js", "project-facts.js",
-                                  "roster.js", "send.js"]
+                                  "roster.js", "send.js", "session-facts.js"]
     assert exported["budget"] == {"rss": "120M", "fds": 64}
     assert page.PAGE.idle_s == 300 and page.PAGE.health is None
 
@@ -341,6 +341,24 @@ def test_the_mail_leaves_out_a_bound_name_and_keeps_an_unbound_one(monkeypatch):
     assert status == 200
     assert body == {"state": "up", "detail": None, "waiting": [
         {"qualified": "curator@proj-a", "name": "curator", "count": 2, "since": 200.0}]}
+
+
+def test_the_mail_leaves_out_the_operators_names(monkeypatch, rig):
+    from moxi.store import transaction
+    from moxi_comms import store
+
+    conn = store.open_write()
+    try:
+        with transaction(conn):
+            conn.execute("UPDATE operators SET name = ?", ("the-desk",))
+    finally:
+        conn.close()
+    stub_roster(monkeypatch, waiting=[("operator", 2, 100.0), ("the-desk", 1, 150.0),
+                                      ("curator@proj-a", 1, 200.0)])
+    status, body = run(get(served(), "/api/mail"))
+    assert status == 200
+    assert body == {"state": "up", "detail": None, "waiting": [
+        {"qualified": "curator@proj-a", "name": "curator", "count": 1, "since": 200.0}]}
 
 
 def test_the_mail_puts_the_newest_since_last():
@@ -825,7 +843,8 @@ def test_the_announcement_names_the_page_and_its_components():
     assert module.PAGE == "moxi_comms.page:PAGE"
     assert module.OPTIONAL["ui"] == ("The comms panel, its roster of agents and its row "
                                      "on Home, in the browser UI shell.")
-    assert set(module.COMPONENTS) == {"page", "roster", "mail", "project-facts", "send"}
+    assert set(module.COMPONENTS) == {"page", "roster", "mail", "project-facts", "send",
+                                      "session-facts"}
     assert module.COMPONENTS["roster"] == {
         "script": "roster.js", "title": "Agents", "contract": 1, "place": "block",
         "home": True, "doc": "Names held by live sessions, and standing names"}
@@ -833,7 +852,8 @@ def test_the_announcement_names_the_page_and_its_components():
     modules.reset()
     found = modules.load("comms", interface=2)
     assert found.ok and found.page == module.PAGE
-    assert set(found.components) == {"page", "roster", "mail", "project-facts", "send"}
+    assert set(found.components) == {"page", "roster", "mail", "project-facts", "send",
+                                     "session-facts"}
     facts = module.COMPONENTS["project-facts"]
     assert facts["place"] == "inline" and set(facts["attributes"]) == {"projects", "open"}
     assert all(spec["type"] == "string" for spec in facts["attributes"].values())
@@ -858,10 +878,21 @@ def test_the_mail_row_is_a_link_row_on_home_at_order_200():
     assert module.COMPONENTS["mail"] == {
         "script": "mail.js", "title": "Comms", "contract": 1, "place": "block",
         "home": True, "home_as": "row", "order": 200,
-        "doc": "Mail waiting for names no session runs, on one line"}
+        "doc": "Mail waiting for names no session runs, and the asks to you it counts"}
     assert "opens" not in module.COMPONENTS["mail"], "the row is a link to the page"
     built = ROOT / "src" / "moxi_comms" / "web" / "mail.js"
     assert '"moxi-comms-mail"' in built.read_text()
+
+
+def test_the_session_facts_are_facts_about_sessions_on_home():
+    from moxi_comms import module
+
+    assert module.COMPONENTS["session-facts"] == {
+        "script": "session-facts.js", "title": "Comms", "contract": 1, "place": "block",
+        "home": True, "home_as": "facts", "about": "session", "order": 300,
+        "doc": "Which names wait on your reply, for the sessions on Home"}
+    built = ROOT / "src" / "moxi_comms" / "web" / "session-facts.js"
+    assert '"moxi-comms-session-facts"' in built.read_text()
 
 
 def test_the_page_states_its_group_and_order_among_the_pages():
