@@ -36,8 +36,8 @@ the `moxi` command.
   page in the browser's. A live
   reading comes through sessions and turns, which find the harness's files on that
   system. The core's README treats macOS and Windows as untested.
-- `moxi`, Moxi's core, 0.1.6 or later, and `moxi-sessions` 0.2.8 or later.
-- The live parts need turns 0.2.10 or later and the harness it reaches: Claude limits,
+- `moxi`, Moxi's core, 0.1.16 or later, and `moxi-sessions` 0.2.13 or later.
+- The live parts need turns 0.2.13 or later and the harness it reaches: Claude limits,
   the warn-at mark and the worker ceiling need Claude Code (or Codex) sessions running
   under turns, and a pulled Codex limits reading needs `codex` on PATH. The token index,
   the reports, the prices and the stored limits need no harness running.
@@ -2320,10 +2320,10 @@ object's `"unknown"` list.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-usage-v0.2.2/packages/usage/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-usage-v0.2.3/packages/usage/LICENSE).
 
 The shipped model table, `data/models.json`, is derived from LiteLLM's
 `model_prices_and_context_window.json` (MIT, Copyright (c) 2023 Berri AI). LiteLLM's
 license notice ships beside it as
-[`data/LICENSE-litellm`](https://github.com/CodeManEthan/moxi/blob/moxi-usage-v0.2.2/packages/usage/src/moxi_usage/data/LICENSE-litellm),
+[`data/LICENSE-litellm`](https://github.com/CodeManEthan/moxi/blob/moxi-usage-v0.2.3/packages/usage/src/moxi_usage/data/LICENSE-litellm),
 in the wheel and the source distribution.

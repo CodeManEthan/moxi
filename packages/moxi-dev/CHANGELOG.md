@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.3 (2026-12-24)
+
 - `moxi-dev check`'s skip and shown-time steps, its durations record, `moxi-dev timed`,
   `timed show`, `timed take` and `moxi-dev shots` run git through the core, with a limit of
   ten minutes. A git that gave no answer is said as that, where it could let a package
@@ -85,7 +87,6 @@
 - Under `moxi-dev timed`, a timed test that passes without calling `timed_reading` fails
   and says so. The timed record keeps a skip's and an xfail's reason, and
   `moxi-dev timed show` prints a row's cause after "no reading".
-
 - `moxi-dev check`'s release step refuses a `CHANGELOG.md` with no `## Unreleased`
   heading, and its fix says how to add one. Such a file used to pass when its first
   version heading was the package's version.

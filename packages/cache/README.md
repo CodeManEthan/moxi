@@ -124,17 +124,24 @@ current one; no subscription Moxi ships sets one. And one whose
 wants cmd.exe names it as `run[0]`, then `/c` and the batch file.
 
 With the `ui` extra, cache's page in Moxi's browser shell lists each session that has a
-clock record. A row is named as the Sessions page names it, by its typed name, else its
-folder and when it started, and never by its id. The rows sit in two groups, `warm` and
-`cold`, each with its count: warm rows say when they go cold, soonest first; cold rows
-say since when, most recent first. A row turns cold at its time with no new read. Every
-time it shows follows the core's time zone and clock settings, as the CLI's times do.
+clock record. Under its title, `Cache`, one line counts the warm and cold sessions and
+those with no cache reading. The sessions are one boxed table, one line a session, with
+the columns Session, State, Where, Last request and If cold (Where goes first on a narrow
+window, and on a phone each row is a card). A row is named as the Sessions page names it,
+by its typed name, else its folder and when it started, and never by its id. A mark
+stands before each state: a filled dot for warm, a dashed ring for cold, a ring for no
+clock time, and the amber diamond, with heavier words, for a warm session waiting with
+nothing to keep it warm. The rows sit in two groups, `warm` and `cold`, each a heading
+row with its count: warm rows say when they go cold, soonest first; cold rows say since
+when, most recent first. The chevron at a row's end opens it in place. With no session
+yet, the section holds the empty state in a frame of its own. A row turns cold at its
+time with no new read. Every time it shows follows the core's time zone and clock settings, as the CLI's times do.
 Sessions whose record holds no clock time sit behind one line at the foot of the list.
 Opened, a row shows its last request and its cold time to the second, the time left or
 since, the lifetime in words, a line saying when an old record was last rewritten, its
 harness, model, start and folder, a link to the session on the Sessions page when
 sessions holds it, and `Copy id`. The foot says when the records were last read and
-links to cache's settings. When the watcher is not reading, a row above the groups says
+links to cache's settings. When the watcher is not reading, a box above the sessions says
 so and, when it has stopped or never ran, gives the command that starts it; when it can't
 list one account's sessions, the row names that account. The page says nothing it did
 not read: a fact that is missing is not drawn. The chip, one session's cache age, stays
@@ -257,4 +264,4 @@ systemd user manager on Linux, launchd on macOS or Task Scheduler on Windows.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-cache-v0.1.8/packages/cache/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-cache-v0.1.9/packages/cache/LICENSE).

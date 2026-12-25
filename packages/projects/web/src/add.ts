@@ -18,12 +18,24 @@
 // Cancel button sends `CANCEL_EVENT`.
 //
 // It reads `/api/kinds` when it connects and when its tab is shown again.
+//
+// `Browse`, beside the folder field, opens a panel inside the form (so inside the dialog
+// that holds the form, never a second one) listing the folders under the roots the page
+// server allows (`/api/browse`): the roots when there is more than one or one can't be
+// listed, the path from the root down, and the folders of the folder shown, each opening
+// it, with how many more there are past 200 and any line on what can't be read. `Use this
+// folder` puts the folder shown in the folder field, as one that exists, and the name
+// fills from it by the rule above. Escape or `Close` shuts the panel alone, and the focus
+// goes back to `Browse`; every part of it is reached with the keyboard.
 
 import { css, html, LitElement, nothing } from "lit";
 import { live } from "lit/directives/live.js";
 import { api, installed, readLater } from "/m/ui/client.js";
 
-import { CHANGED, Feed, parseAdded, parseKinds } from "./feed.ts";
+import { browseRoute, browseView, parseBrowse } from "./browse-model.ts";
+import type { Browse } from "./browse-model.ts";
+
+import { CHANGED, Feed, parseAdded, parseKinds, saidOf } from "./feed.ts";
 import type { Kinds } from "./feed.ts";
 import { answerNow, FOLDER_WAIT_MS, folderRoute, parseAtPath } from "./panel-model.ts";
 import type { Asked } from "./panel-model.ts";
@@ -78,6 +90,23 @@ const STYLES = [BASE, css`
   .said.ok { border-left-color: var(--moxi-ok); color: var(--moxi-text); }
   .said.error { border-left-color: var(--moxi-error); color: var(--moxi-error); }
   .said.warn { border-left-color: var(--moxi-warn); color: var(--moxi-text); }
+  .pick { display: flex; gap: 8px; min-width: 0; }
+  .pick input { flex: 1 1 auto; min-width: 0; }
+  .pick button { flex: none; min-height: 34px; padding: 4px 12px; }
+  .browse { display: grid; gap: 8px; min-width: 0; padding: 10px 12px; border: 1px solid var(--moxi-border);
+            border-radius: 8px; background: var(--moxi-bg-raised); }
+  .browse .roots, .browse .crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
+  .browse .roots button { padding: 2px 8px; font-size: var(--moxi-font-size-sm); overflow-wrap: anywhere; text-align: left; }
+  .browse .roots button[aria-pressed="true"] { border-color: var(--moxi-selected); }
+  .browse .crumbs button { padding: 0 4px; border: 0; background: none; color: var(--moxi-accent);
+                           overflow-wrap: anywhere; text-align: left; }
+  .browse .crumbs [aria-current] { font-weight: 600; overflow-wrap: anywhere; }
+  .browse .crumbs .sep { color: var(--moxi-text-dim); }
+  .browse ul { display: grid; gap: 2px; max-height: 240px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+  .browse li button { width: 100%; padding: 4px 8px; border-color: transparent; background: none; text-align: left;
+                      overflow-wrap: anywhere; }
+  .browse li button:hover:not(:disabled) { border-color: var(--moxi-border); }
+  .browse p { margin: 0; }
 `];
 
 export class ProjectsAdd extends LitElement {
@@ -89,6 +118,9 @@ export class ProjectsAdd extends LitElement {
     moreOpen: { state: true },
     sending: { state: true },
     said: { state: true },
+    browseOpen: { state: true },
+    browse: { state: true },
+    browseSaid: { state: true },
   };
 
   cancelable = false;
@@ -96,6 +128,12 @@ export class ProjectsAdd extends LitElement {
   moreOpen = false;
   sending = false;
   said: AddSaid | null = null;
+  /** Whether the Browse panel is open, the answer it shows, and the line for a read of it
+   * that was refused or failed. */
+  browseOpen = false;
+  browse: Browse | null = null;
+  browseSaid: string | null = null;
+  #browsing = 0;
   #wanted: string | null = null;
   #feed: Feed<Kinds> | null = null;
   #asked: Asked | null = null;
@@ -124,6 +162,7 @@ export class ProjectsAdd extends LitElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.#connected += 1;
+    this.#browsing += 1;
     this.#cancelFolder();
     this.#feed?.close();
     this.#feed = null;
@@ -201,8 +240,13 @@ export class ProjectsAdd extends LitElement {
             <span class="sub">${createLine(kinds, form.kind)}</span>
           </label>
         </div>` : nothing}
-        <input id="add-root" type="text" name="root" autocomplete="off" spellcheck="false"
-          .value=${live(form.root)} @input=${this.#root}>
+        <div class="pick">
+          <input id="add-root" type="text" name="root" autocomplete="off" spellcheck="false"
+            .value=${live(form.root)} @input=${this.#root}>
+          <button type="button" data-action="browse" aria-expanded=${this.browseOpen ? "true" : "false"}
+            aria-controls="add-browse" @click=${this.#toggleBrowse}>Browse</button>
+        </div>
+        ${this.browseOpen ? this.#browsePanel() : nothing}
         ${hint !== null ? html`<p class="dim" data-line="folder-hint">${hint}</p>` : nothing}
       </div>
       <div class="fd">
@@ -244,6 +288,102 @@ export class ProjectsAdd extends LitElement {
         ${this.said.warnings.map((line) => html`<p>${line}</p>`)}</div>` : nothing}
     </form>`;
   }
+
+  #browsePanel() {
+    const view = this.browse === null ? null : browseView(this.browse);
+    const crumbs = view?.crumbs ?? [];
+    const last = crumbs.length - 1;
+    return html`<div class="browse" id="add-browse" role="group" aria-label="Browse folders" data-part="browse"
+      data-state=${view === null ? (this.browseSaid === null ? "loading" : "failed") : "up"}
+      @keydown=${this.#browseKeys}>
+      ${view === null && this.browseSaid === null ? html`<p class="dim" data-line="reading">Reading…</p>` : nothing}
+      ${view !== null && view.roots.length ? html`<div class="roots" data-part="roots" role="group" aria-label="Folders Browse lists">
+        ${view.roots.map((root) => html`<button type="button" data-root=${root.path}
+          aria-pressed=${root.current ? "true" : "false"} @click=${() => this.#list(root.path)}>${root.path}${
+          root.words !== "" ? html` <span class="dim">${root.words}</span>` : nothing}</button>`)}
+      </div>` : nothing}
+      ${crumbs.length ? html`<nav class="crumbs" aria-label="Folder path" data-part="crumbs">
+        ${crumbs.map((crumb, i) => i === last ? html`<span aria-current="location">${crumb.name}</span>`
+          : html`<button type="button" data-path=${crumb.path} @click=${() => this.#list(crumb.path)}>${crumb.name}</button>
+            <span class="sep" aria-hidden="true">›</span>`)}
+      </nav>` : nothing}
+      ${view !== null && view.folders.length ? html`<ul aria-label="Folders" data-part="folders">
+        ${view.folders.map((folder) => html`<li><button type="button" data-folder=${folder.path}
+          @click=${() => this.#list(folder.path)}>${folder.name}</button></li>`)}
+      </ul>` : nothing}
+      ${view !== null && view.listLine !== "" ? html`<p class="dim" data-line="list">${view.listLine}</p>` : nothing}
+      ${view?.problem ? html`<p class="problem" data-line="problem" role="status">${view.problem}</p>` : nothing}
+      ${this.browseSaid !== null ? html`<p class="problem" data-line="refused" role="status">${this.browseSaid}</p>` : nothing}
+      ${view?.note ? html`<p class="dim" data-line="note">${view.note}</p>` : nothing}
+      <div class="bar">
+        <button type="button" data-action="browse-close" @click=${() => this.#closeBrowse()}>Close</button>
+        ${view?.pick ? html`<button type="button" class="go" data-action="use"
+          @click=${(event: Event) => this.#use(event, view.pick as string)}>Use this folder</button>` : nothing}
+      </div>
+    </div>`;
+  }
+
+  #toggleBrowse = (): void => {
+    if (this.browseOpen) {
+      this.#closeBrowse();
+      return;
+    }
+    this.browseOpen = true;
+    this.browse = null;
+    this.browseSaid = null;
+    void this.#list(null);
+  };
+
+  /** Lists `path` (Browse's first root when null), then puts the focus on its first
+   * folder, else on the panel's first button. A refused or failed read keeps the
+   * folder shown and says why. */
+  async #list(path: string | null): Promise<void> {
+    const mine = ++this.#browsing;
+    let answer;
+    try {
+      answer = await api("projects", browseRoute(path));
+    } catch {
+      answer = { status: 0, data: null };
+    }
+    if (mine !== this.#browsing || !this.browseOpen) return;
+    const read = answer.status === 200 ? parseBrowse(answer.data) : null;
+    if (read !== null) {
+      this.browse = read;
+      this.browseSaid = null;
+    } else {
+      this.browseSaid = answer.status >= 400 && answer.status < 500
+        ? (saidOf(answer.data) ?? `projects' page server refused it (${answer.status})`)
+        : "Browse couldn't read the folders right now.";
+    }
+    await this.updateComplete;
+    const panel = this.renderRoot.querySelector<HTMLElement>('[data-part="browse"]');
+    const first = panel?.querySelector<HTMLElement>('[data-part="folders"] button')
+      ?? panel?.querySelector<HTMLElement>('[data-action="use"]')
+      ?? panel?.querySelector<HTMLElement>("button");
+    first?.focus();
+  }
+
+  #closeBrowse(): void {
+    this.#browsing += 1;
+    this.browseOpen = false;
+    void this.updateComplete.then(() => {
+      this.renderRoot.querySelector<HTMLElement>('[data-action="browse"]')?.focus();
+    });
+  }
+
+  #use(event: Event, path: string): void {
+    event.preventDefault();
+    this.form = { ...rootTyped(this.form, path), create: false };
+    this.#readFolder(path, 0);
+    this.#closeBrowse();
+  }
+
+  #browseKeys = (event: KeyboardEvent): void => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.#closeBrowse();
+  };
 
   #root = (event: Event): void => {
     const typed = (event.target as HTMLInputElement).value;

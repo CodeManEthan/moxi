@@ -77,6 +77,12 @@ group's and this is its one stage in its own project, also again after its build
 dropped (`small_fixes.commission_unmet`). The refusal gives the `fix add` command to use
 instead.
 
+**A kind at the self-start.** A commission the self-start asks for with no kind chooses
+one under the lock (`start_kinds.choose`): the start kind a lead set ahead, else the
+round's kind, else the round setting `start_kind`, passing over each that can't be given,
+and with none it goes in with no kind. The rule on a kind at another level than the
+round's (`other_level_unmet`) is not run for a chosen kind, and `wait` reads as `below`.
+
 **A stage on hold** (`on_hold`) is commissioned like any other, and the commission
 releases it: a hold of its own by the log's order, and its project's by `project_hold`,
 the pointer of that hold, which the event then carries. A commission the self-start asks
@@ -100,7 +106,7 @@ from pathlib import Path
 from . import (acts, builds, by_branch, claiming, commission_block, design_block, ending,
                folders, freezing, index, kind_guards, level_asks, levels, on_hold,
                open_builds, paths, places, pointers, private_files, sizing, skips,
-               small_fixes, stages, stepping, steps, tracing, versions, write)
+               small_fixes, stages, start_kinds, stepping, steps, tracing, versions, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet, Unreadable
@@ -317,10 +323,11 @@ def _token(name: str) -> str:
     return name if quoted == name else quoted
 
 
-def _at_another_level(kind: str, known: kind_guards.Kind,
+def other_level_unmet(kind: str, known: kind_guards.Kind,
                       given: level_asks.RoundKind | None, reason: str | None,
                       again: str) -> Unmet | None:
-    """The unmet condition of a kind at another level than the round's, with no reason.
+    """The unmet condition of a kind at another level than the round's, with no reason;
+    its fix is `again` with `--reason TEXT`.
 
     The round's own kind needs none, and so does a kind at the round's level, a round
     with no kind or no level, and a reason already given."""
@@ -361,7 +368,14 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
       new act id.
     - `self_start`: the self-start commissions it, which the event records, so that a
       later pass can finish a start that was cut off. A stage on hold then refuses the
-      commission, which otherwise releases it.
+      commission, which otherwise releases it. With no `kind`, the kind is chosen in the
+      gate that places the level, from the log as it reads under the lock
+      (`start_kinds.choose`), and the build then goes in as with that kind given, at the
+      kind's own rank, with the start kind's `reason` recorded as the commission's; the
+      event records where the kind came from (`kind_from`) and each kind passed over
+      (`passed_over`). A kind that can't be given leaves the build with no kind. A level
+      that asks reads `wait` as `below` here, so the self-start is never refused for its
+      kind.
     - `kind`: the build's kind, a configured one; with None the build has no kind and
       no level on record, as before kinds. `rank` (from -99 to 99, else the kind's),
       `unblocks` (what a kind that names it unblocks) and `reason` (the lead's, in
@@ -485,38 +499,54 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
             repo=look(view).repo or (None if stage is None else stage.repo))
 
     level: dict = {}
+    chosen: dict = {}
 
     def placing(view):
         # The kind's guards and its level, once the stage is found and may be
-        # commissioned; under `wait`, the question it puts instead of the build.
+        # commissioned; under `wait`, the question it puts instead of the build. A
+        # self-start given no kind chooses one here, from the log as it reads under
+        # the lock.
         level.clear()
+        chosen.clear()
         found = look(view)
-        if kind is None or found.unmet or found.stage is None:
+        if found.unmet or found.stage is None:
             return None
         state = (view.state if found.declared is None
                  else stages.with_stage(view.state, found.declared))
-        unmet = kind_guards.refusals(kind, name=name, state=state, stage=found.stage,
-                                     unblocks=unblocks, rank_value=rank,
-                                     settings=settings, env=env)
+        use_kind, use_unblocks, use_reason = kind, unblocks, reason
+        if kind is None and self_start:
+            picked = start_kinds.choose(state, found.stage, name=name, project=home.project,
+                                        settings=settings, env=env)
+            chosen.update(picked=picked)
+            use_kind, use_unblocks, use_reason = picked.kind, picked.unblocks, picked.reason
+        if use_kind is None:
+            return None
         kinds = kind_guards.configured(settings)
-        known = kinds.get(kind)
-        if known is not None:
-            given = level_asks.round_kind(
-                state, configured=levels.configured(settings), kinds=kinds)
-            other = _at_another_level(kind, known, given, reason, again)
-            if other is not None:
-                unmet.append(other)
+        known = kinds.get(use_kind)
+        if chosen:
+            # The choice ran the kind's guards; no lead is there to give a reason.
+            unmet = []
+        else:
+            unmet = kind_guards.refusals(kind, name=name, state=state, stage=found.stage,
+                                         unblocks=unblocks, rank_value=rank,
+                                         settings=settings, env=env)
+            if known is not None:
+                given = level_asks.round_kind(
+                    state, configured=levels.configured(settings), kinds=kinds)
+                other = other_level_unmet(kind, known, given, reason, again)
+                if other is not None:
+                    unmet.append(other)
         if unmet:
             return unmet
         configured = levels.configured(settings)
-        base = {"stage": found.stage, "kind": kind, "by": by}
-        for key, value in (("unblocks", unblocks), ("reason", reason)):
+        base = {"stage": found.stage, "kind": use_kind, "by": by}
+        for key, value in (("unblocks", use_unblocks), ("reason", use_reason)):
             if value is not None:
                 base[key] = value
         placed = level_asks.kind_placed(
             state, found.stage, kind=known, configured=configured, kinds=kinds,
             rank=int(str(rank).strip()) if rank is not None else known.rank, base=base,
-            reason=reason, settings=settings, env=env)
+            reason=use_reason, settings=settings, env=env, wait_reads_below=self_start)
         waits = placed.fields is None
         question, put = None, None
         if placed.asked is not None:
@@ -526,17 +556,17 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
             if origin is None and not (waits and found.declared is not None):
                 origin = pointers.build_origin(found.stage, found.base)
             if origin is None:
-                return Unmet(f"kind {kind} gives {placed.asked.name}, which waits for the "
+                return Unmet(f"kind {use_kind} gives {placed.asked.name}, which waits for the "
                              "operator's answer, and a stage declared here is not "
                              "declared while it waits, so the question needs a pointer",
                              f"{again} --record PTR")
             put = level_asks.question_entry(
                 view.state, name=name,
                 stage=None if waits and found.declared is not None else found.stage,
-                level=placed.asked, configured=configured, kind=kind, origin=origin,
+                level=placed.asked, configured=configured, kind=use_kind, origin=origin,
                 by=by, at=at)
         if waits and question is not None:
-            return Unmet(f"kind {kind} gives {placed.asked.name}, which waits for the "
+            return Unmet(f"kind {use_kind} gives {placed.asked.name}, which waits for the "
                          f"operator's answer to {question.id}, so nothing is "
                          "commissioned yet", f"after a yes to {question.id}: {again}")
         line = None if waits else dict(placed.fields)
@@ -545,7 +575,7 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
                  else None if line is None else line.get("asked"))
         if line is not None and asked is not None:
             line["asked"] = asked
-        level.update(line=line, put=put, asked=asked, why=placed.why)
+        level.update(line=line, put=put, asked=asked, why=placed.why, kind=use_kind)
         return None
 
     def make(view) -> tuple[str, Path, bool]:
@@ -606,13 +636,20 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         hold = on_hold.of(view.state, view.project_state, found.stage)
         if hold is not None and hold.whose == on_hold.PROJECT:
             fields["project_hold"] = hold.record
+        picked = chosen.get("picked")
         if not level:
+            if picked is not None and picked.passed_over:
+                fields["passed_over"] = [dict(one) for one in picked.passed_over]
             return [*entries, write.Entry("build.commissioned", fields)]
         line = {**level["line"], "build": build_id}
-        fields["kind"] = kind
+        fields["kind"] = level["kind"]
         for key in ("level", "as_set", "rank", "unblocks", "reason"):
             if line.get(key) is not None:
                 fields[key] = line[key]
+        if picked is not None:
+            fields["kind_from"] = picked.came_from
+            if picked.passed_over:
+                fields["passed_over"] = [dict(one) for one in picked.passed_over]
         return [*entries, write.Entry("build.commissioned", fields),
                 write.Entry(levels.LEVEL, line)]
 
@@ -634,7 +671,7 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
     if written.result is None:
         asked = level["put"].fields["id"]
         raise Refused([Unmet(
-            f"kind {kind} gives a level that waits for the operator's answer: asked the "
+            f"kind {level['kind']} gives a level that waits for the operator's answer: asked the "
             f"operator as {asked}, and nothing is commissioned yet",
             f"after a yes to {asked}: {again}")])
     one = next(event for event in written.events if event["type"] == "build.commissioned")
@@ -650,7 +687,7 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         after, written.view.project_state, name=name, stage=one["stage"],
         repo=one["repo"], branch=one["branch"], base=one["base"], target=one["target"],
         worktree=worktree, scratch=scratch, settings=settings,
-        brought=one.get("brought") or (), level=_level_of(one),
+        brought=one.get("brought") or (), level=commission_block.level_of(one),
         others=tracing.rounds_of(home.project, home.rounds_dir))
     limit = own.round_setting(settings, home.project, sizing.LIMIT)
     declared = [event for event in written.events if event["type"] == "stage.declared"]
@@ -669,14 +706,6 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         question=level.get("asked"), asked=bool(level.get("put")), why=level.get("why"),
         notes=() if self_start else _notes(after, name=name, stage=one["stage"],
                                             kind=kind, level=level, settings=settings))
-
-
-def _level_of(event: dict) -> dict | None:
-    """The level a commission with a kind recorded, as the block names it; None for a
-    build with no kind, whose block is what it was before kinds."""
-    if event.get("kind") is None:
-        return None
-    return {key: event.get(key) for key in ("kind", "level", "rank", "as_set")}
 
 
 def _notes(state: states.State, *, name: str, stage: str, kind: str | None,
@@ -1166,4 +1195,4 @@ def _is_own_scratch(place: Path, build_id: str, names: dict) -> bool:
 
 
 __all__ = ["BUILD", "Commissioned", "RECORDED_RENDER", "SelfStartHeld",
-           "SelfStartProjectUnreadable", "commission"]
+           "SelfStartProjectUnreadable", "commission", "other_level_unmet"]

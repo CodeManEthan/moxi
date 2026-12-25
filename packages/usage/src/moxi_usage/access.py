@@ -175,7 +175,7 @@ def is_refused(words: str | Sequence[str], env: Mapping[str, str] | None = None)
     refused the usage command `words` (`moxi usage index`, a string split at blanks, or
     its words): by its level, as `refusal` decides it with the session the words name,
     or by turns' `refused_command` where turns is installed. A turns without it, or one
-    whose helper fails, refuses nothing."""
+    whose helper can't load or fails, refuses nothing."""
     env = os.environ if env is None else env
     said = list(words.split() if isinstance(words, str) else words)
     rest = tuple(said[len(_PREFIX):] if tuple(said[:len(_PREFIX)]) == _PREFIX else said)
@@ -211,12 +211,14 @@ def _turns_refuses(env: Mapping[str, str], words: Sequence[str]) -> bool:
     from moxi import modules
 
     found = modules.load("turns")
-    helper = getattr(found.api, "refused_command", None) if found.ok else None
-    if not callable(helper):
+    if not found.ok:
         return False
     try:
-        return bool(helper(dict(env), list(words)))
-    except Exception:  # noqa: BLE001 -- a helper that fails refuses nothing
+        # turns loads the part that holds the helper when the name is first read, so the
+        # read can fail as the call can.
+        helper = getattr(found.api, "refused_command", None)
+        return callable(helper) and bool(helper(dict(env), list(words)))
+    except Exception:  # noqa: BLE001 -- a helper that can't load or fails refuses nothing
         return False
 
 

@@ -145,8 +145,8 @@ def test_the_page_keeps_the_contract_and_opens_its_add_in_the_panel(seeded, ui_p
                                "comms", "repo"))
     assert not turns_asked(check.requests), turns_asked(check.requests)
     assert check.element == "moxi-projects-page"
-    # The shell's top line names the page; the page draws no heading of its own.
-    expect(check.locator.locator("h1")).to_have_count(0)
+    # The page draws its own header in the kit's frame.
+    expect(check.locator.locator("h1.moxi-title")).to_have_text("Projects")
     expect(check.locator.locator('moxi-ui-row[data-key="alpha"]')).to_have_count(1)
     # No add form is placed on it: `Add a project` opens the panel.
     expect(check.locator.locator("moxi-projects-add")).to_have_count(0)

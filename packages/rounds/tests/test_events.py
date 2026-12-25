@@ -145,6 +145,8 @@ def test_a_ruling_may_name_the_kind_of_its_rounds_work():
 
 def test_a_self_start_may_name_a_kind_and_passes_without_one():
     events.check("stage.start_set", {"stage": "B1", "kind": "fix"})
+    events.check("stage.start_set", {"stage": "B1", "kind": "fix", "unblocks": "B2",
+                                     "reason": "it frees B2", "record": "comms:1"})
     events.check("stage.start_set", {"stage": "B1", "builder": "kestrel"})
     with pytest.raises(ValueError, match="stage.start_set holds no field named colour"):
         events.check("stage.start_set", {"stage": "B1", "kind": "fix", "colour": "red"})
@@ -174,6 +176,12 @@ def test_a_commission_may_name_its_kind_level_and_rank_and_passes_without_them()
     events.check("build.commissioned", {
         "stage": "B1", "kind": "work", "level": "normal", "rank": 0, "unblocks": "B2",
         "reason": "plain work", "as_set": LEVEL_SET["as_set"]})
+    events.check("build.commissioned", {
+        "stage": "B1", "self_start": True, "kind": "work", "kind_from": "config",
+        "passed_over": [{"kind": "red-main", "from": "stage", "why": "its target is green"}]})
+    events.check("build.commissioned", {"stage": "B1", "self_start": True,
+                                        "passed_over": [{"kind": "work", "from": "config",
+                                                         "why": "it is not configured"}]})
     events.check("build.commissioned", {"stage": "B1"})
     with pytest.raises(ValueError, match="build.commissioned holds no field named colour"):
         events.check("build.commissioned", {"stage": "B1", "kind": "work", "colour": "red"})

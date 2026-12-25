@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- The Services page moves onto the shared UI kit: the 1200 px frame with a `Services`
+  header, summary line and `Add a service` button; four summary tiles (`Running`,
+  `On schedule`, `Off`, `Down`) with marks and no state colour on the tiles themselves; a
+  toolbar with a find field (`/` shortcut) and an `All` / `Daemons` / `Timers` segmented
+  control alongside the project filter; one boxed table with aligned columns, plain status
+  marks, heading rows per group, problem lines on rows in trouble, and a chevron button
+  opening each row in place (dropping lower-priority columns under 960 px and stacking
+  into labelled cards at 720 px and under); and the kit's empty state and failure notices.
+
+## 0.1.4 (2026-12-24)
+
+- The store moves to schema version 10, which adds requests, approvals, declines and the
+  messages owed to the operator. `moxi install services` migrates it, and an older services
+  refuses it.
 - A daemon that a Moxi module ships and the operator approved is no longer left alone
   when it changes. When its unit starts another program than the one Moxi wrote, the
   approval watch puts Moxi's back, copying each whole file first into services' state,
@@ -17,7 +31,6 @@
 - Inside services, `acts.adopted_kind`, `store.Ledger.last_asked`, `store.marks_of` and
   `told.about_json`, which nothing used, are gone, and so are two steps for a core older
   than the 0.1.14 services needs. What services does is unchanged.
-- Helper processes start with `-P`, so they run the same from every folder.
 - `moxi services stop slots/server` and `restart slots/server` ask first. They read what
   is in use in slots' server's slots as the page does; with nothing in use they go
   ahead, and otherwise, or when the slots can't be read, they say how many sessions,
@@ -44,18 +57,17 @@
 - The services page approves. A page opened from the operator's own terminal carries
   ui's person mark (ui at interface 4): there, `Approve` and `Decline` act on the block
   the page showed, by the request's id and digest, and nothing is approved when either
-  moved; `Enable` and an add with enable record the operator's approval, way `page`
-  (store version 10). Without the mark, Approve and Decline are refused, `Enable` takes
-  the request path as an agent's turn-on does, `Disable` pauses, and removing an approved
-  row tells the operator. Every row carries its approval state; `/api/row` gives the
-  block whole, unmarked, only to a request with the mark, so a paired phone with the mark
-  shows that whole command line. Page acts run the watch's before and after steps as the
-  CLI does. The texts that list the ways to approve name the services page where ui
-  offers the mark.
+  moved; `Enable` and an add with enable record the operator's approval, way `page`.
+  Without the mark, Approve and Decline are refused, `Enable` takes the request path as an
+  agent's turn-on does, `Disable` pauses, and removing an approved row tells the operator.
+  Every row carries its approval state; `/api/row` gives the block whole, unmarked, only
+  to a request with the mark, so a paired phone with the mark shows that whole command
+  line. Page acts run the watch's before and after steps as the CLI does. The texts that
+  list the ways to approve name the services page where ui offers the mark.
 - The schedule guard refuses `moxi launcher answer` handed on by another program
   (`script -c`, `ssh`, `setsid`, `sudo`, `systemd-run`, `tmux`, `screen` and the like),
   `--said` or not, as it refuses `moxi services approve`. An approval aim typed into a
-  terminal is now refused without a request's code too, by `xdotool`, `wtype`, `wezterm`
+  terminal is refused with or without a request's code, by `xdotool`, `wtype`, `wezterm`
   and `kitty`'s `send-text`, PowerShell's `SendKeys` and osascript's `keystroke` as by
   `tmux send-keys`, and so is one with quotes inside its words or a line continuation
   between them. An agent's own `moxi launcher answer ID yes --said WORDS` runs as before.
@@ -72,14 +84,13 @@
   changed since stays off and gets a new message; a no is a decline. Joined messages, an
   agent's ask there first and a launcher or comms without it keep the mail with the code.
   A run inside an agent's session no longer sends what is owed, nor counts a try for it.
-  The store migrates to schema 9.
 - A plain yes approves a timer or a daemon. With the launcher installed (the new
   `launcher` extra), an agent's refused turn-on also asks the operator through the
   launcher, and the request keeps that ask's id beside its code; `moxi services enable ID
   --request RID` reads its answer and asks nothing. The request, its code and
   `--approved` stay as they were, and work beside it. A "no" there is a decline. The
   operator's own act on the row, their `disable` included, ends the request and the ask
-  alike. `show` and `list --json` give the ask's id. The store migrates to schema 8.
+  alike. `show` and `list --json` give the ask's id.
 - A press on a button or a link of the Services page counts though the page moves it while
   the press is down. An opened row draws its log, unit and acts a moment after it opens,
   and every row under it moves down; a press on another row's `Open` just then did
@@ -88,8 +99,7 @@
   `prompt_approval.enabled`, off by default), records the approval of a waiting timer or
   daemon when a prompt typed to the asking Claude session, at its terminal or through
   Remote Control, says `approve` and the request's code; the agent's next `moxi services
-  enable` then goes through. The refusal names this way only where it works. The store
-  moves to schema 7 (an approval's way `prompt`); `moxi install services` migrates it.
+  enable` then goes through. The refusal names this way only where it works.
   Another program can type that yes into an agent's session, and Moxi can't tell.
 - The operator is told. An approved timer that changes is turned off and its approval
   ends: at once when a `moxi services` command finds the change, else at the next pass
@@ -103,8 +113,7 @@
   approval. `moxi services note ID --approval PTR` keeps a pointer to a yes, approving
   nothing. A yes typed at `moxi install` for the exact unit written counts as an approval.
   The schedule guard refuses raw stops of the watch, and `moxi doctor services` fails
-  while a message is unheard or the watch is off. The store moves to schema 6: older
-  services refuse it.
+  while a message is unheard or the watch is off.
 - A comms message of the operator's own approves only when it carries comms' person mark,
   and the refusal names that way (`in a comms message of their own that says "approve
   CODE"`) only when the running comms daemon keeps the mark (comms interface 11). An
@@ -122,8 +131,7 @@
   (`moxi.terminal.person()`). Daemons need an approval now too. Any other run's
   `enable` or `add --enable` records a request, prints the block with a two-word code
   and the ways to approve that work here, and exits 3; once approved, the same command
-  goes through. The person's own turn-on records an approval. The page asks for none
-  yet: any session signed in to it can still turn a timer or a daemon on from it.
+  goes through. The person's own turn-on records an approval.
 - New verbs: `moxi services approve ID` and `decline ID`, at the operator's own terminal
   only, each after a typed answer; `revoke ID` ends an approval or a waiting request.
   `enable ID --approved comms:<id>` reads a comms message (interface 8) from the
@@ -133,19 +141,16 @@
   row that is on is a pause, which lasts only while the row stays off. The alert pass
   records a turn-on or an off made outside `moxi services`. `show` and `list --json` give each timer's and daemon's approval state, and
   `moxi doctor services` warns of rows running without approval and rows changed since
-  approved. Every row on when this lands reads as running without approval.
-- The store moves to schema version 5, which adds requests, approvals and declines; a
-  services before it refuses the store. `moxi install services` migrates it.
+  approved. Every row that is on when you upgrade reads as running without approval until
+  you approve it.
 - `moxi doctor services` warns once for each armed timer this account owns that no
   services row or Moxi unit holds. Each row names the timer and gives a
   `moxi services add NAME --unit REF --timer --enable` command that keeps it running
   while it is registered. When the armed timers can't all be read, one `timer inventory`
-  warning says why. This calls the core's timer inventory, so the services release
-  needs a core release that includes it.
+  warning says why.
 - A migration the core refuses is shown with that refusal's own words, and exit 3, by
   `moxi services`, by `moxi install services` and by the page. A store a newer services
   wrote still says to upgrade it with `moxi install services`.
-
 - An open row keeps its place while its state changes, then rises when it is closed.
 
 ## 0.1.3 (2026-12-18)

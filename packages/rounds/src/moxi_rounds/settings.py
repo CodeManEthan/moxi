@@ -63,7 +63,10 @@ and the kinds of build that give them, each a table of named tables; a table set
 file replaces the whole shipped default. `check` holds them to the rules every reader
 leans on (`_check_levels`, `_check_kinds`): the order reads alone, then batched, then
 never; exactly one level is plain, batched and not asking; exactly one runs never; a
-kind names configured levels and a rank from `RANK_MIN` to `RANK_MAX`. What each level
+kind names configured levels and a rank from `RANK_MIN` to `RANK_MAX`; `start_kind`, in
+`defaults` and in each project's table, names a configured kind (`_check_start_kind`),
+except the shipped value where nobody set it, which a `[kinds]` table without it leaves
+to the self-start to pass over. What each level
 declares is read through `levels`. Under `moxi config rounds check` alone
 (`_under_file_check`), `check_text` also names each open build whose recorded level is
 gone or now declares other values (`levels.changed_notes`); that is never a refusal.
@@ -80,7 +83,7 @@ import math
 import re
 from collections.abc import Mapping
 
-from moxi.config import ConfigError, Schema
+from moxi.config import DEFAULT, ConfigError, Schema
 
 from . import flows, paths
 from .paths import MODULE
@@ -189,6 +192,7 @@ def check(settings):
                            settings["defaults.batches_at_once"])
     _check_levels(settings.file, "levels", settings["levels"])
     _check_kinds(settings.file, "kinds", settings["kinds"], settings["levels"])
+    _check_start_kind(settings, "defaults", None)
     _check_server_error_minutes(settings.file, "defaults.ci_server_error_minutes",
                                 settings["defaults.ci_server_error_minutes"])
     _check_let_finish_minutes(settings.file, "defaults.let_finish_minutes",
@@ -234,6 +238,7 @@ def check(settings):
                 f"keep the project's settings in one table, [projects.{first}]")
         _check_project(settings.file, name, table)
         _check_small_fixes_range(settings, f"projects.{name}", table)
+        _check_start_kind(settings, f"projects.{name}", table)
         if isinstance(table, dict) and LANES_KEY in table:
             _check_project_lanes(settings.file, f"projects.{name}.{LANES_KEY}",
                                  table[LANES_KEY])
@@ -258,6 +263,7 @@ ROUND_KEYS = ("flow", "dir", "ratify", "trace", "exists_check", "idle_days", "do
               "small_fixes_most",
               "stage_files",
               "stage_packages",
+              "start_kind",
               "start_when_ready",
               "widening_words")
 #: The round keys that cap one stage of a design: the files it declares, and its
@@ -944,6 +950,28 @@ def _check_small_fixes_range(settings, where: str, table) -> None:
                           f"makes the least small fixes of a group ({least}) more "
                           f"than the most ({most})",
                           "give small_fixes_least no more than small_fixes_most")
+
+
+def _check_start_kind(settings, where: str, table) -> None:
+    """Refuse a `start_kind` that names no configured kind: the `defaults` value (`table`
+    None), or a project's own (`table`, its table). The shipped value, where nobody set
+    it, is not refused, since a `[kinds]` table replaces the shipped one whole: the
+    self-start then finds no kind there and goes in with none."""
+    if table is not None:
+        if not isinstance(table, dict) or "start_kind" not in table:
+            return
+        value = table["start_kind"]
+    elif settings.source("defaults.start_kind") == DEFAULT:
+        return
+    else:
+        value = settings["defaults.start_kind"]
+    kinds = settings["kinds"]
+    if isinstance(value, str) and value in kinds:
+        return
+    listed = ", ".join(kinds) or "none"
+    raise ConfigError(settings.file, f"{where}.start_kind",
+                      f"is {value!r}, which names no configured kind",
+                      f"name one of the kinds: {listed}")
 
 
 def _check_director(file, where, value) -> None:

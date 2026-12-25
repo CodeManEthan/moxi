@@ -1,28 +1,41 @@
-// <moxi-projects-page route="...">: projects' panel.
+// <moxi-projects-page route="...">: projects' panel, drawn with the kit's `kitStyles` in
+// the page's column (`.moxi-page`). Under the shell's top line, from top to bottom:
 //
+// - The header: `Projects`; under it one summary line with the count of projects and the
+//   counts the page knows (missing folders, rows needing attention, rows folded under
+//   `Earlier`); `Add a project` at the right (moved into the empty state when there are no
+//   projects).
+// - The toolbar (past twelve projects): a find field by name or folder (`/` focuses it via
+//   `listKeys`), a `Kind` filter when the list holds more than one kind, and `<n> of <m>
+//   projects` while either narrows the list.
+// - One boxed table (`role="table"`), with columns Project (plain status mark and key),
+//   Folder (in `~` form), Kind, Status (what other modules report), Last active, Act
+//   (`Change folder` on a closed row whose folder is missing), and the row element's
+//   chevron. Under 960 px of box Kind goes first, then Folder under 800 px (both stay
+//   readable in the opened row); at 720 px and under each row is a stacked card with its
+//   column labels. Each row is a `<moxi-ui-row layout="table">`: its chevron (or a click
+//   on its line) opens it in place, and its `note` draws the problem line under a missing
+//   folder or a failed project. The rows are by key until every facts component has
+//   reported once, or for 3 s; then, with an activity source, bad news first and the rest
+//   by latest activity, with an open row keeping its place.
+// - `Earlier` (past twelve projects with an all-activity source): a boxed fold under the
+//   main table for projects not used in 30 days, with `Show`/`Hide` revealing the same
+//   table columns.
+// - Folders that are not projects: a second section under the list (`Not a project`, or
+//   `Worked in this week` when there is no project), in its own box, each folder an
+//   activity source said was worked in, newest first, with `Add` at the right, which opens
+//   the Add panel with the folder and the name filled. Five, then how many more, with `Show`.
 // - The address: the route opens the list (`""`), a project (`open/<key>`, scrolled to),
 //   a project for its edit (`edit/<key>`) or its remove (`remove/<key>`), or the add
 //   (`add`); a key is matched ignoring case (`address.ts`). One thing is open at a time,
 //   and the page rewrites the browser's address with `history.replaceState` whenever what
 //   is open changes, so Back leaves the page. A route is opened once the list is read; a
 //   key that is no project opens the list, with one dim line at its foot.
-// - The list: each project a `<moxi-ui-row>` (`list-model.ts` gives every word), under a
-//   dim count with `Add a project`. Line one is the key, its folder in `~` form and its
-//   kind's word, at the right when it was last active, then `Open` (`Close` while open) in
-//   the row's `acts-one` slot. Line two shows only when there is something to say: a
-//   folder that doesn't exist, with `Change folder`, then the facts modules report. The
-//   rows are by key until every facts component has reported once, or for 3 s; then, with
-//   an activity source, bad news first and the rest by latest activity. Past twelve
-//   projects, a find field, a kind filter and the `Earlier` fold.
-// - Folders that are not projects: under the list, `Not a project` (`Worked in this week`
-//   when there is no project), each folder an activity source said was worked in, one
-//   line, newest first, with `Add` at the right, which opens the Add panel with the folder
-//   and the name filled. Five, then how many more, with `Show`.
 // - The list's states: nothing for 400 ms, then `Reading…`; while projects' page server
-//   isn't answering, a first row saying so over the last list, dim and with no acts; a
-//   store that refuses, its reason and fix and nothing else; no project, `No projects
-//   yet.`, `Add a project` under it and the empty sentence under that, so the sentence
-//   growing as the facts report never moves the button.
+//   isn't answering, one `<moxi-ui-notice kind="failure">` over the last list, dim and
+//   with no acts; a store that refuses, one `<moxi-ui-notice kind="failure">` with its
+//   reason and fix and no rows; no project, `<moxi-ui-empty>` with `No projects yet.`,
+//   what a project is and `Add a project`.
 // - The facts: every present module that declares a `project-facts` component has it
 //   placed, once, into one hidden host, with the `projects` attribute (every project the
 //   page holds) and `open` (the opened one's key). Each report replaces that module's
@@ -56,13 +69,13 @@
 // page reads the list and the kinds when it opens, when its tab is shown again and on
 // `CHANGED`.
 
-import { css, html, LitElement, noChange, nothing, unsafeCSS } from "lit";
-import { Directive, directive, PartType } from "lit/directive.js";
-import type { ElementPart, PartInfo } from "lit/directive.js";
+import { css, html, LitElement, nothing, unsafeCSS } from "lit";
 import { live } from "lit/directives/live.js";
 import { keyed } from "lit/directives/keyed.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, components, gateway, installed, navigate, place, subscribe, times, WaitClock } from "/m/ui/client.js";
+import {
+  api, components, gateway, installed, kitStyles, listKeys, navigate, place, subscribe, times, WaitClock,
+} from "/m/ui/client.js";
 
 import { keyIn, listState, noSuchProject, NOTHING_OPEN, parseRoute, pathToWrite, READING_AFTER_MS } from "./address.ts";
 import type { Address, ListState } from "./address.ts";
@@ -73,22 +86,23 @@ import {
 } from "./feed.ts";
 import type { Kinds, Listed, Listing, Refusal } from "./feed.ts";
 import { factsModules, FirstOrder, givenOf, HeldReports, presentModules } from "./frame.ts";
-import { HOLD_MS, JOIN, listView, rowAttributes } from "./list-model.ts";
-import type { ListView, ProjectRow } from "./list-model.ts";
+import { COLUMNS, headerOf, HOLD_MS, JOIN, listView, noticeOf } from "./list-model.ts";
+import type { HeaderSummary, ListView, ProjectRow } from "./list-model.ts";
 import {
   addBackBody, emptySentence, folderAsk, folderGroup, GOES, MAY_BE_REMOVED, mintJob, NO_PROJECTS, NOTHING_CHANGED,
   openedRows, pressedOf, refusedRows, refusedTitle, removedIndex, removedLine, removeStep, sessionRoute,
 } from "./opened-model.ts";
-import type { FolderGroup, FolderRow, Pressed } from "./opened-model.ts";
-import type { OpenedRow } from "./opened-model.ts";
+import type { FolderGroup, FolderRow, OpenedRow, Pressed } from "./opened-model.ts";
 import { PANEL_WIDTH_PX } from "./panel.ts";
 import type { PanelAsk } from "./panel.ts";
-import { BASE } from "./styles.ts";
 import { MAY_BE_ADDED } from "./panel-model.ts";
 import { actedOf } from "./views.ts";
 import { kindName } from "./words.ts";
 
 const TAG = "moxi-projects-page";
+const TITLE = "Projects";
+const ACT_LABEL = "Act";
+const OPEN_LABEL = "Open";
 
 /** The list's words the page draws itself. */
 const ADD_A_PROJECT = "Add a project";
@@ -98,6 +112,7 @@ const REMOVE = "Remove";
 const START_A_SESSION = "Start a session";
 const EARLIER = "Earlier";
 const FIND_LABEL = "Find a project by its name or folder";
+const FIND_PLACEHOLDER = "Find a project";
 const KIND = "Kind";
 const ALL = "all";
 const CLEAR = "Clear";
@@ -111,97 +126,135 @@ const CLOSE = "Close";
 const ADD_IT_BACK = "Add it back";
 const ADD = "Add";
 
-/** Sets each attribute of a map on the element it is bound to, and removes each one whose
- * value is null. */
-class Attributes extends Directive {
-  constructor(part: PartInfo) {
-    super(part);
-    if (part.type !== PartType.ELEMENT) throw new Error("attributes() binds to an element");
-  }
-
-  render(_values: Record<string, string | null>): unknown {
-    return noChange;
-  }
-
-  update(part: ElementPart, [values]: [Record<string, string | null>]): unknown {
-    for (const [name, value] of Object.entries(values)) {
-      if (value === null) part.element.removeAttribute(name);
-      else if (part.element.getAttribute(name) !== value) part.element.setAttribute(name, value);
-    }
-    return noChange;
-  }
-}
-const attributes = directive(Attributes);
-
 /** The window's width from which the panel moves the column; under it the panel lies over
  * the page. */
 const SIDE_FROM_PX = 1100;
-/** Half of the column's width. */
-const HALF_COLUMN_PX = 340;
 
-// The list is the Sessions page's rows under a dim count at the left, at its width; no
-// accent and no warning colour on it.
-const STYLES = [BASE, css`
-  :host { max-width: 680px; margin: 0 auto; padding: 4px 0 16px; font-size: 14px; line-height: 20px; }
-  /* Beside the panel, where the window has the room, the column stands at the centre of
-     what the panel leaves. */
-  @media (min-width: ${unsafeCSS(SIDE_FROM_PX)}px) {
-    :host([data-side]) { margin-left: calc(50% - ${unsafeCSS(HALF_COLUMN_PX + PANEL_WIDTH_PX / 2)}px); }
+/** Keeps 12-hour times (e.g. `11:30 PM`) together on one line when a narrow cell wraps. */
+const TIME_12H = /\b\d{1,2}:\d{2}\s[AP]M\b/g;
+function wholeTimes(text: string) {
+  const parts: (string | ReturnType<typeof html>)[] = [];
+  let last = 0;
+  for (const match of text.matchAll(TIME_12H)) {
+    const start = match.index!;
+    if (start > last) parts.push(text.slice(last, start));
+    parts.push(html`<span class="tm-whole">${match[0]}</span>`);
+    last = start + match[0].length;
   }
-  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--moxi-gap); min-width: 0; }
+  if (parts.length === 0) return text;
+  if (last < text.length) parts.push(text.slice(last));
+  return parts;
+}
 
-  p.state, p.foot { margin: 16px 0 0; padding: 0 2px; overflow-wrap: anywhere; }
+const STYLES = css`
+  :host { display: block; min-width: 0; color: var(--moxi-text); font-family: var(--moxi-font-sans); font-size: 14px;
+          line-height: 20px; }
+  * { box-sizing: border-box; }
+  p { margin: 0; overflow-wrap: anywhere; }
+  .moxi-page { font-size: 14px; line-height: 20px; }
+  /* Beside the panel, where the window has the room, the host leaves the panel's width
+     clear at the right edge; under that width the panel lies over the page. */
+  @media (min-width: ${unsafeCSS(SIDE_FROM_PX)}px) {
+    :host([data-side]) { margin-right: ${unsafeCSS(PANEL_WIDTH_PX)}px; }
+  }
+
+  .notice-wrap { margin-bottom: var(--moxi-space-5); }
+  p.state, p.foot, p.said { margin: var(--moxi-space-4) 0 0; padding: 0 2px; overflow-wrap: anywhere; }
   p.state.dim, p.foot { color: var(--moxi-text-dim); }
-  /* The last list kept while projects' page server isn't answering: every word dim, the
-     rows' own included, since each row draws its words in the text token. */
-  .grps.kept { --moxi-text: var(--moxi-text-dim); color: var(--moxi-text-dim); }
-  .find { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; margin-top: 16px;
-          border: 1px solid var(--moxi-border); border-radius: 10px; padding: 10px 14px; font-size: 15px; line-height: 22px;
-          color: var(--moxi-text-dim); }
-  .find input { flex: 1 1 auto; min-width: 0; font: inherit; color: var(--moxi-text); background: none; border: 0;
-                padding: 0; margin: 0; outline: none; }
-  .find input::placeholder { color: var(--moxi-text-dim); opacity: 1; }
-  .find:focus-within { border-color: var(--moxi-border-strong); }
-  .filt { display: flex; justify-content: space-between; align-items: baseline; gap: 4px 14px; margin-top: 12px;
-          padding: 0 2px; color: var(--moxi-text-dim); white-space: nowrap; }
-  .filt .k { margin-right: 8px; }
-  /* The kind menu in the page's words, with the house arrow in place of the browser's. */
-  .filt .sel { position: relative; display: inline-block; }
-  .filt select { appearance: none; padding: 0 16px 0 0; border: 0; background: none; color: var(--moxi-text-dim);
-                 font: inherit; cursor: pointer; }
-  .filt .sel .v { position: absolute; right: 0; top: 0; color: var(--moxi-text-dim); pointer-events: none; }
+  p.said { margin-bottom: var(--moxi-space-4); }
+  .removed-only { margin-bottom: var(--moxi-space-4); }
+
+  /* Toolbar: find box with / hint, kind filter and narrowed count. */
+  .find-box { display: inline-flex; align-items: center; gap: 8px; flex: 1 1 260px; max-width: 440px; min-width: 0;
+              height: 36px; padding: 0 var(--moxi-space-3); border: 1px solid var(--moxi-border-strong);
+              border-radius: var(--moxi-radius); background: var(--moxi-bg-raised); color: var(--moxi-text-dim); }
+  .find-box:focus-within { outline: 2px solid var(--moxi-accent); outline-offset: 1px; }
+  .find-box moxi-ui-icon { flex: none; color: var(--moxi-text-dim); }
+  .find-box input { flex: 1 1 auto; min-width: 0; height: 34px; padding: 0; border: 0; background: none;
+                    color: var(--moxi-text); font: inherit; outline: none; }
+  .find-box input::placeholder { color: var(--moxi-text-dim); opacity: 1; }
+  .find-box input:focus-visible { outline: none; }
+  .find-box .key-hint { flex: none; padding: 0 5px; border: 1px solid var(--moxi-border); border-radius: 4px;
+                        color: var(--moxi-text-dim); font: 12px/18px var(--moxi-font-mono); }
+
+  .filt { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-left: auto; min-width: 0; }
+  .filt label { display: inline-flex; align-items: center; gap: 8px; color: var(--moxi-text-dim); font-size: 13px; }
+  .filt .sel { position: relative; display: inline-flex; align-items: center; height: 36px;
+               border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius);
+               background: var(--moxi-bg-raised); padding: 0 26px 0 10px; }
+  .filt select { appearance: none; border: 0; background: none; color: var(--moxi-text-dim); font: inherit;
+                 font-size: 14px; cursor: pointer; outline: none; padding: 0; }
   .filt select.set { color: var(--moxi-text); }
-  .filt .n { margin-left: auto; font-variant-numeric: tabular-nums; }
-  .grps { margin-top: 16px; border-top: 1px solid var(--moxi-border); }
-  .grp { display: grid; grid-template-columns: 96px minmax(0, 1fr); border-bottom: 1px solid var(--moxi-border);
-         padding: 5px 2px; }
-  .grp .gk { color: var(--moxi-text-dim); padding-top: 7px; }
-  .grp .gk small { display: block; font-size: 13px; line-height: 18px; margin-top: 3px; }
-  .grp .gl { grid-column: 2; min-width: 0; }
-  .grp button, moxi-ui-row > button { padding: 0; margin: 0; border: 0; background: none; font: inherit; text-align: left;
-                                      cursor: pointer; }
-  .grp button:hover:not(:disabled), moxi-ui-row > button:hover:not(:disabled) { background: none; }
-  .grp .gk small button { color: var(--moxi-text); }
-  moxi-ui-row > button.do { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
-  moxi-ui-row > button.fix { font-size: 13px; line-height: 18px; color: var(--moxi-text); }
-  moxi-ui-row[open] + moxi-ui-row { padding-top: 3px; }
-  .one { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; padding: 7px 0;
-         color: var(--moxi-text-dim); }
-  .one button { flex: none; color: var(--moxi-text-dim); }
-  .first { color: var(--moxi-text-dim); line-height: 1.6; text-align: center; padding-top: 24px; }
-  .first p { max-width: 520px; margin: 0 auto; }
-  .first .x { margin: 12px 0; padding: 0; border: 0; background: none; color: var(--moxi-text); }
-  p.said { margin: 16px 0 0; padding: 0 2px; overflow-wrap: anywhere; }
-  /* A removed project's one line, in its place: dim, with its act in the text colour. */
-  .gone { padding: 9px 0; color: var(--moxi-text-dim); overflow-wrap: anywhere; }
-  .gone button { margin-left: 14px; color: var(--moxi-text); }
+  .filt .sel:focus-within { outline: 2px solid var(--moxi-accent); outline-offset: 1px; }
+  .filt .sel .v { position: absolute; right: 10px; top: 50%; transform: translateY(-50%);
+                  color: var(--moxi-text-dim); pointer-events: none; }
+  .filt .n { color: var(--moxi-text-dim); font-size: 13px; font-variant-numeric: tabular-nums; }
+  @media (max-width: 720px) {
+    .find-box { flex: 1 1 100%; max-width: none; }
+    .find-box .key-hint { display: none; }
+    .filt { margin-left: 0; width: 100%; justify-content: space-between; }
+  }
+  .tm-whole { white-space: nowrap; }
+
+  /* The last list kept while projects' page server isn't answering: every word dim. */
+  .grps.kept { --moxi-text: var(--moxi-text-dim); color: var(--moxi-text-dim); }
+  .grps { display: grid; gap: var(--moxi-space-6); }
+  .grps .moxi-section { margin: 0; }
+  .grps .moxi-section-head h2 { display: inline-flex; align-items: center; gap: 8px; }
+  .grps .moxi-section-head moxi-ui-icon { color: var(--moxi-text-dim); flex: none; }
+
+  /* The Projects table: Project, Folder, Kind, Status, Last active, Act (plus chevron).
+     Under 960 px of box Kind goes first, then Folder under 800 px. */
+  .projects-table { --moxi-row-columns: minmax(0, 1.05fr) minmax(0, 1.2fr) 116px minmax(0, 1.85fr) 162px 114px; }
+  @media (min-width: 721px) {
+    @container (max-width: 959px) {
+      .projects-table { --moxi-row-columns: minmax(0, 1.05fr) minmax(0, 1.2fr) minmax(0, 1.85fr) 162px 114px; }
+      .projects-table .c-kind { display: none; }
+    }
+    @container (max-width: 799px) {
+      .projects-table { --moxi-row-columns: minmax(0, 1.2fr) minmax(0, 2fr) 162px 114px; }
+      .projects-table .c-folder { display: none; }
+    }
+  }
+  .projects-table .p-name, .folders-table .p-name { color: var(--moxi-text); }
+  .projects-table .c-folder, .folders-table .c-folder { overflow-wrap: anywhere; }
+  .projects-table .c-status { overflow-wrap: anywhere; }
+  .projects-table .c-status .st-text { color: var(--moxi-text); }
+  .projects-table .c-status .sep { color: var(--moxi-text-dim); }
+  .projects-table .c-active { font-variant-numeric: tabular-nums; }
+  .projects-table .c-act, .folders-table .c-act { display: flex; justify-content: flex-end; align-items: center; }
+  .projects-table [slot="cell"] .moxi-button, .folders-table [slot="cell"] .moxi-button { white-space: nowrap; }
+  .projects-table moxi-ui-row[open] { background: var(--moxi-bg); }
+
+  /* Folders that are not projects: Folder, Activity, Last active, Act (no chevron). */
+  .folders-table { --moxi-row-columns: minmax(0, 1.8fr) minmax(0, 1.6fr) minmax(0, 1.2fr) 64px; }
+  .folders-table .c-active { font-variant-numeric: tabular-nums; }
+
+  @media (max-width: 720px) {
+    .projects-table .c-act, .folders-table .c-act { justify-content: flex-start; padding-top: 6px; }
+    .projects-table [slot="cell"]:empty, .folders-table [slot="cell"]:empty { display: none; }
+  }
+
+  /* Earlier fold bar and More folders bar inside their boxes. */
+  .earlier-bar, .more-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+                            gap: 8px 14px; padding: 10px 14px; color: var(--moxi-text-dim); font-size: 13px; }
+  .earlier-bar b { color: var(--moxi-text); font-weight: 600; }
+  .earlier-table { border-top: 1px solid var(--moxi-border); }
+  .more-row { border-top: 1px solid var(--moxi-border); }
+
+  /* A removed project's one line, in its place inside the table: dim, with its act in text colour. */
+  .gone { display: block; border-top: 1px solid var(--moxi-border); }
+  .gone-cell { padding: 10px 14px; color: var(--moxi-text-dim); overflow-wrap: anywhere; }
+  .gone button { margin-left: 14px; padding: 0; border: 0; background: none; font: inherit; color: var(--moxi-text);
+                 cursor: pointer; }
+  .gone button:hover:not(:disabled) { text-decoration: underline; }
+  .gone button:disabled { color: var(--moxi-text-dim); cursor: default; }
   .gone p { margin: 2px 0 0; }
 
-  .detail { min-width: 0; margin: 9px 0 3px; padding-top: 8px; border-top: 1px solid var(--moxi-border);
+  /* The opened project: one labelled row each, the label dim at the left in a 76 px
+     column, the link dim at the right. */
+  .detail { min-width: 0; margin: 6px 0 2px; padding-top: 8px; border-top: 1px solid var(--moxi-border);
             font-size: 13px; line-height: 18px; cursor: auto; }
-  /* The opened project: one labelled row each, the label dim at the left, the link dim at
-     the right. A line's first phrase is in the text's colour and the rest dim; heavy words
-     in the text's own colour, only heavier. */
   .opened { min-width: 0; }
   .orow { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; padding: 3px 0; align-items: baseline;
           min-width: 0; }
@@ -216,17 +269,14 @@ const STYLES = [BASE, css`
   .orow .oa:hover { text-decoration: underline; }
   .orow button.oa { padding: 0 0 0 18px; margin: 0; border: 0; background: none; font: inherit; cursor: pointer;
                     color: var(--moxi-text); }
-  /* Under the rows' words: Edit in the text's colour and Remove dim; while the remove step
-     is open, Remove in the text's colour and Edit dim. Start a session, when launcher is
-     installed, follows them, dim. */
-  .foot { display: flex; gap: 18px; padding: 9px 0 0 76px; }
+  .foot { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 9px 0 0 76px; }
   .foot button { padding: 0; margin: 0; border: 0; background: none; font: inherit; cursor: pointer;
                  color: var(--moxi-text-dim); }
   .foot button.on { color: var(--moxi-text); }
   .foot a { color: var(--moxi-text-dim); text-decoration: none; }
   .foot a:hover { text-decoration: underline; }
-  /* The remove step, under the foot and in line with the rows' words: its question
-     heavier, its rows labelled as the opened project's are, then its buttons. */
+
+  /* The remove step, under the foot and in line with the rows' words. */
   .step { display: grid; gap: 6px; margin: 10px 0 2px 76px; padding-top: 10px; border-top: 1px solid var(--moxi-border);
           min-width: 0; }
   .step .orow { padding: 0; }
@@ -234,7 +284,7 @@ const STYLES = [BASE, css`
   .step p.dim { margin: 0; color: var(--moxi-text-dim); overflow-wrap: anywhere; }
   .step .then { padding-left: 76px; }
   .step .btns.then { padding-left: 0; }
-  .step .btns { display: flex; align-items: center; gap: 18px; padding: 4px 0 2px; }
+  .step .btns { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 4px 0 2px; }
   .step button.btn { padding: 5px 13px; border: 1px solid var(--moxi-border-strong); border-radius: 7px; background: none;
                      color: var(--moxi-text); font: inherit; font-size: 14px; line-height: 20px; cursor: pointer; }
   .step button.btn:hover:not(:disabled) { background: var(--moxi-bg-hover); }
@@ -249,17 +299,7 @@ const STYLES = [BASE, css`
     .step .orow { grid-template-columns: minmax(0, 1fr) auto; }
     .step .then { padding-left: 0; }
   }
-  .part { display: grid; gap: 6px; min-width: 0; padding-top: var(--moxi-gap); border-top: 1px solid var(--moxi-border); }
-
-  @media (max-width: 720px) {
-    :host { padding-top: 10px; }
-    .grp { display: block; padding: 4px 0 6px; }
-    /* The count above the rows, with Add a project beside it at the right. */
-    .grp .gk { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; padding-top: 9px;
-               font-size: 13px; }
-    .grp .gk small { margin-top: 0; }
-  }
-`];
+`;
 
 /** The open project's remove step. */
 interface Step {
@@ -285,7 +325,7 @@ interface Removed {
 }
 
 export class ProjectsPage extends LitElement {
-  static styles = STYLES;
+  static styles = [kitStyles, STYLES];
 
   static properties = {
     route: { type: String },
@@ -347,6 +387,7 @@ export class ProjectsPage extends LitElement {
   #first = new FirstOrder(Date.now());
   #holdTimer: ReturnType<typeof setTimeout> | null = null;
   #stop: (() => void) | null = null;
+  #keys: { stop(): void } | null = null;
 
   #again = (): void => {
     this.#readAll();
@@ -386,6 +427,14 @@ export class ProjectsPage extends LitElement {
       this.#modules = data;
       this.#seat();
     });
+    this.#keys = listKeys({
+      find: () => {
+        const input = this.renderRoot.querySelector<HTMLInputElement>('[data-part="find"] input');
+        if (input === null) return;
+        input.focus();
+        input.select();
+      },
+    });
     document.addEventListener("visibilitychange", this.#shown);
     document.addEventListener(CHANGED, this.#again);
   }
@@ -396,6 +445,8 @@ export class ProjectsPage extends LitElement {
     this.#list = this.#kinds = null;
     this.#stop?.();
     this.#stop = null;
+    this.#keys?.stop();
+    this.#keys = null;
     if (this.#holdTimer !== null) clearTimeout(this.#holdTimer);
     this.#holdTimer = null;
     this.#waited.stop();
@@ -734,7 +785,14 @@ export class ProjectsPage extends LitElement {
     const list = this.#list;
     if (list === null) return nothing;
     const state = listState(list, this.#waited.waitedMs());
-    if (state.state === "gone") return html`<p class="problem">projects is no longer installed.</p>`;
+    const notice = noticeOf(state);
+    if (state.state === "gone") {
+      return html`<section class="moxi-page" data-part="list" data-state="gone">
+        ${this.#header(null, false)}
+        ${notice !== null ? html`<div class="notice-wrap"><moxi-ui-notice kind="failure" summary=${notice.summary}
+          data-line="failed"></moxi-ui-notice></div>` : nothing}
+      </section>`;
+    }
     const ask = this.#panelAsk();
     // A panel of its own for each thing it opens for: what it holds is that thing's alone.
     return html`${this.#listPart(list, state)}
@@ -753,6 +811,7 @@ export class ProjectsPage extends LitElement {
 
   #listPart(list: Feed<Listing>, state: ListState) {
     const told = this.#told;
+    const notice = noticeOf(state);
     const listing = state.rows ? list.value : null;
     const reports = this.#reports.reports();
     // Which components it places is known only once the shell's module list is heard and
@@ -766,29 +825,60 @@ export class ProjectsPage extends LitElement {
     this.#orderWasHeld = held;
     const open = state.acts ? this.#open : null;
     const now = Date.now() / 1000;
+    const facts = listing === null ? null : { home: listing.home, reports, open, now, times };
+    const view = listing !== null && listing.projects.length > 0
+      ? listView(listing.projects, facts!, { find: this.#typed, kind: this.#kind, held, previous })
+      : null;
+    const summary = listing !== null && view !== null ? headerOf(listing.projects, view, facts!) : null;
     const folders = listing === null ? null : folderGroup(reports, {
       home: listing.home, now, hasProjects: listing.projects.length > 0, showAll: this.#foldersShown,
       roots: listing.projects.map((project) => project.root), times });
-    return html`<section data-part="list" data-state=${state.state}>
-      ${state.line !== null ? html`<p class="state ${state.state === "loading" ? "dim" : ""}"
-        data-line=${state.state === "loading" ? "reading" : "failed"} role="status">${state.line}</p>` : nothing}
+    const hasProjects = listing !== null && listing.projects.length > 0;
+    return html`<section class="moxi-page" data-part="list" data-state=${state.state}>
+      ${this.#header(summary, state.acts && hasProjects)}
+      ${state.state === "loading" && state.line !== null
+        ? html`<p class="state dim" data-line="reading" role="status">${state.line}</p>` : nothing}
+      ${notice !== null ? html`<div class="notice-wrap"><moxi-ui-notice kind="failure" summary=${notice.summary}
+        cause=${notice.cause ?? nothing} data-line="failed"></moxi-ui-notice></div>` : nothing}
       ${told !== null && state.acts ? html`<p class="said" data-line="said" role="status">${told}</p>` : nothing}
-      ${listing === null ? nothing : listing.projects.length === 0 ? state.acts ? html`${
-          this.#removed !== null ? this.#removedPart(this.#removed) : nothing}<div class="first" data-part="empty">
-          <p data-line="empty">${NO_PROJECTS}</p>
-          <button type="button" class="x" data-action="add" @click=${() => this.#add()}>${ADD_A_PROJECT}</button>
-          <p data-line="sentence">${emptySentence(reports)}</p></div>
+      ${listing === null ? nothing : !hasProjects ? state.acts ? html`${
+          this.#removed !== null ? html`<div class="moxi-box removed-only">${this.#removedPart(this.#removed)}</div>`
+            : nothing}
+          <moxi-ui-empty icon="project" line=${NO_PROJECTS} detail=${emptySentence(reports)} data-part="empty">
+            <button type="button" slot="act" class="moxi-button" data-action="add" @click=${() => this.#add()}>
+              <moxi-ui-icon name="add"></moxi-ui-icon>${ADD_A_PROJECT}
+            </button>
+          </moxi-ui-empty>
           ${folders !== null ? html`<div class="grps">${this.#foldersPart(folders, true)}</div>` : nothing}` : nothing
-        : this.#rows(listing, listView(listing.projects, { home: listing.home, reports, open, now, times },
-                                       { find: this.#typed, kind: this.#kind, held, previous }), folders,
-                     state.acts)}
+        : this.#rows(listing, view!, folders, state.acts)}
       ${this.#unknown !== null && state.acts ? html`<p class="foot" data-line="unknown">${noSuchProject(this.#unknown)}</p>`
         : nothing}
     </section>`;
   }
 
-  /** The rows, then the folders that are not projects, with their acts when `acts`;
-   * without, the last list kept, dim. */
+  /** The page header: `Projects`, its summary counts once projects are listed, and
+   * `Add a project` at the right. */
+  #header(summary: HeaderSummary | null, add: boolean) {
+    return html`<header class="moxi-header">
+      <div>
+        <h1 class="moxi-title">${TITLE}</h1>
+        ${summary !== null ? html`<p class="moxi-summary" data-line="summary"><span data-line="count"><b>${
+          summary.countN}</b> ${summary.countWord}</span>${summary.missing > 0
+          ? html` · <span data-line="missing"><b>${summary.missing}</b> ${
+            summary.missing === 1 ? "missing folder" : "missing folders"}</span>` : nothing}${summary.attention > 0
+          ? html` · <span data-line="attention"><b>${summary.attention}</b> ${
+            summary.attention === 1 ? "needs attention" : "need attention"}</span>` : nothing}${summary.earlier > 0
+          ? html` · <span data-line="earlier-count"><b>${summary.earlier}</b> earlier</span>` : nothing}</p>`
+          : nothing}
+      </div>
+      ${add ? html`<div class="moxi-header-acts"><button type="button" class="moxi-button" data-action="add"
+        @click=${() => this.#add()}><moxi-ui-icon name="add"></moxi-ui-icon>${ADD_A_PROJECT}</button></div>`
+        : nothing}
+    </header>`;
+  }
+
+  /** The toolbar (when long), the boxed Projects table, `Earlier` fold, and folders that
+   * are not projects; without `acts`, the last list kept dim. */
   #rows(listing: Listing, view: ListView, folders: FolderGroup | null, acts: boolean) {
     this.#order = view.order;
     const byKey = new Map(listing.projects.map((project) => [project.key, project]));
@@ -798,89 +888,153 @@ export class ProjectsPage extends LitElement {
     const shown: (ProjectRow | Removed)[] = [...view.rows];
     if (removed !== null) shown.splice(removedIndex(view.rows.map((item) => item.key), removed.after), 0, removed);
     const drawn = (item: ProjectRow | Removed) => ("project" in item ? this.#removedPart(item) : row(item));
+    const noMatch = shown.length === 0 && view.shownOf !== null;
     return html`${view.long ? this.#findPart(view) : nothing}
       <div class=${acts ? "grps" : "grps kept"}>
-        <section class="grp" data-part="projects"><div class="gk"><span data-line="count">${view.count}</span>${acts
-          ? html`<small><button type="button" data-action="add" @click=${() => this.#add()}>${ADD_A_PROJECT}</button></small>`
-          : nothing}</div>
-          <div class="gl">${repeat(shown, (item) => ("project" in item ? `\n${item.project.key}` : item.key), drawn)}</div></section>
-        ${view.earlierLine !== null ? html`<section class="grp" data-part="earlier"><div class="gk">${EARLIER}</div>
-          <div class="gl"><div class="one"><span data-line="earlier">${view.earlierLine}</span><button type="button"
-            data-action="earlier" aria-expanded=${this.#earlierShown ? "true" : "false"}
-            @click=${() => { this.#earlierShown = !this.#earlierShown; this.requestUpdate(); }}>${
-            this.#earlierShown ? HIDE : SHOW}</button></div>
-            ${this.#earlierShown ? repeat(view.earlier, (item) => item.key, row) : nothing}</div></section>` : nothing}
+        <section class="moxi-section" data-part="projects">
+          ${noMatch ? html`<moxi-ui-empty icon="find" line="No matching projects"
+            detail="Try another search or choose all kinds." data-line="no-match"></moxi-ui-empty>`
+            : shown.length === 0 ? nothing : html`<div class="moxi-box"><div class="moxi-table projects-table"
+              role="table" aria-label=${TITLE}>
+              ${this.#projectLabels()}
+              ${repeat(shown, (item) => ("project" in item ? `\n${item.project.key}` : item.key), drawn)}
+            </div></div>`}
+        </section>
+        ${view.earlierLine !== null ? html`<section class="moxi-section" data-part="earlier">
+          <div class="moxi-box">
+            <div class="earlier-bar">
+              <span><b>${EARLIER}</b><span class="sep"> · </span><span data-line="earlier">${view.earlierLine}</span></span>
+              <button type="button" class="moxi-button moxi-small moxi-quiet" data-action="earlier"
+                aria-expanded=${this.#earlierShown ? "true" : "false"}
+                @click=${() => { this.#earlierShown = !this.#earlierShown; this.requestUpdate(); }}>${
+                this.#earlierShown ? HIDE : SHOW}</button>
+            </div>
+            ${this.#earlierShown ? html`<div class="moxi-table projects-table earlier-table" role="table"
+              aria-label="Earlier projects">
+              ${this.#projectLabels()}
+              ${repeat(view.earlier, (item) => item.key, row)}
+            </div>` : nothing}
+          </div>
+        </section>` : nothing}
         ${folders !== null ? this.#foldersPart(folders, acts) : nothing}
       </div>`;
   }
 
-  /** The folders worked in that are not projects: one line each, `Add` at the right, and
-   * how many more there are, with `Show` while some are held back. */
+  /** Column header row for a projects table. */
+  #projectLabels() {
+    return html`<div class="moxi-labels" role="row">${COLUMNS.map((column) => html`<div role="columnheader"
+      class="c-${column.key}${column.numeric ? " moxi-num" : ""}">${column.label !== "" ? column.label
+      : html`<span class="moxi-visually-hidden">${ACT_LABEL}</span>`}</div>`)}<div role="columnheader"><span
+      class="moxi-visually-hidden">${OPEN_LABEL}</span></div></div>`;
+  }
+
+  /** The folders worked in that are not projects: a boxed table with `Add` at the right,
+   * and how many more there are, with `Show` while some are held back. */
   #foldersPart(group: FolderGroup, acts: boolean) {
-    return html`<section class="grp" data-part="folders"><div class="gk" data-line="folders">${group.label}</div>
-      <div class="gl">${repeat(group.rows, (item) => item.folder, (item) => this.#folderRow(item, acts))}
-        ${group.more !== null ? html`<div class="one"><span data-line="more-folders">${group.more}</span>${
-          group.canShow && acts ? html`<button type="button" data-action="show-folders"
-            @click=${() => { this.#foldersShown = true; this.requestUpdate(); }}>${SHOW}</button>` : nothing}</div>`
-          : nothing}</div></section>`;
+    return html`<section class="moxi-section" data-part="folders">
+      <div class="moxi-section-head">
+        <h2><moxi-ui-icon name="project"></moxi-ui-icon><span data-line="folders">${group.label}</span><span
+          class="moxi-chip moxi-count">${group.rows.length}</span></h2>
+      </div>
+      <div class="moxi-box">
+        <div class="moxi-table folders-table" role="table" aria-label=${group.label}>
+          <div class="moxi-labels" role="row">
+            <div role="columnheader" class="c-folder">Folder</div>
+            <div role="columnheader" class="c-status">Activity</div>
+            <div role="columnheader" class="c-active moxi-num">Last active</div>
+            <div role="columnheader" class="c-act"><span class="moxi-visually-hidden">${ACT_LABEL}</span></div>
+          </div>
+          ${repeat(group.rows, (item) => item.folder, (item) => this.#folderRow(item, acts))}
+        </div>
+        ${group.more !== null ? html`<div class="more-row"><span data-line="more-folders">${group.more}</span>${
+          group.canShow && acts ? html`<button type="button" class="moxi-button moxi-small moxi-quiet"
+            data-action="show-folders" @click=${() => { this.#foldersShown = true; this.requestUpdate(); }}>${
+            SHOW}</button>` : nothing}</div>` : nothing}
+      </div>
+    </section>`;
   }
 
   #folderRow(item: FolderRow, acts: boolean) {
-    return html`<moxi-ui-row data-folder=${item.folder} ${attributes({ name: item.name, where: item.where, fact: item.fact })}>
-      ${acts ? html`<button type="button" slot="acts-one" class="fix" data-action="add-folder"
-        @click=${() => this.#addFolder(item)}>${ADD}</button>` : nothing}
+    return html`<moxi-ui-row layout="table" name=${item.name} data-folder=${item.folder}>
+      <div slot="cell" role="cell" class="c-folder"><span class="p-name" data-line="name">${item.name}</span></div>
+      <div slot="cell" role="cell" class="c-status" data-label=${item.where !== null ? "Activity" : nothing}>${
+        item.where !== null ? html`<span data-line="activity">${item.where}</span>` : nothing}</div>
+      <div slot="cell" role="cell" class="c-active moxi-num" data-label="Last active"><span data-line="active">${
+        wholeTimes(item.fact)}</span></div>
+      <div slot="cell" role="cell" class="c-act">${acts ? html`<button type="button" class="moxi-button moxi-small"
+        data-action="add-folder" @click=${(event: Event) => { event.stopPropagation(); this.#addFolder(item); }}>${
+        ADD}</button>` : nothing}</div>
     </moxi-ui-row>`;
   }
 
   #findPart(view: ListView) {
-    return html`<div class="find" data-part="find">
-        <input type="text" aria-label=${FIND_LABEL} placeholder=${FIND_LABEL} autocomplete="off" spellcheck="false"
-          .value=${live(this.#typed)} @input=${(event: Event) => {
+    return html`<div class="moxi-toolbar" data-part="toolbar">
+      <div class="find-box" data-part="find">
+        <moxi-ui-icon name="find"></moxi-ui-icon>
+        <input type="text" aria-label=${FIND_LABEL} placeholder=${FIND_PLACEHOLDER} autocomplete="off"
+          spellcheck="false" .value=${live(this.#typed)} @input=${(event: Event) => {
             this.#typed = (event.target as HTMLInputElement).value;
             this.requestUpdate();
           }}>
-        ${this.#typed !== "" ? html`<button type="button" class="x" data-action="clear-find"
-          @click=${() => { this.#typed = ""; this.requestUpdate(); }}>${CLEAR}</button>` : nothing}
+        ${this.#typed !== "" ? html`<button type="button" class="moxi-button moxi-small moxi-quiet"
+          data-action="clear-find" @click=${() => { this.#typed = ""; this.requestUpdate(); }}>${CLEAR}</button>`
+          : html`<kbd class="key-hint" aria-hidden="true">/</kbd>`}
       </div>
       ${view.kinds.length > 0 || view.shownOf !== null ? html`<div class="filt" data-part="filters">
-        ${view.kinds.length > 0 ? html`<label><span class="k">${KIND}</span><span class="sel"><select class=${this.#kind !== null ? "set" : ""}
-          data-action="kind" .value=${live(this.#kind ?? "")} @change=${(event: Event) => {
+        ${view.kinds.length > 0 ? html`<label><span class="k">${KIND}</span><span class="sel"><select
+          class=${this.#kind !== null ? "set" : ""} data-action="kind" .value=${live(this.#kind ?? "")}
+          @change=${(event: Event) => {
             const value = (event.target as HTMLSelectElement).value;
             this.#kind = value === "" ? null : value;
             this.requestUpdate();
           }}><option value="">${ALL}</option>${view.kinds.map((kind) => html`<option value=${kind}
-            ?selected=${kind === this.#kind}>${kindName(kind)}</option>`)}</select><span class="v" aria-hidden="true">▾</span></span></label>`
-          : nothing}
+            ?selected=${kind === this.#kind}>${kindName(kind)}</option>`)}</select><span class="v"
+            aria-hidden="true">▾</span></span></label>` : nothing}
         ${view.shownOf !== null ? html`<span class="n" data-line="shown">${view.shownOf}</span>` : nothing}
-      </div>` : nothing}`;
+      </div>` : nothing}
+    </div>`;
   }
 
   #row(project: Listed, row: ProjectRow, acts: boolean) {
-    const open = row.act === "Close";
-    if (!acts) {
-      return html`<moxi-ui-row data-key=${row.key} ${attributes({ ...rowAttributes(row), toggles: null })}></moxi-ui-row>`;
-    }
-    return html`<moxi-ui-row data-key=${row.key} ${attributes(rowAttributes(row))}
-        @moxi-row-toggle=${() => this.#toggle(project)}>
-      <button type="button" slot="acts-one" class="do" data-action="open" aria-expanded=${open ? "true" : "false"}
-        @click=${() => this.#toggle(project)}>${row.act}</button>
-      ${row.changeFolder ? html`<button type="button" slot="acts" class="fix" data-action="change-folder"
-        @click=${() => this.#editOpen(project)}>${CHANGE_FOLDER}</button>` : nothing}
+    const open = acts && row.act === "Close";
+    const statusParts: ReturnType<typeof html>[] = [];
+    if (row.statusLead !== null) statusParts.push(html`<span class="moxi-need">${wholeTimes(row.statusLead)}</span>`);
+    if (row.statusRest !== null) statusParts.push(html`<span class="st-text">${wholeTimes(row.statusRest)}</span>`);
+    if (row.statusTail !== null) statusParts.push(html`<span>${wholeTimes(row.statusTail)}</span>`);
+    const hasStatus = statusParts.length > 0;
+    return html`<moxi-ui-row layout="table" name=${row.name} note=${row.note ?? nothing} ?toggles=${acts}
+        ?open=${open} data-key=${row.key} data-mark=${row.mark}
+        @moxi-row-toggle=${() => { if (acts) this.#toggle(project); }}>
+      <div slot="cell" role="cell" class="c-project"><span class="moxi-state"><moxi-ui-mark plain
+        state=${row.mark}></moxi-ui-mark><span class=${row.need ? "moxi-need" : "p-name"}
+        data-line="name">${row.name}</span></span></div>
+      <div slot="cell" role="cell" class="c-folder" data-label="Folder"><span data-line="folder">${row.root}</span></div>
+      <div slot="cell" role="cell" class="c-kind" data-label="Kind"><span data-line="kind">${row.kind}</span></div>
+      <div slot="cell" role="cell" class="c-status" data-label=${hasStatus ? "Status" : nothing}>${hasStatus
+        ? html`<span data-line="status">${statusParts.map((part, i) => i === 0 ? part : html`<span
+          class="sep">${JOIN}</span>${part}`)}</span>` : nothing}</div>
+      <div slot="cell" role="cell" class="c-active moxi-num" data-label=${row.fact !== null ? "Last active" : nothing}>${
+        row.fact !== null ? html`<span data-line="active">${wholeTimes(row.fact)}</span>` : nothing}</div>
+      <div slot="cell" role="cell" class="c-act">${acts && row.changeFolder && !open ? html`<button type="button"
+        class="moxi-button moxi-small" data-action="change-folder"
+        @click=${(event: Event) => { event.stopPropagation(); this.#editOpen(project); }}>${CHANGE_FOLDER}</button>`
+        : nothing}</div>
       ${open ? this.#detail(project) : nothing}
     </moxi-ui-row>`;
   }
 
   /** A removed project's one line, with `Add it back`, and what that came to. */
   #removedPart(removed: Removed) {
-    return html`<div class="gone" data-part="removed" data-key=${removed.project.key}>
-      <span data-line="removed">${removedLine(removed.project.key)}</span><button type="button" data-action="add-back"
-        ?disabled=${removed.sending} @click=${() => void this.#addBack()}>${ADD_IT_BACK}</button>
-      ${removed.said !== null ? html`<p data-line="said" role="status">${removed.said}</p>` : nothing}
+    return html`<div class="gone" role="row" data-part="removed" data-key=${removed.project.key}>
+      <div role="cell" class="gone-cell">
+        <span data-line="removed">${removedLine(removed.project.key)}</span><button type="button" data-action="add-back"
+          ?disabled=${removed.sending} @click=${() => void this.#addBack()}>${ADD_IT_BACK}</button>
+        ${removed.said !== null ? html`<p data-line="said" role="status">${removed.said}</p>` : nothing}
+      </div>
     </div>`;
   }
 
-  /** `Open` or `Close`, or the row's own line: the row opens, or closes, and the address
-   * says so. */
+  /** The row's chevron or line: the row opens, or closes, and the address says so. */
   #toggle(project: Listed): void {
     if (this.#open === project.key) this.#close();
     else this.#openProject(project, "open");
