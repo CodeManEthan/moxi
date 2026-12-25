@@ -2101,9 +2101,12 @@ block is the one read.
 
 - It is read from the newest handoff of the seat whose turn ends, and only when that file
   was last written after the session started, was resumed or was cleared, and hasn't been
-  given to a launch or taken. So a waiting handoff
-  an earlier session left gives the next one nothing, and neither does a late edit of a
-  taken one. Two sessions of one seat that run at the same time both get the line.
+  given to a launch or taken. So a waiting handoff an earlier session left gives the next
+  one nothing, and neither does a late edit of a taken one.
+- Sessions that run at the same time under one seat's name share the line of a handoff any
+  of them writes. That is two sessions of one seat, one seat name in two projects when notes
+  isn't installed (all their handoffs go in one folder), or a session started from inside a
+  seat you started by hand, which carries that seat's comms name.
 - A line you change replaces the kept one when the turn ends. Taking the line out of the
   file, or leaving it blank, keeps the one there was.
 - A headless launch, a fork, a session started from inside a launched one, and a launch

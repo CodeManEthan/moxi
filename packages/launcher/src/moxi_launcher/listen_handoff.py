@@ -88,8 +88,8 @@ one log line per endpoint, which never holds the text.
 
 The file's time and the session's are both this computer's clock: when it is set back between a
 handoff and the seat's next start, that next session can count as the writer until the
-handoff is taken. Two sessions of one seat that run at the same time both count as the
-writer of a handoff either writes.
+handoff is taken. Sessions that run at the same time with one key and one folder all count
+as the writer of a handoff any of them writes.
 
 **What it costs.** turns waits for no `turn` row, and for a `gone` row no longer than its
 `listen.wait_ms`: a line still being redacted then is lost with the process. A turn's end
