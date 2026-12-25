@@ -191,7 +191,7 @@ test("other windows: the harness named once, left, reset and fill times, flat si
     ["Claude", "100% left", "of the 5-hour", "resets 11:05", null],
     ["Claude", null, "of the weekly Opus", "reset yesterday 21:00", null],
   ]);
-  assert.equal(lines[0].meter.warn, true);
+  assert.deepEqual(Object.keys(lines[0].meter).sort(), ["label", "tick", "value"]);
   assert.equal(lines[2].meter, null);
 });
 

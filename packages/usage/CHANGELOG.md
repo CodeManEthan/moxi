@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Sessions and Projects are drawn with the kit, as Overview and Windows are: Sessions' filters
+  in two toolbar rows and its rows in a box in the kit's table look, one line a row from
+  1280 px, a `codex` chip, `Compare` and `Load more` as small buttons and `No session here.`
+  as an empty state; Projects' charts and places as two sections, each its heading over a
+  box, a long name wrapping whole rather than cut, and `Nothing was used in this range.` as
+  an empty state. Neither tab, nor the strip's meter while its window fills early, takes the
+  warning colour any more: `past 2×` is told in heavy words, and the mark on `Prices` takes
+  the text colour.
 - `moxi doctor usage` no longer shows a failed row in place of its last rows, and a text
   that names a usage command no longer fails, where turns is installed but the part of it
   that answers which commands a session is refused can't be loaded: nothing is refused
