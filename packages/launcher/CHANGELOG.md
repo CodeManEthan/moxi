@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- A continued queue run whose launch is past a size limit (the launch log's cap or the
+  system's command line) no longer fails its job. It is launched once more with the
+  last run's hand-off given by its path, one line that says to read the file first
+  (`handoff_by_path` on the run); still past a limit, the job is held with both sizes in
+  its reason, to be shortened and released. A first run whose brief alone is too long
+  fails as before, and a launch within the limits is unchanged.
+- A check job that ends `done` with no commit is no longer told "ended done with 0
+  commits, where one is expected": a check never commits, so it is told only when it
+  made one or more, now worded "where none is expected". A job is a check when its
+  brief's rounds fixed line has role check or, with no fixed line, when its round step's
+  role is check or checker. Build, fix and merge jobs, and jobs with no role, are told
+  as before.
+- A build job's run that leaves work uncommitted now makes progress: the queue reads its
+  folder's work tree by content at the run's launch and end (`start_work_tree`,
+  `end_work_tree`), untracked files included and ignored ones not, through a second
+  index outside the folder, and a run makes progress when its HEAD's tree or its work
+  tree is none the job's runs started on or left. Such a run no longer spends
+  `queue.context_handoffs` or counts toward the `hand-off-loop`; one that leaves the
+  work tree as an earlier run left it still does. A run launched before this reads by
+  its HEAD's tree alone.
 - One job that faults no longer stops the run queue. Each read or act on one job in a tick
   goes through one guard, and its work is split into acts, each a part that can fail for a
   reason of its own (`reap`, `settle`, `check`, `holds` with `after`, `scope` and `place`
