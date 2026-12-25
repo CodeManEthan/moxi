@@ -174,8 +174,8 @@ const STYLES = css`
   .status.dim { color: var(--moxi-text-dim); }
   moxi-sessions-upload { display: block; margin-bottom: var(--moxi-space-5); }
 
-  .s-table { --moxi-row-columns: minmax(0, 2.5fr) minmax(0, 1.4fr) minmax(0, 2fr) minmax(0, 1.25fr) minmax(0, 1.5fr)
-             minmax(0, 1.35fr); }
+  .s-table { --moxi-row-columns: minmax(0, 2.4fr) minmax(0, 1fr) minmax(0, 2.7fr) minmax(0, 1.3fr) minmax(0, 1.1fr)
+             minmax(0, 1.2fr); }
   .s-table [slot="cell"] { overflow-wrap: anywhere; }
   .c-time { font-variant-numeric: tabular-nums; }
   .c-state .moxi-state { display: inline; }
@@ -192,6 +192,13 @@ const STYLES = css`
                             min-width: 0; }
   .s-line .moxi-button { color: var(--moxi-text); }
   .moxi-box > .s-line { min-height: var(--moxi-row-height); }
+  /* A running launch's place, cache and Harness cell (its model and launcher's state) are
+     longer than a stored row's, and its state words shorter, so the Running table has
+     columns of its own while it shows all six. */
+  @container (min-width: 960px) {
+    .s-table.s-running { --moxi-row-columns: minmax(0, 1.25fr) minmax(0, 1.3fr) minmax(0, 1.7fr) minmax(0, 1.25fr)
+                         minmax(0, 1.65fr) minmax(0, 2.85fr); }
+  }
   @container (max-width: 959px) {
     .s-table { --moxi-row-columns: minmax(0, 2.5fr) minmax(0, 1.4fr) minmax(0, 2fr) minmax(0, 1.25fr) minmax(0, 1.5fr); }
     .s-table .c-harness { display: none; }
@@ -1150,7 +1157,8 @@ export class SessionsList extends LitElement {
     const id = "group-running";
     return html`<section class="moxi-section" data-group="running" aria-labelledby=${id}>
       ${this.#head(id, "session", group.label, group.rows.length > 0 ? group.count : null, group.note)}
-      <div class="moxi-box">${group.rows.length > 0 ? html`<div class="moxi-table s-table" role="table" aria-labelledby=${id}>
+      <div class="moxi-box">${group.rows.length > 0 ? html`<div class="moxi-table s-table s-running" role="table"
+          aria-labelledby=${id}>
           ${this.#labels()}
           ${repeat(group.rows, (row) => row.key, (row) => this.#row(row, row))}</div>` : nothing}${group.line !== null
         ? html`<p class="s-line" data-line="running-unread" role="status">${group.line}${

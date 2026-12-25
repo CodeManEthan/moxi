@@ -252,8 +252,8 @@ var Qt=globalThis,Yt=Qt.ShadowRoot&&(Qt.ShadyCSS===void 0||Qt.ShadyCSS.nativeSha
   .status.dim { color: var(--moxi-text-dim); }
   moxi-sessions-upload { display: block; margin-bottom: var(--moxi-space-5); }
 
-  .s-table { --moxi-row-columns: minmax(0, 2.5fr) minmax(0, 1.4fr) minmax(0, 2fr) minmax(0, 1.25fr) minmax(0, 1.5fr)
-             minmax(0, 1.35fr); }
+  .s-table { --moxi-row-columns: minmax(0, 2.4fr) minmax(0, 1fr) minmax(0, 2.7fr) minmax(0, 1.3fr) minmax(0, 1.1fr)
+             minmax(0, 1.2fr); }
   .s-table [slot="cell"] { overflow-wrap: anywhere; }
   .c-time { font-variant-numeric: tabular-nums; }
   .c-state .moxi-state { display: inline; }
@@ -270,6 +270,13 @@ var Qt=globalThis,Yt=Qt.ShadowRoot&&(Qt.ShadyCSS===void 0||Qt.ShadyCSS.nativeSha
                             min-width: 0; }
   .s-line .moxi-button { color: var(--moxi-text); }
   .moxi-box > .s-line { min-height: var(--moxi-row-height); }
+  /* A running launch's place, cache and Harness cell (its model and launcher's state) are
+     longer than a stored row's, and its state words shorter, so the Running table has
+     columns of its own while it shows all six. */
+  @container (min-width: 960px) {
+    .s-table.s-running { --moxi-row-columns: minmax(0, 1.25fr) minmax(0, 1.3fr) minmax(0, 1.7fr) minmax(0, 1.25fr)
+                         minmax(0, 1.65fr) minmax(0, 2.85fr); }
+  }
   @container (max-width: 959px) {
     .s-table { --moxi-row-columns: minmax(0, 2.5fr) minmax(0, 1.4fr) minmax(0, 2fr) minmax(0, 1.25fr) minmax(0, 1.5fr); }
     .s-table .c-harness { display: none; }
@@ -416,7 +423,8 @@ var Qt=globalThis,Yt=Qt.ShadowRoot&&(Qt.ShadyCSS===void 0||Qt.ShadyCSS.nativeSha
       </div></div>
     </section>`}#Be(t,s){let r="group-running";return u`<section class="moxi-section" data-group="running" aria-labelledby=${r}>
       ${this.#Ce(r,"session",t.label,t.rows.length>0?t.count:null,t.note)}
-      <div class="moxi-box">${t.rows.length>0?u`<div class="moxi-table s-table" role="table" aria-labelledby=${r}>
+      <div class="moxi-box">${t.rows.length>0?u`<div class="moxi-table s-table s-running" role="table"
+          aria-labelledby=${r}>
           ${this.#Oe()}
           ${N(t.rows,i=>i.key,i=>this.#be(i,i))}</div>`:c}${t.line!==null?u`<p class="s-line" data-line="running-unread" role="status">${t.line}${t.reason!==null&&s?u`: <span data-line="reason">${t.reason}</span>`:c}</p>`:c}
       </div>

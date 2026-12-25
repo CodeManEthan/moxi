@@ -1446,8 +1446,10 @@ the folder's place, on the list and on the session's page alike. A stored sessio
 is a dashed ring and `not running in Moxi`, with `2 subagents` after it when there are
 any. Last message is the time of the newest message a person typed in the session; the
 message itself shows when the row is opened. A session with no such message, and every
-Codex and OpenCode session, has no time there. Harness names the harness. Where the box is
-narrower than 960 px the Harness column goes, under 780 px the Project column and under
+Codex and OpenCode session, has no time there. Harness names the harness. From 1280 px of
+window up a row's cells stay on one line; the Running table has column widths of its own,
+with more room for the place, the cache fact and the Harness cell and less for the state
+words. Where the box is narrower than 960 px the Harness column goes, under 780 px the Project column and under
 620 px the Cache column; at 720 px of window and under each row is a card that shows every
 cell again. A group's `N more`, a day's program line and `Earlier`'s line are rows of the
 same table.

@@ -6,7 +6,8 @@ for the rows past its first eight; the line for the sessions a program started, 
 when its tab is shown; the line for compressed Codex sessions; the empty and the
 filtered-empty state; the line for a harness whose sessions could not be read; a route
 the page has no view for; the 360 px width check, and the toolbar wrapped at 360 px with
-each filter whole; the page's column and each group's framed table.
+each filter whole; the page's column and each group's framed table; each row's cells on
+one line from 1280 px up.
 
 Three shells, each over roots of its own written with `moxi_sessions.testing`: one with
 sessions of every kind, one with none, and one whose Codex root cannot be listed. The first
@@ -334,6 +335,46 @@ def test_a_row_is_one_line_of_six_cells_whether_or_not_it_has_a_typed_message(se
         expect(one).not_to_have_attribute(absent, re.compile(""))
     # One line at the kit's row height.
     assert one.bounding_box()["height"] <= 41
+    ui_times.check(view)
+
+
+#: Each session row whose cells' words take more than one line: a cell's words are one
+#: line while their box is less than one and a half lines high. For each such row, its key
+#: and, for each of its cells, its class, its width, the width its words would take on one
+#: line and how high they stand.
+WRAPPED_ROWS = """(rows) => rows.map((row) => {
+  const cells = [...row.querySelectorAll(':scope > [slot="cell"]')].map((cell) => {
+    const range = document.createRange();
+    range.selectNodeContents(cell);
+    const style = getComputedStyle(cell);
+    const line = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
+    const high = range.getBoundingClientRect().height;
+    const was = cell.style.whiteSpace;
+    cell.style.whiteSpace = 'nowrap';
+    const words = Math.ceil(range.getBoundingClientRect().width);
+    cell.style.whiteSpace = was;
+    return { wrapped: high >= line * 1.5,
+             says: `${cell.className}: ${Math.round(cell.getBoundingClientRect().width)} px, words ${words} px, `
+               + `${Math.round(high)} px high` };
+  });
+  return { key: row.dataset.key, wrapped: cells.some((cell) => cell.wrapped), cells: cells.map((cell) => cell.says) };
+}).filter((row) => row.wrapped).map(({ key, cells }) => ({ key, cells }))"""
+
+
+def test_each_row_keeps_its_facts_on_one_line_from_1280_px_up(seeded, ui_shell, ui_contexts, ui_times):
+    page = times_page(ui_times, ui_shell)
+    view = open_list(page)
+    expect(count_line(view)).to_have_text(f"{ALL} sessions")
+    # The rows past a day's first eight and the program's rows too.
+    group(view, day_key(2)).locator('[data-line="program"]').get_by_role("button", name="Show").click()
+    expect(group(view, day_key(2)).locator("moxi-ui-row")).to_have_count(11)
+    rows = view.locator("moxi-ui-row")
+    for width in (1280, 1440, 1920):
+        page.set_viewport_size({"width": width, "height": 900})
+        expect(row(view, "claude", sid(1)).locator(".c-state")).to_have_text(
+            re.compile(r"^\s*not running in Moxi · 2 subagents\s*$"))
+        wrapped = rows.evaluate_all(WRAPPED_ROWS)
+        assert wrapped == [], f"at {width} px these rows take more than one line: {wrapped}"
     ui_times.check(view)
 
 

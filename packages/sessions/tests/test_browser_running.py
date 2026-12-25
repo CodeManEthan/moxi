@@ -5,8 +5,10 @@ when nothing runs, and a failed read's line; a filter keeping the launches its l
 and no group under the find field; a waiting session nothing keeps warm drawn as a plain
 warning with its chevron alone; the line at a transcript's start that says a Claude Code session
 was started by hand, from its head and launcher's one answer, and a Codex session's plain
-start line; and a small install, with ui and sessions only, which draws none of it and
-leaves no gap.
+start line; a small install, with ui and sessions only, which draws none of it and
+leaves no gap; and the clipped-text check over the Running table, with a launch's model
+and launcher's state in its Harness cell, an opened row and a launch with no session id,
+each running row's cells on one line from 1280 px up.
 
 Launcher's `running` route is answered in the browser (`LauncherStub`), so each test sets
 the launches it needs, and the shell's push stream is kept from bringing the real
@@ -31,8 +33,8 @@ from moxi import modules
 from playwright.sync_api import expect
 
 from moxi_sessions.testing import CodexRollout
-from test_browser_list import (changed_at, claude, clock_pattern, count_line, env_of, filter_button, group, in_zone,
-                               keys, open_list, sid, tid)
+from test_browser_list import (WRAPPED_ROWS, changed_at, claude, clock_pattern, count_line, env_of,
+                               filter_button, group, in_zone, keys, open_list, sid, tid)
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -57,9 +59,10 @@ def iso_in(seconds: float) -> str:
 
 def launch(request_id: str, session_id: str | None, name: str, *, harness: str = "claude", slot: str = "3",
            project: str = "atlas-api", waits: int = 0, covered: bool = False,
-           said: str | None = "Done. I changed three files.") -> dict:
+           said: str | None = "Done. I changed three files.", model: str | None = None) -> dict:
     """One running launch in launcher's declared shape, warm for 20 minutes, waiting on
-    `waits` agents, its latest message `said` by the agent a minute ago."""
+    `waits` agents, its latest message `said` by the agent a minute ago, run on `model`
+    where one is given."""
     return {
         "request_id": request_id, "harness": harness, "session_id": session_id, "name": name, "identity": None,
         "where": {"target": "slot", "slot": slot, "project_key": project, "folder": project},
@@ -68,6 +71,7 @@ def launch(request_id: str, session_id: str | None, name: str, *, harness: str =
         "waits": {"kind": "agents", "count": waits} if waits else None,
         "covered": covered,
         "activity": {"at": iso_in(-60), "by": "agent", "text": said} if said is not None else None,
+        **({"model": model} if model is not None else {}),
     }
 
 
@@ -300,6 +304,46 @@ def test_the_running_group_comes_first_and_holds_its_sessions_alone(full_shell, 
     first.get_by_role("button", name="Open").click()
     expect(first).to_have_attribute("open", "")
     expect(first.get_by_role("button", name="Close")).to_be_visible()
+    ui_times.check(view)
+
+
+def kept_warm(request_id: str, session_id: str) -> dict:
+    """Launcher's state of the live launch `request_id`, as its `/api/state` sends it: kept
+    warm, and nothing wrong."""
+    return {"session_id": session_id, "request_id": request_id, "relaunch": None, "recycle": None,
+            "keep_warm": {"on": True, "holds": [], "nudges": 0, "last": None, "window": None},
+            "red": False, "since": None, "why": None, "word": None, "run_id": None, "unreadable": None}
+
+
+def test_the_running_table_and_an_opened_row_cut_off_no_text_at_any_width(full_shell, ui_contexts, ui_times,
+                                                                           ui_clip_check):
+    """The clipped-text check over the Running table: a launch whose Harness cell holds its
+    model and launcher's state, opened, and a launch with no session id, which can't open;
+    and from 1280 px up the running launch keeps its facts on one line."""
+    page, view, _ = open_with(full_shell, ui_contexts, [
+        launch("r-1", sid(1), "builder-1", waits=2, model="claude-opus-5-5"),
+        launch("r-9", None, "planner", slot="4", project="kestrel-web",
+               said="Read the brief and planned the slices before the build starts.")], times=ui_times)
+    # Launcher's state as it is for a live launch: the shell's own launcher holds none.
+    state = {"state": "up", "detail": None, "sessions": [kept_warm("r-1", sid(1))], "refused": None}
+    page.route("**/m/launcher/api/state*", lambda route: route.fulfill(
+        status=200, content_type="application/json", body=json.dumps(state)))
+    view = open_list(page)
+    first = launched_row(view, "r-1")
+    expect(first.locator(".c-harness")).to_have_text(re.compile(r"^\s*Claude Code · claude-opus-5-5\s*warm\s*$"))
+    expect(launched_row(view, "r-9").locator(".c-state .more")).to_have_text(
+        "Read the brief and planned the slices before the build starts.")
+    first.get_by_role("button", name="Open").click()
+    expect(first).to_have_attribute("open", "")
+    expect(first.locator('[data-part="opened"]')).to_be_visible()
+    for width in (1280, 1440, 1920):
+        page.set_viewport_size({"width": width, "height": 900})
+        expect(first.locator(".c-harness")).to_be_visible()
+        # Each row but the launch with no session id, whose own message follows its words.
+        wrapped = view.locator('moxi-ui-row:not([data-request="r-9"])').evaluate_all(WRAPPED_ROWS)
+        assert wrapped == [], f"at {width} px these rows take more than one line: {wrapped}"
+    ui_clip_check(page)
+    expect(first).to_have_attribute("open", "")
     ui_times.check(view)
 
 
