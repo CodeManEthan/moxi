@@ -2,20 +2,26 @@
 // this file opens and closes the reads the model names and draws what it gives.
 //
 //   div[data-part=sessions-tab]   the tab
-//   div[data-part=chips]          `This window N`, `Running now N`, `Last 30 days N` on the
-//                                 kit's switch, then the range menu the page draws
-//   div[data-part=narrow]         the harness switch, the project (or folder) and model
-//                                 selects, and `Find a session`
+//   div[data-part=chips]          the first toolbar row: `This window N`, `Running now N`,
+//                                 `Last 30 days N` on the kit's switch, then the range menu
+//                                 the page draws, its button drawn as a field
+//   div[data-part=narrow]         the second toolbar row: the harness switch, the project (or
+//                                 folder) and model selects, and `Find a session`
 //   p[data-part=sentence]         what the list holds, and at its right how a row opens
-//                                 and what checking does, with `Compare` once two are
-//                                 checked
-//   table[data-table=sessions-tab] the rows: a check, the name, the project or folder, the
-//                                 start, how long it was active, requests, output, context
-//                                 (with a tick at each of the session's own restart marks
-//                                 and `past 2×` naming the highest passed) and cost with
+//                                 and what checking does, with `Compare` (a small bordered
+//                                 button) once two are checked
+//   table[data-table=sessions-tab] the rows, in the kit's table look: a check, the name (a
+//                                 Codex session's `codex` chip after it), the project or
+//                                 folder, the start, how long it was active, requests,
+//                                 output, context (with a tick at each of the session's own
+//                                 restart marks and `past 2×` naming the highest passed, in
+//                                 the words of a row that needs the person) and cost with
 //                                 bars, and with cache's records Cache and To resume; in a
-//                                 box of their own, only those in view drawn
-//   div[data-part=more]           `Load more` while sessions are left to read
+//                                 box of their own (a `.moxi-box`) that scrolls, only those
+//                                 in view drawn; with none, an empty state with the session
+//                                 icon
+//   div[data-part=more]           `Load more`, a small bordered button under the box, while
+//                                 sessions are left to read
 //
 // The list reads 500 rows at a time: the next page is read as the rows drawn near the end
 // of those read, or on `Load more`. A page that failed is read again only on a scroll that
@@ -442,14 +448,14 @@ export class SessionsTab {
     const waiting = (list?.loading === true || stale) && this.#waited.waitedMs() >= READING_AFTER_MS;
     const harness = line?.harness ?? null;
     return html`<div class="stab" data-part="sessions-tab">
-      <div class="chips" data-part="chips">
+      <div class="moxi-toolbar chips" data-part="chips">
         <moxi-ui-switch label="Which sessions" value=${chips.value ?? nothing}
           @moxi-switch-change=${(event: CustomEvent<{ value: string }>) => this.#pickChip(event.detail.value, facts.state)}>
           ${chips.chips.map((chip) => html`<moxi-ui-segment value=${chip.key}>${chip.label}</moxi-ui-segment>`)}
         </moxi-ui-switch>
         ${line === null ? nothing : acts.menu(scopedRange(line.range, scope))}
       </div>
-      <div class="narrow" data-part="narrow">
+      <div class="moxi-toolbar narrow" data-part="narrow">
         ${harness === null ? nothing : html`<moxi-ui-switch label=${HARNESS_LABEL} value=${facts.state.harness || "all"}
           @moxi-switch-change=${(event: CustomEvent<{ value: string }>) => {
             holdState({ harness: event.detail.value === "all" ? "" : event.detail.value });
@@ -464,15 +470,15 @@ export class SessionsTab {
       <div class="said">
         <p data-part="sentence">${said ?? nothing}${waiting ? html` <span class="dim" data-part="reading">${READING_WORDS}</span>` : nothing}</p>
         <p class="acts" data-part="check">${checkWords(this.checked.length)}${this.checked.length === 2 ? html` <button
-          type="button" class="act compare" data-act="compare"
+          type="button" class="moxi-button moxi-small" data-act="compare"
           @click=${() => acts.compare(this.checked[0], this.checked[1])}>${COMPARE}</button>` : nothing}</p>
       </div>
       ${table.rows.length === 0
         ? (list?.loading ? html`<p class="none" data-part="reading">${READING_WORDS}</p>`
-          : said === null ? nothing : html`<p class="none" data-part="none">${NO_SESSIONS}</p>`)
+          : said === null ? nothing : html`<moxi-ui-empty data-part="none" icon="session" line=${NO_SESSIONS}></moxi-ui-empty>`)
         : this.#rows(table, acts, stale, scope !== "running" && (list?.value?.more ?? 0) > 0)}
       ${scope !== "running" && (list?.value?.more ?? 0) > 0 ? html`<div class="more" data-part="more"><span></span><button
-        type="button" class="act" data-act="show" @click=${() => { void this.#list?.show(); }}>${MORE_WORDS}</button></div>` : nothing}
+        type="button" class="moxi-button moxi-small" data-act="show" @click=${() => { void this.#list?.show(); }}>${MORE_WORDS}</button></div>` : nothing}
     </div>`;
   }
 
@@ -484,7 +490,7 @@ export class SessionsTab {
         ?selected=${select.several === null && choice.key === select.value}>${choice.label}</option>`)}</select>`;
   }
 
-  /** The table in its box. Only the rows in view are drawn, with the space of those above
+  /** The table in its box, which scrolls inside the kit's box. Only the rows in view are drawn, with the space of those above
    * and below kept; as the rows drawn near the end of those read and `more` are left, the
    * next page is read. */
   #rows(table: TabTable, acts: TabActs, stale: boolean, more: boolean) {
@@ -511,9 +517,10 @@ export class SessionsTab {
       this.#step(event.key, count);
     };
     const pad = (px: number) => (px > 0 ? html`<tr class="pad" aria-hidden="true" ${heightPx(px)}></tr>` : nothing);
-    return html`<div class=${stale ? "scroll tabrows stale" : "scroll tabrows"} data-part="rows" ${ref(this.#held)}
-      @scroll=${scrolled}><table class="tbl" data-part="table" data-table="sessions-tab" aria-rowcount=${count + 1}>
-      <thead><tr>${table.columns.map((column) => html`<th class=${column.num ? "n" : ""} data-col=${column.key}
+    return html`<div class="moxi-box tabbox"><div class=${stale ? "scroll tabrows stale" : "scroll tabrows"} data-part="rows"
+      ${ref(this.#held)} @scroll=${scrolled}><table class="moxi-table" data-part="table" data-table="sessions-tab"
+      aria-rowcount=${count + 1}>
+      <thead><tr>${table.columns.map((column) => html`<th class=${column.num ? "moxi-num" : ""} data-col=${column.key}
         aria-sort=${column.aria ?? nothing}>${column.sort === null ? column.label : html`<button type="button"
           class="act sort" data-sort=${column.sort} @click=${() => this.#sort(column.sort as TabSort)}>${column.label}${
           column.arrow === null ? nothing : html`<span aria-hidden="true"> ${column.arrow}</span>`}</button>`}</th>`)}</tr></thead>
@@ -528,9 +535,9 @@ export class SessionsTab {
         };
         return html`<tr data-row=${row.key} data-index=${index} aria-rowindex=${index + 2} tabindex=${index === cursor ? 0 : -1}
           class=${index === cursor ? "on" : ""} data-opens=${session === null ? nothing : ""} @click=${go}>${
-          table.columns.map((column) => html`<td class=${column.num ? "n" : ""} data-col=${column.key}>${this.#cell(column.key, row)}</td>`)}</tr>`;
+          table.columns.map((column) => html`<td class=${column.num ? "moxi-num" : ""} data-col=${column.key}>${this.#cell(column.key, row)}</td>`)}</tr>`;
       })}${pad(win.below)}</tbody>
-    </table></div>`;
+    </table></div></div>`;
   }
 
   #cell(key: TabTable["columns"][number]["key"], row: TabRow) {
@@ -543,7 +550,7 @@ export class SessionsTab {
           href=${addressPath(sessionAddress(session.harness, session.session))}
           @click=${(event: MouseEvent) => { if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) event.stopPropagation(); }}>${
           row.name}</a>`}${row.badge === null ? nothing
-          : html` <span class="badge" data-part="badge" title=${row.badge.title}>${row.badge.text}</span>`}`;
+          : html` <span class="moxi-chip" data-part="badge" title=${row.badge.title}>${row.badge.text}</span>`}`;
       case "project": return row.place;
       case "started": return row.started;
       case "active": return row.active;
@@ -552,9 +559,8 @@ export class SessionsTab {
       case "context":
         return row.context === null ? nothing : html`<span class="bar" title=${row.context.title ?? nothing}>${
           row.context.window === null ? nothing : html`<moxi-ui-meter value=${row.context.tokens} max=${row.context.window}
-            tick=${row.context.ticks ?? nothing} tone=${row.context.warn ? "warn" : nothing}
-            label=${row.context.title ?? "Context"}></moxi-ui-meter>`}<span>${row.context.words}</span>${
-          row.context.past === null ? nothing : html`<span class=${row.context.warn ? "past warn" : "past"}
+            tick=${row.context.ticks ?? nothing} label=${row.context.title ?? "Context"}></moxi-ui-meter>`}<span>${row.context.words}</span>${
+          row.context.past === null ? nothing : html`<span class=${row.context.warn ? "past moxi-need" : "past"}
             data-part="past">${row.context.past}</span>`}</span>`;
       case "cost":
         return html`<span class="bar"><moxi-ui-meter value=${row.cost.fraction} max="1" tone="faint"
@@ -567,27 +573,51 @@ export class SessionsTab {
   }
 }
 
-/** The tab's own styles, beside the page's. */
+/** The tab's own styles, beside the page's. What the kit does not draw is drawn here, in
+ * the theme's tokens: the fields' height, the range menu's button as a field, the sort
+ * buttons in their column's label, the box that scrolls in the kit's box, its sticky
+ * header and the cursor's row. */
 export const SESSIONS_TAB_STYLES = css`
   .stab { display: grid; gap: 10px; margin-top: 14px; }
-  .stab .chips, .stab .narrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+  .stab .moxi-toolbar { gap: 8px 14px; margin: 0; }
   .stab .find { min-width: 180px; flex: 1 1 180px; max-width: 320px; }
-  .stab .said { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 18px; font-size: 14px; line-height: 20px; }
+  .stab select { box-sizing: border-box; height: 36px; max-width: 100%; padding: 0 8px;
+                 border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius);
+                 background-color: var(--moxi-bg-raised); color: var(--moxi-text); font: inherit; }
+  .stab .filt { margin: 0; align-items: center; }
+  .stab .filt .f { display: inline-flex; align-items: center; min-width: 0; }
+  .stab .filt button.pick { display: inline-flex; align-items: center; box-sizing: border-box; height: 36px;
+                            padding: 0 12px; border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius);
+                            background: var(--moxi-bg-raised); color: var(--moxi-text); }
+  .stab .filt button.pick:hover { background: var(--moxi-bg-hover); }
+  .stab .said { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 18px;
+                min-height: 26px; font-size: 14px; line-height: 20px; }
   .stab .said p { margin: 0; }
   .stab .said .acts, .stab .dim { color: var(--moxi-text-dim); }
-  .stab .act.compare { color: var(--moxi-accent); }
-  .stab .scroll.tabrows { max-height: ${TAB_ROW.box}px; overflow: auto; scroll-padding-top: 32px; }
+  .stab .said .acts .moxi-button { margin-left: 6px; }
+  /* The rows scroll in a box of their own inside the kit's box, inside its round corners. */
+  .stab .scroll.tabrows { max-height: ${TAB_ROW.box}px; overflow: auto; padding: 0; scroll-padding-top: 34px;
+                          border-radius: calc(var(--moxi-radius-lg) - 1px); }
   .stab .scroll.tabrows.stale { opacity: 0.6; }
-  .stab .scroll.tabrows thead th { position: sticky; top: 0; z-index: 1; background: var(--moxi-bg); }
-  .stab .scroll.tabrows th:first-child, .stab .scroll.tabrows td:first-child { padding-left: 8px; }
+  .stab .scroll.tabrows thead th { position: sticky; top: 0; z-index: 1; background: var(--moxi-bg-sunken); }
+  .stab .moxi-table { font-size: var(--moxi-font-size-sm); }
+  /* Narrower cells than the kit's, so at 1280 px every column holds one line unscrolled. */
+  .stab .moxi-table :is(th, td) { padding-left: 6px; padding-right: 6px; }
+  .stab .moxi-table :is(th, td):first-child { padding-left: 12px; }
+  .stab .moxi-table :is(th, td):last-child { padding-right: 12px; }
+  .stab .moxi-table th button.sort { color: inherit; text-transform: inherit; letter-spacing: inherit; }
+  .stab .moxi-table th:is([aria-sort=ascending], [aria-sort=descending]) { color: var(--moxi-text); }
+  .stab .moxi-table tr[data-opens] { cursor: pointer; }
+  .stab .moxi-table td a.go { color: var(--moxi-text); text-decoration: none; }
+  .stab .moxi-table tr[data-opens]:hover a.go, .stab .moxi-table td a.go:focus-visible { text-decoration: underline; }
   .stab tbody tr { white-space: nowrap; }
-  .stab .filt { margin: 0; }
-  .stab tbody tr.on td { background: var(--moxi-bg-raised); }
+  .stab tbody tr.on td { background: var(--moxi-bg-sunken); }
   .stab tbody tr.on:focus-visible { outline: 1px solid var(--moxi-border-strong); outline-offset: -1px; }
   .stab .chk { margin: 0 8px 0 0; vertical-align: middle; }
-  .stab .bar { display: inline-flex; align-items: center; gap: 6px; --moxi-meter-width: 56px; }
-  .stab .past { color: var(--moxi-text-dim); }
-  .stab .past.warn { color: var(--moxi-warn); font-weight: 600; }
+  .stab .moxi-chip { vertical-align: middle; }
+  .stab .bar { display: inline-flex; align-items: center; gap: 6px; --moxi-meter-width: 40px; }
+  .stab .past:not(.moxi-need) { color: var(--moxi-text-dim); }
+  .stab .more { margin-top: 0; padding: 0; border-top: 0; }
   /* On a phone the table drops Started, Active, Requests and Output, and the session's
      name and its project wrap, so a row shows the session and its cost without scrolling. */
   @media (max-width: 720px) {

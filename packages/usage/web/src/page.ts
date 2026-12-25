@@ -22,7 +22,7 @@
 //   moxi-ui-tabs                the kit's strip: Overview, Windows, Sessions, Projects (or
 //                               Folders), Prices, then one closable tab per open session,
 //                               `+ Open…`, and at the right end the leading window's meter
-//                               on every tab but Overview
+//                               on every tab but Overview, in no state's tone
 //   div[data-part=view]         the open tab's view (data-tab names it)
 //   div[data-part=lines]        the reads that failed, one failure notice a cause
 //                               (moxi-ui-notice[data-notice]), then dim lines: what the
@@ -35,7 +35,8 @@
 // periods (`windows.ts`); Sessions the filters and the list (`sessions-tab.ts`); Projects
 // (or Folders) and Prices are drawn by `projects.ts` and `prices.ts`; a session's tab
 // holds that session, and Compare two side by side. Each of those files says its own
-// markup. The pieces this file draws keep their own:
+// markup. Overview, Windows, Sessions and Projects are drawn with the kit (`kitStyles`):
+// their parts in boxes, their tables in its table look. The pieces this file draws keep their own:
 //
 //   section[data-group=limits]   one per harness with a window to draw, a row per window;
 //                                a row that opens is a link, and the opened one has its
@@ -259,7 +260,7 @@ const STYLES = css`
   /* On a page too narrow for the meter beside the tabs, it takes a line under the strip. */
   .meterline { display: flex; margin: -6px 0 12px; }
   .meterline .rider { flex-wrap: wrap; row-gap: 2px; padding-left: 2px; }
-  .mark { margin-left: 4px; color: var(--moxi-warn); }
+  .mark { margin-left: 4px; color: var(--moxi-text); }
   .view { min-width: 0; }
   .old { max-width: ${COLUMN_PX}px; }
   .status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 18px; margin-top: 18px; padding: 10px 2px 0;
@@ -463,8 +464,6 @@ const STYLES = css`
   .tbl th button.sort { color: inherit; }
   .tbl th[aria-sort=ascending] button.sort, .tbl th[aria-sort=descending] button.sort { color: var(--moxi-text); }
   .tbl tr[data-opens] { cursor: pointer; }
-  .badge { font-size: var(--moxi-font-size-sm); padding: 0 4px; border: 1px solid var(--moxi-border-strong); border-radius: 3px;
-           color: var(--moxi-text-dim); }
   .tbl td a.go { color: var(--moxi-text); text-decoration: none; }
   .tbl tr[data-opens]:hover a.go, .tbl td a.go:focus-visible { text-decoration: underline; }
   .quietline { padding: 150px 0 14px; font-size: 22px; line-height: 32px; text-align: center;
@@ -1994,8 +1993,7 @@ export class UsagePage extends LitElement {
   #meter(meter: StripMeter, slot: string) {
     return html`<span slot=${slot || nothing} class="rider" data-part="meter" title=${meter.title ?? nothing}>
         <span>${meter.name} <b>${meter.left}</b></span>
-        <moxi-ui-meter value=${meter.value} tick=${meter.tick ?? nothing} tone=${meter.tone ?? nothing}
-          label=${meter.label}></moxi-ui-meter>${meter.resets === null ? nothing : html`<span>${meter.resets}</span>`}</span>`;
+        <moxi-ui-meter value=${meter.value} tick=${meter.tick ?? nothing} label=${meter.label}></moxi-ui-meter>${meter.resets === null ? nothing : html`<span>${meter.resets}</span>`}</span>`;
   }
 
   /** `+ Open…`: a search, then the running sessions and the dearest, each opening its tab. */
