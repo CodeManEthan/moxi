@@ -1,5 +1,7 @@
 /* The shell document's own layout: the top line, the band of pages and the panel.
-   Components style only their own shadow roots, with the --moxi-* tokens of theme.css. */
+   Components style only their own shadow roots, with the --moxi-* tokens of theme.css.
+   Between the top line and the page each neighbour shows one edge: the top line's own
+   bottom border, then the bottom border of the band and of each line shown under it. */
 
 *, *::before, *::after { box-sizing: border-box; }
 
@@ -22,15 +24,16 @@ code { font-family: var(--moxi-font-mono); }
   flex-direction: column;
 }
 
-/* The top line: Moxi, the current page's name, and Settings alone at the right. The
-   band opens under it. */
+/* The top line: Moxi, the current page's name, and Settings alone at the right, on one
+   line 52 px tall with its own bottom edge. The band opens under it. */
 .moxi-top {
   position: relative;
   z-index: 4;
   display: flex;
-  align-items: baseline;
-  height: 46px;
-  padding: 22px 32px 0;
+  align-items: center;
+  height: 52px;
+  padding: 0 32px;
+  border-bottom: 1px solid var(--moxi-border);
 }
 
 .moxi-top a { text-decoration: none; }
@@ -91,11 +94,13 @@ code { font-family: var(--moxi-font-mono); }
 }
 
 .moxi-back-into:hover { color: var(--moxi-text); }
-#moxi-shell[data-window] .moxi-panel { max-width: 1180px; }
+#moxi-shell[data-window] .moxi-panel { max-width: calc(var(--moxi-page-width) - 20px); }
 
 /* The band: its names under the top line, taking room there, so the page moves down
    while it is open and nothing of the page is under it. Names that do not fit one row
-   wrap onto further rows; none splits. */
+   wrap onto further rows; none splits. The current page's name is in the accent at 600
+   with a 2 px underline of its own, which moves nothing; each name holds the width of its
+   words at 600 (`data-text`), so the band wraps the same on every page. */
 .moxi-pages {
   position: relative;
   z-index: 3;
@@ -110,8 +115,14 @@ code { font-family: var(--moxi-font-mono); }
 }
 
 .moxi-pages-group { display: flex; flex-wrap: wrap; gap: 8px 20px; min-width: 0; }
-.moxi-pages a { color: var(--moxi-text-dim); text-decoration: none; white-space: nowrap; }
-.moxi-pages a:hover, .moxi-pages a[aria-current="page"] { color: var(--moxi-text); }
+.moxi-pages a { position: relative; display: inline-grid; color: var(--moxi-text-dim); text-decoration: none;
+                 white-space: nowrap; }
+.moxi-pages a::before { content: attr(data-text); content: attr(data-text) / ""; grid-area: 1 / 1; height: 0; overflow: hidden;
+                        font-weight: 600; visibility: hidden; }
+.moxi-pages a:hover { color: var(--moxi-text); }
+.moxi-pages a[aria-current="page"] { color: var(--moxi-accent); font-weight: 600; }
+.moxi-pages a[aria-current="page"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -4px;
+                                            height: 2px; background: var(--moxi-accent); }
 
 a:focus-visible, button:focus-visible {
   outline: 2px solid var(--moxi-accent);
@@ -128,9 +139,8 @@ a:focus-visible, button:focus-visible {
 }
 
 .moxi-notice, .moxi-status, .moxi-band, .moxi-review {
-  margin: 12px 0 0;
+  margin: 0;
   padding: 8px 32px;
-  border-top: 1px solid var(--moxi-border);
   border-bottom: 1px solid var(--moxi-border);
 }
 
@@ -147,7 +157,7 @@ a:focus-visible, button:focus-visible {
 .moxi-panel {
   flex: 1;
   width: 100%;
-  max-width: 1200px;
+  max-width: var(--moxi-page-width);
   margin: 0 auto;
   padding: 40px 32px 32px;
   min-width: 0;
@@ -157,15 +167,17 @@ a:focus-visible, button:focus-visible {
 .moxi-message h1 { margin: 0 0 8px; font-size: 1.25em; }
 .moxi-message p { margin: 0 0 8px; color: var(--moxi-text-dim); }
 
-/* At a phone's width the band is one name per line. */
+/* At a phone's width the top line is 40 px tall and the band is a list, one name per line,
+   its current page in the accent at 600 with no underline. */
 @media (max-width: 720px) {
-  .moxi-top { height: 40px; padding: 16px 16px 0; }
+  .moxi-top { height: 40px; padding: 0 16px; }
   .moxi-window-name { margin-left: 12px; }
   .moxi-back-into { margin-left: 12px; }
   .moxi-pages { display: block; padding: 12px 16px 10px; }
   .moxi-pages-group { display: block; }
   .moxi-pages-group + .moxi-pages-group { margin-top: 16px; }
   .moxi-pages a { display: block; line-height: 32px; }
+  .moxi-pages a::before, .moxi-pages a[aria-current="page"]::after { content: none; }
   .moxi-reads { padding: 22px 18px 0; }
   .moxi-notice, .moxi-status, .moxi-band, .moxi-review { padding: 8px 16px; }
   .moxi-panel { padding: 16px; }
@@ -211,20 +223,14 @@ a:focus-visible, button:focus-visible {
 
 .moxi-panel-diamond { width: 12px; height: 12px; fill: currentColor; }
 
+/* The frame of the sides and the page area: the edge above it is the top line's, or the
+   band's or a line's under it, so it brings none of its own. */
 .moxi-body {
   position: relative;
   display: flex;
   flex: 1;
   min-width: 0;
   min-height: 0;
-  margin-top: 12px;
-  border-top: 1px solid var(--moxi-border-strong);
-}
-
-/* The band and each line under it bring a rule of their own. */
-:is(.moxi-pages, .moxi-notice, .moxi-status, .moxi-band, .moxi-review):not([hidden]) ~ .moxi-body {
-  margin-top: 0;
-  border-top: 0;
 }
 
 .moxi-side {
