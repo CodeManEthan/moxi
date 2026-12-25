@@ -77,6 +77,13 @@ export class LauncherAgents extends LitElement {
     a { color: var(--moxi-accent); text-decoration: none; }
     a:hover { text-decoration: underline; }
     button { font: inherit; font-size: 13px; }
+    .bt { display: inline-flex; align-items: center; justify-content: center; min-height: 30px; padding: 0 12px;
+          border: 1px solid var(--moxi-border-strong); border-radius: 6px; background: var(--moxi-bg-raised);
+          color: var(--moxi-text); cursor: pointer; }
+    .bt:hover:not(:disabled) { background: var(--moxi-bg-hover); }
+    .bt:disabled { opacity: .6; cursor: default; }
+    .bt.go, .bt.go:hover:not(:disabled) { border-color: var(--moxi-accent); background: var(--moxi-accent);
+                                          color: var(--moxi-on-accent); }
     :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: 2px; }
     .row { display: flex; gap: ${GAP}px; align-items: stretch; min-width: 0; }
     .tile { flex: none; width: ${TILE}px; border: 1px solid var(--moxi-border); border-radius: 6px;
@@ -90,16 +97,32 @@ export class LauncherAgents extends LitElement {
     .linky:hover { text-decoration: underline; }
     .quiet { margin: 0; color: var(--moxi-text-dim); font-size: 13px; }
     form, .all { margin-top: 12px; border: 1px solid var(--moxi-border); border-radius: 6px; padding: 12px; }
-    label { display: block; font-size: 13px; margin: 6px 0; }
+    form h3, .all h3:first-child { margin-top: 0; }
+    label { display: flex; align-items: center; gap: 8px; font-size: 13px; margin: 8px 0; }
+    label.field { flex-direction: column; align-items: stretch; gap: 4px; max-width: 320px; }
+    input[type="radio"] { flex: none; margin: 0; accent-color: var(--moxi-accent); }
+    .bar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
     input[type="text"], input[type="search"], select { font: inherit; font-size: 13px; padding: 4px 6px;
       border: 1px solid var(--moxi-border); border-radius: 4px; background: var(--moxi-bg); color: var(--moxi-text); }
     .problem { color: var(--moxi-error); font-size: 13px; margin: 6px 0; }
     .tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
-    .filters button[aria-pressed="true"] { font-weight: 600; }
+    .filters { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+    .filters .bt[aria-pressed="true"] { border-color: var(--moxi-text-dim); background: var(--moxi-selected-soft);
+                                        font-weight: 600; }
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
     th { text-align: left; font-weight: 600; color: var(--moxi-text-dim); padding: 4px 8px 4px 0; }
     td { padding: 5px 8px 5px 0; border-top: 1px solid var(--moxi-border); vertical-align: top; }
     td .dim { white-space: normal; }
+    td .acts { margin: 0; white-space: nowrap; }
+    /* On a phone an agent is a block: its name and settings, then each fact with its column's name. */
+    @media (max-width: 720px) {
+      .agents thead { display: none; }
+      .agents, .agents tbody { display: block; }
+      .agents tr { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 8px 0; border-top: 1px solid var(--moxi-border); }
+      .agents td { display: block; min-width: 0; padding: 0; border: 0; }
+      .agents td.who, .agents td.do { flex: 1 1 100%; }
+      .agents td[data-label]::before { content: attr(data-label) " "; color: var(--moxi-text-dim); }
+    }
     .foot { margin-top: 8px; }
   `;
 
@@ -338,21 +361,21 @@ export class LauncherAgents extends LitElement {
     };
     return html`<form aria-label="New agent" @submit=${(event: Event) => void this.#save(event)}>
       <h3>New agent</h3>
-      <label>Name <input type="text" name="name" .value=${form.name} autocomplete="off" spellcheck="false"
+      <label class="field">Name <input type="text" name="name" .value=${form.name} autocomplete="off" spellcheck="false"
         @input=${(event: Event) => set({ name: (event.target as HTMLInputElement).value })}></label>
       ${choices !== null && choices.length > 0 ? html`
         <label><input type="radio" name="where" .checked=${form.project === null}
           @change=${() => set({ project: null })}> No set place</label>
         <label><input type="radio" name="where" .checked=${form.project !== null}
           @change=${() => set({ project: choices[0].key })}> In one of my projects</label>
-        ${form.project === null ? nothing : html`<label>Project <select name="project"
+        ${form.project === null ? nothing : html`<label class="field">Project <select name="project"
           @change=${(event: Event) => set({ project: (event.target as HTMLSelectElement).value })}>
           ${choices.map((one) => html`<option value=${one.key} ?selected=${one.key === form.project}>${one.key}</option>`)}
         </select></label>`}` : nothing}
       <p class="quiet" data-where>${whereWords(form.project)}</p>
       ${form.problem === null ? nothing : html`<p class="problem" role="alert">${form.problem}</p>`}
-      <button type="submit" ?disabled=${form.saving}>Save agent</button>
-      <button type="button" @click=${() => { this.form = null; }}>Cancel</button>
+      <div class="bar"><button type="submit" class="bt go" ?disabled=${form.saving}>Save agent</button>
+        <button type="button" class="bt" @click=${() => { this.form = null; }}>Cancel</button></div>
     </form>`;
   }
 
@@ -363,19 +386,19 @@ export class LauncherAgents extends LitElement {
       <div class="tools">
         <input type="search" aria-label="Search agents" placeholder="Search" .value=${this.query}
           @input=${(event: Event) => { this.query = (event.target as HTMLInputElement).value; }}>
-        <span class="filters" role="group" aria-label="Show">${FILTERS.map((one) => html`<button type="button"
+        <span class="filters" role="group" aria-label="Show">${FILTERS.map((one) => html`<button type="button" class="bt"
           aria-pressed=${this.filter === one.key ? "true" : "false"}
-          @click=${() => { this.filter = one.key; }}>${one.label}</button> `)}</span>
+          @click=${() => { this.filter = one.key; }}>${one.label}</button>`)}</span>
       </div>
-      ${rows.length === 0 ? html`<p class="quiet">No agent matches.</p>` : html`<table>
+      ${rows.length === 0 ? html`<p class="quiet">No agent matches.</p>` : html`<table class="agents" role="table">
         <thead><tr><th>Name</th><th>Works in</th><th>Now</th><th>Last started</th><th></th></tr></thead>
-        <tbody>${repeat(rows, (agent) => agent.name, (agent) => html`<tr data-agent=${agent.name}>
-          <td><span class="name">${agent.name}</span>${twinLines(agent).map((line) => html`<div class="dim"
+        <tbody>${repeat(rows, (agent) => agent.name, (agent) => html`<tr role="row" data-agent=${agent.name}>
+          <td role="cell" class="who"><span class="name">${agent.name}</span>${twinLines(agent).map((line) => html`<div class="dim"
             data-twin>${line}</div>`)}</td>
-          <td title=${agent.cwd ?? ""}>${placeWords(agent)}</td>
-          <td>${stateWord(agent, facts)}</td>
-          <td>${agent.last_started === null ? "never" : times.moment(agent.last_started)}</td>
-          <td class="acts">${this.#acts(agent)}</td></tr>`)}</tbody></table>`}
+          <td role="cell" data-label="Works in" title=${agent.cwd ?? ""}>${placeWords(agent)}</td>
+          <td role="cell" data-label="Now">${stateWord(agent, facts)}</td>
+          <td role="cell" data-label="Last started">${agent.last_started === null ? "never" : times.moment(agent.last_started)}</td>
+          <td role="cell" class="do"><div class="acts">${this.#acts(agent)}</div></td></tr>`)}</tbody></table>`}
       ${value.more > 0 ? html`<div class="foot"><button type="button" class="linky" data-more
         @click=${() => this.#more()}>Show more</button> <span class="dim">${value.more} more started only by name</span></div>`
         : nothing}

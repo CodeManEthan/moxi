@@ -8,6 +8,13 @@ var M=globalThis,q=M.ShadowRoot&&(M.ShadyCSS===void 0||M.ShadyCSS.nativeShadow)&
     a { color: var(--moxi-accent); text-decoration: none; }
     a:hover { text-decoration: underline; }
     button { font: inherit; font-size: 13px; }
+    .bt { display: inline-flex; align-items: center; justify-content: center; min-height: 30px; padding: 0 12px;
+          border: 1px solid var(--moxi-border-strong); border-radius: 6px; background: var(--moxi-bg-raised);
+          color: var(--moxi-text); cursor: pointer; }
+    .bt:hover:not(:disabled) { background: var(--moxi-bg-hover); }
+    .bt:disabled { opacity: .6; cursor: default; }
+    .bt.go, .bt.go:hover:not(:disabled) { border-color: var(--moxi-accent); background: var(--moxi-accent);
+                                          color: var(--moxi-on-accent); }
     :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: 2px; }
     .row { display: flex; gap: ${ye}px; align-items: stretch; min-width: 0; }
     .tile { flex: none; width: ${pt}px; border: 1px solid var(--moxi-border); border-radius: 6px;
@@ -21,16 +28,32 @@ var M=globalThis,q=M.ShadowRoot&&(M.ShadyCSS===void 0||M.ShadyCSS.nativeShadow)&
     .linky:hover { text-decoration: underline; }
     .quiet { margin: 0; color: var(--moxi-text-dim); font-size: 13px; }
     form, .all { margin-top: 12px; border: 1px solid var(--moxi-border); border-radius: 6px; padding: 12px; }
-    label { display: block; font-size: 13px; margin: 6px 0; }
+    form h3, .all h3:first-child { margin-top: 0; }
+    label { display: flex; align-items: center; gap: 8px; font-size: 13px; margin: 8px 0; }
+    label.field { flex-direction: column; align-items: stretch; gap: 4px; max-width: 320px; }
+    input[type="radio"] { flex: none; margin: 0; accent-color: var(--moxi-accent); }
+    .bar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
     input[type="text"], input[type="search"], select { font: inherit; font-size: 13px; padding: 4px 6px;
       border: 1px solid var(--moxi-border); border-radius: 4px; background: var(--moxi-bg); color: var(--moxi-text); }
     .problem { color: var(--moxi-error); font-size: 13px; margin: 6px 0; }
     .tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
-    .filters button[aria-pressed="true"] { font-weight: 600; }
+    .filters { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+    .filters .bt[aria-pressed="true"] { border-color: var(--moxi-text-dim); background: var(--moxi-selected-soft);
+                                        font-weight: 600; }
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
     th { text-align: left; font-weight: 600; color: var(--moxi-text-dim); padding: 4px 8px 4px 0; }
     td { padding: 5px 8px 5px 0; border-top: 1px solid var(--moxi-border); vertical-align: top; }
     td .dim { white-space: normal; }
+    td .acts { margin: 0; white-space: nowrap; }
+    /* On a phone an agent is a block: its name and settings, then each fact with its column's name. */
+    @media (max-width: 720px) {
+      .agents thead { display: none; }
+      .agents, .agents tbody { display: block; }
+      .agents tr { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 8px 0; border-top: 1px solid var(--moxi-border); }
+      .agents td { display: block; min-width: 0; padding: 0; border: 0; }
+      .agents td.who, .agents td.do { flex: 1 1 100%; }
+      .agents td[data-label]::before { content: attr(data-label) " "; color: var(--moxi-text-dim); }
+    }
     .foot { margin-top: 8px; }
   `}static{this.properties={facts:{attribute:!1},value:{state:!0},failed:{state:!0},width:{state:!0},tail:{state:!0},all:{state:!0},filter:{state:!0},query:{state:!0},form:{state:!0},choices:{state:!0},helpers:{state:!0},said:{state:!0}}}#l;#t;#e;#r;#n;#a;#s;connectedCallback(){if(super.connectedCallback(),me()){this.#u();return}this.#r=Ut("launcher","launches",()=>this.#i()),document.addEventListener("visibilitychange",this.#a),addEventListener("hashchange",this.#s),this.#n=new ResizeObserver(t=>{let r=Math.floor(t[0]?.contentRect.width??0);r!==this.width&&(this.width=r)}),this.#n.observe(this),this.#i(),this.#s()}disconnectedCallback(){super.disconnectedCallback(),this.#r?.(),this.#r=null,clearTimeout(this.#e),this.#e=void 0,this.#n?.disconnect(),this.#n=null,document.removeEventListener("visibilitychange",this.#a),removeEventListener("hashchange",this.#s)}updated(t){(t.has("value")||t.has("failed"))&&this.#u();let r=this.renderRoot.querySelector(".tail"),s=r===null?0:Math.ceil(r.getBoundingClientRect().width)+ye;s!==this.tail&&(this.tail=s)}#i(){if(this.#e!==void 0)return;let t=Math.max(0,this.#t+Wt-Date.now());this.#e=setTimeout(()=>{this.#e=void 0,this.#o()},t)}async#o(){this.#t=Date.now();let t=await G("launcher",`api/agents?limit=${this.#l}`);if(!this.isConnected)return;let r=t.status===200?ze(t.data):null;if(r===null){this.failed=!0;return}this.failed=!1,this.value=r}#u(){this.dispatchEvent(new CustomEvent("moxi-home-row",{detail:me()?null:nt(this.failed?"failed":this.value===null?"pending":"up",this.value),bubbles:!0,composed:!0}))}#c(){this.all=!0,G("launcher","api/presets").then(t=>{t.status===200&&this.isConnected&&(this.helpers=lt(t.data))}),this.updateComplete.then(()=>{this.renderRoot.querySelector(".all")?.scrollIntoView({block:"start"})})}#f(){this.all?this.all=!1:this.#c()}#h(){this.#l+=ft,this.#t=0,this.#o()}#g(){this.said="",this.form={name:"",project:null,saving:!1,problem:null},G("launcher","api/places").then(t=>{t.status===200&&this.isConnected&&(this.choices=rt(t.data))}),this.updateComplete.then(()=>{this.renderRoot.querySelector("form input[name=name]")?.focus()})}async#m(t){t.preventDefault();let r=this.form;if(r===null||r.saving)return;let s=ot(r.name,this.value?.agents??[]);if(s!==null){this.form={...r,problem:s};return}let i=r.name.trim();this.form={...r,saving:!0,problem:null};let o=await G("launcher","api/preset",it(i,r.project));if(!this.isConnected||this.form===null)return;let u=o.data;if(o.status!==200||u===null||typeof u!="object"){this.form={...this.form,saving:!1,problem:"The agent was not saved. Try again."};return}let l=u.refused;if(l){let p=[l.problem,l.hint].filter(g=>g).join(": ");this.form={...this.form,saving:!1,problem:p||"The agent was not saved."};return}this.form=null,this.said=`Saved ${i}. Start it from its tile.`,this.#t=0,this.#o()}#y(t,r){t.button!==0||t.metaKey||t.ctrlKey||t.shiftKey||t.altKey||(t.preventDefault(),r.kind==="open"?ut({module:"ui",route:r.hash},{navigate:ct,setAddress:It}):ct("ui",r.route))}#d(t,r){let s=t.kind==="open"?"Open":t.kind==="edit"?"Edit":"Start",i=t.kind==="open"?`/m/ui/${t.hash}`:`/m/ui/${t.route}`,o=t.kind==="start"?t.title:null;return f`<a href=${i} aria-label=${`${s} ${r}`} title=${o??c}
       @click=${u=>this.#y(u,t)}>${s}</a>`}#p(t){let r=he(t),s=r?.kind!=="edit"&&Ze(t)?this.#d(ge(t),t.name):c;return f`${r===null?c:this.#d(r,t.name)}${s}`}#x(t,r){let s=Ye(t,r);return f`<div class="tile" data-agent=${t.name}>
@@ -58,39 +81,39 @@ var M=globalThis,q=M.ShadowRoot&&(M.ShadyCSS===void 0||M.ShadyCSS.nativeShadow)&
       ${this.form===null?c:this.#b(this.form)}
       ${this.all&&t!==null?this.#_(t,s,r):c}`}#b(t){let r=this.choices,s=i=>{this.form!==null&&(this.form={...this.form,...i,problem:null})};return f`<form aria-label="New agent" @submit=${i=>{this.#m(i)}}>
       <h3>New agent</h3>
-      <label>Name <input type="text" name="name" .value=${t.name} autocomplete="off" spellcheck="false"
+      <label class="field">Name <input type="text" name="name" .value=${t.name} autocomplete="off" spellcheck="false"
         @input=${i=>s({name:i.target.value})}></label>
       ${r!==null&&r.length>0?f`
         <label><input type="radio" name="where" .checked=${t.project===null}
           @change=${()=>s({project:null})}> No set place</label>
         <label><input type="radio" name="where" .checked=${t.project!==null}
           @change=${()=>s({project:r[0].key})}> In one of my projects</label>
-        ${t.project===null?c:f`<label>Project <select name="project"
+        ${t.project===null?c:f`<label class="field">Project <select name="project"
           @change=${i=>s({project:i.target.value})}>
           ${r.map(i=>f`<option value=${i.key} ?selected=${i.key===t.project}>${i.key}</option>`)}
         </select></label>`}`:c}
       <p class="quiet" data-where>${st(t.project)}</p>
       ${t.problem===null?c:f`<p class="problem" role="alert">${t.problem}</p>`}
-      <button type="submit" ?disabled=${t.saving}>Save agent</button>
-      <button type="button" @click=${()=>{this.form=null}}>Cancel</button>
+      <div class="bar"><button type="submit" class="bt go" ?disabled=${t.saving}>Save agent</button>
+        <button type="button" class="bt" @click=${()=>{this.form=null}}>Cancel</button></div>
     </form>`}#_(t,r,s){let i=tt(r,this.filter,this.query);return f`<section class="all" aria-label="All agents">
       <h3>All agents</h3>
       <div class="tools">
         <input type="search" aria-label="Search agents" placeholder="Search" .value=${this.query}
           @input=${o=>{this.query=o.target.value}}>
-        <span class="filters" role="group" aria-label="Show">${et.map(o=>f`<button type="button"
+        <span class="filters" role="group" aria-label="Show">${et.map(o=>f`<button type="button" class="bt"
           aria-pressed=${this.filter===o.key?"true":"false"}
-          @click=${()=>{this.filter=o.key}}>${o.label}</button> `)}</span>
+          @click=${()=>{this.filter=o.key}}>${o.label}</button>`)}</span>
       </div>
-      ${i.length===0?f`<p class="quiet">No agent matches.</p>`:f`<table>
+      ${i.length===0?f`<p class="quiet">No agent matches.</p>`:f`<table class="agents" role="table">
         <thead><tr><th>Name</th><th>Works in</th><th>Now</th><th>Last started</th><th></th></tr></thead>
-        <tbody>${ue(i,o=>o.name,o=>f`<tr data-agent=${o.name}>
-          <td><span class="name">${o.name}</span>${Xe(o).map(u=>f`<div class="dim"
+        <tbody>${ue(i,o=>o.name,o=>f`<tr role="row" data-agent=${o.name}>
+          <td role="cell" class="who"><span class="name">${o.name}</span>${Xe(o).map(u=>f`<div class="dim"
             data-twin>${u}</div>`)}</td>
-          <td title=${o.cwd??""}>${pe(o)}</td>
-          <td>${fe(o,s)}</td>
-          <td>${o.last_started===null?"never":Ht.moment(o.last_started)}</td>
-          <td class="acts">${this.#p(o)}</td></tr>`)}</tbody></table>`}
+          <td role="cell" data-label="Works in" title=${o.cwd??""}>${pe(o)}</td>
+          <td role="cell" data-label="Now">${fe(o,s)}</td>
+          <td role="cell" data-label="Last started">${o.last_started===null?"never":Ht.moment(o.last_started)}</td>
+          <td role="cell" class="do"><div class="acts">${this.#p(o)}</div></td></tr>`)}</tbody></table>`}
       ${t.more>0?f`<div class="foot"><button type="button" class="linky" data-more
         @click=${()=>this.#h()}>Show more</button> <span class="dim">${t.more} more started only by name</span></div>`:c}
       ${this.helpers.length?f`<h3>Helpers</h3><table><tbody>${this.helpers.map(o=>f`<tr data-helper=${o.name}>

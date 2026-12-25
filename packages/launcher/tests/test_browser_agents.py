@@ -171,6 +171,20 @@ def test_all_agents_lists_a_name_in_a_seat_and_a_project_preset_once(desk, ui_co
     expect(view.locator("tbody tr[data-agent=planner]")).to_be_visible()
 
 
+def test_all_agents_keeps_a_row_level_when_wide_and_its_words_whole_on_a_phone(desk, ui_contexts):
+    page, _ = _open(desk, ui_contexts)
+    agents = _agents(page)
+    agents.get_by_role("button", name=re.compile(r"^All \d+ agents$")).click()
+    planner = agents.get_by_role("region", name="All agents").locator("tr[data-agent=planner]")
+    tops = planner.locator("td").evaluate_all("all => all.map((one) => one.getBoundingClientRect().top)")
+    assert len(tops) == 5 and max(tops) - min(tops) < 1, tops
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(planner.locator("td[data-label=Now]")).to_be_visible()
+    # One line each: a cell squeezed under its longest word breaks the word over two.
+    for piece in ("td[data-label=Now]", "a[aria-label='Start planner']", "a[aria-label='Edit planner']"):
+        assert planner.locator(piece).bounding_box()["height"] < 28, piece
+
+
 @pytest.mark.render
 def test_all_agents_with_data_cuts_off_no_text_at_any_width(desk, ui_contexts, ui_render):
     page, _ = _open(desk, ui_contexts)
