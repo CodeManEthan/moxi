@@ -34,8 +34,14 @@ file it did not mark unless told to move it aside (`replace=True`).
                                    holds it (`Definition`)
     written(module, name)          the last complete unit write (`Written`)
     program(ref)                   the program and arguments the unit starts (`Program`)
-    put_back(module, name, keep=)  copy first, then restore the recorded program
-                                   (`PutBack`)
+    differs(module, name)          what differs between the unit and its last write
+                                   (`Difference`)
+    put_back(module, name, keep=, whole=False)
+                                   copy first, then restore the recorded program, or
+                                   with `whole` what `differs` names (`PutBack`)
+    read_env_line(line), plist_json(value)
+                                   a recorded systemd `Environment=` line's name and value,
+                                   and a launchd plist value in `definition`'s form
     hold(ref) and release(ref)     keep a foreign daemon's next start from using a change,
                                    without stopping its running process
     starts(found)                  what starts each socket daemon now: login or connection
@@ -57,8 +63,8 @@ file it did not mark unless told to move it aside (`replace=True`).
     start_in_session(name, argv, env=, cwd=, output=)
                                    one job run once in that session (`SessionJob`)
 
-`plan`, `armed_timers`, `definition`, `program`, `written`, `last_runs`, `wraps` and the
-pause calls change no unit and take no core lock; a pause write takes only its record's
+`plan`, `armed_timers`, `definition`, `program`, `differs`, `written`, `last_runs`,
+`wraps` and the pause calls change no unit and take no core lock; a pause write takes only its record's
 own lock. `status` changes no unit; it takes the core lock only when
 that lock is free, to drop a hold entry that was never placed. `apply`, `remove`,
 `put_back`, the acts, `resume`, `hold`, `release`, `wrap` and `unwrap` take the core lock
@@ -116,8 +122,8 @@ from ._status import last_runs, status
 from ._task import Registered, register_task, remove_task
 from ._types import (
     TASK_STATUS_CODES, Acted, Applied, ArmedTimers, DeclarationError, Declarations,
-    Definition, Stopped, UnitChange, PathSource, Pause, Program, PutBack, SearchPath,
-    TakenPath, UnitState, Wrapped, Written)
+    Definition, DiffFile, Difference, LoadTry, Stopped, UnitChange, PathSource, Pause,
+    Program, PutBack, SearchPath, TakenPath, UnitState, Wrapped, Written)
 from ._session import (SessionJob, SessionStartFailed, SessionUnavailable, has_session,
                        start_in_session)
 from ._wrap import unwrap, wrap, wraps
@@ -233,13 +239,66 @@ def program(ref: str, *, runner=None) -> Program:
         return Program(ref, impl.name, problem=f"{ref}: Moxi's gate can't be told: {exc}")
 
 
-def put_back(module: str, name: str, *, keep: Path, runner=None) -> PutBack:
+def differs(module: str, name: str, *, runner=None) -> Difference:
+    """What differs between ``module/name`` as it is and what Moxi last wrote of it.
+
+    It writes nothing and takes no lock. ``files`` are the files a whole ``put_back``
+    would change, each with its lines now and as recorded: on systemd the unit's files and
+    sockets, and each drop-in in a folder named for one of them exactly in the person's
+    own folders (`systemd/user` and `systemd/user.control` in the config folder,
+    `systemd/user` in the data folder) that carries no mark of Moxi's; on launchd the
+    plist, compared by its keys and values; on Task Scheduler the task as it prints now
+    against the text kept right after Moxi last registered it, both without their on and
+    off settings, or, for a task with no kept text, its program alone. ``left`` and
+    ``beside`` are files the put-back can't change, which set the program or don't;
+    ``reload`` and ``load_again`` are what the supervisor holds (see `Difference`).
+
+    A unit with no write record differs in nothing and has no problem. What could not be
+    read (a record Moxi can't read, no supervisor, a failed read) is ``problem``: what
+    differs is then not known. It is never raised for a failure it can describe.
+    """
+    try:
+        record = written(module, name)
+    except WriteRecordError as exc:
+        return Difference(module, name, _backend.backend(), problem=str(exc))
+    if record is None:
+        return Difference(module, name, _backend.backend())
+    try:
+        impl = _backend.implementation()
+    except NotImplementedError as exc:
+        return Difference(module, name, _backend.backend(), problem=str(exc))
+    if impl is None:
+        return Difference(module, name, None, problem=NO_SUPERVISOR)
+    try:
+        return impl.differs(record, _apply.fence(impl, runner))
+    except FenceError as exc:
+        return Difference(module, name, impl.name, problem=f"{module}/{name}: {exc}")
+
+
+def put_back(module: str, name: str, *, keep: Path, whole: bool = False,
+             runner=None) -> PutBack:
     """Copy every file first, then restore Moxi's recorded program for ``module/name``.
 
-    ``keep`` receives each whole pre-change file. A copy failure changes nothing. The
-    result names every copy, restored file, and effective file that had to be left alone.
-    It is never raised: a failure it can describe is ``problem``, with what was copied,
-    restored and left until then.
+    ``keep`` receives each whole pre-change file, and ``copied`` pairs each copy with its
+    file. A copy failure changes nothing. The result names every copy, restored file, and
+    effective file that had to be left alone. It is never raised: a failure it can
+    describe is ``problem``, with what was copied, restored and left until then.
+
+    Without ``whole`` it acts only when the program changed: other changes (an
+    environment line, a limit) are left, and on systemd so is a drop-in that sets no
+    program. With ``whole`` it puts back the whole unit: exactly what ``differs`` names,
+    read by the same function, and nothing else. On systemd each recorded file is written
+    as recorded and each drop-in ``differs`` names is removed whole, then one
+    `daemon-reload` (also when only ``reload`` was set); on launchd the plist is written
+    as recorded; on Task Scheduler the task is registered again from the recorded XML.
+    When nothing differs, nothing is copied, written or reloaded; a reading with a problem
+    changes nothing either.
+
+    Either way, a task's on and off switch is kept as it is now, the process that runs
+    is neither stopped nor started, and on launchd the unit's row gets a mark before the
+    plist is written, so the next restart (`restart`, or an install's restart of a daemon
+    it didn't change) loads the plist again with `bootout` and `bootstrap`, run by a
+    detached process of its own, in place of `kickstart -k`.
     """
     keep = Path(keep)
     try:
@@ -257,9 +316,27 @@ def put_back(module: str, name: str, *, keep: Path, runner=None) -> PutBack:
         return PutBack(module, name, None, problem=NO_SUPERVISOR)
     with core_lock():
         try:
-            return impl.put_back(record, keep, _apply.fence(impl, runner))
+            return impl.put_back(record, keep, _apply.fence(impl, runner), whole=whole)
         except FenceError as exc:
             return PutBack(module, name, impl.name, problem=f"{module}/{name}: {exc}")
+
+
+def read_env_line(line: str) -> tuple[str, str]:
+    """The name and value of an `Environment=` line the systemd writer wrote, as the
+    record holds it: `Environment="NAME=value"`, with `%%` read as `%` and `\\\\`, `\\"`,
+    `\\n`, `\\t` and `\\xNN` as the characters they stand for. `ValueError` for a line of
+    another form."""
+    from ._systemd import unquote_env_line
+
+    return unquote_env_line(line)
+
+
+def plist_json(value) -> str:
+    """A launchd plist value in the form `definition` gives it: canonical JSON, keys
+    sorted, no ASCII escapes, with data as hex and a date or a UID as its text."""
+    from ._launchd import plist_json as as_json
+
+    return as_json(value)
 
 
 def path_source() -> PathSource | None:
@@ -457,6 +534,9 @@ __all__ = [
     "DeclarationError",
     "Declarations",
     "Definition",
+    "DiffFile",
+    "Difference",
+    "LoadTry",
     "NOT_INSTALLED",
     "NO_SUPERVISOR",
     "PathSource",
@@ -488,6 +568,7 @@ __all__ = [
     "core_lock",
     "declarations",
     "definition",
+    "differs",
     "digest",
     "disable",
     "enable",
@@ -505,9 +586,11 @@ __all__ = [
     "pause_records",
     "pauses",
     "plan",
+    "plist_json",
     "program",
     "put_back",
     "put_pause",
+    "read_env_line",
     "recorded_path",
     "register_task",
     "release",

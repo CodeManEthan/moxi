@@ -47,10 +47,22 @@ starts detached outlives the run.
 
 Every supervisor call goes through the fence's launchd verbs: `bootstrap gui/<uid> <plist>`,
 `bootout`, `enable`, `disable`, `kickstart -k` and `kill SIGTERM` of `gui/<uid>/<label>`,
-and `print gui/<uid>`, the one read of the domain. "Not loaded" for a bootout and "already
+`print gui/<uid>`, the one read of the domain, and `sysctl -n kern.bootsessionuuid`, the
+boot's id. "Not loaded" for a bootout and "already
 loaded" for a bootstrap are not failures; each is told apart from a real refusal by the
 domain's own `services` block, read only when the call failed, so no message text of
 launchctl's is relied on.
+
+launchd keeps the job it loaded, so a plist rewritten under a loaded job changes nothing
+until the job is loaded again. `put_back` leaves a mark for that in the unit's row of the
+write record, `load_again`, with the login it was set in: the boot's id and the `asid` of
+`print gui/<uid>`. While the mark counts (same boot, same `asid`) a restart of the daemon
+boots it out and bootstraps it again, from a detached process (`moxi.units._load_again`)
+so that a bootout that ends the caller still ends in a bootstrap; the caller waits for it
+at most `_load_again.WAIT_S`. Only a bootstrap that itself succeeded takes the mark off,
+and only the mark it read; a failed one leaves `load_tried` beside the mark, with what
+launchctl answered. A mark set in another login counts for nothing: the login loaded the
+plist as it is.
 
 The shapes of `launchctl print gui/<uid>` this reads, a `services = {` block of
 `<pid> <last exit status> <label>` lines and a `disabled services = {` block of
@@ -76,8 +88,8 @@ from ._fence import Fence, Ran
 from ._fence import argv as _argv
 from ._hold import place, settle_hold, take_off
 from ._home import home_tag
-from ._types import (Acted, ArmedTimers, Definition, Program, PutBack, SearchPath, UnitChange,
-                     UnitState, Wrapped, Written)
+from ._types import (Acted, ArmedTimers, Definition, DiffFile, Difference, LoadTry, Program,
+                     PutBack, SearchPath, UnitChange, UnitState, Wrapped, Written)
 
 #: The mark's comment, around `<module>/<name>`.
 MARK = "<!-- moxi unit: {} -->"
@@ -97,6 +109,8 @@ _WEEKDAY = {"sun": 0, "mon": 1, "tue": 2, "wed": 3, "thu": 4, "fri": 5, "sat": 6
 _UNWRITABLE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f￾￿\ud800-\udfff]")
 # The bootout of a label that is not loaded: ESRCH, and "could not find service".
 _NOT_LOADED = (3, 113)
+# The login's audit session in `launchctl print gui/<uid>`'s security context.
+_ASID = re.compile(r"(?m)^\s*asid = (\S+)\s*$")
 
 
 class LaunchdBackend:
@@ -105,7 +119,10 @@ class LaunchdBackend:
     `agents` is the LaunchAgents directory (default `~/Library/LaunchAgents`, read when
     used), `uid` the domain's user (default this process's), `gate` the `moxi` script a
     timer runs (default `moxi.paths.script("moxi")`) and `runner` the fence's runner when
-    a call passes none. Tests set all four; `BACKEND` sets none.
+    a call passes none. `launchctl` is the program the detached restart's own process
+    calls in launchctl's place, as an argv (default `launchctl` itself, which that
+    process refuses to run under a test, as the fence's own runner does). Tests set all
+    five; `BACKEND` sets none.
     """
 
     name = "launchd"
@@ -114,12 +131,16 @@ class LaunchdBackend:
     sockets = "job"
 
     def __init__(self, *, agents: Path | None = None, uid: int | None = None,
-                 gate: str | None = None, runner=None):
+                 gate: str | None = None, runner=None,
+                 launchctl: Sequence[str] | None = None):
+        from ._fence import LAUNCHCTL
+
         self._agents = Path(agents) if agents is not None else None
         self._uid = uid
         self._gate = gate
         if runner is not None:
             self.runner = runner
+        self.launchctl = tuple(launchctl) if launchctl else (LAUNCHCTL,)
 
     # -- names -------------------------------------------------------------------------------
 
@@ -308,9 +329,12 @@ class LaunchdBackend:
     def apply(self, changes: Sequence[UnitChange], *, restart: bool, io: ApplyIO) -> None:
         """Each `remove`: `bootout`, then the plist deleted. Each `add` or `change`: a
         change is booted out first; the plist is written; then `enable` and `bootstrap`,
-        or, for a unit declared `enabled = false`, `disable` only. A changed daemon with
-        `upgrade = "keep"` whose job is loaded is only rewritten. With `restart=True`, an
-        unchanged daemon that has a pid and `upgrade = "restart"` is `kickstart -k`ed.
+        or, for a unit declared `enabled = false`, `disable` only. A `bootstrap` that
+        loads the plist takes the unit's mark (`_restart`) off its row; a plist written
+        and not loaded keeps it. A changed daemon with `upgrade = "keep"` whose job is
+        loaded is only rewritten. With `restart=True`, an unchanged daemon that has a pid
+        and `upgrade = "restart"` is `kickstart -k`ed, or, while its mark counts, loaded
+        again as `_restart` does.
 
         launchd takes a job's sockets only when it loads the plist, so a changed daemon
         whose old and new plists differ in `Sockets` (a key added, dropped or changed, or
@@ -356,8 +380,16 @@ class LaunchdBackend:
                 io.fail(change, read, "the daemon runs its old code until it restarts: "
                                       f"`launchctl kickstart -k {self.target(label)}`")
                 continue
-            if read.get(label, (None, None))[0]:
+            if not read.get(label, (None, None))[0]:
+                continue
+            mark = self._counting_mark(change.module, change.name, fence)
+            if mark is None:
                 self._run(io, change, "kickstart", self.target(label))
+                continue
+            ran = self._load_again(change.module, change.name, label, fence, *mark)
+            if not ran.ok:
+                io.fail(change, ran, "the plist is written; `moxi restart "
+                                     f"{change.module} {change.name}` loads it again")
 
     def _write(self, change: UnitChange, io: ApplyIO, read, *, reload: bool,
                login_only: bool = False) -> None:
@@ -387,8 +419,9 @@ class LaunchdBackend:
         if problem is not None:
             io.fail(change, problem)
             return
-        if self._run(io, change, "enable", self.target(label)):
-            self._run(io, change, "bootstrap", self.domain, str(change.paths[0]))
+        if self._run(io, change, "enable", self.target(label)) and self._run(
+                io, change, "bootstrap", self.domain, str(change.paths[0])):
+            _take_mark(change.module, change.name)
 
     def _logs(self, module: str, name: str) -> Ran | None:
         """Make the unit's log directory private before its plist is loaded; the failure
@@ -591,9 +624,8 @@ class LaunchdBackend:
 
     def definition(self, ref: str, fence: Fence) -> Definition:
         """`ref`'s plist, `~/Library/LaunchAgents/<label>.plist`: one field per top-level
-        key, in key order, its value as canonical JSON. No supervisor call."""
-        import json
-
+        key, in key order, its value as canonical JSON (`plist_json`). No supervisor
+        call."""
         path = self.plist(ref)
         if not path.is_file():
             return Definition(ref, self.name, problem=f"{ref} has no plist at {path}")
@@ -602,9 +634,7 @@ class LaunchdBackend:
             return Definition(ref, self.name,
                               problem=f"the plist at {path} can't be read as a plist")
         return Definition(ref, self.name, tuple(
-            (ref, key, json.dumps(body[key], sort_keys=True, ensure_ascii=False,
-                                  separators=(",", ":"), default=_plain))
-            for key in sorted(body)))
+            (ref, key, plist_json(body[key])) for key in sorted(body)))
 
     def armed_timers(self, fence: Fence) -> ArmedTimers:
         """Scheduled plists in this account's LaunchAgents directory.
@@ -668,28 +698,101 @@ class LaunchdBackend:
                 break
         return Program(ref, self.name, past_gate(tuple(argv), recorded))
 
-    def put_back(self, written: Written, keep: Path, fence: Fence) -> PutBack:
-        """Copy and restore the whole plist when its program changed."""
+    def differs(self, written: Written, fence: Fence) -> Difference:
+        """The recorded plist against the one at its path, compared by its keys and
+        values, so a plist rewritten in binary with the same values is no difference;
+        and the unit's mark. No supervisor call unless the row carries a mark or a
+        restart's outcome, which are read against this login (`login`)."""
+        import plistlib
+
+        from . import _written
+
+        def no(problem: str) -> Difference:
+            return Difference(written.module, written.name, self.name, problem=problem)
+
+        saved = next(((path, text) for path, text in written.files
+                      if path.suffix == ".plist"), None)
+        if saved is None:
+            return no("the write record has no launchd plist")
+        path, text = saved
+        try:
+            recorded = plistlib.loads(text.encode("utf-8"))
+        except Exception as exc:  # noqa: BLE001 -- plistlib's parse failures vary by format
+            return no(f"the write record's plist for {path} can't be read: {exc}")
+        if not isinstance(recorded, dict):
+            return no(f"the write record's plist for {path} is not a dict")
+        files: tuple[DiffFile, ...] = ()
+        if not path.exists():
+            files = (DiffFile(path, None, _plist_lines(recorded)),)
+        else:
+            try:
+                body = _read_plist(path)
+            except ValueError as exc:
+                return no(str(exc))
+            if body != recorded:
+                files = (DiffFile(path, _plist_lines(body), _plist_lines(recorded)),)
+        try:
+            entry = _written.row(written.module, written.name)
+        except _written.WriteRecordError as exc:
+            return no(str(exc))
+        mark, tried = entry.get("load_again"), entry.get("load_tried")
+        load_again, load_try = False, None
+        if isinstance(mark, dict) or isinstance(tried, dict):
+            login = self.login(fence)
+            load_again = isinstance(mark, dict) and _same_login(mark, login)
+            if isinstance(tried, dict) and _same_login(tried, login):
+                load_try = LoadTry(str(tried.get("at") or ""), tried.get("ok") is True,
+                                   str(tried.get("answer") or ""))
+        return Difference(written.module, written.name, self.name, files,
+                          load_again=load_again, load_try=load_try)
+
+    def put_back(self, written: Written, keep: Path, fence: Fence, *,
+                 whole: bool = False) -> PutBack:
+        """Copy and restore the whole plist when its program changed; with ``whole``,
+        when `differs` names it. Before the plist is written, the unit's row gets a new
+        mark (`_restart`), so the next restart loads the plist again; the loaded job is
+        left as it is."""
+        from . import _written
         from ._written import copy_before, restore
 
+        def back(copies=(), restored=(), left=(), problem=None, copied=()) -> PutBack:
+            return PutBack(written.module, written.name, self.name, tuple(copies),
+                           tuple(restored), tuple(left), problem, tuple(copied))
+
         ref = self.ids(written.module, written.name, written.kind)[0]
-        current = self.program(ref, fence, written)
-        if not current.ok:
-            return PutBack(written.module, written.name, self.name, problem=current.problem)
-        if current.argv == written.program:
-            return PutBack(written.module, written.name, self.name)
-        saved = next((text for path, text in written.files if path.suffix == ".plist"), None)
-        if saved is None:
-            return PutBack(written.module, written.name, self.name,
-                           problem="the write record has no launchd plist")
-        path = self.plist(ref)
-        copies, problem = copy_before(((path, None),), keep)
+        if whole:
+            diff = self.differs(written, fence)
+            if diff.problem is not None:
+                return back(problem=diff.problem)
+            if not diff.changed:
+                return back()
+            path = diff.files[0].path
+            saved = next(text for found, text in written.files if found == path)
+            sources: tuple[Path, ...] = (path,) if diff.files[0].now is not None else ()
+        else:
+            current = self.program(ref, fence, written)
+            if not current.ok:
+                return back(problem=current.problem)
+            if current.argv == written.program:
+                return back()
+            saved = next((text for path, text in written.files if path.suffix == ".plist"),
+                         None)
+            if saved is None:
+                return back(problem="the write record has no launchd plist")
+            path = self.plist(ref)
+            sources = (path,)
+        copies, problem = copy_before(tuple((source, None) for source in sources), keep)
+        copied = tuple(zip(sources, copies))
         if problem is not None:
-            return PutBack(written.module, written.name, self.name, copies=copies,
-                           problem=problem)
+            return back(copies, problem=problem, copied=copied)
+        try:
+            self._set_mark(written.module, written.name, fence)
+        except _written.WriteRecordError as exc:
+            return back(copies, left=(path,), copied=copied,
+                        problem=f"the plist is not written, since the mark that it is to "
+                                f"be loaded again could not be: {exc}")
         changed, left, problem = restore([(path, saved.encode("utf-8"))], mode=0o644)
-        return PutBack(written.module, written.name, self.name, copies, changed, left,
-                       problem)
+        return back(copies, changed, left, problem, copied)
 
     # -- holding a foreign daemon -----------------------------------------------------------
 
@@ -757,6 +860,8 @@ class LaunchdBackend:
                        argv=tuple(_argv("launchd", "bootstrap", self.domain, str(path))),
                        reason=f"no plist at {path}")
         ran = fence.run("bootstrap", self.domain, str(path))
+        if ran.ok:
+            self._loaded(label)
         if ran.ok or ran.reason is not None:
             return ran
         read = self._services(fence)
@@ -764,8 +869,80 @@ class LaunchdBackend:
             return _replaced(ran, ok=True)
         return ran
 
+    def _loaded(self, label: str) -> None:
+        """After a `bootstrap` that itself loaded the plist at `label`'s path: take the
+        mark off the row of the unit whose label it is. "Already loaded" is no load."""
+        from . import _written
+
+        try:
+            found = _written.for_ref(self, label)
+        except _written.WriteRecordError:
+            return
+        if found is not None:
+            _take_mark(found.module, found.name)
+
+    # -- the mark that the plist is to be loaded again -------------------------------------
+
+    def login(self, fence: Fence) -> tuple[str | None, str | None]:
+        """The login this runs in: the machine's boot session (`sysctl -n
+        kern.bootsessionuuid`) and the domain's audit session (the `asid` of `launchctl
+        print gui/<uid>`), each None when it can't be read."""
+        boot = fence.run("bootsession")
+        printed = fence.run("print", self.domain)
+        found = _ASID.search(printed.stdout) if printed.ok else None
+        return ((boot.stdout.strip() or None) if boot.ok else None,
+                found.group(1) if found else None)
+
+    def _set_mark(self, module: str, name: str, fence: Fence) -> None:
+        """Put a new mark on the unit's row, naming this login; `WriteRecordError` for a
+        record it can't read."""
+        import time
+        import uuid
+
+        from . import _written
+
+        boot, asid = self.login(fence)
+        _written.set_load_again(module, name, {
+            "asid": asid, "at": time.strftime(  # noqa: MX7 -- a stored UTC stamp
+                "%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "boot": boot, "id": uuid.uuid4().hex})
+
+    def _counting_mark(self, module: str, name: str, fence: Fence
+                       ) -> tuple[dict, tuple[str | None, str | None]] | None:
+        """The unit's mark and this login, when the mark counts: it was set in this
+        login, or the login can't be told, then or now. None with no mark, a mark of
+        another login, or a record that can't be read; no supervisor call without a
+        mark."""
+        from . import _written
+
+        try:
+            mark = _written.row(module, name).get("load_again")
+        except _written.WriteRecordError:
+            return None
+        if not isinstance(mark, dict) or not isinstance(mark.get("id"), str):
+            return None
+        login = self.login(fence)
+        return (mark, login) if _same_login(mark, login) else None
+
+    def _load_again(self, module: str, name: str, label: str, fence: Fence, mark: dict,
+                    login: tuple[str | None, str | None]) -> Ran:
+        from . import _load_again
+
+        return _load_again.start(self, module=module, name=name, label=label,
+                                 path=self.plist(label), mark=mark["id"], login=login)
+
     def _restart(self, label: str, fence: Fence, unit: UnitRef) -> Ran:
-        """`kickstart -k`; a daemon that is not loaded is bootstrapped instead."""
+        """`kickstart -k`; a daemon that is not loaded is bootstrapped instead.
+
+        launchd reads a plist only when it loads it, and `kickstart -k` starts the job it
+        holds. So while the unit's row carries the mark a put-back sets before it writes
+        the plist, and the mark counts in this login (`_counting_mark`), the restart is
+        `bootout` then `bootstrap`, run by a process of its own (`moxi.units._load_again`),
+        since the caller may live inside the job."""
+        if unit.marked:
+            mark = self._counting_mark(unit.module, unit.name, fence)
+            if mark is not None:
+                return self._load_again(unit.module, unit.name, label, fence, *mark)
         ran = fence.run("kickstart", self.target(label))
         if ran.ok or ran.reason is not None:
             return ran
@@ -862,6 +1039,41 @@ def _prologue(text: str) -> str:
 def _plain(value) -> str:
     """A plist value JSON has no form for: data as hex, a date or a UID as its text."""
     return value.hex() if isinstance(value, bytes) else str(value)
+
+
+def plist_json(value) -> str:
+    """A plist value as `definition` gives it: canonical JSON (keys sorted, no ASCII
+    escapes, no blank space), with data as hex and a date or a UID as its text."""
+    import json
+
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+                      default=_plain)
+
+
+def _plist_lines(body: Mapping) -> tuple[str, ...]:
+    """A plist's top-level keys as `Key=<value>` lines, in key order, each value in
+    `plist_json`'s form."""
+    return tuple(f"{key}={plist_json(body[key])}" for key in sorted(body))
+
+
+def _same_login(item: Mapping, login: tuple[str | None, str | None]) -> bool:
+    """Whether a mark or a restart's outcome counts in `login`: it names that login, or
+    the login can't be told, when it was written or now."""
+    then = (item.get("boot"), item.get("asid"))
+    if not all(isinstance(part, str) and part for part in then) or not all(login):
+        return True
+    return then == tuple(login)
+
+
+def _take_mark(module: str, name: str) -> None:
+    """Take the unit's mark off after a `bootstrap` that loaded its plist. A record that
+    can't be read or written keeps its mark, so the next restart loads it again."""
+    from . import _written
+
+    try:
+        _written.take_load_again(module, name)
+    except (_written.WriteRecordError, OSError):
+        pass
 
 
 def _load(path: Path) -> dict | None:

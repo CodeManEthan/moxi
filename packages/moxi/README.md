@@ -447,7 +447,12 @@ behalf, and `moxi uninstall` removes what it wrote:
   The core records every module daemon and timer write in `unit-writes.json`. Python code
   can read that record with `moxi.units.written`, read the program a unit would start now
   with `moxi.units.program`, and copy the current files before restoring the recorded
-  program with `moxi.units.put_back`. A record file it can't read, or one a newer Moxi
+  program with `moxi.units.put_back`. `moxi.units.differs` names each part of a unit that
+  is not as Moxi wrote it: a file, a drop-in of the person's that changes the program,
+  a drop-in beside it, a pending reload. `put_back(..., whole=True)` copies and restores
+  every such part, not the program alone; a Windows task keeps the on or off it has, and
+  on macOS the next restart of a daemon put back loads its plist again, so Moxi's program
+  is the one that starts. A record file it can't read, or one a newer Moxi
   wrote, is left as it is and named: `written` raises `moxi.units.WriteRecordError`.
 - Whatever the module's own setup does, which its README describes.
 
