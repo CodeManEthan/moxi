@@ -1,0 +1,298 @@
+"""`moxi memory list`'s reading: an agent's past sessions, or a project's, newest first.
+
+`read` answers a `Listing` from memory's session table alone, opened read-only: it opens
+no transcript and no index, so its time doesn't grow with the history. Whose sessions it
+lists is, in this order:
+
+1. the agent or the project the caller names;
+2. the caller's own name, which comms gives (`ask_caller`), with the caller's live session
+   left out where comms knows its id;
+3. for a caller with no name, the project of the working folder.
+
+A named agent or project asks comms nothing, and leaves no session out.
+
+comms is asked in a daemon thread and waited for `CALLER_WAIT_S` in all, loading it
+included. A name that isn't there by then raises `NameLate`, since it is not the same as
+no name; a session id that isn't leaves nothing out.
+
+The rows are `table.agent_sessions`' and `table.project_sessions`': subagents, scratch and
+fork launches and sessions memory hasn't read an answer of are never in them. `total`
+counts them up to `COUNT_CAP`, or one past the limit when that is more.
+
+`lines` gives the rows as text. Standard library only at import.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+import time
+from collections.abc import Mapping
+from typing import NamedTuple
+
+from . import table
+from .listener import IDENTITY_WAIT
+
+#: How many sessions a list shows when the caller names no number.
+LIMIT = 20
+#: The most the caller's name and live session id are waited for, together.
+CALLER_WAIT_S = IDENTITY_WAIT
+#: How far the sessions behind a list are counted. Each counted row is a lookup, so this
+#: keeps the count to a few milliseconds whatever the history holds.
+COUNT_CAP = 1000
+#: The most a list waits for a locked state store.
+STORE_WAIT_S = 0.5
+#: The largest number SQLite takes as a limit.
+_LIMIT_MAX = 2**63 - 2
+
+
+class ListRefused(Exception):
+    """A list that can't be given: `kind` is a word for `--json`, the message says why."""
+
+    kind = "refused"
+
+
+class NameLate(ListRefused):
+    """comms didn't give the caller's name in time."""
+
+    kind = "name-late"
+
+
+class NobodyNamed(ListRefused):
+    """The caller has no name and its folder is in no project."""
+
+    kind = "nobody-named"
+
+
+class TableMissing(ListRefused):
+    """memory has no session table yet."""
+
+    kind = "missing"
+
+
+class TableUnreadable(ListRefused):
+    """The session table can't be read."""
+
+    kind = "unreadable"
+
+
+class Caller(NamedTuple):
+    """Who is asking, as comms says: the name (None for none), the live session id behind
+    it (None when comms gave none in time), whether the name is late, and why comms
+    couldn't be asked (empty when it could)."""
+
+    name: str | None = None
+    session_id: str | None = None
+    late: bool = False
+    failed: str = ""
+
+
+class Listing(NamedTuple):
+    """One list: the agent or the project it is of (the other is None), its rows, how
+    many sessions there are, whether that count stopped at its cap, and a sentence to say
+    first (empty for none)."""
+
+    agent: str | None
+    project: str | None
+    rows: tuple[table.Listed, ...]
+    total: int
+    total_at_least: bool = False
+    note: str = ""
+
+
+# -- who is calling ----------------------------------------------------------------------
+
+class _Ask:
+    """The ask of comms, in a daemon thread. `named` is set once the name is known (or
+    known to be none), `done` once the session id is too."""
+
+    def __init__(self) -> None:
+        self.named = threading.Event()
+        self.done = threading.Event()
+        self.name: str | None = None
+        self.session_id: str | None = None
+        self.failed = ""
+
+    def start(self) -> None:
+        threading.Thread(target=self._run, name="memory-list-caller", daemon=True).start()
+
+    def _run(self) -> None:
+        try:
+            self._ask()
+        except Exception as exc:  # noqa: BLE001 - a comms that fails is one we can't ask
+            if not self.named.is_set():
+                self.failed = str(exc) or type(exc).__name__
+        finally:
+            self.named.set()
+            self.done.set()
+
+    def _ask(self) -> None:
+        from . import links
+
+        link = links.comms()
+        if link.state == links.FAILING:
+            self.failed = link.reason or "comms didn't load"
+        if not link.ready:
+            return
+        name = link.api.caller_identity()
+        self.name = name if isinstance(name, str) and name.strip() else None
+        self.named.set()
+        if self.name is not None:
+            session_id = link.api.session_of(self.name, timeout_s=CALLER_WAIT_S)
+            self.session_id = session_id if isinstance(session_id, str) else None
+
+
+def ask_caller(*, timeout_s: float = CALLER_WAIT_S) -> Caller:
+    """The calling process's comms name and that name's live session id, waited for
+    `timeout_s` together."""
+    ends = time.monotonic() + timeout_s
+    ask = _Ask()
+    ask.start()
+    if not ask.named.wait(max(0.0, timeout_s)):
+        return Caller(late=True)
+    if ask.name is None:
+        return Caller(failed=ask.failed)
+    ask.done.wait(max(0.0, ends - time.monotonic()))
+    return Caller(ask.name, ask.session_id)
+
+
+# -- the list ----------------------------------------------------------------------------
+
+def read(*, agent: str | None = None, project: str | None = None, limit: int = LIMIT,
+         env: Mapping[str, str] | None = None, cwd: str | None = None) -> Listing:
+    """The newest `limit` sessions of `agent`, of `project`, or, with neither, of the
+    caller (the module's docstring says how it is found). Raises a `ListRefused`."""
+    if agent is not None and project is not None:
+        raise ValueError("a list is of an agent or of a project, not both")
+    leave_out: tuple[tuple[str, str], ...] = ()
+    note = ""
+    if agent is None and project is None:
+        caller = ask_caller()
+        if caller.late:
+            raise NameLate("your name didn't come in time; try again, or give "
+                           "--agent NAME")
+        agent = caller.name
+        if caller.session_id is not None:
+            leave_out = _any_harness(caller.session_id)
+        if agent is None:
+            project = _project_here(cwd)
+            why = (f"comms couldn't give your name ({caller.failed})" if caller.failed
+                   else "you have no agent name here")
+            if project is None:
+                raise NobodyNamed(f"{why}, and this folder is in no project; give "
+                                  "--agent NAME or --project LABEL")
+            note = f"{why}, so this is project {project}"
+    rows, total, cap = _read_table(agent, project, leave_out, limit, env)
+    return Listing(agent, project, tuple(rows), total, total >= cap, note)
+
+
+def _project_here(cwd: str | None) -> str | None:
+    """The label of the project `cwd` (this process's folder for None) is in, or None."""
+    from .labels import project_label
+
+    try:
+        return project_label(os.getcwd() if cwd is None else cwd)
+    except (OSError, ValueError):
+        return None
+
+
+def _any_harness(session_id: str) -> tuple[tuple[str, str], ...]:
+    """`session_id` under every harness: comms gives the id alone."""
+    from .settings import HARNESSES
+
+    return tuple((harness, session_id) for harness in HARNESSES)
+
+
+def _read_table(agent: str | None, project: str | None, leave_out, limit: int,
+                env: Mapping[str, str] | None) -> tuple[list[table.Listed], int, int]:
+    """The rows, how many there are, and the cap that count had."""
+    import sqlite3
+
+    from moxi import store
+
+    from . import state
+
+    limit = max(1, min(int(limit), _LIMIT_MAX))
+    cap = max(COUNT_CAP, limit + 1)
+    path = state.path(env)
+    try:
+        conn = store.connect_read_only(path, timeout_s=STORE_WAIT_S)
+    except store.StoreError:
+        raise TableMissing("memory has recorded no sessions yet. `moxi memory ingest` "
+                           "reads the past ones, and `moxi memory status` shows how far "
+                           "it is.") from None
+    except (sqlite3.Error, OSError) as exc:
+        raise TableUnreadable(f"memory's session table can't be read ({path}: "
+                              f"{exc})") from None
+    try:
+        if agent is not None:
+            rows = table.agent_sessions(conn, agent, None, leave_out=leave_out,
+                                        limit=limit, cap=limit)
+        else:
+            rows = table.project_sessions(conn, project or "", None, leave_out=leave_out,
+                                          limit=limit, cap=limit)
+        if len(rows) < limit:
+            return rows, len(rows), cap
+        if agent is not None:
+            total = table.count_agent_sessions(conn, agent, leave_out=leave_out, cap=cap)
+        else:
+            total = table.count_project_sessions(conn, project or "", leave_out=leave_out,
+                                                 cap=cap)
+        return rows, max(total, len(rows)), cap
+    except sqlite3.Error as exc:
+        raise TableUnreadable(f"memory's session table can't be read ({path}: "
+                              f"{exc})") from None
+    finally:
+        conn.close()
+
+
+# -- the text ----------------------------------------------------------------------------
+
+def lines(listing: Listing,
+          descriptions: Mapping[tuple[str, str], str] | None = None) -> list[str]:
+    """`listing` as text: its note, then a line per session (the time of its newest
+    record, its harness, its id and, in a project's list, the agent that ran it), then how
+    many there are when the list doesn't show them all. `descriptions` holds one line of
+    text per (harness, session id), put at the end of that session's line; a session it
+    doesn't hold gets nothing there."""
+    from .clock import show
+
+    out = [listing.note] if listing.note else []
+    if not listing.rows:
+        whose = (f"of {listing.agent}" if listing.agent is not None
+                 else f"in project {listing.project}")
+        return [*out, f"no past sessions {whose}"]
+    cells = []
+    for row in listing.rows:
+        cell = [show(row.newest), row.harness, row.session_id]
+        if listing.agent is None:
+            cell.append(row.identity or "-")
+        cell.append((descriptions or {}).get((row.harness, row.session_id), ""))
+        cells.append(cell)
+    widths = [max(len(cell[n]) for cell in cells) for n in range(len(cells[0]))]
+    out += ["  ".join(text.ljust(width) for text, width in zip(cell, widths)).rstrip()
+            for cell in cells]
+    if listing.total > len(listing.rows):
+        of = f"{listing.total} or more" if listing.total_at_least else str(listing.total)
+        out.append(f"the newest {len(listing.rows)} of {of} (--limit for more)")
+    return out
+
+
+__all__ = [
+    # keep-sorted start
+    "CALLER_WAIT_S",
+    "COUNT_CAP",
+    "Caller",
+    "LIMIT",
+    "ListRefused",
+    "Listing",
+    "NameLate",
+    "NobodyNamed",
+    "STORE_WAIT_S",
+    "TableMissing",
+    "TableUnreadable",
+    "ask_caller",
+    "lines",
+    "read",
+    # keep-sorted end
+]
