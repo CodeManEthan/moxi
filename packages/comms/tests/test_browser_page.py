@@ -362,7 +362,7 @@ def test_the_roster_is_one_table_with_marks_and_the_notices_are_framed(page_shel
     expect(table.locator("moxi-ui-row")).to_have_count(3)
     critic = agent(root, "critic")
     expect(critic).to_have_attribute("layout", "table")
-    expect(critic.locator('[slot="cell"]')).to_have_count(5)
+    expect(critic.get_by_role("cell")).to_have_count(6)
     # The name that wants your reply waits on you: the diamond and heavier words.
     expect(critic.locator("moxi-ui-mark")).to_have_attribute("state", "yours")
     expect(critic.locator(".c-fact .moxi-need")).to_have_text("waiting for your reply")
