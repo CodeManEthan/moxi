@@ -1962,15 +1962,13 @@ def hung_git(repo, monkeypatch):
 def asked(where, run, call_id):
     """turns' answer for the run's call `call_id` from a process of its own, the stop's
     judge held to its own time."""
-    from moxi_turns.guards import ToolCall
-    from moxi_turns.guards.run import GuardRunner
-
+    runs = importlib.import_module(f"{turns.__name__}.guards.run")
     stop.reset()
     env = commit_env(where)
-    call = ToolCall(run.harness, SESSION, None, "Grep", call_id, {"pattern": "x"},
-                    where.work, run.path, env)
-    runner = GuardRunner(run.harness, env=env, settings=lambda: ([], 3000), watched=False,
-                         warms=False, record=lambda *a: None, clear=lambda *a: None)
+    call = turns.ToolCall(run.harness, SESSION, None, "Grep", call_id, {"pattern": "x"},
+                          where.work, run.path, env)
+    runner = runs.GuardRunner(run.harness, env=env, settings=lambda: ([], 3000), watched=False,
+                              warms=False, record=lambda *a: None, clear=lambda *a: None)
     try:
         runner.reload()
         runner.load_judges(call, [stop.GUARD_ID])

@@ -533,8 +533,10 @@ def load_reading(call, names: tuple[str, ...], *, commits: bool) -> None:
     if harness == OPENCODE:
         import sqlite3  # noqa: F401 -- loaded early
     if commits:
-        import psutil  # noqa: F401 -- loaded early
         from moxi import git, proc  # noqa: F401 -- loaded early
+
+        # The core imports psutil at the first call that needs it.
+        proc.identity(os.getpid())
 
 
 def judge(call):
