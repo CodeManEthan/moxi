@@ -2,8 +2,9 @@
 real page server. `/m/ui/box/resume/<id>` opens the box on that one past session, its text
 the brief a press sends, and resumes it only when the button is pressed. `/m/ui/box/name/<id>`
 fills the box with that comms name, or opens the seat whose comms name it is, with its
-preset. `/m/ui/box/project/<id>` puts the box on that project. Only a seat's name applies a
-preset.
+preset, or, when no seat's comms name is the name, the seat that sets none by its preset's
+name, with the name as its comms name. `/m/ui/box/project/<id>` puts the box on that
+project. Only a seat's name applies a preset.
 
 The shell runs the fake slots in slots' place and fake `claude` first on its `PATH`, so no
 resume starts a real session.
@@ -271,6 +272,36 @@ def test_a_name_that_is_a_seats_identity_opens_that_seat_with_its_preset(page):
         piece.locator(".go").click()
     body = json.loads(posted.value.post_data)
     assert body["seat"] == "ops" and "project_preset" not in body, body
+
+
+def test_a_seat_that_sets_no_identity_opens_by_its_name_with_the_name_as_its_comms_name(
+        page, shell):
+    drafts_dir = Path(shell.env["HOME"]) / "work" / "drafts"
+    drafts_dir.mkdir(parents=True, exist_ok=True)
+    file = presets.path(env=shell.env)
+    file.write_text(SEATS + f'[seat.drafter]\nharness = "claude"\nmodel = "opus"\n'
+                            f'cwd = "{drafts_dir.as_posix()}"\n')
+    piece = opened(page, "/m/ui/box/name/drafter")
+    expect(piece.locator("[data-line=seat] b")).to_have_text("drafter")
+    expect(piece.locator(".where")).to_have_attribute("data-word", "Folder")
+    expect(piece.locator(".where .face")).to_contain_text("drafts")
+    expect(piece.locator(".chip")).to_contain_text("opus")
+    piece.locator(".go:not([disabled])").wait_for()
+    with page.expect_request(lambda request: request.url.endswith(PREVIEW)) as posted:
+        piece.locator(".go").click()
+    body = json.loads(posted.value.post_data)
+    assert body["seat"] == "drafter" and body["values"]["identity"] == "drafter", body
+
+
+def test_a_seats_own_name_opens_no_seat_when_it_sets_another_identity(page):
+    piece = opened(page, "/m/ui/box/name/ops")
+    expect(piece.locator("[data-box=name]")).to_be_visible()
+    piece.locator(".go:not([disabled])").wait_for()
+    expect(piece.locator("[data-line=seat]")).to_have_count(0)
+    with page.expect_request(lambda request: request.url.endswith(PREVIEW)) as posted:
+        piece.locator(".go").click()
+    body = json.loads(posted.value.post_data)
+    assert body["values"]["identity"] == "ops" and "seat" not in body, body
 
 
 def test_a_project_address_opens_the_box_on_that_project_with_no_preset(page, shell):

@@ -1,7 +1,7 @@
 """The frame of usage's page in a browser, through a real shell that starts usage's real
 page server: the tab strip and its five fixed tabs, the meter at its right end on every tab
-but Overview, the band's fill line and its `See the pace`, the status line, the dim lines a
-failed read or an unknown address leave, `Reading…` before the first answers, and the
+but Overview, the band's fill line and its `See the pace`, the status line, the failure notice a
+failed read leaves and the dim line of an unknown address, `Reading…` before the first answers, and the
 leading window: the harness read most recently leads, Codex or Claude alike, and the meter
 shows the window Overview's head shows.
 
@@ -366,13 +366,16 @@ def test_the_status_line_says_when_the_sessions_were_read_and_offers_a_pass(time
 
 # --- dim lines and Reading… ----------------------------------------------------------------
 
-def test_a_read_that_fails_and_an_unknown_address_each_leave_a_dim_line(seeded, seeded_page):
+def test_a_read_that_fails_leaves_a_notice_and_an_unknown_address_a_dim_line(seeded, seeded_page):
     seeded_page.route("**/m/usage/api/limits", lambda route: route.fulfill(
         status=500, content_type="application/json", body="{}"))
     panel = open_page(seeded_page, "nowhere")
-    expect(lines_of(panel)).to_have_text([
-        "The limits can't be read: usage's page server answered 500.",
-        "There is no such view here."])
+    notice = panel.locator("[data-part=lines] moxi-ui-notice")
+    expect(notice).to_have_count(1)
+    expect(notice).to_have_attribute("kind", "failure")
+    expect(notice).to_have_attribute("summary", "The limits can't be read")
+    expect(notice).to_have_attribute("cause", "usage's page server answered 500.")
+    expect(lines_of(panel)).to_have_text(["There is no such view here."])
     # The page shows Overview; with no limits there is no head, no band and no meter, and
     # cost leads.
     expect(tab(panel, "Overview")).to_have_attribute("aria-selected", "true")

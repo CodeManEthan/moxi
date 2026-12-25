@@ -317,6 +317,22 @@ test("a name address opens the seat whose comms name it is, and only one", async
   assert.equal(seatOfName([], "ops-lead"), null);
 });
 
+test("a name no seat's identity holds opens the seat that sets none by its preset name", async () => {
+  const { seatOfName, unnamedSeatOf } = await import("../src/preset-model.ts");
+  const seat = (name, identity) => ({ kind: "seat", name, harness: "claude",
+                                      values: identity === null ? [] : [{ name: "identity", value: identity, items: null }] });
+  const presets = [seat("drafter", null), seat("ops", "ops-lead"),
+                   { kind: "project", name: "atlas", harness: null, values: [] }];
+  assert.equal(seatOfName(presets, "drafter"), null);
+  assert.equal(unnamedSeatOf(presets, "drafter").name, "drafter");
+  // A seat that sets another identity is never opened by its preset name, nor is a
+  // project preset, and the name must be the preset's exactly.
+  assert.equal(unnamedSeatOf(presets, "ops"), null);
+  assert.equal(unnamedSeatOf(presets, "atlas"), null);
+  assert.equal(unnamedSeatOf(presets, "Drafter"), null);
+  assert.equal(unnamedSeatOf(presets, "planner"), null);
+});
+
 /** `/api/agent-names`' answer as Home parses it, over `more`: proj-a's names through the next
  * and one past, and two seats' held states. */
 const agentNames = (more = {}) => parseAgentNames({

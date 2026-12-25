@@ -1,4 +1,5 @@
 {
-  "entries": {"page.js": "src/page.ts", "picker.js": "src/picker.ts", "card.js": "src/card.ts",
+  "entries": {"page.js": "src/page.ts", "home-projects.js": "src/home-projects.ts",
+              "picker.js": "src/picker.ts", "card.js": "src/card.ts",
               "add.js": "src/add.ts"}
 }
