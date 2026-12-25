@@ -493,6 +493,21 @@ def test_an_items_own_star_goes_before_bash_and_undoes_no_deny(lo):
     assert next(iter(permission())) == "*"
 
 
+@pytest.mark.parametrize("listed", [("a", "b"), ("b", "a")])
+def test_of_two_tables_where_neither_is_the_stricter_the_standing_one_stays(lo, listed):
+    tables = {"a": native('webfetch = { "*" = "allow", "https://evil*" = "deny" }'),
+              "b": native('webfetch = { "*" = "ask", "https://a*" = "deny" }')}
+    items(lo, "a", **tables)
+    ok(install.install())
+    before = path().read_bytes()
+    items(lo, *listed, **tables)
+    for _ in range(2):
+        out = install.install()
+        assert out.code == 3 and states(out) == {("a", "ok"), ("b", "blocked")}
+        assert path().read_bytes() == before
+    assert decides("https://evil.example", "webfetch") == "deny"
+
+
 # -- a rule that a later, laxer one overrules -----------------------------------------------------------
 
 def named(outcome) -> list[str]:
