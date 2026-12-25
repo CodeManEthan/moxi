@@ -11,7 +11,9 @@
   or another command; on launchd another plist key) stays, reads changed since approved,
   and is told once, in the put-back's own message when there is one. A change approved
   as it stood that goes again is told as a version not approved; a change `moxi install`
-  wrote keeps the approval and is told.
+  wrote keeps the approval and is told, unless it adds a daemon under the approved
+  switch: then the approval stays as it was given, the row reads changed since approved,
+  both daemons run, and the operator is told once that approving covers both.
 - Inside services, `acts.adopted_kind`, `store.Ledger.last_asked`, `store.marks_of` and
   `told.about_json`, which nothing used, are gone, and so are two steps for a core older
   than the 0.1.14 services needs. What services does is unchanged.

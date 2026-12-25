@@ -197,8 +197,13 @@ both in one message. On Task Scheduler only the program is compared, since the t
 Windows gives back holds more than Moxi wrote. A change approved as it stood that goes
 again is told the same way, as a version not approved, unless `moxi install` wrote the
 unit since. A change `moxi install` wrote keeps the approval when every unit of the
-switch is the one its declaration asks for, and they are told; a daemon new in an
-upgrade needs an approval of its own. Each pass tells one message of each kind, and the
+switch is the one its declaration asks for and was among those the approval covered, and
+they are told; a unit an upgrade takes away leaves the approval going on. An approval
+covers the units its block showed, so an upgrade that adds a daemon under an approved
+switch (a renamed one counts as new) leaves the approval as it was given: the row reads
+changed since approved, both daemons run, they are told once that `moxi install` added
+it, and approving that version covers both. The new daemon's own row has no approval
+until then. Each pass tells one message of each kind, and the
 delivery joins what is owed into one. They are told too
 when an approved row is turned off outside Moxi (not by them, and not by an agent's
 pause), when an approved row is removed by any run but theirs, when a row or a timer no

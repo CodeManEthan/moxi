@@ -20,8 +20,13 @@ whose approval stands against the core's record of what it wrote (`moxi.units.wr
   tells of both in its one message. A change the operator approved as it stood that goes
   again is told the same way, unless `moxi install` wrote the unit since;
 - **a change `moxi install` wrote**: every unit of the switch is the one its declaration
-  asks for and nothing else changed, so the approval goes on covering the new version,
-  and the operator is told.
+  asks for, nothing else changed and every unit was among those the approval covered, so
+  the approval goes on covering the new version, and the operator is told. A unit an
+  upgrade takes away leaves the approval going on;
+- **a unit an upgrade adds under the switch** (a renamed one counts as new): an approval
+  covers the units its block showed, so it stays as it was given. The row reads changed
+  since approved, and the operator is told once of that version that `moxi install` added
+  it, that both run, and that approving covers both.
 
 The reads and the acts are done under the core lock, with the unit read again there, so
 two passes, or a pass and an install, put back and tell once. A pass cut off between a
@@ -464,6 +469,25 @@ def changed_text(ident: str, *, given: str | None, found: Drift | None,
     return f"{ident} changed and is not approved", told._finish(*lines)
 
 
+def added_text(ident: str, *, given: str | None, added: Sequence[str],
+               block: Sequence[str], code: str | None) -> tuple[str, str]:
+    """`moxi install` added the units `added` under the switch the operator approved for
+    daemon `ident`: the approval covered what that switch turned on then, so this version
+    is not approved."""
+    names = ", ".join(added)
+    every = [ident, *added]
+    all_of = (" and ".join(every) if len(every) == 2
+              else f"{', '.join(every[:-1])} and {every[-1]}")
+    lines = [f"moxi install added {names} under the switch you approved for {ident} on "
+             f"{told._moment(given)}. {all_of} run now. Your approval covered only what "
+             "that switch turned on then, so it does not go on to this version.",
+             "It runs now:", told._indented(block),
+             f"You can approve it as it is {told.approve_way(ident)}; that approval covers "
+             f"{all_of}.",
+             told.code_line(code, ident)]
+    return f"moxi install added {names} under {ident}'s switch", told._finish(*lines)
+
+
 # --- a pass -------------------------------------------------------------------------------
 
 def _daemon_rows() -> list[ModuleRow]:
@@ -605,6 +629,9 @@ def _one(row: ModuleRow, lines: list[str]) -> None:
         how = _how_changed(row, standing)
         if how is None:
             return
+        if how == ADDED:
+            _tell_changed(row, standing, None, digest, added=_added(row, standing))
+            return
         if how == INSTALL:
             before = approvals.approved_lines(ledger, standing)
             subject, text = kept_text([(row.id, standing.given, before,
@@ -623,15 +650,25 @@ def _one(row: ModuleRow, lines: list[str]) -> None:
 
 
 #: How a daemon that no longer differs from what Moxi wrote came to differ from its
-#: approval: `moxi install` wrote it, or a change approved as it stood went again.
+#: approval: `moxi install` added a unit to its switch, `moxi install` wrote it, or a
+#: change approved as it stood went again.
+ADDED = "added"
 INSTALL = "install"
 WENT = "went"
 
 
+def _added(row: ModuleRow, standing) -> list[str]:
+    """The ids of the units row `row`'s switch turns on now that `standing` didn't
+    cover, sorted."""
+    now = approvals.unit_digests(row) or {}
+    return sorted(set(now) - set(standing.unit_digests() or {}))
+
+
 def _how_changed(row: ModuleRow, standing) -> str | None:
     """With every unit of row `row`'s switch the one its declaration asks for, as the core
-    last wrote it: `INSTALL` when a declaration differs from what `standing` covered or a
-    unit was written after it was given, which is `moxi install`'s change; else `WENT`,
+    last wrote it: `ADDED` when one of them is a unit `standing` didn't cover; `INSTALL`
+    when a declaration differs from what `standing` covered or a unit was written after
+    it was given, which is `moxi install`'s change; else `WENT`,
     since then only a change `standing` covered as it stood can differ. None when a unit
     isn't so written (an install that held it back: nothing that runs changed) or when
     `standing` names no units."""
@@ -649,14 +686,18 @@ def _how_changed(row: ModuleRow, standing) -> str | None:
         latest = max(latest, record.at or "")
     if not now or row.id not in now:
         return None
+    if set(now) - set(recorded):
+        return ADDED
     if now != recorded or (standing.given is not None and latest > standing.given):
         return INSTALL
     return WENT
 
 
-def _tell_changed(row: ModuleRow, standing, found: Drift | None, digest) -> None:
+def _tell_changed(row: ModuleRow, standing, found: Drift | None, digest, *,
+                  added: Sequence[str] = ()) -> None:
     """Tell once of a version of row `row` that changed in another way than its
-    program, or that lost a change approved as it stood (no `found`)."""
+    program, that lost a change approved as it stood (no `found`), or whose switch
+    `moxi install` added the units `added` to."""
     key = f"{CHANGED_HEAD}{row.id}:{digest.value}"
     if key in store.read_told():
         return
@@ -666,8 +707,12 @@ def _tell_changed(row: ModuleRow, standing, found: Drift | None, digest) -> None
             return
         request = approvals._ask(conn, row, digest, asked_by=approvals.BY_CHANGE,
                                  asker=store.ASKER_SERVICES)
-        subject, text = changed_text(row.id, given=standing.given, found=found,
-                                     block=list(digest.block), code=request.code)
+        if added:
+            subject, text = added_text(row.id, given=standing.given, added=added,
+                                       block=list(digest.block), code=request.code)
+        else:
+            subject, text = changed_text(row.id, given=standing.given, found=found,
+                                         block=list(digest.block), code=request.code)
         ident = told.owe(conn, subject, text, [row.id])
         store.set_told(conn, key, ident)
     store.write(change)
@@ -675,6 +720,7 @@ def _tell_changed(row: ModuleRow, standing, found: Drift | None, digest) -> None
 
 __all__ = [
     # keep-sorted start
+    "ADDED",
     "CHANGED_HEAD",
     "COPIES",
     "Drift",
@@ -685,6 +731,7 @@ __all__ = [
     "RUNS_NAMES",
     "RUNS_SETTINGS",
     "WENT",
+    "added_text",
     "changed_text",
     "copies_dir",
     "drift",

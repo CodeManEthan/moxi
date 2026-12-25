@@ -294,6 +294,97 @@ def test_a_daemon_new_in_an_upgrade_needs_an_approval_of_its_own(fake, relay, cl
     assert any("sched/extra is running" in t for t in _texts(teller))
 
 
+def _upgrade(site, text):
+    site.write("moxi_sched/module.py", text)
+    sys.modules.pop("moxi_sched.module", None)
+    import moxi.modules
+
+    moxi.modules.reset()
+
+
+def _held(approval):
+    return approval.digest, approval.block, approval.units, approval.given
+
+
+@pytest.mark.parametrize("relay", SYSTEMS, indirect=True)
+def test_an_upgrade_that_adds_a_daemon_leaves_the_approval_as_it_was_given(
+        fake, relay, clock, teller, site):
+    row, _ = relay
+    approve(row)
+    before = _held(standing(row.id))
+    _upgrade(site, TWO)
+    fake.modules[("sched", "extra")] = Unit("daemon", enabled=True, active=True)
+    _record(fake, "extra", program=("/opt/moxi/bin/moxi-sched-extra",))
+    a_pass()
+    a_pass()
+    row = acts.resolve("sched/relay")
+    extra = acts.resolve("sched/extra")
+    # The approval stays as it was given: not moved to a switch that now holds extra.
+    assert _held(standing(row.id)) == before
+    assert _state(row) == approvals.CHANGED
+    assert standing(extra.id) is None and _state(extra) == approvals.UNAPPROVED
+    texts = _texts(teller)
+    [added] = [t for t in texts if "moxi install added sched/extra" in t]
+    assert "under the switch you approved for sched/relay" in added
+    assert "sched/relay and sched/extra run now" in added
+    assert "that approval covers sched/relay and sched/extra" in added
+    assert "Its code is" in added
+    assert not any("your approval goes on" in t for t in texts)
+    assert not any("that change is gone" in t for t in texts)
+    assert any("sched/extra is running" in t for t in texts)
+    assert store.read_ledger().waiting(row.id) is not None
+    assert fake.acts() == [] and fake.modules[("sched", "extra")].active is True
+    assert [c for c in fake.calls if c[0] == "put_back"] == []
+    approve(row)
+    assert _state(row) == approvals.APPROVED and _state(extra) == approvals.APPROVED
+
+
+@pytest.mark.parametrize("relay", SYSTEMS, indirect=True)
+def test_an_upgrade_that_takes_a_daemon_away_keeps_the_approval(fake, relay, clock,
+                                                                teller, site):
+    _upgrade(site, TWO)
+    fake.modules[("sched", "extra")] = Unit("daemon", enabled=True, active=True)
+    _record(fake, "extra", program=("/opt/moxi/bin/moxi-sched-extra",))
+    row = acts.resolve("sched/relay")
+    approve(row)
+    given = standing(row.id).given
+    _upgrade(site, SCHED)
+    row = acts.resolve("sched/relay")
+    a_pass()
+    a_pass()
+    found = standing(row.id)
+    assert found is not None and found.given == given
+    assert found.digest == approvals.read_digest(row).value
+    assert set(json.loads(found.units)) == {"sched/relay"}
+    assert _state(row) == approvals.APPROVED
+    [text] = _texts(teller)
+    assert "moxi install changed sched/relay" in text
+
+
+@pytest.mark.parametrize("relay", SYSTEMS, indirect=True)
+def test_an_upgrade_that_changes_only_an_approved_daemon_keeps_the_approval(
+        fake, relay, clock, teller, site):
+    _upgrade(site, TWO)
+    fake.modules[("sched", "extra")] = Unit("daemon", enabled=True, active=True)
+    _record(fake, "extra", program=("/opt/moxi/bin/moxi-sched-extra",))
+    row = acts.resolve("sched/relay")
+    approve(row)
+    given = standing(row.id).given
+    _upgrade(site, TWO.replace("moxi-sched-extra", "moxi-sched-new"))
+    _record(fake, "extra", program=("/opt/moxi/bin/moxi-sched-new",))
+    row = acts.resolve("sched/relay")
+    a_pass()
+    a_pass()
+    found = standing(row.id)
+    assert found is not None and found.given == given
+    assert found.digest == approvals.read_digest(row).value
+    assert _state(row) == approvals.APPROVED
+    assert _state(acts.resolve("sched/extra")) == approvals.APPROVED
+    # Told once, under whichever row of the switch the pass reached first.
+    [text] = _texts(teller)
+    assert "moxi install changed sched/" in text and "moxi-sched-new" in text
+
+
 @pytest.mark.parametrize("relay", SYSTEMS, indirect=True)
 def test_one_pass_over_two_changed_daemons_is_one_message(fake, relay, clock, teller, site):
     site.write("moxi_sched/module.py", TWO)
