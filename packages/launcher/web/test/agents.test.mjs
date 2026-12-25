@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  actOf, allLabel, editable, filtered, fitting, helpersOf, markOf, nameProblem, newAgentBody, ordered, parseAgents,
+  actOf, allLabel, NAME_ONLY, editable, filtered, fitting, helpersOf, markOf, nameProblem, newAgentBody, ordered, parseAgents,
   placeWords, projectChoices, rowReport, stateWord, twinLines, whereWords,
 } from "../src/agents-model.ts";
 
 /** One agent as `/api/agents` sends it. */
 function agent(name, fields = {}) {
   return {
-    name, settings: "log", sources: ["log"], seat: null, presets: [], project_key: null, cwd: null, works: null,
+    name, settings: "log", sources: ["log"], seat: null, seats: [], presets: [], project_key: null, cwd: null, works: null,
     folder_missing: false, harness: "claude", running: 0, open: null, session: null, last_started: null,
     last_request: null, ...fields,
   };
@@ -73,8 +73,12 @@ test("where it works reads as its own folder, its project, its folder's name or 
 
 test("a running agent opens its newest launch, a folder gone offers only Edit, the rest start on the name", () => {
   assert.deepEqual(actOf(agent("a b", { running: 1, open: "r-1" })), { kind: "open", hash: "#launch-r-1" });
-  assert.deepEqual(actOf(agent("planner", { folder_missing: true })), { kind: "edit", route: "box/name/planner" });
-  assert.deepEqual(actOf(agent("a b")), { kind: "start", route: "box/name/a%20b" });
+  const seat = { seat: "planner", seats: ["planner"], settings: "seat", sources: ["seat"] };
+  assert.deepEqual(actOf(agent("planner", { ...seat, folder_missing: true })), { kind: "edit", route: "box/name/planner" });
+  assert.deepEqual(actOf(agent("planner", seat)), { kind: "start", route: "box/name/planner", title: null });
+  // Start on a name that is no seat's says it fills only the box's comms name.
+  assert.deepEqual(actOf(agent("a b")), { kind: "start", route: "box/name/a%20b", title: NAME_ONLY });
+  assert.match(NAME_ONLY, /name only/);
   assert.equal(editable(agent("planner", { seat: "planner" })), true);
   assert.equal(editable(agent("planner")), false);
 });
@@ -90,6 +94,33 @@ test("a row with a twin says where its settings come from and the project preset
     settings: "preset", sources: ["preset", "log"], presets: [{ name: "billing", project: "billing" }],
   });
   assert.deepEqual(twinLines(preset), ["settings from project preset billing in billing"]);
+});
+
+test("a name several seats share is one row that names each other seat", () => {
+  const twins = agent("planner", {
+    settings: "seat", sources: ["seat"], seat: "planner-claude", seats: ["planner-claude", "planner-codex"],
+  });
+  assert.deepEqual(twinLines(twins), ["settings from seat preset planner-claude", "also the seat preset planner-codex"]);
+  assert.deepEqual(filtered([twins, agent("other")], "all", "codex").map((one) => one.name), ["planner"]);
+  assert.equal(nameProblem("planner-codex", [twins]), "planner already has a seat preset.");
+  assert.equal(nameProblem("Planner-Claude", [twins]), "planner already has a seat preset.");
+  assert.equal(parseAgents(answer([twins])).agents[0].seats.length, 2);
+  assert.deepEqual(parseAgents(answer([{ name: "bare" }])).agents[0].seats, []);
+});
+
+test("a row that is no seat whose folder is gone has no act and says where its settings come from", () => {
+  const project = agent("scribe", { settings: "agent", sources: ["agent"], project_key: "scribe", works: "own",
+                                    folder_missing: true });
+  const preset = agent("kestrel-lead", { settings: "preset", sources: ["preset"], folder_missing: true,
+                                         presets: [{ name: "kestrel", project: null }] });
+  for (const gone of [project, preset]) {
+    assert.equal(actOf(gone), null);
+    assert.equal(editable(gone), false);
+  }
+  assert.deepEqual(twinLines(project), ["settings from agent project scribe"]);
+  assert.deepEqual(twinLines(preset), ["settings from project preset kestrel"]);
+  // Running, it still opens its launch.
+  assert.equal(actOf({ ...project, running: 1, open: "r-9" }).kind, "open");
 });
 
 test("All agents' filters and search keep the order given", () => {

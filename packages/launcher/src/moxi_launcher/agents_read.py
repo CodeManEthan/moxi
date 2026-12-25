@@ -2,7 +2,10 @@
 
 An agent is a name something starts. The rows come from four sources, read in this order:
 
-1. `seat`: each seat preset, under its `identity`, or its own name when it sets none.
+1. `seat`: each seat preset, under its `identity`, or its own name when it sets none. When
+   several seats share a name, the row lists each in `seats`, in name order, and its
+   settings are the one Home's box opens on that name: the first whose `identity` it is,
+   else the one that sets none.
 2. `preset`: each project preset's names: the `identity` it sets, else the first name its
    sequence starts and the project's associated agents (`agent_names.candidates`). The
    pattern's helper and worker names past them are left out, since the sequence never ends;
@@ -62,6 +65,8 @@ class Agent:
     first: str
     sources: list[str] = field(default_factory=list)
     seat: str | None = None
+    seat_named: bool = False
+    seats: list[str] = field(default_factory=list)
     presets: list[tuple[str, str | None]] = field(default_factory=list)
     places: dict[str, tuple[str | None, str | None]] = field(default_factory=dict)
     harness: str | None = None
@@ -173,9 +178,13 @@ def gather(found: presets.Presets | None, launches: Iterable[Logged],
     rows = Rows()
     if found is not None:
         for preset in (found.seats[name] for name in sorted(found.seats)):
-            row = rows.take(_text(preset.values.get("identity")) or preset.name, SEAT)
-            if row.seat is None:
+            identity = _text(preset.values.get("identity"))
+            row = rows.take(identity or preset.name, SEAT)
+            row.seats.append(preset.name)
+            if row.seat is None or (identity is not None and not row.seat_named):
                 row.seat = preset.name
+                row.seat_named = identity is not None
+                row.places.pop(SEAT, None)
                 row.harness = _text(preset.harness)
                 row.placed(SEAT, _text(preset.values.get("project")),
                            _text(preset.values.get("cwd")) or _text(preset.values.get("home")))
@@ -227,6 +236,7 @@ def as_json(row: Agent, projects: Mapping[str, Any] | None) -> dict[str, Any]:
         "settings": row.first,
         "sources": list(row.sources),
         "seat": row.seat,
+        "seats": list(row.seats),
         "presets": [{"name": name, "project": key} for name, key in row.presets],
         "project_key": place.project_key,
         "cwd": place.cwd,
@@ -245,7 +255,9 @@ def as_json(row: Agent, projects: Mapping[str, Any] | None) -> dict[str, Any]:
 
 def answer(rows: list[Agent], limit: int,
            projects: list[Any] | None = None) -> dict[str, Any]:
-    """The rows in order, with at most `limit` of those only the launch log knows."""
+    """The rows in order, with at most `limit` of those only the launch log knows; a
+    limit below 0 counts as 0."""
+    limit = max(0, limit)
     kept: list[Agent] = []
     only_logged = 0
     for row in ordered(rows):

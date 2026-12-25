@@ -20,7 +20,10 @@ export interface Agent {
   /** The source its settings come from: `seat`, `preset`, `log` or `agent`. */
   settings: string;
   sources: string[];
+  /** The seat preset Home's box opens on the name, or null. */
   seat: string | null;
+  /** Every seat preset under the name, by preset name. */
+  seats: string[];
   presets: StartedBy[];
   project_key: string | null;
   cwd: string | null;
@@ -80,6 +83,7 @@ function parseAgent(row: unknown): Agent | null {
     settings: text(row.settings) ?? "log",
     sources: Array.isArray(row.sources) ? row.sources.filter((one): one is string => typeof one === "string") : [],
     seat: text(row.seat),
+    seats: Array.isArray(row.seats) ? row.seats.filter((one): one is string => text(one) !== null) : [],
     presets,
     project_key: text(row.project_key),
     cwd: text(row.cwd),
@@ -175,12 +179,21 @@ export function settingsWords(agent: Agent): string {
   return "its last launch";
 }
 
-/** The lines a row with a twin carries: where its settings come from, and each project
- * preset that also starts the name when its settings are a seat's. Empty for a name only
- * one source holds. */
+/** The seat presets under the name besides the one the box opens. */
+function otherSeats(agent: Agent): string[] {
+  return agent.seats.filter((seat) => seat !== agent.seat);
+}
+
+/** The lines a row with a twin carries: where its settings come from, each other seat
+ * preset under the name, and each project preset that also starts the name when its
+ * settings are a seat's. A row with no act, its folder gone, says where its settings come
+ * from with no twin, so the reader sees what to mend. Empty for a name only one source and
+ * one seat hold. */
 export function twinLines(agent: Agent): string[] {
-  if (agent.sources.length < 2) return [];
+  const others = otherSeats(agent);
+  if (agent.sources.length < 2 && others.length === 0 && actOf(agent) !== null) return [];
   const lines = [`settings from ${settingsWords(agent)}`];
+  for (const seat of others) lines.push(`also the seat preset ${seat}`);
   if (agent.settings !== "preset") {
     for (const preset of agent.presets) {
       lines.push(preset.project ? `also a project preset in ${preset.project}` : `also the project preset ${preset.name}`);
@@ -191,17 +204,22 @@ export function twinLines(agent: Agent): string[] {
 
 /** What a press on an agent does: Open its newest launch on Home's Launches list, Start it
  * through the box on its name (a seat's name opens the seat with its preset; any other name
- * fills the box's comms name), or, with its folder gone, only Edit. */
+ * fills only the box's comms name, which `title` says), or, with its folder gone, only Edit
+ * on a seat. */
 export type Act =
   | { kind: "open"; hash: string }
-  | { kind: "start"; route: string }
+  | { kind: "start"; route: string; title: string | null }
   | { kind: "edit"; route: string };
 
-/** The agent's main act. */
-export function actOf(agent: Agent): Act {
+/** What Start on a name that is no seat's says it does. */
+export const NAME_ONLY = "Opens the box with this name only: the launch takes the box's own settings.";
+
+/** The agent's main act; null for a row that is no seat whose folder is gone, which the
+ * box can neither start nor edit. */
+export function actOf(agent: Agent): Act | null {
   if (agent.running > 0 && agent.open !== null) return { kind: "open", hash: addressOf(agent.open) };
-  if (agent.folder_missing) return editOf(agent);
-  return { kind: "start", route: boxRoute("name", agent.name) };
+  if (agent.folder_missing) return agent.seat === null ? null : editOf(agent);
+  return { kind: "start", route: boxRoute("name", agent.name), title: agent.seat === null ? NAME_ONLY : null };
 }
 
 /** Edit: the box on the agent's name, whose side sheet is one press away. */
@@ -235,7 +253,7 @@ export function filtered(agents: readonly Agent[], filter: Filter, query: string
     if (filter === "own" && agent.works !== "own") return false;
     if (filter === "project" && agent.works !== "project") return false;
     if (!words.length) return true;
-    const hay = folded(agent.name, agent.project_key, agent.cwd, agent.seat,
+    const hay = folded(agent.name, agent.project_key, agent.cwd, agent.seat, ...agent.seats,
                        ...agent.presets.flatMap((preset) => [preset.name, preset.project]));
     return words.every((word) => hay.includes(word));
   });
@@ -291,7 +309,7 @@ export function nameProblem(name: string, agents: readonly Agent[]): string | nu
   if (/\s/.test(trimmed)) return "A name has no spaces.";
   const folded = trimmed.toLowerCase();
   const taken = agents.find((agent) => agent.seat !== null
-    && (agent.name.toLowerCase() === folded || agent.seat.toLowerCase() === folded));
+    && [agent.name, agent.seat, ...agent.seats].some((one) => one.toLowerCase() === folded));
   if (taken !== undefined) return `${taken.name} already has a seat preset.`;
   return null;
 }

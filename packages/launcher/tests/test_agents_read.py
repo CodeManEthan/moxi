@@ -120,7 +120,7 @@ def test_a_name_only_the_log_knows_and_failed_launches(log):
 def test_an_agent_whose_folder_is_gone_says_so(monkeypatch, tmp_path):
     with_projects(monkeypatch, _project("scribe", tmp_path / "scribe", kind="agent"),
                   _project("atlas", tmp_path, lead="atlas-lead"))
-    write_presets(f'[seat.walker]\nidentity = "walker"\ncwd = "{tmp_path / "nope"}"\n'
+    write_presets(f'[seat.walker]\nidentity = "walker"\ncwd = "{(tmp_path / "nope").as_posix()}"\n'
                   f'[seat.scribe]\nidentity = "scribe"\n')
     rows = named(agents())
     assert set(rows) == {"walker", "scribe"}
@@ -203,3 +203,31 @@ def test_the_log_read_is_one_pass_over_a_large_log(log):
     took_s = time.perf_counter() - began
     assert len(found) == 900
     assert took_s < 2.0
+
+
+def test_two_seats_with_one_identity_are_one_row_that_lists_both():
+    write_presets('[seat.planner-codex]\nidentity = "planner"\nharness = "codex"\n'
+                  '[seat.planner-claude]\nidentity = "planner"\nharness = "claude"\n'
+                  '[seat.planner]\nharness = "claude"\ncwd = "/work/plain"\n')
+    said = agents()
+    assert [row["name"] for row in said["agents"]] == ["planner"]
+    row = said["agents"][0]
+    # Every seat under the name, in name order; its settings are the first whose identity
+    # the name is, as Home's box opens it, not the seat that sets none.
+    assert row["seats"] == ["planner", "planner-claude", "planner-codex"]
+    assert (row["seat"], row["harness"], row["works"], row["cwd"]) == (
+        "planner-claude", "claude", None, None)
+
+
+def test_a_seat_with_no_identity_has_its_own_place_when_alone():
+    write_presets('[seat.drafter]\ncwd = "/work/drafts"\n')
+    row = named(agents())["drafter"]
+    assert (row["seat"], row["seats"], row["works"], row["cwd"]) == (
+        "drafter", ["drafter"], "folder", "/work/drafts")
+
+
+def test_a_negative_limit_counts_as_none(log):
+    for number in range(3):
+        launched(log, f"r{number}", f"2026-01-01T1{number}:00:00.000000Z", f"w-{number}")
+    said = agents("limit=-2")
+    assert (said["agents"], said["total"], said["more"]) == ([], 3, 3)

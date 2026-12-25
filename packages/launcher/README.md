@@ -5110,10 +5110,11 @@ their project's associated agents), names in the launch log (a name whose launch
 failed is left out) and projects of kind `agent`. It works without projects or comms,
 with what it has. It answers `state` (`up`, or `error` with `detail`), `agents`, `total`
 (every row), `more` (the names only the log knows, none running, past the newest `limit`,
-200 unless given), `projects` (whether projects is installed) and `unread` (why a source,
+200 unless given; a limit below 0 counts as 0), `projects` (whether projects is installed) and `unread` (why a source,
 the presets file or projects, couldn't be read, or null). Each agent has `name`, `settings` (where its settings
-come from: `seat`, `preset`, `log` or `agent`), `sources`, `seat` (its seat preset, or
-null), `presets` (`{name, project}` of each project preset that starts it), `project_key`,
+come from: `seat`, `preset`, `log` or `agent`), `sources`, `seat` (the seat preset Home's
+box opens on the name, or null), `seats` (every seat preset under the name, by preset name),
+`presets` (`{name, project}` of each project preset that starts it), `project_key`,
 `cwd`, `works` (`own`, `project`, `folder` or null), `folder_missing`, `harness`, `running`
 (how many of its launches run), `open` (the newest running launch's request id),
 `session` (`<harness>/<session id>` of that launch), `last_started` and `last_request`.

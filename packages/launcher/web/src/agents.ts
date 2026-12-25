@@ -282,14 +282,15 @@ export class LauncherAgents extends LitElement {
   #actLink(act: Act, name: string) {
     const word = act.kind === "open" ? "Open" : act.kind === "edit" ? "Edit" : "Start";
     const href = act.kind === "open" ? `/m/ui/${act.hash}` : `/m/ui/${act.route}`;
-    return html`<a href=${href} aria-label=${`${word} ${name}`}
+    const title = act.kind === "start" ? act.title : null;
+    return html`<a href=${href} aria-label=${`${word} ${name}`} title=${title ?? nothing}
       @click=${(event: MouseEvent) => this.#press(event, act)}>${word}</a>`;
   }
 
   #acts(agent: Agent) {
     const act = actOf(agent);
-    const edit = act.kind !== "edit" && editable(agent) ? this.#actLink(editOf(agent), agent.name) : nothing;
-    return html`${this.#actLink(act, agent.name)}${edit}`;
+    const edit = act?.kind !== "edit" && editable(agent) ? this.#actLink(editOf(agent), agent.name) : nothing;
+    return html`${act === null ? nothing : this.#actLink(act, agent.name)}${edit}`;
   }
 
   #tile(agent: Agent, facts: Record<string, Fact>) {

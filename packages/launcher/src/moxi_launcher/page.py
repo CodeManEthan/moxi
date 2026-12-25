@@ -288,6 +288,7 @@ AGENT_NAMES = {**STANDING, "comms": Out("bool"), "checked": Out("bool"),
 #: one's request id and `session` its claim, `<harness>/<session id>`; `last_started` and
 #: `last_request` are its newest launch's.
 AGENT = _table(name=_text(), settings=_text(), sources=_texts(), seat=_text(nullable=True),
+               seats=_texts(),
                presets=Out("list", items=_table(name=_text(), project=_text(nullable=True))),
                project_key=_text(nullable=True), cwd=_text(nullable=True, mark="path"),
                works=_text(nullable=True), folder_missing=Out("bool"),

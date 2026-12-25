@@ -4,11 +4,12 @@ starts the launcher's real page server.
 No installed module declares Home's tools section yet, so the shell holds `peer`, a module
 of the tests' own, with a stand-in tools component added, which turns Home's desk on. The
 shell's launch log, presets and projects are seeded: a running name only the log knows, a
-seat that a project preset also starts, a seat whose folder is gone and names the log knows
-from ended launches. The row shows the running agent first, then the last started, as many
+seat that a project preset and a second seat also start, a seat whose folder is gone, a
+project preset whose folder is gone and names the log knows from ended launches. The row shows the running agent first, then the last started, as many
 as fit beside `All N agents` and New agent; a name in a seat and a project preset is one row
-in All agents, which says where its settings come from. New agent saves a seat preset under
-the name.
+in All agents, which says where its settings come from. A row with its folder gone offers
+Edit on a seat and no act otherwise, and Start on a name that is no seat's says it fills
+only the box's comms name. New agent saves a seat preset under the name.
 """
 
 from __future__ import annotations
@@ -61,8 +62,9 @@ def ui_shell_options(tmp_path_factory):
 @pytest.fixture(scope="module")
 def desk(ui_shell):
     """The shell seeded: the project `proj-a`; the seat `planner` in it, which its project
-    preset `crew` also starts; the seat `walker`, whose folder is gone; ended launches of
-    `ENDED`, then a running launch of `runner`, the newest."""
+    preset `crew` and the seat `planner-codex` also start; the seat `walker` and the project
+    preset `kestrel`, whose folders are gone; ended launches of `ENDED`, then a running
+    launch of `runner`, the newest."""
     root = Path(ui_shell.env["HOME"]) / "work" / "proj-a"
     root.mkdir(parents=True, exist_ok=True)
     done = ui_shell.moxi("projects", "add", "proj-a", "--root", str(root))
@@ -71,8 +73,10 @@ def desk(ui_shell):
     file.parent.mkdir(parents=True, exist_ok=True)
     gone = Path(ui_shell.env["HOME"]) / "gone"
     file.write_text('[seat.planner]\nidentity = "planner"\nproject = "proj-a"\n'
+                    '[seat.planner-codex]\nidentity = "planner"\nharness = "codex"\n'
                     f'[seat.walker]\nidentity = "walker"\ncwd = "{gone.as_posix()}"\n'
-                    '[project.crew]\nproject = "proj-a"\nidentity = "planner"\n')
+                    '[project.crew]\nproject = "proj-a"\nidentity = "planner"\n'
+                    f'[project.kestrel]\ncwd = "{gone.as_posix()}"\n')
     for name in ENDED:
         kit.seed(ui_shell, f"ended-{name}", identity=name, cwd=str(root))
     kit.seed(ui_shell, "live-runner", identity="runner", live=True, cwd=str(root))
@@ -103,10 +107,10 @@ def test_the_row_shows_the_running_agent_first_then_the_last_started_as_many_as_
     agents = _agents(page)
     expect(agents.locator("h2")).to_have_text("Agents")
     total = read["total"]
-    assert total == len(ENDED) + 2, read
+    assert total == len(ENDED) + 3, read
     tiles = agents.locator(".tile")
     shown = tiles.evaluate_all("all => all.map((one) => one.dataset.agent)")
-    order = ["runner", *reversed(ENDED), "walker"]
+    order = ["runner", *reversed(ENDED), "kestrel-lead", "walker"]
     assert 0 < len(shown) < total and shown == order[:len(shown)], shown
     # The tiles fit the row beside its tail, and one more would not.
     row = agents.locator(".row").bounding_box()
@@ -137,11 +141,22 @@ def test_all_agents_lists_a_name_in_a_seat_and_a_project_preset_once(desk, ui_co
     planner = view.locator("tr[data-agent=planner]")
     expect(planner).to_have_count(1)
     expect(planner.locator("[data-twin]")).to_have_text(
-        ["settings from seat preset planner", "also a project preset in proj-a"])
+        ["settings from seat preset planner", "also the seat preset planner-codex",
+         "also a project preset in proj-a"])
+    expect(planner.get_by_role("link", name="Start planner")).not_to_have_attribute("title", re.compile("."))
     walker = view.locator("tr[data-agent=walker]")
     expect(walker).to_contain_text("folder missing")
     expect(walker.get_by_role("link", name="Edit walker")).to_be_visible()
     expect(walker.get_by_role("link", name="Start walker")).to_have_count(0)
+    # A project preset whose folder is gone can't be started or edited from the box, so it
+    # offers neither, and says which preset to mend.
+    kestrel = view.locator("tr[data-agent=kestrel-lead]")
+    expect(kestrel).to_contain_text("folder missing")
+    expect(kestrel.get_by_role("link")).to_have_count(0)
+    expect(kestrel.locator("[data-twin]")).to_have_text(["settings from project preset kestrel"])
+    # Start on a name that is no seat's says the box takes only the name.
+    expect(view.get_by_role("link", name="Start drifter")).to_have_attribute(
+        "title", re.compile("name only"))
     # The filters and the search narrow the list.
     view.get_by_role("button", name="Running").click()
     expect(view.locator("tbody tr[data-agent]")).to_have_count(1)
@@ -150,6 +165,10 @@ def test_all_agents_lists_a_name_in_a_seat_and_a_project_preset_once(desk, ui_co
     view.get_by_role("searchbox").fill("drift")
     expect(view.locator("tbody tr[data-agent]")).to_have_count(1)
     expect(view.locator("tbody tr[data-agent=drifter]")).to_be_visible()
+    # The second seat's name finds the row it is in.
+    view.get_by_role("searchbox").fill("planner-codex")
+    expect(view.locator("tbody tr[data-agent]")).to_have_count(1)
+    expect(view.locator("tbody tr[data-agent=planner]")).to_be_visible()
 
 
 @pytest.mark.render

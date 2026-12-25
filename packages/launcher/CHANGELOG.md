@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- On Home's Agents row, a name several seat presets share is one row that names each
+  (`seats` in `GET /api/agents`), and the search and New agent know each. A row that is no
+  seat and whose folder is gone offers no act and says where its settings come from, and
+  Start on a name that is no seat's says it opens the box with the name only. Home's box on
+  `box/name/<name>` opens a seat that sets no `identity` by its preset name, with the name
+  as its comms name. A negative `limit` counts as 0.
 - Home's desk has an Agents row, the `agents` component: running agents first, then the
   last started, as many as fit, then `All N agents` and `New agent`. All agents opens in
   place (`#agents`) with search and filters, and a name that a seat and a project preset
