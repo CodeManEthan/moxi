@@ -19,12 +19,14 @@ With no secrets module here steps 1 and 3 change nothing, and a credential split
 space stays split. With one that can't redact, or whose answer holds its placeholder for a
 text it couldn't scan, there is no line (`Unredacted`).
 
-**The cut** falls between two words, or beside a wide character (Chinese, Japanese and
-Korean text, most emoji), which needs no space to end a word. It never falls inside a
-word of other characters: half a credential no longer looks like one, so a redaction
-that comes later would pass it over. Text whose first word alone is too long gives no
-line. A `…` at the end is kept out of the redaction, since some rules know a credential
-only by what follows it.
+**The cut** falls at a space, or between two wide characters (Chinese, Japanese and
+Korean text, most emoji), which need no space between them. It never falls between two
+other characters, nor between one of them and a wide one: a credential may go on there,
+and half a credential no longer looks like one, so a redaction that comes later would pass
+it over. The two wide characters that show as nothing (`_WIDE_BLANKS`) count as other
+ones, since secrets reads past them. A line that is too long and has no such place before
+its limit is none. A `…` at the end is kept out of the redaction, since some rules know a
+credential only by what follows it.
 
 **Two calls**, in sessions' API:
 
@@ -104,6 +106,8 @@ STEPS = (
 
 #: The Unicode categories no line holds: control, format and surrogate characters.
 _DROPPED = frozenset({"Cc", "Cf", "Cs"})
+#: The Hangul fillers that are wide: they show as nothing, also inside a credential.
+_WIDE_BLANKS = frozenset("\u115f\u3164")
 
 
 class Unredacted(Exception):
@@ -291,17 +295,18 @@ def redacted(text: str, redactor: view.Redactor) -> str:
 
 def _cut(line: str) -> str:
     """`line`, or its start and `…` when it is longer than `LINE_MAX_CHARS`; `""` when it
-    can't be cut between two words."""
+    has no place to be cut (module doc)."""
     if len(line) <= LINE_MAX_CHARS:
         return line
     for end in range(LINE_MAX_CHARS - len(CUT_MARK), 0, -1):
-        if any(ch == " " or _is_wide(ch) for ch in line[end - 1:end + 1]):
+        around = line[end - 1:end + 1]
+        if " " in around or all(_is_wide(ch) for ch in around):
             return line[:end].rstrip() + CUT_MARK
     return ""
 
 
 def _is_wide(ch: str) -> bool:
-    return unicodedata.east_asian_width(ch) in ("W", "F")
+    return unicodedata.east_asian_width(ch) in ("W", "F") and ch not in _WIDE_BLANKS
 
 
 __all__ = ["save_description", "descriptions"]

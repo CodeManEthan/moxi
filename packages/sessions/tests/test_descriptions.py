@@ -127,8 +127,19 @@ def test_a_line_of_120_characters_is_whole_and_a_longer_one_is_cut_between_words
 def test_text_without_spaces_is_cut_only_where_its_script_needs_none():
     cut = descriptions.cleaned("東" * 200)
     assert cut == "東" * 119 + "…"
-    assert descriptions.cleaned("東" * 100 + "x" * 40) == "東" * 100 + "…"
+    assert descriptions.cleaned("東" * 100 + "x" * 40) == "東" * 99 + "…"
     assert descriptions.cleaned("x" * 200) == ""
+
+
+@pytest.mark.parametrize("text", ["修正了login模块的问题，测试通过。" * 12,
+                                  "ログイン画面をv2に移した。" * 12,
+                                  "화면을 v2로 옮겼습니다. " * 12])
+def test_text_with_latin_words_in_a_script_without_spaces_gets_its_line(text):
+    line = descriptions.cleaned(text)
+    assert 100 < len(line) <= 120 and line.endswith("…")
+    assert text.startswith(line[:-1])
+    around = text[len(line) - 2:len(line)]
+    assert " " in around or not any(ch.isascii() for ch in around)
 
 
 def test_a_credential_is_redacted_before_the_cut():
@@ -173,6 +184,31 @@ def test_a_cut_without_secrets_never_leaves_part_of_a_credential(no_secrets, bef
     line = descriptions.cleaned(("w" * 9 + " ") * (before // 10) + "x" * (before % 10) + " "
                                 + TOKEN + " end" * 20)
     assert TOKEN in line or "ghp_" not in line
+
+
+@pytest.mark.parametrize("wide", ["\u115f", "\u3164", "\u3164\u3164", "東", "\U0001f600"],
+                         ids=ascii)
+def test_a_cut_without_secrets_never_falls_beside_a_wide_character_in_a_word(no_secrets,
+                                                                             wide):
+    split = TOKEN[:24] + wide + TOKEN[24:]
+    ends = set()
+    for before in range(60, 120):
+        line = descriptions.cleaned("w" * (before - 1) + " " + split + " end" * 20)
+        assert split in line or "ghp_" not in line
+        ends.add(split in line)
+    assert ends == {True, False}
+
+
+@pytest.mark.parametrize("wide", ["\u115f", "\u3164"], ids=ascii)
+def test_a_credential_split_by_a_wide_blank_is_shown_redacted_once_secrets_comes(
+        no_secrets, wide):
+    for n, before in enumerate(range(60, 120)):
+        text = ("w" * (before - 1) + " " + TOKEN[:24] + wide + TOKEN[24:] + " end" * 20)
+        assert descriptions.save_description("claude", f"s{n}", text)
+    no_secrets()
+    shown = lines(*(("claude", f"s{n}") for n in range(60)))
+    assert len(shown) == 60 and not any("ghp_" in line for line in shown.values())
+    assert any("[REDACTED:" in line for line in shown.values())
 
 
 @pytest.mark.parametrize("how", CANNOT_REDACT)

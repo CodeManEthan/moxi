@@ -609,9 +609,10 @@ sessions.descriptions([key, ("codex", "0190c000-0000-7000-8000-000000000002")],
 `save_description(harness, session_id, text)` makes one line of the text: line breaks
 and tabs become spaces, control and format characters go, and the line, redacted as said
 below, is cut at 120 characters between two words, with `…`. Chinese, Japanese and Korean
-text is cut between two characters. A line never ends inside a word, since half a credential can't be
-told from a word, so text whose first word alone is longer gives no line. A new line
-replaces the old one, and the same one again writes nothing. The answer is True when the
+text is cut between two of its characters, never beside a Latin letter or a digit. A line
+never ends inside a word, since half a credential can't be told from a word, so text whose
+first word alone is longer gives no line. A new line replaces the old one, and the same
+one again writes nothing. The answer is True when the
 store holds the line. It is False, and an earlier line stays, when the text gives none or
 the store can't be written; a failure leaves one line in the log, without the text. The
 call waits about a second at the most for another process that holds the store. The
