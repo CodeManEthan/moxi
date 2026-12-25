@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The Settings and Modules pages are drawn with the shared kit. Each has a page header with
+  its title and a summary line of counts; the Modules page's checked time and Check again
+  sit at the header's right. Settings lists its modules in two groups, Core and shell and
+  Modules, with count chips and All changed at the foot; a module's settings are one box,
+  each row its text and a 340 px control, a changed row edged in the text colour, More the
+  box's foot, and the Save line held at the window's foot. Modules' Health shows failing
+  checks as failure notices and warnings as waiting notices; Installed is one table whose
+  rows open by their chevron, a plain mark before each state, columns left out in a
+  narrow window and each row a card at a phone's width. The top line is 52 px tall (40 px
+  at a phone's width) with its own bottom edge, each line under it shows one edge, and the
+  band's current page is in the accent at 600 with an underline, each name keeping its
+  width at 600 so the band wraps the same on every page.
 - Home can show a collapsible panel at each side. Nothing is drawn until a section fills
   a side, so Home is unchanged until then. With one installed, each side opens and closes
   to a 44 px strip, the page area is the window less what the sides take, and
