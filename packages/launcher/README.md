@@ -291,9 +291,9 @@ any environment names taken out of the child's). A catalog may also name `reach`
 path-list row that takes folders the launcher itself tells a plain harness it may write.
 One general composer launches it.
 A mode table may name its own `links`, which replace the file's for the targets that mode
-takes; no shipped catalog names any yet. A launcher row that only some targets take is read
-by the flags' parser on any of them, and refused, in the words of a row the harness doesn't
-take, once the launch's target is settled: typed, else the preset's, else `[defaults]`',
+takes, as modes of Grok, Muse and Antigravity do. A launcher row that only some targets
+take is read by the flags' parser on any of them, and refused, in the words of a row the
+harness doesn't take, once the launch's target is settled: typed, else the preset's, else `[defaults]`',
 else `terminal`. `presets check` and a save read it on the target the preset sets, or on
 any when it sets none, and `moxi launcher catalog <harness>` shows it with its option and
 the targets that take it (`targets` in `--json`).

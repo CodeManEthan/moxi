@@ -82,8 +82,15 @@ part of comms works:
   people log in to, keep the daemon running or set `[mcp] enabled = false` (see
   [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.3/packages/comms/docs/security.md)).
 
-comms is not on PyPI yet, so until its first release `moxi install comms` refuses it.
-Today, install the core and comms from the repository's main branch:
+```sh
+uv tool install moxi
+moxi install comms
+moxi comms doctor
+```
+
+`moxi install comms` by name needs moxi 0.1.17 or later (`moxi --version`): an older one
+says that comms is not on PyPI yet and refuses. While PyPI has no moxi that new, install
+the core and comms from the repository's main branch:
 
 ```sh
 uv tool install "moxi @ git+https://github.com/CodeManEthan/moxi@main#subdirectory=packages/moxi"
@@ -91,14 +98,7 @@ moxi install comms --from "moxi-comms @ git+https://github.com/CodeManEthan/moxi
 moxi comms doctor
 ```
 
-Once comms is released, the plain commands work as written, and the rest of this README
-uses them:
-
-```sh
-uv tool install moxi
-moxi install comms
-moxi comms doctor
-```
+The rest of this README uses the plain commands.
 
 `uv tool install moxi` puts the `moxi` command on PATH, and `moxi install comms` adds comms
 and turns, which it requires, to the environment `moxi` runs in. Install comms through
@@ -1102,7 +1102,8 @@ inside an agent session's process tree, as `moxi connector code` does.
   any ring.
 - **The webhook.** A ring is one HTTPS `POST` to the URL with the key as `Authorization:
   Bearer <key>` and `{"text": ...}`, the text a ring by `claude` would carry, under the
-  same `ring_chat`, `ring_text` and one-ring-a-minute rules. It follows no redirect and
+  same `ring_chat` and `ring_text` settings and
+  the same ten seconds between rings. It follows no redirect and
   reads no proxy setting, so behind a proxy it answers "couldn't reach HOST". It checks
   the host's certificate with Python's default check, which can refuse a host your system
   trusts; then it answers "couldn't reach HOST: its certificate didn't pass the check on
@@ -1114,8 +1115,9 @@ inside an agent session's process tree, as `moxi connector code` does.
   sign-in names no identity. Revoking every sign-in stops its rings; the route and its key
   stay until `wake remove`.
 - **What it costs.** Each ring starts a run in the app and spends that app's usage. Grok
-  Bot's routines allow 200 runs an hour, above comms' one a minute; a run there likely
-  opens as a task under the Bot rather than as a turn of the chat you have open.
+  Bot's routines allow 200 runs an hour, and comms can ring a busy name more often than
+  that (at most every ten seconds); a run there likely opens as a task
+  under the Bot rather than as a turn of the chat you have open.
 - **Other modules' rings.** `ring_chat` from another module's process rings nothing for
   a name with a route and answers `off`: only the connector's process knows whether a
   sign-in acts as the name, so that module's line waits for `check_messages` there.

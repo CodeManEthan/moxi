@@ -1257,8 +1257,8 @@ Windows, letters of a profile path that aren't English can print as question mar
 line; the file is still `moxi-turns.json` in Grok's hooks folder.
 
 **What doesn't run there.** Question mode, tool lists, run limits and the kill guard don't
-run in Grok's terminal hook. Grok's other tool names, its Cursor preset's `Shell` and its
-daemon route's `Execute`, are not judged.
+run in Grok's terminal hook. Grok's other tool names, such as its daemon route's `Execute`,
+are not judged.
 
 **On Moxi's own screen.** turns' ACP host sets `MOXI_TURNS_GROK_HOST` in Grok's
 environment, so there the hook never makes a session worse: only a guard's own refusal

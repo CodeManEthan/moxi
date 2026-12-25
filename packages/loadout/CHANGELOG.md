@@ -2,8 +2,11 @@
 
 ## Unreleased
 
-- The push takes its commits from repo's `outgoing`, and says how far it is on a long
-  one. It loads repo's interface 4.
+- The push asks each push address of its remote which branches and tags it has, and scans
+  every commit one of them lacks, 200 at a time, saying how far it is on a long push. The
+  question may ask you to sign in a second time. An address that doesn't answer within 90 s
+  fails the push, with git's reason and the command that shows what git says. It needs
+  repo's interface 4.
 - Helper processes start with `-P`, so they run the same from every folder.
 - Once loadout has placed something, a loadout folder that isn't there, or has no
   `loadout.toml`, stops `moxi loadout install` before it changes anything (exit 3). Its

@@ -913,13 +913,15 @@ Claude Code's SDK or `codex exec`, a command line typed at the prompt (`/clear`)
 user messages in Codex and OpenCode are in tier 1, and a program's text submitted as a
 user turn there can't be told apart from a person's.
 
-Subagents are Claude Code's subagent files, the threads a Codex thread spawned, and
-OpenCode's child sessions. Pi has none: each Pi session is a main session. A Pi fork's
+Subagents are Claude Code's subagent files, the threads a Codex thread spawned,
+OpenCode's child sessions, and the Grok, Muse and Antigravity sessions that another
+session's own files name as its subagents. A Grok or Antigravity subagent's rows stand
+under its own session id, not its parent's. Pi has none: each Pi session is a main
+session. A Pi fork's
 file starts with a copy of its parent's entries; memory leaves that copy out, so a fork's
 rows are its own turns and the copied part is found once, under the parent (and not at
-all when the parent's file is gone or in a folder memory doesn't read). Grok's, Muse's
-and Antigravity's readers don't link a subagent to its parent, so each of their sessions
-is a main session, one a subagent ran included, and the turns a Grok fork copied from its
+all when the parent's file is gone or in a folder memory doesn't read). The turns a Grok
+fork copied from its
 parent are found under both. A subagent that ran as an earlier memory's recall fork is
 never indexed, even with `index.include_subagents` on: it holds a copy of its parent's
 conversation. memory knows it by the fork id in the old recall log, and takes out any

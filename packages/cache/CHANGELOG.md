@@ -44,9 +44,9 @@
   `uncovered`. The watcher's doctor row and `moxi cache doctor` warn about them; they no
   longer count as sessions without a clock, so the row doesn't fail for them.
   Interface 2's `api.uncovered()` gives them to other modules, and None while the watcher
-  isn't reading; its `api.uncovered_fix(entries)` and `api.claude_dir_words(claude_dir)` give the
-  fix and folder words cache's own row uses, so another module's row says the same.
-  isn't reading.
+  isn't reading; its `api.uncovered_fix(entries)` and `api.claude_dir_words(claude_dir)`
+  give the fix and folder words cache's own row uses, so another module's row says the
+  same.
 - cache's page names each account whose live list the watcher could not read: the
   Watcher row says `Not listing <names>`, and the clocks answer's `reading` carries
   `unread`, those accounts' names. Why is left out, since it may hold a path.

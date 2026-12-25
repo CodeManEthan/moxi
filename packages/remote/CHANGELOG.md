@@ -12,7 +12,8 @@
 - Stop reading the worktree when git gives no answer in five minutes; a git that hung
   held `moxi remote run` for ever. Say "is not in a git worktree" only where git finds no
   repository. A git that failed, was ended or could not start is said to be that, with all
-  git wrote. A `GIT_DIR` in the shell no longer decides which files are shipped.
+  git wrote. A `GIT_DIR` in the shell no longer decides which files are shipped. A
+  worktree whose own path is not UTF-8 can be shipped.
 - Start the command of a run on Linux and macOS in the far shell's foreground, with
   SIGINT and SIGQUIT as that shell has them. It started with both ignored, so a test
   that ends a process by an interrupt failed through the runner.
@@ -23,9 +24,10 @@
   run when that file can't be written or renamed. Two runs that start at once on one
   Windows machine no longer refuse one another with exit 125, and a later sweep removes
   the file a killed sweep left.
-- Add the opt-in hourly stale-work sweep, run on the sending machine through the core's
-  timer writer. Record each pass and report missing targets, stale passes and machines
-  that could not be swept through `moxi doctor remote`.
+- Add a stale-work sweep each hour, off until `sweep.enabled` is true. It runs on the
+  sending machine through the core's timer writer and installs nothing on the far ones.
+  `moxi doctor remote` reports missing targets, stale passes and machines that could not be
+  swept.
 
 ## 0.1.0 (2026-12-18)
 

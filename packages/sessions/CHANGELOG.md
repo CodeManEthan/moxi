@@ -53,7 +53,6 @@
   takes the title from `workspace.yaml`'s `name` when it is one plain line.
   `testing.CopilotSession` writes such files for tests, and `testing.helper_run` one
   with a helper and a helper's helper.
-
 - The cleanup warning (`retention()`, the doctor's `retention` row and the setup's lines)
   answers for each Claude Code and Codex config folder sessions reads: the
   environment's first, then each configured account of the core `accounts` list, each
@@ -69,10 +68,6 @@
 - An entry of a list of sessions (`cut_list`) whose file changed or is gone is refused as
   "changed since it was listed" (a copy's refusal: "gone since it was listed"), in place
   of "since the snapshot", so a read in a seat no longer speaks of a snapshot.
-- `named_under` with `strict` reads Antigravity's `write_file` and `edit_file` by the
-  file they write alone, as Muse's: a write in the working folder whose text starts with
-  a root's path no longer reaches the root, and a write that names no file raises
-  ValueError, as other harnesses' writes do.
 - While sessions' config names a list of sessions (`cut_list`), `moxi sessions root`,
   `read`, `find` and `list` say so in plain words: "only the sessions listed in PATH are
   read here", and a session the list doesn't hold "is not among the sessions shown
@@ -112,7 +107,6 @@
   lead, raises its toast in the other session when it first shows there, also when the
   read that found it in the session shown read the other one just before it arrived.
   Before, that question raised no toast at all; the count still went up.
-
 - Interface 20: a prompt the person typed while the agent worked reads as their message
   in every read. Claude Code's `queued_command` attachment whose own `origin` says
   `human` is a user message whose writer is `person`, its text the attachment's prompt;
@@ -196,25 +190,21 @@
 - Interface 19 is interface 18 plus `ended_tasks(text)`, the task ids whose end the
   Claude Code task notifications a prompt opens with tell, `ended_subagent(tool_response)`,
   the agent id of an `Agent` call's result that is a subagent's end, and
-  `Subagent.plugin_steered`, read from a sidecar's `pluginSteered`. Interface 18 is not
-  offered. The transcript's subagent ends are read by the same decoding.
-- `Upload`, drawn above the list before the list is read, stays the same button when
-  an empty list's first answer arrives, so a press that went down on it before the answer
-  and comes up after it opens the panel. It did nothing before, since the answer drew a
-  new button in its place.
   `Subagent.plugin_steered`, read from a sidecar's `pluginSteered`. The transcript's
   subagent ends are read by the same decoding.
 - The strict reading of a call reads Copilot's `Read`, `Grep` and `Glob` and Muse's
-  `read_file` and `search` by their own fields, and both harnesses' writes through
-  `touched_files`. Copilot's `Read` takes `path`. Muse's `search` takes each of its
-  `paths`, or the working folder when it names none. A Copilot `Bash` on Windows is read
-  as `sh` and as PowerShell. The transcript-read guard is unchanged.
+  `read_file` and `search` by their own fields, and both harnesses' writes, and
+  Antigravity's `write_file` and `edit_file`, by the file they write alone. Copilot's
+  `Read` takes `path`. Muse's `search` takes its `path` and each of its `paths`, or the
+  working folder when it names none. A Copilot `Bash` on Windows is read as `sh` and as
+  PowerShell. A write that names no file raises ValueError.
 - Reads, listings, memory's corpus walk and the transcript-read guard use the reading
   process's root first, then every configured account root from the core `accounts` list
   in order, for Claude Code and Codex alike, before Cowork and archive folders. Roots that
   resolve to the same place are read once, and an earlier root wins when two hold the same
   session. With no configured account rows the prior one-root behaviour stays.
-  `claude.account_dirs` is retired with the fix to move its folders to the core list.
+  `claude.account_dirs` is retired: a config that still sets it is read as if it didn't,
+  so those folders' sessions are missing until you move them to the core `accounts` list.
 - Codex 0.172.0's rollouts read as 0.153.0's do: its new line kinds and line-1 keys are
   recognised, so cache reads its sessions' clocks. `moxi doctor sessions` warns on the
   `codex` row when the newest rollout comes from a later Codex that writes a line kind or
@@ -281,7 +271,7 @@
   lookups, 8 Mi characters of paths, 1 Mi of command, 64 Ki of shell text inside it,
   20,000 words, and 64 words such as `{`, `!` and `time` opening one command). Each path
   is resolved once however many roots are asked about. A call that gives neither is read
-  as before, and the transcript-read guard is unchanged.
+  as before.
 - `changed_env(call, names)`, also in interface 14, gives the first of some environment
   variables a command in a tool call may set or unset, or None: one whose whole name a word
   holds, as written or as its brace lists make it, other than to read it (`$NAME`).

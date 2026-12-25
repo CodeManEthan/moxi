@@ -7,8 +7,9 @@
   the README says which programs are Moxi's own.
 - Programs start with the environment the command was given: the command `moxi run`
   runs, and a child of `moxi.proc.tie` given no `env`, get a copy of it.
-- The README's install example is `moxi install memory`, which PyPI holds. Before, it was
-  `moxi install comms`, which `moxi install` refuses until comms' first release.
+- The README's install example is `moxi install memory`. Before, it was
+  `moxi install comms`, which `moxi install` refuses while the catalogue marks comms
+  unreleased.
 - `moxi uninstall <module>` in a uv tool environment now checks that it can remove the
   package before it runs the module's teardown: uv on PATH, a uv new enough for the call,
   and a receipt it can write back. A no stops it with nothing changed, and names the fix.
@@ -31,9 +32,9 @@
   and names an unreadable record.
 - `moxi.terminal.pasted_line(words)` is the one line that runs `words` when a person
   pastes it into this system's shell: a POSIX shell's on Linux and macOS, PowerShell's on
-  Windows. The command `moxi config` gives when it leaves a change for the operator is that
-  line. On Windows it is now one line that runs the same in Windows PowerShell 5.1 and in
-  PowerShell 7; before, a word 5.1 passes otherwise gave two lines, one for each.
+  Windows. The command `moxi config` gives when it leaves a change for the operator is
+  that line. On Windows the line runs the same in Windows PowerShell 5.1 and in PowerShell
+  7.
 - `moxi.files.Onward.lines` no longer hashes every line it yields: `mark()` hashes the
   last one when it is taken. A read from the start is about a third faster, and a mark is
   the same to the byte as before.
@@ -41,7 +42,8 @@
   longer ends `moxi config set` or `unset` of a row, or `moxi config <module> show`, in a
   traceback. The change is refused as the file's (exit 2, or 75 for the lock), naming the
   whole key `<table>.<row>`, for the person and an agent alike; `show` lists the table as
-  one that can't be read (exit 1).
+  one that can't be read (exit 1). A lock held while the change is judged refuses an
+  agent's change at once (exit 75).
 - The install's source record and the skill placer now read git through `moxi.git`, so a
   `GIT_DIR` or another of git's own variables in the shell no longer points them at
   another repository.
@@ -61,26 +63,11 @@
   own uv settings, and a relative `--from` path still starts where you are. An index
   named only in a project's own `pyproject.toml` or `uv.toml` isn't used by `moxi
   install`; name it in your own uv settings.
-
-- `moxi config set` and `unset` of a table's row now refuse it as the table's file, not
-  with a traceback, when the hook's `preview` or `file()` meets a held lock or a file that
-  isn't valid. A lock held while the change is judged refuses an agent's change at once
-  (exit 75); the person's goes on to the change, as before.
 - `moxi.proc.run` with `end_leftovers` no longer returns while a leftover it killed still
   runs. A process found by the run's tag stays among those it waits for until it has
   ended; before, one being killed dropped out as soon as its environment read empty
   (Linux shows it so once the process has let go of its memory), so `run` could return
   while it still held its files and ports.
-- `moxi config set` (with `--add` and `--remove`), `unset` and `answer` of a setting a
-  module keeps for the operator (`CONFIG_FENCE`, or a table hook's new `person_only` and
-  `preview`) now ask the operator through the launcher's shared approval when the run isn't
-  theirs, and write nothing (exit 75); after a yes, `--request ID` makes that change once.
-  Before, only a run inside an agent's session was refused, and `--add`, `--remove` and a
-  table's row were not judged. A fence that can't be read now refuses the change.
-- `moxi.code`: asking for a Moxi package that isn't installed no longer makes `look`
-  answer `unknown` for a minute. It is no sign of an update until this process loads a
-  file of it. A launcher relaunch on an install without comms, projects or notes went
-  back to its wait each minute because of it, and never restarted the session.
 - `moxi config set`, `unset` and `answer` now refuse to turn a timer on from any run that
   fails the person test (`moxi.terminal.person()`): an agent session, a run with no
   terminal, or a window Moxi started. The same holds for a daemon's switch (its `switch`
@@ -105,13 +92,17 @@
   `scrub_claude(env, *, is_windows=...)`, a copy of an environment without a Claude Code
   session's stamps: every `CLAUDE*` name but those in `CLAUDE_KEEP`, and `AI_AGENT`, names
   compared without case on Windows. The launcher's scrub and sessions' cloud pulls use it.
-- A module can keep a change of its settings for the person at the keyboard: its
-  announcement's new `CONFIG_FENCE` (`"package.module:function"`; `moxi modules --json`
-  lists it as `config_fence`) is given the settings as they stand and as the change would
-  leave them, and returns what only the person may do, or None. `moxi config set`,
-  `unset` and `answer` refuse such a change inside an agent's session with exit 3,
-  writing nothing, as they refuse one that turns a timer on. `moxi.config.person_only`
-  asks it. A module with no `CONFIG_FENCE` changes nothing.
+- A module can keep a change of its settings for the operator. Its announcement's new
+  `CONFIG_FENCE` (`"package.module:function"`; `moxi modules --json` lists it as
+  `config_fence`) is given the settings as they stand and as the change would leave them,
+  and returns what only the operator may do, or None; a table hook's new `person_only` and
+  `preview` do the same for a row. From a run that isn't the operator's, `moxi config set`
+  (with `--add` and `--remove`), `unset` and `answer` write nothing and ask the operator
+  through the launcher's shared approval (exit 75); after a yes, the same command with
+  `--request ID` makes that change once. Where nobody can be asked, or the fence can't be
+  read, the change is refused (exit 3) with the command for the operator to run.
+  `moxi.config.person_only` gives a fence's words. A module with no `CONFIG_FENCE` changes
+  nothing.
 - New `moxi.files.windows_retry(step)`: calls `step`, and on Windows tries it again while
   it raises `PermissionError`, for as long as `replace` does, so a read of a file another
   process replaces waits out the replace there. Elsewhere it calls `step` once.
@@ -194,12 +185,7 @@
   observer notices updates before later Moxi imports. Installed files are compared on one
   background worker that neither an import nor a look waits for; a look answers `unknown`
   until it ends. A placed plugin copy can be included in the reading. A RECORD newer than
-  the process on its first read now makes the process `old` without a timestamp tolerance.
-- On Linux, `moxi.code.Held` reads its process's start from `/proc` (start ticks against
-  `/proc/uptime`), floored so it is never later than the true start, instead of psutil's,
-  which can be up to a second early. A process started within about a second after an
-  install no longer reads `old` for that install and restarts once without need. Other
-  systems, and Linux when `/proc` can't be read, keep psutil's start.
+  the process on its first read makes the process `old`.
 - An IPC client's send no longer gives up its write-lock wait a few milliseconds before
   its deadline on Windows under Python 3.13 and later.
 
