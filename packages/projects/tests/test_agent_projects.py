@@ -8,6 +8,7 @@ import errno
 import os
 import sqlite3
 import threading
+import time
 from pathlib import Path
 
 import moxi.modules
@@ -181,6 +182,43 @@ def test_an_agents_dir_that_is_a_file_is_refused(work):
                  "Name another in Settings, under Projects.")
 
 
+def test_an_agents_dir_that_is_a_link_to_nothing_is_refused_by_the_read_and_the_act(work):
+    where = work / "agents"
+    try:
+        os.symlink(work / "unplugged" / "agents", where, target_is_directory=True)
+    except OSError:
+        pytest.skip("this system makes no symbolic link for this user")
+    set_agents_dir(str(where))
+    reason = f"The agents folder {where} is a link to a folder that isn't there."
+    fix = "Connect its drive, or name another in Settings, under Projects."
+    assert api.agents_dir() == api.AgentsDir(path=str(where), exists=False, reason=reason,
+                                             fix=fix)
+    refused_with(work, "scout", reason, fix)
+    assert os.path.islink(where)
+
+
+def test_the_read_of_the_agents_dir_waits_at_most_its_bound(agents, monkeypatch):
+    from moxi_projects import pagestat
+
+    held = threading.Event()
+    real = pagestat._what
+
+    def hangs(stat, path):
+        if path == agents:
+            held.wait(10)
+        return real(stat, path)
+
+    monkeypatch.setattr(pagestat, "_what", hangs)
+    try:
+        started = time.monotonic()
+        found = api.agents_dir()
+        waited = time.monotonic() - started
+    finally:
+        held.set()
+    assert found.reason == f"The agents folder {agents} can't be read now."
+    assert waited < pagestat.BOUND_S + 2.0, waited
+
+
 def test_an_agents_dir_that_doesnt_answer_is_refused(agents, work, monkeypatch):
     from moxi_projects import pagestat
 
@@ -244,10 +282,35 @@ def test_an_entry_of_the_agents_dir_in_another_case_is_refused_and_stays(
             os.symlink(os.path.join(agents, "nowhere"), entry)
         except OSError:
             pytest.skip("this system makes no symbolic link for this user")
+    # Only a folder can be added on the Projects page.
+    fix = ("Pick another name, or add that folder yourself on the Projects page."
+           if what == "empty folder" else "Pick another name.")
     refused_with(work, "scout", "The agents folder already holds SCOUT, and Moxi leaves what "
-                                "it didn't make alone.",
-                 "Pick another name, or add that folder yourself on the Projects page.")
+                                "it didn't make alone.", fix)
     assert os.path.lexists(entry)
+
+
+@pytest.mark.parametrize("what", ["folder", "file"])
+def test_an_entry_made_at_the_last_moment_is_refused_by_what_it_is(agents, work, monkeypatch,
+                                                                    what):
+    root = os.path.join(agents, "scout")
+    real = os.mkdir
+
+    def mkdir(path, *args, **kwargs):
+        if os.fspath(path) == root:
+            # Another process makes the name while the checks are done.
+            if what == "folder":
+                real(path, *args, **kwargs)
+            else:
+                Path(root).write_text("kept")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(agent_projects.os, "mkdir", mkdir)
+    with pytest.raises(Refused) as caught:
+        agent_projects.make_agent_project("scout")
+    assert caught.value.fix == ("Pick another name, or add that folder yourself on the "
+                                "Projects page." if what == "folder" else "Pick another name.")
+    assert os.path.lexists(root) and api.list_projects() == []
 
 
 def _mkdir_failing(monkeypatch, target: str, exc: OSError) -> None:

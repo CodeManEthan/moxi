@@ -5132,7 +5132,11 @@ with the agent's name in the agents folder, adds it to projects as a project of 
 `agent`, and saves the seat preset that starts there, in one press; when any of the three
 fails, none is left, and the form says what stays if something does. While the agents
 folder can't be used, the form offers the other two choices and says why, with `Open
-Settings`. The row reads `GET /api/agents` when it is placed, when the
+Settings`. The form waits at most 10 seconds for each of the two reads it makes as it
+opens, then goes on as if that read failed. A save has no time limit; while it is out the
+form says so. Cancel always closes the form and the save goes on: its outcome, with the
+agent's name, comes on the line under the row, and never changes a form opened after it.
+The row reads `GET /api/agents` when it is placed, when the
 page is shown again and on the `launches` topic, at most once in 5 seconds; on a launch
 log of 14,000 launches a read takes about 40 ms. The phone's Home has no Agents row.
 

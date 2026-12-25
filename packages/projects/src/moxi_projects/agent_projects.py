@@ -84,19 +84,37 @@ def _os_why(exc: OSError) -> str:
 
 # --- the agents folder ---------------------------------------------------------------------
 
+#: What `_what_at` answers for a link whose target isn't there, beside `pagestat`'s words.
+LINK_TO_NOTHING = "link-to-nothing"
+
+
+def _what_at(path: str) -> str | None:
+    """What is at `path`, by `pagestat`'s words, or `LINK_TO_NOTHING` for a link (a
+    junction on Windows included) to something that isn't there, such as a drive that
+    isn't connected."""
+    found = pagestat._what(os.stat, path)
+    if found == pagestat.MISSING and os.path.lexists(path):
+        return LINK_TO_NOTHING
+    return found
+
+
+#: The threads that ask the filesystem for `agents_dir()`, within `pagestat.BOUND_S`.
+_POOL = pagestat.Pool(ask=_what_at, name="moxi-projects-agents-dir")
+
+
 def agents_dir() -> AgentsDir:
     """Where a new agent's own folder would go now: the agents folder the setting names,
     whether it is there, and why it can't be used, if it can't. It asks the filesystem
-    through `pagestat.look`, so it answers within a quarter second on a mount that hangs.
-    Writes nothing; never raises a refusal."""
-    return _agents_dir(pagestat.look)
+    through a `pagestat.Pool` of its own, so it answers within a quarter second on a mount
+    that hangs. Writes nothing; never raises a refusal."""
+    return _agents_dir(_POOL.look)
 
 
 def _look_now(paths: list[str]) -> dict[str, str | None]:
-    """What is at each of `paths`, by `pagestat`'s words, asked now in this thread: an act
+    """What is at each of `paths`, by `_what_at`'s words, asked now in this thread: an act
     that makes a folder there waits on the filesystem in any case, and a `look` another
     act's `stat` of the same path is still out for reads None."""
-    return {path: pagestat._what(os.stat, path) for path in paths}
+    return {path: _what_at(path) for path in paths}
 
 
 def _agents_dir(look) -> AgentsDir:
@@ -122,6 +140,11 @@ def _agents_dir(look) -> AgentsDir:
         return AgentsDir(path=path, exists=False,
                          reason=f"The agents folder {path} is not a folder.",
                          fix=f"Name another in {_SETTINGS}.")
+    if here == LINK_TO_NOTHING:
+        return AgentsDir(path=path, exists=False,
+                         reason=f"The agents folder {path} is a link to a folder that isn't "
+                                "there.",
+                         fix=f"Connect its drive, or name another in {_SETTINGS}.")
     if here == pagestat.MISSING:
         above = found.get(parent)
         if above == pagestat.DIR and parent != path:
@@ -154,10 +177,13 @@ def _taken_by_project(key: str, owner: str) -> Refused:
     return Refused(f"The name {key} is taken by the project {owner}.", "Pick another name.")
 
 
-def _taken_by_entry(entry: str) -> Refused:
+def _taken_by_entry(entry: str, *, is_dir: bool) -> Refused:
+    """The refusal of a name the agents folder's `entry` holds; only a folder (a link to
+    one included) can be added on the Projects page."""
     return Refused(f"The agents folder already holds {entry}, and Moxi leaves what it "
                    "didn't make alone.",
-                   "Pick another name, or add that folder yourself on the Projects page.")
+                   "Pick another name, or add that folder yourself on the Projects page."
+                   if is_dir else "Pick another name.")
 
 
 def _not_made(path: str, exc: OSError) -> Refused:
@@ -219,7 +245,7 @@ def _check_free(key: str, root: str, agents: str, *, exists: bool) -> None:
                       f"{_SETTINGS}.") from exc
     for entry in sorted(entries):
         if entry.casefold() == key.casefold():
-            raise _taken_by_entry(entry)
+            raise _taken_by_entry(entry, is_dir=os.path.isdir(os.path.join(agents, entry)))
 
 
 def _rmdir(path: str) -> OSError | None:
@@ -273,7 +299,7 @@ def make_agent_project(key: str, *, from_page: bool = False) -> MadeProject:
         os.mkdir(root)
     except FileExistsError as exc:
         undo_agents_dir()
-        raise _taken_by_entry(key) from exc
+        raise _taken_by_entry(key, is_dir=os.path.isdir(root)) from exc
     except BaseException as exc:
         undo_agents_dir()
         if isinstance(exc, OSError):

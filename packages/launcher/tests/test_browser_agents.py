@@ -419,3 +419,98 @@ def test_the_keyboard_alone_gets_through_the_form(desk, ui_contexts, set_agents_
         page.keyboard.press("Enter")
     expect(agents.get_by_role("status")).to_contain_text("Saved keyed.")
     assert (where / "keyed").is_dir()
+
+
+def _held(page, route_path: str) -> list:
+    """The requests to `route_path` from now on, held unanswered until the test answers
+    them."""
+    held = []
+    page.route(f"**{route_path}", lambda route: held.append(route))
+    return held
+
+
+def _answered(held: list, data: dict) -> None:
+    """The one held request answered `data`."""
+    assert len(held) == 1, held
+    held[0].fulfill(status=200, content_type="application/json", body=json.dumps(data))
+
+
+def _save_held(desk, ui_contexts, set_agents_dir, name: str):
+    """A save of `name` with its own folder whose answer is held, then Cancel and a fresh
+    New agent form: the page, the row, the newer form and the held request."""
+    set_agents_dir(Path("agents"))
+    page, _ = _open(desk, ui_contexts)
+    agents, form = _new_form(page)
+    held = _held(page, NEW_AGENT)
+    form.get_by_label("Name").fill(name)
+    form.get_by_role("button", name="Save agent").click()
+    expect(form.locator("[data-saving]")).to_have_text(
+        f"Still saving {name}. Cancel closes this form, and the save goes on.")
+    expect(form.get_by_label("Name")).not_to_be_editable()
+    expect(form.get_by_role("button", name="Save agent")).to_be_disabled()
+    form.get_by_role("button", name="Cancel").click()
+    expect(form).to_have_count(0)
+    agents, newer = _new_form(page)
+    expect(newer.get_by_label("Name")).to_have_value("")
+    newer.get_by_label("Name").fill("newer")
+    return page, agents, newer, held
+
+
+def test_cancel_closes_a_form_whose_save_never_answers_and_a_late_save_is_told(
+        desk, ui_contexts, set_agents_dir):
+    page, agents, newer, held = _save_held(desk, ui_contexts, set_agents_dir, "held")
+    _answered(held, {"refused": None, "name": "held", "path": "/home/you/agents/held",
+                     "left": [], "warnings": []})
+    expect(agents.get_by_role("status")).to_have_text(
+        "Saved held. Its folder is /home/you/agents/held. Start it from its tile.")
+    # The newer form is as the user left it.
+    expect(newer.get_by_label("Name")).to_have_value("newer")
+    expect(newer.get_by_role("alert")).to_have_count(0)
+    expect(newer.get_by_role("button", name="Save agent")).to_be_enabled()
+    page.unroute(f"**{NEW_AGENT}")
+
+
+def test_a_late_refusal_is_told_with_the_name_and_leaves_a_newer_form_alone(
+        desk, ui_contexts, set_agents_dir):
+    page, agents, newer, held = _save_held(desk, ui_contexts, set_agents_dir, "late")
+    _answered(held, {"refused": {"code": "agent-not-made", "row": None,
+                                 "problem": "The name late is taken by the project Late.",
+                                 "hint": "Pick another name."},
+                     "name": "late", "path": None, "left": [], "warnings": []})
+    expect(agents.get_by_role("status")).to_have_text(
+        "late was not saved. The name late is taken by the project Late. Pick another name.")
+    expect(newer.get_by_label("Name")).to_have_value("newer")
+    expect(newer.get_by_role("alert")).to_have_count(0)
+    page.unroute(f"**{NEW_AGENT}")
+
+
+@pytest.mark.parametrize("read", ["/m/launcher/api/places", "/m/launcher/api/agents-dir"])
+def test_a_read_that_never_answers_counts_as_failed_past_its_limit_and_its_late_answer_is_dropped(
+        desk, ui_contexts, set_agents_dir, read):
+    where = set_agents_dir(Path("agents"))
+    page, _ = _open(desk, ui_contexts)
+    agents = _agents(page)
+    held = _held(page, read)
+    agents.evaluate("(row) => { row.readLimitMs = 300; }")
+    agents.get_by_role("button", name="New agent").click()
+    form = agents.get_by_role("form", name="New agent")
+    expect(form.get_by_role("button", name="Save agent")).to_be_enabled()
+    if read.endswith("places"):
+        # As when the read fails: its own folder, and no project to pick.
+        expect(form.get_by_label("Its own folder")).to_be_checked()
+        expect(form.get_by_label("In one of my projects")).to_have_count(0)
+        late = {"state": "up", "detail": None, "listed": [{"key": "proj-a", "root": "/x"}]}
+    else:
+        # As when the read fails: no folder of its own is offered.
+        expect(form.get_by_label("No set place")).to_be_checked()
+        expect(form.get_by_label("Its own folder")).to_have_count(0)
+        late = {"state": "up", "detail": None, "own_folder": True, "path": str(where),
+                "exists": True, "problem": None, "hint": None}
+    _answered(held, late)
+    page.wait_for_timeout(300)
+    if read.endswith("places"):
+        expect(form.get_by_label("In one of my projects")).to_have_count(0)
+    else:
+        expect(form.get_by_label("Its own folder")).to_have_count(0)
+        expect(form.get_by_label("No set place")).to_be_checked()
+    page.unroute(f"**{read}")

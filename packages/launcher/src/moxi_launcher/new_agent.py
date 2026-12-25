@@ -22,8 +22,10 @@ it is there, and why it can't be used now. It makes nothing.
 4. the seat preset, `{identity: name, project: name}`, saved new (`presets.save` with
    `create=True`) under the presets file's lock;
 5. when step 4 raises anything, an interrupt included, projects' `take_back` of what step 3
-   made, and the refusal with `left`, each sentence of what stays; an interrupt is raised
-   again after it.
+   made, and the refusal with `left`, each sentence of what stays, and then no hint; an
+   interrupt is raised again after it.
+
+A refusal's hint is a whole sentence, as the form shows it after the problem.
 
 The preset comes last because its write is one atomic replacement of the file: when it
 fails there is nothing of it to undo, and no code here takes a preset out. The project
@@ -172,7 +174,20 @@ def check_seat(found: presets.Presets, name: str,
         raise presets.Unsaved(problems)
 
 
+def _hint(hint: object) -> str:
+    """`hint` as the whole sentence the page shows after the problem."""
+    text = str(hint or "").strip()
+    return _sentence(text[:1].upper() + text[1:]) if text else ""
+
+
 def _answer(name: str, **answer: Any) -> dict[str, Any]:
+    """The answer for `name`. A refusal's hint is a whole sentence, and none while `left`
+    holds anything: the name is taken then, so a second try is refused, and `left` says
+    what to do."""
+    refused = answer.get("refused")
+    if refused is not None:
+        answer["refused"] = {**refused, "hint": "" if answer.get("left") else _hint(
+            refused.get("hint"))}
     return {"refused": None, "name": name, "path": None, "left": [], "warnings": [],
             **answer}
 

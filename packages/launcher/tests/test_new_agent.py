@@ -200,7 +200,7 @@ def test_a_preset_save_refused_takes_back_the_dir_and_the_project(
         "code": "busy", "row": None,
         "problem": "The agent's settings could not be saved: the presets file is locked by "
                    "another process.",
-        "hint": "try again in a moment"}
+        "hint": "Try again in a moment."}
     assert said["left"] == []
     assert os.listdir(agents) == [] and projects_api().list_projects() == []
     assert presets_bytes() == kept_presets
@@ -215,6 +215,8 @@ def test_a_preset_save_that_raises_takes_back_both_and_is_answered_as_unexpected
     said = make("scout")
     assert said["refused"]["code"] == "error"
     assert "RuntimeError" in said["refused"]["problem"]
+    assert said["refused"]["hint"] == ("Try again; if it fails the same way, read the page "
+                                       "server's log.")
     assert "disk on fire" not in str(said)
     assert os.listdir(agents) == [] and projects_api().list_projects() == []
     assert presets_bytes() == kept_presets
@@ -261,6 +263,8 @@ def test_what_the_take_back_leaves_comes_in_left(agents, monkeypatch):
     root = os.path.join(agents, "scout")
     assert said["left"] == [f"The folder {root} is still there: it isn't empty. Remove it "
                             "yourself if you don't need it."]
+    # A second try is refused while the folder stays, so no hint says to try again.
+    assert said["refused"]["hint"] == ""
     assert projects_api().list_projects() == []
     assert os.listdir(root) == ["notes.md"]
 

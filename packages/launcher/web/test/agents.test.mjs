@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  actOf, allLabel, NAME_ONLY, editable, filtered, firstWhere, fitting, folderProblem, helpersOf, markOf, nameProblem,
-  newAgentBody, newAgentOutcome, newAgentPost, ordered, parseAgents, parseAgentsDir, placeWords, projectChoices, rowReport,
-  stateWord, twinLines, WHERE_LABELS, whereChoices, whereLine, whereWords,
+  actOf, allLabel, bounded, NAME_ONLY, editable, filtered, firstWhere, fitting, folderProblem, helpersOf, lateWords, markOf,
+  nameProblem, newAgentBody, newAgentOutcome, newAgentPost, ordered, parseAgents, parseAgentsDir, placeWords, presetOutcome,
+  projectChoices, rowReport, savingWords, stateWord, twinLines, WHERE_LABELS, whereChoices, whereLine, whereWords,
 } from "../src/agents-model.ts";
 
 /** One agent as `/api/agents` sends it. */
@@ -249,4 +249,35 @@ test("a refusal says its problem, its hint and what stays; no answer says it isn
     words: "Saved scout. Its folder is /home/you/agents/scout. Start it from its tile. skipped helper, which won't load" });
   assert.equal(newAgentOutcome("scout", 200, { ...saved, warnings: [] }).words,
                "Saved scout. Its folder is /home/you/agents/scout. Start it from its tile.");
+});
+
+test("a preset's save says saved, refused or failed, and once its form is gone the words name the agent", () => {
+  const saved = presetOutcome("scout", 200, { refused: null });
+  assert.deepEqual(saved, { kind: "saved", words: "Saved scout. Start it from its tile." });
+  const refused = presetOutcome("scout", 200, { refused: { problem: "a seat named 'scout' already exists", hint: "pick another name" } });
+  assert.deepEqual(refused, { kind: "refused", words: "a seat named 'scout' already exists: pick another name" });
+  assert.deepEqual(presetOutcome("scout", 200, { refused: {} }), { kind: "refused", words: "The agent was not saved." });
+  for (const [status, data] of [[0, null], [502, { refused: null }], [200, null]]) {
+    assert.deepEqual(presetOutcome("scout", status, data), { kind: "failed", words: "The agent was not saved. Try again." });
+  }
+  assert.equal(lateWords("scout", saved), "Saved scout. Start it from its tile.");
+  assert.equal(lateWords("scout", refused), "scout was not saved. a seat named 'scout' already exists: pick another name");
+  assert.equal(lateWords("scout", presetOutcome("scout", 0, null)), "scout was not saved. Try again.");
+  const own = newAgentOutcome("scout", 200, { refused: { problem: "The name scout is taken by the project Scout.", hint: "Pick another name." },
+                                             left: [] });
+  assert.equal(lateWords("scout", own), "scout was not saved. The name scout is taken by the project Scout. Pick another name.");
+  const unknown = newAgentOutcome("scout", 0, null);
+  assert.equal(lateWords("scout", unknown), unknown.words);
+  assert.equal(savingWords("scout"), "Still saving scout. Cancel closes this form, and the save goes on.");
+});
+
+test("a bounded read gives its answer in time, and null when it fails or once its limit has passed", async () => {
+  assert.equal(await bounded(Promise.resolve("read"), 1_000), "read");
+  assert.equal(await bounded(Promise.reject(new Error("dropped")), 1_000), null);
+  let answer;
+  const late = new Promise((resolve) => { answer = resolve; });
+  const started = Date.now();
+  assert.equal(await bounded(late, 30), null);
+  assert.ok(Date.now() - started < 1_000);
+  answer("too late");
 });

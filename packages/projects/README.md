@@ -141,7 +141,9 @@ other modules' defaults and the kind's checks still apply.
 It is refused, and nothing is made, when the name can't be a folder's name on every
 system, when a project's key is the name in any case or its root is the folder, and when
 the agents folder already holds anything by that name in any case, an empty folder or a
-file included: Moxi leaves what it didn't make alone. A failure after the folder is made
+file included: Moxi leaves what it didn't make alone. An agents folder that is a link to a
+folder that isn't there, such as one on a drive that isn't connected, is refused too, and
+`agents_dir()` says so before anything is tried. A failure after the folder is made
 takes back what that press made; a folder with something in it is never removed.
 
 A page server stopped between the writes can leave the folder, or the folder and its

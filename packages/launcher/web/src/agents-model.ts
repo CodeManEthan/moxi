@@ -387,13 +387,15 @@ export function newAgentPost(name: string, where: Where, project: string | null)
   return { route: "api/preset", body: newAgentBody(name, where === "project" ? project : null) };
 }
 
-/** What a press on Save with `Its own folder` came to, from `/api/new-agent`'s status and
- * answer: saved, with the status's words; refused, with the alert's; or no answer, when it
- * isn't known whether the agent was saved. */
+/** What a press on Save came to, from the status and answer of `/api/new-agent` or
+ * `/api/preset`: saved, with the status's words; refused, with the alert's; no answer from
+ * `/api/new-agent`, when it isn't known whether the agent was saved; or a failed
+ * `/api/preset`, which saved nothing. */
 export type NewAgentOutcome =
   | { kind: "saved"; words: string }
   | { kind: "refused"; words: string }
-  | { kind: "unknown"; words: string };
+  | { kind: "unknown"; words: string }
+  | { kind: "failed"; words: string };
 
 function texts(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((one): one is string => text(one) !== null) : [];
@@ -410,6 +412,44 @@ export function newAgentOutcome(name: string, status: number, data: unknown): Ne
   }
   const path = text(data.path) ?? "";
   return { kind: "saved", words: [`Saved ${name}. Its folder is ${path}. Start it from its tile.`, ...texts(data.warnings)].join(" ") };
+}
+
+/** What `/api/preset` answered `status` and `data` for New agent's seat preset `name`. */
+export function presetOutcome(name: string, status: number, data: unknown): NewAgentOutcome {
+  if (status !== 200 || !isTable(data)) return { kind: "failed", words: "The agent was not saved. Try again." };
+  if (isTable(data.refused)) {
+    const words = [text(data.refused.problem), text(data.refused.hint)].filter((part) => part !== null);
+    return { kind: "refused", words: words.join(": ") || "The agent was not saved." };
+  }
+  return { kind: "saved", words: `Saved ${name}. Start it from its tile.` };
+}
+
+/** The words of `outcome` for the status line, once the form that saved `name` is closed:
+ * the agent's name is in them. */
+export function lateWords(name: string, outcome: NewAgentOutcome): string {
+  if (outcome.kind === "refused") return `${name} was not saved. ${outcome.words}`;
+  if (outcome.kind === "failed") return `${name} was not saved. Try again.`;
+  return outcome.words;
+}
+
+/** The form's line while its save of `name` is out. */
+export function savingWords(name: string): string {
+  return `Still saving ${name}. Cancel closes this form, and the save goes on.`;
+}
+
+/** `answer`'s value, or null when it fails or once `limitMs` has passed; a value that comes
+ * later is dropped. */
+export function bounded<T>(answer: Promise<T>, limitMs: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), limitMs);
+    answer.then((value) => {
+      clearTimeout(timer);
+      resolve(value);
+    }, () => {
+      clearTimeout(timer);
+      resolve(null);
+    });
+  });
 }
 
 /** A helper, a child preset, at All agents' foot. */

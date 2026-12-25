@@ -17,13 +17,18 @@
 //
 // New agent asks for a name and where it works, and says in plain words what that means.
 // It reads `/api/places` and `/api/agents-dir` as it opens, and offers the choices once both
-// have answered. While projects can make an agent its own folder and the agents folder can
+// have answered, each read waiting at most `READ_LIMIT_MS`: one that doesn't answer by then
+// counts as failed, and its later answer is dropped. While projects can make an agent its own folder and the agents folder can
 // be used, the choices are `Its own folder`, picked, and one of the user's projects when
 // there is one: `Its own folder` makes the folder, its project and the seat preset in one
 // press (`POST /api/new-agent`). Otherwise they are no set place and one of the user's
 // projects, with, while projects could make one, a line saying why the agents folder can't
 // be used and `Open Settings`. Every other choice saves a seat preset under the name
-// (`POST /api/preset`). Cancel waits for a save under way.
+// (`POST /api/preset`). A save has no time limit, since one the page gave up on may still
+// be made: while it is out the form says so, and its name and choices can't be changed.
+// Cancel always closes the form, and New agent always opens a fresh one; a save under way
+// goes on, and when the form that sent it is gone its outcome, with the agent's name,
+// comes on the status line, never in a form opened after it.
 //
 // It reads `/api/agents` on connect, when the document is shown again and on the topic
 // `launches`, at most once in `READ_MS`. It reports to Home only that a read failed; on the
@@ -35,9 +40,9 @@ import { repeat } from "lit/directives/repeat.js";
 import { api, gateway, navigate, setAddress, subscribe, times } from "/m/ui/client.js";
 
 import {
-  actOf, allLabel, editable, editOf, FILTERS, filtered, firstWhere, fitting, folderProblem, helpersOf, markOf, nameProblem,
-  newAgentOutcome, newAgentPost, ordered, parseAgents, parseAgentsDir, placeWords, projectChoices, rowReport, stateWord,
-  twinLines, WHERE_LABELS, whereChoices, whereLine,
+  actOf, allLabel, bounded, editable, editOf, FILTERS, filtered, firstWhere, fitting, folderProblem, helpersOf, lateWords,
+  markOf, nameProblem, newAgentOutcome, newAgentPost, ordered, parseAgents, parseAgentsDir, placeWords, presetOutcome,
+  projectChoices, rowReport, savingWords, stateWord, twinLines, WHERE_LABELS, whereChoices, whereLine,
 } from "./agents-model.ts";
 import type { Act, Agent, Agents, AgentsDir, Fact, Filter, Helper, ProjectChoice, Where } from "./agents-model.ts";
 import { go } from "./go.ts";
@@ -47,6 +52,8 @@ const TAG = "moxi-launcher-agents";
 const ALL_ADDRESS = "#agents";
 /** The least time between two reads of `/api/agents`. */
 const READ_MS = 5_000;
+/** How long New agent waits for each of `/api/places` and `/api/agents-dir`. */
+const READ_LIMIT_MS = 10_000;
 /** A tile's width and the gap between tiles, in px. */
 const TILE = 176;
 const GAP = 8;
@@ -170,6 +177,8 @@ export class LauncherAgents extends LitElement {
   placesRead = false;
   helpers: Helper[] = [];
   said = "";
+  /** How long New agent waits for each of its two reads, in ms. */
+  readLimitMs = READ_LIMIT_MS;
   #limit = PAGE;
   /** Which opening of New agent the reads under way belong to. */
   #opened = 0;
@@ -273,7 +282,6 @@ export class LauncherAgents extends LitElement {
   }
 
   #openNew(): void {
-    if (this.form?.saving) return;
     this.said = "";
     const opened = ++this.#opened;
     this.choices = null;
@@ -281,18 +289,13 @@ export class LauncherAgents extends LitElement {
     this.placesRead = false;
     this.form = { name: "", where: "none", project: null, saving: false, problem: null };
     const current = (): boolean => this.isConnected && opened === this.#opened;
-    void api("launcher", "api/places").then((answer) => {
+    void bounded(api("launcher", "api/places"), this.readLimitMs).then((answer) => {
       if (!current()) return;
-      this.choices = answer.status === 200 ? projectChoices(answer.data) : null;
+      this.choices = answer !== null && answer.status === 200 ? projectChoices(answer.data) : null;
       this.placesRead = true;
-    }, () => {
-      if (current()) this.placesRead = true;
     });
-    void api("launcher", "api/agents-dir").then((answer) => {
-      if (!current()) return;
-      this.#folderRead(answer.status === 200 ? parseAgentsDir(answer.data) : parseAgentsDir(null));
-    }, () => {
-      if (current()) this.#folderRead(parseAgentsDir(null));
+    void bounded(api("launcher", "api/agents-dir"), this.readLimitMs).then((answer) => {
+      if (current()) this.#folderRead(parseAgentsDir(answer !== null && answer.status === 200 ? answer.data : null));
     });
     void this.updateComplete.then(() => {
       (this.renderRoot as ShadowRoot).querySelector<HTMLInputElement>("form input[name=name]")?.focus();
@@ -315,39 +318,27 @@ export class LauncherAgents extends LitElement {
       return;
     }
     const name = form.name.trim();
+    const opened = this.#opened;
     this.form = { ...form, saving: true, problem: null };
     const post = newAgentPost(name, form.where, form.project);
     const answer = await api("launcher", post.route, post.body);
-    if (!this.isConnected || this.form === null) return;
-    if (form.where === "own") {
-      const outcome = newAgentOutcome(name, answer.status, answer.data);
-      if (outcome.kind === "saved") {
-        this.form = null;
-        this.said = outcome.words;
-      } else {
-        this.form = { ...this.form, saving: false, problem: outcome.words };
-      }
-      if (outcome.kind !== "refused") {
-        this.#last = 0;
-        void this.#read();
-      }
-      return;
+    if (!this.isConnected) return;
+    const outcome = form.where === "own" ? newAgentOutcome(name, answer.status, answer.data)
+      : presetOutcome(name, answer.status, answer.data);
+    // The form that sent it, still open; else it was closed, or a newer one opened.
+    const mine = this.form !== null && opened === this.#opened;
+    if (outcome.kind === "saved") {
+      if (mine) this.form = null;
+      this.said = outcome.words;
+    } else if (mine && this.form !== null) {
+      this.form = { ...this.form, saving: false, problem: outcome.words };
+    } else {
+      this.said = lateWords(name, outcome);
     }
-    const data = answer.data as { refused?: { problem?: string; hint?: string } | null } | null;
-    if (answer.status !== 200 || data === null || typeof data !== "object") {
-      this.form = { ...this.form, saving: false, problem: "The agent was not saved. Try again." };
-      return;
+    if (outcome.kind === "saved" || outcome.kind === "unknown") {
+      this.#last = 0;
+      void this.#read();
     }
-    const refused = data.refused;
-    if (refused) {
-      const words = [refused.problem, refused.hint].filter((part) => part).join(": ");
-      this.form = { ...this.form, saving: false, problem: words || "The agent was not saved." };
-      return;
-    }
-    this.form = null;
-    this.said = `Saved ${name}. Start it from its tile.`;
-    this.#last = 0;
-    void this.#read();
   }
 
   #press(event: MouseEvent, act: Act): void {
@@ -428,7 +419,7 @@ export class LauncherAgents extends LitElement {
     return html`<form aria-label="New agent" @submit=${(event: Event) => void this.#save(event)}>
       <h3>New agent</h3>
       <label class="field">Name <input type="text" name="name" .value=${form.name} autocomplete="off" spellcheck="false"
-        @input=${(event: Event) => set({ name: (event.target as HTMLInputElement).value })}></label>
+        ?readonly=${form.saving} @input=${(event: Event) => set({ name: (event.target as HTMLInputElement).value })}></label>
       ${offered.length > 0 ? html`<div class="where" role="radiogroup" aria-label="Where it works">
         ${offered.map((where) => html`<label><input type="radio" name="where" value=${where} .checked=${form.where === where}
           ?disabled=${form.saving} @change=${() => pick(where)}> ${WHERE_LABELS[where]}</label>`)}
@@ -441,8 +432,9 @@ export class LauncherAgents extends LitElement {
       ${problem === null ? nothing : html`<p class="quiet" data-folder>${problem} <a href="/m/ui/settings/projects"
         @click=${(event: MouseEvent) => this.#openSettings(event)}>Open Settings</a></p>`}
       ${form.problem === null ? nothing : html`<p class="problem" role="alert">${form.problem}</p>`}
+      ${form.saving ? html`<p class="quiet" data-saving>${savingWords(form.name.trim())}</p>` : nothing}
       <div class="bar"><button type="submit" class="bt go" ?disabled=${form.saving || !ready}>Save agent</button>
-        <button type="button" class="bt" ?disabled=${form.saving} @click=${() => { this.form = null; }}>Cancel</button></div>
+        <button type="button" class="bt" @click=${() => { this.form = null; }}>Cancel</button></div>
     </form>`;
   }
 
