@@ -46,6 +46,12 @@ the one passed, else the caller's (`current`); with neither it refuses (`TakeRef
 no file it takes the key's waiting handoff, and refuses when none waits. A file named
 without a key must be in the caller's handoff folder and be named for the caller's key; a
 file named with a key must be named for that key, wherever it is. A refusal writes nothing.
+
+**The line about the session.** A handoff may hold one line that says what the session was
+about, `About this session: <a sentence>` (`about_session`), which the skill asks for under
+the title. It counts in any case, after heading, list, quote or bold marks, and the marks
+that close it are no part of the text. The first such line counts. `listen_handoff.describe`
+hands it to sessions for the session that wrote the file.
 """
 
 from __future__ import annotations
@@ -81,6 +87,12 @@ def comms_name_env() -> str | None:
 #: What a key may be: it is part of a file name.
 _KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _DATE = r"(\d{4}-\d{2}-\d{2})"
+#: How much of a handoff is read for its line about the session, in bytes.
+ABOUT_READ_BYTES = 64 * 1024
+#: A line about the session: the marks before it, the bold marks closed before its colon,
+#: and its text.
+_ABOUT = re.compile(r"[ \t]*(?P<marks>(?:(?:[#>+*_-]|\d+[.)])[ \t]*)*)about this session"
+                    r"(?P<closed>[*_]*)[ \t]*:(?P<text>.*)", re.IGNORECASE | re.DOTALL)
 #: How many other seats' handoffs a start lists before it counts the rest.
 OTHERS_SHOWN = 5
 
@@ -383,11 +395,44 @@ def parse(path: str | Path, key: str) -> Handoff | None:
 def handoffs(where: str | Path, key: str) -> list[Handoff]:
     """The handoff files of `key` in folder `where`, newest first."""
     try:
-        entries = list(Path(where).iterdir())
+        named = [Path(where, name) for name in os.listdir(where) if key in name]
     except OSError:
         return []
-    found = [h for p in entries if (h := parse(p, key)) is not None and p.is_file()]
+    found = [h for p in named if (h := parse(p, key)) is not None and p.is_file()]
     return sorted(found, key=lambda h: h.order, reverse=True)
+
+
+def about_session(path: str | Path) -> str:
+    """The text of the handoff's line about its session (module doc), as it stands after
+    the colon; "" when the first `ABOUT_READ_BYTES` hold no such line. A line that goes on
+    past them is left out whole. Raises `OSError` for a file that can't be read."""
+    with open(path, "rb") as fh:
+        data = fh.read(ABOUT_READ_BYTES + 1)
+    if len(data) > ABOUT_READ_BYTES:
+        ends = (data.rfind(end, 0, ABOUT_READ_BYTES) for end in (b"\n", b"\r"))
+        data = data[:max(ends) + 1]
+    text = data.decode("utf-8-sig", errors="replace")
+    for line in text.replace("\r", "\n").split("\n"):
+        match = _ABOUT.fullmatch(line)
+        if match is not None:
+            return _unmarked(match)
+    return ""
+
+
+def _unmarked(match: re.Match[str]) -> str:
+    """The text of an `_ABOUT` match without the marks that close the line's heading and
+    its bold."""
+    marks, text = match["marks"], match["text"]
+    if "#" in marks:
+        open_text = text.rstrip().rstrip("#")
+        if not open_text or open_text[-1] in " \t":
+            text = open_text
+    bold = marks[len(marks.rstrip("*_")):][::-1]
+    if not bold or match["closed"]:
+        return text
+    if text.startswith(bold):
+        return text[len(bold):]
+    return text.rstrip().removesuffix(bold)
 
 
 def names_another_seat(conn, found: Handoff, key: str) -> bool:
@@ -773,6 +818,7 @@ def write_stop_stub(conn, row: LaunchRow, stop_end: Mapping[str, object]
 
 
 __all__ = [
+    "ABOUT_READ_BYTES",
     "Current",
     "HANDOFFS_DIR",
     "Handoff",
@@ -784,6 +830,7 @@ __all__ = [
     "STUB_STATE",
     "TakeRefused",
     "Taken",
+    "about_session",
     "check_key",
     "comms_name_env",
     "current",

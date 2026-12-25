@@ -1,9 +1,11 @@
-"""The look for a session's own handoff at a turn's end (`listen_handoff.describe`): whose
-seat it reads, which file counts as the session's, and each stop."""
+"""The line about a session, kept at a turn's end from the handoff it wrote
+(`listen_handoff.describe`): whose seat is read, which file counts as the session's, each
+stop, the line as the file holds it, and what sessions is handed."""
 
 from __future__ import annotations
 
 import os
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -33,6 +35,7 @@ class Event:
     harness: str = HARNESS
     cwd: str | None = None
     reason: str | None = None
+    reply_text: str | None = None
 
 
 @pytest.fixture(autouse=True)
@@ -44,7 +47,7 @@ def alone(monkeypatch):
     monkeypatch.setattr(listeners, "endpoint_parent", lambda: None)
     for name in ("_started", "_returned", "_looked_at"):
         monkeypatch.setattr(listen_handoff, name, {})
-    monkeypatch.setattr(listen_handoff, "_failure_logged", False)
+    monkeypatch.setattr(listen_handoff, "_fault_logged", False)
 
 
 @pytest.fixture
@@ -73,7 +76,7 @@ def write(key="lead", count=1, *, ago_s=0.0, date=DAY, text="where the work is\n
           handoff_dir=None):
     """A handoff of `key`, last written `ago_s` seconds ago."""
     path = (handoff_dir or handoffs.own_handoffs_dir()) / handoffs.file_name(key, date, count)
-    path.write_text(text, encoding="utf-8")
+    path.write_text(text, encoding="utf-8", newline="")
     written_s = time.time() - ago_s
     os.utime(path, (written_s, written_s))
     return path
@@ -305,10 +308,239 @@ def test_a_look_that_fails_raises_nothing_and_is_logged_once(conn, monkeypatch, 
     for _ in range(3):
         assert listen_handoff.describe(stamped("turn")) is None
     assert [r.getMessage() for r in caplog.records] == [
-        f"the look for a handoff of claude session {FIRST} failed: OSError"]
+        f"no line kept from the handoff of claude session {FIRST}: OSError"]
 
 
 def test_an_event_with_no_session_id_is_passed_over():
     for kind in ("ready", "turn", "gone"):
         assert listen_handoff.describe(stamped(kind, None, source="startup")) is None
     assert listen_handoff._started == {}
+
+
+# -- the line in the file ------------------------------------------------------------------
+
+LINE = "Moved the checkout form; tests pass."
+
+
+@pytest.mark.parametrize("line", [
+    f"About this session: {LINE}",
+    f"about THIS session:{LINE}",
+    f"  About this session : {LINE}  ",
+    f"# About this session: {LINE}",
+    f"## About this session: {LINE} ##",
+    f"- About this session: {LINE}",
+    f"* About this session: {LINE}",
+    f"1. About this session: {LINE}",
+    f"> About this session: {LINE}",
+    f"**About this session:** {LINE}",
+    f"**About this session**: {LINE}",
+    f"__About this session:__ {LINE}",
+    f"**About this session: {LINE}**",
+    f"> - **About this session:** {LINE}",
+    f"## **About this session: {LINE}** ##",
+])
+def test_the_line_is_found_after_any_marks_and_loses_the_ones_that_close(line):
+    path = write(text=f"# lead handoff\n{line}\n\nWhere the work is.\n")
+    assert handoffs.about_session(path).strip() == LINE
+
+
+@pytest.mark.parametrize("line, text", [
+    ("About this session: renamed `a_b` to **b**", "renamed `a_b` to **b**"),
+    ("**About this session:** renamed it to **b**", "renamed it to **b**"),
+    ("# About this session: ported it to C#", "ported it to C#"),
+    ("About this session: one: two", "one: two"),
+])
+def test_marks_that_belong_to_the_text_stay(line, text):
+    assert handoffs.about_session(write(text=line)).strip() == text
+
+
+@pytest.mark.parametrize("ending", ["\r\n", "\r", "\n"])
+def test_the_line_ends_at_any_systems_line_end(ending):
+    path = write()
+    path.write_bytes(ending.join(["\ufeff# lead", f"About this session: {LINE}", "More."])
+                     .encode("utf-8"))
+    assert handoffs.about_session(path) == f" {LINE}"
+
+
+def test_a_byte_order_mark_before_the_line_is_passed_over():
+    path = write()
+    path.write_bytes(f"\ufeffAbout this session: {LINE}".encode("utf-8"))
+    assert handoffs.about_session(path) == f" {LINE}"
+
+
+def test_the_first_such_line_counts():
+    path = write(text=f"About this session: {LINE}\nAbout this session: another\n")
+    assert handoffs.about_session(path) == f" {LINE}"
+
+
+@pytest.mark.parametrize("text", [
+    "", "# lead handoff\n\nWhere the work is.\n", "What I know about this session: much\n",
+    "About this session\nit went well\n", "About these sessions: many\n",
+])
+def test_a_handoff_without_the_line_gives_no_text(text):
+    assert handoffs.about_session(write(text=text)) == ""
+
+
+def test_only_the_start_of_a_long_handoff_is_read():
+    line = f"About this session: {LINE}\n"
+    room = handoffs.ABOUT_READ_BYTES - len(line)
+    assert handoffs.about_session(write(text="x" * (room - 1) + "\n" + line + "more")) \
+        == f" {LINE}"
+    cut_off = write(text="x" * room + "\n" + line + "more")
+    assert handoffs.about_session(cut_off) == ""
+    assert handoffs.about_session(write(text="About this session: " + "x" * 70000)) == ""
+
+
+def test_a_long_line_of_marks_is_passed_over_quickly():
+    text = "- " * 10000 + "\n" + " " * 20000 + "\n" + "1" * 20000 + "\n"
+    started = time.monotonic()
+    assert handoffs.about_session(write(text=text)) == ""
+    assert time.monotonic() - started < 5
+
+
+# -- what sessions is handed ---------------------------------------------------------------
+
+
+@pytest.fixture
+def saved(monkeypatch):
+    """sessions at `save_description`'s interface, as a stand-in that keeps the calls."""
+    calls = []
+
+    def save_description(harness, session_id, text):
+        calls.append((harness, session_id, text.strip()))
+        return calls.answer
+
+    calls = type("Calls", (list,), {"answer": True})()
+    stand_in(monkeypatch, state=modules.PRESENT, ok=True, reason="",
+             api=SimpleNamespace(save_description=save_description))
+    return calls
+
+
+def stand_in(monkeypatch, **found):
+    """`modules.load` finds `found` for sessions at the interface the row asks for."""
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, *, interface=None: (
+        SimpleNamespace(**found) if name == "sessions" and interface == 22
+        else real(name, interface=interface)))
+
+
+def about(text: str) -> str:
+    return f"# lead handoff\nAbout this session: {text}\n\nWhere the work is.\n"
+
+
+def test_sessions_keeps_the_line_for_the_session_that_wrote_the_handoff(conn):
+    api = modules.load("sessions", interface=listen_handoff.SESSIONS_INTERFACE).api
+    launched(conn)
+    write(ago_s=100, text=about(LINE))
+    assert listen_handoff.describe(stamped("turn")) is None
+    store.learn_session(conn, "r1", SECOND, "clear", at=at(50))
+    listen_handoff.describe(stamped("turn", SECOND))
+    keys = [(HARNESS, FIRST), (HARNESS, SECOND)]
+    assert api.descriptions(keys, timeout_s=30.0) == {(HARNESS, FIRST): LINE}
+
+
+def test_a_changed_line_replaces_the_one_before_it_at_the_next_turns_end(conn, saved):
+    launched(conn)
+    write(ago_s=100, text=about("one"))
+    listen_handoff.describe(stamped("turn"))
+    listen_handoff.describe(stamped("turn"))
+    write(ago_s=50, text=about("two"))
+    listen_handoff.describe(stamped("turn"))
+    listen_handoff.describe(stamped("gone"))
+    assert saved == [(HARNESS, FIRST, "one"), (HARNESS, FIRST, "two")]
+
+
+def test_a_session_by_hand_gives_its_line_too(saved):
+    heard(by_hand("ready", source="startup"), ago_s=50)
+    write("planner", ago_s=10, text=about(LINE))
+    listen_handoff.describe(by_hand("turn"))
+    assert saved == [(HARNESS, FIRST, LINE)]
+
+
+@pytest.mark.parametrize("text", ["# lead handoff\n\nWhere the work is.\n", about("  ")])
+def test_a_handoff_with_no_line_or_a_blank_one_never_reaches_sessions(conn, monkeypatch,
+                                                                      text):
+    launched(conn)
+    write(ago_s=10, text=text)
+    monkeypatch.setattr(modules, "load", lambda name, **_: pytest.fail(f"loaded {name}"))
+    listen_handoff.describe(stamped("turn"))
+
+
+def test_the_handoff_the_launcher_writes_for_a_stopped_session_has_no_line(tmp_path):
+    path = handoffs.write_pointer_handoff(tmp_path, "lead", FIRST, began_at=at(100),
+                                          stopped_at=at(10), sessions_installed=True)
+    assert handoffs.about_session(path) == ""
+
+
+@pytest.mark.parametrize("found, lines", [
+    ({"state": modules.ABSENT, "ok": False, "api": None, "reason": "not installed"}, []),
+    ({"state": modules.BROKEN, "ok": False, "api": None, "reason": "it offers 21"},
+     [f"no line kept from the handoff of claude session {FIRST}: it offers 21"]),
+])
+def test_without_sessions_or_with_an_older_one_nothing_is_kept_and_no_turn_fails(
+        conn, monkeypatch, caplog, found, lines):
+    launched(conn)
+    stand_in(monkeypatch, **found)
+    for ago_s in (30, 20, 10):
+        write(ago_s=ago_s, text=about(LINE))
+        assert listen_handoff.describe(stamped("turn")) is None
+    assert [r.getMessage() for r in caplog.records] == lines
+
+
+def test_a_line_sessions_does_not_keep_is_not_handed_over_again(conn, saved, caplog):
+    launched(conn)
+    saved.answer = False
+    write(ago_s=10, text=about(LINE))
+    listen_handoff.describe(stamped("turn"))
+    listen_handoff.describe(stamped("turn"))
+    assert saved == [(HARNESS, FIRST, LINE)]
+    assert caplog.records == []
+
+
+def test_a_fault_in_sessions_is_logged_without_the_text(conn, monkeypatch, caplog):
+    def save_description(harness, session_id, text):
+        raise RuntimeError(text)
+
+    launched(conn)
+    stand_in(monkeypatch, state=modules.PRESENT, ok=True, reason="",
+             api=SimpleNamespace(save_description=save_description))
+    write(ago_s=10, text=about(LINE))
+    assert listen_handoff.describe(stamped("turn")) is None
+    assert [r.getMessage() for r in caplog.records] == [
+        f"no line kept from the handoff of claude session {FIRST}: RuntimeError"]
+
+
+def test_a_slow_save_holds_up_neither_the_turn_nor_the_other_rows(conn, monkeypatch):
+    turns = pytest.importorskip("moxi_turns.listeners")
+    entered, release, order = threading.Event(), threading.Event(), []
+
+    def save_description(harness, session_id, text):
+        entered.set()
+        assert release.wait(30)
+        order.append(text.strip())
+        return True
+
+    launched(conn)
+    stand_in(monkeypatch, state=modules.PRESENT, ok=True, reason="",
+             api=SimpleNamespace(save_description=save_description))
+    rows = turns.Registry(listeners=tuple(
+        turns.Listener("launcher", frozenset(events), target)
+        for events, target, *_ in listeners.LISTENERS
+        if target.startswith("moxi_launcher.listen_handoff:")), order=("launcher",))
+    before = set(threading.enumerate())
+    try:
+        write(ago_s=100, text=about("one"))
+        assert turns.ask(rows, stamped("turn"), 30.0) is None
+        assert entered.wait(30)
+        # The turn's end has returned with the save still running. A stop and a start are
+        # answered beside it, and the next turn's end returns at once as well.
+        turns.ask(rows, stamped("stop"), 30.0)
+        assert listen_handoff.answer(stamped("start", source="startup")) is not None
+        write(ago_s=50, text=about("two"))
+        assert turns.ask(rows, stamped("turn"), 30.0) is None
+        assert order == []
+    finally:
+        release.set()
+        for thread in set(threading.enumerate()) - before:
+            thread.join(30)
+    assert order == ["one", "two"]

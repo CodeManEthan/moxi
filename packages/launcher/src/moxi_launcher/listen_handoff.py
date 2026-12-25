@@ -1,6 +1,6 @@
 """Three listeners on a session's hand-off: the handoff lines at a seat's start, the hold
-of a build job's run at its Stop until its hand-off file names a state, and the look, at a
-turn's end, for a handoff the session wrote.
+of a build job's run at its Stop until its hand-off file names a state, and the line about
+the session, kept at a turn's end from the handoff it wrote.
 
 **The handoff lines** (`answer`): at a seat's start, the handoff waiting for it, then the
 ones waiting for other seats in the same folder.
@@ -57,9 +57,14 @@ usage without its stop's hand-in (interface 11) holds nothing. Nothing is record
 Stop is held. A later turn's Stop is a new Stop and is held again while the file still
 names no state.
 
-**The session's own handoff** (`describe`): a `ready`, `turn` and `gone` row. At the end of
+**The line about the session** (`describe`): a `ready`, `turn` and `gone` row. At the end of
 each main-loop turn, and as the endpoint ends, it looks for a handoff this session wrote
-(`_new_handoff`). It answers nothing, and a fault costs one log line per endpoint.
+(`_new_handoff`), and hands the handoff's line about the session (`handoffs.about_session`)
+to sessions, which cleans, redacts and keeps it (`save_description`). A line that changed
+replaces the one before it; a handoff with no line, or a blank one, leaves the one kept.
+It answers nothing. Without sessions, or with one older than interface
+`SESSIONS_INTERFACE`, nothing is kept. A fault costs one log line per endpoint, which never
+holds the text.
 
 - **Whose seat.** For a launch, its row's own key (`handoffs.own_key_of_row`) and folder;
   for a session the launcher did not start, its comms name and its folder's. It stops for a
@@ -83,11 +88,13 @@ handoff is taken. Two sessions of one seat that run at the same time both count 
 writer of a handoff either writes.
 
 **What it costs.** turns waits for no `turn` row, and for a `gone` row no longer than its
-`listen.wait_ms`. A turn's end with no new handoff ends at the files' times: it reads the
-launch log, writes nothing to it, opens no handoff and imports no other module than
-comms and notes, for the key and the folder. A handoff looked at once is not looked at
-again until it is written again. One look runs at a time (`_looking`); a later turn's
-waits for it on its own thread.
+`listen.wait_ms`: a line still being redacted then is lost with the process. A turn's end
+with no new handoff ends at the files' times: it reads the launch log, writes nothing to
+it, opens no handoff and imports no other module than comms and notes, for the key and the
+folder. A handoff looked at once is not looked at again until it is written again, whether
+or not its line was kept. One look runs at a time (`_looking`), through the redaction,
+which can take some seconds; a later turn's waits for it on its own thread, with no store
+open, so two lines are kept in the order they were written.
 """
 
 from __future__ import annotations
@@ -107,6 +114,9 @@ SOURCES = ("startup", "resume", "clear")
 HOLD_TEXT = ("Write your hand-off to {path} before you stop: its first line is "
              "`state: left` (or `state: done`), then done, left and where.")
 
+#: sessions with `save_description`.
+SESSIONS_INTERFACE = 22
+
 #: One session, as an event names it: its harness and its session id.
 Session = tuple[str, str]
 
@@ -118,8 +128,8 @@ _returned: dict[Session, float] = {}
 _looked_at: dict[Session, tuple[tuple[str, int], ...]] = {}
 #: Held through one look at a turn's end.
 _looking = threading.Lock()
-#: Whether this endpoint has logged a look that failed.
-_failure_logged = False
+#: Whether this endpoint has logged why a line was not kept.
+_fault_logged = False
 
 
 def answer(event) -> str | None:
@@ -199,9 +209,9 @@ def start_skipped(env) -> bool:
 
 
 def describe(event) -> None:
-    """Remember when a session starts, resumes or is cleared, and look for the handoff it
-    wrote when a main-loop turn or the endpoint ends. Answers nothing and never raises."""
-    global _failure_logged
+    """Remember when a session starts, resumes or is cleared, and keep the line about it
+    from the handoff it wrote when a main-loop turn or the endpoint ends (module doc).
+    Answers nothing and never raises."""
     session_id = getattr(event, "session_id", None)
     if not session_id:
         return
@@ -211,12 +221,31 @@ def describe(event) -> None:
     elif event.event in ("turn", "gone"):
         try:
             with _looking:
-                _new_handoff(event, session)
+                found = _new_handoff(event, session)
+                if found is not None:
+                    _keep_line(session, handoffs.about_session(found.path))
         except Exception as exc:  # noqa: BLE001 - the agent's turn has no part in it
-            if not _failure_logged:
-                _failure_logged = True
-                log.warning("the look for a handoff of %s session %s failed: %s",
-                            *session, type(exc).__name__)
+            _log_fault(session, type(exc).__name__)
+
+
+def _keep_line(session: Session, text: str) -> None:
+    """Hand the line about `session` to sessions, where it is installed."""
+    if not text.strip():
+        return
+    from moxi import modules
+
+    found = modules.load("sessions", interface=SESSIONS_INTERFACE)
+    if found.ok and found.api is not None:
+        found.api.save_description(*session, text)
+    elif found.state != modules.ABSENT:
+        _log_fault(session, found.reason)
+
+
+def _log_fault(session: Session, why: str) -> None:
+    global _fault_logged
+    if not _fault_logged:
+        _fault_logged = True
+        log.warning("no line kept from the handoff of %s session %s: %s", *session, why)
 
 
 def _hear_ready(session: Session, source: str | None) -> None:
