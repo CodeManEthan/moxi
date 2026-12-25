@@ -97,7 +97,8 @@ Rounds = Callable[[str], "states.State | None"]
 def rounds_of(project: str, rounds_dir: Path) -> Rounds:
     """A `Rounds` reader of the rounds of `project`, whose rounds folder is
     `rounds_dir`: each round's log is read and folded the first time it is asked for,
-    and kept. A name of another project reads as None."""
+    and kept; inside `needs.reading()` the fold is the block's while the log is
+    unchanged (`needs.round_state`). A name of another project reads as None."""
     read: dict[str, states.State | None] = {}
 
     def round_state(name: str) -> states.State | None:
@@ -112,8 +113,11 @@ def _round_state(project: str, rounds_dir: Path, name: str) -> states.State | No
     owner, _slash, slug = name.partition("/")
     if owner != project or not folders.is_slug(slug):
         return None
+    # The needs module reads through the write path, which reaches this one: it is
+    # loaded when another round is first read.
+    from . import needs
     try:
-        return states.fold(log.read_round(log.round_log(rounds_dir / slug)))
+        return needs.round_state(log.round_log(rounds_dir / slug))
     except (NoLog, Unreadable):
         return None
 
