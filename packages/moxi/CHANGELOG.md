@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi.harnesses.config_dir`, new: the folder a harness reads your own files from, such as
+  skills, agents and rules. For OpenCode, Muse and Antigravity that is not the harness's
+  own folder. Antigravity's own folder, `~/.gemini/antigravity-cli`, is in the harness
+  table too, so `moxi.harnesses.own_dir` gives it. A test run that would write into your
+  own Muse or Antigravity config folder is refused, as for the other harnesses.
 - `moxi.units.differs`, new: each part of a module's unit that is not as Moxi wrote it,
   its files, drop-ins of the person's on Linux, and a pending reload, and whether a
   restart still loads it again. `moxi.units.put_back` takes `whole=True` to copy and
