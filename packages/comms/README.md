@@ -68,8 +68,8 @@ part of comms works:
   run `security unlock-keychain` in that SSH session, then try again.
 - **Windows.** The daemon and the `moxi comms` commands run. `moxi comms claude` starts a
   session, holds its name, replaces a lost adapter and ends with its console, but no mail
-  is delivered into the session yet: delivery goes through turns' Claude leg, which is
-  POSIX only. The Codex wrapper runs on Linux and macOS. It needs turns' Codex host, so on
+  is delivered into the session yet: delivery goes through turns' Claude endpoint, which
+  nothing starts on Windows yet. The Codex wrapper runs on Linux and macOS. It needs turns' Codex host, so on
   Windows it starts only with a moxi-turns whose README says that host runs there. Mail
   into a Codex session on Windows has not been seen working yet, and Codex's sandbox isn't
   proved to let the agent's shell reach comms' pipe (it was refused when checked over SSH).
@@ -234,7 +234,7 @@ mark, and that read clears the message's wait.
 | OpenCode adapter (`moxi-comms-opencode`) | experimental |
 | Cold-cache hold: a message to an agent whose prompt cache is cold waits for its next session start, /clear, compaction or turn, on any adapter and from any sender; a send comms cannot read the cache for is refused; checked on send and again by the daemon at delivery | experimental |
 | Windows: the daemon and the `moxi comms` commands, sending from your own terminal | supported |
-| Windows: delivery into Claude Code sessions | not yet: turns' Claude leg is POSIX only |
+| Windows: delivery into Claude Code sessions | not yet: nothing starts turns' Claude endpoint there |
 | Windows: the Codex wrapper | not yet: it needs a turns whose Codex host runs there, and mail into a session there is unproved |
 | Windows: the OpenCode wrapper | experimental: the window is checked with the real OpenCode, mail only with a stand-in |
 | macOS: the daemon, the `moxi comms` commands and Claude Code sessions | supported |

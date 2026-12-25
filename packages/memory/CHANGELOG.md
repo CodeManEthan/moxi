@@ -43,9 +43,8 @@
   written from the live file's values. Every key keeps its value, but for the ones memory's
   copy leaves out.
 - A snapshot's copy of memory's config leaves out `snapshot.exclude_notes`,
-  `snapshot.marker_files`, `snapshot.notes_dirs` and `snapshot.repo_dirs`, so an agent
-  in a seat no longer reads your hand-test folders, prompt files, notes folders or repos
-  with `moxi config memory show`. Only a cut reads them, from the live config.
+  `snapshot.marker_files`, `snapshot.notes_dirs` and `snapshot.repo_dirs`. Only a cut
+  reads them, from the live config.
 - memory's connector provider gives `startup` a `Recent sessions` section, keyed by the
   call's identifier, on a connector that offers interface 6: at most 4 lines from the
   session table, 2 of the identifier's own recent sessions and 2 of its project's, the
