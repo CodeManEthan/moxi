@@ -25,6 +25,12 @@ entries as they stand, and only a dropped or disabled item plans a remove. Per e
 - **Unrecorded**: absent: added. Equal to what loadout would write: `ok`, recorded as
   `prior`, the user's first, so loadout drops its record later and never removes it.
   Different: `blocked`; `--replace <kind>:<name>@<harness>` takes it over.
+- **One real file is one file**, whatever path leads to it. A record whose path leads to a
+  file its harness has in use now is that file's, and goes on under the path in use: two
+  account folders with links to one `CLAUDE.md` or `settings.json` share its records. What
+  loadout wrote for an account no longer in use is taken out of that account's file, unless
+  another account's folder reaches the file too: while the item is wanted, its entry and
+  record there stand.
 - **Shared**: two items that write one entry each keep a record, and the entry goes with
   its last record. Two items wanting different values under one key: the second is
   `blocked`, naming the first.
@@ -725,8 +731,9 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None) -> Run:
     table.setdefault("pi", None)
     records = [r for r in data.get("entries", []) if isinstance(r, dict)
                and r.get("kind") not in KEPT_ELSEWHERE]
-    records = opencode_rules.by_pattern(records)
+    records = opencode_rules.by_pattern(_in_use(records))
     want, carried = wanted(manifest, loadout_dir, table, run, records)
+    records, left = _apart(records, want)
     want = opencode_rules.strictest_first(want, records)
     _open_bash(run, want, records)
     claims = {} if claims is None else claims
@@ -798,8 +805,77 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None) -> Run:
                 claimed=_claimed(claims, (kind, name), r.get("harness")), want=want,
             )
         )
+    run.actions += [Action(None, r, "stand") for r in left]
     _check_order(run, Scope() if scope is None else scope)
     return run
+
+
+def _in_use(records: list) -> list:
+    """`records` with one path for each real file: the one the harness has in use now, else
+    the first record's. Of two records that so become one entry's, the one that says
+    loadout wrote it (not `prior`) stays, else the one that needed no change."""
+    from moxi.accounts import path_key
+
+    paths: dict[tuple, str] = {}
+    for harness in {r.get("harness") for r in records} & set(hz.HARNESSES):
+        for file in hz.entry_files(harness):
+            paths[harness, path_key(file)] = str(file)
+    out, moved = [], []
+    for r in records:
+        file = r.get("file") or ""
+        path = paths.setdefault((r.get("harness"), path_key(file)), file) if file else file
+        if path == file:
+            out.append(r)
+        else:
+            moved.append({**r, "file": path})
+    for r in moved:
+        twin = next((i for i, x in enumerate(out) if all(
+            x.get(k) == r.get(k) for k in ("item", "harness", "file", "kind", "key"))), None)
+        if twin is None:
+            out.append(r)
+        elif out[twin].get("prior") and not r.get("prior"):
+            out[twin] = r
+    return out
+
+
+def _apart(records: list, want: list[Entry]) -> tuple[list, list]:
+    """`records`, and apart from them those of an account no longer in use whose item is
+    still wanted and whose file another account's folder reaches: cleaning up after the one
+    would take the entry from the other."""
+    wants = {(e.item, e.harness) for e in want}
+    out, left = [], []
+    for r in records:
+        apart = (r.get("item"), r.get("harness")) in wants and _reached(r)
+        (left if apart else out).append(r)
+    return out, left
+
+
+def _reached(record: dict) -> bool:
+    """Whether the file `record` names, not one in use now, is also a file of an account
+    other than the one it was written for: one the core lists (`moxi.accounts`), or the
+    harness's own folder. True when the accounts can't be read, so the file is left."""
+    from moxi import accounts, harnesses
+    from moxi.config import ConfigError
+
+    harness, file = record["harness"], record.get("file") or ""
+    if not file or file in map(str, hz.entry_files(harness)):
+        return False
+    own_dir_env = harnesses.built_in()[harness].own_dir_env
+    try:
+        moves = [{own_dir_env: None}, *map(accounts.env_for, accounts.listed(harness))]
+        files = [f for move in moves for f in hz.entry_files(harness, {
+            k: v for k, v in {**os.environ, **move}.items() if v is not None})]
+    except (ConfigError, LookupError, OSError):
+        return True
+    return any(accounts.path_key(f) == accounts.path_key(file)
+               and accounts.path_key(_account_dir(f)) != accounts.path_key(_account_dir(file))
+               for f in files)
+
+
+def _account_dir(file: str | os.PathLike) -> Path:
+    """The folder of the account `file` is in: Codex's rules file is one folder down."""
+    path = Path(file)
+    return path.parents[1] if path.name == hz.rules_file().name else path.parent
 
 
 def _check_shape(run: Run, where: Entry | dict) -> None:

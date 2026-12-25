@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fixed: with two Claude (or Codex) account folders whose `CLAUDE.md` or settings file is a
+  link to one file, an install under the other account took loadout's global text, hooks and
+  permission rules out of that file, and removed a `CLAUDE.md` left empty. loadout now
+  treats one file as one file whichever account folder leads to it, and leaves a file
+  another account's folder still reaches when it cleans up after an account you no longer
+  use.
 - Fixed: in OpenCode, which obeys the last rule that matches, an allow or ask could undo a
   deny written before it. loadout now places its rules so that the stricter of two rules
   for one command holds, yours or another item's; your own entries keep their order. Rules
