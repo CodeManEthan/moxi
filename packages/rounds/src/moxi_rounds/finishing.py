@@ -133,6 +133,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from moxi import exit as exits
+from moxi import git as core_git
 from moxi import proc
 
 from . import (builds, checking, ci_refs, cut_notices, finish_actions, finish_gates,
@@ -141,7 +142,7 @@ from . import (builds, checking, ci_refs, cut_notices, finish_actions, finish_ga
 from . import settings as own
 from . import state as states
 from .errors import Locked, RoundsError, Refused, UnfencedTest, Unmet
-from .gitreads import Git, GitError, git_env
+from .gitreads import Git, GitError
 
 #: The event of one finish action's result, of a whole finish done, and of one thing a
 #: finish left behind.
@@ -268,8 +269,8 @@ def _start_next(name: str, stage: str, written: write.Written, *, by: str, setti
                 env) -> tuple:
     """Run the driver after a finish that appended `finish.done`: the self-start, then
     the driver's rows for each round it read (`driving.after_finish`). The finish stands
-    whatever happens here: what fails is left to the next pass of the round notice timer
-    and the driver's sweep."""
+    whatever happens here: what fails is said on stderr, as the driver, and left to the
+    next pass of the round notice timer and the driver's sweep."""
     if not written.events:
         return ()
     from . import driving
@@ -279,7 +280,10 @@ def _start_next(name: str, stage: str, written: write.Written, *, by: str, setti
                                           env=env))
     except UnfencedTest:
         raise
-    except Exception:  # the notice timer's next pass starts what this one did not
+    except Exception as exc:  # the notice timer's next pass starts what this one did not
+        driving._say(f"{name} {stage}: the driver did not run after the finish "
+                     f"({type(exc).__name__}: {driving._words(exc)}); the notice "
+                     "timer's next pass takes it up")
         return ()
 
 
@@ -979,11 +983,12 @@ def _push(root: Path, build: builds.Build, tip: str, action: Mapping, *,
     remote = str(action["remote"])
     ref = (f"{landing}:refs/heads/{build.target}" if landing is not None
            else f"{tip}:refs/heads/{build.branch}")
-    done = _remote_git(root, "push", remote, ref)
-    said = (f"{done.said}; {checking.by_hand(root, ['git', 'push', remote, ref])}"
-            if done.ran_out else done.said)
-    if done.code == 0 or landing is None:
-        return Action(action["id"], own.PUSH, OK if done.code == 0 else FAILED,
+    answer = gitreads.remote(root, "push", remote, ref, timeout_s=PUSH_TIMEOUT_S)
+    said = gitreads.told(answer, "push")
+    if answer.state == core_git.TIMED_OUT:
+        said = f"{said}; {checking.by_hand(root, ['git', 'push', remote, ref])}"
+    if answer.ok or landing is None:
+        return Action(action["id"], own.PUSH, OK if answer.ok else FAILED,
                       output=said)
     there = _remote_holds(root, remote, build.target, landing)
     if there is None:
@@ -991,31 +996,6 @@ def _push(root: Path, build: builds.Build, tip: str, action: Mapping, *,
     return Action(action["id"], own.PUSH, OK,
                   output=f"{remote}'s {build.target} is at {there[:12]}, which holds "
                          f"{landing[:12]} already: nothing was pushed")
-
-
-@dataclass(frozen=True)
-class _Said:
-    code: int
-    said: str
-    ran_out: bool = False
-
-
-def _remote_git(root: Path, *args: str) -> _Said:
-    """Run a git command that reaches a remote, in the repo's root, for at most
-    `PUSH_TIMEOUT_S`: its exit code, 1 for a git that gave no answer or could not run,
-    and what it printed."""
-    argv = ["git", "-C", str(root), *args]
-    try:
-        done = proc.run(argv, timeout_s=PUSH_TIMEOUT_S, env=gitreads.git_env(),
-                        stdin_data="")
-    except subprocess.TimeoutExpired:
-        return _Said(1, f"git {args[0]} gave no answer in {PUSH_TIMEOUT_S:g} seconds",
-                     ran_out=True)
-    except OSError as exc:
-        return _Said(1, f"git could not run: {exc}")
-    said = "\n".join(part.strip() for part in (done.stdout or "", done.stderr or "")
-                     if part.strip())
-    return _Said(done.returncode, said)
 
 
 def _remote_holds(root: Path, remote: str, target: str, landing: str) -> str | None:
@@ -1026,17 +1006,17 @@ def _remote_holds(root: Path, remote: str, target: str, landing: str) -> str | N
     `refs/remotes/<remote>/<target>` from it, as a push that succeeds does; it changes
     no other ref."""
     ref = f"refs/heads/{target}"
-    listed = _remote_git(root, "ls-remote", remote, ref)
-    heads = [line.split()[0] for line in listed.said.splitlines()
-             if listed.code == 0 and line.split()[1:] == [ref]]
+    listed = gitreads.remote(root, "ls-remote", remote, ref, timeout_s=PUSH_TIMEOUT_S)
+    heads = [line.split()[0] for line in listed.shown.splitlines()
+             if listed.ok and line.split()[1:] == [ref]]
     if len(heads) != 1 or not gitreads.is_id(heads[0]):
         return None
     head = heads[0]
     git = Git(root)
     try:
         if not git.present([head]):
-            _remote_git(root, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
-                        remote, ref)
+            gitreads.remote(root, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
+                            remote, ref, timeout_s=PUSH_TIMEOUT_S)
             if not git.present([head]):
                 return None
         return head if git.is_ancestor(landing, head) else None
@@ -1187,19 +1167,9 @@ class MergeGit(Git):
 
     def merge(self, tip: str, message: str) -> tuple[int, str]:
         """Merge the commit `tip` with a merge commit whose message is `message`: the
-        exit code and what git printed."""
-        argv = ["git", "-C", str(self.root), "merge", "--no-ff", "--no-edit", "-m",
-                message, tip]
-        try:
-            done = proc.run(argv, timeout_s=MERGE_TIMEOUT_S, env=git_env(),
-                            stdin_data="")
-        except subprocess.TimeoutExpired:
-            return 124, f"the merge gave no answer in {MERGE_TIMEOUT_S:g} seconds"
-        except OSError as exc:
-            raise GitError(argv, f"could not run: {exc}") from None
-        said = "\n".join(part.strip() for part in (done.stdout or "", done.stderr or "")
-                         if part.strip())
-        return done.returncode, said
+        exit code and what git printed, or 124 for one that ran past its time limit."""
+        return gitreads.make_commit(self.root, "the merge", "merge", "--no-ff", "--no-edit",
+                                    "-m", message, tip, timeout_s=MERGE_TIMEOUT_S)
 
 
 __all__ = ["ACTION", "DONE", "QUESTION", "KEPT", "KEEP_BRANCH", "OK", "FAILED", "FOUND", "STARTED",

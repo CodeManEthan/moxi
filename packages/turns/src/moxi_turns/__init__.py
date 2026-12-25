@@ -78,12 +78,13 @@ out of the harness. This package is turns' whole public API, the announcement's
     names = turns.mcp_server_names(harness, *, cwd, env)
                               # {server name: module}: each MCP server a launch of harness
                               # registers through the additions; asks as the doctor does
-    p = turns.start_plan(harness, env=None, *, kept_chars=None)
+    p = turns.start_plan(harness, env=None, *, kept_chars=None, off=())
                               # StartPlan(harness, total, limit, ceiling, entries,
                               # skipped): the start list as a session would get it, each
                               # StartEntry(name, kind, share, size, kept_chars) with its
                               # nominal share, kept_chars {entry: length} of the kept
                               # text its caller says an entry answers taken off first;
+                              # the entries `off` names take no share and are skipped;
                               # runs no listener
     turns.KeptText(text)      # a start row's answer the start keeps whole: its length
                               # comes off the total first, cut only when kept texts
@@ -215,6 +216,10 @@ out of the harness. This package is turns' whole public API, the announcement's
     turns.glob_links(paths, *, untouched=())   # ShellPaths: where the patterns of paths
                               # lead through a symbolic link there now, within fixed limits;
                               # nothing under a folder of untouched is opened or stated
+    turns.START_TEXT_OFF_ENV  # the variable a launcher stamps with the start-list entries
+                              # whose text the session goes without, a JSON list
+    turns.start_text_off(env)    # those names as a frozenset; empty with no stamp or an
+                              # unreadable one
     turns.OLD_CODE_LINE_ENV   # the variable a launcher stamps with the line turns gives
                               # the session's main agent once its process holds old code
 
@@ -290,8 +295,8 @@ _WHERE = {
     **dict.fromkeys(("codex_rate_limits", "CodexLimits"), "codex_appserver"),
     "FORK_OF_ENV": "fork_context",
     "OLD_CODE_LINE_ENV": "old_code",
-    **dict.fromkeys(("start_plan", "StartPlan", "StartEntry", "SMALLEST_START_CHARS"),
-                    "listeners"),
+    **dict.fromkeys(("start_plan", "StartPlan", "StartEntry", "SMALLEST_START_CHARS",
+                     "START_TEXT_OFF_ENV", "start_text_off"), "listeners"),
     "grok_points": "grok_user",
     "opencode": "opencode",     # a host's namespace (`turns.opencode.launch`): the module
     "opencode_host_available": "opencode_host",
@@ -345,6 +350,8 @@ __all__ = [
     "pi_leg_available",
     "codex_rate_limits", "CodexLimits", "start_plan", "StartPlan", "StartEntry",
     "SMALLEST_START_CHARS",
+    "START_TEXT_OFF_ENV",
+    "start_text_off",
     "launch_additions", "mcp_server_names", "LaunchAdditions", "Contribution",
     "AdditionsRequest", "McpServer", "Session", "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError",
     *_RESULT_EXPORTS,

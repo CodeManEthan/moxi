@@ -4,7 +4,10 @@ import test from "node:test";
 
 import { timesFor } from "../../../ui/web/src/times.ts";
 
-import { listView, NO_FILTERS, queryOf, refresh, runningGroup, runningRowView } from "../src/list.ts";
+import { setHarnessNames } from "../src/harness-names.ts";
+import {
+  listView, NO_FILTERS, queryOf, refresh, RUNNING_WORD, runningGroup, runningRowView, YOU_SAID,
+} from "../src/list.ts";
 import {
   canResume, caseOf, countedKinds, factOf, leadOf, ordered, parseRunning, pastPath, runningKey, runningRead, WAITED_KINDS,
   whereText,
@@ -76,7 +79,7 @@ test("a running row is named and worded as Home's running rows: where, the fact,
   assert.equal(loud.where, "slot 3 · atlas-api");
   assert.deepEqual([loud.fact, loud.factHeavy, loud.lead, loud.leadHeavy], ["goes cold at 19:52", true, "waiting on 2 agents", true]);
   assert.deepEqual([loud.time, loud.saidBy, loud.rest], ["18:52", null, "Done. I changed three files."]);
-  assert.deepEqual([loud.key, loud.route, loud.act, loud.note], ["claude/s-b", "claude/s-b", "Open", null]);
+  assert.deepEqual([loud.key, loud.route, loud.opens, loud.note], ["claude/s-b", "claude/s-b", true, null]);
 
   const quiet = (fields) => runningRowView(parseRunning(running([entry("a", fields)])).sessions[0], state,
                                            { times: UTC });
@@ -86,16 +89,70 @@ test("a running row is named and worded as Home's running rows: where, the fact,
   assert.deepEqual([terminal.where, terminal.fact, terminal.factHeavy, terminal.lead], ["terminal · reviewer-home", "cold", false, null]);
   assert.deepEqual([terminal.time, terminal.saidBy, terminal.rest], ["17:20", "you", "Run the suite."]);
   const launched = quiet({ activity: null, session_id: null, cache: null });
-  assert.deepEqual([launched.time, launched.rest, launched.fact, launched.act, launched.route], ["12:45", "launched", null, null, null]);
+  assert.deepEqual([launched.time, launched.rest, launched.fact, launched.opens, launched.route], ["12:45", "launched", null, false, null]);
   assert.equal(launched.key, "launch/a");
   assert.equal(quiet({ waits: { kind: "subagents", count: 1 }, covered: true }).fact, "kept warm while 1 subagent runs");
   assert.equal(quiet({ cache: { state: "warm", until: iso("20:08"), estimated: true } }).fact, "warm until 20:08, est.");
 });
 
+test("a running row's State: its lead heavy as the need, launched before a message, else running", () => {
+  const state = stateOf(listAnswer([], []));
+  const view = (one) => runningRowView(parseRunning(running([one])).sessions[0], state, { times: UTC });
+  assert.equal(RUNNING_WORD, "running");
+  assert.deepEqual(view(entry("a")).state, { mark: "running", words: "running", heavy: false, more: null });
+  assert.deepEqual(view(entry("a", { activity: null })).state, { mark: "running", words: "launched", heavy: false, more: null });
+  assert.deepEqual(view(uncovered("b")).state, { mark: "running", words: "waiting on 2 agents", heavy: true, more: null });
+  assert.equal(view(entry("a")).working, false);
+});
+
+test("a launch with no session id can't open, so its State cell carries its own text", () => {
+  const state = stateOf(listAnswer([], []));
+  const view = (one) => runningRowView(parseRunning(running([one])).sessions[0], state, { times: UTC });
+  const agents = view(entry("a", { session_id: null }));
+  assert.deepEqual([agents.opens, agents.state.more], [false, "Done. I changed three files."]);
+  const typedIn = view(entry("a", { session_id: null, activity: { at: iso("18:52"), by: "you", text: "Run  the suite." } }));
+  assert.deepEqual([typedIn.state.words, typedIn.state.more], ["running", `${YOU_SAID} Run the suite.`]);
+  assert.equal(view(entry("a", { session_id: null, activity: null })).state.more, null);
+  // A row that opens shows its text when opened, not in its State cell.
+  assert.equal(view(entry("a")).state.more, null);
+});
+
+test("a running row's Harness cell names the harness and the model launcher says it runs at", () => {
+  const state = stateOf(listAnswer([], []));
+  const view = (one) => runningRowView(parseRunning(running([one])).sessions[0], state, { times: UTC });
+  setHarnessNames({ claude: "Claude Code" });
+  const named = view(entry("a", { model: "claude-sonnet-5-6", effort: "high" }));
+  assert.deepEqual([named.harnessName, named.model], ["Claude Code", "claude-sonnet-5-6"]);
+  assert.deepEqual([view(entry("a")).harnessName, view(entry("a")).model], ["Claude Code", null]);
+});
+
+test("a running row's own message is its activity's, the agent's or the one typed", () => {
+  const state = stateOf(listAnswer([], []));
+  const view = (one) => runningRowView(parseRunning(running([one])).sessions[0], state, { times: UTC });
+  assert.deepEqual(view(entry("a")).said, { you: false, text: "Done. I changed three files.", at: at("18:52") });
+  assert.deepEqual(view(entry("a", { activity: { at: iso("17:20"), by: "you", text: "Run  the\nsuite." } })).said,
+                   { you: true, text: "Run the suite.", at: at("17:20") });
+  assert.equal(view(entry("a", { activity: null })).said, null);
+});
+
+test("a running row's problem line holds comms' held mail; a launch with no session has none", () => {
+  const state = stateOf(listAnswer([], []));
+  const held = (session) => (session === "s-a" ? "1 held" : null);
+  const [a, b] = listView(state, { launcher: true, running: up([entry("a"), entry("b", { session_id: null })]), times: UTC, held })
+    .running.rows;
+  assert.deepEqual([a.note, b.note], ["1 held", null]);
+});
+
+test("the header counts the running rows before the list", () => {
+  const answer = listAnswer([row("hand", at("18:50"))], []);
+  const view = listView(stateOf(answer), { launcher: true, running: up([entry("a"), uncovered("b")]), times: UTC });
+  assert.deepEqual(view.summary.map((part) => [part.key, part.text]), [["running", "2 running"], ["count", "1 session"]]);
+});
+
 test("a running session shows in the running group only, and the rest keep their groups", () => {
   const answer = listAnswer([row("s-a", at("19:00")), row("hand", at("18:50"))], [row("s-b", at("15:00")), row("old", at("09:00"))]);
   const view = listView(stateOf(answer), { launcher: true, running: up([entry("a"), uncovered("b"), entry("c")]), times: UTC });
-  assert.equal(view.running.label, "3 running");
+  assert.deepEqual([view.running.label, view.running.count, view.running.note], ["Running", 3, "launched by Moxi"]);
   assert.deepEqual(view.running.rows.map((one) => one.request), ["b", "a", "c"]);
   assert.deepEqual(view.groups.map((group) => [group.key, group.rows.map((one) => one.session)]),
                    [["recent", ["hand"]], [TODAY, ["old"]]]);
@@ -121,7 +178,8 @@ test("nothing running draws no group; a failed read says why; a filter keeps the
   assert.equal(view.running, null);
   assert.deepEqual(view.groups.map((group) => group.key), ["recent", TODAY]);
   assert.deepEqual(runningGroup(state, runningRead({ status: 0, data: null }), { times: UTC }).group,
-                   { label: "Running", rows: [], line: "Moxi couldn't read the running sessions", reason: "no answer from the shell" });
+                   { label: "Running", count: 0, note: "launched by Moxi", rows: [], line: "Moxi couldn't read the running sessions",
+                     reason: "no answer from the shell" });
   const filtered = stateOf(listAnswer([row("s-a", at("19:00"))], []), { ...NO_FILTERS, harness: "claude" });
   const kept = runningGroup(filtered, up([entry("a"), entry("z")]), { times: UTC });
   assert.deepEqual(kept.group.rows.map((one) => one.request), ["a"]);
@@ -137,7 +195,7 @@ test("with no session on the machine, the empty state stands unless a launch run
   assert.equal(none.empty.line, "No sessions yet.");
   const one = listView(empty, { launcher: true, running: up([entry("a", { session_id: null })]), times: UTC });
   assert.equal(one.empty, null);
-  assert.equal(one.running.label, "1 running");
+  assert.deepEqual([one.running.label, one.running.count], ["Running", 1]);
 });
 
 test("the words are launcher's own, where its source sits beside sessions'", async () => {

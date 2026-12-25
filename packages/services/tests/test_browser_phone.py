@@ -218,7 +218,8 @@ def test_with_the_phones_acts_off_no_row_offers_an_act_open_or_command(gw, phone
     panel = services_on(phone)
     for ident in (WEB, BACKUP, SLOTS, CACHE):
         expect(row(panel, ident)).to_be_visible()
-    expect(panel.locator("button")).to_have_count(0)
+    expect(panel.locator("button:visible")).to_have_count(0)
+    expect(panel.locator("moxi-ui-row[toggles]")).to_have_count(0)
     expect(panel.locator('[data-part="panel"]')).to_have_count(0)
     expect(panel).not_to_contain_text(COMMAND)
     expect(panel.locator('[data-line="desk"]')).to_have_count(0)

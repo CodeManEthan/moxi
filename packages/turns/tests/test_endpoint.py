@@ -747,3 +747,32 @@ def test_a_command_the_harness_never_settles_expires_and_frees_the_slot(
     late = ep.command("exit", timeout=None)
     assert isinstance(late, turns.Failed) and late.reason.startswith("expired")
     assert time.monotonic() - t0 < 2
+
+
+def _turns_settings(text: str = ""):
+    from moxi import config as moxi_config
+    from moxi_turns import config as turns_config
+
+    return moxi_config.check_text(turns_config.MODULE, turns_config.schema(), text)
+
+
+@pytest.mark.parametrize("platform, text, want", [
+    ("win32", "", 6.0),
+    ("win32", "[listen]\nwait_ms = 2000\n", 2.0),
+    ("win32", "[listen]\nwait_ms = 1500\n", 1.5),
+    ("win32", "[listen]\nwait_ms = 9000\n", 9.0),
+    ("linux", "", 2.0),
+    ("darwin", "", 2.0),
+    ("linux", "[listen]\nwait_ms = 9000\n", 9.0),
+])
+def test_the_first_start_text_waits_6_s_on_windows_unless_listen_wait_ms_is_set(
+        monkeypatch, platform, text, want):
+    monkeypatch.setattr(endpoint_mod, "sys", SimpleNamespace(platform=platform))
+    assert endpoint_mod.first_ready_wait_s(_turns_settings(text)) == want
+
+
+def test_an_endpoint_reads_its_first_start_text_bound_from_its_settings(make_endpoint,
+                                                                        turns_env):
+    write_config(turns_env, "[listen]\nwait_ms = 1500\n")
+    ep, _ = make_endpoint()
+    assert ep.listen_wait_s == 1.5 and ep.first_ready_wait_s == 1.5

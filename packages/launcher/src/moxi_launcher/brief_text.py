@@ -11,12 +11,11 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from moxi import mentions
+from moxi import git, mentions
 
 
 @dataclass(frozen=True)
@@ -55,28 +54,14 @@ class GitTree:
         return "dir" if name in self.tracked_dir_names else None
 
 
-def _run_git(work_dir: str, *args: str,
-             timeout_s: float) -> subprocess.CompletedProcess[bytes] | None:
-    try:
-        return subprocess.run(
-            ["git", "-C", work_dir, *args],
-            capture_output=True, stdin=subprocess.DEVNULL, check=False,
-            timeout=timeout_s,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
+def _run_git(work_dir: str, *args: str, timeout_s: float) -> git.Answer:
+    return git.run(work_dir, *args, timeout_s=timeout_s)
 
 
 def _resolve_commit(root: str, ref: str, *, timeout_s: float) -> str | None:
     run = _run_git(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}",
                    timeout_s=timeout_s)
-    if run is None or run.returncode:
-        return None
-    try:
-        commit = os.fsdecode(run.stdout).strip()
-    except (UnicodeError, ValueError):
-        return None
-    return commit or None
+    return run.shown.strip() or None if run.ok else None
 
 
 def _grok_worktree_refs(words: Sequence[str]) -> tuple[str, ...]:
@@ -249,12 +234,9 @@ def git_tree(cwd: str, *, harness: str = "claude",
     launch then uses only paths already present in ``cwd``.
     """
     root_run = _run_git(cwd, "rev-parse", "--show-toplevel", timeout_s=timeout_s)
-    if root_run is None or root_run.returncode:
+    if not root_run.ok:
         return None
-    try:
-        root_text = os.fsdecode(root_run.stdout).strip()
-    except (UnicodeError, ValueError):
-        return None
+    root_text = root_run.line
     if not root_text:
         return None
     root = Path(os.path.realpath(root_text))
@@ -279,12 +261,9 @@ def git_tree(cwd: str, *, harness: str = "claude",
     for commit in commits:
         tree_run = _run_git(str(root), "ls-tree", "-rz", "--full-tree", "--name-only",
                             commit, timeout_s=timeout_s)
-        if tree_run is None or tree_run.returncode:
+        if not tree_run.ok:
             continue
-        try:
-            names = [os.fsdecode(name) for name in tree_run.stdout.split(b"\0") if name]
-        except (UnicodeError, ValueError):
-            continue
+        names = [name for name in tree_run.text.split("\0") if name]
         read_any = True
         files.update(names)
     if not read_any:

@@ -9,6 +9,12 @@ from the whole of it. Nothing else holds the queue's state: `read` folds the fil
 parsed and parses only what was appended since, and `read` folds those; a process that
 reads the file once opens nothing.
 
+**The short form** (`kept` and `read` with `short`) gives each `run` event without the
+fields `SHORT_LEFT_OUT` names, the bulk of a long file, which no reader of the page's
+board reads: a run's members, batches, notices and lines read as in the whole form, each
+event at its line. It is a kept file of its own: a reader that does not ask for it gets
+whole events, whichever form this process opened first.
+
 The kinds:
 
 - `join`: a build joined, at its tip `tip` (`T`) with the target's head `main` (`J`),
@@ -263,6 +269,29 @@ def queue_file(repo: str, env=None) -> Path:
     return queue_dir(repo, env) / QUEUE_FILE
 
 
+#: The fields of a `run` event the short form leaves out: what a read found of the
+#: run's workflows, what a move waited on and the jobs before it, and the command lines
+#: (`argv`, also within its `check`).
+SHORT_LEFT_OUT = frozenset({"argv", "before_jobs", "waiting", "workflows"})
+
+
+def _short(event):
+    """`event` as the short form gives it: a `run` event without `SHORT_LEFT_OUT`;
+    every other event, and a line that is no object, as it is."""
+    if not isinstance(event, dict) or event.get("event") != RUN:
+        return event
+    made = {key: value for key, value in event.items() if key not in SHORT_LEFT_OUT}
+    check = made.get("check")
+    if isinstance(check, dict) and "argv" in check:
+        made["check"] = {key: value for key, value in check.items() if key != "argv"}
+    return made
+
+
+def _kept_key(path: Path, *, short: bool) -> str | tuple[str, str]:
+    """What the kept events of the file at `path` are held under, in the form asked."""
+    return (str(path), "short") if short else str(path)
+
+
 @dataclass
 class _Kept:
     """The events one process keeps of one queue file while `kept` is open: the parsed
@@ -278,21 +307,23 @@ class _Kept:
         self.events, self.mark, self.stamp, self.partial = [], None, None, False
 
 
-#: The kept events of each open queue file, by its path, and how many `kept` blocks
-#: hold each; `_kept_lock` guards both, so two threads of one process can read.
+#: The kept events of each open queue file, by its path (with "short" beside it for the
+#: short form, `_kept_key`), and how many `kept` blocks hold each; `_kept_lock` guards
+#: both, so two threads of one process can read.
 _kept_lock = threading.Lock()
-_kept_open: dict[str, _Kept] = {}
-_kept_depth: dict[str, int] = {}
+_kept_open: dict[str | tuple[str, str], _Kept] = {}
+_kept_depth: dict[str | tuple[str, str], int] = {}
 
 
 @contextmanager
-def kept(repo: str, env=None) -> Iterator[None]:
+def kept(repo: str, env=None, *, short: bool = False) -> Iterator[None]:
     """Keep the parsed events of the repo's queue file in this process for the block:
     while it is open, `read` and `appending` parse only what was appended since the
     last read, through the core's onward read, and each call still folds its own
     `Queue`. The events are shared between those queues, so nothing may change one.
-    Outside the block every read parses the whole file, as before."""
-    key = str(queue_file(repo, env))
+    Outside the block every read parses the whole file, as before. With `short` the
+    short form is kept, for `read` with `short` alone."""
+    key = _kept_key(queue_file(repo, env), short=short)
     with _kept_lock:
         if key not in _kept_open:
             _kept_open[key] = _Kept()
@@ -307,12 +338,13 @@ def kept(repo: str, env=None) -> Iterator[None]:
                 del _kept_open[key], _kept_depth[key]
 
 
-def _refresh(entry: _Kept, path: Path) -> None:
+def _refresh(entry: _Kept, path: Path, *, short: bool = False) -> None:
     """Bring `entry`'s events up to the file at `path`, under `_kept_lock`: parse only
     what was appended since `entry`'s mark, or the whole file when the onward read's
     checks refuse the mark or the file kept its size with another time of change. A
     last line with no line end is left for the next read (`entry.partial`); a file
-    taken away reads as no events."""
+    taken away reads as no events. With `short` the events are kept in the short
+    form."""
     try:
         before = path.stat()
     except FileNotFoundError:
@@ -326,6 +358,8 @@ def _refresh(entry: _Kept, path: Path) -> None:
         with files.open_onward(path, mark) as onward:
             whole = not onward.same
             new = [json.loads(raw) for _start, raw in onward.lines() if raw.strip()]
+            if short:
+                new = [_short(one) for one in new]
             new_mark = onward.mark()
             new_stamp = (onward.end, onward.stat.st_mtime_ns)
             partial = onward.position < onward.end
@@ -828,22 +862,24 @@ class Queue:
                      running=tuple(one for one in self.batches if not one.ended))
 
 
-def read(repo: str, env=None) -> Queue:
+def read(repo: str, env=None, *, short: bool = False) -> Queue:
     """The repo's queue as its file reads now; empty when there is no file. While
     `kept` is open for the repo, the kept events are brought up to date and folded;
     otherwise the whole file is parsed. A line ends at its line end only: a text may
-    hold another mark that `str.splitlines` would split at."""
+    hold another mark that `str.splitlines` would split at. With `short` the events
+    are the short form's, kept while `kept` with `short` is open."""
     path = queue_file(repo, env)
-    entry = _kept_open.get(str(path))
+    entry = _kept_open.get(_kept_key(path, short=short))
     if entry is not None:
         with _kept_lock:
-            _refresh(entry, path)
+            _refresh(entry, path, short=short)
             return fold(repo, entry.events)
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         text = ""
-    return fold(repo, [json.loads(line) for line in text.split("\n") if line.strip()])
+    events = [json.loads(line) for line in text.split("\n") if line.strip()]
+    return fold(repo, [_short(one) for one in events] if short else events)
 
 
 def fold(repo: str, events: list[dict], *, levels: tuple | None = None) -> Queue:
@@ -1066,6 +1102,7 @@ __all__ = [
     "RESUMED",
     "ROUND_WRITE",
     "RUN",
+    "SHORT_LEFT_OUT",
     "TOLD",
     "Trees",
     "URGENT",

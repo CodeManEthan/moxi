@@ -2,6 +2,113 @@
 
 ## Unreleased
 
+- Every git call of rounds that reaches a remote goes through one function,
+  `gitreads.remote`: the pushes of a finish, a check, a cloud request and the queue, the
+  reads and fetches of a cloud result, and the listing and removal of CI's refs. The
+  merge, a rebuilt merge's commit and a lane's own git go through `moxi.git` too. The time
+  limits, the environment and the words stay as they were, but for two on a lane: a git
+  past its time limit or ended from outside gave no answer, where it `could not run` or
+  `failed`, and a commit git gives no answer about is no longer told as one that was not
+  sent. Output that is not UTF-8 no longer stops a push, a merge, a commit or a listing of
+  CI's refs with a decoding error.
+- The views say a build's level, its kind and its rank, in one set of words
+  (`critical (kind red-main, rank 2)`, `urgent (marked before levels)` for an urgent
+  mark with no level), and a plain build adds nothing. `show` gives an open build's
+  `level:` line, its changes oldest first, a parked build's `release:` line, one
+  `merge queue:` line where the queue holds it otherwise and a `builder queue:` line for
+  each launcher job tied to it; `list` gives `levels:` and `kind ruled:` parts, and its
+  `parked: N` is now `parked questions: N`; `next` gives a `level:` line and a held
+  stage's `release:` line; `queue` says each member's level and lists the builds out of
+  the queue that keep a level ahead of the plain one. New JSON keys: `queue --json`'s
+  `hold`, `members` and `out` on each repo; `show --json`'s `level`, `level_changes`,
+  `merge_queue` and `jobs` on each build and `builder_queue_unread` on the round; `list
+  --json`'s `levels` and `kinds_ruled`; `next --json`'s `level` and `release`. The index
+  keeps each open round's levels and kinds ruled (`level` items).
+- rounds' tools in the chat apps need a connector with provider interface 8, which the
+  released connector 0.1.2 is the first to offer. Beside an older one, a connector
+  installed from the repository before mid-December, rounds' tools and its section of
+  `startup` are gone from the chat app and `moxi connector status` shows a failed `rounds`
+  row. Such a connector may give its version as 0.1.2 too. The cure is to install
+  connector 0.1.2 or later from its release.
+- The Rounds page's first board, and each later one, take less work: inside one gather
+  each round's log, each project's own log and each index summary is read once while
+  unchanged and let go when the gather ends; what a reader asks of every stage of a round
+  is worked out in one pass and kept beside the round's state while its history holds;
+  the board's listing asks for no step; the strip reads each round's acts once; the open
+  rounds' parts, with their reads of git, and the module settings a listing reads are
+  read up to `at_once.AT_MOST` (8) at a time; and the queue files are read in a short
+  form that leaves out what no reader of the board reads (`queue_file.SHORT_LEFT_OUT`). A
+  queue file with a line that is no event, or one that can't be read, no longer takes the
+  board down: that repo has no members and no notices on it, the failure is logged once,
+  and the other repos' are there.
+- `moxi rounds rule` refuses a plain ruling of a round that has a stage not yet
+  commissioned and no kind for its work, with nothing written and exit 3, listing the
+  kinds configured; a script that records plain rulings by the command line may now be
+  refused, and adds `--build-kind KIND` to the first plain ruling of such a round (a later
+  one needs none once a kind stands). An answer to a question, a correction with
+  `--supersedes`, a ruling of an item and a standing ruling are never refused for it, nor
+  is a call of `ruling.rule` without `asks_kind`, the page or the connector. A plain
+  ruling, a correction of one and an answer to a question of a round with a kind and a
+  stage not yet commissioned print last the level the round's work goes in at
+  (`goes in at: normal (kind work, the round's kind); say another level to change it`),
+  which `Ruled.goes_in_at` holds. `level_asks` gains `has_uncommissioned`, `owes_kind`,
+  `kind_ruling` and `goes_in_at`, `kind_guards` gains `listed`, and `ruling` gains
+  `kinds_owed`. The command the page and the connector give a lead for the operator's
+  words on an item that is no question carries `--build-kind KIND` in such a round, with
+  the kinds listed under it, and so does the way out from correcting a taking back of a
+  plain ruling, on the page and at the command line.
+- A self-started build has a kind: the start kind a lead set ahead with the new `mark
+  ROUND B<n> --start-kind KIND [--unblocks REF] [--reason TEXT] [--record PTR]`, else the
+  round's kind, else the new round setting `defaults.start_kind` (`work` as shipped). A
+  kind that can't be given is passed over for the next, and with none the build has no
+  kind, at the plain level; the self-start is never refused and never waits for a kind,
+  `wait` reading as `below` there. `build.commissioned` records `kind_from` and
+  `passed_over`, and `stage.start_set` `unblocks`, `reason` and `record`; the block and
+  the line told to the lead name the kind and where it came from, and the mark that
+  changes it, with who runs it (`--as NAME`, the operator or another lead) where the lead
+  is the build's builder. A kind whose level never runs is commissioned parked and told
+  once, and queued after its release. A self-started
+  build now has a level on record, so `finish --urgent` is refused for it and `mark
+  --level` is the way. `moxi config rounds check` refuses a `start_kind` that names no
+  configured kind. A `--start-*` mark beside `--kind`, `--level`, `--rank`, `--step`,
+  `--tags` or `--done-when` is refused, where the builder was dropped before.
+
+## 0.1.7 (2026-12-24)
+
+- **A check in a cloud session that rounds starts itself (`cloud_check.start`) needs a
+  moxi-cloud newer than 0.1.0,** the newest on PyPI when this version came out. Until then
+  rounds refuses such a check, says what is missing and sends nothing;
+  `moxi rounds check --local` runs it on this machine.
+- The round notice timer's pass and the driver tell what they stand. Each error the
+  driver, the timer, a finish's driver run (`_start_next`) and the small fixes' pass
+  dropped is now one line: in the timer's log, or on stderr as `rounds driver: ...` after
+  a verb; an install step `installed` skipped is said too. The driver's due file gains a
+  key `failed`: the calls in a row that put each round back with an error, counted once
+  another round's drive went through in the same call or since the round was last put
+  back (`through_at`); at the third its lead is told once per streak, and a round put back
+  with an error goes behind the rounds that wait. A full call, another drive's lock and a
+  refusal already told neither count nor clear, and a sweep clears no count of a round
+  still due. A round's fault that is the timer pass's names the round. The
+  timer keeps a record of its passes (`passes/notices.json`): each of its steps is
+  guarded, a fault fails the pass at that step and the later steps still run, the third
+  failed pass in a row is told once to comms' queue owner (else the leads of the rounds
+  due) and its end once, and a pass that counted its fault exits 0 where a fault in the
+  stall reading ended it with 1. The timer's step `lander look` tells the lander's names
+  once when two passes in a row find builds waiting with no lander, and once when one runs
+  again or nothing waits. `pass_record.Telling` takes a loop's own words and count. The
+  doctor gains a `notice timer` row, and its queue row says, with `notices.timer` off,
+  that nobody is told of a member waiting with no lander.
+- The Rounds page updates live and never answers a first opening with a 504. The topic
+  `rounds` carries the board's `mark`, `read_at` and the first reading's count, not the
+  board, so it stays under ui's cap at any number of rounds. `GET /api/rounds` waits at
+  most 3 seconds for one shared gather, then gives the last whole board marked `behind`
+  with its own read time, or before the first board how far it is (`reading`).
+  `GET /api/record` answers `reading` and `GET /api/name` an error before the first
+  board. The page shows `Reading 120 of 222 rounds`, then `Read 222 rounds, putting the
+  page together`, until the board is whole, says
+  "reading again" in its foot while a newer board is made, and keeps an address, a round
+  block's step and a stale board until then; Home's questions row reports unread.
+
 - The lander's turn is guarded: the config, the pass and the reads of the queue file after
   it. Any error but the test fence's is a failed pass at a step (`config`, `pass`,
   `read`, `merge`, `round`, `worktree`, or `ended` for a pass whose process died in it),
@@ -76,6 +183,16 @@
   `stage_build`'s origin (`step_launch`), the landings `throughput` reads and a trial
   merge (`trial`). On Windows, output of git's that is not UTF-8 now fails the read, where
   it was read as empty.
+- `moxi rounds fold` refuses a design that adds a build stage with no `done_when`, and one
+  whose plan holds two or more builds while the round has no `done_when` of its own.
+  `done_when = "tests"` is enough where the tests passing is all a stage shows; a stage that
+  names `touches` or `systems` can't use it. A stage already on record is not asked for one.
+- `moxi rounds verdict` refuses a build or step report with an open finding that has no
+  `goes`, and one that gives `goes` on a finding that isn't open.
+- `moxi rounds check` started from inside a place of the machine's check line, by another
+  check or a held command, is refused at once with the command to run outside it. It used to
+  wait for the run it was a part of. A check on a named lane, or one read from CI, is not
+  changed.
 - A commit message, a lockfile's diff or a finish lock's blob that is not UTF-8 no longer
   stops a command with a decoding error: the commit still gives its date, the diff counts
   as more than version lines, and the blob as one that holds no holder's line.
@@ -87,7 +204,6 @@
   says nothing. `moxi rounds show` gives the earlier text and the report under an open
   switch so changed (`how before: ...   replaced by: ...`), and `--json` gives it as
   the switch's `how_replaced`, until `moxi rounds switch` states `how` again.
-
 - The merge queue's carry makes a batch's merge onto the moved target once and keeps
   it (a `carry merge` record): after a machine's end of its check, a lander that ended,
   a check line that wasn't clear or a carry worktree that wasn't ready, the next attempt
@@ -117,22 +233,6 @@
   nobody answered, naming the lead and that command. The answer counts at the tip it
   was given at, and after it by the same commit rule a verification counts by. `no` is
   refused: a build whose line is not met is not ready.
-
-- The start lines read the key from the environment without loading comms, and read the
-  index in a thread of their own from then on, beside the launcher's reads; the index is
-  read at a glance (`index.glance`: the key's open rounds in full, every other round from
-  its row while its log keeps the row's length). A skip read still running at the bound
-  gives `rounds: not read in time (moxi rounds list --lead KEY)`, and a tender whose
-  handoff is late gets `queue: not read in time`.
-- The start lines end within 70% of turns' `listen.wait_ms` (1.4 s of its 2.0 s), counted
-  from the ask's arrival: the reads run in a daemon thread, and the ask answers with what
-  it has at the bound. Each round shown keeps a line: its `next` line where it was read in
-  time, else a short line from the index (`next: docket ready (from the index)`, or the
-  stage alone, `B3 not read in time (moxi rounds next ROUND)`, for a step git decides, a
-  `commission` step or a step held until a round that has closed). The last line
-  `rounds: K not read in time` is gone; a part of the `since` line not read in time says
-  so there, and the tender's lines read `queue: not read in time`. The index's read of a
-  log hashes it once.
 - The Rounds page says a parked stage is `parked`, with what parks it in the words
   `next` and the list give: `B1, B3 parked (project's mark, record PTR)`, or `B2
   parked (level parked, kind backlog, record PTR)` for a build parked by its level. Its
@@ -144,11 +244,11 @@
 - A cloud session's booking names the request it is for. A check that finds the cloud
   full gives that booking away, at its own polls, once nothing is going for the request:
   it was never sent, or its session has given its result. A booking someone is sending,
-  one whose session may still be going, one that can't be read, and one an older rounds
-  wrote, keep the place until `cloud_check.wait_s`. `at_once` is unchanged. One look
-  over the bookings reads the remote for 30 seconds at most and ends at the first read
-  that fails, so a remote that hangs never holds up the machines' polls or lets the
-  check's ticket go stale; the next look starts at the booking after that one.
+  one whose session may still be going and one that can't be read keep the place until
+  `cloud_check.wait_s`. One look over the bookings reads the remote for 30 seconds at most
+  and ends at the first read that fails, so a remote that hangs never holds up the
+  machines' polls or lets the check's ticket go stale; the next look starts at the booking
+  after that one.
 - A check whose cloud is full waits in the machines' line, beside the machines named
   ahead of the cloud, and the first free place takes it. A try gives the turn back at
   once when the turn is taken or the cloud is full, and records a request only when a
@@ -158,16 +258,6 @@
   and another check being sent are not reasons to ask a machine named after the cloud.
   A session that ends, or a place that is taken, starts the stall clock again. A project
   that names no machines still waits inside the turn.
-- `drive_due` takes a run's hand-off file as its hand-in only when the file holds a
-  block; a hand-off with no `state:` line gives way to the build report, else to the
-  end's own state.
-- `drive_due` hands in each build or fix job that ran, also when its run left no
-  hand-off file: then from the build report, when it holds a `## Hand-in` section
-  written after the run started, else from the end's own state with nothing left or
-  owed (`block` `none`). `hand_in.hand_in` takes `state=` with no file for that. A
-  removed job hands in nothing. With every switch off and no job ended, `drive_due`
-  writes nothing; with only `start_when_ready` on, each tick's call may run the
-  self-start.
 - `moxi rounds commission ... --kind KIND [--rank N] [--unblocks REF] [--reason TEXT]`,
   and the same four on `commission()`, give a build its kind when it is made: its guards
   run once the stage may be commissioned, and it goes in at its kind's level as the
@@ -181,7 +271,6 @@
   for it. An answer to a hurry question now sets the level of the builds that carry it.
   `--unblocks` with a kind that names nothing, or naming the build's own stage, is
   refused, by `mark` too.
-
 - `moxi rounds next` and `next_line` say when a job the queue re-queued runs again:
   `job X waiting: re-queued (2), runs at <time>`, `re-queued (2), due, waiting for room`
   once that time has passed, and `re-queued` for a re-queue with no time, such as a quota
@@ -203,24 +292,17 @@
   level or hurry question, and on an ended round.
 - `moxi rounds mark ROUND B<n>|PROJECT --park|--release` parks a stage or a project, or
   releases it, with `--record PTR` or `--reason TEXT`, as the new `stage.parked` log
-  event; a `hold.marked` line already in a log reads the same, and `--hold` is refused
-  with a line naming `--park`. A stage with an open build is parked by its level (the
-  level that never runs), which `on_hold`'s read, `next`, the list and `show` now name
-  (`level parked`); its release puts it back at its kind's level, or the level it had
-  before. A mark that takes a build out of that level starts its repo's lander, a kind
-  or level that runs on a stage a park mark covers writes the stage's `released` mark (a
-  rank alone leaves the mark), and a build parked in a running batch is told `finish
-  --leave`. `build_levels` gives the level that never runs
+  event. A stage's own mark wins over the project's, and a commission releases the stage.
+  `next`, the list, `show` and the page name what parks a stage, and `show` lists each
+  mark in the round's history. An older rounds ignores the marks and shows none. A stage
+  with an open build is parked by its level (the level that never runs), which `on_hold`'s
+  read, `next`, the list and `show` now name (`level parked`); its release puts it back at
+  its kind's level, or the level it had before. A mark that takes a build out of that
+  level starts its repo's lander, a kind or level that runs on a stage a park mark covers
+  writes the stage's `released` mark (a rank alone leaves the mark), and a build parked in
+  a running batch is told `finish --leave`. `build_levels` gives the level that never runs
   for a stage with no open build that a park mark covers, and None for a stage whose
   build finished, as the list reads it. The index is derived again.
-
-- `moxi rounds check --first` with no other check in a line now says to run
-  `moxi rounds line --first ROUND STAGE` once it waits in one, in place of
-  `moxi rounds prioritize`, which no longer exists.
-- A queued check that recorded its verdict and never claimed its step no longer ends
-  "no result" with what waits behind it held: `launch_results` answers its job's mark
-  with the first verdict of that round, step and stage stamped with the run's own id,
-  `claimed` still None.
 - A check that waits to be sent to a cloud session carries its build's urgency level and
   rank, so an urgent build no longer waits behind plain ones for the project's turn to
   send; its ticket moves when the level changes while it waits, and leaves the line while
@@ -267,7 +349,9 @@
   `land_command` is on, at each pass of the
   round notice timer, by the sweep (`drive.sweep_minutes`, 30) and by the new `moxi
   rounds drive [ROUND] [--dry-run] [--json]`, at most `drive.per_tick` (4) rounds a call.
-  The read API's interface 14 adds `drive_due(ended)`, for the launcher's queue.
+  A build or fix job that ends with no hand-off file is handed in from its build report's
+  `## Hand-in` section, else from the end's own state. The read API's interface 14 adds
+  `drive_due(ended)`, for the launcher's queue.
 - `next_line`'s `driver` is true where the driver queued the step at the tip and no job
   carries it yet, which makes `needs` `none`; a step whose key a job's end spent names
   the job and how to free it.
@@ -275,18 +359,14 @@
   or ran an action, the merge queue's join and leave included, and when another finish
   running on this machine holds the repo's finish lock; another machine's holder, or a
   ref in no format it reads, stays exit 3.
-
 - A lead's or the queue tender's session starts with a few lines of its rounds, through a
   new `start` row on turns: each round's next step (its `next` line), what landed or
   failed since the seat's newest handoff (else in the last day), and for the tender the
-  queue notices that need it and how many rounds the queue carries. turns asks it only
+  queue notices that need it and how many rounds the queue carries. The lines end within
+  70% of turns' `listen.wait_ms`; what wasn't read by then says so. turns asks it only
   with `rounds` on its `start.order`, which ships without it. New keys `start_lines.max`
   (8) and `start_lines.rounds` (5). `moxi rounds list --lead NAME` keeps the rounds
   listing to one lead's rounds.
-- A check that starts on this machine because a lane named ahead of it ran out of its
-  time to answer now always says why the lane was passed over: its run's `passed_over`
-  names the lane with "gave no answer from its check lock", also where the time ran
-  out between the lane's read and the next look at the clock.
 - `moxi rounds hand-in ROUND B<n> FILE [--job ID [--run N]]` records a build or fix
   pass's hand-in (`build.handed_in`): the block of a hand-off file or of a report's last
   `## Hand-in` section (`state:`, then optional `left:` and `owed:`), and the count of
@@ -336,15 +416,14 @@
   `needs_ruling` to the round's builds; `revoke:` takes it back. `corrections.KINDS`
   gains `a kind opened`.
 - `finish --urgent` is refused for a build with a level on record, with the `mark
-  --level` fix; before, it was taken and did nothing.
+  --level` fix.
 - A build with an urgency level on record joins the queue with it at every join, its
-  `level`, `as_set` and `rank` in the queue file and in `queue.join`, and `urgent` false;
-  `finish --urgent` on it marks nothing. Every check ticket carries the build's level
-  and rank, and the check line stands by them after the landers and before priority, so
-  `line --first` and `check --first` raise a ticket among its own level and rank only.
-  The check of a parked build is refused before anything runs; one already waiting
-  leaves the line until the build is released, then takes a ticket again. `check
-  --here` is a second name of `check --urgent`.
+  `level`, `as_set` and `rank` in the queue file and in `queue.join`, and `urgent` false.
+  Every check ticket carries the build's level and rank, and the check line stands by them
+  after the landers and before priority, so `line --first` and `check --first` raise a
+  ticket among its own level and rank only. The check of a parked build is refused before
+  anything runs; one already waiting leaves the line until the build is released, then
+  takes a ticket again. `check --here` is a second name of `check --urgent`.
 - A verdict recorded inside a launch carries the launch's request id, and the read API's
   `launch_results` says, for each launch that claimed a step recording its own result or
   was queued for one, whether that result is recorded.
@@ -417,10 +496,10 @@
 - A project checked in a cloud session can name the cloud as one place among its machines:
   `"cloud"` in `check_places`, with `check_by = "cloud"` and `cloud_check.start` set. A
   build outside the cloud's `packages_max` and `not_packages` then goes to the next place
-  that fits, a lane included, where it always ran here. Machines named ahead of the cloud
-  are asked once, and a cloud with `at_once` sessions going is waited for. A cloud that
-  takes nothing is noted for the whole project: its checks wait for their machines
-  meanwhile, one at a time tries again, and the rest follow in their order.
+  that fits, a lane included, where it always ran here. A cloud with `at_once` sessions
+  going is waited for, beside the machines named ahead of it. A cloud that takes nothing is
+  noted for the whole project: its checks wait for their machines meanwhile, one at a time
+  tries again, and the rest follow in their order.
 - In such a project a check starts no session beside a whole check on record at the tip, and
   makes no more than three requests there; `--again` goes past both. A plain check never
   sends: it reads once what a session left, or records the request. `--lane NAME` works for
@@ -473,8 +552,6 @@
   is comms:<digits>]`: beside a comms message `rule` copies the operator's words from it
   and refuses `--said`. The fixes that name `PTR` in a sentence say it is the pointer given
   to `--record`.
-- The lander reruns alone, at most twice, a job still red after a red run's one rerun
-  that ended cancelled in its attempt before, before it lists failures or halves.
 - The rounds notice pass lists the stages that read ready with nobody on them. A stage
   of an open round whose commission reads ready, with no build, recorded start, open
   queue job or hold, keeps a `ready` row in `stalls.jsonl`; once it has read ready for
@@ -507,17 +584,14 @@
   alone batch needs. The queue file records the hold's start and lift (`critical hold`)
   and each decision (a `held` run); each `read` run carries its time (`at_s`); the owner
   and director are told of the start and lift, and `moxi rounds queue` shows the hold.
-- An install run through `moxi rounds quiet` now waits for every run that rounds records,
-  and for no check that only waits. A check sent with `--lane`, each pre-check part (under
-  `check --if-due` and in `moxi rounds precheck`), a check by CI and a check read from a
-  cloud session of the project's own lanes held no ticket, so an install could replace
-  rounds under them and lose the result. A check sent back to waiting by a lane that wasn't
-  ready kept its ticket and held the install up. Each run now looks for an install before it
-  asks for a place and at each poll of a wait, holds its ticket from its place until its
-  result is on record, and lets go of everything it holds before it waits for the install
-  and starts itself again. An install that comes between a passed check and its stage's
-  `done-when` run no longer makes that check run twice, nor does one that comes while a
-  check with `--again` waits make it ask for a second cloud session. No setting changes.
+- `moxi rounds quiet [--patience-minutes N] [--give-up-minutes N] -- COMMAND ...` runs an
+  install update only while no check, pre-check part, finish, verdict or lander pass is at
+  work. It waits 30 minutes before it holds new work back, and after 180 minutes exits 75
+  with nothing run. A run holds an update off from the moment it has its place until its
+  result is on record, on this machine or a lane; one that only waits holds none off, and
+  starts itself again after the update. A carry check that ends meanwhile is recorded
+  first, so it isn't run twice. An install record left `updating` for 10 minutes with no
+  update running is read as `failed`, and is named once on stderr.
 - In a job of the launcher's queue, a pre-check part that `check --if-due` runs leaves the
   queue's command count while it waits in the check line and is back in before it runs, as
   the check does; and a check that waits for a cloud session of the project's own lanes
@@ -663,7 +737,7 @@
   no doctor row. While paused, only urgent members and levels that land while paused are
   taken. Stacks and batches beside a hunt never take a member that runs alone, and a
   source group of others leaves it, and one that never runs, to wait at its own join
-  line. No command writes a level yet, so every queue lands as before.
+  line.
 - Read API interface 12: `check_due` answers `check-waits-verdict`, read last, where the
   project's check table sets `wait_for_verdict` and the stage's verification does not
   count at the tip, and every answer carries `early`, true with that reason where
@@ -679,30 +753,25 @@
   as shipped, and `check_lock.pass_max_s`); each waiting ticket writes why
   (`waiting_on`, `waiting_since`).
 - A round's log takes a `build.level` event (a build's kind, level and rank, what the
-  level declared when it was set, why and who set it), a `kind` on `stage.start_set`
-  and a `level`, `as_set` and `rank` on `queue.join`. No command writes them yet. Once a
-  `build.level` of a stage stands after its build's commission, the build's urgent mark
-  counts for nothing, set before the level or after it: `show`, `next` and `queue` no
-  longer say it stays urgent, and its next finish joins urgent only with `--urgent`. A
-  build that already waits in the queue as urgent keeps its place and its `urgent` word.
+  level declared when it was set, why and who set it), and `queue.join` a `level`, `as_set`
+  and `rank`. Once a build has a level on record its urgent mark counts for nothing:
+  `show`, `next` and `queue` no longer say it stays urgent. A build that already waits in
+  the queue as urgent keeps its place and its `urgent` word.
 - `moxi rounds check --if-due` runs every part a build's pre-check still owes, then the
   check, so one job takes a build through both. With `wait_for_verdict` in a project's
   check table it runs only the parts `precheck_before_verdict` names until the build's
   verification counts at the tip; `--early` runs those alone and never the check, and
-  `check --first` puts a run's tickets ahead of the checks waiting. Each part holds one
-  place of the machine's check lock, on a memory figure of its own and with
-  `precheck_workers` test workers, and so does a plain `moxi rounds precheck`, which took
-  no place before. `moxi rounds line --hold` runs a command of your own in a place. A
-  lander never waits for a part or a held command. `check_lock.start_spacing_s`,
-  `load_wait_max_s`, `start_free_mib` and `hold_spacing_max_s`, all off, space the line's
-  starts by the machine's load while the run started last holds its place, and hold them
-  while memory is short. `check_lock.between_checks_s`, also off, gives the parts, plain
-  pre-checks and held commands a set time after a whole check ends to start ahead of the
-  next whole check waiting, ending early when none of them can use it.
-- The guards each build kind declares (`needs_target_red`, `names_unblocked`,
-  `unblocks_level`, `needs_ruling`), with the checks of an unknown kind, a change's
-  reason and actor, and a rank's range, are in a new module, `kind_guards`. No command
-  runs them yet, so nothing changes.
+  `check --first` puts a run's tickets ahead of the waiting checks of its own level and
+  rank. Each part holds one place of the machine's check lock, on a memory figure of its
+  own and with `precheck_workers` test workers, and so does a plain `moxi rounds
+  precheck`, which took no place before. `moxi rounds line --hold` runs a command of your
+  own in a place. A lander never waits for a part or a held command.
+  `check_lock.start_spacing_s`, `load_wait_max_s`, `start_free_mib` and
+  `hold_spacing_max_s`, all off, space the line's starts by the machine's load while the
+  run started last holds its place, and hold them while memory is short.
+  `check_lock.between_checks_s`, also off, gives the parts, plain pre-checks and held
+  commands a set time after a whole check ends to start ahead of the next whole check
+  waiting, ending early when none of them can use it.
 - A check in a queued command job of the launcher tells the run queue when it waits
   for the check lock and when it runs (launcher interface 8), so with the launcher's
   `queue.run_waits_max` above 0 it waits outside `queue.commands_max`. It first tries
@@ -727,40 +796,17 @@
   starting rank), each replaced whole by a table of your own. `moxi config rounds check`
   refuses a table that breaks a rule, naming the rule, and notes each open build whose
   recorded level the config has since changed. The read API's interface 11 adds
-  `levels()` and `build_levels(stages)`. No command sets a level yet, so no build moves.
+  `levels()` and `build_levels(stages)`.
 - Each command a check runs (the check, `ci.local`, a lane's run, the lander's candidate
   runs, a pre-check part) gets a `PYTEST_DEBUG_TEMPROOT` folder of its own (`mxc-*`, in
   the caller's root, the system temp folder or `/tmp`, whichever first is short enough for
   a test's Unix socket), removed when it passes and kept when it fails (the newest 3), so
   concurrent checks can't remove each other's temp trees.
-- The quiet gate no longer waits without end on an install record left `updating`. With
-  no live `moxi rounds quiet` pending, a record whose `since` is 10 minutes old, doesn't
-  read, or is more than 10 minutes ahead of the clock is read as `failed`: checks,
-  finishes, verdicts and lander passes work on past it and say so once on stderr, naming
-  the record's file, its `since` and its age.
-- `moxi rounds quiet -- COMMAND ...` now keeps install updates apart from checks,
-  finishes, verdicts, merge-queue lander passes and their background carry checks with
-  live process tickets. Both sides
-  announce before they read, nested rounds commands share their holder's ticket, and a
-  process that sees an update or a changed install record starts fresh. A lander starts
-  its successor without inheriting the old ticket. A carry check that ends while an update
-  waits has its result recorded before the update runs, so the next lander lands from it
-  and the check is not run twice. Hand install updates can use the same
-  gate, which waits politely for 30 minutes by default and exits 75 without running the
-  command if live work remains at its give-up time.
-- The self-start passes over a stage that is `on hold`, including a hold marked after
+- The self-start passes over a stage that is parked, including a park marked after
   the pass first read the stage, after commission but before its queued mark, and a
   start cut off after commission. If the project's log cannot be opened or parsed, it
-  starts nothing in that project and continues with the others. A named release lets
+  starts nothing in that project and continues with the others. A release lets
   its next pass proceed, and a hand commission or queued mark still works.
-- `moxi rounds mark ROUND B<n> --hold|--release --record PTR` records that one
-  stage waits on purpose, and the project form covers every stage in the project,
-  including ones added later. A stage's own mark wins over the project's, and a
-  commission releases the stage. `next`, the list, `show` and the page show `on
-  hold`, the ruling pointer and whose mark it is, and `show` lists each mark in the
-  round's history.
-  The new `hold.marked` log event is ignored by older rounds versions, which keep
-  reading the rest of the log and show no hold.
 - Open install steps belong to the project's director, or the round lead when no
   director is set, and no longer appear as work waiting on the operator. A Landed line
   leads with its not-installed clause; an installed run sends one `Installed:` summary,

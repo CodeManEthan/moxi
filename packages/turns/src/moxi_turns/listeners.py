@@ -119,7 +119,12 @@ goes ahead of its plain text, and the separator between them comes out of the pl
 text's share. Kept text is cut, in list order and as above, only when the kept texts
 together pass the total. `start_plan` reads the list and its shares as a session of a
 harness would get them, running nothing: no listener and no run entry; the kept lengths
-it accounts are its caller's.
+it accounts, and the entries it leaves out as off for a launch, are its caller's.
+
+An entry whose text the session's launch switched off (`START_TEXT_OFF_ENV`, read at each
+start by `start_text_off`) is asked, run and waited for like the others, so what it does
+at a start still happens. Its answer, kept text included, is dropped before the total is
+shared.
 
 Asking: every function that names the event runs in its own thread; all start together
 and are bounded together by one `listen.wait_ms`, or for `prompt` by the session's prompt
@@ -564,6 +569,34 @@ def prompt_wait_ms(registry: Registry, env: Mapping[str, str], listen_wait_ms: i
 #: What a run entry on the start list starts with.
 RUN = "run:"
 
+#: The variable a launcher stamps with the start-list entries whose text one launch goes
+#: without: a JSON list of names, each written as the start list writes it.
+START_TEXT_OFF_ENV = "MOXI_TURNS_START_TEXT_OFF"
+#: Why a start plan skips an entry its caller names as off (`start_plan`'s `off`).
+OFF_FOR_LAUNCH = "off for this launch"
+#: The stamps already logged as unreadable, so each is logged once per process.
+_unreadable_stamps: set[str] = set()
+
+
+def start_text_off(env: Mapping[str, str]) -> frozenset[str]:
+    """The names whose start text the session of `env` goes without, as its launch stamped
+    them (`START_TEXT_OFF_ENV`). Empty with no stamp, and with one that is not a JSON list
+    of strings, which is logged once: such a session gets every text."""
+    stamp = (env.get(START_TEXT_OFF_ENV) or "").strip()
+    if not stamp:
+        return frozenset()
+    try:
+        found = json.loads(stamp)
+    except (ValueError, RecursionError):
+        found = None
+    if isinstance(found, list) and all(isinstance(name, str) for name in found):
+        return frozenset(found)
+    if stamp not in _unreadable_stamps:
+        _unreadable_stamps.add(stamp)
+        log.warning("%s is not a JSON list of names, so every start text stays",
+                    START_TEXT_OFF_ENV)
+    return frozenset()
+
 
 def is_run_entry(entry: str) -> bool:
     """A start-list entry naming a program to run: it starts with `run:`."""
@@ -695,20 +728,30 @@ class StartPlan:
 
 
 def start_plan(harness: str, env=None, *,
-               kept_chars: Mapping[str, int] | None = None) -> StartPlan:
+               kept_chars: Mapping[str, int] | None = None,
+               off: Iterable[str] = ()) -> StartPlan:
     """The start plan of a session of `harness` in the environment `env` (this process's
     when None): the start list from turns' config there and the listener group installed
     here, each entry's nominal share of the total (what it holds when every entry answers),
     and a file entry's present size. `kept_chars` maps a listener entry to the length of
     the kept text its `start` rows would answer, which the plan accounts first, as the
-    start does; a file or run entry, or one not on the list, is ignored. A read only: it runs no listener and opens
-    no endpoint. Raises `ValueError` for a harness turns does not know."""
+    start does; a file or run entry, or one not on the list, is ignored. `off` names the
+    entries whose text the session goes without, as its launch lists them: each takes no
+    share and stands in `skipped` with `OFF_FOR_LAUNCH`. Only the caller gives them; a
+    stamp in `env` (`START_TEXT_OFF_ENV`) is not read, so a plan asked for inside a
+    session that goes without some still shows the computer's list. A read only: it runs
+    no listener and opens no endpoint. Raises `ValueError` for a harness turns does not know."""
     from moxi import modules
 
     if harness not in START_CEILINGS:
         raise ValueError(f"harness {harness!r} is not one of {', '.join(START_CEILINGS)}")
     registry = load(env=env)
     the_plan = plan(registry, present=modules.present)
+    text_off = frozenset(off)
+    the_plan = replace(
+        the_plan, entries=tuple(e for e in the_plan.entries if e.entry not in text_off),
+        skipped=the_plan.skipped + tuple((e.entry, OFF_FOR_LAUNCH) for e in the_plan.entries
+                                         if e.entry in text_off))
     total = start_total(registry, harness)
     wanted = {e.entry: (kept_chars or {}).get(e.entry, 0) for e in the_plan.entries
               if e.program is None and e.path is None}
@@ -969,7 +1012,11 @@ def _start(registry: Registry, event: SessionEvent, wait_s: float,
             for i, ls in enumerate(rows)}
     per_entry: list[tuple[str, str | None]] = []
     kept: dict[str, str] = {}
+    # An entry that is off was asked and waited for like the rest; only its text is dropped.
+    text_off = start_text_off(event.env)
     for e in the_plan.entries:
+        if e.entry in text_off:
+            continue
         if e.path is not None:
             per_entry.append((e.entry, files.get(e.entry)))
         elif e.program is not None:
@@ -1480,6 +1527,7 @@ class Floors:
 
 __all__ = ["GROUP", "EVENTS", "RESERVED", "OPTIONS", "CONTEXT_EVENTS", "JOIN",
            "AFTER_WORKERS", "AFTER_TOOL", "START_CEILINGS", "DEFAULT_CEILING", "SMALLEST_START_CHARS",
+           "START_TEXT_OFF_ENV", "start_text_off",
            "Listener",
            "Broken", "Notice", "Registry", "Entry", "Plan", "SessionEvent", "After",
            "default_order", "start_ceiling", "load", "plan", "is_file_entry", "cut",

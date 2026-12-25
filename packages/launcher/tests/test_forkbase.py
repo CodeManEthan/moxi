@@ -302,7 +302,7 @@ def make_version_11(conn) -> None:
 def test_no_entry_has_a_base_without_a_table(world):
     world.write(table="")
     item = rotation.entries(presets.read())[0]
-    assert item.fork_bases == () and item.fork_base_for("check") is None
+    assert item.fork_bases == () and item.fork_bases_for("check") == ()
     assert item.as_json()["fork_base"] == []
 
 
@@ -310,7 +310,7 @@ def test_a_table_reads_with_its_defaults(world):
     world.write()
     found = presets.read()
     item = rotation.entries(found)[0]
-    base = item.fork_base_for("check")
+    [base] = item.fork_bases_for("check")
     assert base.model is None and base.builds_per_day == 8
     assert set(base.as_json()) == set(rotation.FORK_BASE_KEYS)
     assert rotation.check_entry(item, found) == []
@@ -331,8 +331,8 @@ def test_old_min_jobs_and_max_age_s_are_warned_and_ignored(world, over):
     assert all("ignored" in p.problem for p in problems)
     # Nothing of either is kept: the table reads as one without them.
     world.write()
-    plain = rotation.entries(presets.read())[0].fork_base_for("check")
-    assert item.fork_base_for("check") == plain
+    [plain] = rotation.entries(presets.read())[0].fork_bases_for("check")
+    assert item.fork_bases_for("check") == (plain,)
     assert not hasattr(plain, "min_jobs") and not hasattr(plain, "max_age_s")
 
 
@@ -1038,7 +1038,8 @@ def eligible(world: World, build: queue_store.Base, at: datetime, room=None
         ticking._load_rotation()
         item = ticking.entries[0]
         bases = forkbase.Bases(ticking)
-        now = bases.table_now(item, item.fork_base_for("check"))
+        [table] = item.fork_bases_for("check")
+        now = bases.table_now(item, table)
         return bases.eligible(queue_store.get_base(conn, build.id), now)
     finally:
         conn.close()
@@ -1939,13 +1940,14 @@ def add_build(world: World, state: str, minutes: int, generation_of=None) -> Non
                              at=T0)
         ticking._load_rotation()
         item = ticking.entries[0]
-        now = forkbase.Bases(ticking).table_now(item, item.fork_base_for("check"))
+        [table] = item.fork_bases_for("check")
+        now = forkbase.Bases(ticking).table_now(item, table)
         at = store.stamp(T0 + timedelta(minutes=minutes))
         job, base = queue_store.add_base(
             conn, key=now.key, generation=generation_of or now.generation, oid=now.oid,
             inputs_digest=now.inputs, rows_digest=now.rows_digest, cause="first",
             job_id=f"b-{minutes}", harness="claude", cwd=str(world.repo), brief="b",
-            settings=forkbase.base_settings(item, item.fork_base_for("check")), at=at)
+            settings=forkbase.base_settings(item, table), at=at)
         queue_store.update(conn, job.seq, state="failed", at=at)
         if state == "displaced":
             conn.execute("UPDATE queue_bases SET state = 'displaced', why = 'test', "

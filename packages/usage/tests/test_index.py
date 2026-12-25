@@ -1301,7 +1301,7 @@ def test_a_cancelled_pass_keeps_what_it_read(readings, roots):
 
     def cancel():
         asked.append(1)
-        return len(asked) > 9         # six lanes, the reads, then two sources
+        return len(asked) > 10        # the lanes, the reads, then two sources
 
     result = run(readings, cancel=cancel)
     assert result.cancelled and 0 < result.read < 9
@@ -1327,7 +1327,7 @@ def test_a_harness_this_machine_does_not_have_is_absent_not_offline(readings, tm
     assert {lane: state["state"] for lane, state in result.lanes.items()} == {
         "claude": "absent", "codex": "absent", "opencode": "absent",
         "muse": "absent", "grok": "absent", "antigravity": "absent", "pi": "absent",
-        "archive:usb": "offline"}
+        "copilot": "absent", "archive:usb": "offline"}
 
 
 def test_an_unknown_lane_is_refused(readings):
@@ -1386,7 +1386,7 @@ def test_status_shows_each_lane_its_holds_duplicates_and_imports(readings, roots
     found = api.report("status", fresh=False)
     lanes = {row["lane"]: row for row in found.rows}
     assert [row["lane"] for row in found.rows] == [
-        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi",
+        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi", "copilot",
         "archive:one", "archive:two"]
     assert (lanes["codex"]["files"], lanes["codex"]["excluded"],
             lanes["codex"]["requests"]) == (2, 1, 1)
@@ -1478,7 +1478,7 @@ def test_archive_roots_are_read_in_config_order(tmp_path):
     assert roots[0].path == os.path.normpath(os.path.expanduser("~/old"))
     assert roots[1].path == os.path.normpath("/mnt/usb")
     assert [lane.id for lane in index.configured_lanes()] == [
-        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi",
+        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi", "copilot",
         "archive:b", "archive:a"]
 
 

@@ -32,6 +32,8 @@ Who writes what:
   its start listener's alone.
 - A rebuild removes the rows of sessions it found no transcript for with `remove_unseen`,
   except a row written after the rebuild started.
+- An ingest child's walk removes the row of a Grok helper the index held as a session of
+  its own, once it files the helper under its parent or leaves it out, with `remove`.
 
 The two lists are `agent_sessions` and `project_sessions`. Both read only this table,
 through an index that holds only listable rows: a row whose kind is settled and is
@@ -239,6 +241,14 @@ def relabel(conn: sqlite3.Connection, harness: str, session_id: str, label: str,
     return cur.rowcount > 0
 
 
+def remove(conn: sqlite3.Connection, harness: str, session_id: str) -> bool:
+    """Remove one session's row: an ingest child's, for a Grok helper the index once held
+    as a session of its own and now files under its parent. Returns whether a row went."""
+    cur = conn.execute("DELETE FROM sessions WHERE harness = ? AND session_id = ?",
+                       (harness, session_id))
+    return cur.rowcount > 0
+
+
 def remove_unseen(conn: sqlite3.Connection, seen: Iterable[tuple[str, str]],
                   started: float) -> int:
     """A rebuild's last step on the table: remove every row whose (harness, session id)
@@ -372,6 +382,7 @@ __all__ = [
     "every_row",
     "project_sessions",
     "relabel",
+    "remove",
     "remove_unseen",
     "row",
     "write_identity",

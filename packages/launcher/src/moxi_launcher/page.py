@@ -12,6 +12,10 @@
     GET  /api/agents    every agent: each seat preset, each name a project preset starts,
                         each name a launch carried and each agent project, one row per
                         name, running first
+    GET  /api/agents-dir
+                        where New agent would make an agent its own folder: whether
+                        projects can (interface 4), the agents folder, whether it is
+                        there, and why it can't be used now; makes nothing
     GET  /api/catalog   the rows a launch may set on this install, per harness, as the
                         UI shell's form reads them
     POST /api/child-attachment
@@ -44,6 +48,9 @@
     GET  /api/name      the session name a launch of the form would take from its name
                         template, or from a template being edited, with what saving
                         that template would write
+    POST /api/new-agent one agent made with its own folder: the folder under the agents
+                        folder, its project of kind `agent` and its seat preset, or the
+                        refusal with what stays of what was made
     GET  /api/places    where this user last launched: a project or a folder each, newest
                         first, and whether a launch here may name a project; with
                         projects every projects row and its kind, with notes every inbox
@@ -301,6 +308,22 @@ AGENT = _table(name=_text(), settings=_text(), sources=_texts(), seat=_text(null
 AGENTS = {**STANDING, "agents": Out("list", items=AGENT), "total": Out("int"),
           "more": Out("int"), "projects": Out("bool"),
           "unread": _text(nullable=True, mark="scrub")}
+
+#: Where New agent would make an agent its own folder. `own_folder` is whether projects is
+#: here and speaks interface 4 (false, with the rest empty, while it is absent, older or
+#: won't load); `path` is the agents folder, null while none is set; `exists` whether it is
+#: there; `problem` and `hint` why it can't be used now and what to do, null when it can.
+AGENTS_DIR = {**STANDING, "own_folder": Out("bool"), "path": _text(nullable=True, mark="path"),
+              "exists": Out("bool"), "problem": _text(nullable=True, mark="scrub"),
+              "hint": _text(nullable=True, mark="scrub")}
+#: New agent's own folder as the page asks for it: the agent's name.
+NEW_AGENT = {"name": Field("string", max=QUERY_MAX)}
+#: What New agent's own folder came to: `refused`, or null when it was made; `name` as
+#: asked; `path` the agent's folder, null when refused; `left` a sentence for each thing a
+#: refusal after the folder was made leaves; `warnings` what the add went ahead without.
+NEW_AGENT_MADE = {"refused": Out("table", items=REFUSAL.items, nullable=True),
+                  "name": _text(), "path": _text(nullable=True, mark="path"),
+                  "left": _texts(mark="scrub"), "warnings": _texts(mark="scrub")}
 
 #: One row of the launch form as the layers fill it, spelled as a preset's value is:
 #: `source` is `shipped`, `defaults` or `preset`. A brief or standing instructions that
@@ -879,6 +902,8 @@ PAGE = lb.Page(
         lb.Route("/api/agents", "read", "moxi_launcher.agents_read:read_agents",
                  query={"limit": Field("int", required=False, max=AGENTS_MAX)},
                  returns=AGENTS),
+        lb.Route("/api/agents-dir", "read", "moxi_launcher.new_agent:read_agents_dir",
+                 returns=AGENTS_DIR),
         lb.Route("/api/catalog", "read", _target("read_catalog"), returns=CATALOG),
         lb.Route("/api/child-attachment", "act", _target("save_child_attachment"),
                  body=CHILD_ATTACHMENT_SAVE, returns=CHILD_PRESET_SAVED),
@@ -920,6 +945,8 @@ PAGE = lb.Page(
                         "keep": Field("enum", required=False,
                                       values=(names.PROJECT, names.GLOBAL))},
                  returns=NAME),
+        lb.Route("/api/new-agent", "act", "moxi_launcher.new_agent:save_new_agent",
+                 body=NEW_AGENT, returns=NEW_AGENT_MADE),
         lb.Route("/api/places", "read", _target("read_places"), returns=PLACES),
         lb.Route("/api/preset", "act", _target("save_preset"), body=PRESET_SAVE,
                  returns=PRESET_SAVED),
@@ -986,6 +1013,7 @@ __all__ = [
     "ACTIVITY",
     "AGENT",
     "AGENTS",
+    "AGENTS_DIR",
     "AGENT_NAME",
     "AGENT_NAMES",
     "CACHE",
@@ -1010,6 +1038,8 @@ __all__ = [
     "LIMIT_MAX",
     "LISTED",
     "NAME",
+    "NEW_AGENT",
+    "NEW_AGENT_MADE",
     "NOTES_CHOICE",
     "NOTES_MAX",
     "PAGE",

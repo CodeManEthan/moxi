@@ -1080,9 +1080,9 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
     when the children it turns on set `parent_instructions`, the start context's: those
     that pass the harness's start total or take more than half of it, or the line that
     turns is too old to keep them whole. Its `start_plan` is then turns' start plan for
-    the session, the instructions taken off first as kept text, and `start_kept` the
-    length asked."""
-    from . import children
+    the session, the instructions taken off first as kept text and the texts its
+    `start_text_off` names left out, and `start_kept` the length asked."""
+    from . import children, start_text
 
     bad_id = (_request_id_refusal(getattr(request, "request_id", None))
               or _stamps_refusal(request))
@@ -1101,7 +1101,8 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
                                     fork_of_name=_parent_name(reuse_parent))
     composition = targets.runnable(composition, child_env(request, composition, env))
     kids = tuple(getattr(resolved, "children", ()) or ())
-    start, lines = children.seat_start(composition.harness, kids, env=env)
+    start, lines = children.seat_start(composition.harness, kids, env=env,
+                                       off=start_text.names(composition.values))
     seat = tuple(f"start context: {line}" for line in lines)
     kept = len(children.parent_instructions(kid.settings for kid in kids))
     return dataclasses.replace(

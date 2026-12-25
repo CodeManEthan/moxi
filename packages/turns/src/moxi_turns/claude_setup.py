@@ -61,6 +61,7 @@ when it can't tell or the install would not fix it.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -105,6 +106,12 @@ PACKAGE_DIR = ("moxi_turns", "claude")
 PLACED_ROW = "claude placed copy"
 #: The doctor row that reads the placed `endpoint.json`.
 ENDPOINT_ROW = "claude endpoint.json"
+#: The doctor row, on Windows alone, that says why the endpoint can't listen there.
+SOCKET_ROW = "claude session socket"
+#: The doctor row, on Windows alone, that says the guards there aren't proved yet.
+GUARDS_ROW = "claude guards"
+#: What the guards row says.
+GUARDS_UNPROVED = "they run on Windows but haven't been proved there yet"
 #: How each doctor row that speaks of Claude's plugin, its endpoint or its runner says
 #: Claude Code isn't here (`installed`).
 NOT_INSTALLED = "Claude Code is not installed here"
@@ -609,7 +616,8 @@ def rows() -> list:
     would use, the placed copy against the package, whether the placed `endpoint.json`
     names the command the config and the environment give now, the leg of the runner
     Claude Code runs at user scope (its cached copy) against the endpoint's, and the
-    Claude Code version against the ones the probes passed.
+    Claude Code version against the ones the probes passed. On Windows two rows follow
+    (`_windows_rows`): why the endpoint can't listen, when it can't, and the guards.
 
     A missing or stale `endpoint.json` fails when the runner is installed at user scope,
     since every such session then runs without turns and nothing but SETUP rewrites the
@@ -658,7 +666,46 @@ def rows() -> list:
             out.append(_endpoint_file_row(Row, MODULE, problem))
     out.extend(_installed_runner_rows(Row, MODULE))
     out.append(_version_row(Row, MODULE))
+    if sys.platform == "win32":
+        out.extend(_windows_rows(Row, MODULE))
     return out
+
+
+def _windows_rows(row_type, module) -> list:
+    """The two rows Windows alone shows: `claude session socket` fails with the reason a
+    trial listen gave (`socket_problem`), and is left out when it listened; `claude
+    guards` warns that the guards there aren't proved yet."""
+    out = []
+    problem = socket_problem()
+    if problem is not None:
+        out.append(row_type(module, SOCKET_ROW, "fail", problem))
+    out.append(row_type(module, GUARDS_ROW, "warn", GUARDS_UNPROVED))
+    return out
+
+
+def socket_problem() -> str | None:
+    """Why the Claude endpoint can't listen here, or None when it can. It tries: a host's
+    run's endpoint (`claude_endpoint.GuardsOnly`) makes a folder of its own under version
+    2's root, listens on `mod.sock` there as the endpoint does
+    (`claude_endpoint.serve_private`), and is closed at once, which removes the folder.
+    The reason is that no Unix sockets open here, that both of `mod.sock`'s paths are too
+    long, or that a folder or the socket can't be made private."""
+    import io
+
+    from . import claude_endpoint, protocol, unix_link
+
+    if sys.platform == "win32" and not unix_link.has_unix_sockets():
+        return "Windows here opens no Unix sockets (version 1803 or later has them)"
+    harness = claude_endpoint.GuardsOnly(io.BytesIO())
+    try:
+        sock = protocol.endpoint_socket(harness.make_dir(), protocol.MOD_SOCK)
+        claude_endpoint.serve_private(harness, sock)
+    except Exception as exc:  # noqa: BLE001 - a doctor reports, it does not raise
+        return f"the endpoint can't listen: {exc}"
+    finally:
+        with contextlib.suppress(Exception):
+            harness.close()
+    return None
 
 
 def _not_installed_rows(row_type, module) -> list:

@@ -3,7 +3,7 @@
 // the ask step at a permission request.
 
 import { describe, expect, test } from 'claude-code/testing'
-import { ROOT_ARGV, ROOT_COMMAND as ROOT, world } from './world'
+import { HELLO_MS, ROOT_ARGV, ROOT_COMMAND as ROOT, world } from './world'
 import type { World } from './world'
 import { HEADLESS, NO_RUN_LIMIT_DENY, NO_TOOL_LIST_DENY, isReportCommand, runLimitDeny, toolListDeny, toolListStamped, toolsListReport, NO_TABLE_ASK_DENY, NO_TABLE_DENY, NO_TABLE_NESTED_DENY, NO_TABLE_REMOVAL_DENY, catchRefuses, catchRefusesAsk, coverAskDeny, coverDeny, decide, globRegex, noTableAskDeny, noTableDeny, noTableRefuses, parseLastTable, parseStandIn, parseTable } from '../hooks/register'
 import TABLE from './guard-cases'
@@ -997,12 +997,12 @@ describe('a headless session', () => {
     expect(ran(w)).toEqual(['AskUserQuestion'])
   })
 
-  test('an rm before the first line waits for it, and is judged when it comes within 2 s', async ($: E, on) => {
+  test('an rm before the first line waits for it, and is judged when it comes within the first line\'s wait (2 s, 12 s on Windows)', async ($: E, on) => {
     const w = world(on)
     await headless($)
     let r: E
     const call = bash($, 'rm -rf build').then((x: E) => { r = x })
-    await w.clock.advance(1_999)
+    await w.clock.advance(HELLO_MS - 1)
     expect(r).toBeUndefined()
     w.answers['/ask/guard'] = { ok: true, lines: [], broken: [] }
     await w.hello({ guards: [REMOVAL] })
@@ -1012,12 +1012,12 @@ describe('a headless session', () => {
     expect(ran(w)).toEqual(['Bash'])
   })
 
-  test('with no line within 2 s the rm is refused with the table reason, and a call with no rm word passes at once', async ($: E, on) => {
+  test('with no line within the first line\'s wait the rm is refused with the table reason, and a call with no rm word passes at once', async ($: E, on) => {
     const w = world(on)
     await headless($)
     let r: E
     const call = bash($, 'rm -rf build').then((x: E) => { r = x })
-    await w.clock.advance(1_999)
+    await w.clock.advance(HELLO_MS - 1)
     expect(r).toBeUndefined()
     await w.clock.advance(1)
     await call

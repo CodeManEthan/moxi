@@ -359,14 +359,16 @@ def pushes(monkeypatch, instead) -> list[dict]:
     real, seen, count = proc.run, [], [0]
 
     def run(argv, **options):
-        if argv[0] == "git":
-            seen.append({"verb": argv[1], "env": options.get("env") or {}})
-        if argv[:2] != ["git", "push"]:
+        verb = None
+        if Path(argv[0]).stem.lower() == "git":
+            verb = argv[3] if argv[1] == "-C" else argv[1]
+            seen.append({"verb": verb, "env": options.get("env") or {}})
+        if verb != "push":
             return real(argv, **options)
         count[0] += 1
         return instead(count[0], lambda: real(argv, **options))
 
-    monkeypatch.setattr(cloud_send.proc, "run", run)
+    monkeypatch.setattr(proc, "run", run)
     return seen
 
 

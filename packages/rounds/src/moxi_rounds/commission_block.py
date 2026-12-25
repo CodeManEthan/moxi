@@ -4,7 +4,9 @@
 and its project's log as they stood under the commission's lock. It holds only what the
 builder needs: the round, stage and flow; the repo, branch, base and target; for a
 build commissioned with a kind, its level, kind and rank in one line, and at a level that
-never runs, how it is released (`_level_lines`); the two folders, the scratch folder said to be for logs and probes only; each private file
+never runs, how it is released, and for a build the self-start commissioned, where its kind
+came from and what was passed over, in `start_kinds.words` (`_level_lines`, read from the
+event by `level_of`); the two folders, the scratch folder said to be for logs and probes only; each private file
 copied into the worktree, with what an edit of it does and how to let it go; the
 commands the builder runs, `claim` first so the build records who works on it,
 `moxi rounds merge-target` among them in a repo with `generated_files`, with a line
@@ -62,7 +64,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import (answering, builds, checklist, corrections, flows, places, rebuilding,
-               render_step, ruling, skips, stages, tracing)
+               render_step, ruling, skips, stages, start_kinds, tracing)
 from . import settings as own
 from . import state as states
 
@@ -292,8 +294,9 @@ def block(state: states.State, register: states.State, *, name: str, stage: str,
     `state`, the round's state, and `register`, its project's, as they stood when the
     build was commissioned, and the other rounds a row cites through `others`. The
     other arguments are the build's, as recorded; `brought` is the event's private
-    files copied into the worktree; `level` is the `kind`, `level`, `rank` and `as_set`
-    a commission with a kind recorded, None for a build with no kind."""
+    files copied into the worktree; `level` is what `level_of` reads from the build's
+    commission, None for a build with no kind that the self-start did not pass a kind
+    over for."""
     planned = stages.find(state, stage)
     gives = tracing.given(state, register, stage, others=others)
     project = name.partition("/")[0]
@@ -333,17 +336,46 @@ def block(state: states.State, register: states.State, *, name: str, stage: str,
     return Block(lines=tuple(lines), gives=gives, uncited=uncited)
 
 
+def level_of(event: Mapping) -> dict | None:
+    """What the block says of a build's level, read from its `build.commissioned`: the
+    `kind`, `level`, `rank` and `as_set` a commission with a kind recorded, and for one
+    of the self-start's the `kind_from` and `passed_over` it recorded, with its
+    `builder`; None for a build with neither, whose block is what it was before kinds."""
+    said = {}
+    if event.get("kind") is not None:
+        said = {key: event.get(key) for key in ("kind", "level", "rank", "as_set")}
+    for key in ("kind_from", "passed_over"):
+        if event.get(key):
+            said[key] = event[key]
+    if (said.get("kind_from") or said.get("passed_over")) and event.get("builder"):
+        said["builder"] = event["builder"]
+    return said or None
+
+
 def _level_lines(level: Mapping | None, *, name: str, stage: str) -> list[str]:
-    """The build's level, kind and rank as its commission recorded them, and at a level
-    that never runs how it is released; nothing for a build with no kind."""
+    """The build's level, kind and rank as its commission recorded them, at a level that
+    never runs how it is released, and for a build of the self-start's the words of its
+    kind (`start_kinds.words`); nothing for a build with no kind and nothing passed
+    over. The self-start commissions to the round's lead when no builder was given
+    ahead, and a builder never changes its own build's level, so for a build of the
+    self-start's the release and the words' mark say who runs them (`start_kinds.mark`)."""
     if level is None:
         return []
-    said = [f"level: {level.get('level')}, kind {level.get('kind')}, "
-            f"rank {level.get('rank', 0)}"]
-    if (level.get("as_set") or {}).get("runs") == "never":
-        said.append("parked: nothing launches and the lander takes nothing of it until a "
-                    f"lead releases it: moxi rounds mark {name} {stage} --kind KIND "
-                    "--reason TEXT")
+    said = []
+    builder = level.get("builder")
+    if level.get("kind") is not None:
+        said.append(f"level: {level.get('level')}, kind {level.get('kind')}, "
+                    f"rank {level.get('rank', 0)}")
+        if (level.get("as_set") or {}).get("runs") == "never":
+            release = (f": moxi rounds mark {name} {stage} --kind KIND --reason TEXT"
+                       if builder is None else start_kinds.mark(name, stage, builder=builder))
+            said.append("parked: nothing launches and the lander takes nothing of it "
+                        f"until a lead releases it{release}")
+    words = start_kinds.words(name, stage, kind=level.get("kind"),
+                              came_from=level.get("kind_from"),
+                              passed_over=level.get("passed_over") or (), builder=builder)
+    if words is not None:
+        said.append(words)
     return said
 
 
@@ -466,4 +498,4 @@ def changed(state: states.State, register: states.State | None, stage: str, *,
 
 
 __all__ = ["BUILD", "CHECK", "VERIFY_BUILD", "FINISH", "PRECHECK", "BUILDER", "Block",
-           "block", "Change", "changed", "lines"]
+           "block", "Change", "changed", "level_of", "lines"]

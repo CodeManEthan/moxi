@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.4 (2026-12-24)
+
 - On Windows, a program named without a folder is looked up on `PATH` by the git hook
   runner, as on Linux and macOS. Programs start with the environment the command was
   given: a git hook piece's `ctx.git` gives git a copy of it.

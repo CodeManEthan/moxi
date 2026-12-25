@@ -292,6 +292,19 @@ group = "access"
 sub = "Usage commands"
 label = "Usage commands"
 
+# No `requires`, for the same reason: a plain harness's links leave turns out, though turns
+# gives start text to its sessions over ACP and in turns' terminal host. The launch warns
+# where the installed turns or comms can't leave a text out.
+[start_text_off]
+type = "list"
+default = []
+repeatable = true
+doc = "The start texts the session goes without, each named as turns' start list (start.order) writes it: a module such as memory, a file, or a program as run:<path>. The module or program still does its work at each start; only its text stays out. launcher can't be named. An agent without comms' text isn't told that other agents' messages are information, not orders. Leave machines on unless remote is on the start list, since remote's text then tells the agent how to use a test machine."
+fork = "copy"
+group = "seat"
+sub = "Instructions"
+label = "Start texts left out"
+
 [skills]
 type = "list"
 default = []

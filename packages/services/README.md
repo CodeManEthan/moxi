@@ -90,8 +90,8 @@ input and output, no agent harness (Claude Code, Codex or OpenCode) above the ru
 process walk that finds nothing of Moxi's above it and nothing it can't place. Their
 turn-on acts at once and records an approval of the row as it then stands. Any other run
 of `moxi services` (an agent's session, a pipe, a unit, a scheduled run, a run with no
-terminal) goes through only on an approval of the row as it is now; the page is the
-exception, below. Without one, `add` adds the row off, and
+terminal) goes through only on an approval of the row as it is now, and so does the page,
+unless it carries your mark (below). Without one, `add` adds the row off, and
 services records a request, prints a block that says what the row runs, where and when,
 with a two-word code, names the ways to approve that work here, and exits 3. Once the
 operator has approved it, the same command goes through. A row has one request at a time;
@@ -176,8 +176,35 @@ timer services or a module writes also a unit whose program is no longer the one
 wrote; a module timer is compared with what the core last wrote for it, so an install
 that kept the old unit ends nothing. A changed daemon they adopted keeps its running
 process, and its new definition is held back (`moxi.units.hold`) until they approve it
-and it is turned on, or the row is removed. A daemon that a Moxi module ships is left as
-it is and reads changed since approved, and nobody is told of it yet. They are told too
+and it is turned on, or the row is removed. A daemon that a Moxi module ships is never held
+back, since it may carry the messages and the page. When the program its unit starts,
+read past Moxi's own gate, is no longer the one Moxi wrote (`moxi.units.written`), and
+the operator didn't approve it as it stood, the approval watch puts Moxi's back
+(`moxi.units.put_back`) and tells them, naming the copy of each file it changed: the
+whole old file, kept in its own folder under `put-back` in services' state. The message
+says what went by the files that were put back: from a systemd drop-in only its program
+lines go and its other lines stay; a systemd unit file or socket, a plist or a task is
+written again whole as recorded, so any other edit in it goes too. The process that runs
+is not stopped; what was put back starts next. A put-back that didn't finish, or left a
+file that still sets another program, is told as that, once, and not tried again until
+something changes. Any other change stays, as the core's `moxi.units.definition` reads
+it: on systemd the environment wherever it is set (`Environment`, `EnvironmentFile`,
+`PassEnvironment`, `UnsetEnvironment`), the working directory and the other commands;
+on launchd any other plist key. The row reads changed since approved, they are told once
+of it (naming `PATH`, `PYTHONPATH`, `LD_PRELOAD`, an environment file, another command
+and the like), and approving it covers it. A put-back that leaves such a change tells of
+both in one message. On Task Scheduler only the program is compared, since the task
+Windows gives back holds more than Moxi wrote. A change approved as it stood that goes
+again is told the same way, as a version not approved, unless `moxi install` wrote the
+unit since. A change `moxi install` wrote keeps the approval when every unit of the
+switch is the one its declaration asks for and was among those the approval covered, and
+they are told; a unit an upgrade takes away leaves the approval going on. An approval
+covers the units its block showed, so an upgrade that adds a daemon under an approved
+switch (a renamed one counts as new) leaves the approval as it was given: the row reads
+changed since approved, both daemons run, they are told once that `moxi install` added
+it, and approving that version covers both. The new daemon's own row has no approval
+until then. Each pass tells one message of each kind, and the
+delivery joins what is owed into one. They are told too
 when an approved row is turned off outside Moxi (not by them, and not by an agent's
 pause), when an approved row is removed by any run but theirs, when a row or a timer no
 row holds is found running without approval, and when the approval watch was off or
@@ -216,10 +243,10 @@ it or it is turned off; any other is stored off and left as the supervisor has i
 and `list --json` give each timer's and daemon's approval state: `none`, `waiting`,
 `declined`, `approved`, `running without approval`, `changed since approved` or `ended`,
 and a waiting request's launcher RID where it has one.
-The page asks for no approval yet. Until it has its own mark of the operator, any session
-signed in to the page, an agent's included, can turn a timer or a daemon on from it (its
-Enable, its act enable, or Add with enable on) with no request. The page's own enable,
-disable and add record no approval; its disable ends one.
+The page asks for approval too. On a page that carries the operator's mark, turning a row
+on, or adding one turned on, acts at once and records their approval. A page without the
+mark, one an agent's session opened included, asks for approval as an agent's `enable`
+does, and its turn-off only pauses an approval ("Approving on the page", below).
 
 Exit codes: 0 done; 1 an act failed, or the state read after it doesn't match; 2 asked
 wrongly; 3 refused; 75 busy, try again. Given several ids, a verb acts on each and exits
@@ -456,16 +483,27 @@ under it that is down or failed (`docs down`, `web failed`), one you stopped by 
 gives it; an opened project lists every service filed under it in a `Services` row,
 first while one fails, and its `Services` link opens this page filtered to the project.
 
-- **The list.** The first group holds the rows that need you, worst first; when none
-  does it says `Nothing is down.`, counts the rest by state (running, ready, on
-  schedule, stopped by hand, off) and says when the supervisor was read. Then the rows
-  you added or adopted, by project and then those with no project, and Moxi's own rows
-  by module. An open row keeps its place while its state changes; once closed, it moves
-  to the first group if it needs attention. Each row says in plain words what it is
-  doing: since when it runs, when a timer last ran, that its runs spend usage. Open a row
-  to see its state, command, unit, folder, schedule, health check, last runs and the
-  supervisor's own words. With no row of your own the page says what a service is and
-  offers `Add a service`. The page, the Modules page's block and the Projects page's
+- **The list.** The page opens in the UI kit's frame with a `Services` header (its
+  summary line saying `Nothing is down.` with a done mark or how many are down with a
+  failed mark, the total count, any rows it can't tell, when the supervisor was read, and
+  `Add a service` at the desk), four summary tiles (`Running`, `On schedule`, `Off` and
+  `Down`), and a toolbar with a find field (`/` puts the cursor in it) and an `All`,
+  `Daemons` and `Timers` control. Under them stands one boxed table (`Service`, `What it
+  does`, `Kind`, `State`, the closed row's act and a chevron) whose groups are heading
+  rows: `Needs attention` for the rows that rise worst first, then the rows you added or
+  adopted by project and those with no project (or `Yours` without projects installed),
+  and `Moxi`'s own rows by module. Each row carries a plain status mark before its name
+  and opens in place by its chevron or a click on its line; a risen row in trouble keeps
+  its problem line under it. Narrower boxes drop `What it does` and then `Kind`, and on a
+  phone each row stacks into a card with its column labels. An open row keeps its place
+  while its state changes; once closed, it moves to `Needs attention` if it needs
+  attention. Each row says in plain words what it is doing: since when it runs, when a
+  timer last ran, that its runs spend usage. Open a row to see its state, command, unit,
+  folder, schedule, health check, last runs and the supervisor's own words. With no row
+  of your own the page draws an empty state under `Yours` saying what a service is and
+  offering `Add a service`; when the page server isn't answering or the store or
+  supervisor can't be read, it draws a failure notice over the last rows (dim and with no
+  acts where they stay). The page, the Modules page's block and the Projects page's
   project facts
   follow the rows as they change: while any of them is open, services' page server
   reads the supervisor every 5 seconds and runs the health checks every 30, at most
@@ -592,4 +630,4 @@ the browser UI shell) adds the page.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-services-v0.1.3/packages/services/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-services-v0.1.4/packages/services/LICENSE).

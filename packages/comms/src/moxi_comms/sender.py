@@ -1,9 +1,5 @@
 """The send path's identity and the operator's credentialled posting lane.
 
-A 429 is retried honoring Retry-After, bounded (finite attempts, then stop).
-Exhaustion is a loud failure at the verb -- the one place a message could actually be
-lost, so it never fails quietly.
-
 Logs carry ids only -- never bodies or credentials.
 
 THE OPERATOR'S LANE lives here too. It is a second lane, not a second identity scheme:
@@ -15,12 +11,10 @@ its live binding token. `post_as_user` is what the operator reaches.
 from __future__ import annotations
 
 import logging
-import time
 from dataclasses import dataclass
 
-from . import constants, directory, secrets, tokens
+from . import directory, secrets, tokens
 from .constants import GLOBAL_ENV, NAME_ENV, OPERATOR_ENV, SCOPE_ENV
-from .record import RateLimited
 from .provision import NAMES
 from .scoping import GLOBAL, qualify
 
@@ -120,48 +114,6 @@ def operator_credential(db, room: str = NAMES, *, store=None, env=None):
     chain = secrets.from_config(env=env, store=store)
     token = chain.get(tokens.OPERATOR_SECRET_ID, owner=holder)["value"]
     return token, room_row["room_id"]
-
-
-def post_as_operator(record, user_id: str, channel_id: str, content: str, *, token: str,
-                     attempts: int = constants.RETRY_ATTEMPTS, sleep=time.sleep):
-    """The operator's post: the same message, a different door, and a credential.
-
-    `content` is whatever the verb composed, machine line and all -- the operator types
-    the same line every other sender does, and the verb's length cap applies to this lane
-    by the same seam fact (`max_content_length`), because the cap is a property of a
-    MESSAGE and not of the posting route.
-
-    The token rides down as a keyword and the backend decides what it is worth: the local
-    record compares it against `meta('operator_token_hash')`, while the mock accepts
-    and ignores it so the seam is one shape on both. The bounded
-    retry is the posting policy for this lane.
-    """
-    return _bounded(lambda: record.post_as_user(user_id, channel_id, content, token=token),
-                    as_=f"operator {user_id}", attempts=attempts, sleep=sleep)
-
-
-def _bounded(send, *, as_: str, attempts: int, sleep):
-    """The bounded retry, once, for both lanes: the transport states the fact, the verb
-    owns the
-    policy, and exhaustion is LOUD in the same words whichever door was used."""
-    last = None
-    for attempt in range(1, attempts + 1):
-        try:
-            msg = send()
-            log.info("posted message_id=%s channel=%s as=%s attempt=%d",
-                     msg.id, msg.channel_id, as_, attempt)
-            return msg
-        except RateLimited as exc:
-            last = exc
-            log.warning("429 on attempt %d/%d; retry_after=%ss", attempt, attempts,
-                        exc.retry_after)
-            if attempt >= attempts:
-                break
-            sleep(min(exc.retry_after, constants.RETRY_MAX_SLEEP))
-    raise SendFailed(
-        f"SEND FAILED: rate limited on all {attempts} attempts "
-        f"(last Retry-After {getattr(last, 'retry_after', '?')}s). The message was NOT "
-        "posted and is NOT in the record. Nothing will retry it for you.")
 
 
 def sender_from_env(env, project: str | None) -> SenderIdentity | None:

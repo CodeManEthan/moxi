@@ -121,7 +121,8 @@ history: 1 event
                            "stages", "on_hold", "step_workers", "step_claims",
                            "versions",
                            "standing", "trace", "threads",
-                           "register_unreadable", "builds", "waits", "switches",
+                           "register_unreadable", "builder_queue_unread", "builds",
+                           "waits", "switches",
                            "decisions",
                            "questions",
                            "rulings", "verdicts", "repairs", "history"]
@@ -643,3 +644,392 @@ def test_a_change_of_lead_names_the_one_before_in_the_history(rounds, capsys):
 
     assert printed(capsys, A).splitlines()[-1].endswith(
         "planner  lead.changed  atlas-lead to kestrel")
+
+
+# -- a build's level ---------------------------------------------------------------------
+
+#: Each shipped level's `as_set`, and those of a few others, as a level line records it.
+AS_SET = {
+    "critical": {"runs": "alone", "lands_while_paused": True, "side": "before"},
+    "priority": {"runs": "batched", "lands_while_paused": False, "side": "before"},
+    "normal": {"runs": "batched", "lands_while_paused": False, "side": "plain"},
+    "low": {"runs": "batched", "lands_while_paused": False, "side": "after"},
+    "parked": {"runs": "never", "lands_while_paused": False, "side": "after"},
+    "hotfix": {"runs": "batched", "lands_while_paused": False, "side": "before"},
+    "now": {"runs": "alone", "lands_while_paused": True, "side": "before"},
+    "usual": {"runs": "batched", "lands_while_paused": False, "side": "plain"},
+    "shelved": {"runs": "never", "lands_while_paused": False, "side": "after"},
+}
+#: Levels of other names: `now` runs alone, `usual` is plain, `shelved` never runs.
+RENAMED = """
+[levels.now]
+order = 1
+runs = "alone"
+lands_while_paused = true
+[levels.soon]
+order = 2
+runs = "batched"
+[levels.usual]
+order = 3
+runs = "batched"
+plain = true
+[levels.shelved]
+order = 4
+runs = "never"
+[kinds.any]
+level = "usual"
+"""
+LEVEL_PTR = "comms:31"
+STAGES = ("B1", "B2", "B3", "B4", "B5", "B6")
+
+
+@pytest.fixture
+def leveled(git_repo, tmp_path, capsys):
+    """`leveled(*kinds)`: the round A, of flow full, in a project that is a real git repo,
+    its design planning B1 to B6, each commissioned; a stage named in `kinds` with the
+    kind given. Returns the round's folder."""
+    import design_kit
+
+    from moxi_rounds import commissioning, freezing
+
+    assert cli.main(["projects", "add", "proj-a", "--root", str(git_repo.root)]) == 0
+    assert cli.main(["projects", "set", "proj-a", "--notes-root",
+                     str(tmp_path / "notes")]) == 0
+
+    def make(**kinds: str):
+        opening.open_round(A, description="a placeholder round", by="planner",
+                           flow="full")
+        round_dir = tmp_path / "notes" / "rounds" / "a-round"
+        rows = "\n".join(f'[[stage]]\nid = "{one}"\nrepo = "proj-a"\nbranch = "w-{one}"\n'
+                         'done_when = "tests"\nafter = []\nwhy = "it lands on its own"'
+                         for one in STAGES)
+        (round_dir / "design.md").write_text(design_kit.with_rows(
+            design_kit.with_round_line(f"# A design\n\n```toml rounds\n{rows}\n```\n")),
+            encoding="utf-8")
+        freezing.freeze(A, by="scout")
+        ruling.rule(A, item="skip:verify-design", record="comms:1", by="planner")
+        for one in STAGES:
+            commissioning.commission(A, one, builder="coder", by="planner",
+                                     **({"kind": kinds[one]} if one in kinds else {}))
+        capsys.readouterr()
+        return round_dir
+
+    return make
+
+
+def set_level(round_dir, stage_id, name, *, kind=None, rank=0, by="lead", **more):
+    """A `build.level` line of the stage's open build, as a mark writes it."""
+    fields = {"stage": stage_id, "level": name, "as_set": dict(AS_SET[name]), "rank": rank,
+              "by": by, **({} if kind is None else {"kind": kind}), **more}
+    log.append(log.round_log(round_dir), "build.level", fields, by=by)
+
+
+def block_of(text: str, stage_id: str) -> list[str]:
+    """The lines of the stage's build in `show`'s text, its own line first."""
+    lines = text.splitlines()
+    start = next(n for n, line in enumerate(lines) if line.startswith(f"  {stage_id}: "))
+    end = next((n for n, line in enumerate(lines[start + 1:], start + 1)
+                if not line.startswith("    ")), len(lines))
+    return lines[start:end]
+
+
+def no_launcher(monkeypatch):
+    from test_queue_read import stand_in
+
+    return stand_in(monkeypatch, installed=False)
+
+
+NEW = ("    level:", "    release:", "      changed by", "    merge queue:",
+       "    builder queue:")
+
+
+def test_a_plain_build_and_one_of_kind_work_at_the_plain_level_show_as_before(
+        leveled, capsys, monkeypatch):
+    no_launcher(monkeypatch)
+    round_dir = leveled(B2="work")
+    before = {one: block_of(printed(capsys, A), one) for one in ("B1", "B2")}
+    set_level(round_dir, "B3", "critical", kind="red-main", rank=2)
+    text = printed(capsys, A)
+    for one in ("B1", "B2"):
+        assert block_of(text, one) == before[one]
+        assert not any(line.startswith(NEW) for line in block_of(text, one))
+    found = {one["stage"]: one for one in data(capsys)["builds"]}
+    assert found["B1"]["level"] is None
+    assert found["B2"]["level"]["level"] == "normal" and found["B2"]["level"]["plain"]
+    assert found["B2"]["level_changes"] == []
+
+
+def test_each_level_shows_its_words_its_agreement_and_what_releases_it(
+        leveled, capsys, monkeypatch):
+    no_launcher(monkeypatch)
+    round_dir = leveled()
+    set_level(round_dir, "B1", "critical", kind="red-main", rank=2, agreed="C7")
+    log.append(log.round_log(round_dir), "question.asked", {
+        "id": "Q1", "text": "Should it run critical work?", "from": "comms:2",
+        "blocks": "none", "state": "open", "asked_by": "lead", "asked_at": T2,
+        "options": {"a": "Yes", "b": "No"}, "tags": ["urgency"],
+        "about": "level:critical"}, by="lead")
+    set_level(round_dir, "B2", "priority", kind="ruled", asked="Q1")
+    set_level(round_dir, "B3", "hotfix", kind="red-main")
+    set_level(round_dir, "B4", "parked", kind="backlog")
+    log.append(log.round_log(round_dir), "queue.urgent", {"stage": "B5", "by": "coder"},
+               by="coder")
+    log.append(log.round_log(round_dir), "queue.join",
+               {"stage": "B5", "tip": "a" * 40, "urgent": True}, by="coder")
+    log.append(log.round_log(round_dir), "build.level", {
+        "stage": "B6", "level": "low", "rank": 0, "by": "lead",
+        "as_set": {"runs": "alone", "lands_while_paused": False, "side": "before"}},
+        by="lead")
+    text = printed(capsys, A)
+    assert block_of(text, "B1")[3] == "    level: critical (kind red-main, rank 2), agreed: C7"
+    assert "    level: priority (kind ruled), asked the user as Q1" in block_of(text, "B2")
+    assert ("    level: hotfix (kind red-main), no longer configured; kept as set: "
+            "batched, before normal") in block_of(text, "B3")
+    assert ("    level: low, now declares other values; kept as set: alone, before "
+            "normal") in block_of(text, "B6")
+    four = block_of(text, "B4")
+    at = four.index("    level: parked (kind backlog)")
+    assert four[at + 1] == f"    release: moxi rounds mark {A} B4 --level LEVEL --reason TEXT"
+    five = block_of(text, "B5")
+    assert "    level: urgent (marked before levels)" in five
+    assert any(line.startswith("    queue: ") and line.endswith("(marked urgent by coder)")
+               for line in five)
+    found = {one["stage"]: one for one in data(capsys)["builds"]}
+    assert found["B1"]["level"] == {
+        "level": "critical", "kind": "red-main", "rank": 2,
+        "as_set": AS_SET["critical"], "configured": True, "agreed": "C7", "asked": None,
+        "old_urgent": False, "kept": None, "plain": False, "release": None}
+    assert found["B2"]["level"]["asked"] == "Q1"
+    assert found["B3"]["level"]["configured"] is False
+    assert (found["B5"]["level"]["level"], found["B5"]["level"]["old_urgent"]) == (None, True)
+    # The history says each level line.
+    assert any(line.endswith("build.level  B1: critical (kind red-main, rank 2)")
+               for line in text.splitlines())
+
+
+def test_each_change_shows_oldest_first_and_a_build_lowered_to_plain_says_why(
+        leveled, capsys, monkeypatch):
+    no_launcher(monkeypatch)
+    round_dir = leveled(B1="work")
+    set_level(round_dir, "B1", "priority", kind="ruled", reason="the operator ruled it",
+              record=LEVEL_PTR)
+    set_level(round_dir, "B1", "normal", kind="work", reason="the hurry passed",
+              agreed="C9")
+    events = [one for one in log.read(log.round_log(round_dir))
+              if one["type"] == "build.level"]
+    block = block_of(printed(capsys, A), "B1")
+    at = block.index("    level: normal (kind work), agreed: C9")
+    assert block[at + 1:at + 3] == [
+        f"      changed by lead at {shown(events[1]['at'])} to priority (kind ruled): "
+        f"the operator ruled it, record {LEVEL_PTR}",
+        f"      changed by lead at {shown(events[2]['at'])} to normal (kind work): the "
+        "hurry passed, agreed: C9"]
+    history = [line for line in printed(capsys, A).splitlines()
+               if "  build.level  " in line]
+    # A plain line keeps the history's words from before levels: the stage alone.
+    assert history[0].endswith("build.level  B1")
+    assert history[1].endswith(
+        f"build.level  B1: priority (kind ruled), reason the operator ruled it, record "
+        f"{LEVEL_PTR}")
+    assert history[2].endswith("build.level  B1")
+    found = {one["stage"]: one for one in data(capsys)["builds"]}["B1"]
+    assert [(one["level"], one["reason"]) for one in found["level_changes"]] == [
+        ("priority", "the operator ruled it"), ("normal", "the hurry passed")]
+
+
+def test_levels_of_other_names_and_a_plain_build_with_a_rank(
+        leveled, capsys, monkeypatch, write_config):
+    no_launcher(monkeypatch)
+    write_config(RENAMED)
+    round_dir = leveled()
+    set_level(round_dir, "B1", "now", kind="red-main")
+    set_level(round_dir, "B2", "usual", rank=2)
+    set_level(round_dir, "B3", "usual")
+    set_level(round_dir, "B4", "shelved")
+    text = printed(capsys, A)
+    assert "    level: now (kind red-main)" in block_of(text, "B1")
+    assert "    level: usual (rank 2)" in block_of(text, "B2")
+    # Set to the plain level from none: a change, so it says why.
+    assert "    level: usual" in block_of(text, "B3")
+    four = block_of(text, "B4")
+    assert four[four.index("    level: shelved") + 1].startswith("    release: ")
+
+
+def queued(*events: dict) -> None:
+    from moxi_rounds import queue_file
+
+    for event in events:
+        queue_file.append("proj-a", event)
+
+
+def member(stage_id, level=None, *, rank=0, urgent=False, **as_set) -> dict:
+    from moxi_rounds import queue_file
+
+    event = {"event": queue_file.JOIN, "round": A, "stage": stage_id, "tip": "a" * 40,
+             "urgent": urgent}
+    if level is not None:
+        event.update(level=level, as_set={**AS_SET[level], **as_set}, rank=rank)
+    return event
+
+
+def test_the_merge_queue_line_says_the_reading_the_queue_acts_on_where_it_differs(
+        leveled, capsys, monkeypatch):
+    from moxi_rounds import queue_file
+
+    no_launcher(monkeypatch)
+    round_dir = leveled()
+    for one in ("B1", "B2", "B3", "B4", "B5"):
+        set_level(round_dir, one, "priority", kind="ruled", rank=1 if one == "B4" else 0)
+    set_level(round_dir, "B6", "low")
+    queued(member("B1"),
+           {"event": queue_file.BATCH, "state": queue_file.BUILT, "id": "abc-7", "n": 7,
+            "main": "m" * 40, "branch": "q", "candidate": "c" * 40,
+            "members": [{"round": A, "stage": "B1", "tip": "a" * 40}]},
+           {"event": queue_file.LEVEL, "round": A, "stage": "B1", "level": "priority",
+            "as_set": AS_SET["priority"], "rank": 0},
+           member("B2", urgent=True), member("B3", "priority", keeps_urgent_place=True),
+           member("B4"), member("B5", "priority"), member("B6", "low"))
+    text = printed(capsys, A)
+    said = {one: [line for line in block_of(text, one) if line.startswith("    merge queue")]
+            for one in STAGES}
+    assert said == {
+        "B1": ["    merge queue: in batch abc-7 at normal until it ends"],
+        "B2": ["    merge queue: takes it as urgent, marked before levels"],
+        "B3": ["    merge queue: keeps the urgent place it had before levels"],
+        "B4": ["    merge queue: takes it at normal"],
+        "B5": [], "B6": []}
+
+
+def test_a_plain_build_says_the_merge_queue_line_where_the_queue_holds_it_otherwise(
+        leveled, capsys, monkeypatch):
+    no_launcher(monkeypatch)
+    leveled()
+    queued(member("B1", urgent=True), member("B2", "priority"), member("B3"))
+    text = printed(capsys, A)
+    said = {one: [line for line in block_of(text, one)
+                  if line.startswith(("    level:", "    merge queue"))]
+            for one in ("B1", "B2", "B3", "B4")}
+    assert said == {
+        "B1": ["    merge queue: takes it as urgent, marked before levels"],
+        "B2": ["    merge queue: takes it at priority"],
+        "B3": [], "B4": []}
+
+
+def test_a_queue_file_that_cant_be_read_is_said_on_its_builds_and_the_rest_shows(
+        leveled, capsys, monkeypatch):
+    from moxi_rounds import queue_file
+
+    no_launcher(monkeypatch)
+    round_dir = leveled()
+    set_level(round_dir, "B1", "priority")
+    path = queue_file.queue_file("proj-a")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("not json\n", encoding="utf-8")
+    text = printed(capsys, A)
+    (line,) = [one for one in block_of(text, "B1") if one.startswith("    merge queue")]
+    assert line.startswith("    merge queue: not read (")
+    assert not any(one.startswith("    merge queue") for one in block_of(text, "B2"))
+    assert text.splitlines()[-1].startswith("  ")
+
+
+def test_each_tied_launcher_job_says_the_level_the_launcher_walks_it_at(
+        leveled, capsys, monkeypatch):
+    from test_queue_read import Launcher, job, stand_in
+
+    round_dir = leveled()
+    for one in ("B1", "B2", "B3"):
+        set_level(round_dir, one, "critical", kind="red-main")
+    stand_in(monkeypatch, Launcher([
+        job("j-1", name=A, stage="B1", level="critical"),
+        job("j-2", name=A, stage="B2"),
+        job("j-3", name=A, stage="B3", level=None),
+        job("j-4", name=A, stage="B4", level="normal"),
+        job("j-5", name=A, stage="B5", level="priority"),
+        job("j-6", name=A, stage="B6", state="done", ended_at=T2, level="critical")]))
+    text = printed(capsys, A)
+    said = {one: [line for line in block_of(text, one) if "builder queue" in line]
+            for one in STAGES}
+    assert said == {
+        "B1": ["    builder queue: job j-1 (build) running, at critical"],
+        "B2": ["    builder queue: job j-2 (build) running; walks it without levels"],
+        "B3": ["    builder queue: job j-3 (build) running; the launcher gives it no level"],
+        "B4": ["    builder queue: job j-4 (build) running"],
+        "B5": ["    builder queue: job j-5 (build) running, at priority"],
+        "B6": []}
+    assert "builder queue: not read" not in text
+
+
+@pytest.mark.parametrize(("how", "line"), [
+    ("none", None),
+    ("old", "builder queue: not read (the launcher can't be read: it is older than "
+            "interface 7)"),
+    ("busy", "builder queue: not read (the launcher can't be read: the launch log is "
+             "busy)")])
+def test_a_launcher_that_cant_be_read_is_one_line_after_the_builds(
+        leveled, capsys, monkeypatch, how, line):
+    from test_queue_read import Busy, Launcher, stand_in
+
+    leveled()
+    if how == "none":
+        stand_in(monkeypatch, installed=False)
+    elif how == "old":
+        stand_in(monkeypatch, old="")
+    else:
+        stand_in(monkeypatch, Launcher(fails=Busy("the launch log is busy")))
+    lines = printed(capsys, A).splitlines()
+    found = [one for one in lines if "builder queue" in one]
+    assert found == ([] if line is None else [line])
+    if line is not None:
+        at = lines.index(line)
+        assert lines[at - 1].startswith("    ") and lines[at + 1] == ""
+    unread = data(capsys)["builder_queue_unread"]
+    assert unread == ("the launcher is not installed" if how == "none"
+                      else line[len("builder queue: not read ("):-1])
+
+
+def test_data_without_the_flag_reads_neither_queue(leveled, monkeypatch):
+    from moxi_rounds import queue_file, queue_read
+
+    round_dir = leveled()
+    set_level(round_dir, "B1", "critical")
+
+    def refused(*_args, **_kwargs):
+        raise AssertionError("a queue was read")
+
+    monkeypatch.setattr(queue_file, "read", refused)
+    monkeypatch.setattr(queue_read, "read", refused)
+    found = showing.data(showing.show(A))
+    assert found["builder_queue_unread"] is None
+    assert all(one["merge_queue"] is None and one["jobs"] is None
+               for one in found["builds"])
+    assert found["builds"][0]["level"]["level"] == "critical"
+    assert "builder queue" not in showing.as_text(showing.show(A))
+
+
+def test_one_read_of_each_queue_and_none_for_a_round_with_no_open_build(
+        leveled, capsys, monkeypatch):
+    from moxi_rounds import queue_file, queue_read
+    from test_queue_read import stand_in
+
+    stand_in(monkeypatch)
+    leveled()
+    opening.open_round(B, description="a placeholder round", by="planner", flow="fix")
+    reads = {"queue": 0, "launcher": 0}
+    real_queue, real_launcher = queue_file.read, queue_read.read
+
+    def queue_read_counted(*args, **kwargs):
+        reads["queue"] += 1
+        return real_queue(*args, **kwargs)
+
+    def launcher_counted(*args, **kwargs):
+        reads["launcher"] += 1
+        return real_launcher(*args, **kwargs)
+
+    monkeypatch.setattr(queue_file, "read", queue_read_counted)
+    monkeypatch.setattr(queue_read, "read", launcher_counted)
+    printed(capsys, A)
+    assert reads == {"queue": 1, "launcher": 1}
+    reads.update(queue=0, launcher=0)
+    printed(capsys, B)
+    assert reads == {"queue": 0, "launcher": 0}
+

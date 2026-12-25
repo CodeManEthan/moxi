@@ -538,6 +538,9 @@ class Daemon:
         #: boot, too) still finds it. `_skips` counts every such skip, so a rescan knows
         #: whether the block skipped anything while it ran. Both under `_lock`.
         self._unrouted: int | None = None
+        #: How far routing has come in this process. The stored mark can stand lower,
+        #: held below a message that `block` or a failed rescan kept back.
+        self._routed_to = 0
         self._skips = 0
         #: Set under `_lock` by `stop()` before anything closes. From then on a register
         #: is answered with a close.
@@ -1235,7 +1238,7 @@ class Daemon:
                 message_author = (payload.get("author") or {}).get("name")
             elif reply_to is not None and str(message_reply_to) == reply_to:
                 try:
-                    message_author = self.attribute(msg, live=False).qualified
+                    message_author = self.attribute(msg).qualified
                 except Exception:                                  # noqa: BLE001
                     log.exception("unread could not attribute candidate reply %s",
                                   row.message_id)
@@ -1335,7 +1338,7 @@ class Daemon:
                 msg = self.record.get_message(str(reply_to))
                 ml = None if msg is None else parse_machine_line(msg.content)
                 if ml is not None:
-                    who = self.attribute(msg, live=False)
+                    who = self.attribute(msg)
                     if who.qualified == identity and ml.posture == POSTURE_ONCE:
                         return "reply"
             elif referent.author == identity and referent.posture == POSTURE_ONCE:
@@ -1725,7 +1728,7 @@ class Daemon:
         if ml is None:
             raise LookupError(f"message {message_id} has no machine line in the record")
         self._note_message(msg, ml)
-        return self._payload(msg, ml, self.attribute(msg, live=False), backlog=False,
+        return self._payload(msg, ml, self.attribute(msg), backlog=False,
                              held=True)
 
     def _expiry_of(self, message_id: str) -> int | None:
@@ -2690,7 +2693,7 @@ class Daemon:
             ml = None if msg is None else parse_machine_line(msg.content)
             if ml is None or str(ml.reply_to or "") != reply_to:
                 continue
-            who = self.attribute(msg, live=False)
+            who = self.attribute(msg)
             if who.qualified != author:
                 continue
             lane = msg.author_kind == AUTHOR_OPERATOR
@@ -2816,7 +2819,7 @@ class Daemon:
                 "text": "the body, line zero removed",
                 "timestamp": "2026-01-01T12:00:00Z", "person": false}
 
-        `author` is `attribute(msg, live=False)`: the record and the binding history,
+        `author` is `attribute(msg)`: the record and the binding history,
         the function replay delivers by and `moxi comms history` and `moxi comms reply` print. It
         answers for who held the posting seat at the message's own timestamp, never for
         whoever holds it now, so it can never say `verified` where live delivery said
@@ -2845,7 +2848,7 @@ class Daemon:
         msg = self.record.get_message(mid)
         if msg is None:
             raise _unknown_message(mid)
-        author = self.attribute(msg, live=False)
+        author = self.attribute(msg)
         ml = parse_machine_line(msg.content)
         tags = list(ml.recipients) if ml is not None else []
         resolved = []
@@ -3385,7 +3388,7 @@ class Daemon:
                         self._unrouted = seen
             return
         try:
-            author = self.attribute(msg, live=not backlog)
+            author = self.attribute(msg)
         except Exception:                                          # noqa: BLE001
             log.exception("reading the author of msg=%s failed; its recipients wait for "
                           "the next release point", msg.id)
@@ -3431,10 +3434,18 @@ class Daemon:
             if self._unrouted is None or through + 1 < self._unrouted:
                 self._unrouted = through + 1
 
+    def routed_to(self) -> int:
+        """The highest message id routing is done with, 0 when it has done none: a
+        message above it was given to nobody yet, and no queue has a row for it."""
+        stored = self.books.routed_through() if self.books.is_open else None
+        with self._lock:
+            return max(self._routed_to, stored or 0)
+
     def _raise_routed(self, through: int) -> None:
         """Raise the routed mark to `through`, but never to or past a message the block
         kept from routing: a rescan must still find that one."""
         with self._lock:
+            self._routed_to = max(self._routed_to, through)
             hold = self._unrouted
         if hold is not None:
             through = min(through, hold - 1)
@@ -3644,7 +3655,7 @@ class Daemon:
             ml = parse_machine_line(m.content)
             if ml is None:
                 continue
-            author = self.attribute(m, live=False)
+            author = self.attribute(m)
             self._index_sent(m, ml, author)
             count += 1
         with self._lock:
@@ -4531,7 +4542,7 @@ class Daemon:
                             earliest_due, due)
                         continue                              # still backing off
                 try:
-                    author = self.attribute(msg, live=False)
+                    author = self.attribute(msg)
                     payload = self._payload(msg, ml, author, backlog=False, held=True)
                 except Exception:                                  # noqa: BLE001
                     log.exception("release for %s: building %s failed; that row waits "
@@ -5040,7 +5051,7 @@ class Daemon:
         return None, AUDIENCE_UNKNOWN
 
     # ------------------------------------------------------------------ attribution
-    def attribute(self, msg, *, live: bool) -> Author:
+    def attribute(self, msg) -> Author:
         """What the record proves."""
         with self._db() as db:
             return attribution.from_record(db, msg)
@@ -5056,16 +5067,6 @@ class Daemon:
         cursor = None if binding.tier == TIER_EPHEMERAL else self._cursor(q)
         binding.conn.notify_threadsafe("replay_complete", {"identity": q, "cursor": cursor,
                                                            "truncated": False})
-
-    def _position(self, ml, binding: Binding, msg) -> int | None:
-        """The position on line zero of the first tag that names this binding's
-        identity, or None when none does. The send's cold-at value at that position is
-        this recipient's."""
-        for position, tag in enumerate(ml.recipients):
-            r = self.resolve(tag)
-            if r.resolvable and r.qualified == binding.qualified:
-                return position
-        return None
 
     # ------------------------------------------------------------------ retention
     def trim_record(self) -> None:

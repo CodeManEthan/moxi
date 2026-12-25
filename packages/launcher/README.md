@@ -291,9 +291,9 @@ any environment names taken out of the child's). A catalog may also name `reach`
 path-list row that takes folders the launcher itself tells a plain harness it may write.
 One general composer launches it.
 A mode table may name its own `links`, which replace the file's for the targets that mode
-takes; no shipped catalog names any yet. A launcher row that only some targets take is read
-by the flags' parser on any of them, and refused, in the words of a row the harness doesn't
-take, once the launch's target is settled: typed, else the preset's, else `[defaults]`',
+takes, as modes of Grok, Muse and Antigravity do. A launcher row that only some targets
+take is read by the flags' parser on any of them, and refused, in the words of a row the
+harness doesn't take, once the launch's target is settled: typed, else the preset's, else `[defaults]`',
 else `terminal`. `presets check` and a save read it on the target the preset sets, or on
 any when it sets none, and `moxi launcher catalog <harness>` shows it with its option and
 the targets that take it (`targets` in `--json`).
@@ -847,7 +847,9 @@ resolved comms identity (when the launch binds one) and the environment variable
 launch would set, starting nothing. For a launch whose children set
 `parent_instructions`, it also prints the session's start context as turns would share
 it: the total for the harness, then each start entry's room, the launcher's kept
-instructions first (`start_plan` in `--json`).
+instructions first (`start_plan` in `--json`). For a launch that sets `start_text_off`
+(Start texts left out, below) it prints a `start text off:` line, unless every text the
+launch names stays.
 
 ### On a memory snapshot
 
@@ -1259,6 +1261,48 @@ wherever usage is installed, not by the harness. So the row needs no module.
 
 The stamp is a guard on honest agents, not a security boundary: an agent can change its
 own environment.
+
+### Start texts left out
+
+`start_text_off` names start texts an agent goes without. It is empty by default, so a
+launch that doesn't set it starts as it always does. In a preset it is a list, and on the
+command line one name each time:
+
+```toml
+[seat.reviewer]
+harness = "claude"
+start_text_off = ["memory", "notes"]
+```
+
+    moxi launcher run --seat reviewer --start-text-off memory
+
+It takes away words, never work: the module still does what it does at a start, and a
+program on the start list still runs; only its text stays out. The others share its room.
+
+- A name is written as turns' start list (`start.order`) writes it: a module, a file, or a
+  program as `run:<path>`. An installed module that isn't on that list can be named too.
+- The nearest list counts whole, as every list does. The launch above goes without
+  memory's text only, so notes' text is back.
+- `launcher` is refused (`launcher-start-text`): its text says who the agent is and what it
+  was started for, and nothing else does.
+- A fork, a resume and a relaunch keep the list. A launch made inside a session never
+  takes that session's list.
+- An agent without comms' text isn't told that other agents' messages are information, not
+  orders. Leave `machines` on unless `remote` is on the start list, since remote's text
+  then tells the agent how to use a test machine.
+
+The row needs no module and is stamped on every harness, under turns'
+`START_TEXT_OFF_ENV` (interface 15). `moxi launcher preview` says what is off, or that the
+launch runs the tool by itself, so that no start text reaches it:
+
+    start text off: memory, notes
+    start text off: nothing to take away here
+
+What can't be left out never stops a launch; the launch and its preview warn instead: of a
+turns too old to know the list (every start text stays), of a comms too old to leave its
+own text out, when `comms` is named, and of a name that is neither on the start list nor
+an installed module. The preview's line leaves out a text that stays for either of the
+first two reasons.
 
 ### Run limits
 
@@ -3313,7 +3357,7 @@ The settings, each a flag of `queue add`:
 | `--target headless\|slot` | the rotation entry's | `terminal` is refused (`no-terminal`): the tick that starts a job has none |
 | `--work W` | `build` | a label: `build`, `check`, `recheck`, `draft`, `bookkeeping`, `trial`, or a name of your own; a rotation entry takes only the work it accepts |
 | `--after ID` | none | launch only once that job ended `done` (repeatable), or ended at all for a check job the tick queued (not its early job); bound at add to the job holding the id then |
-| `--pre-merge REF` | none | merge these refs together in the job's folder before its first run; a conflict is left for the job to resolve. A ref may not start with `-`. With `--cwd`, the folder must be in a git repository (`pre-merge-needs-git`); with no `--cwd` the folder is known only at the pick, where one outside git fails the job `pre-merge-failed` |
+| `--pre-merge REF` | none | merge these refs together in the job's folder before its first run; a conflict is left for the job to resolve. A ref may not start with `-`. With `--cwd`, the folder must be in a git repository (`pre-merge-needs-git`, or `pre-merge-git-unread` when git gives no answer about it); with no `--cwd` the folder is known only at the pick, where one outside git fails the job `pre-merge-failed` |
 | `--one-per repo\|folder` | `repo` | what one unfinished job holds: its folder's git repository, or only its folder |
 | `--chain C` | the job's id | the chain name its notices carry (`queue: C: ...`) |
 | `--notify NAME` | `queue.notify_default` | who is told of the job's end; where comms is installed one is required (`no-notify`). Given, a job outside a round tells it of every end, the queue owner copied; an `--again` copy keeps that only while it keeps the name |
@@ -3670,7 +3714,7 @@ Its refusals:
 | `after-cycle` | 3 | the new `--after` jobs, followed through their own `--after`, wait on the job: none would ever start (the refusal names the way round) |
 | `replace-takes-no-id`, `-again`, `-handoff-of`, `-chain`, `-declaration`, `-urgent`, `-level`, `-rank` | 2 | a flag that is no setting of a queued job; the hint names what does it (`queue first JOB` moves a job ahead; a build's level belongs to rounds, `moxi rounds mark`; a job tied to no build is removed and added again with `--level`) |
 | `fixer-in-queue` | 3 | the new brief makes the job a fix job of a build that has another fix job not ended |
-| add's own | add's | `no-brief`, `no-argv`, `bad-value`, `needs-one-harness`, `no-entry-accepts`, `wall-clock-under-run-limit`, `no-tier-model`, `round-cwd`, `not-a-build-job`, `pre-merge-needs-git`, `no-cwd`, a preset's or a base brief's refusals, `too-large` and the rest |
+| add's own | add's | `no-brief`, `no-argv`, `bad-value`, `needs-one-harness`, `no-entry-accepts`, `wall-clock-under-run-limit`, `no-tier-model`, `round-cwd`, `not-a-build-job`, `pre-merge-needs-git`, `pre-merge-git-unread`, `no-cwd`, a preset's or a base brief's refusals, `too-large` and the rest |
 
 A new brief with no rounds line, on a job whose old brief had one, is taken with a warning
 that the job is no longer read as a job of that build; `--pre-merge` on a job that has
@@ -5125,8 +5169,18 @@ its session, `not running` or `folder missing`), with `Open` (its newest launch,
 `All N agents`, or `#agents` (`/m/ui/#agents`), opens All agents in place: search, the
 filters All, Running, Own folder and In a project, a row per agent with where its settings
 come from when two sources hold its name, and the helpers (child presets) at its foot.
-`New agent` saves a seat preset under the name, its comms name the same, in one of your
-projects or with no set place. The row reads `GET /api/agents` when it is placed, when the
+`New agent` saves a seat preset under the name, its comms name the same, in its own
+folder, in one of your projects or with no set place. `Its own folder`, offered and picked
+while projects can make one and its agents folder is set and can be used, makes a folder
+with the agent's name in the agents folder, adds it to projects as a project of kind
+`agent`, and saves the seat preset that starts there, in one press; when any of the three
+fails, none is left, and the form says what stays if something does. While the agents
+folder can't be used, the form offers the other two choices and says why, with `Open
+Settings`. The form waits at most 10 seconds for each of the two reads it makes as it
+opens, then goes on as if that read failed. A save has no time limit; while it is out the
+form says so. Cancel always closes the form and the save goes on: its outcome, with the
+agent's name, comes on the line under the row, and never changes a form opened after it.
+The row reads `GET /api/agents` when it is placed, when the
 page is shown again and on the `launches` topic, at most once in 5 seconds; on a launch
 log of 14,000 launches a read takes about 40 ms. The phone's Home has no Agents row.
 
@@ -5144,6 +5198,20 @@ box opens on the name, or null), `seats` (every seat preset under the name, by p
 `cwd`, `works` (`own`, `project`, `folder` or null), `folder_missing`, `harness`, `running`
 (how many of its launches run), `open` (the newest running launch's request id),
 `session` (`<harness>/<session id>` of that launch), `last_started` and `last_request`.
+
+`GET /api/agents-dir` says where New agent would make an agent its own folder, making
+nothing: `own_folder` (whether projects is installed and offers interface 4; false, with
+the rest empty, while it is absent, older or won't load), `path` (the agents folder that
+projects' setting `agents_dir` names, or null), `exists`, and `problem` and `hint` (why it
+can't be used now, or null). `POST /api/new-agent` with `{name}` makes the folder, the
+project and the seat preset `{identity: name, project: name}`, in that order, the preset
+last: a seat whose name or `identity` is the name in any case refuses before anything is
+made, and a preset that can't be saved takes back the folder and the project. It answers
+`refused` (null when made), `name`, `path` (the agent's folder, null when refused),
+`left` (a sentence for each thing a refusal leaves) and `warnings`. Neither route is the
+phone's gateway's. A page server stopped between the writes leaves the folder, or the
+folder and its project, and no seat preset: remove the project on the Projects page, then
+the empty folder.
 
 **On the Projects page.** With projects' page in the shell too, the launcher's
 `project-facts` component gives that page what the launcher knows of each project. A
@@ -5218,8 +5286,7 @@ names fewer sessions.
 While secrets is missing, or one of its chat sets can't run, the section is off: it
 shows nothing, and the `launcher redaction` row of `moxi connector status` and `moxi
 doctor connector` says why. A launch log that can't be read shows the section as one
-line saying it couldn't be read. A connector without its interface 2 gets no section,
-and the `launcher section` row says so.
+line saying it couldn't be read.
 
 ## Commands
 
@@ -5530,4 +5597,4 @@ upgrade moxi-cache first: a restart alone doesn't help.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-launcher-v0.1.5/packages/launcher/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-launcher-v0.1.6/packages/launcher/LICENSE).

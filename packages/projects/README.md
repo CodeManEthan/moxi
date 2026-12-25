@@ -110,13 +110,45 @@ writes. Other modules read it in process through projects' API, interface 1
 `for_path`'s rules; interface 3 adds `Project.dirs`, a read-only mapping of directory
 name to stored path (an absolute path, or a relative path with no `..` part resolved by
 the module that owns the name); a module that calls either loads projects with that
-interface, so an older projects reads as absent. Contribution interface 4 lets a
+interface, so an older projects reads as absent. Interface 4 is interface 3 and
+`agents_dir`, `make_agent_project` and `take_back`, which make an agent's own folder and
+its project together and take them back (below); they are the API's only writes.
+Contribution interface 4 lets a
 module's `prepare` default `dirs` entries at add. `moxi install projects` again is the
 upgrade, and moves an older store to the current schema.
 
 `moxi doctor projects` checks the store, each root (a missing one is a warning), two
 roots naming one directory, rows whose kind no installed module declares, and each
 module's part of projects.
+
+## An agent's own folder
+
+The launcher's New agent can give an agent a folder of its own: one press makes a folder
+with the agent's name in the agents folder, adds it as a project of kind `agent`, and
+saves the seat preset that starts there. The agents folder is the setting `agents_dir`
+(`Agents folder` in Settings, under Projects; `moxi config set projects agents_dir PATH`).
+`~` is the home folder on every system. It has no default: while it is not set, Moxi makes
+no agent folder. Moxi makes the agents folder itself only when its last part is missing,
+never its parents, so an unplugged drive or a mistyped path makes nothing.
+
+What is made is a plain empty folder and its project's row. No `git init` runs, as
+`moxi projects add --kind agent --create` runs it: an agents folder often lies inside a
+repository, such as a notes folder, where a second repository hides its files from the
+outer one. The questions other modules put at an add are not put, and a module's preset
+answer is not acted on, since an answer writes to a repository of the project's own; the
+other modules' defaults and the kind's checks still apply.
+
+It is refused, and nothing is made, when the name can't be a folder's name on every
+system, when a project's key is the name in any case or its root is the folder, and when
+the agents folder already holds anything by that name in any case, an empty folder or a
+file included: Moxi leaves what it didn't make alone. An agents folder that is a link to a
+folder that isn't there, such as one on a drive that isn't connected, is refused too, and
+`agents_dir()` says so before anything is tried. A failure after the folder is made
+takes back what that press made; a folder with something in it is never removed.
+
+A page server stopped between the writes can leave the folder, or the folder and its
+project, with no seat preset. The next try with that name is refused, naming what is
+there. To clear it, remove the project on the Projects page, then the empty folder.
 
 ## Promote
 
@@ -154,17 +186,21 @@ With the `ui` extra (`moxi-ui`, the browser UI shell), projects has a page in th
 `/m/projects/`. Each change on it runs the same code as the `moxi projects` command you
 would run in a terminal, and refuses where that command refuses, before it makes anything.
 
-- **The list.** One row per project: its key, its folder in `~` form, its kind when it is
-  not a code project (`agent's home`, or a contributed kind's name), at the right when it
-  was last active, and `Open`. A row has a second line only when there is something to
-  say: a folder that doesn't exist, with `Change folder`, and what other modules report
-  of it (see Facts on the Projects page). With a module that knows when each project was
-  worked in, projects with bad news come first and the rest follow by latest activity;
-  without one the list is by key, and bad news stays on its row's second line. Past
-  twelve projects the list gains a find field (by name or folder), a `Kind` filter when
-  it holds more than one kind, and an `Earlier` fold for the projects not used in 30
-  days, which only a module that knows all activity can say. Its times and day words
-  follow the core's time zone and clock settings, as the CLI's do.
+- **The list.** A page header (`Projects`, counts of projects, missing folders, rows
+  needing attention and folded rows, and `Add a project`) over a boxed table with columns
+  Project (plain status mark and key), Folder (in `~` form), Kind, Status (what other
+  modules report of it; see Facts on the Projects page), Last active, the closed row's
+  act (`Change folder` when the folder doesn't exist), and the row's chevron. Under 960 px
+  of box Kind drops first, then Folder (both stay readable in the opened row), and at
+  720 px and under each row is a stacked card with its column labels. A folder that
+  doesn't exist or a failed report draws as the row's problem line under it. With a module
+  that knows when each project was worked in, projects with bad news come first and the
+  rest follow by latest activity; without one the list is by key, and bad news stays on
+  its row. Past twelve projects the toolbar adds a find field (by name or folder; `/`
+  focuses it), a `Kind` filter when the list holds more than one kind, and a boxed
+  `Earlier` fold for the projects not used in 30 days, which only a module that knows all
+  activity can say. Its times and day words follow the core's time zone and clock
+  settings, as the CLI's do.
 - **Reading.** The page reads its list when it opens, when its tab is shown again, after
   each change and on `moxi-projects-changed`; a read still out after 400 ms shows
   `Reading…`. While the page server isn't answering, the last list stays, dim and with
@@ -204,6 +240,27 @@ would run in a terminal, and refuses where that command refuses, before it makes
   the answer says how to fix it for good: set `PATH` in the service manager's environment
   and run `moxi ui stop`, or run the add in a terminal. When an add's answer is lost, the
   page reads its list again and says the project may have been added.
+- **Browse.** Home's add form has `Browse` beside its folder field. It opens a panel
+  inside the same dialog, listing the folders in your home folder: folders alone, never a
+  file, with hidden ones left out (a name starting with `.`, and on Windows one marked
+  hidden or system, on macOS one flagged hidden), by name, at most 200 with how many more
+  there are. A folder opens on a press, the path above it goes back up, and `Use this
+  folder` puts the folder shown in the field, as one that exists, so the name fills from
+  it. Every part of it works by keyboard; Escape or `Close` shuts the panel alone. Paths
+  show as your system writes them (`C:\Users\you\code`, `\\server\share\work`,
+  `/home/you/code`). Browse lists only under its roots: your home folder, then each folder
+  of `browse.roots`, in its order:
+
+  ```sh
+  moxi config set projects browse.roots --add /srv/work
+  ```
+
+  A path with a `..` part, and one outside every root, is refused, links resolved first,
+  so a link or a Windows junction out of the roots is refused, and left out of a list. A
+  root that isn't there or can't be read shows with its path and says so, and a root or a
+  folder that doesn't answer in time, on a mount that hangs, says so rather than hold the
+  page, while every other root still lists. Browse only reads: it
+  makes no folder. The phone, which has no add form, can't reach it.
 - **Edit.** `Edit`, or `Change folder`, opens the same panel over the project: its folder,
   kind, lead, the agents who also work there (each with `Take off`, and a field to add
   one), and, with the notes module, its notes folder; the name stays as it is. `Save`
@@ -273,7 +330,7 @@ Other modules' pages can place three of projects' parts with the shell's `place(
 | `home-projects` | `<moxi-projects-home-projects>` | — | Home's Projects row: tiles by last activity, link to all projects, and Add project |
 | `picker` | `<moxi-projects-picker>` | `kind` | the projects, each by key with its root, to choose one |
 | `card` | `<moxi-projects-card>` | `key` (required) | one project's key, kind, root, lead and associated agents |
-| `add` | `<moxi-projects-add>` | `kind` (the kind it starts with) | the add form: folder (existing or new), name filled from the folder's last segment until typed in, and More settings |
+| `add` | `<moxi-projects-add>` | `kind` (the kind it starts with) | the add form: folder (existing or new, with Browse), name filled from the folder's last segment until typed in, and More settings |
 
 ```js
 import { place } from "/m/ui/client.js";
@@ -589,4 +646,4 @@ lists the other modules.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-projects-v0.1.5/packages/projects/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-projects-v0.1.6/packages/projects/LICENSE).

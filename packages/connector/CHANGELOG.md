@@ -2,8 +2,11 @@
 
 ## Unreleased
 
-- The README's table of `startup` sections names memory's `Recent sessions`, and the test
-  that no text tells a chat to file a handoff reads memory's section texts too.
+## 0.1.3 (2026-12-24)
+
+- The README's table of `startup` sections names memory's `Recent sessions`.
+- The security doc says Cowork sessions and sessions uploaded with `moxi sessions upload`
+  are served like every session.
 - A registered app's client keeps only the fields the connector or the MCP library reads
   again: its name, callbacks, sign-in method, grant and response types, scope, and when
   its secret expires. Each text is at most 2,048 characters, a client names at most 8
@@ -151,8 +154,6 @@
   junction, and checks the walk's deadline at every entry. The security doc names the
   three new tools, what they reach and what they don't.
 
-- The security doc says Cowork sessions and sessions uploaded with `moxi sessions upload`
-  are served like every session.
 - Interface 4 adds the shared Moxi identifier contract and keyed startup sections.
   Identifiers are strict lowercase selectors; a keyed `last-handoff` read receives only
   the validated identifier from the current call.

@@ -1652,7 +1652,7 @@ def test_a_ping_from_a_session_outside_the_tree_gets_the_guards_only_answer(host
         config_ok = False
         judged = []
 
-        def reload(self):
+        def reload(self, call=None):
             Guards.judged.append("reload")
             return []
 
