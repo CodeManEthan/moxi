@@ -449,14 +449,25 @@ in a session that runs none of those, what is written stays in the session until
 runs.
 
 The watcher looks at each notes clone about every five seconds and saves what the session
-wrote there, whatever branch the clone is on and whoever commits: a file that was written,
-changed or deleted, and a commit an agent made, on its own branch too. What git itself puts
-into the files, as when you switch to an older branch, pull or stash, isn't taken for the
-session's work, and a note that is missing on another branch isn't deleted. The clone stays
-as it is: the watcher changes none of its files, its index, its branch or its config. It
-saves from a work tree of its own, in cloud's state folder under `notes-trees/`, which `git
-worktree list` in the clone shows beside the branch `notes-cloud/<id>`.
+wrote there, whatever branch the clone is on and whoever commits. The clone stays as it is:
+the watcher changes none of its files, its index, its branch or its config. It saves from a
+work tree of its own, in cloud's state folder under `notes-trees/`, which `git worktree list`
+in the clone shows beside the branch `notes-cloud/<id>`.
 
+- **New text is saved:** what is in a note's file, and what a commit brings that the
+  export doesn't have yet, whether an agent made it, on its own branch too, or it was merged,
+  pulled or picked from somewhere else.
+- **An older text or a deletion needs a clear sign:** git can put an older text into a file,
+  or take the file away, just as a person can. So a note goes back to an older text, or is
+  deleted, in what is saved only when git did nothing but commit since the last look:
+  no switch of branch, pull, reset, stash or cherry-pick, and no merge or rebase begun or
+  ended. Then it was done by hand, as with an editor, `rm`, `git restore`,
+  `git checkout -- <file>` or `git clean`. `git revert` counts as done by hand too. When it isn't clear, the
+  saved note stays as it is and the doctor's row names it. Delete the note on its own, or
+  put the older text in, a few seconds away from other git commands.
+- **What git takes back is taken back:** when a reset or a stash undoes such a deletion or
+  older text in the clone, or a merge or rebase is aborted, the saved note has its earlier
+  text again.
 - **When:** a commit goes out at the next look, a changed file once it has held still for 15
   seconds, or 45 seconds after the first change. A push that fails is tried again about
   every minute. When the watcher is stopped, it saves what is left.
@@ -466,14 +477,26 @@ worktree list` in the clone shows beside the branch `notes-cloud/<id>`.
   a cloud session.
 - **Two texts of one note:** a text replaces only the text it was made from. An edit of an
   older text, as on an older branch, is saved beside the newer one as a second copy, such as
-  `plan.copy-2.md`, and lands under that name for you to merge.
-- **What isn't saved:** a file in which the scan with the credentials set finds something the
-  export doesn't hold yet stays in the session, and so does a link or a nested repository
-  under `notes/`.
+  `plan.copy-2.md`, and lands under that name for you to merge. So is an edit when the
+  watcher can't tell what it was made from.
+- **What isn't saved:** these stay in the session:
+  - a file in which the scan with the credentials set finds something the export doesn't
+    hold yet;
+  - a new note that git ignores, by a line in `.gitignore` for one. A note that was saved
+    before such a line was added is still saved when it changes;
+  - a link or a nested repository under `notes/`;
+  - a note with git's conflict markers in it, until they are gone;
+  - a text that was written and undone again before the watcher's next look, about five
+    seconds, and never committed.
 
 `moxi doctor cloud` in the session has a `notes watcher` row. It is `ok` while the watcher
 runs and nothing keeps a note back. It warns, with the clone and the reason, when a note has
-waited more than two minutes, a push is refused, a file is held, or a clone can't be read or
-saved. A note on its way only shows in the count of paths not pushed. A second copy is named
-without a warning, and so is a clone whose export the session's catalogue doesn't list: it
-comes home only where a machine has an export row for it.
+waited more than two minutes, a push is refused, a file is held, a note has conflict markers,
+or a clone can't be read or saved. A note on its way only shows in the count of paths not
+pushed. The row names these without a warning:
+
+- a second copy;
+- a note whose older text or missing file in the clone didn't change what is saved;
+- a new note that git ignores;
+- a clone whose export the session's catalogue doesn't list: it comes home only where a
+  machine has an export row for it.
