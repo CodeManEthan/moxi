@@ -139,7 +139,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds mark ROUND B<n> --resync` | read a build's base again from git: moved only after the target's history was rewritten under it |
 | `moxi rounds mark ROUND REPORT.md --reread` | read a recorded report again and add the findings, waiting items and decisions its verdict's record lacks; never removes or changes one |
 | `moxi rounds mark ROUND --restamp --record PTR` | re-stamp the design's current version with the digest of its frozen copy, when an edit outside the round rewrote the copy and `design.md` alike; changes no standing, and an ended round takes it too |
-| `moxi rounds commission ROUND --repo KEY --branch NAME --builder NAME [--slice ID=TEXT --minutes N]... [--render-page PAGE]... [--system SYSTEM]...` | in a flow that does not verify its design: declare a stage under the lowest `B<n>` not used, with the pages its build's shots always take in and the systems its fix targets (see Stages), and commission it as below; each `--render-page`, `<module>` or `<module>:<route>`, is a page its build's shots always take in, as a `[[stage]]`'s `render_pages` |
+| `moxi rounds commission ROUND --repo KEY --branch NAME --builder NAME [--slice ID=TEXT --minutes N]... [--render-page PAGE]... [--system SYSTEM]... [--kind KIND [--rank N] [--unblocks REF] [--reason TEXT]]` | in a flow that does not verify its design: declare a stage under the lowest `B<n>` not used, with the pages its build's shots always take in and the systems its fix targets (see Stages), and commission it as below; each `--render-page`, `<module>` or `<module>:<route>`, is a page its build's shots always take in, as a `[[stage]]`'s `render_pages` |
 | `moxi rounds commission ROUND B<n> --builder NAME [--record PTR] [--existing] [--kind KIND [--rank N] [--unblocks REF] [--reason TEXT]]` | build a stage, at the level its kind gives (see Urgency levels and kinds): cut its branch from the target, add its worktree under `worktree_dir` as `<repo>/<branch>` and its scratch folder in rounds' cache directory, each with a marker naming the build, copy the repo's `private_files` into the worktree (see Config), and record the build with the project's render settings as they stand (`render.enabled`, `paths`, `widths`, `dark_widths`, `pages` and `max_pages`, and whether it sets `render.command`), which the build keeps whatever the config says later; `--existing` builds on a branch that is there, one strictly inside or around another open build's branch included, and refuses one that overlaps another open build's or that a recorded landing already brought onto the target. It prints the commission block, which goes first in the builder's brief and names `moxi rounds claim` as the builder's first command, then tells you which of the block's rulings the operator has not been shown. Where turns finds the session the command runs in (see Who works on a build), it records it as the build's `started_in` and prints the act's line last |
 | `moxi rounds brief ROUND B<n> --role build\|fix\|merge\|check [--slices FILE] [--report FILE] [--goes fix] [--base-read PATH]... [--note TEXT] [--out FILE]` | write the briefs a worker of a stage's open build is handed, each sized as `mark --brief` sizes one, and print their paths one a line, in order (see Briefs); `--goes fix`, with `--role fix` only, holds only the findings the checker sent to a fixer |
 | `moxi rounds claim [ROUND B<n>] [--role ROLE] [--no-session]` | record that you work on a stage's open build, in a role: run it first, from the build's worktree, where ROUND and B<n> may be left out. `--role` takes a role the round's flow gives one of a stage's steps from `build` on (`builder`, the default, or `checker` in the shipped flows; any `by` of a step of your own); another is refused, naming the roles there are. It records the session turns finds above the command and prints `claimed B<n> of ROUND as ROLE; act <id>` last; with no session found it says so and records the claim with none. With `--step STEP` for a round's own step it makes that step's scratch folder and prints `scratch folder for STEP: <path>` (or `no scratch folder for STEP: <why>`) before the act line. `--no-session` records the claim for a builder working where this machine can't see it, in the role of the flow's `build` step, with no session, and prints `claimed B<n> of ROUND as ROLE, with no session; act <id>` (see A claim for a builder elsewhere, under Who works on a build); it is refused with `--step`, and with a `--role` other than the build step's |
@@ -3500,10 +3500,15 @@ each such stage from its first day. To keep a stage out on purpose, put it on ho
 
 ```text
 2 stages are ready and nobody has started them.
-- proj/accounts-list B4: ready since Dec 14, 3:25 AM (8 days), lead planner. Next: moxi rounds commission proj/accounts-list B4 --builder NAME
-- proj/file-sync B2: ready since Dec 15, 6:54 PM (7 days), no lead. Next: moxi rounds commission proj/file-sync B2 --builder NAME
+- proj/accounts-list B4: ready since Dec 14, 3:25 AM (8 days), lead planner. Next: moxi rounds commission proj/accounts-list B4 --builder NAME --kind KIND
+- proj/file-sync B2: ready since Dec 15, 6:54 PM (7 days), no lead. Next: moxi rounds commission proj/file-sync B2 --builder NAME --kind KIND
+The kinds are: red-main (critical): a fix to a red target, lander (critical): a fix to the lander or the merge queue, ruled (priority): work in a round the operator ruled a priority round, unblocks (priority): work that unblocks urgent work, work (normal): anything else, low (low): work that can wait behind every normal build, backlog (parked): backlog and design-only work; it never builds until released
 If one waits on purpose: moxi rounds mark ROUND STAGE --park --record PTR
 ```
+
+Where any line's kind is `KIND`, one line under the list names the configured kinds,
+each `name (level): doc`. Where a round has a kind and that kind's guards pass, its
+line names the kind, and adds `--unblocks REF` when the kind names what it unblocks.
 
 `moxi rounds list` shows every such stage on its round's line, with how long it has
 been ready (`B4 ready since DATE (8 days), not started`), from the record of the last
@@ -3524,7 +3529,8 @@ $ moxi-rounds-notices --ready-list
 Nothing is due now. The next list would go out at the first pass from Dec 29, 3:25 AM, if nothing changes:
 To owner-a, the queue owner:
 1 stage is ready and nobody has started it.
-- proj/accounts-list B4: ready since Dec 22, 3:25 AM (7 days), lead planner. Next: moxi rounds commission proj/accounts-list B4 --builder NAME
+- proj/accounts-list B4: ready since Dec 22, 3:25 AM (7 days), lead planner. Next: moxi rounds commission proj/accounts-list B4 --builder NAME --kind KIND
+The kinds are: red-main (critical): a fix to a red target, lander (critical): a fix to the lander or the merge queue, ruled (priority): work in a round the operator ruled a priority round, unblocks (priority): work that unblocks urgent work, work (normal): anything else, low (low): work that can wait behind every normal build, backlog (parked): backlog and design-only work; it never builds until released
 If one waits on purpose: moxi rounds mark ROUND STAGE --park --record PTR
 ```
 
@@ -5821,7 +5827,9 @@ the questions put or named.
 **A kind at commission.** `moxi rounds commission ROUND B<n> --builder NAME --kind KIND
 [--rank N] [--unblocks REF] [--reason TEXT]` gives the build its kind when it is made.
 `--rank`, `--unblocks` and `--reason` go only with `--kind`, and are refused before
-anything is read without it; `--reason` is recorded, not demanded. Once the stage is
+anything is read without it; `--reason` is demanded when the kind's level differs from
+the level the round's kind goes in at, and recorded whenever it is given; the round's
+own kind needs none. Once the stage is
 found and may be commissioned, the kind's guards run as at a mark (a kind that names
 nothing it unblocks refuses `--unblocks`, and no stage unblocks itself), and a refusal
 makes nothing. The build goes in at its kind's level: for the round's kind, the level the
@@ -5843,7 +5851,11 @@ Below the block the command prints the question put or named, as `mark` does. Wi
 kind, one line names the round's kind and the `mark` that gives it. `brief` prints the
 block as it was, and `level now: LEVEL, kind KIND, rank N` among what changed since where
 a mark or an answer moved it. A release of a parked build with a kind gives it the level
-a commission would. The self-start commissions with no kind.
+a commission would. The self-start commissions with no kind. Every `moxi rounds
+commission` line rounds prints carries `--kind`: the round's kind where that kind's
+guards pass, with `--unblocks REF` when the kind names what it unblocks, otherwise
+`--kind KIND` and the configured kinds, each `name (level): doc` (once under a ready
+list). `--kind` on the command stays optional.
 
 **The critical hold.** While a member at a level that runs alone is in the lander, no
 other batch runs CI, until that build lands, is ejected, leaves, is lowered (once its

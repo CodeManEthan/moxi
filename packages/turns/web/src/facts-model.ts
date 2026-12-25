@@ -14,7 +14,10 @@
 // id, they are one moment (not `stale`), and no run of unread readings is going on. Two
 // sessions with one claim are both left out. `in_turn` is the facts' `turn_open`, and
 // `state` the panel's word for it (`stateOf`). Home gets the same sessions, each as a fact
-// keyed by its claim with `mark` and `words` both that word, `working` or `idle`.
+// keyed by its claim with `mark` and `words` both that word, `working` or `idle`, and
+// `since`, when that state began: while idle the end of the last turn (the session's
+// `ended_at`), while working the open turn's start (the facts' `turn_started_at`). With
+// neither known the fact has no `since`: turns names no time it did not see.
 
 import type { Feed, Session, SessionList } from "./feed.ts";
 import { stateOf } from "./rows-model.ts";
@@ -105,15 +108,27 @@ export function factsReport(list: SessionList | null): Report | null {
 /** The event the `session-facts` component reports to Home with. */
 export const HOME_FACTS_EVENT = "moxi-home-facts";
 
-/** One fact Home reads: by claim, the session's mark and its word for it. */
+/** One fact Home reads: by claim, the session's mark, its word for it, and when that
+ * state began. */
 export interface HomeFact {
   key: string;
   mark: "working" | "idle";
   words: string;
+  /** An ISO time: the last turn's end while idle, the open turn's start while working;
+   * absent when turns doesn't know it. */
+  since?: string;
 }
 
 export interface HomeReport {
   facts: HomeFact[];
+}
+
+/** When the session's state began, epoch seconds: the open turn's start while `in_turn`,
+ * else the last turn's end. Null when turns doesn't know it: an open turn that waits for
+ * its tie, or no end seen at this session id. */
+export function sinceOf(session: Session, inTurn: boolean): number | null {
+  const at = inTurn ? session.facts?.turn_started_at : session.ended_at;
+  return typeof at === "number" && Number.isFinite(at) && at > 0 ? at : null;
 }
 
 /** What the `session-facts` component reports to Home for the list: null when there is
@@ -121,9 +136,14 @@ export interface HomeReport {
  * its order. */
 export function homeFacts(list: SessionList | null): HomeReport | null {
   if (list === null || !list.listed) return null;
+  const byClaim = new Map(list.sessions.map((session) => [claimOf(session), session]));
   const facts = Object.entries(liveOf(list)).map(([key, live]): HomeFact => {
     const mark = live.in_turn ? "working" : "idle";
-    return { key, mark, words: live.state };
+    const fact: HomeFact = { key, mark, words: live.state };
+    const session = byClaim.get(key);
+    const at = session === undefined ? null : sinceOf(session, live.in_turn);
+    if (at !== null) fact.since = new Date(at * 1000).toISOString(); // noqa: MX7 -- a machine stamp in Home's facts
+    return fact;
   });
   return { facts };
 }

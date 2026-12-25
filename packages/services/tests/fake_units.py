@@ -386,6 +386,12 @@ class FakeUnits:
     pause_of = staticmethod(moxi.units.pause_of)
     has_run_out = staticmethod(moxi.units.has_run_out)
 
+    write_fix = staticmethod(moxi.units.write_fix)
+
+    def unwritten_timers(self, module, key):
+        """No timer of a switch lacks its unit here; a test that needs one says so."""
+        return []
+
     def last_runs(self, module, timer, n=1):
         """The newest `n` run lines of a written or module timer, oldest first."""
         self.calls.append(("last_runs", module, timer, n))

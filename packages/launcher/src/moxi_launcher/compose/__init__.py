@@ -146,7 +146,8 @@ def context(values: Mapping[str, object], *, request_id: str,
     `environ` is the caller's environment; `child_environ` the one the child's is built
     from, which turns' launch additions are asked with (default `environ`; a replay's
     differs). `replay` holds the `Context` fields a replay sets (`posture`, `resume`,
-    `fork_of`, `relaunched`, `extra_stamps`). `given` is the launch's settings as its
+    `fork_of`, `relaunched`, `extra_stamps`); with `handoff_by_path`, the first turn
+    gives the hand-off by its path alone (`first.HANDOFF_BY_PATH`). `given` is the launch's settings as its
     resolver read them, which are read here only when it did not. A harness whose catalog names its `links`
     sees only those of the installed modules: the links of the launch's target
     (`catalog.linked`), `terminal` when `values` name none. `launch_scratch_dir` is the
@@ -181,7 +182,12 @@ def context(values: Mapping[str, object], *, request_id: str,
         replay = {**(replay or {}), "resume": True}
 
     brief = values.get("brief") or _read("brief_file", values.get("brief_file"))
-    handoff_text = _read("handoff", values.get("handoff"))
+    replay = dict(replay or {})
+    if replay.pop("handoff_by_path", False) and values.get("handoff"):
+        # The launch with the hand-off's text was past a size limit: give its path.
+        handoff_text = first.HANDOFF_BY_PATH.format(path=values["handoff"])
+    else:
+        handoff_text = _read("handoff", values.get("handoff"))
     instructions = values.get("instructions") or _read(
         "instructions_file", values.get("instructions_file"))
 
@@ -556,7 +562,8 @@ def _replay(request) -> dict[str, object] | None:
 def _stamped(request) -> dict[str, object] | None:
     """The `Context` fields a fresh request sets: its `stamps`, a fresh child launch's
     mark's stamps (`api.ChildMark`), its reuse and prompt-layout fields, and a queued
-    run's hand-off words, stop file and job id, or None when it gives none of them."""
+    run's hand-off words, stop file, job id and whether its hand-off is given by its path
+    (`handoff_by_path`), or None when it gives none of them."""
     stamped = {str(k): str(v) for k, v in dict(getattr(request, "stamps", None) or {}).items()}
     child = getattr(request, "child", None)
     if child is not None:
@@ -564,6 +571,7 @@ def _stamped(request) -> dict[str, object] | None:
     reuse = getattr(request, "reuse", None)
     if (not stamped and reuse is None and not getattr(request, "stable_prefix", False)
             and not getattr(request, "context_handoff", None)
+            and not getattr(request, "handoff_by_path", False)
             and not getattr(request, "queue_stop", None)
             and not getattr(request, "queue_job", None)
             and not getattr(request, "queue_dirs", None)
@@ -575,6 +583,8 @@ def _stamped(request) -> dict[str, object] | None:
         out["fork_of"] = reuse.session_id if reuse.kind == "fork" else None
     out["stable_prefix"] = bool(getattr(request, "stable_prefix", False))
     out["context_handoff"] = getattr(request, "context_handoff", None)
+    if getattr(request, "handoff_by_path", False):
+        out["handoff_by_path"] = True
     out["queue_stop"] = getattr(request, "queue_stop", None)
     out["queue_job"] = getattr(request, "queue_job", None)
     out["queue_dirs"] = tuple(getattr(request, "queue_dirs", None) or ())

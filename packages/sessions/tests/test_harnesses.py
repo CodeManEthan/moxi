@@ -8,8 +8,9 @@ import pytest
 
 from moxi_sessions import archives, catalog, cli, doctor, find, read, resume, retention, source, view
 from moxi_sessions.connector import reading
-from moxi_sessions.shape import HARNESSES
+from moxi_sessions.shape import HARNESSES, OPENCODE
 from moxi_sessions.source import Source
+from moxi_sessions.testing import OpenCodeDb
 
 
 def test_every_per_harness_table_names_every_harness():
@@ -22,8 +23,6 @@ def test_every_per_harness_table_names_every_harness():
         find.SUBAGENT_READERS,
         read.MAPPERS,
         read.FEEDS,
-        catalog.GATHERERS,
-        catalog.SUBAGENT_ENDS,
         archives.ARCHIVE_KEYS,
         resume.LINES,
         doctor.NAMES,
@@ -32,6 +31,15 @@ def test_every_per_harness_table_names_every_harness():
     )
 
     assert all(set(table) == expected for table in tables)
+
+
+def test_the_catalog_gathers_every_harness(tmp_path: Path):
+    roots = {harness: tmp_path / harness for harness in HARNESSES}
+    for root in roots.values():
+        root.mkdir()
+    roots[OPENCODE] = OpenCodeDb(tmp_path / "db").write()
+    gathered = catalog.Catalog(roots).gather()
+    assert set(gathered.listed) == set(HARNESSES)
 
 
 @pytest.mark.parametrize("call", [

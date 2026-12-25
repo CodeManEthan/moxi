@@ -247,10 +247,14 @@ def _open_build(target: str, stage_id: str, settings) -> _Build:
     build = builds.current(state, stage_id)
     if stage is None or stages.build_of(state, stage_id) != stages.BUILDING \
             or build is None:
+        from . import commissioning
+
         raise Refused([Unmet(f"{stage_id} of {found.name} has no open build, and a brief "
                              "is of an open build",
-                             f"moxi rounds commission {found.name} {stage_id} "
-                             "--builder NAME")])
+                             commissioning.with_kind(
+                                 f"moxi rounds commission {found.name} {stage_id} "
+                                 "--builder NAME",
+                                 state, settings=settings, stage=stage_id))])
     return _Build(found, stage, build, checking.commission_of(state, build), settings)
 
 

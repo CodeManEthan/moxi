@@ -9,7 +9,9 @@ so every store call, contribution and `git init` here runs off the loop. None ca
 answers as `answers` and answers what it didn't put as `asked`.
 
 **Reads** call the read API's functions (`list_projects`, `get`, `kinds`) and the remove
-status read, and never write. The list adds whether each root is a directory now, asked
+status read, and never write. `/api/github` gives the GitHub repo one project's root
+names, asked of git through `pagestat.github`, which waits at most its own bound and
+never holds up another read. The list adds whether each root is a directory now, asked
 through `pagestat`, which never lets a read wait on a hung mount past its bound, the home
 folder this server places and whether notes is installed. `/api/folder` says what is at
 a typed path for the Add panel: whether it is a directory and a git repository (through
@@ -147,6 +149,16 @@ def project(call: Any) -> dict[str, Any]:
         return {"project": _project(api.get(call.query["key"]))}
     except ProjectsError as exc:
         raise _answer(exc) from None
+
+
+def github(call: Any) -> dict[str, Any]:
+    """`GET /api/github?key=K`: the `owner/name` K's root names, or null, through
+    `pagestat.github`; 422 for no such key."""
+    try:
+        found = api.get(call.query["key"])
+    except ProjectsError as exc:
+        raise _answer(exc) from None
+    return {"github": pagestat.github(found.root)}
 
 
 #: The separators that may follow a leading `~`: `/` everywhere, and a backslash too on Windows.
