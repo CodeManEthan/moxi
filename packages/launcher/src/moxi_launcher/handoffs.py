@@ -433,8 +433,10 @@ def about_session(path: str | Path) -> str:
     text = data.decode("utf-8-sig", errors="replace")
     open_fence, column = "", 0
     for line in text.replace("\r", "\n").split("\n"):
+        # Markdown reads a tab as the spaces to the next multiple of four.
+        spaced = line.expandtabs(4)
         if open_fence:
-            words, indent = line.strip(), len(line) - len(line.lstrip(" "))
+            words, indent = spaced.strip(" "), len(spaced) - len(spaced.lstrip(" "))
             # A block opened in a list item ends with the item: at the first words that
             # start left of the item's own.
             if not words or indent >= column:
@@ -444,7 +446,7 @@ def about_session(path: str | Path) -> str:
                     open_fence = ""
                 continue
             open_fence = ""
-        fenced = _FENCE.fullmatch(line)
+        fenced = _FENCE.fullmatch(spaced)
         if fenced and not (fenced["fence"][0] == "`" and "`" in fenced["rest"]):
             open_fence, column = fenced["fence"], len(fenced["item"] or "")
             continue

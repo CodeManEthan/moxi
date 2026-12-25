@@ -522,6 +522,10 @@ OTHERS = "About this session: another session's"
     f"- ```\n  {OTHERS}\n  ```",
     f"12. ~~~sh\n    {OTHERS}\n\n    ~~~",
     f"  - * ```\n      {OTHERS}\n      ```",
+    f"```\n\t```\n{OTHERS}\n```",
+    f"```\n\u00a0```\n{OTHERS}\n```",
+    f"- ```\n\t{OTHERS}\n  ```",
+    f"-\t```\n\t{OTHERS}\n\t```",
 ])
 def test_a_line_inside_a_fenced_block_does_not_count(block):
     assert handoffs.about_session(write(text=f"# lead\n{block}\nThe work.\n")) == ""
