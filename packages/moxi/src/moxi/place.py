@@ -7,7 +7,7 @@ a ledger of what each owner placed.
 
     plan(owner, items, form=None, git_s=None)
                                          what placing `items` would do (`Step` per item)
-    apply(steps, replace=False, accept_diff=False, ask=None)
+    apply(steps, replace=False, accept_diff=False, ask=None, on_moved=None)
                                          carry a plan out (`Placed` per placement left)
     status(owner)                        each placement of `owner` read against the disk
     targets()                            every owner's placed targets, and where each
@@ -149,7 +149,8 @@ copy checked against it by hash, and then the original removed. Any other failur
 Windows holds locked, say) fails the move, and nothing is placed. When placing the item
 after the move fails, whatever was written at the target is removed and the occupant is
 moved back the same way before the error goes on; a move back that fails says where the
-occupant is kept.
+occupant is kept. A caller that lists the copies `displaced/` holds passes `apply` a
+`on_moved` function, and never reads them out of the lines.
 
 Taken over
 ----------
@@ -1150,7 +1151,8 @@ def _core_lock():
 
 def apply(steps: Sequence[Step], *, replace: bool = False, accept_diff: bool = False,
           ask: Callable[[str], bool] | None = None,
-          say: Callable[[str], object] = print) -> list[Placed]:
+          say: Callable[[str], object] = print,
+          on_moved: Callable[[Step, Path], object] | None = None) -> list[Placed]:
     """Carry a plan out, in order, under the core lock. Returns the placements the plan
     leaves in place (each `add`, `update` and `keep`, and each refusal `replace` placed
     over), read back after.
@@ -1164,6 +1166,15 @@ def apply(steps: Sequence[Step], *, replace: bool = False, accept_diff: bool = F
     occupant is found equal to what would be placed, `accept_diff` is True, or `ask`
     answers yes (module doc, "Replacing"). An `OSError` on one step says one line and
     leaves that step's placement as it was; the rest go on.
+
+    `on_moved(step, copy)` is told of each path of the user's that a step moved aside: the
+    occupant a replace placed over (`step.occupant`), or the edited copy a `remove` step
+    took away (`step.target`). `copy` is where it is under `displaced/`. It is called only
+    when the path was moved there whole and has not gone back whole by the step's end, so
+    `copy` is the one to bring back: not when moving it aside failed, also partway (the
+    step's line names both places), and not when a failed place put it back. It is called
+    after the step's ledger entry is written, under the core lock, also when the step ends
+    in an exception or an interrupt, so it should only take note.
     """
     import time
 
@@ -1180,9 +1191,10 @@ def apply(steps: Sequence[Step], *, replace: bool = False, accept_diff: bool = F
             if places and step.note and step.note not in notes:
                 notes.append(step.note)
                 say(step.note)
+            aside: list[Path] = []
             try:
                 placed = _apply_one(step, ledger, replace=replace, stamp=stamp, say=say,
-                                    accept_diff=accept_diff, ask=ask)
+                                    aside=aside, accept_diff=accept_diff, ask=ask)
             except OSError as exc:
                 say(f"{step.item.name} for {step.item.harness}: could not "
                     f"{step.action} {step.target}: {exc}")
@@ -1192,16 +1204,20 @@ def apply(steps: Sequence[Step], *, replace: bool = False, accept_diff: bool = F
                 if now != written:
                     _write_ledger(ledger)
                     written = now
+                if on_moved is not None:
+                    for copy in aside:
+                        on_moved(step, copy)
             if placed is not None:
                 done.append(placed)
     return done
 
 
 def _apply_one(step: Step, ledger: dict, *, replace: bool, stamp: str, say,
-               accept_diff: bool = False, ask=None) -> Placed | None:
+               aside: list[Path], accept_diff: bool = False, ask=None) -> Placed | None:
     """One step. A step that places a target this owner handed over first checks the
     hand-over: while any other owner places the target the step is skipped, and once
-    the target is placed the lapsed `handed` entry is dropped."""
+    the target is placed the lapsed `handed` entry is dropped. `aside` is left holding
+    the copy of a path the step moved aside, unless that path went back whole."""
     if step.action == "skip":
         say(step.reason)
         return None
@@ -1213,14 +1229,14 @@ def _apply_one(step: Step, ledger: dict, *, replace: bool, stamp: str, say,
             say(f"{step.item.name} was handed to {to}; skipped")
             return None
     placed = _apply_step(step, ledger, replace=replace, stamp=stamp, say=say,
-                         accept_diff=accept_diff, ask=ask)
+                         aside=aside, accept_diff=accept_diff, ask=ask)
     if placed is not None:
         ledger.get(step.owner, {}).get("handed", {}).pop(key, None)
     return placed
 
 
 def _apply_step(step: Step, ledger: dict, *, replace: bool, stamp: str, say,
-                accept_diff: bool = False, ask=None) -> Placed | None:
+                aside: list[Path], accept_diff: bool = False, ask=None) -> Placed | None:
     item, key, owner = step.item, step.target, step.owner
     if step.action == "refuse":
         if not (replace and step.cause in _OCCUPANTS and step.occupant is not None):
@@ -1230,18 +1246,19 @@ def _apply_step(step: Step, ledger: dict, *, replace: bool, stamp: str, say,
         if not accept_diff and not _may_replace(step, occupant, ask, say):
             return None
         moved = _displace(occupant, stamp, item.harness, item.name)
+        aside.append(moved)   # before the line: `say` may raise, or be interrupted
         say(f"moved {occupant} to {moved}")
         _record(ledger, owner)["placed"].pop(str(key), None)
         try:
             return _place(step, ledger)
         except BaseException:
-            _put_back(str(key), occupant, moved, say)
+            _put_back(str(key), occupant, moved, say, aside)
             raise
     key = str(key)
     if step.action == "remove":
         entry = _record(ledger, owner)["placed"].get(key)
         if entry is not None:
-            _unplace(owner, key, entry, stamp, say)
+            _unplace(owner, key, entry, stamp, say, aside)
             _record(ledger, owner)["placed"].pop(key, None)
         return None
     if step.action == "keep":
@@ -1528,18 +1545,25 @@ class PartlyMoved(OSError):
         self.path, self.copy = path, copy
 
 
-def _move(path: str, dest: str) -> None:
+def _move(path: str, dest: str, on_whole: Callable[[], object] | None = None) -> None:
     """Move `path` to `dest`, which must not exist: one rename, or, where a rename can't
     cross volumes or filesystems, a whole copy checked by hash and then the original
     removed. A removal that fails raises `PartlyMoved`; any other failure raises with
-    `path` where it was."""
+    `path` where it was. `on_whole()` is called once `dest` holds all of it, before
+    anything of a copied `path` is removed."""
     try:
         os.rename(path, dest)
-        return
+        renamed = True
     except OSError as exc:
         if not _cross_device(exc):
             raise
-    _copy_whole(path, dest)
+        renamed = False
+    if not renamed:
+        _copy_whole(path, dest)
+    if on_whole is not None:
+        on_whole()
+    if renamed:
+        return
     try:
         _remove_path(path)
     except OSError as exc:
@@ -1566,13 +1590,15 @@ def _copy_whole(path: str, dest: str) -> None:
         raise
 
 
-def _put_back(key: str, occupant: str, moved: Path, say) -> None:
+def _put_back(key: str, occupant: str, moved: Path, say, aside: list[Path]) -> None:
     """After a place over a displaced occupant failed: remove what was written at `key`
-    and move the occupant back from `moved`. A failure says where the occupant is kept."""
+    and move the occupant back from `moved`. A failure says where the occupant is kept.
+    `aside` is emptied as soon as the occupant is back whole: what is left at `moved` from
+    then on may be a part of it."""
     try:
         if os.path.lexists(key):
             _remove_path(key)
-        _move(str(moved), occupant)
+        _move(str(moved), occupant, aside.clear)
     except PartlyMoved as exc:
         say(f"could not move {occupant} back whole after the place failed: {exc}")
     except OSError as exc:
@@ -1582,8 +1608,9 @@ def _put_back(key: str, occupant: str, moved: Path, say) -> None:
         say(f"moved {moved} back to {occupant}: the place failed")
 
 
-def _unplace(owner: str, key: str, entry: dict, stamp: str, say) -> str:
-    """Take one placement off the disk as `remove` does; return its state before."""
+def _unplace(owner: str, key: str, entry: dict, stamp: str, say, aside: list[Path]) -> str:
+    """Take one placement off the disk as `remove` does; return its state before. The copy
+    of one that was modified is added to `aside`."""
     state = _state(owner, key, entry)
     if entry.get("form") == IN_PLACE or state == "missing":
         return state
@@ -1593,6 +1620,7 @@ def _unplace(owner: str, key: str, entry: dict, stamp: str, say) -> str:
     if state == "modified" and not _is_link(key):
         moved = _displace(key, stamp, entry.get("harness", ""),
                           entry.get("name", os.path.basename(key)))
+        aside.append(moved)
         say(f"{key} was modified; moved it to {moved}")
         return state
     _remove_path(key)
@@ -1681,7 +1709,7 @@ def remove(owner: str, *, say: Callable[[str], object] = print) -> list[Placed]:
             for key in sorted(placed):
                 entry = placed[key]
                 try:
-                    state = _unplace(owner, key, entry, stamp, say)
+                    state = _unplace(owner, key, entry, stamp, say, [])
                 except OSError as exc:
                     say(f"could not remove {key}: {exc}")
                     continue
