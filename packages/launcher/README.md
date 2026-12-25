@@ -4720,8 +4720,8 @@ dry run says each tell comms doesn't already hold.
 
 With the UI shell installed (`moxi install launcher --with ui`), the launcher works on the
 shell's Home and has no page of its own: the band shows no Launcher entry. It gives the
-shell eight pieces: the box on Home that starts a session, the Sessions row under it, the
-Queue row, the Launches row last of Home's rows, a launched session's state, red when it
+shell nine pieces: the box on Home that starts a session, the Sessions row under it, the
+Queue row, the Launches row last of Home's rows, the Agents row on Home's desk, a launched session's state, red when it
 needs a look, a block under the launcher's Components on the Modules page listing each
 running launched session with its state, a block there listing the run queue's jobs with
 their state (see "The run queue"), and its facts on the Projects page.
@@ -5115,6 +5115,35 @@ follows the stream's topics `launches` and `sessions`; each row of
 `/api/launches` carries `name`, what the launch is called wherever it is listed, and
 `harness_name`, `model` and `effort` as `/api/running` gives them. The phone's gateway reaches none of
 those routes, so the phone's Home shows no Launches row.
+
+**The Agents row on Home.** On Home's desk, the `agents` component is one row of agents:
+anyone started by name. Running agents come first, newest start first, then the rest by
+their last start, as many as fit the row, then `All N agents` and `New agent`. Each tile
+has the agent's name, where it works and its state (`running`, the word Home's facts give
+its session, `not running` or `folder missing`), with `Open` (its newest launch,
+`#launch-<request id>`), `Start` (Home's box on `/m/ui/box/name/<name>`) or `Edit`.
+`All N agents`, or `#agents` (`/m/ui/#agents`), opens All agents in place: search, the
+filters All, Running, Own folder and In a project, a row per agent with where its settings
+come from when two sources hold its name, and the helpers (child presets) at its foot.
+`New agent` saves a seat preset under the name, its comms name the same, in one of your
+projects or with no set place. The row reads `GET /api/agents` when it is placed, when the
+page is shown again and on the `launches` topic, at most once in 5 seconds; on a launch
+log of 14,000 launches a read takes about 40 ms. The phone's Home has no Agents row.
+
+`GET /api/agents?limit=N` joins four sources by name, writing nothing: seat presets, the
+names project presets start (their `identity`, else the first name of their sequence and
+their project's associated agents), names in the launch log (a name whose launches all
+failed is left out) and projects of kind `agent`. It works without projects or comms,
+with what it has. It answers `state` (`up`, or `error` with `detail`), `agents`, `total`
+(every row), `more` (the names only the log knows, none running, past the newest `limit`,
+200 unless given; a limit below 0 counts as 0), `projects` (whether projects is installed) and `unread` (why a source,
+the presets file or projects, couldn't be read, or null). Each agent has `name`, `settings` (where its settings
+come from: `seat`, `preset`, `log` or `agent`), `sources`, `seat` (the seat preset Home's
+box opens on the name, or null), `seats` (every seat preset under the name, by preset name),
+`presets` (`{name, project}` of each project preset that starts it), `project_key`,
+`cwd`, `works` (`own`, `project`, `folder` or null), `folder_missing`, `harness`, `running`
+(how many of its launches run), `open` (the newest running launch's request id),
+`session` (`<harness>/<session id>` of that launch), `last_started` and `last_request`.
 
 **On the Projects page.** With projects' page in the shell too, the launcher's
 `project-facts` component gives that page what the launcher knows of each project. A
