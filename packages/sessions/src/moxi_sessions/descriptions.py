@@ -7,13 +7,17 @@ holds the line as such.
 
 **The line** (`cleaned`) is made from the text in this order:
 
-1. each run of line breaks, tabs and spaces becomes one space, and control, format and
-   surrogate characters go, so a credential they split is whole again;
-2. secrets redacts it with the sets `moxi sessions read` uses (`view.redactor`). With no
-   secrets module here the line stays as it is. With one that can't redact, or whose
-   answer holds its placeholder for a text it couldn't scan, there is no line
-   (`Unredacted`);
-3. it is cut at `LINE_MAX_CHARS` characters, the `…` that ends a cut line included.
+1. secrets redacts the text as given, with the sets `moxi sessions read` uses
+   (`view.redactor`), so a credential the read knows is known here too, also one split by
+   a carriage return or another control character that step 2 makes a space;
+2. each run of line breaks, tabs and spaces becomes one space, and control, format and
+   surrogate characters go;
+3. secrets redacts the line, which may hold a credential whole that the text held split;
+4. it is cut at `LINE_MAX_CHARS` characters, the `…` that ends a cut line included.
+
+With no secrets module here steps 1 and 3 change nothing, and a credential split by white
+space stays split. With one that can't redact, or whose answer holds its placeholder for a
+text it couldn't scan, there is no line (`Unredacted`).
 
 **The cut** falls between two words, or beside a wide character (Chinese, Japanese and
 Korean text, most emoji), which needs no space to end a word. It never falls inside a
@@ -261,26 +265,28 @@ def connect() -> sqlite3.Connection:
 
 def cleaned(text: str) -> str:
     """The line `text` gives (module doc), or `""` when it gives none. Raises `Unredacted`."""
-    kept = "".join(ch for ch in one_line(text) if unicodedata.category(ch) not in _DROPPED)
-    return _cut(redacted(one_line(kept), view.redactor()))
+    redactor = view.redactor()
+    line = one_line(redacted(text, redactor))
+    kept = "".join(ch for ch in line if unicodedata.category(ch) not in _DROPPED)
+    return _cut(redacted(one_line(kept), redactor))
 
 
-def redacted(line: str, redactor: view.Redactor) -> str:
-    """`line` redacted, all but the `…` at its end, or as it is where no secrets module is
+def redacted(text: str, redactor: view.Redactor) -> str:
+    """`text` redacted, all but the `…` at its end, or as it is where no secrets module is
     installed. Raises `Unredacted` when there is one that can't redact, or that couldn't
-    scan the line."""
+    scan the text."""
     if redactor.redact is None:
         if redactor.installed:
             raise Unredacted("the secrets module can't redact")
-        return line
-    body = line.removesuffix(CUT_MARK)
+        return text
+    body = text.removesuffix(CUT_MARK)
     try:
         done = redactor.redact(body)
     except Exception as exc:  # noqa: BLE001 - its words may hold the text
         raise Unredacted(f"the redaction failed ({type(exc).__name__})") from None
     if view.UNSCANNED in done:
         raise Unredacted("the secrets module couldn't scan it")
-    return done + line[len(body):]
+    return done + text[len(body):]
 
 
 def _cut(line: str) -> str:

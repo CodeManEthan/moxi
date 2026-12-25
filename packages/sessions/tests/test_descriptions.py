@@ -18,7 +18,8 @@ from conftest import write_config
 from moxi import modules, store
 from moxi_dev.testing import PROC_WAIT_S
 
-from moxi_sessions import descriptions, view
+from moxi_sessions import cli, descriptions, view
+from moxi_sessions.testing import ClaudeTranscript
 
 #: Made up, and whole only where a test puts the two parts together.
 TOKEN = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
@@ -140,6 +141,27 @@ def test_a_credential_is_redacted_before_the_cut():
 def test_a_credential_split_by_a_character_that_goes_is_redacted(split):
     text = f"used {TOKEN[:12]}{split}{TOKEN[12:]} here"
     assert descriptions.cleaned(text) == "used [REDACTED:github-pat] here"
+
+
+@pytest.mark.parametrize("split", ["\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x1f",
+                                   "\x85"], ids=ascii)
+def test_a_credential_split_by_a_space_secrets_reads_past_is_redacted_as_in_the_read(
+        split, monkeypatch, tmp_path, capsys):
+    text = f"used {TOKEN[:14]}{split}{TOKEN[14:]} here"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / ".claude"))
+    session = ClaudeTranscript(tmp_path / ".claude" / "projects")
+    session.user(text)
+    session.write()
+    assert cli.main(["read", session.session_id], prog="moxi sessions") == 0
+    read = capsys.readouterr().out
+    redacted = "used [REDACTED:github-pat] here"
+    assert redacted in read and descriptions.cleaned(text) == redacted
+    assert descriptions.save_description(*KEY, text) and lines() == {KEY: redacted}
+
+
+def test_the_same_characters_between_two_words_are_spaces():
+    assert descriptions.cleaned("one\rtwo\x0bthree\x85four") == "one two three four"
 
 
 def test_without_secrets_the_line_is_kept_as_cleaned(no_secrets):

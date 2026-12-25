@@ -607,9 +607,9 @@ sessions.descriptions([key, ("codex", "0190c000-0000-7000-8000-000000000002")],
 ```
 
 `save_description(harness, session_id, text)` makes one line of the text: line breaks
-and tabs become spaces, control and format characters go, and the line is redacted, then cut
-at 120 characters between two words, with `…`. Chinese, Japanese and Korean text is cut
-between two characters. A line never ends inside a word, since half a credential can't be
+and tabs become spaces, control and format characters go, and the line, redacted as said
+below, is cut at 120 characters between two words, with `…`. Chinese, Japanese and Korean
+text is cut between two characters. A line never ends inside a word, since half a credential can't be
 told from a word, so text whose first word alone is longer gives no line. A new line
 replaces the old one, and the same one again writes nothing. The answer is True when the
 store holds the line. It is False, and an earlier line stays, when the text gives none or
@@ -626,11 +626,11 @@ nothing. It also answers `{}` when there is no store, when a newer sessions wrot
 it is broken, and while sessions' config names a [cut list](#the-cut-list), since a line
 may be newer than the moment the list was cut for. Neither call raises for any of these.
 
-**Redaction.** With secrets installed, a line passes through the sets `moxi sessions read`
-uses before it is kept, and again each time it is given, so one kept before secrets was
-installed comes out redacted. A line secrets can't redact, or can't scan in its time, is
-not kept, so an earlier one stays, and isn't given. Without secrets a line is kept as
-written.
+**Redaction.** With secrets installed, the text as given and the line made of it pass
+through the sets `moxi sessions read` uses before the line is kept, and the line again each
+time it is given, so one kept before secrets was installed comes out redacted. A line
+secrets can't redact, or can't scan in its time, is not kept, so an earlier one stays, and
+isn't given. Without secrets a line is kept as written.
 
 The store is `descriptions.db` in sessions' state folder, private to your account, and
 made by the first line kept. Nothing rebuilds it, so `moxi uninstall sessions --purge` is
