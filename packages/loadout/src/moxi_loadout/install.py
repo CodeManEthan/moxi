@@ -1,6 +1,8 @@
 """`install` and `status`: the manifest planned whole, the steps in scope applied.
 
-`install` runs, under `install.lock` (60 s, else exit 75) and then the core lock:
+`install` runs, under `install.lock` (60 s, else exit 75) and then the core lock, and
+first refuses, changing nothing, while the manifest isn't there and loadout holds what it
+placed (`moxi_loadout.ledger.missing_manifest`):
 
 1. take every module's own skill placements over (`moxi_loadout.adoption.take`), writing
    them into the manifest, and record them in loadout's ledger;
@@ -42,7 +44,9 @@ failed reinstall.
 Locks are always taken in one order: `install.lock`, the core lock, the manifest's.
 
 `status` builds the same plan and applies nothing; it takes no lock. `install --dry-run`
-is `status` over the run's scope.
+is `status` over the run's scope. While the manifest isn't there and loadout holds what
+it placed, `status` leads with the refusal's lines, each row install would take out
+says so, and `install --dry-run` exits 3.
 
 Both warn when OpenCode would read Claude's text (`opencode_reads_claude`): OpenCode
 reads `~/.claude/CLAUDE.md` while its own `AGENTS.md` is absent, so while loadout's
@@ -53,7 +57,8 @@ Exit codes: `status` 0 when every item is `ok` or `off`, else 1. `install` 0 whe
 item in scope is `ok` or `off` afterwards; 1 an error (a bad source, a failed write, a
 state still missing after the write); 3 refused (`blocked`, `modified` or `would-commit`
 left, a `--replace` that names nothing refused, a `--replace` of the global file in a
-scoped run, a project section refused); 75 a lock held past its wait, or projects busy.
+scoped run, a project section refused, the manifest not there while loadout holds what
+it placed); 75 a lock held past its wait, or projects busy.
 1 wins over 3, 3 over 75. A refusal outside the scope is a line, not a code.
 """
 
@@ -137,6 +142,8 @@ class Outcome:
             out.append(STRAYS_HEADING)
             out += [f"  {s.path}" for s in self.strays]
         out += [f"note: {n}" for n in self.notes]
+        if self.code and self.lines and not self.rows:
+            return out  # it stopped before it had rows; a count would read as an empty manifest
         counts: dict[str, int] = {}
         for r in self.rows:
             counts[r.state] = counts.get(r.state, 0) + 1
@@ -190,12 +197,16 @@ def status_plan(scope: Scope = Scope(), *, loadout_dir=None, resolver=planner.re
                + [(r, ("entry", a)) for r, a in entries.sourced_rows(run)]
                + [(r, ("ignore", None)) for r in _ignore_rows(plan.ledger)])
     sourced = [(r, src) for r, src in sourced if _shown(scope, r)]
+    gone = ledger.missing_manifest(plan.manifest.path, plan.ledger)
+    if gone:
+        sourced = [(_left(r, plan.manifest.path) if _removal(src) else r, src)
+                   for r, src in sourced]
     rows = [r for r, _ in sourced]
     code = 0 if all(r.state in FINE for r in rows) else ERROR
     differ = homes.note()
     if differ is not None:
         notes.append(differ)
-    outcome = Outcome(rows, list(plan.lines) + run.lines,
+    outcome = Outcome(rows, gone + list(plan.lines) + run.lines,
                       list(dict.fromkeys(plan.notes + run.notes + notes)),
                       code, orphans(plan, plan.ledger), run.global_lines,
                       reinstall_failed=reinstall_failed(),
@@ -203,6 +214,23 @@ def status_plan(scope: Scope = Scope(), *, loadout_dir=None, resolver=planner.re
                               if _stray_shown(scope, s)],
                       codex_skills=codex_skills.find() if _user_shown(scope) else [])
     return Status(plan, run, outcome, [src for _, src in sourced])
+
+
+def _removal(src: tuple[str, object]) -> bool:
+    """Whether a row read from `src` is a placement or an entry an install would take
+    out."""
+    kind, what = src
+    if kind == "removal":
+        return True
+    return kind == "entry" and what is not None and what.entry is None \
+        and what.op == "remove" and not what.done
+
+
+def _left(r: Row, path) -> Row:
+    """Row `r` of a removal while the manifest at `path` isn't there: install leaves it."""
+    from dataclasses import replace
+
+    return replace(r, reason=ledger.missing_reason(path))
 
 
 def _stray_shown(scope: Scope, stray) -> bool:
@@ -420,9 +448,12 @@ def install(scope: Scope = Scope(), *, replace: Iterable[str] = (), dry_run: boo
     `accept_diff`, or when `ask` (a terminal's yes-or-no question) answers yes; else it
     is refused, naming `--accept-diff` (`moxi.place`, "Replacing")."""
     if dry_run:
-        out = status(scope, loadout_dir=loadout_dir, resolver=resolver)
+        done = status_plan(scope, loadout_dir=loadout_dir, resolver=resolver)
+        out = done.outcome
         out.code = planner.exit_code(r.code for r in out.rows
                                      if r.state not in ("missing", "stale"))
+        if ledger.missing_manifest(done.plan.manifest.path, done.plan.ledger):
+            out.code = REFUSED
         return out
     from moxi import files
 
@@ -502,13 +533,17 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     from moxi import place
 
     from moxi_loadout import manifest as manifest_mod
-    from moxi_loadout import settings
+    from moxi_loadout import settings, stores
 
     say = lines.append
     machine = settings.read()
     if loadout_dir is not None:
         machine.source = os.path.abspath(loadout_dir)
     data = ledger.read()
+    gone = ledger.missing_manifest(stores.manifest_path(machine.source), data)
+    if gone:
+        lines.extend(gone)
+        return Outcome(lines=lines, code=REFUSED)
     old_source = data.get("source")
     for t in adoption.take(loadout_dir=machine.source, say=say):
         say(f"adopted skill {t.module}/{t.placed.name} for {t.placed.harness}")

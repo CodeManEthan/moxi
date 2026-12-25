@@ -1069,6 +1069,9 @@ def ci_notes(path: str, name: str, *, github: str | None = None, remote: str = R
 RESOLUTIONS = ("highest", "lowest-direct")
 #: How long installing into a fresh venv may take, and the suite's run.
 INSTALL_TIMEOUT_S = 900.0
+#: The file, from a repo's root, of the build tools' versions and hashes the release
+#: workflow's build takes when the repo has it, and so do the siblings built here.
+BUILD_CONSTRAINTS = ".github/build-constraints.txt"
 SUITE_TIMEOUT_S = 3600.0
 #: The name the site-packages check is loaded under in the release test's pytest run.
 SITE_CHECK = "moxi_publishing_site_check"
@@ -1279,14 +1282,19 @@ def _tagged(root: str, name: str):
 
 def _build_tree(plan: ReleaseTest, tree_dir: str, *, uv: str, run) -> tuple[bool, list[str]]:
     """Build each sibling `plan` takes from the tagged tree into `tree_dir`, as the
-    release workflow builds a package from the checkout (`uv build --package`), and keep
-    its wheel in `plan.built`. Whether every build passed, and the lines to print."""
+    release workflow builds a package from the checkout (`uv build --package`, with the
+    tree's `BUILD_CONSTRAINTS` and `--require-hashes` when it has that file), and keep its
+    wheel in `plan.built`. Whether every build passed, and the lines to print."""
+    import os
     import subprocess
 
+    pins = os.path.join(plan.root, *BUILD_CONSTRAINTS.split("/"))
+    pinned = ["--build-constraints", pins, "--require-hashes"] if os.path.isfile(pins) else []
     for sibling in plan.tree:
         try:
             done = run([uv, "build", "--quiet", "--package", sibling.dist,
-                        "--out-dir", tree_dir], cwd=plan.root, timeout_s=INSTALL_TIMEOUT_S)
+                        "--out-dir", tree_dir, *pinned], cwd=plan.root,
+                       timeout_s=INSTALL_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             why = f"the build ran past {INSTALL_TIMEOUT_S:.0f} s"
         else:
@@ -1551,7 +1559,7 @@ def workflows_write(path: str) -> Result:
                         "a trusted publisher per package")
     return result
 
-__all__ = ["REMOTE", "PARTS", "UNRELEASED", "RESOLUTIONS", "WORKFLOWS", "Result",
-           "ReleaseTest", "next_version", "bump", "main_branch", "tag", "tag_message",
+__all__ = ["REMOTE", "PARTS", "UNRELEASED", "RESOLUTIONS", "WORKFLOWS", "BUILD_CONSTRAINTS",
+           "Result", "ReleaseTest", "next_version", "bump", "main_branch", "tag", "tag_message",
            "ci_gate", "ci_notes", "ci_siblings", "release_test", "floors_raised",
            "wheel_imports", "locked_versions", "template", "is_template", "workflows_write"]

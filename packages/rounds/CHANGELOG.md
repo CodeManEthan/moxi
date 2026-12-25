@@ -2,6 +2,51 @@
 
 ## Unreleased
 
+- What git gives no answer for is no longer told as a no. `moxi rounds brief
+  --base-read` says why git couldn't look for the path, where it said the path isn't at
+  the base commit; it also takes a submodule's path, and a path in a partial clone that
+  can't fetch the file. `stage_build`'s `origin_why` says the root has no origin remote only
+  when git says so, and else why git couldn't read it. A bundle for a lane counts as empty
+  by the commits it would hold, not by git's English words, so a lane that lacks nothing
+  is served with a git in any language.
+- rounds' reads of a repo's git go through `moxi.git`. The environment and the time limits
+  stay as they were. Five sentences for a git that is missing or too slow changed: a
+  missing one is `no git is on PATH` in place of the system's words, and a slow one gave
+  no answer in so many seconds, which a trial merge said before too. They are the ones
+  for a commission's worktree (`commissioning`), a lane's bundle (`sending`),
+  `stage_build`'s origin (`step_launch`), the landings `throughput` reads and a trial
+  merge (`trial`). On Windows, output of git's that is not UTF-8 now fails the read, where
+  it was read as empty.
+- A commit message, a lockfile's diff or a finish lock's blob that is not UTF-8 no longer
+  stops a command with a decoding error: the commit still gives its date, the diff counts
+  as more than version lines, and the blob as one that holds no holder's line.
+- A build report's `[[switch]]` row that changes the `how` of a switch on record, by
+  its id or by the key of an open switch, no longer replaces it unseen. `moxi rounds
+  verdict` still records the verdict, and names the switch with the old and the new
+  text and the `moxi rounds switch ROUND N<n> --how TEXT` that puts the old one back,
+  quoted for the platform's shell; the same text, or a difference in white space alone,
+  says nothing. `moxi rounds show` gives the earlier text and the report under an open
+  switch so changed (`how before: ...   replaced by: ...`), and `--json` gives it as
+  the switch's `how_replaced`, until `moxi rounds switch` states `how` again.
+
+- The merge queue's carry makes a batch's merge onto the moved target once and keeps
+  it (a `carry merge` record): after a machine's end of its check, a lander that ended,
+  a check line that wasn't clear or a carry worktree that wasn't ready, the next attempt
+  checks that same commit and merges nothing. The path rule is still asked at every
+  attempt, with that pass's settings. A `carry merge` between failed CI reads keeps
+  their count.
+- While a carry's check runs, the merge queue builds and pushes the next batch on the
+  commit the target will be at once the batches before it have landed (their place):
+  the carried batch's merge, or a later batch's merge onto it, made ahead. The cap
+  then counts only batches whose deciding jobs still run; at a `batches_at_once` of 1
+  nothing stacks. A batch on the carried batch's stack that has no place and is sure
+  to end (failures listed, a refused path rule, a failed merge) ends at once and its
+  members are built on the merge. A batch whose base can no longer reach the target
+  ends ("the merge it stood on, ... was given up"). A red batch on its lower batch's
+  merge compares at that merge after a later move of the target too.
+- `moxi rounds queue` says `on <id>'s merge` for a batch built on its lower batch's
+  merge rather than its candidate, and while a carry's check runs its stack line counts
+  the batches whose deciding jobs still run, which is what the cap counts then.
 - `moxi rounds mark ROUND B<n> --done-when yes|wait --ran TEXT --saw TEXT --record PTR`
   records the lead's answer to a stage's done-when line, one `done_when.answered`
   event, where the step that would answer it is skipped or absent. A `wait` needs
@@ -12,6 +57,46 @@
   was given at, and after it by the same commit rule a verification counts by. `no` is
   refused: a build whose line is not met is not ready.
 
+- The start lines read the key from the environment without loading comms, and read the
+  index in a thread of their own from then on, beside the launcher's reads; the index is
+  read at a glance (`index.glance`: the key's open rounds in full, every other round from
+  its row while its log keeps the row's length). A skip read still running at the bound
+  gives `rounds: not read in time (moxi rounds list --lead KEY)`, and a tender whose
+  handoff is late gets `queue: not read in time`.
+- The start lines end within 70% of turns' `listen.wait_ms` (1.4 s of its 2.0 s), counted
+  from the ask's arrival: the reads run in a daemon thread, and the ask answers with what
+  it has at the bound. Each round shown keeps a line: its `next` line where it was read in
+  time, else a short line from the index (`next: docket ready (from the index)`, or the
+  stage alone, `B3 not read in time (moxi rounds next ROUND)`, for a step git decides, a
+  `commission` step or a step held until a round that has closed). The last line
+  `rounds: K not read in time` is gone; a part of the `since` line not read in time says
+  so there, and the tender's lines read `queue: not read in time`. The index's read of a
+  log hashes it once.
+- The Rounds page says a parked stage is `parked`, with what parks it in the words
+  `next` and the list give: `B1, B3 parked (project's mark, record PTR)`, or `B2
+  parked (level parked, kind backlog, record PTR)` for a build parked by its level. Its
+  history says `park marked` for an old `hold.marked` event as for `stage.parked`. The
+  feed's field keeps its name, `on_hold`.
+- A push that runs past its time limit gives the command to push once by hand.
+- Helper processes start with `-P`, so they run the same from every folder.
+- Programs start with the environment the command was given.
+- A cloud session's booking names the request it is for. A check that finds the cloud
+  full gives that booking away, at its own polls, once nothing is going for the request:
+  it was never sent, or its session has given its result. A booking someone is sending,
+  one whose session may still be going, one that can't be read, and one an older rounds
+  wrote, keep the place until `cloud_check.wait_s`. `at_once` is unchanged. One look
+  over the bookings reads the remote for 30 seconds at most and ends at the first read
+  that fails, so a remote that hangs never holds up the machines' polls or lets the
+  check's ticket go stale; the next look starts at the booking after that one.
+- A check whose cloud is full waits in the machines' line, beside the machines named
+  ahead of the cloud, and the first free place takes it. A try gives the turn back at
+  once when the turn is taken or the cloud is full, and records a request only when a
+  place looks free. While the cloud takes checks, full or not, only the machines named
+  ahead of it are asked, and a check goes to the cloud only when no earlier check waits
+  for a place there: a full cloud, a place that goes to an earlier check waiting for it,
+  and another check being sent are not reasons to ask a machine named after the cloud.
+  A session that ends, or a place that is taken, starts the stall clock again. A project
+  that names no machines still waits inside the turn.
 - `drive_due` takes a run's hand-off file as its hand-in only when the file holds a
   block; a hand-off with no `state:` line gives way to the build report, else to the
   end's own state.
@@ -81,6 +166,28 @@
   the build is parked. `moxi rounds check --first` now counts there in a project with
   `check_by = "cloud"` and no `check_places` too. A ticket with no level stands at the
   plain level.
+- The notice timer's pass names each repo whose lander notices it had to leave to a
+  later pass, with the error, once a pass, where before it skipped the repo and said
+  nothing.
+- With `notices.timer` off, each lander pass tries again the Landed lines and the small
+  fixes' messages (a round opened with `--broken` among them) that comms couldn't take
+  yet, as when the command ran inside a session, each within its bound. Before, only the
+  timer's pass did, so with it off they ended unsent.
+- A full run of the target's head that the lander did not push, such as a nightly one,
+  is read to its end once the lander has read it going, also after the target moved,
+  and its `green` or `red` is recorded; the lander stays for it. It stops waiting when
+  its read says no run is there or a newer full run of the target is read first, so an
+  older result never turns a newer one.
+- When the target moves while a batch's CI still runs, the lander asks the carry's path
+  rule at once: a batch whose change meets main's, or main's change holds a shared path,
+  ends there as `the target moved` and is built again without waiting for its run to go
+  green. A batch the rule would carry, one of a red batch's groups, or one the rule can't
+  be read for, waits for its run as before.
+- The lander's carry and local check worktrees run the first of a project's
+  `generated_files.commands` before a check when the commit's lockfiles differ from the
+  ones it last ran with there, so a batch that changes web files is no longer refused
+  for a worktree with nothing installed. An install that fails holds the check to a
+  later pass and keeps the batch and its run.
 - A driver: rounds runs the steps of a build that need no judgment by itself, through
   the verbs that own them, as `next` names them. With the new `defaults.drive` on (off
   as shipped) it writes the check brief and queues `verify-build` once the newest

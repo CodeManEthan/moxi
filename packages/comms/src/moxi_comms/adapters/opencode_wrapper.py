@@ -665,7 +665,7 @@ def spawn_and_wait(launch: Launch, host, env: dict, *, prog: str = PROG,
     moxi_files.private_dir(log_path.parent)
     log_fd = _open_log(log_path)
     try:
-        adapter = moxi_proc.spawn([sys.executable, "-c", ADAPTER_CODE, json.dumps(spec)],
+        adapter = moxi_proc.spawn([sys.executable, "-P", "-c", ADAPTER_CODE, json.dumps(spec)],
                                   lifeline="stdin", stdout=subprocess.PIPE,
                                   stderr=log_fd, env=env)
     finally:

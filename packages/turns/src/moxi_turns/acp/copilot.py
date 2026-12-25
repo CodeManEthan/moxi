@@ -437,6 +437,7 @@ PROFILE = Profile(
     signals={EVENT_METHOD: session_event},
     modes=MODES,
     resend_model=True,
+    sets_unlisted_model=True,
     open_timeout_s=240,
     agent_of=agent_of,
     starts_background=starts_background,

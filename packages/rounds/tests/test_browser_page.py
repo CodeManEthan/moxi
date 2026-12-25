@@ -1238,16 +1238,19 @@ def test_stalls_and_unresolved_queue_notices_are_visible(
     expect(unresolved).to_contain_text("refused (lead-a is unbound)")
 
 
-def test_a_stage_on_hold_is_shown_with_whose_mark_it_is_and_its_pointer(
+def test_a_parked_stage_is_shown_with_what_parks_it_and_its_pointer(
         ui_shells, ui_shell_options, times_page):
     own = ui_shells(**ui_shell_options)
     with page_kit.under(own):
-        page_kit.seed(page_kit.shell_home(own) / "notes")
+        rounds_dir = page_kit.seed(page_kit.shell_home(own) / "notes")
+        # B1's open build is parked by its level; B3 and B4 carry a hold mark from a
+        # log written before the park mark.
         marking.set_hold(BUSY, "B1", held=True, record="comms:9", by="planner")
-        marking.set_hold("kestrel", held=True, record="comms:4", by="planner")
-    # B1's open build is parked by its level, and the project's mark, read first, is
-    # what is said of it.
-    said = ["On hold: B1, B2, B3, B4, B5, B6 (project's mark, record comms:4)"]
+        for stage in ("B3", "B4"):
+            page_kit.append(rounds_dir / "billing-export", "hold.marked", stage=stage,
+                            state="held", record="comms:4")
+    said = ["B1 parked (level parked, record comms:9)",
+            "B3, B4 parked (stage's mark, record comms:4)"]
 
     held = open_panel(times_page(own)).locator(f'[data-on-hold="{BUSY}"]')
     expect(held).to_have_text(said)

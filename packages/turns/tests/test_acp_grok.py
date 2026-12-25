@@ -288,6 +288,43 @@ def test_a_hook_call_left_from_before_clear_and_a_subagents_call_are_judged(host
                 _meta={"x.ai/requestingSessionId": "child-8"})["decision"] == "deny"
 
 
+def after(host, **more):
+    return hook(host, hookCallbackId="moxi-post", hookEventName="post_tool_use",
+                toolResult="ok", **more)
+
+
+def test_text_a_guard_adds_to_an_allowed_call_is_given_once_after_the_call(
+        hosted, monkeypatch):
+    host, _ = hosted()
+    monkeypatch.setattr(host, "pre_tool", lambda _frame: {"context": "wrap up soon"})
+    monkeypatch.setattr(host, "post_tool", lambda _frame: {})
+    assert hook(host) == {}
+    assert hook(host, toolUseId="call-2") == {}
+    assert after(host) == {"additionalContext": "wrap up soon"}
+    assert after(host, toolUseId="call-2") == {}
+
+
+def test_a_subagents_added_text_waits_for_its_own_call_and_joins_the_listeners(
+        hosted, monkeypatch):
+    host, _ = hosted()
+    monkeypatch.setattr(host, "pre_tool", lambda _frame: {"context": "wrap up soon"})
+    monkeypatch.setattr(host, "post_tool", lambda _frame: {"context": "a listener's"})
+    assert hook(host, sessionId="child-7") == {}
+    assert after(host) == {"additionalContext": "a listener's"}
+    assert after(host, sessionId="child-7") == {
+        "additionalContext": "wrap up soon\na listener's"}
+
+
+def test_added_text_outlasts_a_refused_call(hosted, monkeypatch):
+    host, _ = hosted()
+    monkeypatch.setattr(host, "post_tool", lambda _frame: {})
+    monkeypatch.setattr(host, "pre_tool", lambda _frame: {"context": "wrap up soon"})
+    assert hook(host) == {}
+    monkeypatch.setattr(host, "pre_tool", lambda _frame: {"deny": "no"})
+    assert hook(host, toolUseId="call-2") == {"decision": "deny", "reason": "no"}
+    assert after(host) == {"additionalContext": "wrap up soon"}
+
+
 #: turns' own guards by name, as they ship.
 SHIPPED = {g.name: g for g in GUARDS}
 #: A hook call of the main agent, and of a subagent: in its own session, or in the main

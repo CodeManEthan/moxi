@@ -302,7 +302,8 @@ def test_the_log_names_the_pattern_of_each_standing_ref(repo, names, remote):
 
 def hook(repo, url, *lines, word=None, monkeypatch, leftover=False):
     """The push piece as git's pre-push hook runs it in `repo`, pushing `lines` (each
-    `local_ref local_sha remote_ref remote_sha`) to `origin` at `url`."""
+    `local_ref local_sha remote_ref remote_sha`) to `origin` at `url`, which the piece
+    asks through the stand-in ssh (`at_github`), never the network."""
     from moxi_repo.api import HookContext
 
     monkeypatch.chdir(repo)
@@ -319,11 +320,11 @@ def hook(repo, url, *lines, word=None, monkeypatch, leftover=False):
 
 
 @pytest.fixture
-def standing(repo, names, remote):
+def standing(repo, names, remote, monkeypatch):
     standing_repo(repo)
     git(repo, "config", "moxi-publishing.github", GITHUB)
     git(repo, "branch", "topic")
-    return repo
+    return at_github(repo, remote, monkeypatch)
 
 
 def ci_line(repo, branch="topic"):
@@ -335,7 +336,7 @@ def said(outcome):
 
 
 @pytest.mark.parametrize("url", [URL, "git@example.test:operator/proj-a.git",
-                                 "https://evil.example#@github.com/operator/proj-a"])
+                                 "ssh://git@github.com.example.test/operator/proj-a.git"])
 def test_a_standing_push_needs_no_word_wherever_it_goes(standing, monkeypatch, url):
     outcome = hook(standing, url, ci_line(standing), monkeypatch=monkeypatch)
     assert outcome.kind == "ok", said(outcome)

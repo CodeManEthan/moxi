@@ -257,7 +257,8 @@ def serve(adapter: AcpAdapter, handle, *, say=None) -> int:
             log.warning("%s", exc)
             return moxi_exit.TEMPFAIL
         except Exception as exc:  # noqa: BLE001
-            return _startup_failure(adapter, exc, say)
+            return _startup_failure(adapter, exc, say,
+                                    harness=harness_table.display_name(adapter.HARNESS))
         log.info("adapter for acp %s pid %s is up (pid %d)", adapter.HARNESS,
                  adapter.harness_pid, os.getpid())
         wait_for_exit(handle, stopping)

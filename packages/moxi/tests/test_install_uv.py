@@ -191,11 +191,17 @@ def test_install_in_a_plain_env(tool, tmp_path, offline_uv_env):
         done = subprocess.run(["uv", *args], env=offline_uv_env, capture_output=True, text=True,
                               timeout=120)
         assert done.returncode == 0, done.stderr
+    # Each relative form of --from, typed in the wheels' folder.
+    direct = tmp_path / "direct"
+    comms = next(direct.glob("moxi_comms-*.whl"))
+    turns = next(direct.glob("moxi_turns-*.whl"))
     done = subprocess.run([str(venv / SCRIPTS / "moxi"), "install", "comms", "--none",
-                           "--from", tool.frm("comms"), "--from", tool.frm("turns")],
+                           "--from", f"moxi-comms @ ./{comms.name}",
+                           "--from", f"moxi-turns @ file:{turns.name}"],
                           env=offline_uv_env, capture_output=True, text=True, timeout=300,
-                          stdin=subprocess.DEVNULL)
+                          stdin=subprocess.DEVNULL, cwd=direct)
     assert done.returncode == 0, done.stdout + done.stderr
+    assert comms.as_uri() in done.stdout and turns.as_uri() in done.stdout
     # uv by its found path, which on Windows ends `uv.exe` in any case and is quoted.
     assert re.search(r"\buv(\.exe)?'? pip install --python", done.stdout, re.IGNORECASE)
     assert "installed comms" in done.stdout and "installed turns" in done.stdout
@@ -685,7 +691,7 @@ def test_pips_argv_is_unchanged(argv_env, checkouts, monkeypatch):
 
     monkeypatch.setattr(shutil, "which", lambda name, *a, **k: None)
     alpha = install.parse_from(checkouts.alpha_git())
-    assert install._plain_command([alpha]) == [sys.executable, "-m", "pip", "install",
+    assert install._plain_command([alpha]) == [sys.executable, "-P", "-m", "pip", "install",
                                                alpha.text()]
 
 

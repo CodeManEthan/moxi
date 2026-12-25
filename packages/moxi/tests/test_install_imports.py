@@ -44,7 +44,7 @@ DRIVER = textwrap.dedent("""\
     before = []
     calls = []
 
-    def run(argv, env=None):
+    def run(argv, env=None, cwd=None):
         if not before:
             before.append(loaded())
         calls.append(argv)

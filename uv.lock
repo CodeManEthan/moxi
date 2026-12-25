@@ -801,6 +801,9 @@ dependencies = [
 comms = [
     { name = "moxi-comms" },
 ]
+launcher = [
+    { name = "moxi-launcher" },
+]
 turns = [
     { name = "moxi-turns" },
 ]
@@ -815,10 +818,11 @@ dev = [
 requires-dist = [
     { name = "moxi", editable = "packages/moxi" },
     { name = "moxi-comms", marker = "extra == 'comms'", editable = "packages/comms" },
+    { name = "moxi-launcher", marker = "extra == 'launcher'", editable = "packages/launcher" },
     { name = "moxi-turns", marker = "extra == 'turns'", editable = "packages/turns" },
     { name = "websockets", specifier = ">=17.0.1" },
 ]
-provides-extras = ["comms", "turns"]
+provides-extras = ["comms", "launcher", "turns"]
 
 [package.metadata.requires-dev]
 dev = [

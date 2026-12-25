@@ -7,8 +7,9 @@ the short command. The two talk through files in the open's own private folder u
 browsers' state folder, `launch/<profile>/<generation>`:
 
 1. The command writes `spec.json`: the places, the profile, the generation, the browser's
-   argv and environment, the owner, the person's approval for a person's open, and the
-   readiness deadline.
+   argv and environment, the owner, the person's approval for a person's open (for one
+   the person said yes to in an agent's request, the agent that asked, whom its lines
+   name), and the readiness deadline.
 2. The supervisor starts the browser as a child tied to its own life (`moxi.proc.tie`):
    an agent's on a separate display of the open's own (`display.start`, then its
    `start_child`), the person's on the person's own screen. It waits until the browser
@@ -322,20 +323,23 @@ def places_dict(places: Places) -> dict:
 def start_supervisor(places: Places, *, name: str, generation: str, argv: Sequence[str],
                      env: Mapping[str, str], owner: Owner, command: proc.ProcId,
                      approval: Approval | None = None, ready_s: float = READY_S,
-                     url: str = "") -> proc.ProcId:
+                     url: str = "", asker=None) -> proc.ProcId:
     """Write the open's spec and start its supervisor; returns the supervisor. `url`
-    is the address an agent's supervisor loads once its watch is on. Raises
-    `LaunchFailed`."""
+    is the address an agent's supervisor loads once its watch is on. `asker` is the
+    `audit.Who` of the agent whose request the person's open was approved in, which the
+    open's lines name. Raises `LaunchFailed`."""
     handshake_dir = launch_dir(places, name, generation)
     files.private_dir(handshake_dir)
     spec = {"places": places_dict(places), "profile": name, "generation": generation,
             "argv": list(argv), "env": dict(env), "owner": owner.to_dict(),
             "command": proc_dict(command), "ready_s": ready_s, "url": url,
-            "approval": None if approval is None else approval.to_dict()}
+            "approval": None if approval is None else approval.to_dict(),
+            "asker": None if asker is None else {"by": asker.by, "session": asker.session,
+                                                 "harness": asker.harness}}
     files.atomic_write(handshake_dir / SPEC_FILE, json.dumps(spec))
     try:
-        pid = proc.spawn([sys.executable, "-m", "moxi_browsers.launch", str(handshake_dir)],
-                         detached=True, output=_log_of(handshake_dir))
+        pid = proc.spawn([sys.executable, "-P", "-m", "moxi_browsers.launch",
+                          str(handshake_dir)], detached=True, output=_log_of(handshake_dir))
     except OSError as exc:
         raise LaunchFailed(f"the supervisor can't be started ({exc})") from None
     found = proc.identity(pid)
@@ -444,6 +448,9 @@ class Supervisor:
         self.ready_s = float(spec["ready_s"])
         approval = spec.get("approval")
         self.approval = None if approval is None else Approval.from_dict(approval)
+        asker = spec.get("asker")
+        self.asker = ({str(k): str(v) for k, v in asker.items()}
+                      if isinstance(asker, Mapping) else {})
         self.url = str(spec.get("url", ""))
         self.agent = self.owner.kind == "agent"
         self.store = Path(_store_of(self.argv))
@@ -508,6 +515,10 @@ class Supervisor:
         if self.agent or self.approval is None:
             return audit.Who(by=self.owner.comms or audit.UNKNOWN, session=self.owner.session,
                              harness=self.owner.harness)
+        if self.approval.kind == "request":
+            return audit.Who(by=self.asker.get("by") or "agent",
+                             session=self.asker.get("session", ""),
+                             harness=self.asker.get("harness", ""), approval=self.approval)
         return audit.Who.person(self.approval)
 
     def _attach(self, endpoint: str, deadline: float) -> None:

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- The README's install example is `moxi install memory`, which PyPI holds. Before, it was
+  `moxi install comms`, which `moxi install` refuses until comms' first release.
+- `moxi uninstall <module>` in a uv tool environment now checks that it can remove the
+  package before it runs the module's teardown: uv on PATH, a uv new enough for the call,
+  and a receipt it can write back. A no stops it with nothing changed, and names the fix.
+  Before, the teardown, units and skills went first, and the module was left installed
+  without them. A package step that fails all the same now names `moxi install <module>`,
+  which sets them up again.
+- `moxi.github`, new: the GitHub repository (`owner/name`) a git remote names, and
+  whether a value is an `owner/name`, for any module that needs either. It reads every
+  form cloud's own reader read, an SSH host alias included when asked (`ssh -G`, at most
+  3 seconds; without `ssh` an alias names none), and `ssh.github.com`, GitHub's SSH host
+  on port 443, in either SSH form and as what an alias leads to.
 - A timer's gate, `moxi run`, skips its runs while the timer's pause record (in the
   core's state directory, `pauses/<module>-<name>.json`) holds an entry that is kept or
   whose end is ahead: one run line with the new result `paused`, exit 0 (a skip under
@@ -24,6 +37,26 @@
   traceback. The change is refused as the file's (exit 2, or 75 for the lock), naming the
   whole key `<table>.<row>`, for the person and an agent alike; `show` lists the table as
   one that can't be read (exit 1).
+- The install's source record and the skill placer now read git through `moxi.git`, so a
+  `GIT_DIR` or another of git's own variables in the shell no longer points them at
+  another repository.
+- New public module `moxi.git`: `run(root, *args)` runs git and returns an `Answer` that
+  tells five things apart: git exited 0, git failed, the folder is in no repository (with
+  `tell_no_repo=True`), git ran out of time, and git couldn't be started. The folder given
+  decides the repository, whatever `GIT_DIR` and its like say, and git asks no question
+  unless `asks=True`. `env`, `without_repo` and `find` give the environment and the program
+  to code that has to start git itself.
+- `moxi.proc.run` takes `no_window=True`: on Windows the command gets a console with no
+  window, so one started by a process without a console opens none. It does nothing
+  elsewhere.
+- Helper processes start with `-P`, so they run the same from every folder. A Windows
+  task is written as `pythonw.exe -P -m moxi run ...`; one written before still reads as
+  Moxi's own, and a module's next `moxi install` writes the new form.
+- In a plain environment `moxi install` runs the same from every folder: it reads your
+  own uv settings, and a relative `--from` path still starts where you are. An index
+  named only in a project's own `pyproject.toml` or `uv.toml` isn't used by `moxi
+  install`; name it in your own uv settings.
+
 - `moxi config set` and `unset` of a table's row now refuse it as the table's file, not
   with a traceback, when the hook's `preview` or `file()` meets a held lock or a file that
   isn't valid. A lock held while the change is judged refuses an agent's change at once

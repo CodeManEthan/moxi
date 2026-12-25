@@ -30,7 +30,7 @@ var z=globalThis,j=z.ShadowRoot&&(z.ShadyCSS===void 0||z.ShadyCSS.nativeShadow)&
   .c33 { color: var(--moxi-warn); }
   .c34 { color: var(--moxi-accent); }
   .c35 { color: var(--moxi-launching); }
-  .c36 { color: var(--moxi-series-4); }
+  .c36 { color: var(--moxi-series-1); }
   .c37 { color: var(--moxi-text); }
   ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; min-width: 0; }
   li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; padding: 4px 6px;

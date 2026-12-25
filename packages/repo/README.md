@@ -28,7 +28,21 @@ batches with only the parts the caller asks for: commit headers, the whole messa
 lines, new paths, or changed file blob ids (a gitlink, a submodule's commit, is no file and
 is left out). A source can be revision arguments, exact
 commits, pre-push ref updates, or the index against HEAD and further bases. Literal index
-path filters are supported.
+path filters are supported. For ref updates, `url=` names the one address to ask.
+
+`moxi_repo.api.outgoing(git, remote, updates, url=None)` lists the commits a push sends:
+those reachable from the pushed tips and not from a branch or tag the address the push goes
+to lists, asked at that push, nor from a ref's old tip that git was given and this repo
+holds. With no `url` every push address of the remote counts. A clone that is behind
+fetches the listed tips it lacks (objects only; no ref changes). An address that doesn't
+answer is asked again after 2, 10 and 30 s within one budget of 90 s, so a person can be
+asked to sign in up to four times (a passphrase, a touch key, a name and password); then the
+push goes on when every ref pushed moves on from a tip this repo holds, and else
+`Unanswered` names the address, git's reason and the command to run.
+`moxi_repo.api.in_parts(commits, address)` hands commits out 200 at a time and, on a longer
+push, says on stderr how many it checks and how far it is. `shown_url` and `redacted` show
+an address, or git's text about one, without its userinfo. A git hook piece's `ctx.git`
+ends the whole process tree at its time limit on Windows too.
 
 `moxi_repo.api.reads_anonymously(url)` says whether a remote can be read with no
 credentials: it asks the URL's https form with `git ls-remote`, with no credentials and
@@ -531,12 +545,15 @@ half as many commits after each piece too big and twice as many after one that w
 under a minute. A single commit too big for 120 s gets twice the time on each try, up to
 32 minutes. Resizing a piece shows as the doctor's warn row and opens no record; a remote
 that doesn't answer, a refusal, and a single commit that ran out of 32 minutes open the
-push record. A branch still going up in pieces is pushed even after you switch away from
+push record. That last record gives the command to push the branch once by hand, which
+has no time limit and runs the same hooks. A branch still going up in pieces is pushed even after you switch away from
 it. `result.pushed` names only the branches a pass left level with their remote;
 `result.pushed_part` holds `(branch, sent, left)` for a piece short of the tip, also in
 the result's line and in `moxi repo commit --json`. A push a pre-push hook refused reads
 as the hook's refusal, with its own lines, and one the push's time limit cut short while
-the hook ran says so.
+the hook ran says so. When git gives no answer to the read of the repo's `core.sshCommand`
+before the push, no push is started: the failure says that, keeps the piece's size and
+opens the push record.
 
 `moxi_repo.save_spec(spec)` saves a spec whose callables are `"pkg.mod:fn"` strings into
 the repo's git config, and `moxi_repo.commit_saved(root, name)` runs it. A saved spec's

@@ -24,7 +24,7 @@ import moxi.config
 import moxi.files
 import moxi.paths
 from conftest import DIR_LINK, WINDOWS, is_link, link_dir, link_text
-from moxi import place
+from moxi import place, proc
 from moxi.place import Item
 from moxi_dev.testing import PROC_WAIT_S, can_symlink, console_script, need_symlinks, timed_slack
 
@@ -755,6 +755,37 @@ def test_a_tracked_occupant_is_cause_tracked_when_git_answers_in_the_time_given(
                           git_s=5), "refuse")
     assert (step.cause, step.reason) == (
         "tracked", f"{target} is a folder the placer did not mark, and git tracks it")
+
+
+def test_the_paths_git_tracks_none_and_no_answer_stay_three_answers(tmp_path, git,
+                                                                    monkeypatch):
+    repo = tmp_path / "repo"
+    (repo / "sub").mkdir(parents=True)
+    (repo / "sub" / "kept-ä.txt").write_text("x\n")
+    git("init", "-q", repo)
+    git("-C", repo, "add", ".")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    assert place._git_files(str(repo / "sub")) == {"kept-ä.txt"}
+    assert place._git_files(str(outside)) is None
+    assert place._git_files(str(tmp_path / "gone")) is None
+    assert place._git_files(str(repo / ".git")) is None
+    monkeypatch.setenv("GIT_DIR", str(outside / ".git"))
+    assert place._git_files(str(repo / "sub")) == {"kept-ä.txt"}
+    assert place._git_files(str(repo), 0.0) is place._NO_ANSWER
+    monkeypatch.setenv("PATH", str(outside))
+    assert place._git_files(str(repo)) is None
+    assert place._git_files(str(repo), 0.0) is None
+
+
+def test_a_git_ended_from_outside_says_nothing_about_what_it_tracks(tmp_path, monkeypatch):
+    code = 0xC000013A if WINDOWS else -15
+    ended = subprocess.CompletedProcess([], code, b"", b"")
+    inside = subprocess.CompletedProcess([], 0, b"true\n", b"")
+    for answers in ([ended], [inside, ended]):
+        left = iter(answers)
+        monkeypatch.setattr(proc, "run", lambda argv, left=left, **options: next(left))
+        assert place._git_files(str(tmp_path)) is place._NO_ANSWER
 
 
 #: How long `plan` may take while git hangs, by how the time is given: `git_s` bounds

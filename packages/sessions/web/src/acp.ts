@@ -4,8 +4,8 @@ import {
   api, confirm, gateway, gatewayActs, installed, navigate, subscribe,
 } from "/m/ui/client.js";
 import {
-  actVisibility, agentName, closedWords, hasUndrawableRequired, mergeChat, object, parseChat,
-  parseInteractions, parseLiveSessions, parseOptions, planEntries, prettyJson,
+  actVisibility, agentName, chatReadNote, closedWords, hasUndrawableRequired, mergeChat, object,
+  parseChat, parseInteractions, parseLiveSessions, parseOptions, planEntries, prettyJson,
   questionErrors, questionFields, requestAgentName, toolBlocks,
 } from "./acp-model.ts";
 import type {
@@ -290,6 +290,7 @@ export class SessionsChat extends InteractionsElement {
     if (session !== this.session) return;
     const parsedChat = chat.status === 200 ? parseChat(chat.data) : null;
     if (parsedChat !== null) this.#chat = mergeChat(this.#chat, parsedChat);
+    this.message = chatReadNote(parsedChat, this.#chat, this.message);
     const live = sessions?.status === 200 ? parseLiveSessions(sessions.data) : null;
     if (live !== null) this.#sessions = live;
     const pickers = options?.status === 200 ? parseOptions(options.data) : null;

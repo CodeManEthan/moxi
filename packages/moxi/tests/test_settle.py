@@ -998,8 +998,8 @@ def test_setup_only_of_a_module_not_installed_exits_1(w, capsys, monkeypatch):
 
 def test_the_setup_only_child_argv_and_its_parse():
     argv = _settle.child_argv("/py", "demo", setup_only=True)
-    assert argv == ["/py", "-m", "moxi._settle", "--setup-only", "demo"]
-    args = _settle._parse(argv[3:])
+    assert argv == ["/py", "-P", "-m", "moxi._settle", "--setup-only", "demo"]
+    args = _settle._parse(argv[4:])
     assert args.setup_only and args.module == "demo" and not args.teardown
     assert _settle.setup_command("demo") == "moxi install demo --setup-only"
 
@@ -1179,6 +1179,21 @@ def test_a_switched_timer_on_at_the_keyboard_is_asked(w, capsys, monkeypatch, an
     assert (w.root / TIMER_FILE).exists()
     assert value("snapshot.enabled")[0] is on
     assert _state.recorded("demo", "snapshot") is not None
+
+
+def test_a_paused_timer_stays_paused_through_an_agents_and_the_operators_units_only(
+        w, capsys, monkeypatch):
+    switched_on(w)
+    units.put_pause("demo", "snapshot", until=None, by={"name": "lead-a"}, why="an update")
+    before = units.pauses("demo", "snapshot")
+    code, out = units_only(capsys)
+    assert code == 3 and units.pauses("demo", "snapshot") == before, out
+    at_terminal(monkeypatch, "y")
+    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: True)
+    code, out = units_only(capsys)
+    assert code == 0 and (w.root / TIMER_FILE).exists(), out
+    assert units.written("demo", "snapshot").person is True
+    assert units.pauses("demo", "snapshot") == before
 
 
 @pytest.mark.parametrize("answer, approved", [("y", True), ("n", False)])
@@ -1465,8 +1480,8 @@ def test_units_only_of_a_module_not_installed_exits_1(w, capsys):
 
 def test_the_units_only_child_argv_and_its_parse():
     argv = _settle.child_argv("/py", "demo", units_only=True, replace=True)
-    assert argv == ["/py", "-m", "moxi._settle", "demo", "--units-only", "--replace"]
-    args = _settle._parse(argv[3:])
+    assert argv == ["/py", "-P", "-m", "moxi._settle", "demo", "--units-only", "--replace"]
+    args = _settle._parse(argv[4:])
     assert args.units_only and args.replace and not args.setup_only
     assert units.write_fix("demo") == "moxi install demo --units-only"
     assert units.write_fix("demo", replace=True) == "moxi install demo --units-only --replace"

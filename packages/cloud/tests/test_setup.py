@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
+from types import SimpleNamespace
 
 import pytest
 from moxi import config
@@ -68,6 +70,16 @@ def run(cwd):
     lines = []
     assert setup.run(cwd=str(cwd), say=lines.append) == 0
     return lines
+
+
+def test_a_moxi_step_starts_this_python_with_dash_p(monkeypatch):
+    from moxi import proc
+
+    seen = []
+    monkeypatch.setattr(proc, "run", lambda argv, **kwargs: seen.append(list(argv)) or
+                        SimpleNamespace(returncode=0, stdout=b"said", stderr=b""))
+    assert setup._moxi(["loadout", "install"], timeout_s=5) == (0, "said", "")
+    assert seen == [[sys.executable, "-P", "-m", "moxi", "loadout", "install"]]
 
 
 def test_it_refuses_outside_a_cloud_session(capsys):

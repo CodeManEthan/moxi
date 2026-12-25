@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 import time
 from types import SimpleNamespace
@@ -413,6 +414,84 @@ def test_the_daemon_stopping_with_the_switch_off_revokes_every_grant(make_host, 
     assert not grants.Store().grant(gid)["revoked"]       # a restart: the switch was on
     with Running(run(host_()), ORIGIN, switch=lambda: switch[0]):
         switch[0] = False
+    assert grants.Store().grant(gid)["revoked_by"] == "stop"
+
+
+def _stop_with(make_host, fake, switch) -> None:
+    """Start and stop the daemon once, with `switch` as its switch."""
+    async def host_():
+        host = await make_host(providers={"demo": provider(fake, echo_tool(fake))})
+        host.signin = OAuth(grants.Store(), host.calllog, callbacks={"claude": CALLBACKS})
+        return host
+
+    with Running(run(host_()), ORIGIN, switch=switch):
+        pass
+
+
+UNREADABLE = {
+    "a missing quote": 'enabled = true\n[facilitate]\nreminder = "words of mine\n',
+    "an unknown key": "enabled = true\nportt = 8452\n",
+    "a wrong type": 'enabled = "yes"\n',
+}
+
+
+@pytest.mark.parametrize("text", UNREADABLE.values(), ids=UNREADABLE.keys())
+def test_a_stop_with_a_config_file_that_does_not_read_keeps_every_grant(
+        make_host, fake, config_file, caplog, text):
+    from moxi_connector import settings
+
+    config_file("enabled = true\n")
+    gid = made(grants.Store())
+    config_file(text)
+    with caplog.at_level("WARNING", logger="moxi.connector"):
+        _stop_with(make_host, fake, settings.enabled)
+    assert not grants.Store().grant(gid)["revoked"]
+    said = [r for r in caplog.records if "couldn't be read at the stop" in r.getMessage()]
+    assert len(said) == 1 and "\n" not in said[0].getMessage()
+    assert "every sign-in is kept" in said[0].getMessage()
+    assert said[0].exc_info is None
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0,
+                    reason="a mode of 000 keeps only a POSIX non-root reader out")
+def test_a_stop_with_a_config_file_it_may_not_open_keeps_every_grant(make_host, fake,
+                                                                     config_file):
+    from moxi_connector import settings
+
+    config_file("enabled = true\n")
+    gid = made(grants.Store())
+    path = config_file("enabled = false\n")
+    path.chmod(0)
+    try:
+        _stop_with(make_host, fake, settings.enabled)
+    finally:
+        path.chmod(0o600)
+    assert not grants.Store().grant(gid)["revoked"]
+
+
+@pytest.mark.parametrize("exc", [PermissionError(13, "Permission denied"),
+                                 OSError(33, "The process cannot access the file")],
+                         ids=["no permission", "a lock"])
+def test_a_stop_whose_switch_cannot_be_opened_keeps_every_grant(make_host, fake,
+                                                                config_file, exc):
+    config_file("enabled = true\n")
+    gid = made(grants.Store())
+
+    def switch():
+        raise exc
+
+    _stop_with(make_host, fake, switch)
+    assert not grants.Store().grant(gid)["revoked"]
+
+
+def test_a_stop_with_the_switch_read_off_from_the_file_revokes(make_host, fake,
+                                                               config_file):
+    from moxi_connector import settings
+
+    config_file("enabled = true\n")
+    gid = made(grants.Store())
+    config_file("enabled = false\n")
+    _stop_with(make_host, fake, settings.enabled)
     assert grants.Store().grant(gid)["revoked_by"] == "stop"
 
 

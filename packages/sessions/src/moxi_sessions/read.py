@@ -42,15 +42,15 @@ from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, NamedTuple
 
 from moxi import files
 
-from . import antigravity, claude, codex, cowork, grok, muse, pi
+from . import antigravity, claude, codex, copilot, cowork, grok, muse, pi
 from .errors import Unreadable
 from .reader import LIMIT, START, read_back
-from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, MUSE, OPENCODE, PI, UNKNOWN,
-                    Marker, Record, Request, known)
+from .shape import (ANTIGRAVITY, CLAUDE, CODEX, COPILOT, GROK, MUSE, OPENCODE, PI,
+                    UNKNOWN, Marker, Record, Request, known)
 from .source import Header, Source, file_header, opencode_header, sessions_root_of, unpack
 
 #: The cursor format this reader writes. A cursor with a newer version is refused, and
@@ -345,17 +345,20 @@ class Window:
 
 #: The file mapper each harness uses; OpenCode maps database rows in its snapshot.
 MAPPERS = {CLAUDE: claude.Mapper, CODEX: codex.Mapper, OPENCODE: None, MUSE: muse.Mapper,
-           GROK: grok.Mapper, ANTIGRAVITY: antigravity.Mapper, PI: pi.Mapper}
+           GROK: grok.Mapper, ANTIGRAVITY: antigravity.Mapper, PI: pi.Mapper,
+           COPILOT: copilot.Mapper}
 #: The feed kind each harness uses; OpenCode feeds database rows rather than file lines.
 FEEDS = {CLAUDE: "file", CODEX: "file", OPENCODE: "database", MUSE: "file",
-         GROK: "file", ANTIGRAVITY: "file", PI: "file"}
+         GROK: "file", ANTIGRAVITY: "file", PI: "file", COPILOT: "file"}
 
 def _mapper(source: Source, *, keep_raw: bool, wanted: frozenset[str] | None, prompt_id: str | None = None, open_key: str | None = None,
             state: codex.State | None = None, loads: claude.SkillLoads | None = None,
-            linked: bool = False, provider: Any = None):
+            linked: bool = False, provider: Any = None, helpers: bool = False,
+            turns: dict[str | None, str] | None = None):
     """The mapper for one read of `source`. `linked` marks a whole forward read: only it
     hands Antigravity's mapper the transcript's path, so only it reads the subagent
-    tracking files beside it."""
+    tracking files beside it. `helpers` and `turns` are Copilot's alone: a read of every
+    agent's lines, and the turns an earlier read held."""
     mapper = MAPPERS[source.harness]
     if mapper is claude.Mapper:
         if cowork.is_audit_source(source):
@@ -382,6 +385,9 @@ def _mapper(source: Source, *, keep_raw: bool, wanted: frozenset[str] | None, pr
         # The path lets a read that starts past line 1 read the head a fork is read by.
         return pi.Mapper(session_id=source.session_id, agent_id=source.agent_id,
                          keep_raw=keep_raw, path=source.path)
+    if mapper is copilot.Mapper:
+        return copilot.Mapper(session_id=source.session_id, agent_id=source.agent_id,
+                              keep_raw=keep_raw, helpers=helpers, turns=turns)
     raise ValueError("OpenCode records come from database rows")
 
 
@@ -393,7 +399,7 @@ def _skipper(source: Source, mapper: Any,
         return None
     if source.harness == CLAUDE:
         return mapper.skip
-    if source.harness in (MUSE, GROK, ANTIGRAVITY, PI):
+    if source.harness in (MUSE, GROK, ANTIGRAVITY, PI, COPILOT):
         return None
     return lambda raw: (not mapper.busy
                         and not codex.needs_decode(raw, wanted, legacy=mapper.state.legacy))
@@ -416,9 +422,10 @@ def _feed(source: Source, mapper: Any, data: bytes, wanted: frozenset[str] | Non
 
 def _file_records(source: Source, handle: BinaryIO, end: int,
                   wanted: frozenset[str] | None, *, keep_raw: bool,
-                  linked: bool = False) -> Iterator[Record]:
+                  linked: bool = False, helpers: bool = False) -> Iterator[Record]:
     try:
-        mapper = _mapper(source, keep_raw=keep_raw, wanted=wanted, linked=linked)
+        mapper = _mapper(source, keep_raw=keep_raw, wanted=wanted, linked=linked,
+                         helpers=helpers)
         handle.seek(0)
         offset = 0
         number = 0
@@ -442,9 +449,14 @@ def _file_records(source: Source, handle: BinaryIO, end: int,
 
 
 def records(source: Any, *, kinds: Iterable[str] | None = None,
-            keep_raw: bool = False) -> Read:
+            keep_raw: bool = False, helpers: bool = False) -> Read:
     """Every record of the source, forward, one line (OpenCode: one message and its
     parts) held at a time.
+
+    A Copilot source reads the lines of the agent it names (`Source.agent_id`, the main
+    agent's with None); `helpers` reads every agent's lines of the file instead, each
+    record naming its agent in `agent_id`. For every other harness `helpers` changes
+    nothing.
 
     `kinds` keeps only records of those kinds, and a line that cannot give one is not
     decoded; the records that come are the same as without it. `keep_raw` puts each
@@ -479,7 +491,8 @@ def records(source: Any, *, kinds: Iterable[str] | None = None,
     handle, st, end = _open(src, bound)
     return Read(src.harness, _Once(_lazy_header(src, st.st_dev, st.st_ino, end)),
                 _file_records(src, handle, end, wanted, keep_raw=keep_raw,
-                              linked=wanted is None or "unmapped" in wanted),
+                              linked=wanted is None or "unmapped" in wanted,
+                              helpers=helpers),
                 handle.close)
 
 
@@ -888,7 +901,7 @@ def _muse_provider_before(src: Source, *, window_start: int, block: int,
 
 def _file_back(src: Source, *, end: int | None, wanted: frozenset[str] | None,
                block: int, limit: int, read_head: bool, keep_raw: bool) -> Back:
-    if src.harness in (MUSE, GROK, ANTIGRAVITY, PI):
+    if src.harness in (MUSE, GROK, ANTIGRAVITY, PI, COPILOT):
         try:
             reader = read_back(src.path, block=block, limit=limit, end=end, offsets=True)
         except OSError as read_exc:
@@ -1079,7 +1092,8 @@ def last_request(source: Any, *, synthetic: bool = False, limit: int = BACK_LIMI
 
     The rule: on any source it is that source's own newest request. On a main transcript
     the own chain is the lines that are not sidechain; on a subagent's file (`agent_id`
-    set), where every line is sidechain, it is every line. A synthetic request (Claude
+    set), where every line is sidechain, it is every line. On a Copilot source it is the
+    lines of the agent the source names, a helper's never the session's. A synthetic request (Claude
     Code's `<synthetic>`) is passed over unless `synthetic` is true. OpenCode's is the
     session's newest request whose step has finished, since an open step has no tokens
     yet. The read is backward only, and stops at the first request it takes. A Claude
@@ -1107,6 +1121,87 @@ def last_request(source: Any, *, synthetic: bool = False, limit: int = BACK_LIMI
                 continue
             return LastRequest(record, None, back._header)
     return LastRequest(None, back.ended, back._header)
+
+
+class ContextSize(NamedTuple):
+    """A size a source's own chain gives (`last_context`, `first_context`): `tokens`,
+    the size its harness wrote, cached tokens included (None when the read found none);
+    `time`, the time of the record it stands on; `holds_output`, True where the size holds
+    the output of the model call too (Grok Build's); and `ended`, how a read that found
+    none ended, as `LastRequest.ended` says (None when it found one)."""
+
+    tokens: int | None
+    time: Any
+    holds_output: bool
+    ended: str | None
+
+
+def _sized(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _own(src: Source, record: Any, *, synthetic: bool) -> bool:
+    """Whether a record is on the source's own chain, as `last_request` takes one."""
+    if src.agent_id is None and record.sidechain is True:
+        return False
+    return not (record.synthetic is True and not synthetic)
+
+
+def _grok_context(src: Source, records: Iterable[Any], ended: Callable[[], str | None],
+                  ) -> ContextSize:
+    called = False
+    for record in records:
+        called = True
+        if _sized(record.context_tokens):
+            return ContextSize(record.context_tokens, record.time, holds_output=True,
+                               ended=None)
+    if called:
+        raise Unreadable(f"{src.path}: its tool calls carry no size")
+    return ContextSize(None, None, holds_output=True, ended=ended())
+
+
+def _request_context(src: Source, request: Any) -> ContextSize:
+    if not _sized(request.input_tokens):
+        raise Unreadable(f"{src.path}: its request {request.request_id} gives no input "
+                         "count")
+    return ContextSize(request.input_tokens, request.time, holds_output=False, ended=None)
+
+
+def last_context(source: Any, *, limit: int = BACK_LIMIT, block: int = BLOCK
+                 ) -> ContextSize:
+    """The newest size the source's own chain gives. On Grok Build it is the newest tool
+    call's `context_tokens` (`holds_output` true), the size of the model call that made
+    it, since Grok writes a request only when a turn ends, as a sum over the turn. On
+    every other harness it is the input count of the request `last_request` gives.
+
+    Raises Unreadable when the source can't be read, when a Grok source has tool calls
+    and none carries a size, and when the newest request gives no input count. A source
+    with neither gives `tokens` None, with how the read ended."""
+    src, bound = unpack(source)
+    if src.harness != GROK:
+        last = last_request(source, limit=limit, block=block)
+        if last.request is None:
+            return ContextSize(None, None, holds_output=False, ended=last.ended)
+        return _request_context(src, last.request)
+    back = _file_back(src, end=bound, wanted=frozenset({"tool_call"}), block=block,
+                      limit=limit, read_head=False, keep_raw=False)
+    with back:
+        return _grok_context(src, back, lambda: back.ended)
+
+
+def first_context(source: Any) -> ContextSize:
+    """The first size the source's own chain gives, read forward: on Grok Build the first
+    tool call's `context_tokens`, elsewhere the first request's input count, a
+    synthetic request passed over. It raises as `last_context` does."""
+    src, _bound = unpack(source)
+    wanted = ("tool_call",) if src.harness == GROK else ("request",)
+    with records(source, kinds=wanted) as read:
+        if src.harness == GROK:
+            return _grok_context(src, read, lambda: START)
+        for record in read:
+            if _own(src, record, synthetic=False):
+                return _request_context(src, record)
+    return ContextSize(None, None, holds_output=False, ended=START)
 
 
 # --- the forward cursor --------------------------------------------------------------------
@@ -1177,6 +1272,15 @@ def _file_cursor(obj: dict, harness: str) -> dict | None:
         return dict(obj)
     if harness in (GROK, ANTIGRAVITY, PI):
         return dict(obj)
+    if harness == COPILOT:
+        turns = obj.get("turns")
+        if not (isinstance(obj.get("helpers"), bool) and _optional_str(obj.get("agent", 0))
+                and isinstance(turns, list)
+                and all(isinstance(pair, list) and len(pair) == 2
+                        and _optional_str(pair[0]) and isinstance(pair[1], str)
+                        for pair in turns)):
+            return None
+        return {**obj, "turns": {agent: interaction for agent, interaction in turns}}
     try:
         state = codex.State.from_json(obj.get("state"))
     except (ValueError, TypeError):
@@ -1186,7 +1290,7 @@ def _file_cursor(obj: dict, harness: str) -> dict | None:
 
 def records_since(source: Any, cursor: str | None = None, *,
                   kinds: Iterable[str] | None = None, max_bytes: int | None = None,
-                  keep_raw: bool = False) -> Batch:
+                  keep_raw: bool = False, helpers: bool = False) -> Batch:
     """The records written since `cursor` (from the start with None), and the cursor to
     hand back next time. sessions stores nothing: the cursor is the caller's to keep.
 
@@ -1228,6 +1332,13 @@ def records_since(source: Any, cursor: str | None = None, *,
     the provider a whole read gives; a Muse cursor that holds none starts over, with
     `reset` true.
 
+    A Copilot source reads its agent's lines, or with `helpers` every agent's, as
+    `records` does; for every other harness `helpers` changes nothing. Its cursor carries
+    each agent's newest `interactionId`, so a batch that starts past a prompt gives its
+    records the turn a whole read gives, and it names the agent and whether it read
+    every agent: a cursor handed to a read of another agent of the file, or with the
+    other `helpers`, starts over, with `reset` true.
+
     OpenCode: the source is the database, and the session when `session_id` is set (None
     reads the whole database). A batch returns, whole, every message new or changed since
     the cursor; `gone` counts message rows that were read earlier and are gone; the batch
@@ -1243,6 +1354,11 @@ def records_since(source: Any, cursor: str | None = None, *,
     fields = _file_cursor(obj, src.harness) if obj is not None else None
     if obj is not None and fields is None:
         reset = True
+    if (fields is not None and src.harness == COPILOT
+            and (fields["agent"] != src.agent_id or fields["helpers"] != helpers)):
+        # The cursor was read for another agent of the same file, or with the other
+        # `helpers`: its offset and turns belong to that read.
+        fields, reset = None, True
     if (fields is not None and src.harness == CLAUDE and wanted is not None
             and "skill_load" in wanted and fields["loads"] is None
             and not cowork.is_audit_source(src)):
@@ -1262,7 +1378,8 @@ def records_since(source: Any, cursor: str | None = None, *,
     try:
         with files.open_onward(src.path, mark, bound=bound) as onward:
             return _file_since(src, onward, fields, reset=reset, cursor=cursor,
-                               wanted=wanted, max_bytes=max_bytes, keep_raw=keep_raw)
+                               wanted=wanted, max_bytes=max_bytes, keep_raw=keep_raw,
+                               helpers=helpers)
     except OSError as exc:
         if isinstance(exc, Unreadable):
             raise
@@ -1271,7 +1388,7 @@ def records_since(source: Any, cursor: str | None = None, *,
 
 def _file_since(src: Source, onward: files.Onward, fields: dict | None, *, reset: bool,
                 cursor: str | None, wanted: frozenset[str] | None, max_bytes: int | None,
-                keep_raw: bool) -> Batch:
+                keep_raw: bool, helpers: bool = False) -> Batch:
     """The batch read onward from the cursor's `fields`, through the core's forward
     reader. The reader checks the file is the one the cursor was read from (its `dev` and
     `ino`, where neither reads 0; its size; the hash of its head) and otherwise reads it
@@ -1285,7 +1402,11 @@ def _file_since(src: Source, onward: files.Onward, fields: dict | None, *, reset
 
     if fields is None:
         number = 0
-        mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted)
+        mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted, helpers=helpers)
+    elif src.harness == COPILOT:
+        number = fields["line"]
+        mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted, helpers=helpers,
+                         turns=fields["turns"])
     elif src.harness == CLAUDE:
         number = fields["line"]
         mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted, prompt_id=fields.get("prompt_id"),
@@ -1346,6 +1467,10 @@ def _file_since(src: Source, onward: files.Onward, fields: dict | None, *, reset
         new["state"] = mapper.state.to_json()
     elif src.harness == MUSE:
         new["provider"] = mapper.provider if isinstance(mapper.provider, str) else None
+    elif src.harness == COPILOT:
+        new["agent"] = src.agent_id
+        new["helpers"] = helpers
+        new["turns"] = [[agent, interaction] for agent, interaction in mapper.turns.items()]
     return Batch(records=tuple(out), cursor=_encode(new), reset=reset, complete=complete,
                  closed=closed, gone=None,
                  header=_Once(_lazy_header(src, st.st_dev, st.st_ino, end)),
@@ -1705,7 +1830,7 @@ def _opencode_window(src: Source, turns: int, before: Any) -> Window:
 
 __all__ = [
     "CURSOR_VERSION", "FINGERPRINT_BYTES", "BLOCK", "BACK_LIMIT", "WINDOW_LIMIT",
-    "Read", "Back", "LastRequest", "Batch", "Window",
-    "records", "records_back", "last_request", "records_since", "window", "typed_title",
+    "Read", "Back", "LastRequest", "Batch", "Window", "ContextSize",
+    "records", "records_back", "last_request", "last_context", "first_context", "records_since", "window", "typed_title",
     "last_turn_title",
 ]

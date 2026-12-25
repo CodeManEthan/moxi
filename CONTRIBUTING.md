@@ -34,6 +34,12 @@
    remove its row, or, when the edit shows no new time, to rewrite its row to the new
    text. A new line that shows a time calls the formatter. A scoped check compares each
    list with the merge base, and no list may grow.
+8. A helper Python that shipped code starts carries `-P` (or `-I`) right after the
+   interpreter, `[sys.executable, "-P", "-m", ...]`, so it runs the same from every
+   folder; shipped code makes no process pool. `moxi-dev check`'s starts step reads every
+   `.py` file under a package's `src/`, vendored code left out, and refuses a start
+   without the option; `-m pytest` passes. A rightful exception carries
+   `noqa: MX8 -- <why>` on the line of the `-m`, the `-c` or the import.
 
 ### Names anyone can see: config keys, flags, verbs, scripts, parameters, tools and output
 
@@ -109,8 +115,9 @@ A line a check refuses on purpose carries `# noqa: <code> -- <why>`. In a
 `A`, `FBT`, and `F821` for an undefined name, marked only where the name is defined in a
 way ruff can't see) and the naming check's own: `MX1` units, `MX2` environment constants, `MX3`
 one word per concept, `MX4` verbs and switch keys; the pronoun step's `MX5`; the
-machine-text step's `MX6`; and the shown-time step's `MX7`. A Markdown or TypeScript
-line writes `MX5`, `MX6` or `MX7` in its own comment syntax. The check refuses a bare `# noqa`,
+machine-text step's `MX6`; the shown-time step's `MX7`; and the starts step's `MX8`. A
+Markdown or TypeScript line writes `MX5`, `MX6` or `MX7` in its own comment syntax. The
+check refuses a bare `# noqa`,
 and a mark for one of these codes without its `-- <why>`. A console script's name is
 held by contract check 7, which takes no mark.
 

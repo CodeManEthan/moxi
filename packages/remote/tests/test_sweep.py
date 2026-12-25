@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
+import shutil
 import subprocess
 import sys
 import time
@@ -296,3 +298,70 @@ def test_a_seen_line_cut_short_is_dropped_and_its_run_dir_seen_again(tmp_path, c
     assert capsys.readouterr().out.strip() == "box: first seen now unread"
     assert (work / "unread").is_dir()
     assert seen.read_text(encoding="utf-8").endswith("\n")
+
+
+def test_a_sweep_is_given_a_copy_of_this_env(tmp_path, monkeypatch):
+    """One machine's sweep gets a copy of this process's env."""
+    work = configure_box(tmp_path)
+    calls = []
+    real_run = subprocess.run
+
+    def run(argv, *args, **kwargs):
+        calls.append(kwargs.get("env", None))
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setenv("MOXI_START_MARK", "from-this-process")
+    assert cli.main(["sweep", "box"]) == 0
+    assert len(calls) == 1
+    env = calls[0]
+    assert isinstance(env, dict) and env is not os.environ
+    assert env == dict(os.environ)
+    assert env["MOXI_START_MARK"] == "from-this-process"
+    assert not work.exists()
+
+
+UV = shutil.which("uv")
+
+
+@pytest.mark.parametrize(("kind", "detail", "words"), [
+    ("cleared", "3 2147483648", "uv's cache: removed 3 editable builds and pruned; "
+                                "2.00 GiB came free"),
+    ("cleared", "1 -", "uv's cache: removed 1 editable build and pruned; free space not read"),
+    ("would-clear", "2", "uv's cache: would remove 2 editable builds and prune"),
+    ("live", "a-1 b-2", "uv's cache: left for the next sweep while a run is live: a-1 b-2"),
+    ("in-use", "0", "uv's cache: another uv uses it, left for the next sweep"),
+    ("in-use", "4", "uv's cache: removed 4 editable builds; another uv uses it, so the "
+                    "prune is left for the next sweep"),
+    ("failed", "error: disk", "uv's cache: uv cache prune failed: error: disk"),
+    ("no-uv", "-", "uv's cache: no uv there"),
+    ("link", "/c/uv", "uv's cache: /c/uv is a link: left"),
+    ("other", "/c/uv", "uv's cache: no editable builds folder in /c/uv: left"),
+])
+def test_a_machines_line_says_what_the_sweep_did_with_uvs_cache(kind, detail, words):
+    result = sweep.Result("box", "/w/moxi-work", uv=sweep.UvCache(kind, detail))
+    assert sweep.line(result) == f"box: {words}"
+
+
+@pytest.mark.skipif(UV is None, reason="no uv on PATH")
+@pytest.mark.parametrize("on", [True, False], ids=["on", "off"])
+def test_a_sweep_by_hand_clears_uvs_cache_only_with_its_setting(tmp_path, capsys,
+                                                                monkeypatch, on):
+    work = configure_box(tmp_path)
+    if on:
+        write("remote", remote_table({"box": work}, "prune_uv_cache = true\n"))
+    work.mkdir(parents=True)
+    cache = tmp_path / "uv-cache"
+    build = cache / "sdists-v10" / "editable" / "0123abcd" / "rev1"
+    build.mkdir(parents=True)
+    (build / "built").write_text("x", encoding="utf-8")
+    monkeypatch.setenv("UV_CACHE_DIR", str(cache))
+    monkeypatch.setenv("UV_OFFLINE", "1")
+    assert cli.main(["sweep", "box"]) == 0
+    line = capsys.readouterr().out.strip()
+    if on:
+        assert "uv's cache: removed 1 editable build and pruned; " in line
+        assert not build.exists()
+    else:
+        assert "uv's cache" not in line
+        assert build.exists()

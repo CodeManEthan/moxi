@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- The README says how to install comms today, from the repository's main branch with
+  `--from`, and that `uv tool install moxi` and `moxi install comms` work as written once
+  comms is released. Before, it gave only those, which `moxi install` refuses until then.
+- `moxi comms pi --name NAME` starts no Pi under a name a live session holds: the launch
+  ends before `pi` starts, with the words and exit code 3 of the other wrappers, where Pi
+  started before and its adapter waited for the name, so a headless launch's brief went
+  to nobody.
+- A child's streamed finding that reaches a Codex, OpenCode, ACP or Pi session between
+  turns goes to turns as a finding, and only the final report ends the call; such a
+  finding ended the call before, as a report.
+- The chat tools' answers set out each message as the session's mail does: in the text
+  of `check_messages`, `send_and_wait` and the mail put first on `send`, a message's
+  text is indented two spaces on every line, whatever line breaks it holds, and ends
+  with `End of msg <id>.` at the left margin. Names, tiers and harnesses from the roster,
+  and a quoted ask's first line, stay on one line. The structured value is unchanged.
+- Helper processes start with `-P`, so they run the same from every folder.
+- Programs start with the environment the command was given.
+- When an ACP or Pi session's adapter fails to start, its adapter log names that harness
+  ("the Antigravity adapter for NAME failed during startup"); before, every wrapper's
+  line said Codex. The line now logs as `comms.wrapper`, not `comms.codex.wrapper`.
 - `moxi comms history NAME` and the session's `history` tool read a long record quickly
   for a name with few messages or none: a message that can't be the name's is passed
   over before it is parsed or its author looked up, and only the part of the record the

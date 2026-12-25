@@ -225,15 +225,31 @@ _spawn = proc.spawn
 # -- refusals ---------------------------------------------------------------------------
 
 class NoCommand(catalog.Refused):
-    """The command a launch runs is not found. Nothing is written."""
+    """The command a launch runs is not found. Nothing is written. Given the folder
+    `cwd` it runs in, on Windows the refusal names a program of that name lying there and
+    the `.\\name` that runs it."""
 
     code = "not-found"
     exit_code = exits.ERROR
 
-    def __init__(self, command: str, what: str = "the harness"):
+    def __init__(self, command: str, what: str = "the harness", *,
+                 cwd: str | None = None):
         self.command = command
-        super().__init__(None, f"{command} is not found on PATH; {what} can't be started",
-                         f"install {command}, or put it on PATH")
+        problem = f"{command} is not found on PATH; {what} can't be started"
+        hint = f"install {command}, or put it on PATH"
+        here = _in_cwd(command, cwd)
+        if here is not None:
+            problem = f"{problem}; write .\\{command} to run {here}"
+            hint = f"write .\\{command} to run the one in its folder"
+        super().__init__(None, problem, hint)
+
+
+def _in_cwd(command: str, cwd: str | None) -> str | None:
+    """On Windows, the program a bare `command` names in folder `cwd`, which a bare name
+    doesn't run; None elsewhere, for a name with a folder, or when none lies there."""
+    if not WINDOWS or cwd is None or os.path.dirname(command):
+        return None
+    return shutil.which(os.path.join(cwd, command))
 
 
 #: The endings of a Windows batch file, which `cmd.exe` runs: such a command can't take
@@ -939,9 +955,11 @@ def find(command: str, env: Mapping[str, str], *, cwd: str | None = None) -> str
     """`command` as the child finds it; `NoCommand` when it is not there.
 
     With `cwd`, relative program paths and PATH entries start there, and the result is
-    absolute. Without it, lookup keeps the launcher's process-relative behavior.
+    absolute; a bare name is looked up on `PATH` alone, on Windows too, where an empty
+    entry is skipped and an `env` with no `PATH` searches nothing. Without it, lookup
+    keeps the launcher's process-relative behavior.
     """
-    path = env.get("PATH", os.defpath)
+    path = env.get("PATH", "" if WINDOWS and cwd is not None else os.defpath)
     if cwd is None:
         found = shutil.which(command, path=path)
     else:
@@ -952,17 +970,16 @@ def find(command: str, env: Mapping[str, str], *, cwd: str | None = None) -> str
             found = shutil.which(candidate, path=path)
         else:
             found = None
-            path_dirs = path.split(os.pathsep)
-            if sys.platform == "win32":
-                found = shutil.which(os.path.join(cwd, command), path=path)
-            for path_dir in path_dirs if found is None else ():
+            for path_dir in path.split(os.pathsep):
+                if WINDOWS and not path_dir:
+                    continue
                 if not os.path.isabs(path_dir):
                     path_dir = os.path.join(cwd, path_dir)
                 found = shutil.which(os.path.join(path_dir, command), path=path)
                 if found is not None:
                     break
     if found is None:
-        raise NoCommand(command)
+        raise NoCommand(command, cwd=cwd)
     return (found if os.path.isabs(found) else os.path.join(cwd, found)) \
         if cwd is not None else found
 

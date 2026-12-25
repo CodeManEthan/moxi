@@ -51,6 +51,15 @@ repo's `api.rules(<checkout>)` that starts `Commit-Check:`, reading no other. Wi
 not installed, no commit-proof piece registered, or `rules` raising, there is no line, and
 the commit is made without one; the reason `rules` gave is kept for a hook's refusal.
 
+**The install.** A check of the lander's in a worktree of its own (the carry's, the
+local check's) needs what the first of `commands` installs, which git ignores and the
+worktree may lack or hold from another commit. `install(place, generated_files)` runs
+that one command there, as step 2 runs `commands`, when the lockfiles at the checkout's
+HEAD (each tracked file whose last part is one of `drift.LOCKFILES`, with its blob) are
+not the ones it last ran with there, which `INSTALLED_FILE` in the checkout's git folder
+holds. The file is written once the command exits 0 and removed before it starts, so a
+failed or killed install runs again next time.
+
 **Leftovers.** A rebuild's processes carry its tag. For a rounds process killed outright,
 the tag stays in the checkout's git folder, and the next pass ends every live process
 whose environment carries it before it resets, merges or rebuilds there; on Windows the
@@ -83,6 +92,9 @@ from .gitreads import Git, GitError, git_env
 #: The file in a checkout's git folder that holds the tag of the rebuild running there,
 #: or, in the lander's carry worktree, of the carry's check running there.
 TAG_FILE = "moxi-rounds-rebuild-tag"
+#: The file in a checkout's git folder that holds the lockfiles the first of
+#: `generated_files.commands` last ran with there (`install`).
+INSTALLED_FILE = "moxi-rounds-installed"
 #: The command a builder runs to merge the target into a build's branch in a project
 #: with generated files.
 MERGE_TARGET = "moxi rounds merge-target"
@@ -383,6 +395,41 @@ def run_commands(place: Path, generated_files: Mapping) -> tuple[str | None, str
     return None, ""
 
 
+def lockfiles(place: Path) -> str:
+    """The lockfiles of HEAD in the checkout at `place`: each tracked path whose last
+    part is one of `drift.LOCKFILES`, after its blob, one a line, sorted."""
+    out = Git(place)._run("ls-tree", "-r", "-z", "HEAD")[1]
+    found = []
+    for entry in out.split("\0"):
+        meta, _tab, path = entry.partition("\t")
+        if path and path.rsplit("/", 1)[-1] in drift.LOCKFILES:
+            found.append(f"{meta.split()[2]} {path}\n")
+    return "".join(sorted(found))
+
+
+def install(place: str | os.PathLike, generated_files: Mapping) -> tuple[str | None, str]:
+    """Run the first of `generated_files`' commands in the checkout at `place` when its
+    lockfiles are not the ones it last ran with there, by the module docstring's
+    install. Gives why it failed (None when it ran and exited 0, or had no need to run,
+    or there is no command) and the command's output."""
+    place = Path(place)
+    first = list(generated_files["commands"])[:1]
+    if not first:
+        return None, ""
+    marker = git_dir(place) / INSTALLED_FILE
+    now = lockfiles(place)
+    try:
+        if marker.read_text(encoding="utf-8") == now:
+            return None, ""
+    except FileNotFoundError:
+        pass
+    marker.unlink(missing_ok=True)
+    why, output = run_commands(place, {**generated_files, "commands": first})
+    if why is None:
+        files.atomic_write(marker, now, mode=0o644)
+    return why, output
+
+
 def rebuild(place: str | os.PathLike, generated_files: Mapping,
             message: str) -> Rebuilt:
     """Rebuild the generated files of the merge under way in the checkout at `place`
@@ -527,8 +574,36 @@ def restore(place: str | os.PathLike, saved: Snapshot) -> None:
             files.atomic_write(target, data, mode=mode)
 
 
-__all__ = ["TAG_FILE", "MERGE_TARGET", "COMMITTED", "SOURCE", "FAILED", "CHECK_TRAILER",
-           "LEFTOVER_GRACE_S", "Rebuilt", "Snapshot", "is_generated", "merge_way",
-           "unmerged", "changed", "stage", "has_conflict_markers", "restore_conflicts",
-           "git_dir", "end_leftovers", "end_tagged", "leftovers_line",
-           "commit_line", "with_line", "run_commands", "rebuild", "snapshot", "restore"]
+__all__ = [
+    # keep-sorted start
+    "CHECK_TRAILER",
+    "COMMITTED",
+    "FAILED",
+    "INSTALLED_FILE",
+    "LEFTOVER_GRACE_S",
+    "MERGE_TARGET",
+    "Rebuilt",
+    "SOURCE",
+    "Snapshot",
+    "TAG_FILE",
+    "changed",
+    "commit_line",
+    "end_leftovers",
+    "end_tagged",
+    "git_dir",
+    "has_conflict_markers",
+    "install",
+    "is_generated",
+    "leftovers_line",
+    "lockfiles",
+    "merge_way",
+    "rebuild",
+    "restore",
+    "restore_conflicts",
+    "run_commands",
+    "snapshot",
+    "stage",
+    "unmerged",
+    "with_line",
+    # keep-sorted end
+]

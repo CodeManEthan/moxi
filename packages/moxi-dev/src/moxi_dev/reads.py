@@ -32,14 +32,13 @@ from __future__ import annotations
 
 import ast
 import re
-import subprocess
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from moxi.names import HARNESS
 
-from . import check, listing, passes
+from . import check, gitcalls, listing, passes
 
 #: The dynamic-import calls whose first argument is a module's dotted name, by their
 #: last name.
@@ -160,7 +159,7 @@ def scan(root: Path | str) -> Found:
     prefixes = {prefix + "/": name for prefix, name in members.paths.items()}
     found: dict[tuple[str, str, str, int, str], Read] = {}
     unread: dict[tuple[str, str, int, str], Unread] = {}
-    for path in _files(root):
+    for path in gitcalls.files(root, "*.py"):
         prefix, package = next(((prefix, name) for prefix, name in prefixes.items()
                                 if path.startswith(prefix)), ("", None))
         if package is None:
@@ -178,14 +177,6 @@ def scan(root: Path | str) -> Found:
 
 def _relative(root: Path, path: Path) -> str:
     return path.relative_to(root).as_posix()
-
-
-def _files(root: Path) -> list[str]:
-    done = subprocess.run(["git", "ls-files", "-z", "--cached", "--others",
-                           "--exclude-standard", "--", "*.py"],
-                          cwd=root, capture_output=True, check=True)
-    return sorted({path for path in done.stdout.decode("utf-8", "surrogateescape").split("\0")
-                   if path})
 
 
 def _members(root: Path, packages: Sequence[check.Package]) -> _Members:

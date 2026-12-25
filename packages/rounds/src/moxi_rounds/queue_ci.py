@@ -479,8 +479,13 @@ class QueueCi:
         self.new_alert = new_alert
 
     def push(self, place: Path, commit: str, ref: str) -> Said:
-        return _said(["git", "push", str(self.found.remote), f"+{commit}:refs/heads/{ref}"],
-                     cwd=place, timeout_s=PUSH_TIMEOUT_S)
+        """Push `commit` to `ref`, forced, under `PUSH_TIMEOUT_S`. A push that ran past it
+        says, on the same line, how to push it once by hand (`checking.by_hand`)."""
+        argv = ["git", "push", str(self.found.remote), f"+{commit}:refs/heads/{ref}"]
+        said = _said(argv, cwd=place, timeout_s=PUSH_TIMEOUT_S)
+        if not said.ran_out:
+            return said
+        return Said(said.code, f"{said.said}; {checking.by_hand(place, argv)}", ran_out=True)
 
     def remove(self, place: Path, ref: str, *, timeout_s: float | None = None) -> Said:
         return _said(["git", "push", str(self.found.remote), "--delete",

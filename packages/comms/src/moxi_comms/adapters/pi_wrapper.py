@@ -230,7 +230,9 @@ def main(argv=None, prog: str = PROG) -> int:
 def _adapter_process(session: Session, agent: PiAgent, env: dict, harness_pid: int,
                      handle, ready_fd: int, *, launched=None,
                      stdin_lifeline: bool = False) -> int:  # pragma: no cover - forked
-    """The forked adapter: the session's environment and log, then `serve`."""
+    """The forked adapter (and, on Windows, `adapter_main`'s): the session's environment
+    and log, then `serve`. A name a live session holds ends the launch before `pi`
+    starts, as on every wrapper: the adapter doesn't wait for the name."""
     hosted_wrapper.adapter_stdio(env, session.log_path(),
                                  stdin_lifeline=stdin_lifeline)
     tell = teller(ready_fd)
@@ -241,7 +243,7 @@ def _adapter_process(session: Session, agent: PiAgent, env: dict, harness_pid: i
     adapter = PiAdapter(agent, harness_pid=harness_pid,
                         claim_socket=session.claim_socket,
                         brief=session.brief, exit_rule=session.exit_rule,
-                        launched=launched, resume=agent.resume)
+                        launched=launched, resume=agent.resume, wait_when_held=False)
     try:
         from .pi_adapter import serve
 
@@ -321,7 +323,7 @@ def _spawn_and_wait(session: Session, agent: PiAgent, binary: str, cmd, env: dic
     try:
         try:
             adapter = moxi_proc.spawn(
-                [sys.executable, "-c", ADAPTER_CODE, json.dumps(spec)],
+                [sys.executable, "-P", "-c", ADAPTER_CODE, json.dumps(spec)],
                 lifeline="stdin", stdout=subprocess.PIPE, stderr=log_fd, env=env)
         except OSError as exc:
             print(f"{prog}: the adapter could not be started: {exc}",

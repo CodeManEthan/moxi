@@ -136,19 +136,24 @@ found = scan_lines(added_lines, ("credentials",))   # (path, line, text) triples
   depends on what follows it.
 - `redact(text, sets, ...)` replaces each hit with `[REDACTED:<rule id>]`, a split token
   with the characters inside it; a split token at the very start or end of the text
-  takes in the invisible characters before or after it. Its result scans clean with the
+  takes in the invisible characters before or after it. A hit that ends inside a run of
+  its rule's value characters is replaced through the end of that run. Those characters
+  are the ones the rule's secret is written in; a space, a quote, a bracket or a comma
+  ends the run. `scan` still reports the hit it matched. Its result scans clean with the
   same arguments, under `scan` and under `redact`'s own rules, and redacting it again
   changes nothing. Text outside hits comes back character for character,
   `surrogateescape` bytes and invisible characters included.
-- `REDACT_VERSION` says which `redact` this is: 3, which reads past an escaped quote, as
-  2 before it read past invisible characters and let no mark keep a secret. It rises with
-  a release in which `redact`, with its default keywords, redacts in some text a span the
-  release before returned whole because of how it reads text: a suppression it stops
-  applying, characters it newly reads past. A change of rule data alone (a rule, regex,
-  keyword, allowlist or stopword, a gitleaks bump among them) leaves it as it is. A store
-  of redacted text can record it: moxi memory does, and its doctor asks for a `moxi
-  memory reindex` once the version rises. Text stored earlier meets a rise, or a new
-  rule, only when someone runs that reindex.
+- `REDACT_VERSION` says which `redact` this is: 4, which carries a replacement through
+  the end of a run of the rule's value characters when a hit ends inside that run, as 3
+  read past an escaped quote and 2 read past invisible characters and let no mark keep a
+  secret. It rises with a release in which `redact`, with its default keywords, redacts
+  in some text a span the release before returned whole, because of how it reads text
+  (a suppression it stops applying, characters it newly reads past) or because a
+  replacement now runs to the end of a value's characters. A change of rule data alone
+  (a rule, regex, keyword, allowlist or stopword, a gitleaks bump among them) leaves it
+  as it is. A store of redacted text can record it: moxi memory does, and its doctor
+  asks for a `moxi memory reindex` once the version rises. Text stored earlier meets a
+  rise, or a new rule, only when someone runs that reindex.
 - `seen_through(c)` says whether `scan` and `redact` read past the character `c`: the
   invisible characters above. A store that trims stored text by counting characters can
   count past the same ones.

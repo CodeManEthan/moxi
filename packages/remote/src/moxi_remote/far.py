@@ -27,13 +27,17 @@ EXIT_MARK = "moxi-remote-exit"
 # Prepare's far script writes this line to stderr while its tar receives or extracts; the
 # near side counts it as progress and leaves it out of what prepare said.
 PROGRESS_MARK = "moxi-remote-progress"
+# Prepare's far script fails with this line, then `free=<bytes> needed=<bytes>`, when the
+# work directory's disk has less free than the shipped tree and the floor need.
+LOW_SPACE = "too little free space:"
 SILENCE_S = 60
 _ARGS = {
-    "prepare": ("work_dir", "job", "from_name", "age_hours", "tar_bytes", "silence_s"),
+    "prepare": ("work_dir", "job", "from_name", "age_hours", "tar_bytes", "silence_s",
+                "min_free_bytes"),
     "run": ("work_dir", "run_dir", "cwd", "timeout_s", "silence_s", "system_temp", "mode",
             "line", "env_count", "arg_count"),
     "remove": ("work_dir", "run_dir"),
-    "sweep": ("work_dir", "age_hours", "dry_run"),
+    "sweep": ("work_dir", "age_hours", "dry_run", "uv_cache"),
 }
 _POSIX_FUNCTION = re.compile(r"^([a-z_]+)\(\) \{$")
 _POWERSHELL_FUNCTION = re.compile(r"^function ([A-Za-z-]+)\b")
@@ -159,10 +163,16 @@ def script(os_name: str, action: str, **values: Any) -> bytes:
     """The far script for one action, with every value carried as base64 data.
 
     It holds only the template's functions the action reaches. `silence_s` defaults to
-    `SILENCE_S`; a run's `nonce` names its exit line.
+    `SILENCE_S`; a run's `nonce` names its exit line. Prepare's `min_free_bytes`, the
+    free space its tree must leave, defaults to 0, which reads no free space; a sweep's
+    `uv_cache`, whether it clears what runs leave in uv's cache, defaults to False.
     """
     if action in ("prepare", "run"):
         values.setdefault("silence_s", SILENCE_S)
+    if action == "prepare":
+        values.setdefault("min_free_bytes", 0)
+    if action == "sweep":
+        values.setdefault("uv_cache", False)
     if action == "run":
         values.setdefault("nonce", "")
     call = (_powershell_call(action, values) if os_name == "windows"
@@ -209,5 +219,5 @@ def packet(script_bytes: bytes, tail: bytes = b"") -> bytes:
     return str(len(script_bytes)).encode("ascii") + b"\n" + script_bytes + tail
 
 
-__all__ = ["EXIT_MARK", "POSIX_BOOTSTRAP", "POWERSHELL_BOOTSTRAP", "PROGRESS_MARK", "SILENCE_S",
-           "command", "packet", "script", "tree_names"]
+__all__ = ["EXIT_MARK", "LOW_SPACE", "POSIX_BOOTSTRAP", "POWERSHELL_BOOTSTRAP", "PROGRESS_MARK",
+           "SILENCE_S", "command", "packet", "script", "tree_names"]

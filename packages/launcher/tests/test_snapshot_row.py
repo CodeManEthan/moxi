@@ -603,6 +603,24 @@ def test_on_windows_this_terminal_waits_and_the_launcher_keeps_the_lock_itself(
     assert holders == [] and not files.lock_held(lock)
 
 
+def test_the_lock_holder_starts_with_dash_p(snap, harness, monkeypatch):
+    fake_turns.hide(monkeypatch)
+    argvs: list[list[str]] = []
+    real = memory_seat._spawn
+
+    def spawn(argv, **kwargs):
+        argvs.append(list(argv))
+        return real(argv, **kwargs)
+
+    monkeypatch.setattr(memory_seat, "_spawn", spawn)
+    got = launch(snap.repo, "h1", target="headless", brief="go")
+    assert got.state in ("started", "ready"), got.line
+    assert [argv[:4] for argv in argvs] == [
+        [sys.executable, "-P", "-m", "moxi_launcher.memory_seat"]]
+    harness.end()
+    wait_for(lambda: not files.lock_held(_lock(snap, "h1")), timeout=30)
+
+
 def test_the_lock_reads_held_through_the_hand_off_to_the_holder(
         snap, harness, monkeypatch):
     """The run's lock read in a tight loop from the moment the run is made, through the

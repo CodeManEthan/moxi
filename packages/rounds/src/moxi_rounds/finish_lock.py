@@ -38,6 +38,7 @@ for another user's process too, so a live holder of another user is never cleare
 from __future__ import annotations
 
 import calendar
+import contextlib
 import os
 import re
 import sys
@@ -315,7 +316,9 @@ class _LockGit(Git):
         size = int(parts[2]) if len(parts) == 3 and parts[2].isdigit() else 0
         found_holder = None
         if kind == "blob" and size <= _LINE_MAX_BYTES:
-            found_holder = parse(self._run("cat-file", "blob", oid)[1])
+            # A blob that is not UTF-8 holds no holder's line, as any other text doesn't.
+            with contextlib.suppress(UnicodeDecodeError):
+                found_holder = parse(self._run("cat-file", "blob", oid)[1])
         return Held(self.root, ref, oid, kind, found_holder)
 
     def locks(self, refs: Iterable[str]) -> list[tuple[str, str]]:

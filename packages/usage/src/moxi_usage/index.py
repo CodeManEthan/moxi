@@ -129,9 +129,10 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import sys
 import time
-from collections.abc import Callable, Iterable, Mapping
-from contextlib import ExitStack, nullcontext
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -1051,20 +1052,43 @@ def _read_in_one(run: _Pass, tasks: list) -> None:
         store.claim_all(run.conn)
 
 
+@contextmanager
+def _spawn_pool(count: int) -> Iterator[Any]:
+    """A pool of `count` worker processes, started by `spawn`, so that a worker starts
+    clean whatever threads this process runs, and with `-P`, as this process's other
+    helpers do: a worker copies the option from this process when it has it, and
+    otherwise `PYTHONSAFEPATH=1` stands in this process's environment while the pool
+    lives. What stood there before comes back when the pool is shut down, after an
+    error or an interrupt too. A child another thread of this process starts meanwhile
+    inherits the variable as well."""
+    import multiprocessing  # noqa: MX8 -- the index's own readers, started with -P
+    from concurrent.futures import ProcessPoolExecutor  # noqa: MX8 -- as the line above
+
+    context = multiprocessing.get_context("spawn")
+    put = not sys.flags.safe_path
+    before = os.environ.get("PYTHONSAFEPATH")
+    if put:
+        os.environ["PYTHONSAFEPATH"] = "1"
+    try:
+        with ProcessPoolExecutor(max_workers=count, mp_context=context) as pool:
+            yield pool
+    finally:
+        if put and before is None:
+            os.environ.pop("PYTHONSAFEPATH", None)
+        elif put:
+            os.environ["PYTHONSAFEPATH"] = before
+
+
 def _read_pooled(run: _Pass, tasks: list, count: int) -> None:
     """Read `tasks` in `count` worker processes; this process writes each result as it
     comes, all in one transaction that ends with the claim (over every key for a
     rebuild)."""
-    import multiprocessing
-    from concurrent.futures import ProcessPoolExecutor, as_completed
+    from concurrent.futures import as_completed
 
     import moxi.store
 
     touched: set[int] = set()
-    # spawn: a worker starts clean, whatever threads this process runs
-    context = multiprocessing.get_context("spawn")
-    with ProcessPoolExecutor(max_workers=count, mp_context=context) as pool, \
-            moxi.store.transaction(run.conn):
+    with _spawn_pool(count) as pool, moxi.store.transaction(run.conn):
         futures = {pool.submit(read_source, _task(lane, entry, cursor)):
                    (lane, entry, row, cursor) for lane, entry, row, cursor in tasks}
         with store.bulk_load(run.conn) if run.rebuild else nullcontext():

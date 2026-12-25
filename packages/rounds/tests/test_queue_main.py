@@ -189,6 +189,15 @@ def test_a_red_candidate_pushes_m_only_after_its_rerun_and_goes_on_once_ms_run_i
         assert roles == expected
     else:
         assert queue().member(ROUND, "B1").state == end
+        # the landing's own run, read red at the target's head, is read to its end
+        landing = repo.rev("main")
+        assert batching.owed_heads(queue()) == [landing]
+        assert not lander.settled("proj-a", queue())
+        fake.word = ci.PENDING
+        lander_pass(5.0 + batching.ABSENT_S)
+        fake.word = ci.RED
+        lander_pass(6.0 + batching.ABSENT_S)
+        assert queue().main_at(landing)["event"] == queue_file.RED
         assert lander.settled("proj-a", queue())
 
 
@@ -434,11 +443,73 @@ def test_mains_run_still_running_is_not_rerun_or_read(
     read = [one for one in queue().head_runs if one.get("head") == head]
     assert [(one["kind"], one["reading"], one["running"]) for one in read] == [
         (batching.READ, ci.PENDING, ["101"])]
-    # the lander pushed nothing, so nothing keeps it; while it runs it reads on
-    assert lander.settled("proj-a", queue())
+    # the lander pushed nothing, but a run read going keeps it until the run ends
+    assert batching.owed_heads(queue()) == [head]
+    assert not lander.settled("proj-a", queue())
     runs.finish()
     lander_pass(2 * batching.ABSENT_S)
     assert fake.reruns == [(("101",), True)] and fake.failure_reads == []
+
+
+def a_run_read_going_then_moved_past(repo, ready, lander_pass, fake) -> str:
+    """A full run at the target's head that the lander did not push (a nightly one),
+    read going at the pass at 0.0; then the target moves to a commit with no full run.
+    Returns the head read going."""
+    ready()
+    landed(lander_pass)
+    head = hand_commit(repo, "one.txt")
+    fake.words[head] = ci.PENDING
+    lander_pass(0.0)
+    assert batching.owed_heads(queue()) == [head]
+    assert not lander.settled("proj-a", queue())
+    fake.words[hand_commit(repo, "two.txt")] = ci.ABSENT
+    return head
+
+
+@pytest.mark.parametrize("end", [ci.GREEN, ci.RED])
+def test_a_full_run_read_going_is_read_to_its_end_after_the_target_moves(
+        repo, ready, fake, lander_pass, with_ref, end):
+    head = a_run_read_going_then_moved_past(repo, ready, lander_pass, fake)
+    lander_pass(1.0)
+    assert batching.owed_heads(queue()) == [head]
+    assert not lander.settled("proj-a", queue())
+    if end == ci.RED:
+        fake.words[head] = ci.RED
+        lander_pass(2.0)
+        assert fake.reruns == [(("201",), True)]
+        fake.words[head] = ci.PENDING
+        lander_pass(3.0)
+    fake.words[head] = end
+    lander_pass(4.0)
+    assert queue().main_at(head)["event"] == end
+    assert batching.owed_heads(queue()) == [] and lander.settled("proj-a", queue())
+    assert main_pushes(fake) == []
+
+
+def test_a_run_read_going_whose_read_says_no_run_is_owed_no_more(
+        repo, ready, fake, lander_pass, with_ref):
+    head = a_run_read_going_then_moved_past(repo, ready, lander_pass, fake)
+    fake.words[head] = ci.ABSENT
+    lander_pass(1.0)
+    assert batching.owed_heads(queue()) == [] and lander.settled("proj-a", queue())
+    lander_pass(1.0 + 3 * batching.ABSENT_S)
+    assert main_pushes(fake) == [] and gave_up() == []
+    assert queue().main_at(head) is None
+
+
+def test_a_run_read_going_is_owed_no_more_once_a_newer_full_run_is_read(
+        repo, ready, fake, lander_pass, with_ref):
+    head = a_run_read_going_then_moved_past(repo, ready, lander_pass, fake)
+    newer = repo.rev("main")
+    fake.words[newer] = ci.GREEN
+    lander_pass(1.0)
+    assert queue().main_at(newer)["event"] == queue_file.GREEN
+    assert batching.owed_heads(queue()) == [] and lander.settled("proj-a", queue())
+    # its red, read after the newer green, would turn the target red: it is not read
+    fake.words[head] = ci.RED
+    lander_pass(2.0)
+    assert queue().main_at(head) is None and not queue().is_target_red()
+    assert fake.reruns == []
 
 
 def test_mains_run_green_on_the_jobs_it_is_read_by_stands_while_other_jobs_go(

@@ -800,8 +800,8 @@ def _gate_words(backend: str, spec) -> list[str]:
     [group] = SchtasksBackend(user="PC\\ana").render(spec)
     root = ET.fromstring(group.files[0][1].encode("utf-16"))
     words = _windows_split(root.find(f"{{{NS}}}Actions/{{{NS}}}Exec/{{{NS}}}Arguments").text)
-    assert words[:3] == ["-m", "moxi", "run"]
-    return words[3:]
+    assert words[:4] == ["-P", "-m", "moxi", "run"]
+    return words[4:]
 
 
 def _spec(kind: str, command=ODD, **kw):

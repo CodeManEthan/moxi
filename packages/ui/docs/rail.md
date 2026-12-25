@@ -40,7 +40,7 @@ drawn.
 
 | attribute | draws |
 |---|---|
-| `state` | The marker's shape, one of the eight below. Unset, blank or any other word, the cell draws no marker and the line passes through it. |
+| `state` | The marker's shape, one of the thirteen below. Unset, blank or any other word, the cell draws no marker and the line passes through it. |
 | `word` | A short word under the marker, 11 px, dim; in the done colour for `done`, the failed colour for `failed`, and the waiting colour at weight 600 for `yours`. |
 | `count` | A number at the marker's upper right, 11 px at weight 700: in the waiting colour on a `yours` marker, dim on any other. |
 | `label` | The marker's accessible name and hover title, used as given, then `moving` or `stalled` when the mark carries one. Unset or blank, the name is the state in words, then the count and the word, each when set, then the motion: `waiting on you, 3`, `owed by an agent, moving`. |
@@ -51,6 +51,7 @@ drawn.
 | `quiet` | Flag. The marker is drawn and named, as an image, but is no button and sends nothing. |
 | `wide` | Flag. The cell takes the label width and shows the mark's own children over the line, with no marker, whatever its `state`. |
 | `moving` | Flag. The step is being worked: a pulsing ring round the marker (below). |
+| `plain` | Flag. The mark stands alone, before a state word in a row: its state's shape only, inline in an 11 px box, no button, line, word or count, and hidden from assistive tech. It draws no motion. |
 | `stalled` | Flag. The step has been left: a still dashed ring round the marker and a pause sign at its upper left (below). With `moving` as well, the mark is drawn and named stalled. |
 
 A flag is on when the attribute is present, whatever its value. Text is drawn as text: a
@@ -66,9 +67,15 @@ A flag is on when the attribute is present, whatever its value. Text is drawn as
 | `waiting` | dashed ring | waiting on something else first |
 | `todo` | small hollow ring | not reached yet |
 | `child` | rounded square with a dot | built in a round of its own |
+| `running` | filled dot in a soft ring | running |
+| `scheduled` | ring round a dot | on schedule |
+| `idle` | ring, dim | idle |
+| `held` | two bars, dim | held |
+| `off` | dashed ring, faint | off |
 
 Each state has its own shape, so a rail reads in greyscale. Only `done`, `yours` and
-`failed` take a colour; the other five are drawn in the text, dim and border colours.
+`failed` take a colour; the others are drawn in the text, dim, faint and border colours. The last five
+are a row's states, for a plain mark before its word.
 
 ## Moving and stalled
 

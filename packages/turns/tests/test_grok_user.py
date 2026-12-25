@@ -152,6 +152,87 @@ def test_a_persons_guard_that_names_every_tool_makes_it_every_tool(turns_env, tm
     assert grok_user.matcher(grok_user.patterns(grok_env(tmp_path))) == "*"
 
 
+GUARD_TOOLS = "Shell|Task|monitor|run_terminal_command|spawn_subagent"
+
+
+@pytest.fixture
+def with_usage(monkeypatch):
+    """The guard group reads usage's entry beside turns', so usage's worker ceiling, which
+    names every Grok tool, is among the guards available."""
+    pytest.importorskip("moxi_usage.guards")
+    from importlib.metadata import entry_points
+
+    from moxi import modules
+    from moxi_turns import guards
+
+    offered = [e for e in entry_points(group=guards.GROUP) if e.name in ("turns", "usage")]
+    real = modules.extensions
+    monkeypatch.setattr(modules, "extensions", lambda group: (
+        offered if group == guards.GROUP else real(group)))
+
+
+def test_the_ceiling_off_leaves_the_matcher_as_the_other_guards_name_it(
+        turns_env, tmp_path, with_usage):
+    env = grok_env(tmp_path)
+    from moxi_turns import guards
+
+    loaded = guards.load(env=env)
+    assert [f.guard.patterns("grok") for f in loaded.off if f.id == "usage.ceiling"] == [
+        ("*",)]
+    assert grok_user.matcher(grok_user.patterns(env)) == GUARD_TOOLS
+    write_config(turns_env, "[guards]\nremoval = false\nno_nested_agents = false\n")
+    assert grok_user.matcher(grok_user.patterns(env)) == GUARD_TOOLS
+
+
+def test_a_guard_that_names_every_tool_and_is_off_does_not_widen_the_hook(
+        turns_env, tmp_path, monkeypatch):
+    from moxi_turns import guards
+
+    wide = Guard(name="wide", calls={"grok": ("*",)}, deny="no", switch="wide.enabled")
+    narrow = Guard(name="narrow", calls={"grok": ("read_file",)}, deny="no",
+                   switch="narrow.enabled")
+    monkeypatch.setattr(guards, "load", lambda **kw: Loaded(off=(
+        Found("x.wide", wide, "module", module="x"),
+        Found("x.narrow", narrow, "module", module="x"))))
+    named = grok_user.patterns(grok_env(tmp_path))
+    assert "*" not in named and "read_file" in named
+    assert grok_user.matcher(named) == "Shell|Task|monitor|read_file|run_terminal_command|" \
+                                       "spawn_subagent"
+    monkeypatch.setattr(guards, "load", lambda **kw: Loaded(on=(
+        On(Found("x.wide", wide, "module", module="x"), ("switch",)),)))
+    assert grok_user.matcher(grok_user.patterns(grok_env(tmp_path))) == "*"
+
+
+def test_the_ceiling_on_makes_the_hook_written_again_every_tool(turns_env, tmp_path,
+                                                                with_usage):
+    write_config(turns_env, '[guards]\nrun = ["usage.ceiling"]\n')
+    env = grok_env(tmp_path)
+    assert grok_user.matcher(grok_user.patterns(env)) == "*"
+    grok_user.place(env, ping=str(tmp_path / "ping"))
+    assert grok_user.placed_matcher(env) == "*"
+    assert grok_user.unnamed("*", env) == []
+
+
+@POSIX
+def test_the_ceiling_on_with_the_old_hook_is_named_as_left_out(turns_env, tmp_path,
+                                                               monkeypatch, with_usage):
+    env = grok_env(tmp_path)
+    ping_file = program(tmp_path / "bin" / "ping", "#!/bin/sh\nexit 0\n")
+    grok_user.place(env, ping=str(ping_file))
+    assert grok_user.placed_matcher(env) == GUARD_TOOLS
+    assert grok_user.grok_points(env) == {"pre": True, "after": False, "reason": ""}
+    write_config(turns_env, '[guards]\nrun = ["usage.ceiling"]\n')
+    assert grok_user.unnamed(GUARD_TOOLS, env) == [("usage.ceiling", ["*"])]
+    assert grok_user.grok_points(env) == {"pre": True, "after": False,
+                                          "reason": "usage.ceiling"}
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    with_grok(monkeypatch, fake_grok(tmp_path, inspect_answer(env)))
+    row = grok_user.row(env)
+    assert row.state == "fail" and "usage.ceiling (*)" in row.detail
+    assert row.fix == "moxi install turns"
+
+
 @pytest.mark.parametrize(("match", "tool", "selected"), [
     ("monitor|run_terminal_command", "monitor", True),
     ("monitor|run_terminal_command", "run_terminal", False),

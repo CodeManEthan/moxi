@@ -46,7 +46,7 @@ The check reads every tracked and untracked-but-not-ignored file that reads as U
 every line of it, comments included, lines numbered as git numbers them (a newline alone
 ends one), but those `is_scanned` leaves out: `.github/`, the core's
 vendored libraries, each package's built page folder (`src/<module>/web/`, written from
-its `web/`), the lock files, the rename table, the allow and path lists, and LICENSE
+its `web/`), the lock files, `RENAME_TABLE`, the allow and path lists, and LICENSE
 files. A file under a package is a test when a directory below the package is named
 `tests` or `test`, or its name is `conftest.py`, starts with `test_` or holds `.test.`;
 a test is held to the private-name and package-manager rules only.
@@ -67,11 +67,11 @@ pronoun step. A JSON file has no comments, so its lines take no mark.
 from __future__ import annotations
 
 import re
-import subprocess
 from dataclasses import dataclass, field, replace
 from importlib.util import find_spec
 from pathlib import Path
 
+from . import gitcalls
 from .contract import CORE
 from .contract import VENDORED as _CORE_VENDORED
 from .marks import CODE_SPAN, marked_lines
@@ -201,7 +201,8 @@ NAME_FIX = ("reword it, or add the text to secrets' private_names.allowed if it 
 
 #: The core's directory of vendored copies of released libraries, whose text is not ours.
 VENDORED = f"packages/{CORE}/{_CORE_VENDORED}"
-#: The rename table, whose old column spells the text it rewrites.
+#: A table no step or tool reads, whose old column spells old names on purpose. It stays
+#: while open branches add rows to it, and goes once none does.
 RENAME_TABLE = "packages/moxi-dev/renames.tsv"
 #: Files left out wherever they stand: resolver output, and lists that quote the text
 #: they let stand.
@@ -251,12 +252,6 @@ def unreadable(exc: Exception) -> str:
     """The line for a private-names list secrets can't read."""
     return (f"the machine-text step could not read your private-names list ({exc}); "
             "run moxi config secrets check")
-
-
-def _files(root: Path) -> list[str]:
-    done = subprocess.run(["git", "ls-files", "-z", "--cached", "--others",
-                           "--exclude-standard"], cwd=root, capture_output=True, check=True)
-    return sorted({p for p in done.stdout.decode("utf-8", "surrogateescape").split("\0") if p})
 
 
 def is_scanned(path: str) -> bool:
@@ -403,7 +398,7 @@ def scan(root: Path | str) -> list[Hit]:
         raise SecretsMissing
     root = Path(root)
     hits = []
-    for path in _files(root):
+    for path in gitcalls.files(root):
         if not is_scanned(path) or not (root / path).is_file():
             continue
         try:

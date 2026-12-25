@@ -8,13 +8,18 @@
    While the remote can't be read a result may be there, so nothing is recorded.
 2. The check then asks its places (`checking._choose`). The cloud takes checks (`is_open`)
    unless the project's note says that it takes nothing now, or an earlier check of the
-   project waits for it to take checks again (`check_line.FOR_CLOUD`). While it does, the
-   machines named ahead of it are asked once, and then the check goes to it (`go`) and
-   waits in the project's line for the turn to send. A cloud with as many sessions going
-   as it may have is waited for there, not passed over. A cloud that cut the check once is
-   not asked while another place may take it (`check_places.Choice.cloud_waits`).
+   project waits for a place in it (`check_line.FOR_CLOUD`). While the cloud takes
+   checks, full or not, a check that may go there polls only the machines named ahead of
+   it, in the machines' line, and the first place that is free takes the check (`keeps`).
+   A full cloud, a place that goes to an earlier check waiting for it, and a turn another
+   check has are no reasons to ask a machine named after the cloud. The check goes to
+   the cloud only when no earlier check waits for it: where the cloud has room then, it
+   waits for the turn as before, and a try that finds the turn taken, or the cloud full
+   after all, gives the turn back at once. A cloud that cut the check once is not asked
+   while another place may take it (`check_places.Choice.cloud_waits`).
 3. Where the cloud takes nothing, `go` comes back and the check waits for its machines, its
-   ticket saying that it waits for the cloud too. Once the time to try again has come,
+   ticket saying that it waits for the cloud too. Once the time to try again has come, the
+   cloud takes checks again: the check goes back to the machines named ahead of it, and
    with no such ticket ahead of its own and nobody sending, it tries once more: its ticket
    takes no machine during the try, and what it took before after one more refusal. With
    no machine left it does the same with a ticket that takes none, until the cloud took
@@ -269,10 +274,54 @@ class CloudPlace:
             return False
         return True
 
+    def has_room(self) -> bool:
+        """Whether the project may have one more session going now. The request's own
+        branch, where one is recorded, does not count against it."""
+        request = None if self.step is None else self.step.request
+        branch = "" if request is None else str(request.get("branch") or "")
+        return not self.checked._at_limit(branch)
+
+    def keeps(self, choice: check_places.Choice) -> bool:
+        """Whether the cloud still takes this check, full or not, so only the machines
+        named ahead of it are asked: also while it is full, while the place that frees
+        goes to an earlier check that waits for it, and while another check has the
+        project's turn. A cloud that takes nothing, one that is out, or one that cut this
+        check once does not keep it: the machines named after it are asked. A plain check
+        that only asks (`sends` false) is never kept."""
+        return (self.sends and choice.cloud and not self.takes_nothing
+                and not choice.cloud_waits(checking._monotonic()))
+
+    def going(self) -> tuple[str, ...]:
+        """The branches whose sessions count now, in order."""
+        return cloud_send.Sessions(self.checked.repo, self.checked.env).going()
+
+    def note_full(self, ticket: Path) -> None:
+        """The cloud is full: give an idle booking away, no more often than
+        `cloud_send.POLL_S`, and say how the cloud stands, once per change. A place that
+        is free is not looked at."""
+        request = None if self.step is None else self.step.request
+        branch = "" if request is None else str(request.get("branch") or "")
+        self.checked._give_idle_bookings(branch)
+        self.checked._say_waiting(branch, self._ahead(ticket))
+
+    def _ahead(self, ticket: Path) -> int:
+        """How many live checks of this project wait for the cloud ahead of `ticket`."""
+        now_s = time.time()
+        every = check_line.tickets(self.lock_path)
+        mine = next((one for one in every if one.path == ticket), None)
+        if mine is None:
+            return 0
+        return sum(1 for one in every
+                   if one.fields.get(check_line.FOR_CLOUD) is True
+                   and one.fields.get("repo") == self.checked.repo
+                   and check_line.order(one) < check_line.order(mine)
+                   and not one.dead and not one.stale(now_s))
+
     def is_next(self, choice: check_places.Choice, ticket: Path) -> bool:
         """Whether a check that waits for its machines tries the cloud now: it may send,
-        the cloud is open to it, and nobody has the project's turn or waits for it."""
-        if not self.sends or not self.is_open(choice, ticket):
+        the cloud is open to it and has room, and nobody has the project's turn or waits
+        for it."""
+        if not self.sends or not self.is_open(choice, ticket) or not self.has_room():
             return False
         turn = cloud_send.turn_lock(self.checked.repo, self.checked.env)
         return check_line.holder(turn) is None and all(
@@ -280,12 +329,17 @@ class CloudPlace:
 
     def go(self, choice: check_places.Choice, ticket: Path, *, wait: bool) -> None:
         """Send the check to the cloud, its `ticket` taking no machine meanwhile. Returns
-        only where the cloud takes nothing now, or with `wait` false another check has the
-        turn, or the cloud is out for the rest of the command (`Choice.drop`). Raises `ReadAgain` once the request is to be read again, or ended with a
-        request a plain check recorded; `checking._AlreadyChecked` where a whole check is on
-        record, with nothing asked or sent; and what `cloud_send.Checked.offer` raises."""
+        where the cloud takes nothing now, where it is full (`NoRoom`, and nothing was
+        recorded unless a place had looked free), with `wait` false where another check
+        has the turn, or where the cloud is out for the rest of the command
+        (`Choice.drop`). Raises `ReadAgain` once the request is to be read again, or ended
+        with a request a plain check recorded; `checking._AlreadyChecked` where a whole
+        check is on record, with nothing asked or sent; and what `cloud_send.Checked.offer`
+        raises."""
         if self.step.run is not None:
             raise self._already(self.step.run)
+        if self.sends and not self.has_room():
+            return
         check_line.rewrite_takes(self.lock_path, ticket, ())
         one = self.checked
         try:
@@ -294,6 +348,8 @@ class CloudPlace:
             request = self.step.request
             made = request is None
             if made:
+                if self.sends and not self.has_room():
+                    return
                 request = one.ask(self._found, most=cloud_send.REQUESTS_MAX)
                 if request is None:
                     raise checking.ReadAgain
@@ -314,6 +370,8 @@ class CloudPlace:
             return
         except (Locked, cloud_check.ReadFailed) as exc:
             found = cloud_send.TakesNothing(cloud_send._line(exc), cloud_send.POLL_S)
+        if isinstance(found, cloud_send.NoRoom):
+            return
         if found is None:
             raise checking.ReadAgain
         self._why, self._until_s = found.why, _monotonic() + found.left_s

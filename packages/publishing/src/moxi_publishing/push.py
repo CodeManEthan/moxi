@@ -30,10 +30,14 @@ Nothing leaves unless every ref the push moves follows these rules:
   starts nothing at all for the tags of a push that creates more than three.)
 
 And everything the push makes public for the first time passes what a commit would have
-had to pass. Already public means reachable from the remote's tracking refs or a ref
-line's remote tip; with no tracking refs, the remote is asked, and only an empty one is
-scanned whole. For each commit sent, as repo's shared reader (`moxi_repo.api.read_added`)
-gives it: its added lines and new path names, read as the content piece reads them (a
+had to pass. Already public means reachable from a branch or tag that the address the push
+goes to lists, asked at each push, or from a ref line's remote tip (repo's
+`moxi_repo.api.outgoing`, given the address git hands the hook). An address that doesn't
+answer refuses the push, naming the address and git's reason and no commit or file, unless
+every ref pushed moves on from a tip this repo holds; then a refusal for a commit sent says
+that the address didn't answer. The commits are judged 200 at a time (`in_parts`), which
+says on stderr how far it is for a push of more than 200. For each commit sent, as repo's
+shared reader (`moxi_repo.api.read_added`) gives it: its added lines and new path names, read as the content piece reads them (a
 merge by its own lines only), with the allowlists that commit holds; its message, through the message piece's sets and rules and the repo's
 `repo/commit-rules` rules; its headers whole (author, committer, a merged signed tag),
 through secrets' sets at `@author`. A trailer still there whose key is on `drop-trailer`
@@ -131,59 +135,8 @@ REF_PATH = "@ref"
 NAMES_SCANNED = "names-scanned"
 #: The git config section the records sit in.
 _RECORDS = "moxi-publishing"
-#: How long asking the remote for its refs may take.
-LS_REMOTE_TIMEOUT_S = 10.0
-
 _HEADS = "refs/heads/"
 _TAGS = "refs/tags/"
-
-
-#: A URL's scheme and its userinfo, up to the last `@` before the path: git reads the
-#: host after the last one, so a password may hold an unencoded `@`.
-_USERINFO = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/]*@")
-
-def _shown_url(url: str) -> str:
-    """`url` without its userinfo (the `user:token@` after the scheme), as it is printed
-    and logged: a remote URL can carry a credential."""
-    return _USERINFO.sub(r"\1", url)
-
-
-#: A scheme and its userinfo anywhere in a line, up to an `@` with no `/` or space before
-#: it: what `_shown_url` drops, read inside text.
-_USERINFO_IN = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/\s]*@")
-
-
-def _redacted(text: str, urls) -> str:
-    """`text` with no remote URL's secret, whichever program wrote it: each of `urls`'
-    userinfo that holds one, as written and percent-decoded, is taken out wherever it
-    stands (Git for Windows prints a file URL with a host as a local path,
-    `//user:token@host/...`), with the `@` after it, and so is its password alone; any
-    `scheme://userinfo@` left is cleaned as `_shown_url` cleans a URL. A userinfo holds a
-    secret when it has a password (`user:password`), or when it is an http(s) URL's alone,
-    where a token stands as the user. A bare login name (ssh's `git`) is no secret: taking
-    out every `git` would garble the line, so it is left in the text."""
-    from urllib.parse import unquote
-
-    for url in urls:
-        for form in _secrets(url or ""):
-            for spelled in dict.fromkeys((form, unquote(form))):
-                text = text.replace(spelled + "@", "").replace(spelled, "")
-    return _USERINFO_IN.sub(r"\1", text)
-
-
-def _secrets(url: str) -> tuple[str, ...]:
-    """The parts of `url`'s userinfo that are secret: the whole userinfo and its password
-    for `user:password`; the userinfo of an http(s) URL with no password; else none."""
-    found = _USERINFO.match(url)
-    if not found:
-        return ()
-    info = found.group(0)[len(found.group(1)):-1]
-    if ":" in info:
-        password = info.split(":", 1)[1]
-        return tuple(part for part in (info, password) if part)
-    if found.group(1).lower() in ("http://", "https://") and info:
-        return (info,)
-    return ()
 
 
 #: A good `standing-branch` value: a fixed prefix of one or more path parts, each ending
@@ -402,19 +355,25 @@ class _Push(_Reader):
         self.free = [v.strip() for v in settings.get(FREE_REF, ()) if v.strip()]
         self.remote = ctx.args[0] if ctx.args else ""
         self.url = ctx.args[1] if len(ctx.args) > 1 else self.remote
+        from moxi_repo.api import shown_url
+
         # What is printed and logged; a push to a bare URL gives git the URL as the remote.
-        self.shown_remote, self.shown_url = _shown_url(self.remote), _shown_url(self.url)
+        self.shown_remote, self.shown_url = shown_url(self.remote), shown_url(self.url)
         self.updates = ctx.updates
         self.word = given_word()
         self.standing = Standing(settings)
         self.commits: list[str] = []
+        #: Why the address gave no answer when the push went on without one, else None.
+        self.unanswered: str | None = None
         #: The fingerprint and the branches to record it for once the push passes: set
         #: when whole trees were scanned and every one passed.
         self.names_scanned: tuple[str, list[str]] | None = None
 
     def redacted(self, text: str) -> str:
         """`text` as it may be printed or logged: without the push URL's userinfo."""
-        return _redacted(text, (self.remote, self.url))
+        from moxi_repo.api import redacted
+
+        return redacted(text, (self.remote, self.url))
 
     def fetch_fix(self) -> str:
         """How to bring the remote's refs here. git passes a push to a bare URL the URL as
@@ -653,36 +612,22 @@ class _Push(_Reader):
 
     # -- what is made public --------------------------------------------------------------
 
-    def public(self) -> list[str] | None:
-        """What the remote already has, or None after a reason was added."""
-        out = self.checked("for-each-ref", "--format=%(objectname)",
-                           f"refs/remotes/{self.remote}/")
-        tracking = out.decode("ascii").split()
-        if not tracking:
-            done = self.git("ls-remote", self.url, timeout_s=LS_REMOTE_TIMEOUT_S)
-            if done.returncode != 0:
-                from moxi_publishing.content import _first_line
+    def read_outgoing(self) -> bool:
+        """Set `commits` to what the push address lacks, through repo's reader, and
+        `unanswered` when it went on without the address's answer. False after a reason
+        was added: the address gave no answer, and the reason names no commit or file."""
+        from moxi_repo.api import Unanswered, outgoing
 
-                self.reasons.append(f"can't ask {self.shown_url} for its refs: "
-                                    f"{_first_line(done.stderr)}")
-                return None
-            if done.stdout.strip():
-                self.reasons.append(
-                    f"there are no tracking refs for {self.shown_remote} here, and the "
-                    "remote isn't empty, so what is new to it can't be told; "
-                    + self.fetch_fix())
-                return None
-        tips = [u.remote_sha for u in self.updates if not _zero(u.remote_sha)]
-        return sorted(set(tracking) | self.present(tips))
-
-    def sent(self, public: list[str], chains) -> list[str]:
-        heads = [u.local_sha for u in self.updates
-                 if not _zero(u.local_sha) and chains[u.local_sha][-1][0] == "commit"]
-        if not heads:
-            return []
-        lines = heads + ["^" + sha for sha in public]
-        out = self.checked("rev-list", "--stdin", stdin_data="\n".join(lines) + "\n")
-        return out.decode("ascii").split()
+        try:
+            found = outgoing(self.ctx.git, self.remote, self.updates, url=self.url)
+        except Unanswered as exc:
+            said = str(exc).rstrip(".")  # git's own reason may end in a full stop
+            self.reasons.append(f"{said}. Push again once it answers; {exc.fix} shows what "
+                                "git says. If your key has a passphrase, load it into "
+                                "ssh-agent")
+            return False
+        self.commits, self.unanswered = list(found.commits), found.unanswered
+        return True
 
     def judge_commits(self, commits: list[str]) -> None:
         if not commits:
@@ -827,11 +772,16 @@ class _Push(_Reader):
         chains = self.chains()
         self.judge_refs(chains)
         self.judge_main()
-        public = self.public()
-        if public is None:
+        if not self.read_outgoing():
             return
-        self.commits = self.sent(public, chains)
-        self.judge_commits(self.commits)
+        from moxi_repo.api import in_parts
+
+        before = len(self.reasons)
+        for part in in_parts(self.commits, self.url):
+            self.judge_commits(list(part))
+        if self.unanswered and len(self.reasons) > before:
+            self.reasons.append(f"{self.unanswered.rstrip('.')}, so commits it may already "
+                                "have were checked too")
         self.judge_tags(chains)
         if not self.reasons:
             self.judge_whole_trees()
@@ -1024,6 +974,28 @@ def _drop_records(git, branches: list[str]) -> None:
         git("config", "--unset-all", names_scanned_key(branch))
 
 
+def _update_repo() -> str:
+    """The command that updates moxi-repo in the environment this piece runs in."""
+    import sys
+    from pathlib import Path
+
+    if (Path(sys.prefix) / "uv-receipt.toml").is_file():
+        return "uv tool upgrade moxi"
+    return f"{sys.executable} -m pip install --upgrade moxi-repo"
+
+
+def older_repo(what: str) -> list[str]:
+    """The refusal for `what` when the moxi-repo here lacks the reader of what a push
+    sends (`outgoing`, with `shown_url` and `redacted`), else nothing."""
+    from moxi_repo import api
+
+    if all(hasattr(api, name) for name in ("outgoing", "in_parts", "shown_url", "redacted",
+                                           "Unanswered")):
+        return []
+    return [f"publishing's {what} needs a newer moxi-repo, one that asks the push address "
+            "what it has", f"fix: {_update_repo()}"]
+
+
 def log_path():
     """The push log."""
     from moxi.paths import Layout
@@ -1047,6 +1019,9 @@ def pre_push(ctx):
 
     if not is_public(ctx):
         return no_flag(ctx, PIECE_ID)
+    older = older_repo("push piece")
+    if older:
+        return Outcome.refuse(*older, "Nothing was pushed.")
     push = _Push(ctx)
     try:
         push.run()

@@ -376,6 +376,16 @@ class FakeUnits:
     def digest(self, entry):
         return moxi.units.digest(entry)
 
+    # The pause records are files in the test's own home: the core's own calls.
+    PauseUnreadable = moxi.units.PauseUnreadable
+    pauses = staticmethod(moxi.units.pauses)
+    put_pause = staticmethod(moxi.units.put_pause)
+    end_pauses = staticmethod(moxi.units.end_pauses)
+    end_all_pauses = staticmethod(moxi.units.end_all_pauses)
+    pause_records = staticmethod(moxi.units.pause_records)
+    pause_of = staticmethod(moxi.units.pause_of)
+    has_run_out = staticmethod(moxi.units.has_run_out)
+
     def last_runs(self, module, timer, n=1):
         """The newest `n` run lines of a written or module timer, oldest first."""
         self.calls.append(("last_runs", module, timer, n))

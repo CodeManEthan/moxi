@@ -23,11 +23,11 @@ is the person's own yes. A refusal exits 3 and names `moxi browsers open NAME UR
 can't check (the config can't be read, the account has no home), it says so in one line
 on standard error and runs the program, as the guard's `on_error` does. On Linux and macOS
 it replaces itself with the program (`exec`), so that the pid, the terminal and signals
-stay; on Windows it runs the program, ignores Ctrl+C while it runs and passes its exit
-code on. A `.cmd` or `.bat` program, as npm's are, runs through `cmd.exe /d /s /c`, named
-by its full path (`cmd_exe`), with each word in double quotes, a double quote in it
-doubled and a `%` outside the quotes, as `^%`, so that `cmd.exe` hands the batch file the
-words it was given.
+stay; on Windows it runs the program with the environment the command was given, ignores
+Ctrl+C while it runs and passes its exit code on. A `.cmd` or `.bat` program, as npm's
+are, runs through `cmd.exe /d /s /c`, named by its full path (`cmd_exe`), with each word
+in double quotes, a double quote in it doubled and a `%` outside the quotes, as `^%`, so
+that `cmd.exe` hands the batch file the words it was given.
 
 **What it misses.** A program run by its full path, or by a name the shims don't hold,
 reaches no shim. A batch file's own lines may still read a word again where they use it
@@ -68,6 +68,10 @@ NOT_FOUND = 127
 OPEN = "moxi browsers open NAME URL"
 
 _WINDOWS = sys.platform == "win32"
+#: The Windows setting under which a program named without a folder is looked up on PATH
+#: alone, and the value this shim gives it.
+_PATH_ALONE = "NoDefaultCurrentDirectoryInExePath"
+_PATH_ALONE_VALUE = "moxi"
 
 
 @dataclass(frozen=True)
@@ -186,12 +190,31 @@ def main(argv: Sequence[str] | None = None) -> int:
 def entry() -> int:
     """The `moxi-browsers-shim` console script, run as a Windows shim's copy of it: the
     shim folder and the name come from the copy's own path."""
+    if _WINDOWS:
+        _path_alone()
     me = Path(sys.argv[0])
     if me.stem.casefold() == LAUNCHER:
         print(f"moxi browsers shim: {LAUNCHER} runs as a copy named for a program; "
               "`moxi browsers shim` writes them", file=sys.stderr)
         return codes.USAGE
     return main([os.fspath(me.parent), me.stem, *sys.argv[1:]])
+
+
+def _path_alone() -> None:
+    """Has this process look up a program named without a folder on PATH alone, as on
+    Linux and macOS, and leaves the environment the real program gets as the command gave
+    it: a `_PATH_ALONE` of this shim's value that came from above leaves `os.environ`; with
+    none there now, the setting goes into this process alone (`os.putenv`), so `os.environ`
+    and so the real program never hold it, while one the person set stays and is passed on;
+    and PATH loses its empty entries. `entry` calls it on Windows."""
+    if os.environ.get(_PATH_ALONE) == _PATH_ALONE_VALUE:
+        del os.environ[_PATH_ALONE]
+    if _PATH_ALONE not in os.environ:
+        os.putenv(_PATH_ALONE, _PATH_ALONE_VALUE)
+    path = os.environ.get("PATH")
+    if path is not None and "" in path.split(os.pathsep):
+        os.environ["PATH"] = os.pathsep.join(entry for entry in path.split(os.pathsep)
+                                             if entry)
 
 
 def account_places():
@@ -230,7 +253,7 @@ def run(real: str, args: Sequence[str]) -> int:
     previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:
         try:
-            child = subprocess.Popen(command)  # noqa: S603 - the real program, as asked
+            child = subprocess.Popen(command, env=dict(os.environ))  # noqa: S603 - as asked
         except OSError as exc:
             print(f"moxi browsers shim: can't run {real}: {exc}", file=sys.stderr)
             return NOT_FOUND

@@ -424,3 +424,31 @@ def test_a_real_sh_shim_becomes_its_program_and_refuses_a_registered_store(
                              cwd=tmp_path, capture_output=True, text=True, timeout=60)
     assert refused.returncode == 3 and "moxi browsers open NAME URL" in refused.stderr
     assert not out.exists()
+
+
+@pytest.mark.parametrize(("given", "kept"), [(None, None), ("moxi", None), ("1", "1")])
+def test_a_windows_shim_sets_path_alone_for_itself_and_leaves_its_env(
+        given, kept, monkeypatch):
+    setting = shim._PATH_ALONE
+    if given is None:
+        monkeypatch.delenv(setting, raising=False)
+    else:
+        monkeypatch.setenv(setting, given)
+    monkeypatch.setenv("PATH", os.pathsep.join(["", "one", "", "two", ""]))
+    put = []
+    monkeypatch.setattr(os, "putenv", lambda key, value: put.append((key, value)))
+    shim._path_alone()
+    assert os.environ.get(setting) == kept
+    assert ((setting, "moxi") in put) == (kept is None)
+    assert os.environ["PATH"] == os.pathsep.join(["one", "two"])
+
+
+def test_a_windows_shim_leaves_a_path_with_no_empty_entry_and_no_path_as_they_are(
+        monkeypatch):
+    monkeypatch.setattr(os, "putenv", lambda key, value: None)
+    monkeypatch.setenv("PATH", os.pathsep.join(["one", ".", "two"]))
+    shim._path_alone()
+    assert os.environ["PATH"] == os.pathsep.join(["one", ".", "two"])
+    monkeypatch.delenv("PATH")
+    shim._path_alone()
+    assert "PATH" not in os.environ

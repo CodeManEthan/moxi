@@ -9,6 +9,7 @@ import sqlite3
 import sys
 
 import moxi.config
+import moxi.paths
 import moxi.units
 import pytest
 from fake_units import Unit
@@ -704,3 +705,11 @@ def test_the_same_forms_on_another_unit_pass_and_never_reach_the_judge():
 def test_with_no_store_the_guard_refuses_nothing(store_path):
     assert not store_path.exists()
     assert schedule.refusal("systemctl --user stop moxi-services-approvals.timer") is None
+
+
+def test_a_pass_without_its_console_script_starts_this_module_with_p(monkeypatch):
+    def missing(name):
+        raise FileNotFoundError(name)
+
+    monkeypatch.setattr(moxi.paths, "script", missing)
+    assert watch.argv() == [sys.executable, "-P", "-m", "moxi_services.watch"]

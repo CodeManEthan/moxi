@@ -12,6 +12,10 @@
   The grants file is written as one line without indentation, and at its next write a
   client that never held a grant is trimmed the same way, or dropped when it doesn't fit.
   A client that has held a grant is left as it is, so no app has to sign in again.
+- A stop of the connector whose config file can't be read (a missing quote, an unknown
+  key, a wrong type, a file it may not open) keeps every sign-in and key, and logs why in
+  one line. Before, it took the switch as off and revoked them all. A stop with the switch
+  read as off still revokes, and `moxi connector disable` still revokes first.
 - `startup`'s `session` description, the README and `docs/security.md` say that where
   sessions' copying of cloud sessions is on, Moxi also copies the chat's session
   transcript to the user's machine, and the transcript of the chat before it, and that a

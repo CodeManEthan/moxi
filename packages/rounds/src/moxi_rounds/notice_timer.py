@@ -79,8 +79,9 @@ def _lander_retries(*, env=None, comms=telling.LOAD, settings=None) -> None:
                 _retry_repo(entry.name, env=env, comms=api, settings=loaded)
         except UnfencedTest:
             raise
-        except Exception:  # a later pass retries this repo's durable notices
-            continue
+        except Exception as exc:  # a later pass retries this repo's durable notices
+            _say(f"{entry.name}: its lander notices wait for a later pass, as this one "
+                 f"failed ({type(exc).__name__}: {exc})")
 
 
 def _owed(repo: str, *, env=None, comms) -> bool:

@@ -726,3 +726,28 @@ def test_the_bundle_of_a_build_with_nothing_missing_is_empty(work):
     assert sending.bundle_of(work.root, "work", "main", []).startswith(b"# v")
     with pytest.raises(RoundsError):
         sending.bundle_of(work.root, "no-such-branch", None, [])
+
+
+#: A stand-in git that makes no bundle and says so in German; `rev-list` prints NAMED.
+MAKES_NO_BUNDLE = """
+import sys
+if "bundle" in sys.argv:
+    print("fatal: Erstellung eines leeren Bundles verweigert.", file=sys.stderr)
+    sys.exit(128)
+print(NAMED, end="")
+"""
+
+
+def test_an_empty_bundle_is_known_by_its_commits_and_not_by_git_s_words(only_git, tmp_path):
+    only_git("NAMED = ''\n" + MAKES_NO_BUNDLE)
+    assert sending.bundle_of(tmp_path, "work", "main", []) == b""
+    only_git(f"NAMED = {'1' * 40!r}\n" + MAKES_NO_BUNDLE)
+    with pytest.raises(RoundsError, match="fatal: Erstellung eines leeren"):
+        sending.bundle_of(tmp_path, "work", "main", [])
+
+
+def test_a_bundle_git_gives_no_answer_for_is_not_empty(work, monkeypatch):
+    held = [work.rev("work"), work.rev("main")]
+    monkeypatch.setattr(sending, "BUNDLE_TIMEOUT_S", 0)
+    with pytest.raises(RoundsError, match="could not be made: git gave no answer"):
+        sending.bundle_of(work.root, "work", "main", held)

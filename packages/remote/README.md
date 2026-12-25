@@ -15,7 +15,11 @@ By default, remote ships the tracked and unignored files of the git worktree con
 the current directory. Uncommitted and untracked files go too. Ignored files, build
 output, `.git` and a tracked file deleted in the worktree stay here. `--from DIR` chooses
 another directory inside a git worktree. `--no-tree` starts with an empty `tree`
-directory.
+directory. The directory alone decides the worktree, not a `GIT_DIR` set in the shell.
+
+When git can't list the files, nothing is sent, and the refusal says which it was: the
+directory is outside a git worktree, git failed there (with all it wrote), no git could be
+started, or git gave no answer in five minutes.
 
 A tree of any size ships; remote sets no limit on it. The far side gives up on a tree
 only when no byte of it has arrived for 60 seconds (`SILENCE_S` in `far.py`), and says
@@ -48,11 +52,22 @@ far machine. To choose another one for a recorded machine, edit the file printed
 [machines.build-box]
 work_dir = "/srv/tester/moxi-work"
 
+[run]
+min_free_gib = 1.0
+
 [sweep]
 age_hours = 24
 enabled = false
+prune_uv_cache = false
 roles = ["test"]
 ```
+
+Before a run unpacks its tree, the far side reads the free space on the disk that holds
+`work_dir`. With less free than the shipped tree needs plus `run.min_free_gib` (the
+archive and its unpacked files on Linux and macOS, the tree once on Windows, whose `tar`
+reads it from the session), the run stops with exit 125 before it unpacks anything, and
+says how much is free, how much it needs and what to do. `0` turns the look off, and a
+far disk whose free space can't be read runs as before.
 
 A work directory must end in `moxi-work`. It cannot be relative, a home directory or
 filesystem root, an ancestor of the home directory, or a link or Windows reparse point.
@@ -110,6 +125,25 @@ With the timer off, a stale folder stays until a sweep meets it past
 `sweep.age_hours`: at the next run on that machine, or a hand sweep. With the hourly
 timer on and the sending machine running, it stays for at most `sweep.age_hours` plus
 one hour.
+
+### What runs leave in uv's cache
+
+A run whose command uses uv leaves entries in the far machine's uv cache: one editable
+build under `sdists-v*/editable` for each folder a workspace package was built from, which
+is a new folder each run, and each keeps its copy in `archive-v0`. `uv cache prune`
+removes none of them on its own. A run cut off by its time limit also leaves uv's build
+folders, which a prune removes.
+
+With `sweep.prune_uv_cache = true`, each `moxi remote sweep` and each hourly sweep clears
+them after its stale work: in the folder `uv cache dir` names on the far machine, it
+deletes the entries under `sdists-v*/editable`, then runs `uv cache prune`. The sweep at a
+run's start never does. The machine's line says how many builds went and how much came
+free. The sweep touches nothing else in the cache by hand, follows no link or reparse
+point, never passes `--force`, and does nothing while a run's folder in `work_dir` may
+still be in use (a marker naming no process, or one that still runs) or while another uv
+holds the cache: the next sweep tries again. With no uv there (on `PATH`, or
+`~/.local/bin`), or a cache with no `sdists-v*/editable` folder, it does nothing and fails
+nothing. `--dry-run` says what it would remove and changes nothing.
 
 ### Folders marked by hand
 

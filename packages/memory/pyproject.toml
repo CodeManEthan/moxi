@@ -61,7 +61,8 @@ connector = ["moxi-connector>=0.1.2,<0.2", "python-stdnum>=2.2"]
 projects = ["moxi-projects>=0.1.5,<0.2"]
 # The commit and push of an export through repo's committer, and a snapshot's clones of
 # the repos it freezes. memory reaches repo only through moxi.modules.load("repo");
-# without it an export writes its files only, and a snapshot freezes no repo.
+# without it an export writes its files only (an address of the project's own repo is
+# still refused), and a snapshot freezes no repo.
 repo = ["moxi-repo>=0.1.3,<0.2"]
 # secrets' personal-data set by name, beside the sets memory stores with. secrets is
 # already a dependency and `connector` brings the set's python-stdnum, so this adds

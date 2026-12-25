@@ -15,21 +15,16 @@ import os
 import re
 import shutil
 import stat
-import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
-from moxi import files, proc
+from moxi import files
+from moxi import git as core_git
 
-#: git's repository-local variables (`git rev-parse --local-env-vars`), and the ones that
-#: change where git looks. With one of them set, a pull started from a git hook would work
-#: on the repository the hook runs in.
-LOCAL_VARS = ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS",
-              "GIT_CONFIG_COUNT", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE",
-              "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE",
-              "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX",
-              "GIT_INTERNAL_SUPER_PREFIX", "GIT_SHALLOW_FILE", "GIT_COMMON_DIR",
-              "GIT_NAMESPACE", "GIT_TEMPLATE_DIR")
+#: The variables a pull runs without: the core's list of those that tie a git to one
+#: repository, and two more that change where git looks. With one of them set, a pull
+#: started from a git hook would work on the repository the hook runs in.
+LOCAL_VARS = (*core_git.LOCAL_VARS, "GIT_NAMESPACE", "GIT_TEMPLATE_DIR")
 #: Claude Code's words when the pull folder isn't the checkout it wants.
 CHANGES_TEXT = "You have uncommitted changes"
 _ASKED_RE = re.compile(r"from a checkout of (\S+)")
@@ -79,14 +74,10 @@ def _empty(target_dir: Path) -> None:
             os.unlink(item.path)
 
 
-def _git(argv: list[str], env: Mapping[str, str], cwd: Path) -> None:
-    try:
-        done = proc.run(argv, timeout_s=GIT_WAIT_S, env=env, cwd=cwd, end_tree=True)
-    except subprocess.TimeoutExpired as exc:
-        raise OSError(f"git {argv[1]} didn't end within {GIT_WAIT_S:g} s") from exc
-    if done.returncode != 0:
-        said = (done.stderr or b"").decode("utf-8", "replace").strip().splitlines()
-        raise OSError(f"git {argv[1]} failed: {said[0] if said else done.returncode}")
+def _git(pull_dir: Path, *args: str, program: str, env: Mapping[str, str]) -> None:
+    answer = core_git.run(pull_dir, *args, timeout_s=GIT_WAIT_S, env=env, program=program)
+    if not answer.ok:
+        raise OSError(f"git {args[0]} failed: {answer.said}") from answer.error
 
 
 def make(pull_dir: Path, *, git: str, env: Mapping[str, str], repo: str | None) -> None:
@@ -94,11 +85,11 @@ def make(pull_dir: Path, *, git: str, env: Mapping[str, str], repo: str | None) 
     it is known. Whatever it held is removed. Raises `OSError` when it can't be made."""
     files.private_dir(pull_dir)
     _empty(pull_dir)
-    _git([git, "init", "-q", "--template="], env, pull_dir)
+    _git(pull_dir, "init", "-q", "--template=", program=git, env=env)
     if not (pull_dir / ".git").is_dir():
         raise OSError(f"git init made no repository in {pull_dir}")
     if repo:
-        _git([git, "config", "remote.origin.url", remote_url(repo)], env, pull_dir)
+        _git(pull_dir, "config", "remote.origin.url", remote_url(repo), program=git, env=env)
 
 
 __all__ = ["CHANGES_TEXT", "LOCAL_VARS", "asked_repo", "is_checkout_refusal", "make",

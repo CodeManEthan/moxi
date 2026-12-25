@@ -629,15 +629,15 @@ def test_through_a_cut_list_a_codex_child_is_found_among_its_entries_with_its_by
 
 
 def test_the_docs_say_how_deep_each_harness_listing_goes():
-    """Claude Code lists every agent of a session; Codex, like OpenCode and
-    Antigravity, lists direct children only, and the README and `subagents()` both say so, with how to reach a
+    """Claude Code lists every agent of a session; Codex, like OpenCode, Antigravity and
+    Copilot, lists direct children only, and the README and `subagents()` both say so, with how to reach a
     nested spawn. Each harness's nested-spawn test pins the behaviour."""
     readme = (Path(__file__).parents[1] / "README.md").read_text()
     for text in (readme, subagents.__doc__):
         text = " ".join(text.split())
         assert "every agent of the session" in text
-        assert ("A Codex listing, like OpenCode's and Antigravity's, holds the direct "
-                "children only") in text
+        assert ("A Codex listing, like OpenCode's, Antigravity's and Copilot's, holds the "
+                "direct children only") in text
         assert "a nested spawn is listed by calling `subagents()` on the child's entry" in text
 
 

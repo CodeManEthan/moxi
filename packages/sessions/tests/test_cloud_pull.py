@@ -19,7 +19,8 @@ from cloud_kit import (ANSWER, CALLER, KEY, KEY_B, SHORT_WAIT_S, WAIT_S, WINDOWS
                        pull, stored_lines, uuids)
 from conftest import write_config
 from moxi import config as core_config
-from moxi import modules, terminal
+from moxi import git as core_git
+from moxi import modules, proc, terminal
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 
 from moxi_sessions import cli, cloud, cloudpull, cloudrepo, cloudstop
@@ -248,6 +249,35 @@ def test_a_pull_from_a_git_hook_never_touches_the_hooks_repository(fake, monkeyp
     env = fake.calls("start")[0]["env"]
     assert "GIT_DIR" not in env and "GIT_WORK_TREE" not in env
     assert env["GIT_ALLOW_PROTOCOL"] == "none"
+
+
+def test_a_pull_runs_without_the_variables_that_say_where_git_looks(tmp_path):
+    leaked = dict.fromkeys((*core_git.LOCAL_VARS, "GIT_NAMESPACE", "GIT_TEMPLATE_DIR"), "x")
+    base = {**leaked, "PATH": "/own/bin", "GIT_SSH_COMMAND": "ssh -v",
+            "MOXI_HOME": str(tmp_path / "moxi")}
+    env = cloudpull.pull_env(base, use_record=False, is_windows=False)
+    assert env == {"PATH": "/own/bin", "GIT_SSH_COMMAND": "ssh -v",
+                   "GIT_ALLOW_PROTOCOL": "none"}
+
+
+@pytest.mark.parametrize(("answer", "said"), [
+    (subprocess.TimeoutExpired("git", 30.0), "git gave no answer in 30 seconds"),
+    (PermissionError(13, "made-up reason"), "git could not run: made-up reason"),
+    (subprocess.CompletedProcess([], 3, b"", b""), "git exited 3"),
+    (subprocess.CompletedProcess([], 128, b"", b"fatal: made up\nand more\n"),
+     "fatal: made up and more"),
+], ids=["out-of-time", "not-started", "silent", "refused"])
+def test_a_pull_dir_git_cannot_make_says_what_git_did(fake, monkeypatch, answer, said):
+    def run(argv, **kwargs):
+        assert "init" in argv, "nothing else may start"
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(proc, "run", run)
+    pulled = pull()
+    assert (pulled.answer, pulled.line) == (cloud.FAILED, f"git init failed: {said}")
+    assert cloudstop.stopped() is None
 
 
 # --- the account ------------------------------------------------------------------------

@@ -214,7 +214,7 @@ def test_doctor_rows_of_the_registry(run, account_places, store, make_store,
     assert doctor.check_places(account_places, None).state == "warn"
     monkeypatch.setattr(doctor, "moved", lambda found: places.moved(found, found.env))
     found = {row.name: row for row in (check(account_places, policy(account_places))
-                                       for _, check in doctor.CHECKS)}
+                                       for _, check in doctor.CHECKS) if row is not None}
     assert found["profiles"].state in ("ok", "warn")
     assert found["places"].state == "ok"
     assert found["stores"].state == "ok"

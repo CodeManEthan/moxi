@@ -22,7 +22,7 @@ from moxi import exit as moxi_exit
 from moxi import modules
 
 from . import (attribution, cache, chat_address, claimfile, claimhold, config, constants, directory,
-               machine_line, policy, wire, words)
+               envelope, machine_line, policy, wire, words)
 from . import asks as asks_mod
 from .membership import sessions_of
 from .claimhold import AdapterMismatch, ClaimUnreachable
@@ -2830,9 +2830,9 @@ def _open_asks_note(open_asks, resolved, *, now: float) -> str:
 def _ask_first_line(content) -> str:
     """An ask's first line of text below line zero, scrubbed of control and format
     characters like any returned body, and cut to `ASK_LINE_MAX_CHARS` with `...` when
-    it is longer."""
+    it is longer. Every break `envelope.lines` knows ends a line, so the line holds none."""
     _line_zero, _, body = str(content).partition("\n")
-    for raw in body.split("\n"):
+    for raw in envelope.lines(body):
         line = scrub(raw).strip()
         if line:
             if len(line) > ASK_LINE_MAX_CHARS:

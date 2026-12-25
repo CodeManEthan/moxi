@@ -88,6 +88,15 @@ folder and its `.claude` are refused for `Grep`, `Glob`, Pi's `grep`, `find` and
 shell words, which reach below them, and pass for `Read` and Pi's `read`. Everything else under it passes, `outputs`, `uploads` and a
 session's `.json` file among them. Only a root whose path starts with `/` is kept.
 
+Copilot's session root is narrowed the same way, by that same check. Under it (the
+configured `copilot.sessions`, else `$COPILOT_HOME/session-state`, else the home's
+`.copilot/session-state`), a session folder's `events.jsonl` and `workspace.yaml` are
+refused for every tool. The root and a session folder are refused for a search, which
+reaches below them (`Grep`, `Glob`, Pi's `grep`, `find` and `ls`, and shell words), and
+pass for `Read` and Pi's `read`. Everything else under a session folder passes, `plan.md`,
+`files/`, `research/` and `checkpoints/` among them. The root is compared by its path
+text, as a Cowork root is, so judging opens no session folder.
+
 A refusal names `--harness <h>` in its `moxi sessions` commands for every harness but
 Claude Code.
 
@@ -266,6 +275,8 @@ def decide(call, *, roots: Iterable[tuple] | None = None,
     `transcript_roots(env)` when None; `archives` is `(harness, folder)` pairs compared as
     written, `archive_roots()` when None; `cowork_roots` is Cowork roots compared by path
     text alone without opening any Desktop folder, `guard_cowork_roots(env)` when None.
+    A copilot root in `roots` is judged with those roots and narrowed to a session
+    folder's `events.jsonl` and `workspace.yaml`.
     When `roots` or `archives` is None and sessions' config names a cut list that can't
     be read, every call it judges that names a path is refused (`CUT_FAULT`)."""
     tool = getattr(call, "tool", None)
@@ -296,11 +307,16 @@ def decide(call, *, roots: Iterable[tuple] | None = None,
                 extra_archives.append((item_harness, str(item_root)))
             elif held_in == "cowork":
                 extra_cowork.append((item_harness, str(item_root)))
+            elif item_harness == "copilot":
+                extra_cowork.append((item_harness, str(item_root)))
             else:
                 plain_roots.append((item_harness, str(item_root)))
         else:
             item_harness, item_root = item
-            plain_roots.append((item_harness, str(item_root)))
+            if item_harness == "copilot":
+                extra_cowork.append((item_harness, str(item_root)))
+            else:
+                plain_roots.append((item_harness, str(item_root)))
     for item in cowork_roots:
         if isinstance(item, str):
             extra_cowork.append(("claude", item))
@@ -933,20 +949,32 @@ def _under_written(path: str, kept) -> tuple[str, str] | None:
 
 
 def _under_cowork(path: str, cowork_kept, *, reaches_below: bool) -> tuple[str, str] | None:
-    """`(harness, root)` when `path` reaches a Cowork session file under one of
-    `cowork_kept`, decided by path text alone without touching any Desktop folder.
+    """`(harness, root)` when `path` reaches a covered file under one of `cowork_kept`,
+    decided by path text alone without touching the folder.
 
-    A session folder is a segment matching `LOCAL_SESSION_DIR` within `MAX_DEPTH` (5)
-    segments of the root (`local_<id>.json` is no session folder). Covered paths are a
-    session folder's `.claude/projects` (and anything below it) and its `audit.jsonl`.
+    A Cowork session folder is a segment matching `LOCAL_SESSION_DIR` within `MAX_DEPTH`
+    (5) segments of the root (`local_<id>.json` is no session folder). Covered paths are
+    a session folder's `.claude/projects` (and anything below it) and its `audit.jsonl`.
     Folders that may hold one are the root itself, any path under it of fewer than 5
     segments with no session folder among them, a session folder, and a session folder's
     `.claude`. `reaches_below=False` (`Read`) refuses only covered paths; `reaches_below=True`
     (`Grep`, `Glob`, shell words) refuses covered paths and folders that may hold one.
+
+    A Copilot root (harness `copilot`) uses the same rule with its own files. A session
+    folder is the first segment under the root. Covered paths are that folder's
+    `events.jsonl` and `workspace.yaml`. The root and a session folder may hold one, so
+    a search refuses them and a `Read` of either passes. Anything else under the root
+    passes.
     """
+    from .copilot import EVENTS_FILE
     from .cowork import AUDIT_NAME, LOCAL_SESSION_DIR, MAX_DEPTH
 
+    copilot_files = frozenset({EVENTS_FILE, "workspace.yaml"})
     for harness, root_dir in cowork_kept:
+        if harness == "copilot":
+            if _copilot_session_hit(path, root_dir, copilot_files, reaches_below=reaches_below):
+                return harness, root_dir
+            continue
         if path == root_dir:
             if reaches_below:
                 return harness, root_dir
@@ -974,6 +1002,22 @@ def _under_cowork(path: str, cowork_kept, *, reaches_below: bool) -> tuple[str, 
         if len(rest) >= 2 and rest[0] == ".claude" and rest[1] == "projects":
             return harness, root_dir
     return None
+
+
+def _copilot_session_hit(path: str, root_dir: str, covered: frozenset[str], *,
+                         reaches_below: bool) -> bool:
+    """Whether `path` is a Copilot session's `events.jsonl` or `workspace.yaml` under
+    `root_dir`, or a search of the root or of that session folder. Path text only."""
+    if not _within(path, root_dir):
+        return False
+    path_key, root_key = _key(path), _key(root_dir)
+    if path_key == root_key:
+        return reaches_below
+    prefix = root_key.rstrip(_SEPS) + _SEP
+    parts = tuple(seg for seg in path_key[len(prefix):].split(_SEP) if seg)
+    if len(parts) <= 1:
+        return reaches_below
+    return parts[1] in covered
 
 
 def _under_root(path: str, known) -> tuple[str, str] | None:

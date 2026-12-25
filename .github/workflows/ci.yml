@@ -205,7 +205,10 @@ jobs:
     # limit. rounds alone runs past one job's limit, so its test files are split over
     # legs: `first` and `second` each run the files named in their steps, sized from
     # per-file times so each stays inside the hour, and `rest` runs every other file,
-    # one added later included.
+    # one added later included. `rest` outgrew the hour: in 51327408441 (2026-12-23) its
+    # 9760 tests were at 64 % after 50 minutes, so it needs about 87 minutes with the
+    # setup, and the job's limit is two hours. queue.yml's twin keeps the hour: its
+    # candidate runs end before they come near it.
     needs: pick
     if: ${{ !github.event.deleted && needs.pick.outputs.rounds_windows != '[]' }}
     strategy:
@@ -214,7 +217,7 @@ jobs:
         include: ${{ fromJSON(needs.pick.outputs.rounds_windows) }}
     name: rounds-windows (${{ matrix.leg }})
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -231,7 +234,8 @@ jobs:
       - run: uv sync --locked
       # The check's default bound (900 s) ends a rounds leg early on the runner. The
       # job spends about 5 minutes before the tests start and a few seconds after, so
-      # each leg may run for the rest of the hour and no longer.
+      # `first` and `second` may run for the rest of the hour they are sized for, and
+      # `rest` for the rest of the job's limit.
       - name: check rounds' first leg of its test files, its run bounded by what the job's limit leaves
         if: matrix.leg == 'first'
         env:
@@ -245,7 +249,7 @@ jobs:
       - name: check the rest of rounds' test files, its run bounded by what the job's limit leaves
         if: matrix.leg == 'rest'
         env:
-          MOXI_TEST_SUITE_BOUND_S: "3240"
+          MOXI_TEST_SUITE_BOUND_S: "6840"
         run: uv run --locked moxi-dev check --full --package rounds --leave-out-test-file test_finish.py --leave-out-test-file test_queue_batch.py --leave-out-test-file test_queue_main.py --leave-out-test-file test_ci_refs.py --leave-out-test-file test_sweep.py --leave-out-test-file test_queue_stack.py --leave-out-test-file test_private_files.py --leave-out-test-file test_stacked_finish.py --leave-out-test-file test_page_answers.py --leave-out-test-file test_queue_carry.py --leave-out-test-file test_check.py --leave-out-test-file test_finish_actions.py --leave-out-test-file test_queue_telling.py --leave-out-test-file test_waits.py
       - name: a cut rounds run's evidence
         if: failure()

@@ -15,8 +15,8 @@ from test_switch_shown import install as install_switch
 from test_switch_shown import shown as switch_shown
 
 from moxi_rounds import (board, checking, closing, drift, events, freezing, index,
-                         listing, log, next_step, opening, render_step, ruling, showing, steps,
-                         step_workers, switches, verdicts, workers)
+                         listing, log, next_step, on_hold, opening, render_step, ruling,
+                         showing, steps, step_workers, switches, verdicts, workers)
 from moxi_rounds import settings as own
 from moxi_rounds.errors import Unmet
 
@@ -870,6 +870,9 @@ def test_an_event_belongs_to_the_step_its_fields_say(event, expected):
     ({"type": "build.commissioned"}, "commissioned"),
     ({"type": "build.handed_in", "stage": "B1", "state": "done"}, "handed in"),
     ({"type": "build.level", "stage": "B1", "level": "Plain"}, "level set"),
+    ({"type": "stage.parked", "stage": "B1", "state": "parked"}, "park marked"),
+    # A log from before the park mark keeps its hold marks, said the same way.
+    ({"type": "hold.marked", "stage": "B1", "state": "held"}, "park marked"),
     ({"type": "drive.did", "stage": "B1", "step": "fix"}, "driver acted"),
     ({"type": "drive.ended", "stage": "B1", "step": "fix"}, "queue job ended"),
     ({"type": "finding.marked", "id": "B1.L2", "state": "fixed"}, "B1.L2 marked fixed"),
@@ -1154,6 +1157,27 @@ def test_a_round_serves_when_it_opened_and_each_frozen_version(kit):
     assert [one["n"] for one in value["versions"]] == [1, 2]
     assert value["versions"] == [{"n": one.n, "at": one.at} for one in made.state.versions]
     assert all(one["at"] for one in value["versions"])
+
+
+def test_a_round_serves_its_parked_stages_with_what_parks_each(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"), stage("B2"))
+    # B1 under an old hold mark, from a log written before the park mark.
+    append(round_dir, "hold.marked", stage="B1", state="held", record="comms:9")
+    commission(round_dir, "B2")
+    append(round_dir, "build.level", stage="B2", kind="backlog", level="parked",
+           as_set={"runs": "never", "lands_while_paused": False, "side": "after"},
+           rank=0, reason="later work", by="operator")
+    made = part()
+    held = [{"stage": one, **on_hold.of(made.state, None, one).data()}
+            for one in ("B1", "B2")]
+
+    value = board.round_value(made, board.columns([made.state.steps]), board.Items(),
+                              step=None, counts={}, on_hold=held)
+
+    assert [(one["stage"], one["whose"], one["said"]) for one in value["on_hold"]] == [
+        ("B1", "stage", "stage's mark, record comms:9"),
+        ("B2", "level", "level parked, kind backlog, reason later work")]
 
 
 def test_a_fix_round_with_no_design_serves_when_it_opened_and_no_versions(kit):

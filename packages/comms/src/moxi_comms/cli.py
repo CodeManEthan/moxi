@@ -748,7 +748,8 @@ def _binary_version(path: str) -> str:
 
     try:
         proc = subprocess.run([path, "--version"], capture_output=True, text=True,
-                              timeout=DOCTOR_VERSION_TIMEOUT, stdin=subprocess.DEVNULL)
+                              timeout=DOCTOR_VERSION_TIMEOUT, stdin=subprocess.DEVNULL,
+                              env=dict(os.environ))
     except (OSError, subprocess.SubprocessError) as exc:
         return f"version not read ({exc})"
     first = (proc.stdout or proc.stderr or "").strip().splitlines()

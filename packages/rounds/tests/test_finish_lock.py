@@ -293,6 +293,20 @@ def test_a_blob_in_no_holders_format_is_not_cleared(git_repo, text):
     assert points_at(git_repo, REF) == held
 
 
+def test_a_blob_that_is_not_utf_8_holds_no_holders_line_and_is_not_cleared(git_repo):
+    done = subprocess.run(["git", "-C", str(git_repo.root), "hash-object", "-w", "--stdin"],
+                          input=b"caf\xe9 " + dead_line().encode(), capture_output=True,
+                          env=git_repo.env(), check=True)
+    held = done.stdout.decode().strip()
+    git_repo.git("update-ref", REF, held)
+    with pytest.raises(Refused) as refused:
+        finish_lock.take(git_repo.root, REF, by="coder", name=ROUND, stage="B1")
+    (unmet,) = refused.value.unmet
+    assert f"a blob {held} that holds no holder's line" in unmet.reason
+    assert points_at(git_repo, REF) == held
+    assert finish_lock.stale(git_repo.root, []) == []
+
+
 def test_a_lock_taken_by_hand_at_a_commit_excludes_finish_and_is_not_cleared(
         git_repo, write_config):
     write_config("""

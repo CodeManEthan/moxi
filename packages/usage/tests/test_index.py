@@ -1234,6 +1234,67 @@ def test_many_fresh_sources_are_read_in_workers(readings, roots, monkeypatch):
     assert len(readings.added) >= 3
 
 
+class PlainFlags:
+    """`sys.flags` as a parent started without `-P` has them, the rest as they are."""
+
+    def __init__(self, real, *, safe_path=False):
+        self._real = real
+        self.safe_path = safe_path
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+SAFE_PATH = "__import__('sys').flags.safe_path"
+
+
+def test_the_pool_s_workers_start_with_safe_path_under_a_parent_without_it(monkeypatch):
+    monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
+    monkeypatch.setattr(sys, "flags", PlainFlags(sys.flags))
+    with index._spawn_pool(2) as pool:
+        flags = [pool.submit(eval, SAFE_PATH) for _ in range(4)]
+        assert [one.result() for one in flags] == [True] * 4
+    assert "PYTHONSAFEPATH" not in os.environ
+
+
+def test_the_pool_leaves_the_env_alone_under_a_parent_with_safe_path(monkeypatch):
+    monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
+    monkeypatch.setattr(sys, "flags", PlainFlags(sys.flags, safe_path=True))
+    with index._spawn_pool(2):
+        assert "PYTHONSAFEPATH" not in os.environ
+
+
+@pytest.mark.parametrize("before", [None, "", "1"])
+@pytest.mark.parametrize("cut", [RuntimeError, KeyboardInterrupt])
+def test_the_pool_puts_back_what_the_env_held_after_an_error(monkeypatch, before, cut):
+    monkeypatch.setattr(sys, "flags", PlainFlags(sys.flags))
+    if before is None:
+        monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
+    else:
+        monkeypatch.setenv("PYTHONSAFEPATH", before)
+    with pytest.raises(cut), index._spawn_pool(2):
+        assert os.environ["PYTHONSAFEPATH"] == "1"
+        raise cut
+    assert os.environ.get("PYTHONSAFEPATH") == before
+
+
+def test_a_read_that_fails_in_the_pool_leaves_the_env_as_it_was(readings, roots, monkeypatch):
+    corpus(roots)
+    monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
+    monkeypatch.setattr(sys, "flags", PlainFlags(sys.flags))
+    seen = []
+
+    def write(*_args):
+        seen.append(os.environ.get("PYTHONSAFEPATH"))
+        raise RuntimeError("a made-up failure")
+
+    monkeypatch.setattr(index, "_write_read", write)
+    with pytest.raises(RuntimeError, match="made-up"):
+        run(readings, rebuild=True, workers=2)
+    assert seen == ["1"]
+    assert "PYTHONSAFEPATH" not in os.environ
+
+
 def test_a_cancelled_pass_keeps_what_it_read(readings, roots):
     corpus(roots)
     asked = []

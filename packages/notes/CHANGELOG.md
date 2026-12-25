@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The push takes its commits from repo's `outgoing`, and says how far it is on a long one.
 - notes' guards file names, in `SETTING_KEYS` beside `GUARDS`, the settings the
   home-paths guard's verdict depends on: `guard.home_paths` and `prefix`.
 - The snapshot spec says what runs it, for repo's Git hooks page: `commits and pushes

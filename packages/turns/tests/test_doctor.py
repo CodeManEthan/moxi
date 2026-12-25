@@ -584,6 +584,34 @@ def test_with_no_guard_on_the_shipped_guards_read_off_with_their_switch(
         assert row.fix == f"moxi config set turns {key} true"
 
 
+def test_the_guards_a_launch_turns_on_read_off_with_no_command_to_turn_them_on(
+        turns_env, registry):
+    from moxi_turns import guards
+
+    rows = guard_rows()
+    for gid in ("turns.run-limit", "turns.tool-list"):
+        row = rows[f"guard {gid}"]
+        shipped = {f"turns.{g.name}": g for g in guards.GUARDS}[gid]
+        assert row.state == "off" and row.fix is None
+        assert row.detail == (f"{shipped.doc.rstrip('.')}; a launch turns it on, in each "
+                              "session it stamps")
+    for name, row in rows.items():
+        if name.startswith("guard turns."):
+            assert "--add" not in (row.fix or ""), row
+    # A guard with a switch keeps its command.
+    assert rows["guard turns.removal"].fix == "moxi config set turns guards.removal true"
+
+
+def test_another_modules_guard_by_its_sessions_function_keeps_its_line_and_fix(
+        turns_env, registry, guard_group):
+    guard_group["entries"] = [GuardEntry("mod", [
+        a_guard("seat", sessions="pkg.mod:seat", doc="Seat guard.")])]
+    row = guard_rows()["guard mod.seat"]
+    assert (row.state, row.detail) == ("off", "Seat guard; it also runs in each session "
+                                              "pkg.mod:seat picks")
+    assert row.fix == "moxi config set turns guards.run --add mod.seat"
+
+
 def test_a_guard_on_names_its_source_and_where_it_runs(turns_env, registry, guard_group,
                                                        harnesses_here):
     guard_group["entries"] = [GuardEntry("mod", [

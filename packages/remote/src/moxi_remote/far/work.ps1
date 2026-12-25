@@ -241,7 +241,7 @@ function Remote-SeenWrite([string]$SeenPath, [string[]]$Rows) {
 }
 
 function Remote-Sweep([string]$WorkRaw, [string]$AgeText, [string]$DryText,
-    [string]$ReportText = '1') {
+    [string]$UvText = '0', [string]$ReportText = '1') {
   $Work = Remote-Guard $WorkRaw $false
   $AgeHours = [int]$AgeText
   $Dry = $DryText -eq '1'
@@ -316,6 +316,134 @@ function Remote-Sweep([string]$WorkRaw, [string]$AgeText, [string]$DryText,
     }
   }
   if (-not $Dry) { Remote-SeenWrite $SeenPath $NewRows.ToArray() }
+  if ($UvText -eq '1') { Remote-UvClear $Work $Dry }
+}
+
+# One line on stdout for what the sweep did with uv's cache: uv, what it did, a detail,
+# separated by tabs.
+function Remote-UvReport([string]$Kind, [string]$Detail) {
+  [Console]::Out.WriteLine("uv`t$Kind`t$Detail")
+}
+
+function Remote-UvFind() {
+  $Found = Get-Command -Name 'uv.exe' -CommandType Application -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+  if ($null -ne $Found) { return $Found.Source }
+  $Local = [IO.Path]::Combine($HOME, '.local', 'bin', 'uv.exe')
+  if ([IO.File]::Exists($Local)) { return $Local }
+  return $null
+}
+
+# uv run with a short wait for its cache lock, so a cache another uv uses fails at once.
+function Remote-UvCall([string]$Uv, [string]$Arguments) {
+  $Info = New-Object Diagnostics.ProcessStartInfo
+  $Info.FileName = $Uv; $Info.Arguments = $Arguments; $Info.UseShellExecute = $false
+  $Info.RedirectStandardInput = $true
+  $Info.RedirectStandardOutput = $true; $Info.RedirectStandardError = $true
+  $Info.StandardOutputEncoding = New-Object Text.UTF8Encoding($false)
+  $Info.StandardErrorEncoding = New-Object Text.UTF8Encoding($false)
+  $Info.EnvironmentVariables['UV_LOCK_TIMEOUT'] = '5'
+  $Process = [Diagnostics.Process]::Start($Info)
+  $Process.StandardInput.Close()
+  $Out = $Process.StandardOutput.ReadToEndAsync()
+  $Err = $Process.StandardError.ReadToEndAsync()
+  $Process.WaitForExit()
+  return @{ Code = $Process.ExitCode; Out = $Out.Result; Err = $Err.Result }
+}
+
+function Remote-UvInUse([string]$Said) {
+  return $Said.Contains('Timeout (') -or $Said.Contains('in-use')
+}
+
+function Remote-UvLast([string]$Said) {
+  $Lines = @($Said.Split([char[]]"`r`n", [StringSplitOptions]::RemoveEmptyEntries))
+  if ($Lines.Count -eq 0) { return '-' }
+  return $Lines[$Lines.Count - 1].Replace("`t", ' ')
+}
+
+# The marked folders in $Work a run may still use: one whose marker names no process, or
+# names one that still runs or that Windows won't say has ended.
+function Remote-RunsLive([string]$Work) {
+  $Live = New-Object System.Collections.Generic.List[string]
+  foreach ($Child in [IO.Directory]::EnumerateDirectories($Work)) {
+    if (Remote-IsReparse $Child) { continue }
+    $Marker = Join-Path $Child 'moxi-work.marker'
+    if (-not (Remote-IsMarker $Marker)) { continue }
+    $IdText = Remote-MarkerValue $Marker 'pid'
+    $Started = Remote-MarkerValue $Marker 'started'
+    $Ended = $false
+    $Id = 0
+    if ($IdText -match '^[0-9]+$' -and [int]::TryParse($IdText, [ref]$Id) -and $Started) {
+      try {
+        $Process = [Diagnostics.Process]::GetProcessById($Id)
+        $Ended = $Process.StartTime.ToUniversalTime().ToString('o') -ne $Started
+      } catch [ArgumentException] { $Ended = $true } catch { $Ended = $false }
+    }
+    if (-not $Ended) { $Live.Add([IO.Path]::GetFileName($Child)) }
+  }
+  return ,$Live.ToArray()
+}
+
+# What runs leave in uv's cache: each editable build under sdists-v*\editable of the
+# folder `uv cache dir` names, then what `uv cache prune` finds unused. Nothing else in
+# the cache is touched by hand, no reparse point is followed, and nothing is done while a
+# run's folder in $Work is live or another uv holds the cache. Builds that appear after
+# the list is read are left.
+function Remote-UvClear([string]$Work, [bool]$Dry) {
+  $Uv = Remote-UvFind
+  if ($null -eq $Uv) { Remote-UvReport 'no-uv' '-'; return }
+  $Said = Remote-UvCall $Uv 'cache dir'
+  $Cache = ([string]$Said.Out).Trim()
+  if ($Said.Code -ne 0 -or -not $Cache -or -not [IO.Path]::IsPathRooted($Cache)) {
+    Remote-UvReport 'other' '-'; return
+  }
+  if (Remote-IsReparse $Cache) { Remote-UvReport 'link' $Cache; return }
+  if (-not [IO.Directory]::Exists($Cache)) { Remote-UvReport 'other' $Cache; return }
+  $Entries = New-Object System.Collections.Generic.List[string]
+  $Made = $false
+  foreach ($Sdists in [IO.Directory]::EnumerateDirectories($Cache, 'sdists-v*')) {
+    if ([IO.Path]::GetFileName($Sdists) -notmatch '^sdists-v[0-9]+$') { continue }
+    if (Remote-IsReparse $Sdists) { continue }
+    $Editable = Join-Path $Sdists 'editable'
+    if (-not [IO.Directory]::Exists($Editable) -or (Remote-IsReparse $Editable)) { continue }
+    $Made = $true
+    foreach ($Entry in [IO.Directory]::EnumerateDirectories($Editable)) {
+      if ([IO.Path]::GetFileName($Entry) -notmatch '^[A-Za-z0-9_-]+$') { continue }
+      if (-not (Remote-IsReparse $Entry)) { $Entries.Add($Entry) }
+    }
+  }
+  if (-not $Made) { Remote-UvReport 'other' $Cache; return }
+  $Live = Remote-RunsLive $Work
+  if ($Live.Count -gt 0) { Remote-UvReport 'live' ($Live -join ' '); return }
+  if ($Dry) { Remote-UvReport 'would-clear' ([string]$Entries.Count); return }
+  # A clean of no package takes the cache's lock and changes nothing: it fails while
+  # another uv uses the cache.
+  $Said = Remote-UvCall $Uv 'cache clean moxi-remote-lock-probe'
+  if ($Said.Code -ne 0) {
+    $Text = [string]$Said.Out + [string]$Said.Err
+    if (Remote-UvInUse $Text) { Remote-UvReport 'in-use' '0' }
+    else { Remote-UvReport 'failed' (Remote-UvLast $Text) }
+    return
+  }
+  $Before = Remote-FreeBytes $Cache
+  $Removed = 0
+  foreach ($Entry in $Entries) {
+    if (-not [IO.Directory]::Exists($Entry) -or (Remote-IsReparse $Entry)) { continue }
+    try { Remote-RemoveNode $Entry; $Removed++ } catch {}
+  }
+  $Said = Remote-UvCall $Uv 'cache prune'
+  if ($Said.Code -ne 0) {
+    $Text = [string]$Said.Out + [string]$Said.Err
+    if (Remote-UvInUse $Text) { Remote-UvReport 'in-use' ([string]$Removed) }
+    else { Remote-UvReport 'failed' (Remote-UvLast $Text) }
+    return
+  }
+  $After = Remote-FreeBytes $Cache
+  $Freed = '-'
+  if ($null -ne $Before -and $null -ne $After) {
+    if ($After -gt $Before) { $Freed = [string]($After - $Before) } else { $Freed = '0' }
+  }
+  Remote-UvReport 'cleared' ("$Removed $Freed")
 }
 
 # The near side ships each tree name part that is not ASCII under an ASCII stand-in, since
@@ -345,10 +473,33 @@ function Remote-Rename([string]$Tree, [string]$NamesText) {
   }
 }
 
+# The bytes free to this account on the drive that holds $Path, or $null when Windows
+# can't say (a share's path has no drive letter).
+function Remote-FreeBytes([string]$Path) {
+  try {
+    $Drive = New-Object IO.DriveInfo([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Path)))
+    return [int64]$Drive.AvailableFreeSpace
+  } catch { return $null }
+}
+
+# The run stops when the work directory's volume has less free than the shipped tree and
+# $FloorText bytes more. Windows' tar reads the tree from stdin, so the tree is on the
+# disk once. A volume whose free space can't be read passes, and a floor of 0 reads nothing.
+function Remote-Room([string]$Work, [string]$TarBytes, [string]$FloorText) {
+  $Floor = [int64]$FloorText
+  if ($Floor -le 0) { return }
+  $Free = Remote-FreeBytes $Work
+  if ($null -eq $Free) { return }
+  $Needed = [int64]$TarBytes + $Floor
+  if ($Free -lt $Needed) { Remote-Fail "too little free space: free=$Free needed=$Needed" }
+}
+
 function Remote-Prepare([string]$WorkRaw, [string]$Job, [string]$FromName,
-    [string]$AgeHours, [string]$TarBytes, [string]$SilenceText, [string]$NamesText = '') {
+    [string]$AgeHours, [string]$TarBytes, [string]$SilenceText, [string]$MinFreeText,
+    [string]$NamesText = '') {
   $Work = Remote-Guard $WorkRaw $true
-  Remote-Sweep $Work $AgeHours '0' '0'
+  Remote-Sweep $Work $AgeHours '0' '0' '0'
+  Remote-Room $Work $TarBytes $MinFreeText
   do {
     $RunDir = Join-Path $Work ($Job + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
   } while ([IO.Directory]::Exists($RunDir) -or [IO.File]::Exists($RunDir))

@@ -317,12 +317,15 @@ pending, and a rollout or row comms does not recognise.
 
 ## A launch binds before its harness starts
 
-The Claude, Codex and OpenCode wrappers start no harness under a name they don't hold. Each forks
-its session's adapter, which binds the name with the daemon and listens on the claim
-socket, and waits for the adapter's word before it starts `claude` or turns' hosted
-session. All wait at most 15 seconds. After 2 seconds with no word the wrapper prints one line,
+The Claude, Codex, OpenCode and Pi wrappers start no harness under a name they don't
+hold. Each forks its session's adapter, which binds the name with the daemon and listens
+on the claim socket, and waits for the adapter's word before it starts `claude`, `pi` or
+turns' hosted session. A name a live session holds ends the launch there: the wrapper
+prints `<name> was not launched: <name> is already bound ...` with the adapter's log and
+exits 3, and the adapter doesn't wait for the name. All wait at most 15 seconds. After 2
+seconds with no word the wrapper prints one line,
 `moxi-comms-claude: waiting for the comms daemon to bind <name> (up to 15s)` (or
-`moxi-comms-codex: ...` or `moxi-comms-opencode: ...`). A bind the daemon doesn't answer in the 15 seconds ends the
+`moxi-comms-codex: ...`, `moxi-comms-opencode: ...` or `moxi-comms-pi: ...`). A bind the daemon doesn't answer in the 15 seconds ends the
 launch: the wrapper prints `<name> was not launched: the comms daemon did not answer in
 15s; try again, or run moxi comms doctor` with the adapter's log, exits 75, and the
 harness never starts. No wrapper starts its harness anyway once the wait runs out.

@@ -203,8 +203,8 @@ def test_setup_notes_and_hook_start_through_the_watch_parser(monkeypatch, tmp_pa
         lambda env=None, starter="script": starters.append(starter) or 0)
 
     def popen(argv, **kwargs):
-        assert argv[1:5] == ["-m", "moxi", "cloud", "watch"]
-        assert cli.main(argv[4:]) == 0
+        assert argv[1:6] == ["-P", "-m", "moxi", "cloud", "watch"]
+        assert cli.main(argv[5:]) == 0
         return types.SimpleNamespace()
 
     monkeypatch.setattr(watch.subprocess, "Popen", popen)

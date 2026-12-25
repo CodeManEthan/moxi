@@ -15,7 +15,9 @@ without asking. Rows of another system, or with no supervisor here, have no unit
 and don't hold it up. It then removes each adopted Linux timer's row as `remove` does,
 so the timer runs as it did before it was adopted, and refuses on one it can't finish.
 Every row it names can be removed. Other adopted rows are left: their units were never
-services' to change.
+services' to change. Last it ends every timer's pause, of every module, and prints each
+one it ended: without services no command could end a kept pause, and the gate would
+skip those timers' runs for good.
 """
 
 from __future__ import annotations
@@ -74,6 +76,27 @@ def teardown() -> None:
                 + ("; ".join(outcome.lines[-1:]) or "see above")
                 + (f"; fix it, then run `{outcome.fix}` and uninstall again"
                    if outcome.fix else ""))
+    for line in end_pauses():
+        print(line)
 
 
-__all__ = ["setup", "teardown"]
+def end_pauses() -> list[str]:
+    """End every entry of every timer's pause record, emptying one that can't be read;
+    a line for each timer, naming whose pauses ended."""
+    out = []
+    for record in units.pause_records():
+        ident = f"{record.module}/{record.name}"
+        try:
+            removed = units.end_all_pauses(record.module, record.name, force=True)
+        except units.PauseUnreadable as exc:
+            out.append(f"{ident}: its pause record couldn't be emptied: {exc.text}")
+            continue
+        if record.entries is None:
+            out.append(f"{ident}: its pause record couldn't be read, and is emptied")
+        elif removed:
+            who = ", ".join(sorted({e["by"].get("name") or "nobody named" for e in removed}))
+            out.append(f"{ident}: its pause is ended (made by {who})")
+    return out
+
+
+__all__ = ["end_pauses", "setup", "teardown"]

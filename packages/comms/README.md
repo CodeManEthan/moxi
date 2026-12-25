@@ -82,6 +82,18 @@ part of comms works:
   people log in to, keep the daemon running or set `[mcp] enabled = false` (see
   [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.3/packages/comms/docs/security.md)).
 
+comms is not on PyPI yet, so until its first release `moxi install comms` refuses it.
+Today, install the core and comms from the repository's main branch:
+
+```sh
+uv tool install "moxi @ git+https://github.com/CodeManEthan/moxi@main#subdirectory=packages/moxi"
+moxi install comms --from "moxi-comms @ git+https://github.com/CodeManEthan/moxi@main#subdirectory=packages/comms" --from "moxi-turns @ git+https://github.com/CodeManEthan/moxi@main#subdirectory=packages/turns"
+moxi comms doctor
+```
+
+Once comms is released, the plain commands work as written, and the rest of this README
+uses them:
+
 ```sh
 uv tool install moxi
 moxi install comms
@@ -144,7 +156,9 @@ moxi comms claude --name reviewer
 (it binds the name before `claude` starts, and its log is under comms' state directory)
 and starts `claude`; everything after `--` goes to `claude` unchanged. A name another
 session holds, or one a module reserved, is refused before `claude` starts: the wrapper
-prints why and exits 3. With the daemon not running it starts nothing and exits 75, so
+prints why and exits 3. The Codex, OpenCode, ACP, terminal and Pi wrappers refuse it the
+same way, with the same words and exit code, before their harness starts. With the daemon
+not running `moxi comms claude` starts nothing and exits 75, so
 try again once the daemon is up. A bind the daemon doesn't answer in 15 seconds also ends
 the launch with 75, before `claude` starts, and the Codex wrapper does the same. The
 launch names its session id to `claude`: the one after `--` (`--session-id <uuid>`, or `--resume <uuid>`
@@ -800,6 +814,11 @@ with.
 urgent messages first in their answers. Each says why it came first, how old it is and
 whether it may repeat because an earlier answer was cut before the connector wrote it.
 `agents` takes no mail, but says how many late replies and urgent messages wait.
+
+In the text of an answer, each message is a heading line (`From planner@proj-a, 5
+minutes ago, msg 412:`), its text indented two spaces line by line, and one closing
+line, `End of msg 412.`, back at the left margin. Only lines at the margin are comms'
+own. The structured value keeps each message's text as it was written.
 
 `check_messages` reads the remaining unread mail newest first by default. Set `order` to
 `oldest` for the earlier order. Its answer gives each message's age, the page's age

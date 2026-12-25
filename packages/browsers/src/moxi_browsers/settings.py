@@ -225,6 +225,22 @@ def extra_arg_problem(arg: str) -> str | None:
     return None
 
 
+def agent_listed(profile: Profile, comms: str) -> bool:
+    """Whether `profile`'s `agents` list lets the agent whose session holds the comms
+    name `comms` open it. An empty list lets any agent. Otherwise one entry must name
+    `comms` as comms writes a name: `name` for a global one (`name@global` names it
+    too), `name@scope` for a project's. `comms` "" (no name proven) matches nothing."""
+    if not profile.agents:
+        return True
+    return bool(comms) and any(_comms_identity(one) == comms for one in profile.agents)
+
+
+def _comms_identity(entry: str) -> str:
+    """An `agents` entry as comms writes the name it names: a global one bare."""
+    name, sep, scope = entry.strip().partition("@")
+    return name if not sep or scope == "global" else f"{name}@{scope}"
+
+
 def password_store_problem(profile: Profile, *, signed_in: bool) -> str | None:
     """Why `profile`'s `extra_args` can't open its store, or None: a `--password-store`
     other than the profile's own `password_store`, or `basic` for a store an account is
@@ -497,6 +513,7 @@ __all__ = [
     "Profile",
     "REFUSED_SWITCHES",
     "SCHEMA_FILE",
+    "agent_listed",
     "check_profile",
     "check_text",
     "extra_arg_problem",

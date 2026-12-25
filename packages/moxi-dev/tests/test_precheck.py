@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from moxi import proc
-from moxi_dev import cap, check, durations, passes, precheck, scope, testing
+from moxi_dev import cap, check, durations, gitcalls, passes, precheck, scope, testing
 from test_check import (  # noqa: F401 -- the repo fixture
     LOG, Runs, commit_file, git, program, released_since, repo, run_check)
 
@@ -146,6 +146,32 @@ def test_a_cut_shard_that_cannot_split_and_an_unsplittable_cut_run_detached(repo
     given[0]["entry"].update(ok=False, cut=True)
     planned = precheck.plan(repo, "main", given)
     assert planned.owed[0] == precheck.Part("static:tags", "static", detached=True)
+
+
+@pytest.mark.parametrize("entry", [{"ok": True}, {"ok": False},
+                                   {"ok": False, "cut": True}])
+def test_a_recorded_part_for_a_step_the_check_has_not_still_reads_and_is_not_owed(
+        repo, capsys, entry):
+    assert "renames" not in check.STATIC_STEPS
+    given = handed(repo)
+    given.append(part(repo, "static:renames", {"kind": "static", "step": "renames", **entry}))
+    assert precheck.plan(repo, "main", given).owed == ()
+    assert precheck.show(repo, "main", given, json_output=True) == 0
+    assert json.loads(capsys.readouterr().out)["passed"] is True
+    owing = [one for one in given if one["part"] != "static:tags"]
+    with pytest.raises(precheck.PrecheckError, match="does not owe"):
+        precheck.run(repo, "main", owing, "static:renames", bound_s=None,
+                     json_output=False)
+
+
+def test_a_plan_with_a_step_the_record_has_no_part_for_owes_that_step(repo, monkeypatch):
+    """A record made by this plan, read by a plan whose step list holds one more step:
+    that step is owed, and the record's own parts still read as passed."""
+    given = handed(repo)
+    monkeypatch.setattr(check, "STATIC_STEPS", (*check.STATIC_STEPS[:4], "renames",
+                                                *check.STATIC_STEPS[4:]))
+    assert precheck.plan(repo, "main", given).owed == (
+        precheck.Part("static:renames", "static"),)
 
 
 # --- show ------------------------------------------------------------------------------
@@ -354,6 +380,35 @@ def test_wait_refuses_a_part_that_wrote_nothing_or_whose_tip_moved(repo):
     precheck._write_json(precheck._result_path(repo, "static:tags"), {**body, "moved": True})
     with pytest.raises(precheck.PrecheckError, match="tip or worktree changed"):
         precheck._wait(repo, "main", [], bound_s=10, json_output=True)
+
+
+def test_a_detached_part_whose_tree_git_gave_no_answer_for_is_not_said_to_have_moved(
+        repo, monkeypatch):
+    start_detached(repo, "static:tags", "started", ended_holder())
+    write_result(repo, "static:tags", "started")
+    context = repo / "context.json"
+    precheck._write_json(context, {
+        "root": str(repo), "tip": identity(repo)[0], "base": identity(repo)[1], "run": "started",
+        "part": dataclasses.asdict(precheck.Part("static:tags", "static", "tags"))})
+    monkeypatch.setattr(precheck, "_run_capped", fake_part())
+    with monkeypatch.context() as patch:
+        patch.setattr(gitcalls, "TIMEOUT_S", 0)
+        precheck._detached(context)
+    context.unlink()
+    precheck._active_path(repo).unlink()
+    with pytest.raises(precheck.PrecheckError, match="isn't known .*gave no answer in 0 s"):
+        precheck._wait(repo, "main", [], bound_s=10, json_output=True)
+
+
+def test_show_json_tells_a_git_without_an_answer_from_a_wrong_place(repo, monkeypatch, capsys):
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(gitcalls, "TIMEOUT_S", 0)
+    assert precheck.main(["show", "--json"]) == 2
+    body = json.loads(capsys.readouterr().out)
+    assert "git gave no answer in 0 seconds" in body["why"]
+    assert "not in a git checkout" not in body["why"] and body["fix"] == precheck.FIX_AGAIN
+    with pytest.raises(check.GitError):
+        precheck._base(repo, "main")
 
 
 def test_a_hand_run_after_a_detached_part_ended_is_what_wait_prints(repo, monkeypatch,

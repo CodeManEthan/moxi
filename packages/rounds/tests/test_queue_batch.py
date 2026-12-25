@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from moxi import times as moxi_times
@@ -854,6 +855,44 @@ def test_a_push_refusal_naming_no_member_is_tried_again_then_pauses_the_queue(
     assert queue().member(ROUND, "B1").state == queue_file.QUEUED
     lander_pass()
     assert queue().running() is None
+
+
+def test_a_pause_quotes_the_refusal(repo, ready, fake, lander_pass):
+    ready()
+    fake.refusal = ("checking 1,200 commits for origin\nchecked 200 of 1,200 commits\n"
+                    "repo: a made-up gate refused the push")
+    lander_pass()
+    lander_pass()
+    assert queue().paused.endswith("refused twice: repo: a made-up gate refused the push")
+
+
+def test_a_push_past_its_limit_gives_the_command(git_repo, tmp_path, monkeypatch):
+    bare = tmp_path / "remote.git"
+    git_repo.git("init", "-q", "--bare", str(bare))
+    git_repo.git("remote", "add", "origin", str(bare))
+    slow = tmp_path / "slow"
+    slow.touch()
+    hook = Path(git_repo.git("rev-parse", "--path-format=absolute", "--git-common-dir"))
+    (hook / "hooks").mkdir(exist_ok=True)
+    (hook / "hooks" / "pre-push").write_text(
+        f"#!/bin/sh\n[ -f {shlex.quote(slow.as_posix())} ] && sleep 30\nexit 0\n")
+    (hook / "hooks" / "pre-push").chmod(0o755)
+    monkeypatch.setattr(queue_ci, "PUSH_TIMEOUT_S", 2)
+    found = SimpleNamespace(remote="origin")
+    commit = git_repo.rev("main")
+
+    said = queue_ci.QueueCi(found, local_log=tmp_path / "local.log").push(
+        git_repo.root, commit, "ci/main")
+
+    assert said.ran_out and len(said.said.splitlines()) == 1
+    lead, _, command = said.said.partition(
+        "; push it once by hand, which has no time limit: ")
+    assert lead.endswith("gave no answer in 2 seconds")
+    assert command == (f"git -C {checking._pasted(str(git_repo.root))} push origin "
+                       f"+{commit}:refs/heads/ci/main")
+    slow.unlink()
+    assert subprocess.run(command, shell=True, check=False).returncode == 0
+    assert git_repo.git("--git-dir", str(bare), "rev-parse", "refs/heads/ci/main") == commit
 
 
 # -- the landing re-read -----------------------------------------------------------------
@@ -3918,6 +3957,9 @@ def test_a_released_hold_counts_as_a_hunt_and_lands_without_waiting_for_beside_t
     assert len(released) == holds
     assert {queue().trees().root(one).id for one in released} == {root.id}
     assert [one.id for one in queue().trees().hunts()] == [root.id, beside_id]
+    # A merge made again within a second is the same commit, still red in the fake's words.
+    for one in released:
+        fake.words[str(one.candidate)] = ci.PENDING
 
     fake.words[str(queue().batch(second_beside).candidate)] = ci.RED
     fake.failed_at[str(queue().batch(second_beside).candidate)] = [

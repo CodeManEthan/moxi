@@ -20,14 +20,21 @@ A pass looks after one kind, K. It has two locks in directories' runtime directo
 2. With `--settle` (a pass a session event started) it holds the wait lock `SETTLE_S`
    seconds first, so every turn that ends in that minute finds it held and starts nothing.
 3. It takes the run lock, waiting as long as it takes, then lets go of the wait lock.
-4. It reads K's settings again and walks the root, recording the size in K's state file.
+4. It reads K's settings again and walks the root, recording the size in K's state file
+   (not when that file can't be read: a pass writes nothing over it).
 5. It runs no command when K has none or is backed up elsewhere, when the root doesn't
    exist, when the walk matches the last taken state (same root, same command, under 24
    hours old), or when the last attempt failed less than `backup_retry_minutes` ago.
-   It refuses to run when the root is the root of the last taken state but no longer
-   holds the marker that state recorded: an unmounted disk can leave an empty folder in
-   its place, and a sync command run there would empty the destination. That records a
-   failure, and `moxi directories backup K` (which writes a new marker) is the way past.
+   It runs the command only on a root known to be the folder the last taken state was
+   of (`unproven`): a backup command can be a sync that deletes at the destination, and
+   run on an empty or new folder it would leave the destination as bare. So:
+   - a root that is the root of the last taken state but no longer holds the marker that
+     state recorded (an unmounted disk can leave an empty folder in its place) is
+     refused: that records a failure, with the fix `marker_fix` gives;
+   - with no taken state, a taken state of another root, or a state file that can't be
+     read, it runs nothing and records that as `asked` in K's state (not over a file
+     that can't be read). That is no failure: there is no retry and no doctor record,
+     and doctor's backup row asks for one `moxi directories backup K` by hand.
 6. Otherwise it empties K's log, `backup-<K>.log` in directories' state directory, and
    runs the command through `moxi.proc.run` with no shell, in that directory, with
    `backup_timeout_minutes` as its deadline. `{root}` and `{name}` are replaced in each
@@ -43,6 +50,13 @@ A pass looks after one kind, K. It has two locks in directories' runtime directo
 With no KIND, `moxi-directories-backup` starts one detached pass per kind that wants one
 (enabled, and a command it runs or a cap above 0) and returns. `fire` is the trigger for
 turns' `turn` and `gone` events; `by_hand` is what `moxi directories backup KIND` runs.
+
+A run by hand on a root `unproven` names, or with a state file that can't be read, first
+gives a `NewRoot`: the folder, its files and bytes, the last backup's root and file count
+when they are known, and that a command that deletes at the destination leaves only
+these files there. It goes on only when its caller's `on_new_root` says yes; then it
+writes a fresh state file over one that can't be read, writes a new marker into a root
+that lacks the recorded one, and runs the command.
 """
 
 from __future__ import annotations
@@ -52,7 +66,7 @@ import os
 import stat as stat_mode
 import subprocess
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -67,6 +81,14 @@ SETTLE_S = 60.0
 STALE_S = 24 * 3600.0
 #: How many more times a pass runs a failing command.
 RETRIES = 2
+#: The flag of `moxi directories backup KIND` that backs up a root `unproven` names as it
+#: is, with no question.
+NEW_ROOT_FLAG = "--new-root"
+#: `unproven`'s reasons, and a state file that can't be read.
+NO_RECORD = "no-record"
+OTHER_ROOT = "other-root"
+MARKER_GONE = "marker-gone"
+UNREADABLE = "unreadable"
 #: Whether a walk takes the change time into the fingerprint.
 _CHANGE_TIME = os.name != "nt"
 #: The bit of a Windows reparse tag that marks a name surrogate, a reparse point that
@@ -194,9 +216,10 @@ def wait_lock_held(name: str) -> bool:
 
 @dataclass(frozen=True)
 class Outcome:
-    """What one go-round did: `state` is `taken`, `failed`, `refused` (the root is not the
-    folder last taken), `blocked` (the kind is held, or its command names an archive) or
-    `skipped`, with a sentence."""
+    """What one go-round did: `state` is `taken`, `failed`, `refused` (the root lacks the
+    marker of the folder last taken), `asked` (the root is not known to be the folder
+    last taken, and no word was given to back it up as it is), `blocked` (the kind is
+    held, or its command names an archive) or `skipped`, with a sentence."""
 
     state: str
     detail: str
@@ -270,6 +293,122 @@ def marker_refusal(kind) -> str:
             "is not run")
 
 
+def new_root_fix(kind) -> str:
+    """The words for backing up kind `kind`'s root as it is: what the flag does, then the
+    command."""
+    return ("back it up as it is now, so that a command that deletes at the destination "
+            "(such as rclone sync) leaves only its files there: moxi directories backup "
+            f"{kind.name} {NEW_ROOT_FLAG}")
+
+
+def marker_fix(kind) -> str:
+    """The fix for a root missing its marker, the refusal's and doctor's alike."""
+    return f"mount the disk that holds the root; if this folder is the root now, " \
+           f"{new_root_fix(kind)}"
+
+
+def unproven(held: Mapping, kind) -> str | None:
+    """Why kind `kind`'s root is not known to be the folder its last taken state in
+    `held` was of, or None when it is: `NO_RECORD` (no taken state), `OTHER_ROOT` (the
+    state was of another root) or `MARKER_GONE` (`marker_gone`). A taken state of this
+    root that recorded no marker (one Moxi could not write there) counts as known."""
+    taken = held.get("taken")
+    if not isinstance(taken, dict):
+        return NO_RECORD
+    if taken.get("root") != str(kind.root):
+        return OTHER_ROOT
+    if marker_gone(held, kind):
+        return MARKER_GONE
+    return None
+
+
+def _asked_detail(kind, held: Mapping, reason: str,
+                  unreadable: state.Unreadable | None = None) -> str:
+    """The sentence of an automatic pass that ran nothing for `reason`."""
+    if unreadable is not None:
+        why = f"the state file {unreadable.path} can't be read ({unreadable.why})"
+    elif reason == OTHER_ROOT:
+        why = (f"the root is now {kind.root}, and the last backup that worked was of "
+               f"{held['taken'].get('root')}")
+    else:
+        why = f"no backup of {kind.root} that worked is recorded on this machine"
+    return (f"{why}, so passes run nothing until one moxi directories backup {kind.name} "
+            "by hand")
+
+
+@dataclass(frozen=True)
+class NewRoot:
+    """What a run by hand says before it backs up a root not known to be the folder last
+    taken: `reason` (one of `unproven`'s, or `UNREADABLE`), `root` (the folder), `lines`
+    (the words, said before the run goes on or stops) and `stop` (the sentence when no
+    word is given)."""
+
+    reason: str
+    root: str
+    lines: tuple[str, ...]
+    stop: str
+
+
+def _count(number: int, word: str) -> str:
+    return f"{number} {word}{'' if number == 1 else 's'}"
+
+
+def new_root_notice(kind, found: Walk, held: Mapping,
+                    unreadable: state.Unreadable | None = None) -> NewRoot | None:
+    """The `NewRoot` for a run by hand of kind `kind`, whose root walked as `found`, with
+    state `held` or a state file that can't be read; None when the root is known."""
+    reason = UNREADABLE if unreadable is not None else unproven(held, kind)
+    if reason is None:
+        return None
+    taken = held.get("taken") if isinstance(held.get("taken"), dict) else None
+    if reason == UNREADABLE:
+        head = (f"the state file {unreadable.path} can't be read ({unreadable.why}), so "
+                "the last backup is not known; going on writes a fresh state file")
+    elif reason == MARKER_GONE:
+        head = (f"the root lacks the marker file {state.MARKER} the folder last backed up "
+                "held (a disk not mounted?)")
+    elif reason == OTHER_ROOT:
+        head = "the root has changed since the last backup that worked"
+    else:
+        head = "no backup that worked is recorded on this machine"
+    lines = [f"{kind.name}: {head}", f"  the folder: {kind.root}"]
+    if found.files == 0:
+        lines.append("  it is empty: it holds no files")
+    else:
+        lines.append(f"  it holds {_count(found.files, 'file')}, "
+                     f"{_count(found.size_bytes, 'byte')}")
+    if taken is not None and isinstance(taken.get("root"), str):
+        last = f"  the last backup that worked was of {taken['root']}"
+        files = taken.get("files")
+        if isinstance(files, int) and not isinstance(files, bool):
+            last += f", {_count(files, 'file')}"
+        lines.append(last)
+    elif reason == UNREADABLE:
+        lines.append("  the last backup that worked is not known")
+    else:
+        lines.append("  the last backup that worked: none recorded here")
+    warning = ("  a command that deletes at the destination, such as rclone sync, leaves "
+               "only these files there")
+    if found.files == 0:
+        warning += ": it leaves the destination empty"
+    lines.append(warning)
+    if reason == MARKER_GONE:
+        stop = f"{marker_refusal(kind)}; {marker_fix(kind)}"
+    else:
+        stop = (f"the command is not run: {head}; to back up {kind.root} as it is, give "
+                f"{NEW_ROOT_FLAG}: moxi directories backup {kind.name} {NEW_ROOT_FLAG}")
+    return NewRoot(reason, str(kind.root), tuple(lines), stop)
+
+
+def _held(name: str) -> tuple[dict, state.Unreadable | None]:
+    """Kind `name`'s state, and the `Unreadable` of a state file that can't be read (then
+    the state is `{}`)."""
+    try:
+        return state.read(name, strict=True), None
+    except state.Unreadable as exc:
+        return {}, exc
+
+
 def _retry_waiting(held: Mapping, kind, now: float) -> bool:
     failed = held.get("failed")
     if not isinstance(failed, dict):
@@ -280,8 +419,9 @@ def _retry_waiting(held: Mapping, kind, now: float) -> bool:
 
 def go_round(kind, *, automatic: bool, retry_wait: bool = True) -> Outcome:
     """Steps 4 to 7 once for kind `kind`. `automatic` is a pass's go-round; without it (by
-    hand) the walk, the retry wait and the marker don't stop the run. `retry_wait` is
-    false on a pass's own retries.
+    hand) the walk, the retry wait and the root's check don't stop the run, and a state
+    file that can't be read is replaced by a fresh one: `by_hand` asks first.
+    `retry_wait` is false on a pass's own retries.
 
     A held kind or a command that names an archive returns before the walk. An automatic
     pass records that as skipped; a pass by hand records it as blocked."""
@@ -292,7 +432,8 @@ def go_round(kind, *, automatic: bool, retry_wait: bool = True) -> Outcome:
         return blocked
     now = _now()
     found = walk(kind.root)
-    if found is not None:
+    held, unreadable = _held(kind.name)
+    if found is not None and unreadable is None:
         _measured(kind, found, now)
     if kind.backed_up_elsewhere:
         return Outcome("skipped", "backed up elsewhere")
@@ -301,17 +442,26 @@ def go_round(kind, *, automatic: bool, retry_wait: bool = True) -> Outcome:
     if found is None:
         return Outcome("skipped", f"the root {kind.root} doesn't exist yet: nothing to "
                                   "back up")
-    held = state.read(kind.name)
     if automatic:
+        if unreadable is not None:
+            return Outcome("asked", _asked_detail(kind, held, UNREADABLE, unreadable))
         if unchanged(held, kind, found, now):
             return Outcome("skipped", "nothing changed since the last backup")
         if retry_wait and _retry_waiting(held, kind, now):
             return Outcome("skipped", "the last attempt failed under "
                                       f"{kind.backup_retry_minutes} minutes ago")
-        if marker_gone(held, kind):
+        why = unproven(held, kind)
+        if why == MARKER_GONE:
             reason = marker_refusal(kind)
-            _failed(kind.name, reason, now)
+            _failed(kind.name, reason, now, fix=marker_fix(kind))
             return Outcome("refused", reason)
+        if why is not None:
+            detail = _asked_detail(kind, held, why)
+            _asked(kind, detail, now)
+            return Outcome("asked", detail)
+    elif unreadable is not None:
+        state.write_fresh(kind.name)
+        _measured(kind, found, now)
     marker = state.read_marker(kind.root)
     if marker is None or (not automatic and marker_gone(held, kind)):
         try:
@@ -323,6 +473,7 @@ def go_round(kind, *, automatic: bool, retry_wait: bool = True) -> Outcome:
     if ok:
         def take(held: dict) -> dict:
             held.pop("failed", None)
+            held.pop("asked", None)
             held["taken"] = {"at": now, "root": str(kind.root),
                              "fingerprint": found.fingerprint, "files": found.files,
                              "bytes": found.size_bytes, "command": list(kind.backup),
@@ -352,12 +503,26 @@ def _measured(kind, found: Walk, now: float) -> None:
         state.note_seen(kind.name, kind.root)
 
 
-def _failed(name: str, reason: str, now: float) -> None:
+def _failed(name: str, reason: str, now: float, *, fix: str | None = None) -> None:
+    """Record a failed attempt in kind `name`'s state (not over a file that can't be
+    read) and as its doctor record, with `fix` (default: a run by hand)."""
     import moxi.doctor
 
-    state.change(name, lambda held: {**held, "failed": {"at": now, "reason": reason}})
+    try:
+        state.change(name, lambda held: {**held, "failed": {"at": now, "reason": reason}})
+    except state.Unreadable:
+        pass
     moxi.doctor.record(MODULE, f"directory kind {name}: the backup failed: {reason}",
-                       key=f"backup.{name}", fix=f"moxi directories backup {name}")
+                       key=f"backup.{name}", fix=fix or f"moxi directories backup {name}")
+
+
+def _asked(kind, detail: str, now: float) -> None:
+    """Record in kind `kind`'s state that a pass ran nothing until a run by hand."""
+    entry = {"at": now, "root": str(kind.root), "reason": detail}
+    try:
+        state.change(kind.name, lambda held: {**held, "asked": entry})
+    except state.Unreadable:
+        pass
 
 
 def _run(kind) -> tuple[bool, str]:
@@ -499,10 +664,16 @@ def fire(event) -> None:
 
 # -- by hand -----------------------------------------------------------------------------
 
-def by_hand(name: str) -> Outcome:
+def by_hand(name: str, *, on_new_root: Callable[[NewRoot], bool] | None = None
+            ) -> Outcome:
     """`moxi directories backup KIND`: steps 4, 6 and 7 once, with the run lock tried
     without waiting. Raises `ValueError` for a kind there is none of or turned off, and
-    `moxi.files.LockTimeout` when a pass holds the run lock."""
+    `moxi.files.LockTimeout` when a pass holds the run lock.
+
+    On a root that is not known to be the folder last taken (`new_root_notice`), the
+    `NewRoot` goes to `on_new_root` first, under the run lock; the run goes on only when
+    it answers yes. With no `on_new_root`, or a no, nothing runs and the outcome is
+    `asked`, with the notice's `stop`."""
     from moxi import files
 
     from . import kinds
@@ -524,6 +695,12 @@ def by_hand(name: str) -> Outcome:
     if not kind.backup:
         return Outcome("skipped", f"{name} has no backup command (kinds.{name}.backup)")
     with files.lock(run_lock(name), timeout_s=0):
+        found = walk(kind.root)
+        if found is not None:
+            held, unreadable = _held(name)
+            notice = new_root_notice(kind, found, held, unreadable)
+            if notice is not None and (on_new_root is None or not on_new_root(notice)):
+                return Outcome("asked", notice.stop)
         return go_round(kind, automatic=False)
 
 
@@ -545,7 +722,9 @@ def main(argv=None) -> int:
     return run_pass(args.kind, settle=args.settle)
 
 
-__all__ = ["SCRIPT", "SETTLE_S", "STALE_S", "RETRIES", "Walk", "Outcome", "walk",
+__all__ = ["SCRIPT", "SETTLE_S", "STALE_S", "RETRIES", "NEW_ROOT_FLAG", "NO_RECORD",
+           "OTHER_ROOT", "MARKER_GONE", "UNREADABLE", "Walk", "Outcome", "NewRoot", "walk",
            "wait_lock", "run_lock", "wait_lock_held", "current", "command", "pass_block",
-           "unchanged", "marker_gone", "marker_refusal", "go_round", "run_pass",
-           "start_all", "fire", "by_hand", "main"]
+           "unchanged", "marker_gone", "marker_refusal", "new_root_fix", "marker_fix",
+           "unproven", "new_root_notice", "go_round", "run_pass", "start_all", "fire",
+           "by_hand", "main"]

@@ -72,7 +72,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import wraps
 from pathlib import Path
 
@@ -80,6 +80,7 @@ import moxi.config
 import moxi.exit
 import moxi.files
 import moxi.paths
+import moxi.times
 from moxi import units
 
 from . import approvals, asking, projects_link, rows, state, store, verdict
@@ -436,6 +437,11 @@ def _run_body(ident: str, act: str, *, by: str, lines: list[str]):
     if act != "start":
         _refuse_watch(row, act)
     _refuse_unless_actable(row)
+    if act != "stop":
+        held = paused_words(row)
+        if held is not None:
+            raise Refused(f"{row.id} is paused ({held[0]}), so a run by hand is refused",
+                          f"{held[1]} ends the pause")
     call = getattr(units, act)
     if isinstance(row, ModuleRow) and row.kind == "daemon":
         with _locked():
@@ -506,7 +512,17 @@ def enable(ident: str, *, by: str = BY,
     mark); any other, and None, needs a standing approval of
     the row as it is now, or it records a request and is refused (exit 3). With
     `caller.message`, that comms message is read as the approval first."""
-    return _outcome("enable")(_switch_body)(ident, enabled=True, by=by, caller=caller)
+    done = _outcome("enable")(_switch_body)(ident, enabled=True, by=by, caller=caller)
+    if not done.ok:
+        return done
+    try:
+        held = paused_words(resolve(ident))
+    except ServicesError:
+        held = None
+    if held is None:
+        return done
+    return replace(done, lines=(*done.lines, f"{done.id}: its runs wait, since it is "
+                                             f"paused: {held[0]}"))
 
 
 def disable(ident: str, *, by: str = BY,
@@ -1789,14 +1805,401 @@ def _remove_wrapped(row: UserRow, by: str, lines: list[str]):
     return moxi.exit.OK, None
 
 
+
+# --- pause, resume ----------------------------------------------------------------------
+
+#: The shortest and longest timed pause, and the length of one that names none, in
+#: seconds.
+PAUSE_MIN_S, PAUSE_MAX_S, PAUSE_DEFAULT_S = 60.0, 86400.0, 3600.0
+#: Who the operator's pause entries are made by.
+BY_OPERATOR = {"name": "the operator", "operator": "yes"}
+#: Why a timer whose runs no gate of Moxi's reads can't be paused.
+NO_GATE = "its runs don't go through Moxi's gate, so a pause can't hold them"
+#: The ends of the variables the core's harness rows name that hold a session's id.
+_SESSION_MARKS = ("SESSION_ID", "THREAD_ID")
+
+
+def pause_seconds(text: str) -> float:
+    """`--for`'s length in seconds: `<n>m` or `<n>h`, from `1m` to `24h`. Raises `Usage`
+    (exit 2) for anything else."""
+    import re
+
+    found = re.fullmatch(r"\s*(\d+)\s*([mh])\s*", text or "")
+    seconds = (int(found.group(1)) * (60 if found.group(2) == "m" else 3600)
+               if found else None)
+    if seconds is None or not PAUSE_MIN_S <= seconds <= PAUSE_MAX_S:
+        raise Usage(f"--for {text!r}: give minutes or hours from 1m to 24h (30m, 4h)",
+                    None)
+    return float(seconds)
+
+
+def session_id(harness: str | None = None, env=None) -> str:
+    """The calling agent's session id: Claude Code's variable (`prompt_approval.
+    SESSION_ID_ENV`), else the first one set of the variables the core's harness rows
+    (`moxi.harnesses.built_in`) name for a session's or a thread's id, `harness`'s own
+    first. Empty when none is set."""
+    from moxi import harnesses
+
+    from .prompt_approval import SESSION_ID_ENV
+
+    env = os.environ if env is None else env
+    names = [SESSION_ID_ENV]
+    try:
+        known = harnesses.built_in()
+    except Exception:  # noqa: BLE001 - rows that won't load name no variable
+        known = {}
+    for name in sorted(known, key=lambda n: n != harness):
+        names += [mark for mark in known[name].tool_marks if mark.endswith(_SESSION_MARKS)]
+    return next((env[name] for name in names if env.get(name)), "")
+
+
+def maker(*, is_person: bool | None = None) -> dict[str, str]:
+    """Who a pause entry is made by: `BY_OPERATOR` for the person (`approvals.
+    is_person`), else `name` (as `approvals.asker` names the caller), with `comms` when
+    that is the run's comms name, `harness` the agent test's harness and `session` the
+    session id (`session_id`) where each is known. A caller with no comms name and no
+    harness is named by its session id."""
+    import moxi.terminal
+
+    if approvals.is_person() if is_person is None else is_person:
+        return dict(BY_OPERATOR)
+    name, kind = approvals.asker()
+    try:
+        harness = moxi.terminal.agent()
+    except Exception:  # noqa: BLE001 - an agent test that fails names no harness
+        harness = None
+    harness = harness if isinstance(harness, str) else ""
+    by = {"name": name}
+    if kind == store.ASKER_COMMS:
+        by["comms"] = name
+    if harness:
+        by["harness"] = harness
+    session = session_id(harness or None)
+    if session:
+        by["session"] = session
+        if kind == store.ASKER_NONE:
+            # The name every reader shows: a caller known only by its session.
+            by["name"] = f"session {session}"
+    return by
+
+
+def is_same_maker(made: dict, me: dict) -> bool:
+    """Whether an entry made by `made` is the caller `me`'s own: the operator's is the
+    operator's alone; a caller with a comms name or a session id owns an entry with the
+    same comms name or the same session id; a caller with neither owns one with neither
+    and the same harness (or none)."""
+    if made.get("operator") or me.get("operator"):
+        return bool(made.get("operator")) and bool(me.get("operator"))
+    comms, session = me.get("comms", ""), me.get("session", "")
+    if comms or session:
+        return bool((comms and made.get("comms") == comms)
+                    or (session and made.get("session") == session))
+    return (not made.get("comms") and not made.get("session")
+            and made.get("harness", "") == me.get("harness", ""))
+
+
+def pause_record(row: Row) -> tuple[str, str]:
+    """The `(module, name)` a timer's gate records its runs and reads its pause under:
+    a module row's own, `services/<name>` for a written or wrapped one."""
+    return (row.module, row.name) if isinstance(row, ModuleRow) else (MODULE, row.name)
+
+
+def _who(by: dict) -> str:
+    return by.get("name") or "nobody named"
+
+
+def _unreadable(ident: str, arg: str, exc: units.PauseUnreadable) -> Refused:
+    return Refused(f"{ident}: its pause record {exc.path} can't be read ({exc.text})",
+                   f"the operator runs `moxi services resume {arg}` at their own terminal, "
+                   "which empties it")
+
+
+def _pausable(ident: str, *, person: bool) -> tuple[Row, bool]:
+    """The row `ident` names and whether it reads off, when this caller may pause it
+    (the README's table); else `Refused` (exit 3)."""
+    from . import watch
+
+    row = resolve(ident)
+    arg = approvals.arg(row)
+    if watch.is_watch(row):
+        raise Refused(f"{row.id} is the approval watch, which tells of a pause that ran "
+                      "out, so it can't be paused", None)
+    if row.kind == "daemon":
+        raise Refused(f"{row.id} is a daemon, and a pause holds a timer's runs only",
+                      f"moxi services restart {arg}")
+    if row.kind != "timer":
+        raise Refused(f"{row.id} runs when another unit's run ends, and a pause holds a "
+                      "timer's runs only", None)
+    _refuse_unless_actable(row)
+    if not state.keeps_runs(row):
+        raise Refused(f"{row.id}: {NO_GATE}", None)
+    if isinstance(row, UserRow) and row.form == "adopted":
+        wrap = state.read_one(row)
+        if wrap is None or wrap.wrapped is None:
+            raise Refused(f"{row.id}: its wrap is gone, so {NO_GATE}", None)
+    try:
+        units.pauses(*pause_record(row))
+    except units.PauseUnreadable as exc:
+        raise _unreadable(row.id, arg, exc) from None
+    flag = state.flag(row)
+    if person:
+        return row, flag is False
+    if isinstance(row, ModuleRow) and row.switch is None:
+        return row, False
+    st = state.read_one(row)
+    if not approvals.reads_on(row, st, flag=flag):
+        if flag is None:
+            raise Refused(f"{row.id}: whether it is on can't be read, so an agent can't "
+                          "pause it", f"moxi services show {arg}")
+        return row, True
+    found = approvals.state_of(row, store.read_ledger(), flag=flag, st=st,
+                               digest=lambda: approvals.read_digest(row))
+    if found is not None and found.state == approvals.APPROVED:
+        return row, False
+    why = ("changed since the operator approved it"
+           if found is not None and found.state == approvals.CHANGED
+           else "on and not approved by the operator")
+    raise Refused(f"{row.id} is {why}, so an agent can't pause it",
+                  f"moxi services enable {arg} asks the operator to approve it; or leave "
+                  "it running")
+
+
+def _owe_ran_out(ident: str, row: Row | None, entries, at: float) -> None:
+    """Record, owed, one message for each of `entries` that ran out by `at` and isn't
+    the operator's own, before it is removed; none while the timer reads off, or has no
+    row any more, since it doesn't run again."""
+    out = [e for e in entries if units.has_run_out(e, at) and not e["by"].get("operator")]
+    if not out or row is None or state.flag(row) is False:
+        return
+    from . import told
+
+    def change(conn):
+        for entry in out:
+            subject, text = told.pause_ran_out(ident, who=_who(entry["by"]),
+                                               made=entry["at"], until=entry["until"],
+                                               why=entry["why"])
+            told.owe(conn, subject, text, [ident])
+    store.write(change)
+
+
+def pause(idents: Sequence[str], *, for_s: float | None = None,
+          keep: str | None = None) -> list[Outcome]:
+    """Pause each timer `idents` names: its gate skips its runs until the pause ends
+    (`for_s` seconds from now, an hour when None), or with `keep` (why) until it is
+    ended by `resume --kept`. Every id is checked first, and none is paused if one is
+    refused. The caller's own earlier timed entry is moved, never another maker's; `keep`
+    puts the caller's kept entry in place of both of its own."""
+    person = approvals.is_person()
+    me = maker(is_person=person)
+    checked, refused = [], []
+    for ident in idents:
+        try:
+            checked.append(_pausable(ident, person=person))
+        except ServicesError as exc:
+            refused.append(Outcome(_ident(ident), "pause", exc.exit_code, (exc.reason,),
+                                   exc.fix))
+    if refused:
+        return [*refused, Outcome(", ".join(_ident(i) for i in idents), "pause",
+                                  moxi.exit.REFUSED, ("nothing was paused",))]
+    until = None if keep is not None else time.time() + (for_s or PAUSE_DEFAULT_S)
+    why = keep if keep is not None else (
+        f"a pause of {moxi.times.duration(for_s or PAUSE_DEFAULT_S)}")
+    out, done = [], []
+    try:
+        with _locked():
+            store.write(lambda conn: None)  # the watch's record, for the watch to keep
+            for row, off in checked:
+                lines = _pause_one(row, off=off, me=me, until=until, why=why,
+                                   is_kept=keep is not None, done=done)
+                out.append(Outcome(row.id, "pause", moxi.exit.OK, tuple(lines)))
+    except (units.PauseUnreadable, ServicesError, OSError) as exc:
+        reason = getattr(exc, "reason", None) or str(exc)
+        code = getattr(exc, "exit_code", moxi.exit.ERROR)
+        if code == moxi.exit.REFUSED:
+            code = moxi.exit.ERROR
+        left = ("; paused already: " + ", ".join(done)) if done else "; none was paused"
+        out.append(Outcome(", ".join(r.id for r, _ in checked), "pause", code,
+                           (f"the pause wasn't finished: {reason}{left}",),
+                           "moxi services resume ID ends each one paused, or its time does"
+                           if done else None))
+    return out
+
+
+def _pause_one(row: Row, *, off: bool, me: dict, until: float | None, why: str,
+               is_kept: bool, done: list[str]) -> list[str]:
+    """Write one timer's entry under the core lock, telling first of each of the
+    caller's own entries it replaces that ran out. Its id joins the list of timers
+    paused once the entry stands, before anything after it can fail."""
+    from . import told
+
+    module, name = pause_record(row)
+    arg = approvals.arg(row)
+
+    def replaces(entry: dict) -> bool:
+        return is_same_maker(entry["by"], me) and (is_kept or entry["until"] is not None)
+    now = time.time()
+    _owe_ran_out(row.id, row, [e for e in units.pauses(module, name) if replaces(e)], now)
+    units.put_pause(module, name, until=until, by=me, why=why, replacing=replaces)
+    done.append(row.id)
+    if until is None:
+        lines = [f"{row.id} kept off: {why}; `moxi services resume --kept {arg}` ends it"]
+        if not me.get("operator"):
+            subject, text = told.pause_kept(row.id, who=_who(me), why=why)
+            store.write(lambda conn: told.owe(conn, subject, text, [row.id]))
+    else:
+        lines = [f"{row.id} paused until {moxi.times.near(until)}: its runs are skipped "
+                 f"until then, or until `moxi services resume {arg}`"]
+    if off:
+        lines.append(f"{row.id} is off, so it doesn't run anyway; it stays off afterwards")
+    return lines
+
+
+def resume(idents: Sequence[str], *, kept: bool = False) -> list[Outcome]:
+    """End the caller's own timed pause of each timer `idents` names; with `kept` also
+    every agent's kept one. The operator's ends every entry, and empties a record that
+    can't be read. Each outcome names the entries that still stand."""
+    person = approvals.is_person()
+    me = maker(is_person=person)
+    return [_outcome("resume")(_resume_body)(ident, person=person, me=me, kept=kept)
+            for ident in idents]
+
+
+def _resume_target(ident: str) -> tuple[Row | None, str, str, str]:
+    """The row (None when it is gone and its record holds an entry), its pause record's
+    module and name, and its id."""
+    try:
+        row = resolve(ident)
+    except Refused:
+        module, name = rows.parse_id(ident)
+        try:
+            found = units.pauses(module, name)
+        except units.PauseUnreadable:
+            found = [None]
+        except ValueError:
+            found = []
+        if not found:
+            raise
+        return None, module, name, f"{module}/{name}"
+    module, name = pause_record(row)
+    return row, module, name, row.id
+
+
+def _resume_body(ident: str, *, person: bool, me: dict, kept: bool, lines: list[str]):
+    row, module, name, ident = _resume_target(ident)
+    arg = approvals.arg(row) if row is not None else ident
+
+    def ends(entry: dict) -> bool:
+        if person:
+            return True
+        if entry["until"] is None:
+            return kept and not entry["by"].get("operator")
+        return is_same_maker(entry["by"], me)
+    with _locked():
+        try:
+            entries = units.pauses(module, name)
+        except units.PauseUnreadable as exc:
+            if not person:
+                raise _unreadable(ident, arg, exc) from None
+            units.end_all_pauses(module, name, force=True)
+            lines.append(f"{ident}: its pause record {exc.path} couldn't be read, and is "
+                         "emptied now; its runs go on at their next time")
+            return moxi.exit.OK, None
+        now = time.time()
+        _owe_ran_out(ident, row, [e for e in entries if ends(e)], now)
+        removed = units.end_pauses(module, name, ends)
+        left = units.pauses(module, name)
+    standing = [e for e in left if not units.has_run_out(e, now)]
+    ran_out = [e for e in removed if units.has_run_out(e, now)]
+    for entry in ran_out:
+        if is_same_maker(entry["by"], me):
+            lines.append(f"{ident}: your pause had run out at "
+                         f"{moxi.times.near(entry['until'])}"
+                         + ("" if standing else ", so its runs have gone on since then"))
+    if removed and not standing:
+        if len(ran_out) < len(removed) or not lines:
+            lines.append(f"{ident}: the pause is ended; its runs go on at their next time")
+        return moxi.exit.OK, None
+    if not standing:
+        lines.append(f"{ident} is not paused")
+        return moxi.exit.OK, None
+    if removed:
+        lines.append(f"{ident}: your pause is ended, and others still hold its runs:")
+    else:
+        lines.append(f"{ident}: you have no pause of it to end, and others still hold "
+                     "its runs:")
+    for entry in standing:
+        held = ("kept, with no end" if entry["until"] is None
+                else f"until {moxi.times.near(entry['until'])}")
+        lines.append(f"  {_who(entry['by'])}, {held}: {entry['why'] or 'no reason given'}")
+    if removed:
+        return moxi.exit.OK, None
+    return moxi.exit.REFUSED, "its runs go on once these end"
+
+
+def end_run_out(lines: list[str]) -> None:
+    """Tell of every pause entry that ran out, then remove it, under the core lock: one
+    owed message for each agent's entry of a timer that doesn't read off, recorded before
+    the entry goes, so a kill between the two tells it twice and never not at all."""
+    now = time.time()
+    if not any(record.entries and any(units.has_run_out(e, now) for e in record.entries)
+               for record in units.pause_records()):
+        return
+    with _locked():
+        for record in units.pause_records():
+            out = [e for e in record.entries or () if units.has_run_out(e, now)]
+            if not out:
+                continue
+            try:
+                row = resolve(f"{record.module}/{record.name}")
+            except ServicesError:
+                row = None
+            ident = row.id if row is not None else f"{record.module}/{record.name}"
+            try:
+                _owe_ran_out(ident, row, out, now)
+                units.end_pauses(record.module, record.name, lambda e, out=out: e in out)
+            except units.PauseUnreadable as exc:
+                lines.append(f"{ident}: its pause record can't be read: {exc.text}")
+
+
+def paused_words(row: Row) -> tuple[str, str] | None:
+    """`(text, fix)` for a timer whose pause stands or whose record can't be read, else
+    None."""
+    if row.kind != "timer" or not state.keeps_runs(row):
+        return None
+    found = units.pause_of(*pause_record(row))
+    if found is None:
+        return None
+    arg = approvals.arg(row)
+    if found.level == "fail":
+        return (f"{found.text} ({found.file})",
+                f"the operator runs `moxi services resume {arg}` at their own terminal, "
+                "which empties it")
+    kept = any(e["until"] is None for e in found.entries)
+    return found.text, f"moxi services resume {'--kept ' if kept else ''}{arg}"
+
+
 __all__ = [
     "BY", "LOCK_TIMEOUT", "Outcome", "PERSON_ONLY", "resolve", "start", "stop", "restart",
     "enable", "disable", "add_written", "add_adopted", "remove", "between_acts",
     "approve", "decline", "revoke", "settle_seen",
     # keep-sorted start
     "BY_CHANGE",
+    "BY_OPERATOR",
+    "NO_GATE",
+    "PAUSE_DEFAULT_S",
+    "PAUSE_MAX_S",
+    "PAUSE_MIN_S",
     "TURNED_OFF",
+    "end_run_out",
     "finish_marks",
+    "is_same_maker",
+    "maker",
     "note",
+    "pause",
+    "pause_record",
+    "pause_seconds",
+    "paused_words",
+    "resume",
+    "session_id",
     # keep-sorted end
 ]

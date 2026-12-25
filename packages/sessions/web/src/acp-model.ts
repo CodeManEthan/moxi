@@ -237,6 +237,14 @@ export function parseChat(value: unknown): Chat | null {
            turn_self_started: row.turn_self_started === true };
 }
 
+/** What a chat section says after a read: that the chat can't be read when the read brought
+ * no chat and none is held; a later read that brings one clears that, and leaves any other. */
+export const CHAT_UNREADABLE = "Moxi can't read this chat right now.";
+export function chatReadNote(read: Chat | null, held: Chat | null, message: string | null): string | null {
+  if (read === null && held === null) return CHAT_UNREADABLE;
+  return read !== null && message === CHAT_UNREADABLE ? null : message;
+}
+
 /** Merge the latest state of each item without letting an update change its creation order. */
 export function mergeChat(current: Chat | null, incoming: Chat): Chat {
   const latest = new Map<string, ChatItem>();

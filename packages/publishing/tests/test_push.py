@@ -221,10 +221,9 @@ def test_a_ref_name_holding_a_private_name_is_refused(pub):
 def test_a_remote_with_no_tracking_refs(repo, names, remote, tmp_path):
     public_repo(repo, PIECE, sets=("main=main",))
     commit(repo, "Add")
-    done = push(repo, str(remote), "main")
-    # A bare URL never gets tracking refs, so the fix named is a named remote, not a fetch.
-    refused(done, f"push through a named remote instead (git remote add NAME {remote},")
-    assert "fetch first" not in done.stderr
+    # A push to a bare URL asks that URL for its branches and tags.
+    passed(push(repo, str(remote), "main"))
+    assert log_lines()[-1]["commits"] == [head(repo)]
     empty = tmp_path / "empty.git"
     git(tmp_path, "init", "-q", "--bare", str(empty))
     commit(repo, "A name", text="bobsecret\n")
@@ -234,6 +233,169 @@ def test_a_remote_with_no_tracking_refs(repo, names, remote, tmp_path):
     passed(push(repo, str(empty), "main"))
     assert set(log_lines()[-1]["commits"]) == set(
         git(repo, "rev-list", "HEAD").stdout.split())
+
+
+def planted_on_origin(repo) -> str:
+    """A made-up private name committed, then taken out, both on `origin` before any piece
+    runs: the commit that holds it."""
+    commit(repo, "A name", name="planted.md", text="bobsecret\n")
+    planted = head(repo)
+    (repo / "planted.md").write_text("clean\n", encoding="utf-8")
+    git(repo, "commit", "-q", "-am", "Clean")
+    git(repo, "push", "-q", "origin", "main")
+    return planted
+
+
+def bare(tmp_path, name):
+    path = tmp_path / name
+    git(tmp_path, "init", "-q", "--bare", str(path))
+    return path
+
+
+def tip_of(remote) -> str:
+    return git(remote, "rev-parse", "-q", "--verify", "refs/heads/main",
+               check=False).stdout.strip()
+
+
+def test_a_remote_at_a_new_address(repo, names, remote, tmp_path):
+    planted = planted_on_origin(repo)
+    public_repo(repo, PIECE, sets=("main=main",))
+    new = bare(tmp_path, "new.git")
+    git(repo, "remote", "set-url", "origin", str(new))
+    refused(push(repo, "origin", "main"),
+            f"{planted[:12]} planted.md:1: private-names/private-name")
+    assert tip_of(new) == ""
+    # The address the push goes to lists the commits: the same push passes.
+    git(repo, "remote", "set-url", "origin", str(remote))
+    commit(repo, "Add")
+    passed(push(repo, "origin", "main"))
+    assert log_lines()[-1]["commits"] == [head(repo)]
+
+
+def test_a_separate_push_address(repo, names, remote, tmp_path):
+    planted = planted_on_origin(repo)
+    public_repo(repo, PIECE, sets=("main=main",))
+    new = bare(tmp_path, "new.git")
+    git(repo, "remote", "set-url", "--push", "origin", str(new))
+    refused(push(repo, "origin", "main"),
+            f"{planted[:12]} planted.md:1: private-names/private-name")
+    assert tip_of(new) == ""
+
+
+def test_two_push_addresses_each_get_an_answer(repo, names, remote, tmp_path):
+    planted = planted_on_origin(repo)
+    public_repo(repo, PIECE, sets=("main=main",))
+    new = bare(tmp_path, "new.git")
+    git(repo, "remote", "set-url", "--add", "--push", "origin", str(remote))
+    git(repo, "remote", "set-url", "--add", "--push", "origin", str(new))
+    commit(repo, "Add")
+    done = push(repo, "origin", "main")
+    refused(done, f"{planted[:12]} planted.md:1: private-names/private-name")
+    # git runs the hook once for each address: the one that lists the history takes the
+    # new commit alone, and the other is refused.
+    assert tip_of(remote) == head(repo) and tip_of(new) == ""
+    assert log_lines()[-1]["commits"] == [head(repo)]
+
+
+def in_hook(repo, url, line, monkeypatch, *, remote="origin"):
+    """The piece as git's pre-push hook runs it in `repo`, pushing `line` to `url`."""
+    from moxi_repo.api import HookContext
+
+    from moxi_publishing import push as piece
+
+    monkeypatch.setattr("moxi_repo.outgoing._sleep", lambda s: None)
+    monkeypatch.chdir(repo)
+    return piece.pre_push(HookContext("pre-push", args=(remote, url),
+                                      settings={"main": ["main"]},
+                                      stdin=(line + "\n").encode()))
+
+
+def test_no_answer_names_no_commit_or_path(repo, names, remote, tmp_path, monkeypatch):
+    public_repo(repo, PIECE, sets=("main=main",))
+    commit(repo, "A name", name="planted.md", text="bobsecret\n")
+    gone = tmp_path / "gone.git"
+    outcome = in_hook(repo, str(gone),
+                      f"refs/heads/main {head(repo)} refs/heads/topic {'0' * 40}",
+                      monkeypatch, remote=str(gone))
+    said = "\n".join(outcome.lines)
+    assert outcome.kind == "refuse"
+    assert f"can't tell what {gone} already has: " in said, said
+    assert f"Push again once it answers; git ls-remote {gone} shows what git says" in said
+    assert head(repo)[:7] not in said and "planted.md" not in said, said
+    assert not log_lines()
+
+
+def test_no_answer_on_a_branch_moved_on_checks_beyond_its_old_tip(repo, names, remote,
+                                                                  tmp_path, monkeypatch):
+    public_repo(repo, PIECE, sets=("main=main",))
+    old = head(repo)
+    commit(repo, "A name", name="planted.md", text="bobsecret\n")
+    planted = head(repo)
+    gone = tmp_path / "gone.git"
+    outcome = in_hook(repo, str(gone), f"refs/heads/main {planted} refs/heads/main {old}",
+                      monkeypatch, remote=str(gone))
+    said = "\n".join(outcome.lines)
+    assert outcome.kind == "refuse"
+    assert f"{planted[:12]} planted.md:1: private-names/private-name" in said, said
+    assert f"{gone} gave no answer: " in said
+    assert "so commits it may already have were checked too" in said
+
+
+def older_repo(monkeypatch):
+    """moxi-repo as a release without `outgoing` offers it."""
+    from moxi_repo import api
+
+    monkeypatch.delitem(api.REEXPORTS, "outgoing")
+    monkeypatch.delattr(api, "outgoing", raising=False)
+
+
+def test_an_older_repo_refuses_in_plain_words(repo, names, remote, monkeypatch):
+    public_repo(repo, PIECE, sets=("main=main",))
+    commit(repo, "Add")
+    older_repo(monkeypatch)
+    outcome = in_hook(repo, str(remote), f"refs/heads/main {head(repo)} refs/heads/main "
+                      f"{head(repo, 'HEAD~1')}", monkeypatch)
+    assert outcome.kind == "refuse"
+    assert outcome.lines[0] == ("publishing's push piece needs a newer moxi-repo, one "
+                                "that asks the push address what it has")
+    assert outcome.lines[1].startswith("fix: ") and "disable" not in "\n".join(outcome.lines)
+    assert not log_lines()
+
+
+def test_push_approval_with_an_older_repo_refuses_in_plain_words(repo, names, remote,
+                                                                 monkeypatch):
+    from moxi_repo.api import HookContext
+
+    from moxi_publishing import approval
+
+    older_repo(monkeypatch)
+    monkeypatch.chdir(repo)
+    outcome = approval.pre_push(HookContext(
+        "pre-push", args=("origin", str(remote)), settings={"branch": ["other"]},
+        stdin=f"refs/heads/main {head(repo)} refs/heads/main {'0' * 40}\n".encode()))
+    assert outcome.kind == "refuse"
+    assert outcome.lines[0].startswith("publishing's push approval needs a newer moxi-repo")
+    assert not log_lines()
+
+
+def empty_commits(repo, n):
+    """`n` commits on `main` that change nothing, made at once by `git fast-import`."""
+    script = []
+    for i in range(n):
+        message = f"Step {i}\n"
+        script.append(f"commit refs/heads/main\ncommitter operator <operator@example.test> "
+                      f"{1700000000 + i} +0000\ndata {len(message)}\n{message}"
+                      + (f"from {head(repo)}\n" if i == 0 else "") + "\n")
+    subprocess.run(["git", "-C", str(repo), "fast-import", "--quiet"],
+                   input="".join(script).encode(), check=True, capture_output=True)
+
+
+def test_a_long_push_is_judged_in_parts(pub, remote):
+    empty_commits(pub, 230)
+    done = push(pub, "origin", "main")
+    passed(done)
+    assert "checking 230 commits for " in done.stderr, done.stderr
+    assert len(log_lines()[-1]["commits"]) == 230
 
 
 def with_userinfo(scheme: str, secret: str, rest: str) -> str:
@@ -249,106 +411,32 @@ def on_localhost(path) -> str:
 
 def test_a_urls_userinfo_is_never_printed_or_logged(repo, names, remote, tmp_path,
                                                     monkeypatch):
-    from moxi_repo.api import HookContext
-
-    from moxi_publishing import push as piece
-
     secret = token(13)
-    assert piece._shown_url(with_userinfo("https", secret, "example.test/proj-a.git")) == \
-        "https://example.test/proj-a.git"
-    assert piece._shown_url("git@example.test:alice/proj-a.git") == \
-        "git@example.test:alice/proj-a.git"
     public_repo(repo, PIECE, sets=("main=main",))
     commit(repo, "Add")
-    # The piece as git's pre-push hook runs it for a push to the bare URL. It asks the
-    # remote for its refs: Git for Windows reads no file URL with a host and names the URL
-    # whole in its error, which the piece relays cleaned; elsewhere the remote answers.
+    # The piece asks the bare URL for its branches and tags. Git for Windows reads no file
+    # URL with a host and names the URL whole in its error, which the piece relays
+    # cleaned; elsewhere the remote answers.
     url = with_userinfo("file", secret, on_localhost(remote))
-    monkeypatch.chdir(repo)
-    outcome = piece.pre_push(HookContext(
-        "pre-push", args=(url, url), settings={"main": ["main"]},
-        stdin=f"refs/heads/main {head(repo)} refs/heads/main {'0' * 40}\n".encode()))
+    shown = f"file://{on_localhost(remote)}"
+    outcome = in_hook(repo, url, f"refs/heads/main {head(repo)} refs/heads/topic {'0' * 40}",
+                      monkeypatch, remote=url)
     said = "\n".join(outcome.lines)
-    assert outcome.kind == "refuse" and secret not in said, said
+    assert secret not in said, said
     if os.name == "nt":
-        assert f"can't ask file://{on_localhost(remote)} for its refs: " in said, said
-        assert f"'//{on_localhost(remote)}'" in said, said
-    else:
-        assert f"no tracking refs for file://{on_localhost(remote)} here" in said, said
-    assert not log_lines()
-    if os.name == "nt":
+        assert outcome.kind == "refuse"
+        assert f"can't tell what {shown} already has: " in said, said
+        assert not log_lines()
         pytest.skip("Git for Windows reads no file URL with a host, so no push through one "
                     "reaches the piece: git refuses it first, in its own words")
-    done = push(repo, url, "main")
-    refused(done, f"no tracking refs for file://{on_localhost(remote)} here")
-    assert secret not in done.stderr
-    empty = tmp_path / "empty.git"
-    git(tmp_path, "init", "-q", "--bare", str(empty))
-    passed(push(repo, with_userinfo("file", secret, on_localhost(empty)), "main"))
+    assert outcome.kind == "ok", said
     logged = log_lines()[-1]
-    assert logged["url"] == logged["remote"] == f"file://{on_localhost(empty)}"
-
-
-def test_git_text_is_shown_without_the_push_urls_userinfo():
-    from moxi_publishing import push as piece
-
-    secret = token(15)
-    url = with_userinfo("file", secret, "localhost/C:/w/remote.git")
-    # Git for Windows' own words for that URL: a local path, the userinfo inside.
-    text = ("fatal: '/" + f"/alice:{secret}@localhost/C:/w/remote.git' does not appear "
-            "to be a git repository")
-    assert piece._redacted(text, (url, url)) == \
-        "fatal: '//localhost/C:/w/remote.git' does not appear to be a git repository"
-    # Percent-encoded in the URL, written decoded; and any scheme's userinfo in a line.
-    coded = with_userinfo("https", f"{secret[:6]}%40{secret[6:]}", "example.test/a.git")
-    assert piece._redacted(f"x alice:{secret[:6]}@{secret[6:]}@example.test y",
-                           (coded,)) == "x example.test y"
-    other = with_userinfo("https", token(16), "example.test/b.git")
-    assert piece._redacted(f"see '{other}' and {other}.", ()) == \
-        "see 'https://example.test/b.git' and https://example.test/b.git."
-    assert piece._redacted("fatal: https://example.test/a@b.git", ()) == \
-        "fatal: https://example.test/a@b.git"
-
-
-def test_a_login_name_is_no_secret_and_stays_in_git_text():
-    from moxi_publishing import push as piece
-
-    line = "github.com/git/r: git push refused by git@github.com"
-    assert piece._redacted(line, ("ssh://git@github.com/o/r.git",)) == line
-    assert piece._redacted("fatal: the gitlab remote", ("file://git@host/r.git",)) == \
-        "fatal: the gitlab remote"
-
-
-def test_a_password_is_taken_out_alone_too_and_a_token_standing_as_the_user():
-    from moxi_publishing import push as piece
-
-    secret = token(12)
-    url = with_userinfo("https", secret, "example.test/a.git")
-    text = f"x{secret}y and alice:{secret}@example.test and {secret}."
-    assert piece._redacted(text, (url,)) == "xy and example.test and ."
-    bare = f"https://{secret}" + "@example.test/a.git"   # a token as the user
-    assert piece._redacted(f"denied for {secret}", (bare,)) == "denied for "
-
-
-def test_a_shown_url_drops_userinfo_up_to_the_last_at_before_the_path():
-    from moxi_publishing import push as piece
-
-    secret = token(14)
-    host = "example.test/proj-a.git"
-    shown = "https://example.test/proj-a.git"
-    # An unencoded `@` in the password: git reads the host after the last one.
-    split = f"{secret[:7]}@{secret[7:]}"
-    assert piece._shown_url(with_userinfo("https", split, host)) == shown
-    assert secret[7:] not in piece._shown_url(with_userinfo("https", split, host))
-    assert piece._shown_url(with_userinfo("https", f"{secret[:7]}%40{secret[7:]}", host)) \
-        == shown
-    assert piece._shown_url("https:/" + f"/alice@{host}") == shown
-    assert piece._shown_url("alice@example.test:proj-a.git") == \
-        "alice@example.test:proj-a.git"
-    assert piece._shown_url("https://example.test/alice@proj-a.git") == \
-        "https://example.test/alice@proj-a.git"
-    assert piece._shown_url(with_userinfo("https", secret, "example.test/a@b.git")) == \
-        "https://example.test/a@b.git"
+    assert logged["url"] == logged["remote"] == shown
+    done = push(repo, with_userinfo("file", secret, on_localhost(remote)), "main")
+    passed(done)
+    assert secret not in done.stderr
+    logged = log_lines()[-1]
+    assert logged["url"] == logged["remote"] == shown and secret not in json.dumps(logged)
 
 
 def test_an_intermediate_commits_lines_are_read(pub):

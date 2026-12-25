@@ -1016,12 +1016,13 @@ export function workerSections(record: RecordValue, ctx: Context): Section[] {
   return made;
 }
 
-/** A round's stages on hold in a line for each mark: the stages it holds, then whose
- * mark it is and its pointer as the board says them (`said`). */
+/** A round's parked stages in a line for each thing that parks them, a mark or a level:
+ * the stages, `parked`, then what parks them and its pointer as the board says them
+ * (`said`): `B1, B3 parked (project's mark, record comms:4)`. */
 export function holdLines(held: readonly OnHold[] | undefined): string[] {
   const together = new Map<string, string[]>();
   for (const one of held ?? []) together.set(one.said, [...(together.get(one.said) ?? []), one.stage]);
-  return [...together].map(([said, stages]) => `On hold: ${stages.join(", ")} (${said})`);
+  return [...together].map(([said, stages]) => `${stages.join(", ")} parked (${said})`);
 }
 
 /** A step record's sections, in the record's order: build sessions, facts, the step's

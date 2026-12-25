@@ -298,7 +298,22 @@ moxi config set memory export.dirs '{ "~/code/api" = "~/code/api-memory", "~/cod
 
 The export folder is never the project's own checkout, a folder that holds it, or a
 folder anywhere in a work tree of its repo, a linked worktree included (of a bare repo
-too): the export refuses one, so it never goes to the project's own repo.
+too): the export refuses one, so it never goes to the project's own repo. With the
+push on, it also refuses a push address of the folder's `origin` that is an address of
+the project's own repo. The https form and the ssh form of one address are the same,
+and so are a trailing slash, a trailing `.git` and another case of its letters. A public
+repo is refused too: an
+address that reads with no credentials. The refusal names the address without its
+credentials. A local path is pushed as before.
+
+With the push on, the export also pushes nothing while one of these isn't known: whether
+a remote host's address reads with no credentials, whether the export folder is in a work
+tree of the project's repo, where its `origin` pushes to, or which addresses the project's
+remotes have. That is so when the host could not be asked, or when git gives no answer or
+refuses to read a folder. The files are written, nothing is committed, the line says why
+in git's words, the exit code is 1, and the next export asks again. `--no-push` writes the
+files and asks nothing about `origin`. With it, or without repo, the export goes on and a
+line says what git couldn't say.
 
 Which sessions:
 
@@ -336,8 +351,10 @@ writes anything.
 The commit and push: with repo installed (`moxi install memory --with repo`), the folder
 must be the top of a git clone, and the export ends with one pass of repo's committer,
 which commits `export.json` and `sessions` alone and pushes to the clone's `origin`; its
-line is repo's. `--no-push` writes the files only. Without repo, the export writes the
-files and says to commit and push them. The export repo gets no notes gate. Where notes
+line is repo's. `--no-push` writes the files only and does not ask where `origin`
+points. Without repo, the export writes the files and says to commit and push them,
+except when `origin` is an address of the project's own repo, which is refused before
+anything is written. The export repo gets no notes gate. Where notes
 and repo are both installed you can add notes' gates to it as to any repo, with `moxi repo
 git-hooks add <folder> <piece>`, naming the pieces `moxi repo git-hooks available` lists.
 
@@ -1351,7 +1368,7 @@ Two sessions share an identity only when comms' qualified names are the same, so
 | `sessions` | the session table's sessions, with an identity, settled, and by launch kind; or that no session has started or been read yet | `warn` when the table can't be opened or read |
 | `links` | whether comms, the launcher and notes load, and what memory does without one installed without the interface memory speaks; left out when none of the three is installed | `warn` when one is installed but fails to load |
 | `<m> link` | not given while module `<m>` is installed | `off` for each of comms, the launcher and notes that isn't installed, saying what memory does without it; `--json` gives it `needs`, naming the module |
-| `export` | each project of `export.dirs` with its folder, and the sets an export redacts with; or that the index came from an export (`import.from`), so ingest is off | `off` with no project set; `warn` for a folder that isn't there or, with repo, isn't the top of a git clone with an `origin`, and when repo isn't installed; `fail` when an export set can't run |
+| `export` | each project of `export.dirs` with its folder, and the sets an export redacts with; or that the index came from an export (`import.from`), so ingest is off | `off` with no project set; `warn` for a project folder or an export folder that isn't there, for an export folder the export would refuse or push nothing from (it isn't the top of a git clone with an `origin`, it or its `origin` is the project's own repo, the `origin` is public, or git or the host can't say), and when repo isn't installed; `fail` when an export set can't run |
 | `retention` | each harness's retention, from sessions | `warn` where sessions warns |
 | `recall` | the chat recall: off, or on, as the launcher's `chat-recall` child preset; left out while memory's config can't be read | `warn` while it is on and none can start, with the reason (`no-launcher` when the launcher doesn't offer interface 5) |
 

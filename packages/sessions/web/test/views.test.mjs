@@ -5,7 +5,7 @@ import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 import { setHarnessNames } from "../src/harness-names.ts";
 
 import {
-  AGENT_ONLY_CLAUDE, CUT, charCount, cutAt, entryView, ERROR, ERROR_FLAG, FAILED, failureWord, fmtBytes, fmtCount,
+  AGENT_OWN_SESSION, CUT, charCount, cutAt, entryView, ERROR, ERROR_FLAG, FAILED, failureWord, fmtBytes, fmtCount,
   fmtDuration, headerFields, headingOf, HIDDEN, itemOf, keepEarlier, LIMIT_LINE, listingView, markerLine,
   NO_SUBAGENTS, pages, parentOf, parseRoute, requestLine, routeOf, sentLine, START_LINE, subagentsPath,
   textView, UNKNOWN_ROUTE, unknownLine, windowPath, windowView, HARNESS_LABELS, HARNESSES,
@@ -44,18 +44,27 @@ test("a route names a session by harness and id, and a Claude subagent under it"
   assert.deepEqual(parseRoute("opencode/ses_1/"), { view: "session", target: { harness: "opencode", session: "ses_1", agent: null } });
   assert.deepEqual(parseRoute("codex/t%201"), { view: "session", target: { harness: "codex", session: "t 1", agent: null } });
   assert.deepEqual(parseRoute("grok/g1"), { view: "session", target: { harness: "grok", session: "g1", agent: null } });
+  assert.deepEqual(parseRoute("copilot/s1/a1"), { view: "session", target: { harness: "copilot", session: "s1", agent: "a1" } });
 });
 
 test("the added harnesses are named in the page's harness table", () => {
-  assert.deepEqual(HARNESSES.slice(3), ["muse", "grok", "antigravity", "pi"]);
+  assert.deepEqual(HARNESSES.slice(3), ["muse", "grok", "antigravity", "pi", "copilot"]);
   assert.equal(HARNESS_LABELS.muse, "Muse Code");
   assert.equal(HARNESS_LABELS.grok, "Grok Build");
   assert.equal(HARNESS_LABELS.antigravity, "Antigravity");
 });
 
 test("an agent under a harness whose subagents are sessions of their own is refused", () => {
-  assert.deepEqual(parseRoute("codex/t1/a1"), { view: "unknown", line: AGENT_ONLY_CLAUDE });
-  assert.deepEqual(parseRoute("opencode/ses_1/a1"), { view: "unknown", line: AGENT_ONLY_CLAUDE });
+  assert.deepEqual(parseRoute("codex/t1/a1"), { view: "unknown", line: AGENT_OWN_SESSION });
+  assert.deepEqual(parseRoute("opencode/ses_1/a1"), { view: "unknown", line: AGENT_OWN_SESSION });
+  assert.deepEqual(parseRoute("grok/g1/a1"), { view: "unknown", line: AGENT_OWN_SESSION });
+});
+
+test("a Muse Code subagent opens under its parent's session", () => {
+  const target = { harness: "muse", session: "m1", agent: "sub-1" };
+  assert.deepEqual(parseRoute("muse/m1/sub-1"), { view: "session", target });
+  assert.equal(routeOf(target), "muse/m1/sub-1");
+  assert.equal(windowPath(target), "api/window?harness=muse&session=m1&agent=sub-1");
 });
 
 test("a route the page has no view for says so", () => {
@@ -101,7 +110,7 @@ test("a Pi session's route opens its view, named by the core row's name for Pi",
   assert.equal(HARNESS_LABELS.pi, "Pi");
   assert.deepEqual(parseRoute(`pi/${id}`), { view: "session", target });
   assert.equal(routeOf(target), `pi/${id}`);
-  assert.deepEqual(parseRoute(`pi/${id}/a1`), { view: "unknown", line: AGENT_ONLY_CLAUDE });
+  assert.deepEqual(parseRoute(`pi/${id}/a1`), { view: "unknown", line: AGENT_OWN_SESSION });
   assert.equal(windowPath(target), `api/window?harness=pi&session=${id}`);
   const answer = { ...WINDOW, harness: "pi", session: id, header: { cwd: "/work/project", parent: "p1", unknown: [] } };
   assert.equal(headerFields(answer, UTC)[0].value, "Pi");

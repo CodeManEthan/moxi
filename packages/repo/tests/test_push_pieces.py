@@ -13,8 +13,9 @@ import pytest
 
 import moxi_repo
 from moxi_repo import _records, cli, committer
+from moxi_repo.run import quote_arg
 from tests.conftest import POSIX_ONLY, git, head, problems
-from tests.test_commit_records import is_open, push_key
+from tests.test_commit_records import doctor_records, is_open, push_key
 from tests.test_committer import deny, make_remote, remote_head, spec, write
 
 pytestmark = POSIX_ONLY
@@ -369,6 +370,31 @@ def test_a_piece_that_cannot_be_cut_doubles_its_limit_up_to_the_cap(demo, clock,
     assert remote_head(bare) == start
 
 
+def test_a_push_past_its_limit_gives_the_command(demo, clock, monkeypatch):
+    """At the last limit the record's way on is the command that pushes the branch once by
+    hand; run as it stands, it sends the branch, and the next pass closes the record."""
+    repo, bare = pushed_repo(demo)
+    shas = pile(repo, 1)
+    set_step(repo, {"slow": committer.MAX_SLOW})
+    Cap(monkeypatch, clock, 0)
+    result = run(repo)
+    assert result.push_error == ("main: origin did not answer within 1920 s while sending "
+                                 "1 commit of main")
+    fix = doctor_records()[push_key(repo)]["fix"]
+    lead, _, rest = fix.partition(": ")
+    command, _, then = rest.partition("; ")
+    assert lead == "push it once by hand, which has no time limit"
+    assert command == (f"git -C {quote_arg(repo)} push origin "
+                       "refs/heads/main:refs/heads/main")
+    assert then == "the first pass after 300 s then finds it sent"
+    assert subprocess.run(command, shell=True, check=False).returncode == 0
+    assert remote_head(bare) == shas[-1]
+    clock[0] += 301
+    result = run(repo)
+    assert result.push_error is None
+    assert is_open(push_key(repo)) == set()
+
+
 def test_a_raised_limit_comes_down_only_on_a_push_under_half_the_next_lower_one(
         demo, clock, monkeypatch):
     repo, bare = pushed_repo(demo)
@@ -552,6 +578,62 @@ def test_a_push_killed_while_its_pre_push_hook_ran_says_so_and_halves(demo, cloc
     assert result.push_error == ("main: the pre-push hook ran past 8 s judging 4 commits of "
                                  "main; the next try sends 2 commits")
     assert "did not answer" not in result.push_error
+    assert entry(repo)["push_step"] == {"main": {"step": 2}}
+    assert is_open(push_key(repo)) == set()
+    assert remote_head(bare) == start
+
+
+@pytest.mark.parametrize("end, says", [
+    (None, "gave no answer within 120 s"),
+    (-9, "was ended (exit -9)"),
+])
+def test_a_push_not_started_blames_no_remote_and_keeps_the_piece(demo, clock, monkeypatch,
+                                                                 end, says):
+    from moxi import proc
+
+    repo, bare = pushed_repo(demo)
+    start = remote_head(bare)
+    pile(repo, 4)
+    set_step(repo, {"step": 2})
+    real, started = proc.run, []
+
+    def fake(argv, **options):
+        started.append(argv[3])
+        done = real(argv, **options)  # it writes to the push's trace
+        if "core.sshCommand" not in argv:
+            return done
+        if end is None:
+            raise subprocess.TimeoutExpired(argv, options["timeout_s"])
+        return subprocess.CompletedProcess(argv, end, b"", b"")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(proc, "run", fake)
+        result = run(repo)
+    assert "push" not in started and "ls-remote" not in started
+    assert result.push_error == (f"main: the push was not started: git {says} when asked for "
+                                 "the repo's core.sshCommand")
+    assert entry(repo)["push_step"] == {"main": {"step": 2}}
+    assert entry(repo)["push"]["main"]["failed_at"] == clock[0]
+    assert is_open(push_key(repo)) == {"record", "ledger"}
+    assert remote_head(bare) == start
+    assert not (repo / ".git" / committer.OWN_DIR / committer.TRACE).exists()
+    clock[0] += 301
+    assert run(repo).pushed_part == (("main", 2, 2),)
+    assert is_open(push_key(repo)) == set()
+
+
+def test_a_push_that_started_and_ran_out_of_time_still_halves(demo, clock, monkeypatch):
+    repo, bare = pushed_repo(demo)
+    start = remote_head(bare)
+    pile(repo, 4)
+    monkeypatch.setattr(committer, "PUSH_TIMEOUT", 4.0)
+    slow = repo.parent / "slow-receive"
+    slow.write_text("#!/bin/sh\nsleep 60\n", encoding="utf-8")
+    slow.chmod(0o755)
+    git(repo, "config", "remote.origin.receivepack", str(slow))
+    result = run(repo)
+    assert result.push_error == ("main: origin did not answer within 4 s while sending 4 "
+                                 "commits of main; the next try sends 2 commits")
     assert entry(repo)["push_step"] == {"main": {"step": 2}}
     assert is_open(push_key(repo)) == set()
     assert remote_head(bare) == start

@@ -340,7 +340,7 @@ def test_a_mode_from_defaults_alone_is_left_out_and_recorded(grok_turns, value):
     assert mode_of(composed.argv) is None
     assert "permission_mode" in composed.values["not_applied"]
     warned = resolve(preset_text(defaults=value), off_posture=True)
-    assert any(f"permission_mode {value} from [defaults] is not applied" in line
+    assert any(f"permission_mode {value} from your saved defaults is not applied" in line
                for line in warned.warnings)
     assert warned.values["permission_mode"] == "default"
     assert mode_of(built(warned).argv) is None

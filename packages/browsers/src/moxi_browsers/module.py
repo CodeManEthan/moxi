@@ -12,7 +12,8 @@ open; its doctor rows (`DOCTOR`) read them, with rows of the registered profiles
 unregistered signed-in stores, whether an agent's open may go ahead and moved folders.
 Its command, `moxi browsers` (`CLI`), registers, lists, shows, retires, clears, opens and
 closes profiles and reads and repairs the audit. It offers no interface and no API.
-turns and comms are its optional links.
+comms, the launcher and turns are its optional links: through the launcher an agent's
+person act asks the person and is done once after their yes (`moxi_browsers.requests`).
 """
 
 INTERFACES = frozenset()
@@ -25,6 +26,10 @@ OPTIONAL = {
              "session holds, and a hold sends one notice to `notify.to` under browsers' "
              "reserved name; without comms an agent is named unknown and a hold shows in "
              "the audit, the commands and doctor alone.",
+    "launcher": "An agent's person act asks the person through the launcher's shared "
+                "approval and is done once, after their yes, with `--request ID`; without "
+                "the launcher, or with one too old to offer it, an agent's person act is "
+                "refused and names the command the person runs at their own terminal.",
     "turns": "Finding the agent session a browsers command runs in, through turns; without "
              "turns every caller counts as an agent with no session.",
 }
@@ -42,7 +47,8 @@ SEGMENT = None
 #: `moxi doctor browsers`' rows: the registered profiles' stores, binaries and copy
 #: checks, signed-in stores no profile registers, holds waiting for the person, live and
 #: stale opens, the audit's state, whether a separate display can be made, whether an
-#: agent's open may go ahead, and moved folders. None opens a browser or a display or changes a profile.
+#: agent's open may go ahead, whether an agent's request can reach the person, and moved
+#: folders. None opens a browser or a display or changes a profile.
 DOCTOR = "moxi_browsers.doctor:rows"
 #: The accounts folder holds, per profile, the accounts the person accepted as signed in
 #: by hand. The audit is the one history of every profile and is never rebuilt; the files a repair

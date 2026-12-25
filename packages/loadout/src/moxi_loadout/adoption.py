@@ -59,11 +59,17 @@ def take(modules: Iterable[str] | None = None, *, loadout_dir=None,
     past its wait, say), both before anything is handed over, so loadout never holds a
     placement its manifest doesn't list (the next plan would remove it). A skill listed
     and then not handed over reads `ok`, its module's, and the next `take` hands it
-    over."""
+    over. While the manifest isn't there and loadout holds what it placed
+    (`moxi_loadout.ledger.missing_manifest`), it takes nothing and says so in one line: the
+    placements stay their modules'."""
     from moxi import place
 
-    from moxi_loadout import manifest, writes
+    from moxi_loadout import ledger, manifest, stores, writes
 
+    gone = ledger.missing_manifest(stores.manifest_path(loadout_dir))
+    if gone:
+        say(f"loadout: no module skill was taken over: {gone[0]}")
+        return []
     manifest.load(loadout_dir)
 
     if modules is None:

@@ -73,7 +73,7 @@ from pathlib import Path
 
 from moxi import files, proc
 
-from . import check_line, checking, frames, gitreads, serving, write
+from . import check_line, checking, frames, serving, write
 from .errors import RoundsError
 from .gitreads import Git
 
@@ -230,19 +230,20 @@ def bundle_of(worktree: Path, branch: str, into: str | None, held: Iterable[str]
     refs = [f"refs/heads/{branch}"]
     if into is not None and into != branch:
         refs.append(f"refs/heads/{into}")
-    have = Git(worktree).present(list(held))
-    argv = ["git", "-C", str(worktree), "bundle", "create", "--quiet", "-", *refs,
-            *[f"^{one}" for one in have]]
-    try:
-        done = proc.run(argv, timeout_s=BUNDLE_TIMEOUT_S, env=gitreads.git_env())
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise RoundsError(f"the bundle for the lane could not be made: {exc}") from None
-    said = (done.stderr or b"").decode(errors="replace").strip()
-    if done.returncode != 0:
-        if "empty bundle" in said:
+    git = Git(worktree)
+    wanted = [*refs, *[f"^{one}" for one in git.present(list(held))]]
+    answer = git.answer("bundle", "create", "--quiet", "-", *wanted,
+                        timeout_s=BUNDLE_TIMEOUT_S)
+    if answer.ok:
+        return answer.out
+    if answer.answered:
+        # git makes no bundle that holds nothing, and says so only in words.
+        lacks = git.answer("rev-list", "-n", "1", *wanted, "--")
+        if lacks.ok and not lacks.out.strip():
             return b""
-        raise RoundsError(f"the bundle for the lane could not be made: {said}")
-    return done.stdout or b""
+    said = (answer.err.decode("utf-8", "replace").strip() if answer.answered else "") \
+        or answer.said
+    raise RoundsError(f"the bundle for the lane could not be made: {said}")
 
 
 def brought_files(worktree: Path, brought: object) -> list[tuple[dict, bytes]]:

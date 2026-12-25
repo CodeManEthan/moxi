@@ -23,7 +23,7 @@ from moxi_dev.testing import console_script, short_dir, wait_for
 from moxi_ui import testing as kit
 from moxi_ui.session import LIMIT, MAX_AGE
 from moxi_ui.testing import LANDING_PATH, WAIT_S
-from moxi_ui.testing.shell import Session
+from moxi_ui.testing.shell import Session, ShellError
 from moxi_ui.testing.times import ARRANGEMENTS, TimeArrangement, no_raw_times
 from playwright.sync_api import expect
 
@@ -1835,3 +1835,49 @@ def test_an_overrun_whose_hand_over_fails_ends_the_worker_itself(monkeypatch, ca
     with pytest.raises(Ended, match="1"):
         kit._overran(_overrun_item(), settings, lambda: False, broken)
     assert "changed internals" in capsys.readouterr().err
+
+
+class _Listing:
+    """A test shell's session whose Modules page value carries each of `errors` in turn,
+    then the last one for good."""
+
+    def __init__(self, errors):
+        self.errors = list(errors)
+        self.reads = 0
+
+    def get(self, path):
+        assert path == "/m/ui/api/modules"
+        self.reads += 1
+        error = self.errors.pop(0) if len(self.errors) > 1 else self.errors[0]
+        return 200, {"modules": [], "error": error}
+
+
+def _listing_shell(tmp_path, monkeypatch, errors, *, start_timeout):
+    from moxi_ui.testing import shell as shell_mod
+
+    shell = shell_mod.TestShell(tmp_path / "home", start_timeout=start_timeout)
+    listing = _Listing(errors)
+    monkeypatch.setattr(shell, "session", lambda timeout: listing)
+    monkeypatch.setattr(shell_mod, "LISTED_EVERY_S", 0.01)
+    monkeypatch.setattr(shell_mod.TestShell, "running", property(lambda self: True))
+    return shell, listing
+
+
+def test_a_starting_test_shell_waits_for_a_listing_without_an_error(tmp_path, monkeypatch):
+    shell, listing = _listing_shell(
+        tmp_path, monkeypatch, ["the module snapshot is not ready yet",
+                                "moxi modules ran past 30 s", None], start_timeout=5.0)
+    shell._wait_listed()
+    assert listing.reads == 3
+
+
+def test_a_test_shell_that_lists_no_modules_in_its_time_raises_with_the_error(
+        tmp_path, monkeypatch):
+    shell, listing = _listing_shell(tmp_path, monkeypatch, ["moxi modules ran past 30 s"],
+                                    start_timeout=0.2)
+    monkeypatch.setattr(shell, "_stderr_text", lambda: "")
+    began = time.monotonic()
+    with pytest.raises(ShellError, match=r"listed no modules in 0\.2s: moxi modules ran "
+                                             r"past 30 s"):
+        shell._wait_listed()
+    assert time.monotonic() - began < 2.0 and listing.reads > 1

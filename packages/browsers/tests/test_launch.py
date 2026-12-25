@@ -402,6 +402,29 @@ def test_a_browser_never_ready_fails_at_the_deadline(account_places, supervise):
     assert "wasn't ready within 1 seconds" in launch._read_answer(one.handshake_dir)["failed"]
 
 
+def test_the_supervisor_python_starts_with_its_safe_path_option(
+        account_places, tmp_path, monkeypatch, started):
+    _, command_proc = started()
+    lines = []
+
+    def spawn(argv, **kwargs):
+        lines.append(list(argv))
+        raise OSError("not started in this test")
+
+    monkeypatch.setattr(proc, "spawn", spawn)
+    with pytest.raises(launch.LaunchFailed):
+        launch.start_supervisor(account_places, name="work", generation="g1",
+                                argv=[sys.executable, FAKE], env=dict(os.environ),
+                                owner=Owner("person"), command=command_proc)
+    [line] = lines
+    assert line[:4] == [sys.executable, "-P", "-m", "moxi_browsers.launch"]
+    # The same interpreter and options, given a line that reports the flag.
+    options = line[:line.index("-m")]
+    ran = subprocess.run([*options, "-c", "import sys; print(sys.flags.safe_path)"],
+                         cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert ran.returncode == 0 and ran.stdout.strip() == "True", ran.stderr
+
+
 def test_a_spec_that_cant_be_read_answers_failed(tmp_path):
     handshake_dir = tmp_path / "launch"
     handshake_dir.mkdir()
@@ -426,6 +449,8 @@ def test_a_real_supervisor_ends_its_browser_when_the_command_dies_after_publishi
         account_places, name="work", generation="g1", argv=argv, env=dict(os.environ),
         owner=owner, command=command_proc)
     try:
+        line = proc.cmdline(supervisor.pid) or []
+        assert "-m" in line and "-P" in line[:line.index("-m")], line
         ready = launch.await_ready(account_places, "work", "g1", supervisor)
         with lock.profile_mutex(account_places, "work"):
             lock.publish(account_places, OpenRecord(

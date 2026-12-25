@@ -6,12 +6,13 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 
 import pytest
 from conftest import GitRepo
 
 from moxi import proc
-from moxi_rounds import gitreads
+from moxi_rounds import checking, gitreads, log
 from moxi_rounds.gitreads import Git
 
 
@@ -24,7 +25,7 @@ def counted(monkeypatch):
         calls.append(list(argv))
         return real_run(argv, **kwargs)
 
-    monkeypatch.setattr(gitreads.proc, "run", counting)
+    monkeypatch.setattr(proc, "run", counting)
     gitreads._MEMO.clear()
     yield calls
     gitreads._MEMO.clear()
@@ -192,3 +193,132 @@ def test_a_commit_the_repo_lacks_can_t_be_counted_and_is_asked_again(git_repo, c
     assert sum("ls-tree" in call for call in counted) == 2, counted
     with pytest.raises(gitreads.GitError):
         git.file_count("main")
+
+
+# -- how a call that failed is told --------------------------------------------------------
+
+def why(root) -> str:
+    """What the error of a read git gave no answer for says of git."""
+    with pytest.raises(gitreads.GitError) as failed:
+        Git(root).top()
+    command = f"`git -C {root} rev-parse --show-toplevel` "
+    assert failed.value.reason.startswith(command)
+    assert failed.value.argv == ["git", "-C", str(root), "rev-parse", "--show-toplevel"]
+    return failed.value.reason.removeprefix(command)
+
+
+def test_no_git_is_said_and_is_no_answer(only_git, tmp_path):
+    only_git(None)
+    assert why(tmp_path) == "could not run: no git is on PATH"
+
+
+def test_a_git_out_of_time_is_said_and_is_no_answer(only_git, tmp_path, monkeypatch):
+    only_git("import time\ntime.sleep(60)\n")
+    monkeypatch.setattr(gitreads, "GIT_TIMEOUT_S", 0.3)
+    assert why(tmp_path) == "gave no answer in 0.3 seconds"
+
+
+def test_a_git_that_refuses_is_said_with_its_code_and_words(only_git, tmp_path):
+    only_git("import sys\nprint('two\\nlines ' + 'x' * 300, file=sys.stderr)\nsys.exit(3)\n")
+    assert why(tmp_path) == "exited 3: two lines " + "x" * 190
+
+
+def test_a_git_ended_from_outside_is_no_answer(only_git, tmp_path):
+    only_git("""
+import os, signal, sys
+if sys.platform == "win32":
+    import ctypes
+    ctypes.windll.kernel32.ExitProcess(ctypes.c_uint(0xC000013A))
+os.kill(os.getpid(), signal.SIGTERM)
+""")
+    code = 0xC000013A if sys.platform == "win32" else -15
+    assert why(tmp_path) == f"exited {code}"
+    assert not Git(tmp_path).answer("rev-parse", "--show-toplevel").answered
+
+
+def test_a_path_outside_git_and_one_that_is_gone_are_in_no_work_tree(tmp_path):
+    assert Git(tmp_path).top() is None
+    assert Git(tmp_path / "gone").top() is None
+
+
+def test_git_sees_no_git_variable_and_no_list_of_passed_checks(
+        only_git, tmp_path, monkeypatch):
+    for name in ("GIT_DIR", "GIT_CONFIG_COUNT", "GIT_SSH_COMMAND", gitreads.PASSED_ENV):
+        monkeypatch.setenv(name, "0")
+    only_git("import os\nprint(*sorted(name for name in os.environ if "
+             f"name.startswith('GIT_') or name == {gitreads.PASSED_ENV!r}), sep=',')\n")
+    assert Git(tmp_path)._run("status") == (0, "\n")
+
+
+def test_text_ends_each_line_in_a_line_feed_and_bytes_are_as_written(only_git, tmp_path):
+    only_git("import sys\nsys.stdout.buffer.write(b'one\\r\\ntwo\\n')\n")
+    git = Git(tmp_path)
+    assert git._run("status")[1] == "one\ntwo\n"
+    assert git._bytes("status") == b"one\r\ntwo\n"
+
+
+def test_text_that_is_not_utf_8_is_never_read_as_empty(only_git, tmp_path):
+    only_git("import sys\nsys.stdout.buffer.write(b'caf\\xe9')\n")
+    with pytest.raises(UnicodeDecodeError):
+        Git(tmp_path)._run("status")
+
+
+def test_a_path_a_commit_holds_is_told_from_one_it_lacks_and_from_no_answer(
+        git_repo, tmp_path, monkeypatch):
+    head = git_repo.commit("src/a.txt")
+    git = Git(git_repo.root)
+    assert git.holds_at(head, "src/a.txt") and git.holds_at(head, "src")
+    assert not git.holds_at(head, "src/b.txt")
+    for root, commit in ((git_repo.root, "1" * 40), (tmp_path, head)):
+        with pytest.raises(gitreads.GitError, match="exited 128"):
+            Git(root).holds_at(commit, "src/a.txt")
+    with pytest.raises(gitreads.GitError, match="gave no answer in 0 seconds"):
+        git.holds_at(head, "src/a.txt", timeout_s=0)
+
+
+def test_a_path_whose_content_a_partial_clone_can_t_fetch_is_still_held(
+        git_repo, tmp_path):
+    head = git_repo.commit("src/a.txt")
+    git_repo.git("config", "uploadpack.allowFilter", "true")
+    clone = GitRepo(tmp_path / "partial")
+    git_repo.git("clone", "-q", "--no-checkout", "--filter=blob:none",
+                 git_repo.root.as_uri(), str(clone.root))
+    clone.git("remote", "set-url", "origin", (tmp_path / "gone").as_uri())
+    git = Git(clone.root)
+    with pytest.raises(gitreads.GitError):
+        git.text_at(head, "src/a.txt")
+
+    assert git.holds_at(head, "src/a.txt") and git.holds_at(head, "src")
+    assert not git.holds_at(head, "src/b.txt")
+
+
+def test_a_submodule_s_path_is_held_and_a_path_inside_it_is_not(git_repo):
+    git_repo.git("update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},libs/sub")
+    git_repo.git("commit", "-q", "-m", "a submodule")
+    git = Git(git_repo.root)
+
+    assert git.holds_at(git_repo.rev(), "libs/sub")
+    assert not git.holds_at(git_repo.rev(), "libs/sub/a.txt")
+
+
+def test_a_path_is_looked_for_as_written_and_never_as_a_pattern(git_repo):
+    head = with_files(git_repo, git_repo.commit("src/a.txt"),
+                      {b":(glob)a": b"x\n", b"[b].txt": b"x\n", b"b.txt": b"x\n"})
+    git = Git(git_repo.root)
+
+    assert git.holds_at(head, ":(glob)a") and git.holds_at(head, "[b].txt")
+    for path in (":(glob)b*", ":/src", "*.txt", "src/*", ".", "src/../b.txt", "../b.txt"):
+        assert not git.holds_at(head, path), path
+
+
+def test_a_commit_whose_message_is_not_utf_8_still_gives_its_date(git_repo):
+    base = git_repo.rev()
+    head = git_bytes(git_repo, "-c", "i18n.commitEncoding=ISO-8859-1", "commit-tree",
+                     f"{base}^{{tree}}", "-p", base, stdin=b"caf\xe9\n").strip().decode()
+    assert b"caf\xe9" in git_bytes(git_repo, "cat-file", "commit", head)
+    git = Git(git_repo.root)
+    at = int(git_repo.git("show", "-s", "--format=%ct", head))
+
+    assert git.committed_at(head) == at
+    assert checking.committed_stamp(git, head) == log.stamp(at)
+    assert checking.first_commit_at(git, base, head) == log.stamp(at)

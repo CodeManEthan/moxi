@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- repo's `git()`, `git_env()` and `RefTransaction` run git through the core's `moxi.git`,
+  with the same arguments, results and exceptions. A git in the current folder is never
+  started on Windows, and a background process opens no console window for each one there.
+  The read of `core.sshCommand` before a command that reaches a remote now counts toward
+  that command's time limit, and when git doesn't answer it the command isn't started,
+  where before it went on in ssh's batch mode without the repo's own ssh. The committer
+  then says that the push was not started and why, and sends the same piece on the next
+  try.
+- `outgoing`, in interface 4, lists the commits a push sends, from the branches and tags
+  its address lists; `in_parts` hands them out 200 at a time and says how far it is;
+  `read_added` takes `url=`.
+- A git hook piece's `ctx.git` ends the whole process tree at its time limit on Windows.
+- The record of a push that ran out of 32 minutes gives the command to push once by
+  hand.
 - The committer no longer stops on a tracked folder replaced by a link, or on a pass with
   tens of thousands of new files. Tracked paths under a folder that is now a link (or a
   junction) leave the pass's index, with nothing on disk touched or followed, so the

@@ -18,7 +18,8 @@ old app. State that outlives an origin (minted terminal codes, the grants) belon
 `SignIn` object itself.
 
 `stopping(switch_on)` runs once at the process's stop, after the door stops listening,
-with the daemon switch read at that moment.
+with the daemon switch read at that moment: `switch_on` is false only when the switch was
+read as off, and true when it reads on or the config file can't be read.
 
 `Closed` is the sign-in until one is built: no routes, and every `POST /mcp` answered 401.
 The door is never open without a sign-in.

@@ -772,5 +772,4 @@ def test_nothing_here_waits_behind_a_check_that_has_the_cloud_alone(fenced, more
 
 def test_the_doctor_says_which_waiters_wait_for_the_cloud(fenced):
     assert doctor._waiter(ticket(for_cloud("p/one"))).endswith(
-        ", not for this machine (no place now), waits for its project's cloud to take checks "
-        "again")
+        ", not for this machine (no place now), waits for a place in its project's cloud")

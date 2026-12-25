@@ -37,15 +37,15 @@ def uncommitted(loadout_dir: str | os.PathLike, git) -> list[str] | None:
     if not repo_link.in_work_tree(loadout_dir):
         return None
     here = os.fspath(loadout_dir)
-    done = git.run(["git", "-C", here, "rev-parse", "--show-prefix"], None)
-    if done.returncode != 0:
-        raise GitError(f"git rev-parse exited {done.returncode}")
-    prefix = done.stdout.decode("utf-8", "replace").strip()
-    done = git.run(["git", "--no-optional-locks", "-C", here, "status", "--porcelain", "-z",
-                    "--untracked-files=all", "--", "."], None)
-    if done.returncode != 0:
-        raise GitError(f"git status exited {done.returncode}")
-    return _paths(done.stdout.decode("utf-8", "replace"), prefix)
+    answer = git.run(here, "rev-parse", "--show-prefix")
+    if not answer.ok:
+        raise GitError(answer.said)
+    prefix = answer.shown.strip()
+    answer = git.run(here, "--no-optional-locks", "status", "--porcelain", "-z",
+                     "--untracked-files=all", "--", ".")
+    if not answer.ok:
+        raise GitError(answer.said)
+    return _paths(answer.shown, prefix)
 
 
 def _paths(listed: str, prefix: str) -> list[str]:

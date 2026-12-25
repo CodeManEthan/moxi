@@ -26,11 +26,11 @@ from __future__ import annotations
 
 import os
 import posixpath
-import shutil
 import sys
 import time
 from pathlib import Path
 
+from moxi import git as core
 from moxi import times
 from moxi.doctor import Row
 
@@ -109,7 +109,7 @@ def _projects_row() -> Row:
 def _git_rows(version, index: dict, statuses: list[dict]) -> list[Row]:
     floor = gitconf.version_text(gitconf.FLOOR)
     state = "fail" if index else "warn"
-    path = shutil.which("git")
+    path = core.find()
     if version is None:
         return [Row(MODULE, "git", state, "git is not on PATH, or `git version` gave no "
                     "version", f"install git {floor} or later")]
@@ -152,15 +152,9 @@ def _same(a: str, b: str) -> bool:
 
 
 def _version_of(path: str):
-    from moxi import proc
-
-    try:
-        done = proc.run([path, "version"], timeout_s=10)
-    except Exception:  # noqa: BLE001 - a git that can't say is reported as having none
-        return None
-    if done.returncode != 0:
-        return None
-    return gitconf.parse_version((done.stdout or b"").decode("utf-8", "replace"))
+    """The version of the git at `path`, or None when it gives none."""
+    answer = core.run(None, "version", timeout_s=10, program=path)
+    return gitconf.parse_version(answer.shown) if answer.ok else None
 
 
 # -- git hooks ----------------------------------------------------------------------------

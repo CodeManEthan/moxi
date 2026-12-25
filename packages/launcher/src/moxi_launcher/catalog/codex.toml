@@ -16,7 +16,7 @@ group = "model"
 label = "Model"
 flag = "-m"
 aliases = ["--model"]
-modes = { interactive = "-m", exec = "-m", host = "--model" }
+modes = { interactive = "-m", exec = "-m", host = "--model", acp = "--model" }
 
 [sandbox]
 type = "enum"

@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- An agent's person act (`add`, `retire`, `clear`, `open --person`, `close` of another's
+  open, `record-network`, `repair-audit`, `shim`) asks the person through the launcher's
+  shared approval, when the launcher (interface 12) and comms are installed: the command
+  sends the act, its arguments and the state the act depends on, changes nothing, prints
+  the request's id and exits 75. Run again with `--request ID` after the person's yes, it
+  takes the act's mutexes, reads the state again and does the act once if nothing
+  differs; else it exits 3 naming what differs. A no, a request not answered in time, a
+  yes past its time or used, and an id that is no browsers request exit 3 with the
+  reason; a change refused before it was written gives the yes back. The audit line of
+  an act done on a yes keeps the request's id, the person's words, where and when they
+  gave them and who answered, and names the agent; a request and a refusal of one are
+  refused lines. An approved `open --person` gives the agent no DevTools endpoint.
+  Without the launcher, with one too old, or with no door to the person, the refusal is
+  the one before, with the reason; a request this call kept untold is ended, and a
+  request another call is still sending is left as it is (ask again in a minute, exit
+  75). The person's own command at their own terminal is unchanged. A new `launcher`
+  extra names
+  the launcher; `moxi doctor browsers` gives a `requests` row, and its holds and audit
+  rows name the agent's way too while that row is `ok`.
 - On Windows an open no longer fails, and ends its ready browser, when it reads the
   supervisor's answer while the supervisor is putting it in place: a read refused then is
   tried again, for up to a second and never past the open's own time limit. An open
@@ -13,6 +32,18 @@
 - The command a refused person act prints is the core's `moxi.terminal.pasted_line`, the
   same line as before, except that a word that starts with `=` and holds a `'` is now
   quoted whole for a POSIX shell; before, the line broke at that quote.
+- Helper processes start with `-P`, so they run the same from every folder.
+- Programs start with the environment the command was given.
+- `moxi doctor browsers` gives an `accounts` row: a `warn` when agents' opens are set
+  up and this computer has more than one person's account, since an agent's open browser
+  has its DevTools port on the loopback address; `ok` when the accounts can't be counted,
+  and no row otherwise. The README says not to let agents open a signed-in profile on a
+  computer other people have accounts on.
+- A profile's `agents` list decides which agents open it: when it names any, an agent's
+  open is refused, with a refused `open` line in the audit, unless the comms name comms
+  proves for its session is on it; a session with no proven name matches none. An empty
+  list lets any agent, and the person's own open isn't held to it. A second open in the
+  same session is held to the list as it stands then.
 - The profile-open guard covers Muse: its bash, monitor, powershell, write_file and
   edit_file calls, the text bash_input and powershell_input type into a running shell,
   and its MCP `browser_navigate` and `browser_tabs`, a subagent's calls included. An

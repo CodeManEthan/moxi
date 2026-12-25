@@ -1017,3 +1017,25 @@ def test_the_reach_writes_nothing(turns_env, placed, fake_claude, claude_root):
     before = _tree(*roots)
     assert claude_setup.reach() == "start"
     assert _tree(*roots) == before
+
+
+def test_claude_is_started_with_a_copy_of_this_env(monkeypatch):
+    """`_run` gives its command a mapping, a copy of this process's env."""
+    seen = []
+    real = subprocess.run
+
+    def run(*args, **kwargs):
+        seen.append(kwargs.get("env", None))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setenv("MOXI_START_MARK", "from-this-process")
+    done = claude_setup._run([sys.executable, "-c",
+                              "import os; print(os.environ.get('MOXI_START_MARK', ''))"])
+    assert done.returncode == 0
+    assert done.stdout.strip() == "from-this-process"
+    assert len(seen) == 1
+    env = seen[0]
+    assert isinstance(env, dict) and env is not os.environ
+    assert env == dict(os.environ)
+    assert env["MOXI_START_MARK"] == "from-this-process"

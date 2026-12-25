@@ -61,6 +61,13 @@ doc = "Where Pi session files are read when no root is handed in; unset, it is P
 read = "use"
 label = "Pi sessions"
 
+[copilot.sessions]
+type = "path"
+default = ""
+doc = "Where GitHub Copilot CLI sessions are read when no root is handed in; unset, it is ${COPILOT_HOME:-~/.copilot}/session-state on Linux and macOS, or ${COPILOT_HOME:-%USERPROFILE%/.copilot}/session-state on Windows, in the reading process's environment."
+read = "use"
+label = "Copilot CLI sessions"
+
 [claude.archives]
 type = "list"
 items = "str"

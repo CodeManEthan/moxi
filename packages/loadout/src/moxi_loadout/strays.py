@@ -136,13 +136,12 @@ def _tracked(place_dir: str, git) -> set[str] | None:
     if not repo_link.in_work_tree(place_dir):
         return set()
     try:
-        done = git.run(["git", "-C", place_dir, "ls-files", "-z", "--", "."], None)
+        answer = git.run(place_dir, "ls-files", "-z", "--", ".")
     except ignores.GitError:
         return None
-    if done.returncode != 0:
+    if not answer.ok:
         return None
-    files = done.stdout.decode("utf-8", "surrogateescape").split("\0")
-    return {f.split("/", 1)[0] for f in files if f}
+    return {f.split("/", 1)[0] for f in answer.text.split("\0") if f}
 
 
 def stray_at(plan, path: str | os.PathLike) -> Stray:
@@ -221,6 +220,13 @@ def take(path: str | os.PathLike, *, project: str | None = None, user: bool = Fa
     status = install.status_plan(loadout_dir=loadout_dir,
                                  resolver=resolver or planner.resolve_key)
     plan = status.plan
+    from moxi.exit import REFUSED
+
+    from moxi_loadout import ledger
+
+    gone = ledger.missing_manifest(plan.manifest.path, plan.ledger)
+    if gone:
+        raise ManifestError(None, gone, exit_code=REFUSED)
     stray = stray_at(plan, path)
     name = source_name(stray)
     found = plan.manifest

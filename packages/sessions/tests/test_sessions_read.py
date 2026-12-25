@@ -621,7 +621,7 @@ def test_a_long_output_keeps_its_first_and_last_4000_characters(env, capsys):
 @pytest.mark.parametrize("before", [view.OUTPUT_KEEP_CHARS - 10,
                                     20000 - view.OUTPUT_KEEP_CHARS - 10])
 def test_a_credential_in_an_output_is_redacted_even_across_the_cut(env, capsys, before):
-    output = "a" * before + TOKEN + "b" * (20000 - before - len(TOKEN))
+    output = "a" * before + TOKEN + " " + "b" * (20000 - before - len(TOKEN) - 1)
     pieces = (TOKEN[:10], TOKEN[10:])
     cut_first = view.redactor().redact(view.cut_output(output)[0])
     assert any(piece in cut_first for piece in pieces)   # the order the read must not use

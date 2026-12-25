@@ -386,21 +386,27 @@ def test_launchd_program_reads_past_the_recorded_gate(tmp_path):
     assert read.ok and read.argv == ("/opt/backup", "a b", "--")
 
 
+#: The gate as a Windows task holds it: as written now, and as an earlier version wrote it.
+GATES = [("-P", "-m", "moxi", "run"), ("-m", "moxi", "run")]
+
+
+@pytest.mark.parametrize("gate", GATES)
 @pytest.mark.parametrize("kind", ["timer", "daemon"])
 def test_task_program_splits_windows_arguments_and_reads_past_the_recorded_gate(
-        tmp_path, kind):
+        tmp_path, kind, gate):
     import xml.etree.ElementTree as ET
 
     from moxi.units._schtasks import NS, task_xml
 
     ref = r"\Moxi\demo-backup"
-    argv = (r"C:\Python\pythonw.exe", "-m", "moxi", "run", "--record", "demo/backup",
+    argv = (r"C:\Python\pythonw.exe", *gate, "--record", "demo/backup",
             "--", r"C:\Program Files\backup.exe", "a b", "--")
+    program = argv[argv.index("--") + 1:]
     text = task_xml(source="moxi unit: demo/backup", description=None, user=r"PC\ana",
                     triggers=("    <CalendarTrigger />",), settings=(), command=argv,
                     cwd=None)
     path = tmp_path / "demo-backup.xml"
-    _record("demo", "backup", kind, ((path, text),), argv[7:])
+    _record("demo", "backup", kind, ((path, text),), program)
     current = ET.fromstring(text).find(f"{{{NS}}}Actions/{{{NS}}}Exec")
     assert current is not None
 
@@ -409,7 +415,20 @@ def test_task_program_splits_windows_arguments_and_reads_past_the_recorded_gate(
 
     with _backend.use(SchtasksBackend(user=r"PC\ana")):
         read = units.program(ref, runner=run)
-    assert read.ok and read.argv == argv[7:]
+    assert read.ok and read.argv == program
+
+
+@pytest.mark.parametrize("gate", GATES)
+def test_past_gate_takes_either_form_of_the_gate_exactly(gate):
+    from moxi.units._written import past_gate
+
+    recorded = (r"C:\Python\pythonw.exe", *gate, "--record", "demo/backup", "--",
+                r"C:\backup.exe")
+    other = GATES[1] if gate == GATES[0] else GATES[0]
+    assert past_gate(recorded, recorded) == (r"C:\backup.exe",)
+    changed = (r"C:\Python\pythonw.exe", *other, "--record", "demo/backup", "--",
+               r"C:\backup.exe")
+    assert past_gate(changed, recorded) == changed
 
 
 # -- putting the recorded program back ------------------------------------------------------

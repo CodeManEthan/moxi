@@ -293,7 +293,7 @@ def test_a_daemon_renders_the_designs_task(w):
     pythonw = w.scripts / "pythonw.exe"
     log = moxi.paths.Layout("demo").state_dir() / "logs" / "relay.log"
     gate = subprocess.list2cmdline(
-        ["-m", "moxi", "run", "--record", "demo/relay", "--log", str(log), "--restart",
+        ["-P", "-m", "moxi", "run", "--record", "demo/relay", "--log", str(log), "--restart",
          "--runtime", "--", "C:\\env\\Scripts\\moxi-demo-relay.exe", "--port", "8 9"])
     assert text == f"""\
 <?xml version="1.0" encoding="UTF-16"?>

@@ -5,6 +5,7 @@
   or written to a file, and on timeout the whole tree it started is killed, not only the
   first process (with `end_tree=True`, what it left running is ended once it exits too;
   with `leader_grace_s`, the first process is asked alone before the rest, on POSIX).
+  With `no_window=True` it opens no console window on Windows.
   With `leave_tree=True`, stdin is closed, output goes to temporary files, and a timeout
   or interrupt ends only the first process while everything it started is left alone.
   A caller may tag the run, hear its first process once it starts, and have everything
@@ -171,7 +172,8 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
         leader_grace_s: float | None = None,
         end_tree: bool = False, leave_tree: bool = False, tag: str | None = None,
         on_start: Callable[[ProcId], None] | None = None,
-        end_leftovers: bool = False, cap=None, terminal: bool = False,
+        end_leftovers: bool = False, cap=None, no_window: bool = False,
+        terminal: bool = False,
         watch: Callable[[str], bool] | None = None,
         keys: Callable[[str], bytes | str | None] | None = None
         ) -> subprocess.CompletedProcess | TerminalRun:
@@ -224,6 +226,12 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
     `CREATE_NEW_PROCESS_GROUP` and `CREATE_NO_WINDOW`, and makes no Job Object.
     `leave_tree` takes no `stdin_data`,
     `capture=False`, `output`, `end_tree`, `end_leftovers`, `cap` or `terminal`.
+
+    With `no_window`, the child gets a console with no window on Windows
+    (`CREATE_NO_WINDOW`); without it, a console program started by a process that has no
+    console opens a console window of its own. What the child starts shares that console,
+    so a question one of them asks there is never seen. Elsewhere it does nothing, and it
+    changes nothing for a `leave_tree` run, which never has a window, or a `terminal` one.
 
     On timeout `subprocess.TimeoutExpired` is raised, carrying what was captured. Any
     other exception while a usual run waits (an interrupt) kills the tree at once and
@@ -363,8 +371,8 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
     return _run(argv, timeout_s=timeout_s, stdin_data=stdin_data, env=env, cwd=cwd,
                 capture=capture, output=output, first_signal=first_signal, grace_s=grace_s,
                 end_tree=end_tree, tag=tag, on_start=on_start,
-                end_leftovers=end_leftovers, leader_grace_s=leader_grace_s, plan=plan,
-                started=[started_r, started_w])
+                end_leftovers=end_leftovers, leader_grace_s=leader_grace_s,
+                no_window=no_window, plan=plan, started=[started_r, started_w])
 
 
 def _run_leaving_tree(argv: Argv, *, timeout_s: float, env, cwd, first_signal: str,
@@ -456,8 +464,8 @@ def _terminate_one_windows(proc: subprocess.Popen) -> None:
 
 
 def _run(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output, first_signal,
-         grace_s, end_tree: bool, tag, on_start, end_leftovers: bool, leader_grace_s, plan,
-         started: list[int]
+         grace_s, end_tree: bool, tag, on_start, end_leftovers: bool, leader_grace_s,
+         no_window: bool, plan, started: list[int]
          ) -> subprocess.CompletedProcess:
     """`run`'s body. It owns `started`, the pipe a capped command writes its started byte
     to (`[-1, -1]` without one), and closes each end it holds; an end already closed reads
@@ -471,8 +479,8 @@ def _run(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output, first_
                             first_signal=first_signal, grace_s=grace_s,
                             end_tree=end_tree, tag=tag,
                             on_start=on_start, end_leftovers=end_leftovers,
-                            leader_grace_s=leader_grace_s, plan=plan,
-                            started=started, begun=begun)
+                            leader_grace_s=leader_grace_s, no_window=no_window,
+                            plan=plan, started=started, begun=begun)
     finally:
         for fd in started:
             if fd >= 0:
@@ -481,7 +489,7 @@ def _run(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output, first_
 
 def _run_started(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output,
                  first_signal, grace_s, end_tree: bool, tag, on_start,
-                 end_leftovers: bool, leader_grace_s, plan,
+                 end_leftovers: bool, leader_grace_s, no_window: bool, plan,
                  started: list, begun: float) -> subprocess.CompletedProcess:
     global _LAST_INTERRUPT
 
@@ -491,6 +499,8 @@ def _run_started(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output
     options: dict = {}
     if _WINDOWS:
         options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | _CREATE_SUSPENDED
+        if no_window:
+            options["creationflags"] |= subprocess.CREATE_NO_WINDOW
     else:
         options["start_new_session"] = True
     if started_w >= 0:
@@ -583,11 +593,18 @@ def _join_job(proc: subprocess.Popen, job) -> None:
 
 def _resume(proc: subprocess.Popen) -> None:
     """Let `proc`, started suspended (`_CREATE_SUSPENDED`), run. One that can't be resumed
-    would never run, so it is killed and the failure raised."""
-    import psutil
-
+    would never run, so it is killed and the failure raised. psutil does it in one call;
+    a Python without psutil (`python -m moxi.source` needs none) does it through a
+    snapshot of the system's threads, which is slower."""
     try:
-        psutil.Process(proc.pid).resume()
+        try:
+            import psutil
+        except ImportError:
+            from . import _win
+
+            _win._resume(proc.pid)
+        else:
+            psutil.Process(proc.pid).resume()
     except BaseException:
         proc.kill()
         raise

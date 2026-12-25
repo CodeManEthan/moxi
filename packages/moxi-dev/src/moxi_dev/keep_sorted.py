@@ -34,11 +34,11 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import gitcalls
 from .prose import prose_lines
 
 #: Where each fix points.
@@ -68,21 +68,11 @@ class Hit:
         return f"{self.path}:{self.line}: keep-sorted: {self.what}; {self.fix}"
 
 
-def _git(cwd: Path, *args: str) -> str:
-    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, check=True)
-    return done.stdout.decode("utf-8", "surrogateescape")
-
-
-def _files(root: Path) -> list[str]:
-    listed = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-    return sorted({p for p in listed.split("\0") if p})
-
-
 def _top(package_dir: Path) -> tuple[Path, str]:
     """The repository root holding `package_dir`, and `package_dir`'s path from it ("" at
     the root itself), with `/`."""
-    up = _git(package_dir, "rev-parse", "--show-cdup").strip()
-    prefix = _git(package_dir, "rev-parse", "--show-prefix").strip()
+    up = gitcalls.read(package_dir, "rev-parse", "--show-cdup").line
+    prefix = gitcalls.read(package_dir, "rev-parse", "--show-prefix").line
     return package_dir / up if up else package_dir, prefix
 
 
@@ -254,7 +244,7 @@ def scan(package_dir: Path) -> list[Hit]:
     package_dir = Path(package_dir)
     _root, prefix = _top(package_dir)
     hits = []
-    for name in _files(package_dir):
+    for name in gitcalls.files(package_dir):
         suffix = Path(name).suffix
         if suffix not in _COMMENT and name != "README.md":
             continue
@@ -273,7 +263,7 @@ def unguarded(repo_root: Path) -> list[Hit]:
     holds a keep-sorted block in a `.py` or `.ts` file and no `tests/test_keep_sorted.py`;
     the hit names the first such file and line."""
     repo_root = Path(repo_root)
-    files = _files(repo_root)
+    files = gitcalls.files(repo_root)
     present = set(files)
     hits = []
     seen = set()

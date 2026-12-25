@@ -2295,7 +2295,7 @@ def _declare_verdict(verbs) -> None:
 
 
 def _verdict(args, out) -> int:
-    from . import decisions, verdicts, versions, waits
+    from . import decisions, switches, verdicts, versions, waits
 
     done = verdicts.record(args.round, args.report, by=_actor(args))
     one = done.verdict
@@ -2339,6 +2339,13 @@ def _verdict(args, out) -> int:
                   f"{waits.mark_line(done.name, wait.key)}", file=out)
         if done.event.get("waits"):
             print(waits.NOTE, file=out)
+        for changed in done.hows:
+            print(f"switch {changed.id}: this report changed its how", file=out)
+            print(f"  was: {changed.before}", file=out)
+            print(f"  now: {changed.now}", file=out)
+            print(f"  to put the old one back: "
+                  f"{switches.how_line(done.name, changed.id, changed.before)}",
+                  file=out)
         if done.waits:
             print(f"finish of {one.stage} waits for:", file=out)
             for line in done.waits:

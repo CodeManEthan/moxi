@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- `moxi memory export` and the doctor's `export` row no longer read a git that gave no
+  answer, or that refused to read the folder, as a folder outside git: the refusal or the
+  row says all that git said, its own way out included, or that it gave no answer. A `GIT_DIR` or another of git's own
+  variables in the shell no longer points either at another repository.
+- `moxi memory export`, with the push on, commits and pushes nothing when git can't say
+  whether the export folder shares the project's repo, where its `origin` pushes to, or
+  which addresses the project's remotes have. The files are written, the line says why,
+  the exit code is 1, and the next export tries again. Before, it went on as if they
+  shared nothing. With `--no-push`, or without repo, it goes on and says what git couldn't
+  say. The doctor's export row says the same, and now also names a project folder that
+  isn't there and an export folder that is the project's own checkout.
+- `moxi memory export`, with the push on, reads each push address of the export
+  folder's `origin` before it writes. It refuses an address of the project's own repo.
+  An https form and an ssh form of one address match, and so do a trailing slash, a
+  trailing `.git` and another case of its letters. It refuses an address that reads with no credentials, which is a
+  public repo. The refusal names the address without its credentials. A local path is
+  pushed as before. A remote host that could not be asked is written and not pushed,
+  and the next export asks again. `--no-push` writes the files and asks nothing.
+  Without repo installed, nothing is pushed, and an address of the project's own repo
+  is still refused. The doctor's export row says the same. Its ask is repo's
+  `reads_anonymously`, which stops at that function's own time limit.
+- An index stored under secrets' redact version 3 asks for one `moxi memory reindex`.
+  secrets' version 4 carries a replacement through the end of a run of the rule's value
+  characters when a hit ends inside that run. The reindex redacts every stored row again.
 - The README ("In a chat") and the connector's `docs/security.md` say that a chat
   recall's agent, though its brief points it at the notes folders and past sessions, may
   read any file your account can, since its tool list names tools, not folders; and that

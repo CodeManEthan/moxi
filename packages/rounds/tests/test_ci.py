@@ -9,6 +9,7 @@ import json
 import os
 import shlex
 import stat
+import subprocess
 import sys
 import textwrap
 from datetime import datetime, timezone
@@ -1822,6 +1823,32 @@ def test_a_push_to_ci_s_ref_a_guard_refuses_records_nothing_and_names_the_way_on
     assert "a secret in abc123" in said and "was refused, so nothing is recorded" in said
     assert "give this text to your lead" in said and "--no-verify" in said
     assert path.read_bytes() == before
+
+
+def test_a_push_past_its_limit_gives_the_command(setup, stub, repo, tmp_path, monkeypatch):
+    slow = tmp_path / "slow"
+    slow.touch()
+    bare = bare_remote(repo, tmp_path, f"#!/bin/sh\n[ -f {sh_path(slow)} ] && sleep 30\nexit 0\n")
+    path, tree, _made = setup(remote="origin", ref="ci/{branch}")
+    green_at(stub, tree.rev())
+    before = path.read_bytes()
+    monkeypatch.setattr(checking, "PUSH_TIMEOUT_S", 2)
+
+    with pytest.raises(Refused) as caught:
+        checking.check(ROUND, "B1", by="coder")
+
+    [unmet] = caught.value.unmet
+    assert "ran past 2 s, so CI was not read and nothing is recorded" in unmet.reason
+    lead, _, command = unmet.fix.partition(": ")
+    command, _, then = command.partition("; then ")
+    assert lead == "push it once by hand, which has no time limit"
+    assert command == (f"git -C {checking._pasted(str(tree.root))} push origin "
+                       f"+{tree.rev()}:refs/heads/ci/work")
+    assert then.startswith("moxi rounds check ")
+    assert path.read_bytes() == before
+    slow.unlink()
+    assert subprocess.run(command, shell=True, check=False).returncode == 0
+    assert repo.git("--git-dir", str(bare), "rev-parse", "refs/heads/ci/work") == tree.rev()
 
 
 def test_a_build_on_the_target_is_refused_before_any_push(setup, stub, repo, tmp_path):

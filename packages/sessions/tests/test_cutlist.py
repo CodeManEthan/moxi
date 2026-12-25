@@ -85,7 +85,7 @@ def test_a_file_changed_after_the_moment_is_cut_at_its_last_record_before_it(roo
 
     head, entries = entries_of(dest)
     assert head == {"cut_list": 1, "at": START + 2, "harnesses": ["claude", "codex", "pi"],
-                    "left_out": ["opencode", "muse", "grok", "antigravity"]}
+                    "left_out": ["opencode", "muse", "grok", "antigravity", "copilot"]}
     assert len(entries) == 1
     entry = entries[0]
     assert entry["byte"] == t.offset(3) < path.stat().st_size
@@ -96,7 +96,7 @@ def test_a_file_changed_after_the_moment_is_cut_at_its_last_record_before_it(roo
     assert entry["rel_path"] == f"-work-project/{SESSION_A}.jsonl"
     assert (entry["held_in"], entry["archive"]) == ("live", None)
     assert (made.entries, made.whole, made.cut, made.sessions) == (1, 0, 1, 1)
-    assert made.left_out == ("opencode", "muse", "grok", "antigravity")
+    assert made.left_out == ("opencode", "muse", "grok", "antigravity", "copilot")
     assert made.at == START + 2 and made.path == str(dest) and made.problems == ()
 
 
@@ -292,7 +292,8 @@ def test_codex_and_pi_are_cut_and_other_harnesses_are_refused(roots, tmp_path):
 
     head, entries = entries_of(tmp_path / "c.jsonl")
     assert head["harnesses"] == ["codex", "pi"]
-    assert head["left_out"] == ["claude", "opencode", "muse", "grok", "antigravity"]
+    assert head["left_out"] == ["claude", "opencode", "muse", "grok", "antigravity",
+                                "copilot"]
     by_harness = {e["harness"]: e for e in entries}
     assert by_harness["codex"]["session"] == THREAD
     assert by_harness["codex"]["byte"] == rollout.offset(3)  # meta, then the first user

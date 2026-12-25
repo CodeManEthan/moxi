@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import replace
 from typing import Any
 
@@ -273,4 +274,39 @@ class Mapper:
                       or kind == "started")]
 
 
-__all__ = ["CHECKED_VERSIONS", "Mapper"]
+#: The folder under a session's folder that holds its helpers' folders, one per child
+#: session, each with its own `session.jsonl`.
+HELPERS_DIR = "subagent"
+#: The storage layout of a bound child that sits in `HELPERS_DIR`.
+NESTED_LAYOUT = "nested_session_v1"
+
+
+def bound_helpers(path: str | os.PathLike, end: int | None = None) -> dict[str, str]:
+    """The helpers a Muse session's file binds, by child session id, each to its
+    `subagent_id`: its `subagent.control.child_session_bound` lines whose layout is
+    `NESTED_LAYOUT`, read up to `end` (the whole file when None). The reminder observers
+    Muse starts itself (`memory_reminder_child_session_linked`) are not helpers and are
+    left out. Raises OSError when the file can't be read."""
+    out: dict[str, str] = {}
+    with open(path, "rb") as fh:
+        data = fh.read() if end is None else fh.read(end)
+    for line in data.splitlines():
+        if b"child_session_bound" not in line:
+            continue
+        try:
+            entry = json.loads(line)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        payload = entry.get("payload") if isinstance(entry, dict) else None
+        record = payload.get("record") if isinstance(payload, dict) else None
+        if (entry.get("payload_type") != "subagent.control.child_session_bound"
+                or not isinstance(record, dict)
+                or record.get("storage_layout") != NESTED_LAYOUT):
+            continue
+        child, agent = record.get("child_session_id"), record.get("subagent_id")
+        if isinstance(child, str) and child and isinstance(agent, str) and agent:
+            out.setdefault(child, agent)
+    return out
+
+
+__all__ = ["CHECKED_VERSIONS", "HELPERS_DIR", "Mapper", "NESTED_LAYOUT", "bound_helpers"]

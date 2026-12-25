@@ -98,7 +98,9 @@ def loadout_dir_row() -> Row:
     """loadout's folder: a git work tree with a remote for `loadout_repo`."""
     from moxi.config import ConfigError
 
-    from . import git, github, settings
+    from moxi import github
+
+    from . import git, settings
     from .script import loadout_source
 
     name = "loadout folder"
@@ -231,7 +233,9 @@ def memory_export_row() -> Row:
     from moxi import modules
     from moxi.config import ConfigError
 
-    from . import git, github, repos
+    from moxi import github
+
+    from . import git, repos
 
     name = "memory export"
     if not modules.available("memory"):

@@ -69,6 +69,8 @@ POLL = 0.1
 STATUS_POLL = 2.0
 #: Redirect files older than this are swept.
 REDIRECT_AGE = 60.0
+#: How long a sign-in link works, in words.
+_TICKET_LIFE = f"{session.TICKET_TTL // 60} minutes"
 #: Lines of the shell's log printed when it fails to start.
 LOG_TAIL = 20
 
@@ -592,7 +594,7 @@ def hand_over(url: str, *, printed: bool, say: Callable[[str], Any] = print) -> 
         say(url)
         return
     if _wsl():
-        say("Paste this into your browser to sign in (it works once, within 30 s):")
+        say(f"Paste this into your browser to sign in (it works once, within {_TICKET_LIFE}):")
         say(url)
         return
     if _platform() in ("darwin", "win32"):
@@ -600,7 +602,7 @@ def hand_over(url: str, *, printed: bool, say: Callable[[str], Any] = print) -> 
     else:
         target = url
     if not _open_browser(target):
-        say("no browser could be started; open this URL to sign in (once, within 30 s):")
+        say(f"no browser could be started; open this URL to sign in (once, within {_TICKET_LIFE}):")
         say(url)
 
 

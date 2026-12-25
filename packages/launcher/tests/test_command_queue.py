@@ -34,14 +34,15 @@ def script(tmp_path: Path, body: str) -> Path:
     return path
 
 
-def command_program(parent: Path, name: str) -> Path:
-    """Make a native no-argument command that writes `ran.txt` in its working folder."""
+def command_program(parent: Path, name: str, word: str = "ran") -> Path:
+    """Make a native no-argument command that writes `word` to `ran.txt` in its working
+    folder."""
     if sys.platform == "win32":
         path = parent / f"{name}.cmd"
-        path.write_text("@echo ran>ran.txt\n", encoding="utf-8")
+        path.write_text(f"@echo {word}>ran.txt\n", encoding="utf-8")
     else:
         path = parent / name
-        path.write_text("#!/bin/sh\nprintf ran > ran.txt\n", encoding="utf-8")
+        path.write_text(f"#!/bin/sh\nprintf {word} > ran.txt\n", encoding="utf-8")
         path.chmod(0o755)
     return path
 
@@ -384,6 +385,109 @@ def test_a_missing_relative_program_ends_not_found(tmp_path, monkeypatch):
     finally:
         conn.close()
     assert "the command can't be started" in notice.detail["text"]
+
+
+def _env_with_path(path: str | None) -> dict[str, str]:
+    env = {key: value for key, value in os.environ.items() if key.upper() != "PATH"}
+    return env if path is None else {**env, "PATH": path}
+
+
+#: An empty `PATH` entry keeps the meaning it has always had on Linux and macOS.
+ON_WINDOWS = pytest.mark.skipif(sys.platform != "win32",
+                                reason="an empty PATH entry is skipped on Windows only")
+
+
+@pytest.mark.parametrize("shape", [
+    "plain",
+    pytest.param("empty-first", marks=ON_WINDOWS),
+    pytest.param("empty-last", marks=ON_WINDOWS),
+    pytest.param("empty-between", marks=ON_WINDOWS),
+])
+def test_a_bare_name_runs_the_program_on_path_not_one_in_the_job_cwd(
+        tmp_path, monkeypatch, shape):
+    work_dir = tmp_path / "work"
+    tools_dir = tmp_path / "tools"
+    work_dir.mkdir()
+    tools_dir.mkdir()
+    command_program(work_dir, "madeupprog", "here")
+    command_program(tools_dir, "madeupprog", "path")
+    path = {"plain": str(tools_dir), "empty-first": os.pathsep + str(tools_dir),
+            "empty-last": str(tools_dir) + os.pathsep,
+            "empty-between": os.pathsep.join([str(tmp_path / "none"), "",
+                                              str(tools_dir)])}[shape]
+    queue.add(queue.Asked(command=True, argv=("madeupprog",), job_id="bare",
+                          cwd=str(work_dir), caller_cwd=str(tmp_path), notify="lead"))
+    monkeypatch.chdir(tmp_path)
+
+    run_tick(env=_env_with_path(path))
+    ended = wait_ended("bare")
+    assert ended.state == "done" and (work_dir / "ran.txt").read_text().strip() == "path"
+
+
+@pytest.mark.parametrize("path", [
+    None,
+    "{other}",
+    pytest.param("", marks=ON_WINDOWS),
+    pytest.param("{sep}", marks=ON_WINDOWS),
+    pytest.param("{other}{sep}", marks=ON_WINDOWS),
+])
+def test_a_bare_name_only_in_the_job_cwd_is_refused_with_the_name_to_write(
+        tmp_path, monkeypatch, path):
+    work_dir = tmp_path / "work"
+    other_dir = tmp_path / "other"
+    work_dir.mkdir()
+    other_dir.mkdir()
+    program = command_program(work_dir, "madeupprog")
+    if path is not None:
+        path = path.format(sep=os.pathsep, other=other_dir)
+    queue.add(queue.Asked(command=True, argv=("madeupprog",), job_id="folder-only",
+                          cwd=str(work_dir), caller_cwd=str(tmp_path), notify="lead"))
+    monkeypatch.chdir(tmp_path)
+
+    run_tick(env=_env_with_path(path))
+    ended = find("folder-only")
+    assert ended.state == "failed" and ended.reason == "not-found"
+    assert not (work_dir / "ran.txt").exists()
+    conn = store.connect()
+    try:
+        [notice] = [event for event in queue_store.events(conn, ended.seq)
+                    if event.kind == "notice"]
+    finally:
+        conn.close()
+    text = notice.detail["text"]
+    assert "madeupprog is not found on PATH; the command can't be started" in text
+    if sys.platform == "win32":
+        assert "write .\\madeupprog to run " in text
+        assert program.name.lower() in text.lower()
+    else:
+        assert "write .\\" not in text
+
+
+def test_the_refusal_of_a_bare_name_gives_the_form_to_write_only_on_windows(tmp_path):
+    program = command_program(tmp_path, "madeupprog")
+    refused = targets.NoCommand("madeupprog", "the command", cwd=str(tmp_path))
+    plain = targets.NoCommand("madeupprog", "the command")
+    assert plain.hint == "install madeupprog, or put it on PATH"
+    if sys.platform == "win32":
+        assert refused.hint == "write .\\madeupprog to run the one in its folder"
+        assert program.name.lower() in refused.problem.lower()
+    else:
+        assert (refused.problem, refused.hint) == (plain.problem, plain.hint)
+    named = targets.NoCommand(".\\madeupprog", "the command", cwd=str(tmp_path))
+    assert named.hint == "install .\\madeupprog, or put it on PATH"
+
+
+def test_a_dot_path_entry_still_reads_the_job_cwd(tmp_path, monkeypatch):
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    command_program(work_dir, "madeupprog")
+    queue.add(queue.Asked(command=True, argv=("madeupprog",), job_id="dot-entry",
+                          cwd=str(work_dir), caller_cwd=str(tmp_path), notify="lead"))
+    monkeypatch.chdir(tmp_path)
+
+    run_tick(env=_env_with_path("."))
+    ended = wait_ended("dot-entry")
+    assert ended.state == "done" and (work_dir / "ran.txt").read_text().strip() == "ran"
 
 
 def test_a_waiter_start_timeout_fails_the_launch_before_a_late_waiter_can_run(

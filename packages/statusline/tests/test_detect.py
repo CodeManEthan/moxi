@@ -11,6 +11,7 @@ import os
 import random
 import shlex
 import shutil
+import subprocess
 import sys
 import textwrap
 import time
@@ -18,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from moxi import proc
+from moxi import git, proc
 from moxi_dev.testing import PROC_WAIT_S
 from moxi_statusline import detect, offers, shell
 
@@ -433,6 +434,60 @@ def test_a_home_with_a_space_is_found_under_powershell(throwaway, tmp_path, comm
     exe = "'" + sys.executable.replace("'", "''") + "'"
     found = run(command.format(exe=exe), throwaway, env=env)
     assert found.problem is None and "model" in found.pieces()
+
+
+needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="no git")
+
+
+def _said(repo_dir: Path, *args: str) -> str:
+    answer = git.run(repo_dir, *args)
+    assert answer.ok, answer.said
+    return answer.line
+
+
+@needs_git
+def test_the_repository_is_made_in_its_place_whatever_git_dir_names(tmp_path):
+    env = dict(os.environ, HOME=str(tmp_path))
+    here, other = tmp_path / "here", tmp_path / "other"
+    here.mkdir()
+    other.mkdir()
+    assert detect._git(str(other), "otherone", env)
+    named = dict(env, GIT_DIR=str(other / ".git"), GIT_WORK_TREE=str(other))
+    assert detect._git(str(here), "branchqq", named)
+    assert _said(here, "symbolic-ref", "--short", "HEAD") == "branchqq"
+    assert _said(other, "symbolic-ref", "--short", "HEAD") == "otherone"
+
+
+@needs_git
+def test_git_is_the_one_found_on_the_path_it_is_given(tmp_path, monkeypatch):
+    seen = []
+
+    def run(argv, **options):
+        seen.append((argv, options))
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(proc, "run", run)
+    env = dict(os.environ)
+    assert detect._git(str(tmp_path), "branchqq", env)
+    [(argv, options)] = seen
+    assert argv[0] == os.path.abspath(shutil.which("git", path=env["PATH"]))
+    assert argv[1:] == ["-C", str(tmp_path), "init", "-q", "-b", "branchqq"]
+    assert options["timeout_s"] == detect.LIMIT and options["grace_s"] == 0
+    assert not detect._git(str(tmp_path), "branchqq", dict(env, PATH=str(tmp_path)))
+    assert len(seen) == 1
+
+
+@needs_git
+@pytest.mark.parametrize("end", [subprocess.TimeoutExpired(["git"], detect.LIMIT),
+                                 OSError("not started"), 1, -9])
+def test_a_git_that_makes_no_repository_gives_no_branch(tmp_path, monkeypatch, end):
+    def run(argv, **_options):
+        if isinstance(end, Exception):
+            raise end
+        return subprocess.CompletedProcess(argv, end, b"", b"")
+
+    monkeypatch.setattr(proc, "run", run)
+    assert detect._git(str(tmp_path), "branchqq", dict(os.environ)) is False
 
 
 def test_a_command_that_cannot_run_detects_nothing(throwaway):

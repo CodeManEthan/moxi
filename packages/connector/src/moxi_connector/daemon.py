@@ -25,7 +25,8 @@ What one run does, in order:
    at the first flush of a UTC day);
 6. at SIGTERM, SIGINT or SIGHUP: stops listening, closes the control socket, stops the apps, reads the switch again
    and tells the sign-in (`SignIn.stopping(switch_on)`), stops the providers, closes the
-   call log.
+   call log. Only a switch read as off is told as off: a config file that can't be read
+   at the stop is told as on, so it revokes nothing, and the log says why in one line.
 
 `Daemon` is that run without the process around it: tests drive it on their own loop.
 """
@@ -171,9 +172,10 @@ class Daemon:
             await self.front.close()
         try:
             switch_on = bool(await _blocking(self.switch))
-        except Exception:  # noqa: BLE001 - a switch that can't be read reads off
-            log.exception("the switch couldn't be read at the stop; it reads off")
-            switch_on = False
+        except Exception as exc:  # noqa: BLE001 - only a switch read as off revokes
+            log.warning("the switch couldn't be read at the stop, so every sign-in is kept: "
+                        "%s", " ".join(str(exc).split()) or type(exc).__name__)
+            switch_on = True
         try:
             await self.host.signin.stopping(switch_on=switch_on)
         except Exception:  # noqa: BLE001

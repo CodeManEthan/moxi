@@ -325,7 +325,8 @@ def resume(session_id: str, *, slot: int | str | None = None,
            turns: Any = LOOK, slots_api: Any = LOOK,
            launch: Callable[..., Any] | None = None,
            warn: Callable[[str], None] | None = None,
-           conn: sqlite3.Connection | None = None, hold: str | None = None) -> Result:
+           conn: sqlite3.Connection | None = None, hold: str | None = None,
+           from_page: bool = False, from_cli: bool = False) -> Result:
     """Launch the session `session_id` again, resumed. Raises a refusal with nothing
     written (`store.RunOpen` while a run on the launch is open and its job runs); returns the new launch's outcome. A launch in this terminal does not return
     on Linux and macOS.
@@ -334,8 +335,11 @@ def resume(session_id: str, *, slot: int | str | None = None,
     brief sent as the resumed session's first turn (`checked_brief` checks them, with
     `plain`, which lets a `go` launch resume with neither); `request_id` the new launch's
     (minted when None), its idempotency key. `hold` is the slot hold the resume has, which
-    lets it into the slot it holds and ends with the start. `turns`, `slots_api` and
-    `launch` stand in for turns' and slots' APIs (None: not installed) and `api.launch`."""
+    lets it into the slot it holds and ends with the start. `from_page` and `from_cli`
+    mark the resume the launcher page or `moxi launcher resume` asks for
+    (`api.ReplayRequest`); a caller that sets neither makes a resume nobody is shown to
+    have started. `turns`, `slots_api` and `launch` stand in for turns' and slots' APIs
+    (None: not installed) and `api.launch`."""
     env = dict(os.environ if caller_env is None else caller_env)
     with relaunch._store(conn) as c:
         row = store.resolve(c, session_id)
@@ -382,7 +386,8 @@ def resume(session_id: str, *, slot: int | str | None = None,
     request = api.ReplayRequest(row, resume_of=row.request_id,
                                 request_id=request_id or str(uuid.uuid4()),
                                 session_id=newest, actor=first.actor(env), slot=chosen,
-                                hold=hold, brief=brief, brief_file=brief_file)
+                                hold=hold, brief=brief, brief_file=brief_file,
+                                from_page=from_page, from_cli=from_cli)
     try:
         if launch is None:
             result = api.launch(request, env=caller_env, warn=warn)

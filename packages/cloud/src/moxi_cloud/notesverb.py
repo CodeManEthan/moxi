@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 
-from . import clones, git, github, marker as marker_mod, notessession, session, watch
+from . import clones, git, marker as marker_mod, notessession, session, watch
 
 
 def _made(value) -> str:

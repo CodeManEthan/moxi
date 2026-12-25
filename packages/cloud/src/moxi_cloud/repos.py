@@ -26,9 +26,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from moxi import github
 from moxi.config import ConfigError
 
-from . import github
 from .settings import MODULE
 
 #: The table's name in cloud's `CONFIG_TABLES` and in `moxi config`.

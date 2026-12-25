@@ -9,7 +9,8 @@ A link is in one of three states:
   runs as it does without it: no identities without comms, no launch kinds without the
   launcher, no fork's own turns in an export without a launcher that says where each
   fork began, a recall that reads past sessions only without notes, and, without repo,
-  an export that writes its files and leaves the commit and push to the user, and a
+  an export that writes its files and leaves the commit and push to the user (an
+  address of the project's own repo is still refused), and a
   snapshot that freezes no repo.
 - `FAILING`: the module is installed and offers the interface, but loading it failed.
   A caller treats it as a link it can't ask this time, not as a missing one.

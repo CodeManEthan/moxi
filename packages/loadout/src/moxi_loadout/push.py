@@ -4,19 +4,23 @@ committer, with every line it sends scanned by secrets first.
 The push is a feature that repo and secrets turn on: with both installed it is on;
 without either, `push()` refuses with one line naming what is missing and the install
 line that adds it. Both are reached in process through `moxi.modules.load`, at the
-point of use: repo's interface 3, whose shared reader `read_added` gives every line the
-scan judges, and secrets' interface 1. Loadout keeps no git read of its own for the
+point of use: repo's interface 4, whose `outgoing` lists the commits a push sends and whose
+shared reader `read_added` gives every line the scan judges, and secrets' interface 1. Loadout keeps no git read of its own for the
 scan.
 
 `push()` runs on demand only, never on a timer. With the loadout folder in a git work
 tree and a branch checked out:
 
 1. It reads the tip of that branch on the remote `push.remote` (`git ls-remote`) and
-   fetches it into `refs/remotes/<remote>/<branch>`. A remote it can't read refuses,
-   since the scan can't know what is outgoing.
-2. It scans every commit reachable from `HEAD` and not from that tip (on a first push,
-   every commit), oldest first, the user's own commits included, with secrets'
-   `scan_lines` and the sets `push.sets`: the lines each adds, its author and committer
+   fetches it into `refs/remotes/<remote>/<branch>`, for the advice on commits this clone
+   lacks and for `push_state()`. A remote it can't read refuses.
+2. It takes the commits the remote lacks from repo's `outgoing`, as each push address
+   lists them: a commit reachable from `HEAD` that any push address of `push.remote` lacks
+   is in (on a first push, every commit), and an address that gives no answer fails the
+   push with the reason and the command that shows what git says. It scans each of them,
+   oldest first and 200 at a time (repo's `in_parts`, which says on stderr how far it is
+   for more than 200), the user's own commits included, with secrets' `scan_lines` and the
+   sets `push.sets`: the lines each adds, its author and committer
    lines (`name <email>` as `git log --encoding=UTF-8 --format=%an <%ae>` and `%cn
    <%ce>` print them, at the path `@author`, lines 1 and 2, as notes' push gate scans
    them), its message as `git log --encoding=UTF-8 --format=%B` prints it (at
@@ -96,9 +100,10 @@ from moxi import times
 SPEC = "loadout/push"
 #: The modules the push needs.
 NEEDS = ("repo", "secrets")
-#: The interface each needed module is reached through: repo's 3 holds `read_added`.
+#: The interface each needed module is reached through: repo's 4 holds `outgoing` and
+#: `read_added`.
 INTERFACES = {
-    "repo": 3,
+    "repo": 4,
     "secrets": 1,
 }
 STATUSES = ("pushed", "clean", "refused", "failed")
@@ -680,12 +685,16 @@ def _run(repo, secrets, machine, loadout_dir) -> Result:
             found.extend(added)
         return found
 
-    code, _, _ = git.text("rev-parse", "-q", "--verify", "HEAD^{commit}")
-    born = code == 0
+    code, out, _ = git.text("rev-parse", "-q", "--verify", "HEAD^{commit}")
+    head = out.strip() if code == 0 else None
+    sent, hits = 0, []
     try:
-        commits = outgoing_lines(repo, git, tip) if born else []
-        hits = [h for sha, lines in commits
-                for h in scan_for_remote(lines, commit=sha)]
+        for part in outgoing_parts(repo, git, remote, head):
+            for sha, lines in outgoing_lines(repo, git, part):
+                hits += scan_for_remote(lines, commit=sha)
+            sent += len(part)
+    except repo.Unanswered as exc:
+        return Result("failed", str(exc).rstrip("."), fix=exc.fix, **base)
     except (repo.ReadError, secrets.SetUnavailable, ValueError) as exc:
         return Result("failed", f"the scan can't run: {exc}", **base)
     if hits:
@@ -728,7 +737,7 @@ def _run(repo, secrets, machine, loadout_dir) -> Result:
     stop = _stopped(done, staged, unscanned, base)
     if stop is not None:
         if done.pushed:
-            return dataclasses.replace(stop, pushed=len(commits) + made)
+            return dataclasses.replace(stop, pushed=sent + made)
         return stop
 
     # 4. The result.
@@ -739,21 +748,43 @@ def _run(repo, secrets, machine, loadout_dir) -> Result:
                              f"({pull_line(top, remote, branch)})")
         return Result("failed", f"the push failed: {done.push_error}", **base)
     if done.pushed:
-        return Result("pushed", pushed=len(commits) + made, **base)
+        return Result("pushed", pushed=sent + made, **base)
     return Result("clean", **base)
 
 
 # -- what the scan judges ------------------------------------------------------------------
 
-def outgoing_lines(repo, git, tip: str | None) -> list[tuple[str, list]]:
-    """Each commit reachable from `HEAD` and not from `tip` (every commit reachable from
-    `HEAD` when `tip` is None), oldest first, with the lines it sends: the lines it adds,
-    the name of each file it adds at `PATH`, its author and committer at `AUTHOR` (lines 1
-    and 2) and its message at `MESSAGE`. `repo` is repo's interface 3, whose `read_added`
-    reads them; `git` runs git in the work tree."""
-    batches = repo.read_added(
-        git, revisions=("--reverse", "HEAD", *([f"^{tip}"] if tip else [])),
-        want=("headers", "lines", "message", "paths"), to="UTF-8")
+@dataclass(frozen=True)
+class _Update:
+    """A ref update as repo's `outgoing` reads one: only the two ids count."""
+
+    local_ref: str
+    local_sha: str
+    remote_ref: str
+    remote_sha: str
+
+
+def outgoing_parts(repo, git, remote: str, head: str | None):
+    """The commits reachable from `head` that a push address of `remote` lacks, oldest
+    first, 200 at a time (none on an unborn branch). `repo` is repo's interface 4: its
+    `outgoing` asks every push address of `remote` and raises `Unanswered` when one gives
+    no answer; its `in_parts` says how far it is."""
+    if head is None:
+        return iter(())
+    found = repo.outgoing(git, remote, [_Update("HEAD", head, "", "0" * 40)])
+    return repo.in_parts(found.commits[::-1], remote)
+
+
+def outgoing_lines(repo, git, commits) -> list[tuple[str, list]]:
+    """Each of `commits`, in their order, with the lines it sends: the lines it adds, the
+    name of each file it adds at `PATH`, its author and committer at `AUTHOR` (lines 1 and
+    2) and its message at `MESSAGE`. `repo` is repo's interface 4, whose `read_added` reads
+    them; `git` runs git in the work tree."""
+    commits = list(commits)
+    if not commits:
+        return []
+    batches = repo.read_added(git, commits=commits,
+                              want=("headers", "lines", "message", "paths"), to="UTF-8")
     return [(batch.commit, [*batch.lines, *path_lines(batch.paths),
                             (AUTHOR, 1, repo.identity(batch, "author")),
                             (AUTHOR, 2, repo.identity(batch, "committer")),
@@ -869,6 +900,7 @@ __all__ = [
     "message_lines",
     "missing_words",
     "outgoing_lines",
+    "outgoing_parts",
     "path_lines",
     "pull_line",
     "push",

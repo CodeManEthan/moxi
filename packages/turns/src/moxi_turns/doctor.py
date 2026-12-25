@@ -22,15 +22,17 @@ has no doctor command of its own.
 The guard rows read the list as an endpoint would, in the doctor's own process (a guard's
 `sessions` function is asked with the doctor's own environment): `guards` names each guard
 on, its step, what turned it on and where it runs on each harness; `guard <id>` is `off`
-for an available guard nobody turned on, `fail` for one on the list that does not load,
-whose judge does not import or whose `match` does not compile, and for a switch that fails
-the core's check or a `sessions` function that reads off, listed or not, and `warn` for
-one on the list whose module is not installed, whose import took over `IMPORT_WARN_MS`,
-or (the removal guard) when the installed Claude Code is newer than the one its rule was
-checked against; `guard <id>: <harness>` says, as information, that a guard on covers no
-call there, that the harness has no pre-tool point, that turns' plugin or hook for it
-(OpenCode's, Grok's) isn't in place, that turns' Grok hook leaves the guard out, or that
-the harness is not installed here. A harness that is not installed
+for an available guard nobody turned on, with the command that turns it on, except for one
+of turns' own guards that only a launch turns on (a `sessions` function and no switch: the
+tool list and the run limit), whose line says so and offers none; `fail` for one on the
+list that does not load, whose judge does not import or whose `match` does not compile,
+and for a switch that fails the core's check or a `sessions` function that reads off,
+listed or not, and `warn` for one on the list whose module is not installed, whose import
+took over `IMPORT_WARN_MS`, or (the removal guard) when the installed Claude Code is newer
+than the one its rule was checked against; `guard <id>: <harness>` says, as information,
+that a guard on covers no call there, that the harness has no pre-tool point, that turns'
+plugin or hook for it (OpenCode's, Grok's) isn't in place, that turns' Grok hook leaves
+the guard out, or that the harness is not installed here. A harness that is not installed
 (`GUARD_SETUPS`) is said so in the words of its plugin, hook, extension or runner rows, and
 `guards` names no guard running there, whatever plugin or hook of turns' is left from before.
 A guard's
@@ -295,13 +297,19 @@ def _guards(settings) -> Iterator[moxi_doctor.Row]:
     for f in loaded.off:
         if f.id in fails:
             continue
-        fix = (f"moxi config set {f.module} {f.guard.switch} true"
-               if f.module and f.guard.switch
-               else f"moxi config set turns {guards.ON_KEY} --add {f.id}")
         detail = f.guard.doc or "available and off"
-        if f.guard.sessions:
-            detail = (f"{detail.rstrip('.')}; it also runs in each session "
-                      f"{f.guard.sessions} picks")
+        fix: str | None
+        if _launch_only(f):
+            fix = None
+            detail = (f"{detail.rstrip('.')}; a launch turns it on, in each session it "
+                      "stamps")
+        else:
+            fix = (f"moxi config set {f.module} {f.guard.switch} true"
+                   if f.module and f.guard.switch
+                   else f"moxi config set turns {guards.ON_KEY} --add {f.id}")
+            if f.guard.sessions:
+                detail = (f"{detail.rstrip('.')}; it also runs in each session "
+                          f"{f.guard.sessions} picks")
         yield moxi_doctor.Row(MODULE, f"guard {f.id}", "off", detail, fix)
     on_ids = {o.id: o for o in loaded.on}
     for gid in dict.fromkeys([*fails, *warns]):
@@ -313,6 +321,15 @@ def _guards(settings) -> Iterator[moxi_doctor.Row]:
                               "; ".join(reasons), fix)
     yield from info
     yield _guard_coverage_row()
+
+
+def _launch_only(found) -> bool:
+    """Whether `found` is one of turns' own guards that only a launch turns on: it has a
+    `sessions` function that reads the launch's stamp and no switch (the tool list, the
+    run limit). Such a guard does nothing in a session its launch didn't stamp, so the
+    doctor offers no command that turns it on."""
+    return (found.module == MODULE and bool(found.guard.sessions)
+            and not found.guard.switch)
 
 
 def _left_out(harness: str, on) -> str | None:

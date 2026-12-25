@@ -73,6 +73,9 @@ START_TIMEOUT = 30.0
 #: `wait_server`. A module's first request starts its page server before it answers,
 #: which a loaded machine slows.
 READ_S = 30.0
+#: Seconds between two reads of the Modules page's value while a starting test shell has
+#: listed no modules.
+LISTED_EVERY_S = 0.25
 #: Seconds a stopping test shell has before it is killed.
 STOP_TIMEOUT = 15.0
 #: Lines of the shell process's stderr kept for a failure's message.
@@ -332,8 +335,10 @@ class TestShell:
         return f"http://127.0.0.1:{self.port}"
 
     def start(self) -> TestShell:
-        """Start the shell and wait for its first module snapshot. Raises `ShellError`,
-        with the shell's stderr, when it doesn't start in `start_timeout` seconds."""
+        """Start the shell and wait for a module listing without an error. Raises
+        `ShellError`, with the shell's stderr, when it doesn't print its ready line in
+        `start_timeout` seconds, or, with the listing's last error, when it has no such
+        listing `start_timeout` seconds after that."""
         from moxi import proc
         from moxi.paths import Layout, python
         from moxi_ui.loopback.api import RuntimeInfo
@@ -368,13 +373,31 @@ class TestShell:
                                 started_at=ready["started_at"])
         threading.Thread(target=self._drain_stdout, name="moxi-ui-test-shell-stdout",
                          daemon=True).start()
-        # The first request under /m/ waits for the shell's first snapshot; take that
-        # wait here, so no test's first page pays for it.
-        status, _ = self.session(timeout=self.start_timeout).get("/m/ui/api/modules")
-        if status != 200:
-            raise ShellError(f"the test shell's modules route answered {status}"
-                             + self._stderr_text())
+        try:
+            self._wait_listed()
+        except BaseException:
+            self._kill()
+            raise
         return self
+
+    def _wait_listed(self) -> None:
+        """Wait for the Modules page's value to carry no error: the shell has listed its
+        modules. The first request under /m/ waits for the shell's first snapshot; take
+        that wait here, so no test's first page pays for it."""
+        deadline = time.monotonic() + self.start_timeout
+        session = self.session(timeout=self.start_timeout)
+        while True:
+            status, data = session.get("/m/ui/api/modules")
+            if status != 200:
+                raise ShellError(f"the test shell's modules route answered {status}"
+                                 + self._stderr_text())
+            error = data.get("error") if isinstance(data, dict) else "no value"
+            if error is None:
+                return
+            if time.monotonic() >= deadline or not self.running:
+                raise ShellError(f"the test shell listed no modules in "
+                                 f"{self.start_timeout:g}s: {error}" + self._stderr_text())
+            time.sleep(LISTED_EVERY_S)
 
     def _write_kept(self) -> None:
         """Write `kept` to ui's `checks.json`, as the shell keeps a run."""

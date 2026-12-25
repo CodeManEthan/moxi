@@ -32,7 +32,7 @@ read = "use"
 type = "table"
 items = "str"
 default = {}
-doc = "Where moxi memory export writes each project's export: a table from a project's root folder to a folder you keep as a git clone of a private repo, one repo per project. Both may start with ~."
+doc = "Where moxi memory export writes each project's export: a table from a project's root folder to a folder you keep as a git clone of a private repo, one repo per project. Both may start with ~. A public repo is refused, and so is a repo whose address is the project's own."
 read = "use"
 
 [export.sets]

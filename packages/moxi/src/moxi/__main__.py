@@ -1,7 +1,7 @@
 """`python -m moxi`: the `moxi` command, for a caller that has the environment's
 interpreter but not its console script.
 
-A Windows task runs the gate this way, `pythonw.exe -m moxi run ...`, so that no console
+A Windows task runs the gate this way, `pythonw.exe -P -m moxi run ...`, so that no console
 window opens at logon. `pythonw.exe` gives the process no standard streams (`sys.stdin`,
 `sys.stdout` and `sys.stderr` are None), so each missing one is opened on the null device
 first, and a line the command prints is dropped instead of raising.

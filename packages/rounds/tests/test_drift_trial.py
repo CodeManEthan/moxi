@@ -246,6 +246,13 @@ def test_a_git_too_old_for_the_trial_reads_not_read_and_owes_as_before(
     assert rows() == []
 
 
+def test_a_merge_tree_git_gives_no_answer_for_reads_not_read(repo, monkeypatch):
+    monkeypatch.setattr(trial, "GIT_TIMEOUT_S", 0)
+    answer = trial.run(repo.root, repo.rev(), repo.rev())
+    assert (answer["exit"], answer["paths"]) == (None, [])
+    assert answer["why"] == "git merge-tree gave no answer in 0 seconds"
+
+
 def test_a_merge_tree_that_fails_reads_not_read(repo):
     answer = trial.run(repo.root, repo.rev(), "0" * 40)
     assert answer["exit"] is None and "git merge-tree exited" in answer["why"]

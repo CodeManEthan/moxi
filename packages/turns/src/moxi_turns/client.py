@@ -525,7 +525,11 @@ class Session:
         return raw["taken"]
 
     def chat(self, since: int = 0) -> dict[str, Any]:
-        """Changed in-memory chat items after ``since``, and the newest cursor."""
+        """Changed in-memory chat items after ``since``, and the cursor to read on from.
+
+        ``more`` is true when the host had more than one answer carries: ``cursor`` is
+        then the last carried item's, and a read from it goes on. A host from before
+        ``more`` answers without it, which reads as false."""
         if isinstance(since, bool) or not isinstance(since, int) or since < 0:
             raise ValueError("since is a non-negative integer")
         answer = self._read(self._short, "chat", READ_S, {"since": since})
@@ -536,6 +540,7 @@ class Session:
             raise TurnsError(f"the endpoint at {self.address} answered chat with "
                              "something turns cannot read")
         return {"items": [dict(item) for item in items], "cursor": cursor,
+                "more": answer.get("more") is True,
                 "turn_self_started": answer.get("turn_self_started") is True}
 
     def options(self) -> list[dict[str, Any]]:

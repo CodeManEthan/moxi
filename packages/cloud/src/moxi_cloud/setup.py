@@ -116,7 +116,7 @@ def _moxi(args: list[str], *, timeout_s: float) -> tuple[int | None, str, str]:
     from moxi import proc
 
     try:
-        done = proc.run([sys.executable, "-m", "moxi", *args], timeout_s=timeout_s)
+        done = proc.run([sys.executable, "-P", "-m", "moxi", *args], timeout_s=timeout_s)
     except subprocess.TimeoutExpired:
         return None, "", f"moxi {' '.join(args[:2])} took longer than {timeout_s:g} s"
     except OSError as exc:

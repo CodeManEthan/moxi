@@ -899,12 +899,15 @@ test("the key says what the here mark's time and the age column mean", () => {
   assert.match(KEY_COLUMNS, /since its commission/);
 });
 
-test("stages on hold are said once for each mark, with whose it is and its pointer", () => {
+test("parked stages are said once for each thing that parks them, with its pointer", () => {
   const held = (stage, whose, record) => ({ stage, whose, record, by: "planner", at: null,
                                             said: `${whose}'s mark, record ${record}` });
+  const level = { stage: "B4", whose: "level", record: "comms:7", by: "lead", at: null,
+                  said: "level parked, kind backlog, record comms:7" };
   assert.deepEqual(holdLines([held("B1", "project", "comms:4"), held("B2", "stage", "comms:9"),
-                              held("B3", "project", "comms:4")]),
-    ["On hold: B1, B3 (project's mark, record comms:4)", "On hold: B2 (stage's mark, record comms:9)"]);
+                              held("B3", "project", "comms:4"), level]),
+    ["B1, B3 parked (project's mark, record comms:4)", "B2 parked (stage's mark, record comms:9)",
+     "B4 parked (level parked, kind backlog, record comms:7)"]);
   assert.deepEqual(holdLines(undefined), []);
 });
 

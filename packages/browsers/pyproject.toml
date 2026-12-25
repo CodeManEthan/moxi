@@ -26,6 +26,10 @@ dependencies = ["moxi>=0.1.15,<0.2", "websockets>=17.0.1"]
 # An agent's comms name and a hold's notice. browsers reaches comms only through
 # moxi.modules.load.
 comms = ["moxi-comms>=0.3.3,<0.4"]
+# An agent's request for a person act, carried to the person and answered through the
+# launcher's shared approval (interface 12). browsers reaches the launcher only through
+# moxi.modules.load.
+launcher = ["moxi-launcher>=0.1.5,<0.2"]
 # Finding the agent session a browsers command runs in. browsers reaches turns only
 # through moxi.modules.load.
 turns = ["moxi-turns>=0.2.12,<0.3"]

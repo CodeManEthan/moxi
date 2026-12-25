@@ -142,3 +142,20 @@ def test_an_id_declared_twice_is_refused_even_when_one_declaration_is_bad(monkey
     monkeypatch.setattr(pieces, "extensions", lambda: entries)
     good, bad = pieces.declared()
     assert good == {} and bad == {"demo/gate": "two distributions declare demo/gate"}
+
+
+def test_a_time_limit_ends_a_hanging_call_in_time(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    import time
+
+    # An ssh stand-in that hangs well past the limit; nothing leaves the machine.
+    hang = tmp_path / "hang.py"
+    hang.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_SSH_COMMAND", f'"{sys.executable}" "{hang}"'.replace("\\", "/"))
+    monkeypatch.setenv("GIT_SSH_VARIANT", "simple")
+    ctx = HookContext("pre-push")
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        ctx.git("ls-remote", "ssh://example.invalid/r.git", timeout_s=2)
+    assert time.monotonic() - started < 10

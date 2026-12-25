@@ -108,12 +108,14 @@ def judge(ctx, *, harness: str | None) -> list[str]:
 def _record(ctx, harness: str | None) -> dict:
     import datetime
 
-    from moxi_publishing.push import _shown_url, given_word
+    from moxi_repo.api import shown_url
+
+    from moxi_publishing.push import given_word
 
     remote = ctx.args[0] if ctx.args else ""
     url = ctx.args[1] if len(ctx.args) > 1 else remote
     return {"time": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
-            "repo": ctx.root, "remote": _shown_url(remote), "url": _shown_url(url),
+            "repo": ctx.root, "remote": shown_url(remote), "url": shown_url(url),
             "word": given_word(), "agent": harness, "piece": PIECE_ID,
             "refs": [{"local_ref": u.local_ref, "local_sha": u.local_sha,
                       "remote_ref": u.remote_ref, "remote_sha": u.remote_sha}
@@ -135,8 +137,11 @@ def pre_push(ctx):
     if reasons:
         return Outcome.refuse(*reasons, "Nothing was pushed.")
     if not _push_piece_runs(ctx):
-        from moxi_publishing.push import _log
+        from moxi_publishing.push import _log, older_repo
 
+        older = older_repo("push approval")
+        if older:
+            return Outcome.refuse(*older, "Nothing was pushed.")
         try:
             _log(_record(ctx, harness))
         except (OSError, ValueError) as exc:

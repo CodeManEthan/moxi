@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The push piece takes the remote's branches and tags from the address git hands it,
+  works for a push to a bare URL, and judges a long push in parts, saying how far it
+  is. With a moxi-repo that lacks `outgoing`, the push piece and push approval refuse,
+  naming the command that updates it.
+- The release workflow's build takes its build tools from `.github/build-constraints.txt`
+  when the repo has it (`uv build --build-constraints FILE --require-hashes`), so each is
+  the version the file names, checked against its hashes; without the file it builds as
+  before and warns that the build tools aren't pinned. `ci siblings` builds the tagged
+  tree's siblings with the same file. The README gives the one command that makes it.
+  Run `moxi publishing workflows write` to take the new `release.yml`.
 - The release workflow's `siblings` job runs the published-siblings test at each
   resolution in a job of its own, side by side (`ci siblings --resolution highest` and
   `--resolution lowest-direct`), where one job used to run both in turn within one

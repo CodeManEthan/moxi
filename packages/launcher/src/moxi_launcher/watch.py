@@ -52,7 +52,11 @@ started after the lock file was written: that process can't be the holder that w
 the pid, so the pid was reused and the lock is free. An open `tick-running` stop is
 replaced, and told, when the reading turns to another code.
 
-With no run line at all nothing reads as a stop, and reading 3 needs a stamp. A stop is
+With no run line at all nothing reads as a stop, and reading 3 needs a stamp. A `paused`
+line (the queue's pause record holds its runs, `moxi services pause`) is no failure and
+no stop; but while a stop is open and told, a newest `paused` line leaves it open and
+tells no clear, since the queue doesn't run again while it is held. `unreadable` lines
+that name a `pause_file` blame the pause record, not the config. A stop is
 told once under `("queue-stop", <code>, <anchor>)`, the anchor being the newest good run
 line before it (the stamp's time for `lock-held`), in one tell to the queue owner and each
 name in `watch.queue_stop_to`; comms tells a name that is both once. The stop stays open,
@@ -206,6 +210,8 @@ READINGS = (NO_TICK, FAILING, LOCK_HELD, SWITCHED_OFF, TICK_RUNNING)
 HUNG_CPU_S = 1.0
 #: Run line results that are a failed tick whatever their exit.
 FAILED_RESULTS = ("unreadable", "not-started")
+#: The run line's result for a tick its pause record held (`moxi.run.PAUSED`).
+PAUSED = "paused"
 #: The subject comms' heads-up carries for a cold lead.
 COLD_SUBJECT = "session went cold with work out"
 
@@ -537,7 +543,12 @@ def stop_reading(lines: Sequence[Mapping[str, Any]], stamp: Mapping[str, Any] | 
         at = str(tail[0].get("at"))
         anchor = _newest_good(lines, first) or at
         n = failed_runs
-        if all(line.get("result") == "unreadable" for line in tail):
+        pause_file = newest.get("pause_file")
+        if all(line.get("result") == "unreadable" for line in tail) and pause_file:
+            words = (f"the queue's last {n} ticks couldn't read its pause record "
+                     f"{pause_file}; the operator runs `moxi services resume "
+                     f"{MODULE}/queue` at their own terminal, which empties it")
+        elif all(line.get("result") == "unreadable" for line in tail):
             words = (f"the queue's last {n} ticks couldn't read the launcher's config; fix "
                      "the file (moxi doctor launcher names the error)")
         else:
@@ -1568,6 +1579,9 @@ def _queue(record: Record, current: Settings, *, now: float,
                 told.append(done)
                 stop = replace(stop, told=True)
         return replace(record, stop=stop), reading
+    if stop is not None and stop.told and lines and lines[-1].get("result") == PAUSED:
+        # Held by a pause, the queue doesn't run again: the told stop stays open.
+        return record, None
     if stop is not None:
         if stop.told:
             done = tell(comms, (RUNS_KEY, stop.code, stop.anchor), runs_text(stop, now),

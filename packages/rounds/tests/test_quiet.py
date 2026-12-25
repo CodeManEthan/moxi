@@ -554,6 +554,22 @@ def test_quiet_clears_dead_pending_left_by_crashed_run_before_patience(monkeypat
     assert observed_during_patience == [False]
 
 
+def test_the_command_starts_with_a_copy_of_this_process_s_env(monkeypatch):
+    given = []
+
+    def started(argv, **how):
+        given.append(how)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setenv("ROUNDS_MADE_UP_VALUE", "kept")
+    monkeypatch.setattr(quiet.subprocess, "run", started)
+    assert quiet._run_command(["madeupprog", "--go"]) == 0
+    [how] = given
+    assert isinstance(how["env"], dict)
+    assert how["env"] == dict(os.environ)
+    assert how["env"]["ROUNDS_MADE_UP_VALUE"] == "kept"
+
+
 def test_quiet_cli_refuses_missing_command_or_bad_minutes(capsys):
     assert main(["quiet"]) == 2
     assert main(["quiet", "--"]) == 2

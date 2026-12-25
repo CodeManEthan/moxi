@@ -25,7 +25,8 @@ commit:
   passes, so a quiet pass leaves no record.
 
 **The push gate** judges, for each ref the push updates, every commit the remote lacks,
-read through repo's shared reader: each new blob, and each author and committer as
+as the push address git hands the hook lists them, read through repo's shared reader 200
+commits at a time, saying how far it is on a long push: each new blob, and each author and committer as
 `git log` prints them, scanned for private names at the path `@author`. It also judges
 each commit's message, line by line at the path `@message`, and the name of each file the
 commit adds, by its number among the commit's new files at the path `@path`, with the
@@ -282,13 +283,37 @@ def _leave_out(ctx, base, entries, found, problem):
 
 # -- pre-push -----------------------------------------------------------------------------
 
-def _pushed(ctx, want):
-    """repo's reader over every commit the remote lacks, for each ref the push updates; a
-    delete adds none."""
+def _update_repo() -> str:
+    """The command that updates moxi-repo in the environment this gate runs in."""
+    from pathlib import Path
+
+    if (Path(sys.prefix) / "uv-receipt.toml").is_file():
+        return "uv tool upgrade moxi"
+    return f"{sys.executable} -m pip install --upgrade moxi-repo"
+
+
+def _pushed(ctx):
+    """(the ids of every commit the push address lacks, for each ref the push updates,
+    that address), read through repo's reader; a delete adds none."""
+    from moxi_repo import api
+
     from . import blobs
 
-    return blobs.added(ctx.git, remote=ctx.args[0] if ctx.args else "",
-                       updates=ctx.updates, want=want, to=blobs.log_encoding(ctx.git))
+    if not hasattr(api, "in_parts"):
+        raise _Refusal("notes' push gate needs a newer moxi-repo, one that asks the push "
+                       "address what it has", f"fix: {_update_repo()}")
+    url = ctx.args[1] if len(ctx.args) > 1 else ""
+    try:
+        found = blobs.added(ctx.git, remote=ctx.args[0] if ctx.args else "",
+                            updates=ctx.updates, url=url or None, want=())
+    except blobs.GitError as exc:
+        if exc.fix:
+            said = str(exc).rstrip(".")  # git's own reason may end in a full stop
+            raise _Refusal(f"{said}. Push again once it answers", f"fix: {exc.fix} shows "
+                           "what git says; if your key has a passphrase, load it into "
+                           "ssh-agent") from None
+        raise _Refusal(f"the commits to push could not be read: {exc}") from None
+    return [batch.commit for batch in found], url
 
 
 def _texts(commits, allow) -> tuple[list[str], dict[str, str]]:
@@ -319,48 +344,21 @@ def _texts(commits, allow) -> tuple[list[str], dict[str, str]]:
 
 def pre_push(ctx):
     """The push gate (see the module's text). Returns a `moxi_repo` `Outcome`."""
-    from moxi_repo.api import Outcome, identity
-    from moxi_secrets import SetUnavailable
-
-    from . import blobs, judge
+    from moxi_repo.api import Outcome
 
     try:
         settings, allow, problem, sets = _setup(ctx)
-        try:
-            commits = _pushed(ctx, ("files", "headers", "message", "paths"))
-        except blobs.GitError as exc:
-            raise _Refusal(f"the commits to push could not be read: {exc}") from None
-        if not commits:
+        ids, url = _pushed(ctx)
+        if not ids:
             return Outcome.ok()
         public_remote = False
         if "private-names" not in sets:
             from moxi_repo import api as _repo_api
 
-            url = ctx.args[1] if len(ctx.args) > 1 else ""
             if url and _repo_api.reads_anonymously(url):
                 public_remote = True
-        pairs = list(dict.fromkeys(pair for batch in commits for pair in batch.files))
-        found = _judge(ctx, pairs, settings, allow, sets)
-        name_allow = allow
-        name_sets = sets
-        if public_remote:
-            from moxi_secrets import Allowlist
-
-            name_allow = Allowlist()
-            name_sets = ("private-names",)
-            public_found = _judge(ctx, pairs, settings, name_allow, name_sets)
-            for path, findings in public_found.items():
-                found.setdefault(path, []).extend(findings)
-        names: list[str] = []
-        try:
-            for batch in commits:
-                for who in ("author", "committer"):
-                    for f in judge.scan_names(identity(batch, who), name_allow,
-                                              sets=name_sets):
-                        names.append(f"  {who} of {batch.commit[:12]}: {f.rule}")
-            texts, shown = _texts(commits, allow)
-        except SetUnavailable as exc:
-            raise _Refusal(f"a set notes judges with can't run: {exc}") from None
+        found, names, texts, shown = _judge_pushed(ctx, ids, url, settings, allow, sets,
+                                                   public_remote)
         if not found and not names and not texts:
             return Outcome.ok()
         public_lines: list[str] = []
@@ -384,6 +382,61 @@ def pre_push(ctx):
             f"committer's allowance takes {paths}), then push again")
     except _Refusal as exc:
         return Outcome.refuse(*exc.lines)
+
+
+def _judge_pushed(ctx, ids, url, settings, allow, sets, public_remote):
+    """(findings by path, identity lines, message and name lines, the locator each name
+    with a credential prints as) for the pushed commits `ids`, read and judged 200 at a
+    time; a blob judged in one part isn't judged again."""
+    from moxi_repo.api import identity, in_parts
+    from moxi_secrets import SetUnavailable
+
+    from . import blobs, judge
+
+    found: dict = {}
+    names: list[str] = []
+    texts: list[str] = []
+    shown: dict[str, str] = {}
+    judged: set = set()
+    name_allow, name_sets = allow, sets
+    if public_remote:
+        from moxi_secrets import Allowlist
+
+        name_allow, name_sets = Allowlist(), ("private-names",)
+    address = url or (ctx.args[0] if ctx.args else "")
+    try:
+        to = blobs.log_encoding(ctx.git)
+    except blobs.GitError as exc:
+        raise _Refusal(f"the commits to push could not be read: {exc}") from None
+    for part in in_parts(ids, address):
+        try:
+            commits = blobs.added(ctx.git, commits=part,
+                                  want=("files", "headers", "message", "paths"), to=to)
+        except blobs.GitError as exc:
+            raise _Refusal(f"the commits to push could not be read: {exc}") from None
+        pairs = [pair for pair in dict.fromkeys(pair for batch in commits
+                                                for pair in batch.files)
+                 if pair not in judged]
+        judged.update(pairs)
+        for path, findings in _judge(ctx, pairs, settings, allow, sets).items():
+            found.setdefault(path, []).extend(findings)
+        if public_remote:
+            for path, findings in _judge(ctx, pairs, settings, name_allow,
+                                         name_sets).items():
+                found.setdefault(path, []).extend(findings)
+        try:
+            for batch in commits:
+                for who in ("author", "committer"):
+                    for f in judge.scan_names(identity(batch, who), name_allow,
+                                              sets=name_sets):
+                        names.append(f"  {who} of {batch.commit[:12]}: {f.rule}")
+            part_texts, part_shown = _texts(commits, allow)
+        except SetUnavailable as exc:
+            raise _Refusal(f"a set notes judges with can't run: {exc}") from None
+        texts += part_texts
+        for path, where in part_shown.items():
+            shown.setdefault(path, where)
+    return found, names, texts, shown
 
 
 __all__ = ["pre_commit", "pre_push", "pathspecs_off", "IN_PROGRESS"]

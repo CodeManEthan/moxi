@@ -91,6 +91,7 @@ export function lengthWords(seconds: number): string {
  * start`. */
 export function runWords(run: Run, when: When): string {
   const result = run.result === "off" ? "held off by its switch"
+    : run.result === "paused" ? "paused, so nothing ran"
     : run.result === "not-started" ? "did not start"
       : run.result === "ran" ? (run.exit === 0 || run.exit === null ? "ok" : `exit ${run.exit}`)
         : "can't be read";

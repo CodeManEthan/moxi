@@ -10,6 +10,7 @@ import pytest
 from moxi_rounds import briefing, log, next_step, opening, report_block, ruling, sizing
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, BadBlock, Refused
+from moxi_rounds.gitreads import GitError
 
 ROUND = "proj-a/a-fix"
 PTR = "comms:1234567"
@@ -151,6 +152,13 @@ def test_a_base_read_that_is_neither_a_round_file_nor_at_the_base_is_refused(
     with pytest.raises(BadArgument):
         write("fix", report=report(built, ("L1", "major", "open")),
               base_reads=["README"])
+
+
+def test_a_base_read_git_gives_no_answer_for_is_not_called_missing(
+        built, tmp_path, monkeypatch):
+    monkeypatch.setattr(briefing, "BASE_READ_TIMEOUT_S", 0)
+    with pytest.raises(GitError, match="gave no answer"):
+        write("build", slices=slices_file(tmp_path, "the log"), base_reads=["README"])
 
 
 @pytest.mark.parametrize("climb", ["../outside.md", "sub/../../outside.md"])

@@ -88,7 +88,6 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -100,9 +99,12 @@ from . import (builds, checking, commission_block, flows, leads, levels, next_st
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, Unmet
+from .gitreads import Git
 
 #: The roles a brief is written for.
 ROLES = own.BRIEF_ROLES
+#: How long one look for a `--base-read` path at the base commit gets, in seconds.
+BASE_READ_TIMEOUT_S = 30.0
 BUILD, FIX, MERGE, CHECK = ROLES
 
 #: The fixed line, which a scope that reads a worker's first prompt matches.
@@ -462,7 +464,8 @@ def _base_reads(paths: Sequence[str], it: _Build) -> tuple[list[Path], list[str]
                                    "name a file of the round folder, or a path in the repo"))
             continue
         posix = path.as_posix()
-        if not _at_base(worktree, it.event["base"], posix):
+        if not Git(worktree).holds_at(it.event["base"], posix,
+                                      timeout_s=BASE_READ_TIMEOUT_S):
             unmet.append(Unmet(f"--base-read {given} is no file of the round folder and "
                                f"no path at the base commit {it.event['base'][:7]}",
                                f"git -C {worktree} ls-tree -r --name-only "
@@ -472,16 +475,6 @@ def _base_reads(paths: Sequence[str], it: _Build) -> tuple[list[Path], list[str]
     if unmet:
         raise Refused(unmet)
     return files, repo_paths
-
-
-def _at_base(worktree: Path, base: str, path: str) -> bool:
-    try:
-        done = subprocess.run(["git", "-C", str(worktree), "cat-file", "-e",
-                               f"{base}:{path}"], capture_output=True, check=False,
-                              timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return done.returncode == 0
 
 
 def _check_lines(it: _Build) -> list[str]:

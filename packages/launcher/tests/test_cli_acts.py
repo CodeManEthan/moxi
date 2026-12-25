@@ -641,7 +641,7 @@ def test_resume_hands_the_slot_and_the_warn_printer_over(monkeypatch, capsys):
     status, out, _ = run(["resume", SID, "--slot", "4"], capsys)
     assert (status, out) == (codes.OK, "launch r9 started in slot 4\n")
     assert seen == [((SID,), {"slot": "4", "brief": None, "brief_file": None,
-                              "plain": False, "warn": cli._warn})]
+                              "plain": False, "warn": cli._warn, "from_cli": True})]
     run(["resume", SID], capsys)
     assert seen[-1][1]["slot"] is None
     run(["resume", SID, "--plain"], capsys)

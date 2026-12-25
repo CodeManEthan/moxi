@@ -130,7 +130,8 @@ _COMPONENT = Out("table", items={
     "name": Out("string"), "element": Out("string"), "script": Out("string"),
     "url": Out("string"), "title": Out("string"), "doc": Out("string"),
     "contract": Out("int"), "place": Out("string"), "home": Out("bool"),
-    "home_as": _STRING, "about": _STRING, "group": _STRING, "order": _INT,
+    "home_as": _STRING, "about": Out("list", nullable=True, items=Out("string")),
+    "group": _STRING, "order": _INT,
     "band_unless": Out("list", nullable=True, items=Out("string")),
     "attributes": Out("list", items=_ATTRIBUTE)})
 _MODULE = Out("table", items={
@@ -141,7 +142,8 @@ _MODULE = Out("table", items={
     "confirmed": Out("list", items=Out("string")),
     "components": Out("list", items=_COMPONENT),
     "refused": Out("list", items=Out("table", items={"name": Out("string"),
-                                                      "reason": Out("string")})),
+                                                      "reason": Out("string"),
+                                                      "title": _STRING, "home_as": _STRING})),
     "requires": Out("list", items=Out("string")),
     "optional": Out("list", items=Out("table", items={
         "extra": Out("string"), "sentence": Out("string"), "installed": Out("bool")})),

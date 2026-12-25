@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 from .shape import (BAD_STRUCTURE, NOT_OBJECT, UNDECODABLE, UNKNOWN, Malformed, Marker,
@@ -137,8 +139,12 @@ class Mapper:
             tool = meta.get("x.ai/tool") if isinstance(meta.get("x.ai/tool"), dict) else {}
             name = tool.get("name", update.get("title", UNKNOWN))
             tool_input = update.get("rawInput")
+            size = meta.get("totalTokens", UNKNOWN)
             return ToolCall(**common, call_id=update.get("toolCallId", UNKNOWN), name=name,
-                            input=tool_input, summary=tool_summary(name, tool_input))
+                            input=tool_input, summary=tool_summary(name, tool_input),
+                            context_tokens=(size if isinstance(size, int)
+                                            and not isinstance(size, bool) and size >= 0
+                                            else UNKNOWN))
         if kind == "tool_call_update" and update.get("status") in {"completed", "failed"}:
             output = _result_output(update)
             return ToolResult(**common, call_id=update.get("toolCallId", UNKNOWN),
@@ -187,4 +193,48 @@ class Mapper:
         return Other(**common, recognised=recognised)
 
 
-__all__ = ["CHECKED_VERSIONS", "Mapper"]
+#: The folder in a session's folder that ties its helpers to it: one folder per helper,
+#: each with a `meta.json`.
+HELPERS_DIR = "subagents"
+
+
+def helper_links(session_dir: Path) -> tuple[list[tuple[str, dict[str, Any]]],
+                                             list[tuple[str, str]], str | None]:
+    """The helpers a Grok session's folder ties to it: `(links, parts, unreadable)`.
+
+    `links` is `(child session id, meta)` for each `subagents/<id>/meta.json` that names
+    a child; `parts` is `(path, why)` for each one that can't be read or names none;
+    `unreadable` says why the `subagents` folder itself couldn't be listed (None when it
+    could, or isn't there). A helper's own helper is tied in the top session's folder,
+    not in its parent's, so the links of a session's folder are every helper of its
+    tree."""
+    helpers_dir = session_dir / HELPERS_DIR
+    try:
+        names = sorted(entry.name for entry in os.scandir(helpers_dir) if entry.is_dir())
+    except FileNotFoundError:
+        return [], [], None
+    except OSError as exc:
+        return [], [], exc.strerror or str(exc)
+    links, parts = [], []
+    for name in names:
+        meta_path = helpers_dir / name / "meta.json"
+        try:
+            meta = json.loads(meta_path.read_bytes())
+        except FileNotFoundError:
+            parts.append((str(meta_path), "no meta.json"))
+            continue
+        except OSError as exc:
+            parts.append((str(meta_path), exc.strerror or str(exc)))
+            continue
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            parts.append((str(meta_path), "meta.json is not JSON"))
+            continue
+        child = meta.get("child_session_id") if isinstance(meta, dict) else None
+        if not isinstance(child, str) or not child or "/" in child or "\\" in child:
+            parts.append((str(meta_path), "meta.json names no child session"))
+            continue
+        links.append((child, meta))
+    return links, parts, None
+
+
+__all__ = ["CHECKED_VERSIONS", "HELPERS_DIR", "Mapper", "helper_links"]

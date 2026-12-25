@@ -32,8 +32,8 @@ takes each tool call, finished request and marker of it once (`Rereads`).
 
 **The commit switch.** A launch that also stamps `MOXI_USAGE_STOP_AT_COMMIT=1` latches at
 its first commit after its stop mark (the warn mark). The guard reads the worktree's
-`HEAD` before every call (`read_head`: `git rev-parse` in the call's folder, an argument
-list, `HEAD_READ_S` at most) and keeps it by the call's id (`CommitWatch`). The crossing
+`HEAD` before every call (`read_head`: `git rev-parse` in the call's folder,
+`HEAD_READ_S` at most) and keeps it by the call's id (`CommitWatch`). The crossing
 request is the first request the record shows at or past the warn mark, its threshold
 read at that request. Each git directory's baseline is its first `HEAD` read before a
 call made by that request or a later one, so a call in another repository doesn't hide
@@ -762,23 +762,19 @@ def has_commit_switch(session_env) -> bool:
 
 def read_head(cwd) -> tuple[str, str] | None:
     """(git directory, commit) of the worktree the absolute folder `cwd` is in, from `git
-    rev-parse --absolute-git-dir HEAD` run there as an argument list within
-    `HEAD_READ_S`; None when it can't be read."""
+    rev-parse --absolute-git-dir HEAD` run there by the core's `moxi.git.run`, ended at
+    once at `HEAD_READ_S`; None when it can't be read, whatever the reason. The folder
+    decides the repository, not a `GIT_DIR` in this process's environment."""
     if not isinstance(cwd, str) or not os.path.isabs(cwd):
         return None
-    import subprocess
+    from moxi import git
 
-    options = {}
-    if os.name == "nt":
-        options["creationflags"] = subprocess.CREATE_NO_WINDOW
     try:
-        done = subprocess.run(["git", "-C", cwd, "rev-parse", "--absolute-git-dir", "HEAD"],
-                              stdin=subprocess.DEVNULL, capture_output=True,
-                              encoding="utf-8", errors="surrogateescape",
-                              timeout=HEAD_READ_S, check=False, **options)
-    except (OSError, ValueError, subprocess.SubprocessError):
+        answer = git.run(cwd, "rev-parse", "--absolute-git-dir", "HEAD",
+                         timeout_s=HEAD_READ_S, grace_s=0)
+    except (OSError, ValueError):                         # a NUL in `cwd`
         return None
-    lines = done.stdout.splitlines() if done.returncode == 0 else []
+    lines = answer.text.splitlines() if answer.ok else []
     if len(lines) != 2 or not lines[0]:
         return None
     commit = lines[1].strip().lower()

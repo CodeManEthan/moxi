@@ -10,12 +10,15 @@ after either bound with `REFUSAL`. Seconds count from the turn's start, or from 
 steer last started them again in it (`ToolCall.limit_started_at`); the seconds' warning
 then comes once more. The call count is the turn's and never restarts. A reporting child's
 listed `moxi turns report` shell command remains available so it can finish.
-The guard fails closed: `on_error = "deny"`, a stamp that doesn't read refuses every call
-(`BAD_STAMP`), as does a call whose turn start is unknown (`NO_TURN`), and a stamped
-session whose table lacks the guard refuses every call other than that safe report command
-by its stand-in (`NO_GUARD`: `guards.run.GuardRunner`, and the Claude runner's own copy,
-which tells its endpoint). Each of these refusals, and `REFUSAL`, marks the session in
-turns' state (`mark_refused`), which `run_limit_reached` reads.
+The guard judges only a stamped session: in a session whose environment holds no
+`RUN_LIMIT_ENV` at all, `judge` and `admit` let every call through and count, mark and warn
+nothing, so the guard on `guards.run` limits nothing there. The guard fails closed:
+`on_error = "deny"`, a stamp that is there and doesn't read (empty, blank or broken)
+refuses every call (`BAD_STAMP`), as does a call whose turn start is unknown (`NO_TURN`),
+and a stamped session whose table lacks the guard refuses every call other than that
+safe report command by its stand-in (`NO_GUARD`: `guards.run.GuardRunner`, and the Claude
+runner's own copy, which tells its endpoint). Each of these refusals, and `REFUSAL`, marks
+the session in turns' state (`mark_refused`), which `run_limit_reached` reads.
 """
 
 from __future__ import annotations
@@ -156,12 +159,19 @@ def _report_call(call) -> bool:
         (call.input or {}).get("command"), tools.entries)
 
 
+def _has_stamp(call) -> bool:
+    """Whether `call`'s environment holds `RUN_LIMIT_ENV` at all, read or not: a variable
+    that is set, empty and blank included, is a stamp."""
+    return RUN_LIMIT_ENV in (call.env or {})
+
+
 def judge(call):
     """Refuse a call after the stamped turn's seconds or admitted-call limit, without
-    counting it. `admit` counts it after every guard admits the call."""
+    counting it; let every call of a session with no stamp through (`_has_stamp`). `admit`
+    counts it after every guard admits the call."""
     from .guards import Deny
 
-    if _report_call(call):
+    if not _has_stamp(call) or _report_call(call):
         return None
     limit = read_stamp((call.env or {}).get(RUN_LIMIT_ENV))
     if limit is None:
@@ -186,10 +196,11 @@ def admit(call):
     """Count `call` atomically after every guard admitted it, or refuse it if a bound was
     reached since `judge` checked it. The call that crosses `run_limit.warn_percent` of
     either bound is answered `Allow(warning)`, once per turn, and again by the seconds
-    alone after each restart of them; any other admitted call None."""
+    alone after each restart of them; any other admitted call None. A call of a session
+    with no stamp is None, and nothing is counted for it."""
     from .guards import Allow, Deny
 
-    if _report_call(call):
+    if not _has_stamp(call) or _report_call(call):
         return None
     limit = read_stamp((call.env or {}).get(RUN_LIMIT_ENV))
     if limit is None:

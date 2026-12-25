@@ -967,17 +967,20 @@ def _push(root: Path, build: builds.Build, tip: str, action: Mapping, *,
     """Push the target at `landing` when a merge action came before, else the build's
     branch at `tip`. A push of the target git refuses passes when the remote's target
     already holds the landing: it is there or moved on past it, and the push would have
-    changed nothing. git never moves the remote's target back, since nothing is forced."""
+    changed nothing. git never moves the remote's target back, since nothing is forced.
+    A push that ran past `PUSH_TIMEOUT_S` says how to push it once by hand."""
     remote = str(action["remote"])
     ref = (f"{landing}:refs/heads/{build.target}" if landing is not None
            else f"{tip}:refs/heads/{build.branch}")
     done = _remote_git(root, "push", remote, ref)
+    said = (f"{done.said}; {checking.by_hand(root, ['git', 'push', remote, ref])}"
+            if done.ran_out else done.said)
     if done.code == 0 or landing is None:
         return Action(action["id"], own.PUSH, OK if done.code == 0 else FAILED,
-                      output=done.said)
+                      output=said)
     there = _remote_holds(root, remote, build.target, landing)
     if there is None:
-        return Action(action["id"], own.PUSH, FAILED, output=done.said)
+        return Action(action["id"], own.PUSH, FAILED, output=said)
     return Action(action["id"], own.PUSH, OK,
                   output=f"{remote}'s {build.target} is at {there[:12]}, which holds "
                          f"{landing[:12]} already: nothing was pushed")
@@ -987,6 +990,7 @@ def _push(root: Path, build: builds.Build, tip: str, action: Mapping, *,
 class _Said:
     code: int
     said: str
+    ran_out: bool = False
 
 
 def _remote_git(root: Path, *args: str) -> _Said:
@@ -998,7 +1002,8 @@ def _remote_git(root: Path, *args: str) -> _Said:
         done = proc.run(argv, timeout_s=PUSH_TIMEOUT_S, env=gitreads.git_env(),
                         stdin_data="")
     except subprocess.TimeoutExpired:
-        return _Said(1, f"git {args[0]} gave no answer in {PUSH_TIMEOUT_S:g} seconds")
+        return _Said(1, f"git {args[0]} gave no answer in {PUSH_TIMEOUT_S:g} seconds",
+                     ran_out=True)
     except OSError as exc:
         return _Said(1, f"git could not run: {exc}")
     said = "\n".join(part.strip() for part in (done.stdout or "", done.stderr or "")

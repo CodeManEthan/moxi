@@ -1,7 +1,9 @@
 """remote's doctor row: the hourly sweep switch and its last recorded pass.
 
 The check reaches no machine. While the switch is on it reads the machine record and
-remote's roles to know whether a timed pass has a target, then reads `sweep.json`.
+remote's roles to know whether a timed pass has a target, then reads `sweep.json`, where
+each machine's line says what the last pass did with uv's cache there. While the switch is
+off and `sweep.prune_uv_cache` is on, the row says that only a sweep by hand clears it.
 """
 
 from __future__ import annotations
@@ -29,11 +31,14 @@ def rows() -> Iterator[Row]:
 
     try:
         enabled = settings.sweep_enabled()
+        prune = settings.prune_uv_cache()
     except ConfigError:
         # The core's settings row gives the key and fix.
         return
     if not enabled:
-        yield Row(MODULE, ROW, "off", "sweep.enabled is off, so no hourly sweep runs",
+        uv = (f"; {settings.PRUNE_UV_CACHE} is on, so only a sweep by hand clears uv's "
+              "cache" if prune else "")
+        yield Row(MODULE, ROW, "off", f"sweep.enabled is off, so no hourly sweep runs{uv}",
                   "moxi config set remote sweep.enabled true")
         return
     try:
