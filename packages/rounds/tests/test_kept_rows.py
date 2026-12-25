@@ -16,11 +16,14 @@ from pathlib import Path
 
 import page_kit
 import pytest
+import test_drift_trial as trial_kit
 from page_kit import append
+from test_drift_trial import configure, ready, repo, round_dir  # noqa: F401
 from test_page_gather_work import NEEDING, TALLY, Clock, fresh, rich  # noqa: F401
 
-from moxi_rounds import (at_once, board, by_name, checking, folders, kept_rows, leads, log,
-                         open_builds, opening, step_workers, switches)
+from moxi_rounds import (at_once, board, build_count, by_name, checking, folders,
+                         kept_rows, leads, log, open_builds, opening, queue_file,
+                         step_workers, switches, trial)
 from moxi_rounds import state as states
 
 ph = pytest.importorskip("moxi_rounds.pagehandlers")
@@ -239,6 +242,98 @@ def test_midnight_reaches_no_row(kit, monkeypatch, made):
     second = board_.current()
     assert made == []
     assert [one for one in second["rounds"]] == [one for one in first["rounds"]]
+
+
+# -- what is said of an open build from outside the logs ---------------------------------
+# A queue project's round whose B1 has a worktree of its own, checked and verified at
+# its tip; no reader here runs the trial merge, each reads what is kept.
+
+@pytest.fixture
+def built(ready, monkeypatch):
+    """B1's worktree, with the trial merge run only by `trial_answer`, and every board
+    `boards` gives closed at the end."""
+    tree = ready()
+    real = trial.run
+    monkeypatch.setattr(trial, "run", trial_kit._no_run)
+    made_boards: list[ph.Board] = []
+
+    def boards() -> ph.Board:
+        made_boards.append(ph.Board(clock=Clock()))
+        return made_boards[-1]
+
+    yield tree, boards, real
+    for one in made_boards:
+        one.close()
+
+
+def _same_closed(board_: ph.Board, clock: Clock, made: list | None = None) -> dict:
+    """`board_`'s value, asserted equal to a new board's, that board closed; with its
+    mark and the time it was read left out."""
+    kept = board_.current()
+    assert kept["state"] == "up", kept
+    had = None if made is None else len(made)
+    new = ph.Board(clock=Clock())
+    try:
+        assert _plain(kept) == _plain(new.current())
+    finally:
+        new.close()
+    if made is not None:
+        del made[had:]
+    return _plain(kept)
+
+
+def test_a_worktree_made_dirty_gives_a_new_board_s_at_the_git_pass(built, made):
+    tree, boards, _real = built
+    board_ = boards()
+    clock = board_.clock
+    before = _same_closed(board_, clock)
+    (tree.root / trial_kit.STORY).write_text("not committed\n", encoding="utf-8")
+    made.clear()
+    clock.now_s += ph.GIT_PASS_S
+    after = _same_closed(board_, clock, made)
+    assert made == [trial_kit.ROUND]
+    assert after != before
+
+
+def test_a_trial_answer_kept_gives_a_new_board_s(repo, built, made):
+    tree, boards, real = built
+    repo.commit(trial_kit.STORY, trial_kit.story(last="six, main's"))
+    tip, target = tree.rev(), repo.rev("main")
+    answer = real(repo.root, tip, target)
+    board_ = boards()
+    clock = board_.clock
+    before = _same_closed(board_, clock)
+    made.clear()
+    # The kept answers are said of the build as git is: read again at the git pass.
+    trial.keep("proj-a", tip, target, answer)
+    clock.now_s += ph.GIT_PASS_S
+    after = _same_closed(board_, clock, made)
+    assert made == [trial_kit.ROUND]
+    assert after != before
+
+
+def test_a_queue_line_gives_a_new_board_s(repo, round_dir, built):
+    tree, boards, _real = built
+    # A session's claim, so the build's step shows in that session's work.
+    [commissioned] = [one for one in log.read(log.round_log(round_dir))
+                      if one["type"] == "build.commissioned"]
+    append(round_dir, "build.claimed", stage="B1", build=commissioned["build"],
+           role="builder", harness="claude", session="S1", act="A1")
+    board_ = boards()
+    clock = board_.clock
+    before = _same_closed(board_, clock)
+    path = queue_file.queue_file("proj-a")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    joined = {"event": queue_file.JOIN, "at": log.stamp(), "round": trial_kit.ROUND,
+              "stage": "B1", "tip": tree.rev(), "main": repo.rev("main"),
+              "urgent": False, "by": "coder"}
+    with path.open("ab") as fh:
+        fh.write((json.dumps(joined) + "\n").encode("utf-8"))
+    after = _same_closed(board_, clock)
+    assert {key: one for key, one in after.items() if key != "work"} == {
+        key: one for key, one in before.items() if key != "work"}
+    assert [one["text"] for one in after["work"]] == [f"a-round B1 · {build_count.WAITING}"]
+    assert after["work"] != before["work"]
 
 
 # -- what is made and what is kept -------------------------------------------------------
