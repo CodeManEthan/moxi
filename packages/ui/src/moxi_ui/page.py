@@ -8,6 +8,8 @@
     GET  /m/ui/api/checks    the kept doctor run (also the topic `ui.checks`); it starts
                              one in the background when none is kept or the kept one is old
     POST /m/ui/api/checks/run  start a kept run now, unless one is going
+    GET  /m/ui/api/pins      the pins (also the topic `ui.pins`), read from their file now
+    POST /m/ui/api/pin       add, remove or move one pin; it answers the pins after
 
 `servers` and `stop` take the runtime file's token and nothing a browser sends (`moxi ui
 status` and `stop`, and the doctor, call them); the others take the session's cookie and
@@ -28,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import logging
 import os
 import signal
 import subprocess
@@ -37,10 +40,11 @@ import weakref
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from moxi_ui.loopback.api import Field, Out, Page, Route
+from moxi_ui.loopback.api import BadRequest, Field, Out, Page, Refused, Route
 
 from . import settings as _settings
 from .gateway import desk as _desk
+from .pins import KEY_MAX, KIND_MAX, LABEL_MAX, is_key, is_kind, is_label
 
 __all__ = [
     "CATALOGUE_SHAPE",
@@ -50,6 +54,8 @@ __all__ = [
     "GATEWAY_ROUTES",
     "MODULES_SHAPE",
     "PAGE",
+    "PINS_REFUSED",
+    "PINS_SHAPE",
     "ROUTES",
     "SERVERS_SHAPE",
     "SETTINGS_ROUTES",
@@ -65,6 +71,7 @@ DOCTOR_TIMEOUT = 60.0
 #: `moxi doctor` runs the doctor route runs at once; a Check past them waits its turn.
 DOCTOR_AT_ONCE = 2
 _HERE = "moxi_ui.page"
+_log = logging.getLogger("moxi.ui.page")
 
 _shell: contextvars.ContextVar[Any] = contextvars.ContextVar("moxi_ui_shell")
 
@@ -131,7 +138,7 @@ _COMPONENT = Out("table", items={
     "url": Out("string"), "title": Out("string"), "doc": Out("string"),
     "contract": Out("int"), "place": Out("string"), "home": Out("bool"),
     "home_as": _STRING, "about": Out("list", nullable=True, items=Out("string")),
-    "group": _STRING, "order": _INT, "panel": _STRING, "icon": _STRING,
+    "group": _STRING, "order": _INT, "panel": _STRING, "icon": _STRING, "pin_kind": _STRING,
     "band_unless": Out("list", nullable=True, items=Out("string")),
     "attributes": Out("list", items=_ATTRIBUTE)})
 _MODULE = Out("table", items={
@@ -181,6 +188,16 @@ _KEPT_ROW = Out("table", items={"module": Out("string"), "name": Out("string", m
 #: so it holds no path and goes as sent.
 CHECKS_SHAPE = {"at": _STRING, "running": Out("bool"), "rows": Out("list", items=_KEPT_ROW),
                 "error": _REDACTED}
+
+#: The pins: `/m/ui/api/pins`, the pin act's answer and the topic `ui.pins`. `state` is
+#: `ok`, `unreadable`, `aside` or `unavailable` (`moxi_ui.pins`), and `aside` the file
+#: name an unreadable file was set aside as, else null. A pin's `key` is an id, never a
+#: path on disk, so it goes as sent; its `label` is words a page wrote, which may name a
+#: path, so the gateway sends it with each path cut to its last folder name.
+PINS_SHAPE = {"pins": Out("list", items=Out("table", items={
+                  "kind": Out("string"), "key": Out("string"),
+                  "label": Out("string", mark="scrub"), "at": Out("string")})),
+              "state": Out("string"), "aside": _STRING}
 
 
 # --- the handlers -----------------------------------------------------------------------
@@ -381,6 +398,65 @@ async def checks_run(call: Any) -> dict[str, Any]:
     return current().checks.run_now()
 
 
+async def pins(call: Any) -> dict[str, Any]:
+    """The pins, read from their file now."""
+    return await current().pins.read()
+
+
+#: The words of the pin act's 422.
+PINS_REFUSED = "The pins file can't be read or written. Nothing was changed."
+
+
+def _pin_body(body: dict[str, Any]) -> tuple[str, str, str, str | None,
+                                             tuple[str, str] | None]:
+    """The pin act's body checked: `(act, kind, key, label, before)`. Raises
+    `BadRequest` naming the key at fault."""
+    act, kind, key = body["act"], body["kind"], body["key"]
+    label = body.get("label")
+    before_kind, before_key = body.get("before_kind"), body.get("before_key")
+    if not is_kind(kind):
+        raise BadRequest("kind", "not lower-case words joined by hyphens")
+    if not is_key(key):
+        raise BadRequest("key", "not one line, or blank")
+    if label is not None and act != "add":
+        raise BadRequest("label", "only add takes it")
+    if act == "add" and label is None:
+        raise BadRequest("label", "missing key")
+    if label is not None and not is_label(label):
+        raise BadRequest("label", "not one line, or blank")
+    before = None
+    if before_kind is not None or before_key is not None:
+        if act != "move":
+            raise BadRequest("before_kind" if before_kind is not None else "before_key",
+                             "only move takes it")
+        if before_kind is None or before_key is None:
+            raise BadRequest("before_kind" if before_kind is None else "before_key",
+                             "missing key, which goes with the other before_ key")
+        if not is_kind(before_kind):
+            raise BadRequest("before_kind", "not lower-case words joined by hyphens")
+        if not is_key(before_key):
+            raise BadRequest("before_key", "not one line, or blank")
+        before = (before_kind, before_key)
+    return act, kind, key, label, before
+
+
+async def pin(call: Any) -> dict[str, Any]:
+    """Add, remove or move one pin, and answer with the pins after. An `OSError` on the
+    file is a 422, `PINS_REFUSED`, and goes to the log."""
+    act, kind, key, label, before = _pin_body(call.body)
+    held = current().pins
+    try:
+        if act == "add":
+            assert label is not None
+            return await held.add(kind, key, label)
+        if act == "remove":
+            return await held.remove(kind, key)
+        return await held.move(kind, key, before)
+    except OSError:
+        _log.exception("the pin act failed")
+        raise Refused(PINS_REFUSED) from None
+
+
 # --- the page ---------------------------------------------------------------------------
 
 #: The shell's own routes.
@@ -393,6 +469,13 @@ ROUTES = (
           query={"module": Field("string", required=False, max=64)}, returns=DOCTOR_SHAPE),
     Route("/api/checks", "read", f"{_HERE}:checks", returns=CHECKS_SHAPE, gateway=True),
     Route("/api/checks/run", "act", f"{_HERE}:checks_run", returns=CHECKS_SHAPE),
+    Route("/api/pins", "read", f"{_HERE}:pins", returns=PINS_SHAPE, gateway=True),
+    Route("/api/pin", "act", f"{_HERE}:pin", returns=PINS_SHAPE,
+          body={"act": Field("enum", values=("add", "remove", "move")),
+                "kind": Field("string", max=KIND_MAX), "key": Field("string", max=KEY_MAX),
+                "label": Field("string", required=False, max=LABEL_MAX),
+                "before_kind": Field("string", required=False, max=KIND_MAX),
+                "before_key": Field("string", required=False, max=KEY_MAX)}),
 )
 
 #: The settings view's routes, declared by `settings.py`.

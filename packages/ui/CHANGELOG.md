@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A person can pin a thing from any page. The shell keeps the pins in `pins/pins.json` in
+  its state directory, a declared store, reads them at `GET /m/ui/api/pins` and changes
+  them with `POST /m/ui/api/pin` (`add`, `remove`, `move`), and sends them as the topic
+  `ui.pins`; the phone reads them and changes none. A block may announce a kind of pin
+  with `pin_kind`. `/m/ui/client.js` gains `pins`, `pin` and `unpin`, and defines
+  `<moxi-ui-pin>`, the control a page puts in its rows. No shipped module announces a
+  kind and no shipped page places the control, so every page looks as it did.
 - In the gateway's audit log, the `summary` row that counts a day's last collapsed rows is
   written to that day's file. After midnight it went to the new day's file before.
 - A module can fill Home's side panels. A block component that declares `panel`

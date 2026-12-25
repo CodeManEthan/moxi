@@ -155,6 +155,52 @@ def test_a_panel_that_does_not_fit_refuses_the_component(decl, reason):
     assert placed == [] and reason in refused[0]["reason"]
 
 
+_PIN_ATTRIBUTES = {"key": {"type": "string", "doc": "the pin's key"},
+                   "find": {"type": "string", "doc": "the text to find things by"}}
+
+
+def test_a_block_that_declares_a_pin_kind_keeps_it_and_its_icon():
+    kept = _one(_ok(pin_kind="work-session", icon="start", attributes=_PIN_ATTRIBUTES))
+    assert (kept["pin_kind"], kept["icon"], kept["order"], kept["home"]) == ("work-session", "start", None, False)
+    assert sorted(item["name"] for item in kept["attributes"]) == ["find", "key"]
+    assert _one(_ok(pin_kind="round", attributes=_PIN_ATTRIBUTES))["icon"] is None
+    for wrong in ("Start", "two words", 3, ""):
+        assert _one(_ok(pin_kind="round", icon=wrong, attributes=_PIN_ATTRIBUTES))["icon"] is None
+    more = {**_PIN_ATTRIBUTES, "dense": {"type": "bool"}}
+    assert _one(_ok(pin_kind="round", attributes=more))["pin_kind"] == "round"
+    assert _one(_ok(pin_kind="a" * 32, attributes=_PIN_ATTRIBUTES))["pin_kind"] == "a" * 32
+
+
+def test_every_other_component_carries_pin_kind_as_null():
+    for decl in (_ok(), _ok(home=True), _ok(home=True, home_as="row"), _ok(panel="left", icon="start"),
+                 _ok(icon="start"), _ok(pin_kind=None)):
+        assert _one(decl)["pin_kind"] is None
+    assert _one(_ok(icon="start"))["icon"] is None
+
+
+@pytest.mark.parametrize("decl, reason", [
+    (_ok(pin_kind="Two words", attributes=_PIN_ATTRIBUTES),
+     "its pin_kind is 'Two words', not lower-case words joined by hyphens"),
+    (_ok(pin_kind=True, attributes=_PIN_ATTRIBUTES), "its pin_kind is True, not lower-case"),
+    (_ok(pin_kind="", attributes=_PIN_ATTRIBUTES), "its pin_kind is '', not lower-case"),
+    (_ok(pin_kind="a" * 33, attributes=_PIN_ATTRIBUTES), "longer than 32 characters"),
+    (_ok(pin_kind="round", place="inline", attributes=_PIN_ATTRIBUTES), "it has pin_kind but is not a block"),
+    (_ok(pin_kind="round", home=True, attributes=_PIN_ATTRIBUTES), "it also has home, home_as or panel"),
+    (_ok(pin_kind="round", home=True, home_as="row", attributes=_PIN_ATTRIBUTES), "it also has home"),
+    (_ok(pin_kind="round", panel="left", attributes=_PIN_ATTRIBUTES), "it also has home, home_as or panel"),
+    (_ok(pin_kind="round"), "it has pin_kind but no string attribute key"),
+    (_ok(pin_kind="round", attributes={"key": _PIN_ATTRIBUTES["key"]}), "no string attribute find"),
+    (_ok(pin_kind="round", attributes={**_PIN_ATTRIBUTES, "key": {"type": "int"}}), "no string attribute key"),
+    (_ok(pin_kind="round", attributes={**_PIN_ATTRIBUTES, "find": {"type": "string", "required": True}}),
+     "it has pin_kind but has a required attribute"),
+    (_ok(pin_kind="round", attributes={**_PIN_ATTRIBUTES, "row": {"type": "string", "required": True}}),
+     "has a required attribute"),
+])
+def test_a_pin_kind_that_does_not_fit_refuses_the_component(decl, reason):
+    placed, refused = check_components("usage", {"today": decl}, has_page=True, assets=ASSETS)
+    assert placed == [] and reason in refused[0]["reason"]
+
+
 @pytest.mark.parametrize("about", ["session", "harness"])
 def test_a_facts_component_and_a_row_keep_what_they_are_about_as_a_list(about):
     facts = _one(_ok(home=True, home_as="facts", about=about, order=40))
