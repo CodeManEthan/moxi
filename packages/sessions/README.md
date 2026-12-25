@@ -771,8 +771,8 @@ Uploaded rows carry `held_in` `"uploaded"`, the list and the page mark them `upl
 and they carry no resume command. A folder an uploaded session names that isn't on this
 machine is in no folder list. The connector serves them like every session.
 
-**From the page.** At the desk, the sessions list's filter line ends in `Upload`, which
-opens a panel naming the formats installed, with a drop area and two pickers (several
+**From the page.** At the desk, the sessions list's header has `Upload`, which opens a
+panel naming the formats installed, with a drop area and two pickers (several
 files, or a folder). One drop or pick is one upload: the page sends each file, with its
 position and its path in what was dropped, to sessions' page server, which keeps them in
 `incoming/<run>/` in sessions' state folder, then starts one child, `moxi sessions upload
@@ -1403,23 +1403,39 @@ eight sessions, and `N more · Show` adds the next thirty. The sessions a progra
 are not in those rows: a day that has any ends with `N started by a program · Show`, which
 shows them under the line and hides them again.
 
-A row is named by the name typed for the session in its harness, with its folder beside
-it; without one, by the folder and when it started. With the `projects` extra, where a
-project holds the session's folder, the project's key stands in the folder's place, on
-the list and on the session's page alike. Its second line is the newest message
-a person typed in the session, with its time and `You:`, and `2 subagents` before it when
-there are any. A session with no such message, and every Codex and OpenCode session, is
-one line. One-line rows are expected: on the machine this was built on, 50 of the 133
-rows of a week's sessions started in a terminal had a second line.
+The page is drawn in the ui kit's frame: a header with the title `Sessions`, a summary of
+the counts (`3 running · 1 working · 62 sessions`) and the header's acts at the right
+(`Live sessions` and `Upload`, below), then the toolbar, then one section per group. Each
+section is a heading with its icon, a count chip (the sessions the group holds, less those
+the running group draws) and a dim note, over a box that holds one table. The first group
+after the running one notes that its rows are `ended, or started outside Moxi`, since the
+list can't tell which.
 
-Above the list, the find field takes a session id or the start of one, or part of a
+Each table has six columns: Session, Project (Folder where projects is not installed),
+State, Last message, Cache and Harness, then the row's chevron. A row is named by the name
+typed for the session in its harness, with its folder in the second column; without one, by the folder and when it started. With the
+`projects` extra, where a project holds the session's folder, the project's key stands in
+the folder's place, on the list and on the session's page alike. A stored session's State
+is a dashed ring and `not running in Moxi`, with `2 subagents` after it when there are
+any. Last message is the time of the newest message a person typed in the session; the
+message itself shows when the row is opened. A session with no such message, and every
+Codex and OpenCode session, has no time there. Harness names the harness. Where the box is
+narrower than 960 px the Harness column goes, under 780 px the Project column and under
+620 px the Cache column; at 720 px of window and under each row is a card that shows every
+cell again. A group's `N more`, a day's program line and `Earlier`'s line are rows of the
+same table.
+
+In the toolbar, the find field takes a session id or the start of one, or part of a
 folder's name or of the name the session was given in Claude Code (the one its row
-shows), in any case, from two characters on, and its matches replace the groups. It does
-not look through what was said in a session. Under it are
-three filters: Folder (the folders the sessions ran in, which you can narrow by typing),
-Harness (the harnesses that have sessions) and When (today, the last 7 or 30 days, or a
-range of days), and the count: `62 sessions`, or `15 of 62 sessions` once something
-narrows the list. With the `projects` extra, Project stands in Folder's place: the
+shows), in any case, from two characters on, and its matches replace the groups, as one table with no
+heading. It does not look through what was said in a session. Beside it are three
+filters, each a button with a menu: Folder (the folders the sessions ran in, which you can
+narrow by typing), Harness (the harnesses that have sessions) and When (today, the last 7
+or 30 days, or a range of days), then `Clear` once one is set. The header's summary ends
+in the count: `62 sessions`, or `15 of 62 sessions` once something narrows the list. With
+no session yet the sections' place reads `No sessions yet.` with what the list shows, and
+`Start one from Home` where launcher is installed; a list that a filter leaves empty reads
+`No sessions match.`. With the `projects` extra, Project stands in Folder's place: the
 projects that hold a folder the sessions under the other filters ran in, each with when
 its newest session changed, which you can narrow by typing. When none is listed the menu
 says why: `No project matches.`, `No project holds a folder these sessions ran in.`, or
@@ -1427,48 +1443,52 @@ projects' own sentence when it could not be read. A folder no project holds can'
 picked there; its rows still name the folder. The list is read when the page opens, when its tab is shown again, and
 every 30 seconds while the tab is visible; groups you showed more of stay as they were.
 
-**Running now.** With launcher installed, the sessions it runs now come first, under `N
-running`, in the order Home draws them: a session that waits on agents while nothing will
-keep its cache warm leads. A row is named by the launch's name, with where it runs beside
-it (`slot 3 · atlas-api`), its cache fact (`goes cold at 14:20`), what it waits on
-(`waiting on 2 agents`) and its newest message, or `launched` before it has one. A running
+**Running now.** With launcher installed, the sessions it runs now come first, under
+`Running` (noted `launched by Moxi`, its chip the number of rows), in the order Home draws
+them: a session that waits on agents while nothing will keep its cache warm leads, and the
+summary counts them (`3 running`). A row is named by the launch's name, with where it runs
+in the Project column (`slot 3 · atlas-api`), its cache fact in the Cache column (`goes
+cold at 14:20`), and in the Harness column the harness and the model, where launcher says
+it. Its State is a filled dot and what it waits on (`waiting on 2 agents`, heavier, as a
+need), else `launched` before it has a message, else `running`; Last message is the time
+of its newest message, or of its launch. A running
 session is drawn in this group only, not again under `Active recently` or its day, though
 `N more` still counts it. With a filter set the group keeps the launches whose session
 the narrowed list holds; under the find field there is no group. With nothing running
 there is no group, and a read that fails draws `Running` with `Moxi couldn't read the
 running sessions`. A waiting session nothing keeps warm is a warning with nothing to
 press: keep-warm is set when a session is launched. A launch whose session id launcher
-has not learned has nothing to open. Each running row shows launcher's own `state`
-component for its session, where launcher offers it, at the right of its second line.
+has not learned has no chevron, so its State cell carries its newest message after the
+words (`You:` before one you typed). Each running row with a session shows launcher's own
+`state` component for it, where launcher offers it, in its Harness cell.
 Without launcher none of this is drawn and the list starts with `Active recently`.
 
 **Held mail.** With comms installed, at the desk, the list reads comms' `/api/roster` with
 each read of the list and follows comms' topic `roster`. A row whose session comms' live
-binding holds ends its second line in the mail waiting for that name, `1 held`. A read
+binding holds says the mail waiting for that name, `1 held`, on its problem line. A read
 that fails, and a session no live binding holds, draw nothing of it. Without comms, and
 through the phone gateway, comms is not read.
 
 **Live state.** With turns installed too, each running row says what turns says of its
-session, paired by session id as turns' Live sessions panel pairs them: `working` while a
-turn is open, and no state word while it is idle, since its time says since when; then
-what is busy (`1 subagent busy`, `2 teammates busy`, `3 shells running`, Codex's background
+session, paired by session id as turns' Live sessions panel pairs them, in its State
+cell: `working` while a turn is open, when the summary counts it (`1 working`), and the
+ring of `idle` with no state word of turns' while it is closed; then what is busy (`1 subagent busy`, `2 teammates busy`, `3 shells running`, Codex's background
 terminals among the shells). After a heavy `waiting on 2 subagents`, which counts
 subagents and teammates, neither is counted again; shells still are. A session turns
-can't read says so on a dim third line in turns' words (`Moxi can't read its live state:
+can't read says so on its problem line, under the row, in turns' words (`Moxi can't read its live state:
 …`), and so does every launch with a session id when turns' list can't be read. An opened running row adds turns' `Now` (`working on turn 9
 since 18:34`), `Agents` (each subagent, teammate and shell with its state) and `Prompt
 box` lines. A launch turns has no session for says nothing of it. Without turns, and
 through the phone gateway, none of this is drawn and turns is not read. With sessions
 installed, turns' `Live sessions` leaves the band of pages, and the list links it instead:
-`Live sessions`, worded with turns' page title, at the right of the filter line before the
-count, or alone at the right of its own line wherever no filter line is drawn. It is there
+`Live sessions`, worded with turns' page title, among the header's acts. It is there
 in every state of the page and opens `/m/turns/`. It is drawn only with turns installed,
 and not through the phone gateway.
 
 **Cache.** With cache installed, at the desk, the list reads cache's `/api/clocks` when it
 opens and when its tab is shown again, and follows cache's topic `clocks`. A row of
 `Active recently` whose session cache keeps a clock record for, matched by harness and
-session id, ends its first line in a dim `warm until 19:12`, or `cold` once that time has
+session id, says `warm until 19:12` in its Cache column, or `cold` once that time has
 passed on cache's clock; the list is drawn again at that time, so the row turns cold with
 no read. Opened, the row has a `Cache` line, `warm until 19:12` or `cold since 18:35` (with when cache last read it,
 where cache has not rewritten the record lately), and a `Cache` link to cache's page.
@@ -1481,10 +1501,14 @@ The rows of a day's group, of `Earlier` and of a find say nothing of cache, clos
 opened, whatever cache holds for them.
 Without cache, and through the phone gateway, none of this is drawn and cache is not read.
 
-A row opens in place, by its `Open` or by a click, Enter or Space on its line, and several
-can be open at once. The session is read when its row is opened. Opened, a row shows the
-newest message a person typed (`You`) and the model's newest message after it (`Reply`),
-each with its time and cut at 600 characters; up to eight of its subagents, the ones that
+A row opens in place, by its chevron (`Open <name>`, then `Close <name>`) or by a click on
+its line, and several can be open at once. The session is read when its row is opened.
+Opened, a row shows the newest message a person typed (`You`) and the model's newest
+message after it (`Reply`), each with its time and cut at 600 characters. The row's own
+message stands there from the start, while the read is on its way, when it fails and when
+it has no such message: a stored session's typed message as `You`, a running launch's
+newest one as `You` where you typed it, else as `Reply`. A session a program started
+has no message of its own. Then it shows up to eight of its subagents, the ones that
 changed last, each with what it was asked, its type, when it ran and the newest thing it
 said; the `Session` line (the harness, the model, from the start to the last change); the
 `Cache` line, with cache's or launcher's fact (above); and `Resume`, the harness's own command for picking the session up again, with the folder to

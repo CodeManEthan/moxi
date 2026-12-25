@@ -1,12 +1,12 @@
 """The list of sessions on sessions' page, in a browser, through a real shell that starts
-sessions' real page server: the groups and their count lines; a two-line and a one-line
-row, and a one-line row opened from the keyboard; a day's `Show` for the rows past its
-first eight; the line for the sessions a program started, shown, hidden and absent;
+sessions' real page server: the groups and their count lines; a row's six cells, with or
+without a typed message, and its chevron, by click and from the keyboard; a day's `Show`
+for the rows past its first eight; the line for the sessions a program started, shown, hidden and absent;
 `Earlier`; each filter and `Clear`; the find field by folder and by id; a list read again
 when its tab is shown; the line for compressed Codex sessions; the empty and the
 filtered-empty state; the line for a harness whose sessions could not be read; a route
-the page has no view for; the 360 px width check, and the filter line wrapped at 360 px
-with no line starting with a separator.
+the page has no view for; the 360 px width check, and the toolbar wrapped at 360 px with
+each filter whole; the page's column and each group's framed table.
 
 Three shells, each over roots of its own written with `moxi_sessions.testing`: one with
 sessions of every kind, one with none, and one whose Codex root cannot be listed. The first
@@ -243,17 +243,45 @@ def count_line(view):
     return view.locator('[data-line="count"]')
 
 
+#: A filter button's classes once its filter is set.
+SET = re.compile(r"(?:^|\s)set(?:\s|$)")
+
+
 def filter_button(view, key: str):
     return view.locator(f'[data-filter="{key}"] > button')
 
 
-def test_the_page_keeps_the_contract_and_has_no_heading(seeded, ui_contexts, ui_times, ui_component_check):
+def test_the_page_keeps_the_contract_and_has_its_title_over_the_counts(seeded, ui_contexts, ui_times, ui_component_check):
     check = ui_component_check(ui_times.context().pages[0], "sessions", "page", keep=True, allow=("launcher", "turns", "cache", "comms"))
     assert check.element == "moxi-sessions-page"
     view = check.locator.locator("moxi-sessions-list")
     expect(count_line(view)).to_have_text(f"{ALL} sessions")
-    expect(check.locator.locator("h1, h2")).to_have_count(0)
+    expect(view.get_by_role("heading", level=1)).to_have_text("Sessions")
+    summary = view.locator('[data-part="summary"]')
+    expect(summary).to_contain_text(f"{ALL} sessions")
+    expect(summary.locator("b").last).to_have_text(str(ALL))
     ui_times.check(check.locator)
+
+
+def test_the_page_is_one_centred_column_with_each_group_a_framed_table(seeded, ui_contexts, ui_times):
+    page = ui_times.context().pages[0]
+    page.set_viewport_size({"width": 1920, "height": 900})
+    view = open_list(page)
+    expect(count_line(view)).to_have_text(f"{ALL} sessions")
+    column = view.locator(".moxi-page")
+    box = column.bounding_box()
+    assert 1100 <= box["width"] <= 1300, box
+    panel = page.locator("#moxi-panel").bounding_box()
+    assert abs((box["x"] - panel["x"]) - (panel["x"] + panel["width"] - box["x"] - box["width"])) <= 2, (box, panel)
+    recent = group(view, "recent")
+    expect(recent.get_by_role("heading", level=2)).to_have_text("Active recently")
+    table = recent.get_by_role("table", name="Active recently")
+    expect(table.get_by_role("columnheader")).to_have_text(
+        ["Session", "Folder", "State", "Last message", "Cache", "Harness", "Open"])
+    expect(table.locator("moxi-ui-row")).to_have_count(2)
+    edge = recent.locator(".moxi-box").evaluate("box => getComputedStyle(box).borderTopStyle")
+    assert edge == "solid"
+    ui_times.check(page)
 
 
 def test_the_groups_are_active_recently_then_the_days_then_earlier(seeded, ui_shell, ui_contexts, ui_times):
@@ -273,23 +301,39 @@ def test_the_groups_are_active_recently_then_the_days_then_earlier(seeded, ui_sh
     ui_times.check(view)
 
 
-def test_a_row_with_a_typed_message_has_two_lines_and_one_without_has_one(seeded, ui_shell, ui_contexts, ui_times):
-    view = open_list(times_page(ui_times, ui_shell))
+def cells(row_):
+    return row_.get_by_role("cell")
+
+
+def test_a_row_is_one_line_of_six_cells_whether_or_not_it_has_a_typed_message(seeded, ui_shell, ui_contexts, ui_times):
+    page = times_page(ui_times, ui_shell)
+    page.set_viewport_size({"width": 1440, "height": 900})
+    view = open_list(page)
     two = row(view, "claude", sid(1))
+    expect(two.locator('[slot="cell"]')).to_have_count(6)
     expect(two.locator(".name")).to_have_text("fix-tooltips")
     expect(two.locator(".where")).to_have_text("proj-a")
-    expect(two.locator(".l2")).to_contain_text(re.compile(r"2 subagents\s*·.*You:\s*" + re.escape(PROMPT)))
+    state = two.locator(".c-state")
+    expect(state.locator("moxi-ui-mark")).to_have_attribute("state", "off")
+    expect(state).to_have_text(re.compile(r"^\s*not running in Moxi · 2 subagents\s*$"))
+    expect(two.locator(".c-time")).to_have_text(re.compile(r"^(?:yesterday )?\d"))
+    expect(two.locator(".c-harness")).to_have_text("Claude Code")
+    # The typed message is the opened row's, not the line's.
+    expect(two.locator('[slot="cell"]').filter(has_text=PROMPT)).to_have_count(0)
     expect(two).to_have_attribute("said-by", "you")
     expect(two).to_have_attribute("time", re.compile(r"^(?:yesterday )?\d"))
-    expect(two.get_by_role("button", name="Open")).to_be_visible()
+    expect(two.get_by_role("button", name="Open fix-tooltips")).to_be_visible()
 
     one = row(view, "claude", sid(2))
     expect(one.locator(".name")).to_have_text(re.compile(r"^proj-b · started (?:today|yesterday) "))
-    expect(one.locator(".l2")).to_be_hidden()
+    expect(one.locator(".c-state")).to_have_text(re.compile(r"^\s*not running in Moxi\s*$"))
+    for empty in (".where", ".c-time", ".c-cache"):
+        expect(one.locator(empty)).to_be_empty()
     expect(one.locator('[slot="acts"]')).to_have_count(0)
     for absent in ("where", "lead", "time", "said-by", "rest", "fact"):
         expect(one).not_to_have_attribute(absent, re.compile(""))
-    assert one.bounding_box()["height"] < two.bounding_box()["height"]
+    # One line at the kit's row height.
+    assert one.bounding_box()["height"] <= 41
     ui_times.check(view)
 
 
@@ -297,24 +341,31 @@ def test_the_open_act_opens_and_closes_a_row_in_place(seeded, ui_contexts, ui_ti
     page = ui_times.context().pages[0]
     view = open_list(page)
     two = row(view, "claude", sid(1))
-    two.get_by_role("button", name="Open").click()
+    chevron = two.get_by_role("button", name="Open fix-tooltips")
+    expect(chevron).to_have_attribute("aria-expanded", "false")
+    chevron.click()
     expect(two).to_have_attribute("open", "")
-    two.get_by_role("button", name="Close").click()
+    close = two.get_by_role("button", name="Close fix-tooltips")
+    expect(close).to_have_attribute("aria-expanded", "true")
+    expect(two.locator('[data-part="opened"]')).to_be_visible()
+    close.click()
     expect(two).not_to_have_attribute("open", "")
-    two.locator(".l2 .said").click()
+    expect(two.locator('[data-part="opened"]')).to_have_count(0)
+    # A click anywhere on the line opens it too.
+    two.locator(".c-state").click()
     expect(two).to_have_attribute("open", "")
     expect(view.locator("moxi-ui-row[open]")).to_have_count(1)
     ui_times.check(page)
 
 
-def test_a_one_line_row_opens_from_the_keyboard_by_its_line(seeded, ui_contexts, ui_times):
+def test_a_row_opens_from_the_keyboard_by_its_chevron(seeded, ui_contexts, ui_times):
     page = ui_times.context().pages[0]
     view = open_list(page)
     one = row(view, "claude", sid(2))
-    line = one.get_by_role("button", name=re.compile(r"^proj-b · started (?:today|yesterday) "))
+    line = one.get_by_role("button", name=re.compile(r"^(?:Open|Close) proj-b · started (?:today|yesterday) "))
     expect(line).to_have_attribute("aria-expanded", "false")
-    # Tab from the row before reaches the line: its first line, then its Open act.
-    row(view, "claude", sid(1)).get_by_role("button", name="Open").focus()
+    # Tab from the row before reaches this row's chevron, its one control.
+    row(view, "claude", sid(1)).get_by_role("button", name="Open fix-tooltips").focus()
     page.keyboard.press("Tab")
     expect(line).to_be_focused()
     ring = line.evaluate("line => { const s = getComputedStyle(line); return [line.matches(':focus-visible'),"
@@ -361,7 +412,7 @@ def test_the_program_line_shows_and_hides_its_rows_and_is_absent_without_any(see
     assert keys(day.locator("moxi-ui-row"), 11)[8:] == [f"claude/{sid(n)}" for n in (20, 21, 22)]
     program = row(view, "claude", sid(20))
     expect(program).not_to_have_attribute("said-by", re.compile(""))
-    expect(program.locator(".l2")).to_be_hidden()
+    expect(program.locator(".c-state")).to_have_text(re.compile(r"^\s*not running in Moxi\s*$"))
     # The rows a program started are no part of the day's own count.
     expect(day.locator('[data-line="more"] span')).to_have_text("2 more")
     line.get_by_role("button", name="Hide").click()
@@ -407,13 +458,13 @@ def test_the_harness_filter_lists_the_harnesses_with_sessions_and_narrows_the_li
     expect(menu).to_have_count(0)
     expect(count_line(view)).to_have_text(f"1 of {ALL} sessions")
     expect(button).to_have_text(re.compile("^Codex"))
-    expect(button).to_have_class("set")
+    expect(button).to_have_class(SET)
     assert keys(view.locator("moxi-ui-row"), 1) == [f"codex/{tid(1)}"]
     expect(view.locator('section [data-line="label"]')).to_have_text([day_label(4)])
     view.get_by_role("button", name="Clear").click()
     expect(count_line(view)).to_have_text(f"{ALL} sessions")
     expect(view.get_by_role("button", name="Clear")).to_have_count(0)
-    expect(button).not_to_have_class("set")
+    expect(button).not_to_have_class(SET)
     ui_times.check(page)
 
 
@@ -542,7 +593,7 @@ def test_the_list_is_read_again_when_its_tab_is_shown(seeded, ui_contexts, ui_ti
     view = open_list(page)
     expect(count_line(view)).to_have_text(f"{ALL} sessions")
     open_row = row(view, "claude", sid(2))
-    open_row.locator(".l1").click()
+    open_row.get_by_role("button", name=re.compile("^Open ")).click()
     expect(open_row).to_have_attribute("open", "")
     root = Path(ui_shell.env["CLAUDE_CONFIG_DIR"]) / "projects"
     path = root / "-work-proj-a" / f"{sid(99)}.jsonl"
@@ -592,25 +643,14 @@ def test_the_list_fits_a_phone(seeded, ui_contexts, ui_times, ui_width_check):
     ui_times.check(page)
 
 
-#: The filter line's pieces as they are drawn, each `[line top, left, text]` with the
-#: separators' text `·`, for the ones that are shown.
-FILTER_PIECES = """(line) => [...line.querySelectorAll(
-    ':scope .fs > .f > .k, :scope .fs > .f > .anchor > button, :scope .fs > .f > button, :scope .fs > .f > .sep')]
-  .filter((piece) => piece.checkVisibility({ visibilityProperty: true }))
-  .map((piece) => { const box = piece.getBoundingClientRect();
-                    return [Math.round(box.top + box.height / 2), box.left, piece.textContent.trim()]; })"""
+#: Each filter as it is drawn, `[top, right, label's middle, button's middle]`.
+FILTER_BOXES = """(filters) => [...filters.querySelectorAll(':scope > .f')].map((filter) => {
+  const box = filter.getBoundingClientRect();
+  const middle = (piece) => { const at = piece.getBoundingClientRect(); return at.top + at.height / 2; };
+  return [box.top, box.right, middle(filter.querySelector('.k')), middle(filter.querySelector('button'))]; })"""
 
 
-def filter_lines(view) -> list[list[str]]:
-    """The filter line's shown pieces, one list per drawn line, left to right."""
-    lines: dict[int, list[tuple[float, str]]] = {}
-    for middle, left, text in view.locator('[data-part="filters"]').evaluate(FILTER_PIECES):
-        at = next((top for top in lines if abs(top - middle) < 8), middle)
-        lines.setdefault(at, []).append((left, text))
-    return [[text for _, text in sorted(pieces)] for _, pieces in sorted(lines.items())]
-
-
-def test_a_wrapped_filter_line_starts_no_line_with_a_separator(seeded, ui_contexts, ui_times, ui_width_check):
+def test_the_toolbar_wraps_at_a_phone_width_and_keeps_each_filter_whole(seeded, ui_contexts, ui_times, ui_width_check):
     page = ui_times.context().pages[0]
     ui_width_check(page, module="sessions")
     view = page.locator(LIST)
@@ -620,12 +660,12 @@ def test_a_wrapped_filter_line_starts_no_line_with_a_separator(seeded, ui_contex
             filter_button(view, "harness").click()
             view.locator('[data-menu="harness"]').get_by_role("menuitemradio", name=setting).click()
             expect(view.get_by_role("button", name="Clear")).to_be_visible()
-        lines = filter_lines(view)
-        assert len(lines) > 1, lines
-        for line in lines:
-            assert line[0] != "·" and line[-1] != "·", lines
-        # Every filter still has its separator between it and the next on its line.
-        assert [piece for line in lines for piece in line].count("·") >= 1, lines
+        width = page.viewport_size["width"]
+        boxes = view.locator('[data-part="filters"]').evaluate(FILTER_BOXES)
+        assert len(boxes) == 3, boxes
+        assert len({round(top) for top, _, _, _ in boxes}) > 1, boxes
+        for _, right, label, button in boxes:
+            assert right <= width and abs(label - button) < 8, boxes
     ui_width_check(page)
     ui_times.check(page)
 
@@ -633,19 +673,23 @@ def test_a_wrapped_filter_line_starts_no_line_with_a_separator(seeded, ui_contex
 def test_a_machine_with_no_session_says_so_and_draws_no_field_or_filter(bare_shell, ui_contexts):
     page = ui_contexts(bare_shell).pages[0]
     view = open_list(page)
-    expect(view.locator('[data-line="empty"]')).to_have_text("No sessions yet.")
-    expect(view.locator('[data-line="empty-sentence"]')).to_have_text(
-        "Moxi lists every Claude Code, Codex, OpenCode and Grok Build session on this machine, whether it was started "
-        "here or in a terminal. It looked and found none.")
+    empty = view.locator('[data-line="empty"]')
+    expect(empty).to_have_attribute("line", "No sessions yet.")
+    expect(empty).to_have_attribute("icon", "session")
+    expect(empty).to_have_attribute(
+        "detail", "Moxi lists every Claude Code, Codex, OpenCode and Grok Build session on this machine, whether it was "
+        "started here or in a terminal. It looked and found none.")
+    expect(view.get_by_text("No sessions yet.")).to_be_visible()
+    expect(view.get_by_role("heading", level=1)).to_have_text("Sessions")
     for absent in ('[data-part="find"]', '[data-part="filters"]', '[data-line="count"]', "section", "moxi-ui-row",
                    '[data-line="unread"]', '[data-line="unlisted"]'):
         expect(view.locator(absent)).to_have_count(0)
     launcher = page.evaluate("async () => (await import('/m/ui/client.js')).installed('launcher')")
     home = view.get_by_role("link", name="Start one from Home")
     expect(home).to_have_count(1 if launcher else 0)
-    # With no filter line, turns' page is linked on a line of its own.
+    # The header keeps its acts with no list under it: turns' page is linked there.
     turns = page.evaluate("async () => (await import('/m/ui/client.js')).installed('turns')")
-    link = view.locator('[data-line="turns"] a[data-action="turns"]')
+    link = view.locator('[data-part="acts"] a[data-action="turns"]')
     expect(link).to_have_count(1 if turns else 0)
     if turns:
         expect(link).to_have_text("Live sessions")
@@ -663,3 +707,16 @@ def test_a_harness_whose_sessions_cannot_be_read_gets_a_line_under_the_list(brok
     expect(view.locator('[data-line="empty"]')).to_have_count(0)
     ui_width_check(page)
     ui_times.check(page)
+
+
+# The Sessions page's render test: every text and control whole at three desk widths and a
+# phone's, with the shell's band of pages hidden and shown; or, with `--ui-shots`, the page
+# shot at the run's widths for the render judge.
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+def test_the_list_cuts_off_no_text_at_any_width(seeded, ui_shell, ui_contexts, ui_render):
+    page = ui_contexts(ui_shell, viewport={"width": 1280, "height": 900}).pages[0]
+    view = open_list(page)
+    expect(count_line(view)).to_have_text(f"{ALL} sessions")
+    expect(view.locator("section")).to_have_count(9)
+    ui_render(page, module="sessions")

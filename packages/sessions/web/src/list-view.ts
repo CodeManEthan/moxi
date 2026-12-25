@@ -1,11 +1,24 @@
 // <moxi-sessions-list>: the list of sessions, which sessions' page shows at its own
-// address. From top to bottom: the find field; the filter line (`Folder`, or `Project` in
-// its place with projects installed, `Harness`, `When`, each with a menu, and the count);
-// the groups (`Active recently`, a group per day, `Earlier`), each a dim label beside its
-// rows; then a dim line for each harness whose sessions were not all read. A list with no
-// session draws its empty state in the groups' place. A row names where it runs by the
-// project that holds its folder where the row names one (`project`, which sessions' page
-// server asks projects for), else by the folder.
+// address, drawn in the ui kit (`kitStyles`) inside its page column (`.moxi-page`). From
+// top to bottom: the header, with the title `Sessions`, a summary of the counts (`3
+// running · 1 working · 62 sessions`, each number in the text colour) and the header's
+// acts at the right (turns' `Live sessions` and `Upload`); the toolbar, with the find field
+// and the filters (`Folder`, or `Project` in its place with projects installed, `Harness`,
+// `When`, each a bordered button with a menu, then `Clear` when one is set); then a section
+// per group (`Running`, `Active recently`, a group per day, `No date`, `Earlier`), each a
+// heading with its icon, a count chip and a dim note, over one box holding a table; then a
+// dim line for each harness whose sessions were not all read. A list with no session draws
+// its empty state (`<moxi-ui-empty>`) in the sections' place. A row names where it runs by
+// the project that holds its folder where the row names one (`project`, which sessions'
+// page server asks projects for), else by the folder.
+//
+// Each table has a label row and a `<moxi-ui-row layout="table">` per session with six
+// cells: Session, Project, State (a plain mark and its words), Last message (the time
+// alone), Cache and Harness (with the model of a running launch). Under 960 px of the box
+// the Harness column goes, under 780 px the Project column, under 620 px the Cache column;
+// at 720 px of window and under each row is a card that shows every cell again. A group's
+// `N more`, a day's program line with its rows, and `Earlier`'s line are rows of one cell
+// in the same table. A row's problem line is turns' trouble and comms' held mail.
 //
 // It places what the list's model (`list.ts`) returns and decides nothing about what is
 // shown: a piece the model gives as null is not drawn, and every word comes from there.
@@ -15,16 +28,16 @@
 // when the Folder or the Project menu opens. The find field sends its text 250 ms after
 // the last key.
 //
-// A row is a `<moxi-ui-row>` with `toggles`: a click on its lines, Enter or Space on its
-// first line, or its `Open` act opens it in place, and the list keeps which rows are
-// open. An opened row shows, in the row's default slot, what the opened row's model
-// (`opened.ts`) makes of `/api/session`: the route is read when the row is opened and not
-// before, and again after a newer list only when that list shows the session changed.
-// Several rows can be open at once. `Open` goes to the session's page, and `Copy` puts the
-// harness's resume command on the clipboard. With launcher installed,
-// at the desk, the row also asks launcher, when it is opened, whether it can resume the session
-// (`running.ts`), and where it can, the foot links `Resume`, which opens Home's box on that
-// session. Where it can't, nothing stands in its place.
+// A row that opens has the row's chevron, named `Open <name>`, as its one control: it or a
+// click on the row's line opens the row in place, and the list keeps which rows are open.
+// An opened row shows, in the row's default slot, what the opened row's model
+// (`opened.ts`) makes of the row's own message and `/api/session`: the route is read when
+// the row is opened and not before, and again after a newer list only when that list
+// shows the session changed. Several rows can be open at once. `Open` goes to the
+// session's page, and `Copy` puts the harness's resume command on the clipboard. With
+// launcher installed, at the desk, the row also asks launcher, when it is opened, whether
+// it can resume the session (`running.ts`), and where it can, the foot links `Resume`,
+// which opens Home's box on that session. Where it can't, nothing stands in its place.
 //
 // At its own address, `/m/sessions/`, the list keeps its state in the query of that
 // address (`address.ts`): the filters, the find text as sent and how far each group was
@@ -33,47 +46,48 @@
 // first (`restore.ts`). Its one writer rewrites the entry it is on after each change, and
 // adds none. The rows opened in place and the scroll are kept in the history entry's own
 // memory, which Back and a reload bring back and a link does not. What the address held
-// that the list does not take is named in one dim line above the list. The list under
+// that the list does not take is named in one dim line above the header. The list under
 // an unknown route neither reads nor writes either.
 //
 // With launcher installed the list also reads launcher's `/api/running` with each read of
 // the list, and at the desk follows launcher's topic `running`; the running group
-// (`running.ts`, `list.ts`) is drawn first. A running row opens in place as the list's rows
-// do, and shows launcher's state of its session (launcher's own `state` component, placed
-// in the row's acts where launcher offers it).
+// (`running.ts`, `list.ts`) is drawn first. A running row with a session opens in place as
+// the list's rows do, and shows launcher's state of its session in its Harness cell
+// (launcher's own `state` component, placed there where launcher offers it).
 //
 // With comms installed, at the desk, the list also reads comms' `/api/roster` with each
 // read of the list and follows comms' topic `roster`. A row whose session comms' live
-// binding holds then ends line two in the mail waiting for that name, `1 held`
-// (`switcher.ts`). A read that fails draws nothing of it.
+// binding holds then says the mail waiting for that name, `1 held` (`switcher.ts`), on its
+// problem line. A read that fails draws nothing of it.
 //
 // With turns installed, at the desk, the list also reads turns' `/api/sessions` with each
 // read of the list and follows turns' topic `sessions`. Each running row then says what
 // turns says of its session (`live.ts`): its state word and what is busy, its trouble,
-// and, opened, turns' `Now`, `Agents` and `Prompt box` lines. In every state of the list
-// it also links turns' page, worded with its title (`Live sessions`): at the filter line's
-// right end before the count, or alone at the right of a line of its own where no filter
-// line is drawn. turns' routes are not the gateway's, so the phone reads none of it and
-// draws no link.
+// and, opened, turns' `Now`, `Agents` and `Prompt box` lines; the summary counts the rows
+// working. In every state of the list the header also links turns' page, worded with its
+// title (`Live sessions`). turns' routes are not the gateway's, so the phone reads none of
+// it and draws no link.
 //
 // With cache installed, at the desk, the list also reads cache's `/api/clocks` when it
 // opens and when its tab is shown again, and follows cache's topic `clocks`. A row whose
-// session has a clock record then ends its first line in `warm until 19:12` or `cold`,
+// session has a clock record then says `warm until 19:12` or `cold` in its Cache cell,
 // and, opened, has a `Cache` line linking cache's page (`clocks.ts`); on a running launch
 // launcher's cache fact wins. The list is drawn again when a warm record's time comes, so
 // the row turns cold then. A read that fails draws nothing of it. cache's routes are not
 // the gateway's, so the phone reads none of it.
 //
-// At the desk the filter line ends in `Upload` (alone on a line of its own where no filter
-// line is drawn), which opens the Upload panel (`upload.ts`) under it; the list reads again
-// when an upload is done. The upload routes are not the gateway's, so the phone draws none.
+// At the desk the header's `Upload` opens the Upload panel (`upload.ts`) under the header,
+// in every state of the list; the list reads again when an upload is done. The upload
+// routes are not the gateway's, so the phone draws none.
 
 import { css, html, LitElement, nothing } from "lit";
 import { ifDefined } from "lit/directives/if-defined.js";
 import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, components, gateway, installed, navigate, place, readLater, subscribe, times } from "/m/ui/client.js";
+import {
+  api, components, gateway, installed, kitStyles, navigate, place, readLater, subscribe, times,
+} from "/m/ui/client.js";
 
 import { addressLine, LIST_PATH, memoryOf, readAddress, withMemory } from "./address.ts";
 import { Feed } from "./feed.ts";
@@ -82,13 +96,13 @@ import { UPLOAD } from "./upload-model.ts";
 import { parseFolders, parseSession } from "./list-feed.ts";
 import type { FoldersAnswer, SessionAnswer } from "./list-feed.ts";
 import {
-  CLEAR, filterLine, FIND_LABEL, FIND_PLACEHOLDER, FIND_WAIT_MS, folderMenu, foldersPath, harnessMenu, listPath,
-  listView, NARROW_FOLDERS, NARROW_PROJECTS, NO_FILTERS, projectMenu, projectsPath, RANGE_FROM, RANGE_TO,
-  REFRESH_MS, sessionPath, shownRow, statusLine, toggleOpen, whenMenu, whenOf,
+  CLEAR, columnsOf, filterLine, FIND_LABEL, FIND_PLACEHOLDER, FIND_WAIT_MS, folderMenu, foldersPath, FOUND, harnessMenu,
+  listPath, listView, NARROW_FOLDERS, NARROW_PROJECTS, NO_FILTERS, OPEN_COLUMN, projectMenu, projectsPath, RANGE_FROM,
+  RANGE_TO, REFRESH_MS, sessionPath, shownRow, statusLine, TITLE, toggleOpen, whenMenu, whenOf,
 } from "./list.ts";
 import type {
   EmptyView, FilterKey, FilterLine, Filters, GroupView, LineView, MenuItem, RowView, RunningGroupView, RunningRowView,
-  StatusLine, When,
+  StatusLine, SummaryPart, When,
 } from "./list.ts";
 import { ListReader, mayWrite, SavedScroll, unreadOpened } from "./restore.ts";
 import type { Act, Change } from "./restore.ts";
@@ -107,108 +121,118 @@ import type { SaidView } from "./opened.ts";
 const TAG = "moxi-sessions-list";
 
 const STYLES = css`
-  :host { display: block; min-width: 0; max-width: 680px; margin: 0 auto; padding: 4px 0 16px;
-          color: var(--moxi-text); font-family: var(--moxi-font-sans); font-size: 14px; line-height: 20px; }
+  :host { display: block; min-width: 0; color: var(--moxi-text); font-family: var(--moxi-font-sans);
+          font-size: var(--moxi-font-size); line-height: 20px; }
   * { box-sizing: border-box; }
   p { margin: 0; }
   button { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; cursor: pointer;
            text-align: left; }
   a { color: inherit; text-decoration: none; }
   :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: 2px; }
+  .moxi-header-acts a, .moxi-header-acts button { white-space: nowrap; }
 
-  .find { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; border: 1px solid var(--moxi-border);
-          border-radius: 10px; padding: 10px 14px; font-size: 15px; line-height: 22px; color: var(--moxi-text-dim); }
-  .find input { flex: 1 1 auto; min-width: 0; font: inherit; color: var(--moxi-text); background: none; border: 0;
-                padding: 0; margin: 0; outline: none; }
+  .find { display: flex; align-items: center; gap: var(--moxi-space-2); flex: 1 1 320px; min-width: 0; max-width: 520px;
+          height: 36px; padding: 0 var(--moxi-space-3); border: 1px solid var(--moxi-border-strong);
+          border-radius: var(--moxi-radius); background: var(--moxi-bg-raised); color: var(--moxi-text-dim); }
+  .find:focus-within { outline: 2px solid var(--moxi-accent); outline-offset: 1px; }
+  .moxi-toolbar .find input { flex: 1 1 auto; height: auto; min-width: 0; padding: 0; border: 0; background: none;
+                              outline: none; }
   .find input::placeholder { color: var(--moxi-text-dim); opacity: 1; }
-  .find:focus-within { border-color: var(--moxi-border-strong); }
-  .find .x { flex: none; font-size: 14px; }
+  .find .x { flex: none; font-size: var(--moxi-font-size-sm); color: var(--moxi-text-dim); }
+  .find .x:hover { color: var(--moxi-text); }
 
-  .filt { display: flex; justify-content: space-between; align-items: baseline; gap: 4px 14px; color: var(--moxi-text-dim);
-          padding: 0 2px; margin-top: 12px; }
-  .filt .fs { display: flex; flex-wrap: wrap; align-items: baseline; min-width: 0; row-gap: 4px; }
-  .filt .f { display: inline-flex; align-items: baseline; white-space: nowrap; }
-  .filt .k { margin-right: 8px; }
-  .filt .sep { margin: 0 12px; }
-  /* A separator ends the filter before it, so a wrapped line never starts with one; the
-     one that ends a line is hidden, keeping its place so no filter moves up a line. */
-  .filt .f[data-end] > .sep { visibility: hidden; }
-  .filt button.set { color: var(--moxi-text); }
-  .filt .v { margin-left: 6px; font-size: 15px; line-height: 0; position: relative; top: 1px; color: var(--moxi-text-dim); }
-  .filt .n { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .filt .n .x { color: var(--moxi-text); }
-  .filt { position: relative; }
+  .filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--moxi-space-2); min-width: 0; }
+  .filters .f { display: inline-flex; align-items: center; gap: var(--moxi-space-2); }
+  .filters .k { color: var(--moxi-text-dim); font-size: var(--moxi-font-size-sm); }
+  .filters .moxi-button { min-height: 36px; color: var(--moxi-text-dim); }
+  .filters .moxi-button.set { color: var(--moxi-text); }
+  .filters .v { color: var(--moxi-text-dim); }
   .anchor { position: relative; display: inline-block; }
-  /* The Folder and Project menus drop under their button. The other two drop at the
-     line's right end, so no menu reaches past the list's width whatever the filters are
-     set to. */
-  .anchor[data-filter="harness"], .anchor[data-filter="when"] { position: static; }
+  /* The Folder and Project menus drop under their button; the other two open toward the
+     left from their button's right edge. */
   .anchor[data-filter="harness"] .menu, .anchor[data-filter="when"] .menu { left: auto; right: 0; width: 280px; }
   .menu { position: absolute; z-index: 2; left: 0; top: calc(100% + 8px); width: 400px; max-height: 420px; overflow-y: auto;
-          background: var(--moxi-bg); border: 1px solid var(--moxi-border-strong); border-radius: 10px; padding: 6px 0;
-          color: var(--moxi-text); white-space: normal; }
+          background: var(--moxi-bg); border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius-lg);
+          padding: 6px 0; color: var(--moxi-text); white-space: normal; }
   .menu hr { border: 0; border-top: 1px solid var(--moxi-border); margin: 6px 0; }
   .menu .mi { display: grid; grid-template-columns: 20px fit-content(70%) minmax(0, 1fr) auto; align-items: baseline;
               width: 100%; padding: 7px 14px; }
   .menu .mi:hover { background: var(--moxi-bg-hover); }
-  .menu .l, .menu .d { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .menu .l, .menu .d { min-width: 0; overflow-wrap: anywhere; }
   .menu .d { color: var(--moxi-text-dim); padding-left: 10px; }
   .menu .t { color: var(--moxi-text-dim); font-variant-numeric: tabular-nums; padding-left: 10px; white-space: nowrap; }
-  .menu .narrow { display: block; width: 100%; font: inherit; color: var(--moxi-text); background: none; border: 0;
+  .menu .narrow { display: block; width: 100%; height: auto; font: inherit; color: var(--moxi-text); background: none; border: 0;
                   border-bottom: 1px solid var(--moxi-border); padding: 11px 14px 10px; margin: -6px 0 6px; outline: none; }
   .menu .narrow::placeholder { color: var(--moxi-text-dim); opacity: 1; }
   .menu .say { color: var(--moxi-text-dim); padding: 7px 14px 7px 34px; }
   .menu .range { display: flex; flex-wrap: wrap; gap: 8px 14px; padding: 7px 14px 7px 34px; color: var(--moxi-text-dim); }
   .menu .range label { display: inline-flex; align-items: baseline; gap: 8px; }
   .menu .range input { font: inherit; color: var(--moxi-text); background: var(--moxi-bg); border: 1px solid var(--moxi-border);
-                       border-radius: 7px; padding: 2px 6px; min-width: 0; }
+                       border-radius: var(--moxi-radius); padding: 2px 6px; min-width: 0; height: auto; }
 
-  .status { padding: 12px 2px 0; }
+  .status { margin-bottom: var(--moxi-space-4); overflow-wrap: anywhere; }
   .status.dim { color: var(--moxi-text-dim); }
-  .grps { margin-top: 16px; border-top: 1px solid var(--moxi-border); }
-  .grp { display: grid; grid-template-columns: 96px minmax(0, 1fr); border-bottom: 1px solid var(--moxi-border);
-         padding: 5px 2px; }
-  .grp .gk { color: var(--moxi-text-dim); padding-top: 7px; }
-  .grp .gl { grid-column: 2; min-width: 0; }
-  moxi-ui-row[open] + moxi-ui-row { padding-top: 3px; }
-  .do { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
-  .do:hover:not(:disabled) { text-decoration: underline; }
+  moxi-sessions-upload { display: block; margin-bottom: var(--moxi-space-5); }
+
+  .s-table { --moxi-row-columns: minmax(0, 2.5fr) minmax(0, 1.4fr) minmax(0, 2fr) minmax(0, 1.25fr) minmax(0, 1.5fr)
+             minmax(0, 1.35fr); }
+  .s-table [slot="cell"] { overflow-wrap: anywhere; }
+  .c-time { font-variant-numeric: tabular-nums; }
+  .c-state .moxi-state { display: inline; }
+  .c-state moxi-ui-mark { margin-right: 6px; vertical-align: 1px; }
+  .c-state .more, .c-harness .model { color: var(--moxi-text-faint); }
+  .c-state .more { display: block; font-size: var(--moxi-font-size-sm); }
+  .c-harness [data-part="state"] { display: inline-block; margin-left: var(--moxi-space-2); vertical-align: middle; }
+  .s-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--moxi-space-2) var(--moxi-space-3);
+            min-height: 34px; padding: var(--moxi-space-1) var(--moxi-space-3); color: var(--moxi-text-dim);
+            font-size: var(--moxi-font-size-sm); overflow-wrap: anywhere; }
+  .s-table > .s-line:not(:last-child) { border-bottom: 1px solid var(--moxi-border); }
+  .s-table > moxi-ui-row:has(+ .s-line) { border-bottom: 1px solid var(--moxi-border); }
+  .s-line > [role="cell"] { display: flex; flex-wrap: wrap; align-items: center; gap: var(--moxi-space-2) var(--moxi-space-3);
+                            min-width: 0; }
+  .s-line .moxi-button { color: var(--moxi-text); }
+  .moxi-box > .s-line { min-height: var(--moxi-row-height); }
+  @container (max-width: 959px) {
+    .s-table { --moxi-row-columns: minmax(0, 2.5fr) minmax(0, 1.4fr) minmax(0, 2fr) minmax(0, 1.25fr) minmax(0, 1.5fr); }
+    .s-table .c-harness { display: none; }
+  }
+  @container (max-width: 779px) {
+    .s-table { --moxi-row-columns: minmax(0, 2.5fr) minmax(0, 2fr) minmax(0, 1.25fr) minmax(0, 1.5fr); }
+    .s-table .c-project { display: none; }
+  }
+  @container (max-width: 619px) {
+    .s-table { --moxi-row-columns: minmax(0, 2.5fr) minmax(0, 2fr) minmax(0, 1.25fr); }
+    .s-table .c-cache { display: none; }
+  }
+
   /* A row opened in place: label, what it says, and an act at the right end. */
-  .det { margin: 9px 0 3px; padding: 8px 0 0; border-top: 1px solid var(--moxi-border); font-size: 13px; line-height: 18px;
-         cursor: auto; }
-  .det .r { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; padding: 3px 0; align-items: baseline; }
+  .det { padding-top: var(--moxi-space-2); border-top: 1px solid var(--moxi-border); font-size: var(--moxi-font-size-sm);
+         line-height: 18px; color: var(--moxi-text); cursor: auto; }
+  .det .r { display: grid; grid-template-columns: 96px minmax(0, 1fr) auto; padding: 3px 0; align-items: baseline; }
   .det .k, .det .d { color: var(--moxi-text-dim); }
   .det .f { min-width: 0; overflow-wrap: anywhere; }
   .det .tm { color: var(--moxi-text-dim); font-variant-numeric: tabular-nums; margin-right: 8px; }
-  .det .x { font-size: 13px; line-height: 18px; color: var(--moxi-text); padding-left: 18px; }
-  .det code { font: 12px/18px var(--moxi-font-mono); color: var(--moxi-text); }
+  .det .x { font-size: var(--moxi-font-size-sm); line-height: 18px; color: var(--moxi-text); padding-left: 18px; }
+  .det code { font: 12px/18px var(--moxi-font-mono); color: var(--moxi-text); overflow-wrap: anywhere; }
   .det .sub { display: block; }
   .det .sub + .sub { margin-top: 5px; }
   .det .st { padding: 3px 0; }
   .det .st.dim { color: var(--moxi-text-dim); }
-  .det .foot { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 9px 0 0 76px; }
-  .det .foot a { color: var(--moxi-text); }
-  .det .foot button { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
-  .one { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; padding: 7px 0; }
-  .one .t, .one.d { color: var(--moxi-text-dim); }
-  .one .t { flex: none; }
-  .grps > .one { padding: 12px 2px; }
-  .note { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); padding: 12px 2px 0; overflow-wrap: anywhere; }
-
-  .quietline { font-size: 22px; line-height: 32px; text-align: center; letter-spacing: -0.005em; padding: 150px 0 14px; }
-  .first { color: var(--moxi-text-dim); line-height: 1.6; text-align: center; }
-  .first p { max-width: 520px; margin: 0 auto; }
-  .first p + p { margin-top: 10px; }
-  .first .x { color: var(--moxi-text); border-bottom: 1px solid var(--moxi-border); }
+  .det .foot { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 9px 0 0 96px; }
+  .det .foot a { color: var(--moxi-accent); }
+  .det .foot button { font-size: var(--moxi-font-size-sm); line-height: 18px; color: var(--moxi-text-dim); }
+  .note { margin-top: var(--moxi-space-3); font-size: var(--moxi-font-size-sm); line-height: 18px;
+          color: var(--moxi-text-dim); overflow-wrap: anywhere; }
 
   @media (max-width: 720px) {
-    :host { padding-top: 10px; }
-    .filt { flex-wrap: wrap; }
+    .find { flex-basis: 100%; max-width: none; }
     .anchor { position: static; }
+    .filters { position: relative; }
     .anchor .menu, .anchor[data-filter="harness"] .menu, .anchor[data-filter="when"] .menu { left: 0; right: 0; width: auto; }
-    .grp { display: block; padding: 4px 0 6px; }
-    .grp .gk { padding-top: 9px; font-size: 13px; }
-    .quietline { padding-top: 60px; }
+    /* The card shows every cell the narrow box hid; an empty one stays hidden. */
+    .s-table [slot="cell"]:not(:empty) { display: block; }
+    .det .r { grid-template-columns: 76px minmax(0, 1fr) auto; }
+    .det .foot { padding-left: 76px; }
   }
 `;
 
@@ -220,7 +244,7 @@ const ACTS = ["wheel", "touchstart", "touchmove", "pointerdown", "keydown"] as c
 const SCROLL_WAIT_MS = 300;
 
 export class SessionsList extends LitElement {
-  static styles = STYLES;
+  static styles = [kitStyles, STYLES];
 
   static properties = {
     line: { type: String },
@@ -305,9 +329,6 @@ export class SessionsList extends LitElement {
     this.#readList();
     void this.#readClocks();
   };
-  /** The filter line's filters, watched so a wrap is found when the width changes. */
-  #watched: HTMLElement | null = null;
-  #lines = new ResizeObserver(() => this.#markLineEnds());
   #pressed = (event: Event): void => {
     if (this.#menu === null) return;
     const inside = event.composedPath().some((node) => node instanceof Element && node.classList.contains("anchor"));
@@ -367,8 +388,6 @@ export class SessionsList extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    this.#lines.disconnect();
-    this.#watched = null;
     this.#reader?.close();
     this.#reader = null;
     this.#folders?.close();
@@ -889,24 +908,6 @@ export class SessionsList extends LitElement {
         void place(host, "launcher", "state", { session: host.dataset.session ?? "" });
       }
     }
-    const filters = this.renderRoot.querySelector<HTMLElement>(".filt .fs");
-    if (filters !== this.#watched) {
-      this.#lines.disconnect();
-      if (filters !== null) this.#lines.observe(filters);
-      this.#watched = filters;
-    }
-    this.#markLineEnds();
-  }
-
-  /** Marks each filter that ends a line of the filter line, so its separator is hidden.
-   * A filter ends a line when the next one starts lower, or when it is the last. Hiding
-   * keeps the separator's place, so marking moves nothing and the marks hold. */
-  #markLineEnds(): void {
-    const items = [...(this.#watched?.querySelectorAll<HTMLElement>(":scope > .f") ?? [])];
-    items.forEach((item, at) => {
-      const next = items[at + 1];
-      item.toggleAttribute("data-end", next === undefined || next.offsetTop >= item.offsetTop + item.offsetHeight);
-    });
   }
 
   render() {
@@ -917,33 +918,30 @@ export class SessionsList extends LitElement {
     const address = html`${this.line !== null && this.line !== ""
       ? html`<p class="status" data-line="unknown" role="status">${this.line}</p>` : nothing}${said !== null
       ? html`<p class="status dim" data-line="address" role="status">${said}</p>` : nothing}`;
-    // turns' page is linked in every state of the list: beside the count, or alone where no
-    // filter line is drawn.
+    // turns' page and Upload are the header's acts in every state of the list.
     const turnsTitle = this.#turnsTitle();
     const uploads = !gateway();
     const panel = uploads && this.#uploading ? this.#uploadPanel() : nothing;
-    const alone = turnsTitle !== null || uploads ? html`<div class="filt" data-line="turns"><span class="fs"></span><span
-      class="n">${turnsTitle !== null ? this.#turnsLink(turnsTitle) : nothing}${turnsTitle !== null && uploads
-      ? html`<span class="sep">·</span>` : nothing}${uploads ? this.#uploadButton() : nothing}</span></div>${panel}`
-      : nothing;
     // Every state draws through one template, so the line above the list and its controls
     // stay the same elements when the first answer lands and a press on one still counts.
-    const drawn = (head: unknown, rest: unknown) => html`${address}${head}${rest}`;
-    if (status?.state === "gone") return drawn(alone, this.#status(status));
-    if (state === null) return drawn(alone, status !== null ? this.#status(status) : nothing);
+    const drawn = (summary: SummaryPart[], tools: unknown, rest: unknown) => html`<div class="moxi-page">${address}${
+      this.#header(summary, turnsTitle, uploads)}${panel}${tools}${rest}</div>`;
+    if (status?.state === "gone") return drawn([], nothing, this.#status(status));
+    if (state === null) return drawn([], nothing, status !== null ? this.#status(status) : nothing);
     const desk = !gateway();
     const clocks = this.#readsCache() ? this.#clocks : null;
     const now = clocks !== null ? serverNow(clocks, Date.now() / 1000) : null;
     this.#waitForCold(now);
+    const roster = this.#roster;
     const view = listView(state, { times, launcher: installed("launcher"), running: this.#running,
                                    readsTurns: this.#readsTurns(), turnsRead: this.#turnsRead,
-                                   cache: clocks !== null && now !== null ? { clocks, now } : null });
+                                   cache: clocks !== null && now !== null ? { clocks, now } : null,
+                                   held: roster !== null ? (session) => heldOf(roster, session) : null });
     const filters = filterLine(state, this.#filters(), { times, projects: this.#projects() });
-    return drawn(filters !== null ? html`${this.#find()}${this.#filt(filters, view.count, turnsTitle, uploads)}${panel}`
-      : alone, html`${status !== null ? this.#status(status) : nothing}
-      ${reader?.moreStatus != null ? this.#status(reader.moreStatus) : nothing}
+    return drawn(view.summary, filters !== null ? this.#toolbar(filters) : nothing, html`${status !== null
+        ? this.#status(status) : nothing}${reader?.moreStatus != null ? this.#status(reader.moreStatus) : nothing}
       ${view.empty !== null ? this.#empty(view.empty)
-        : view.groups.length || view.running !== null ? html`<div class="grps" data-part="groups">
+        : view.groups.length || view.running !== null ? html`<div data-part="groups">
             ${view.running !== null ? this.#runningGroup(view.running, desk) : nothing}
             ${repeat(view.groups, (group) => group.key, (group) => this.#group(group))}</div>` : nothing}
       ${view.notices.map((notice) => html`<p class="note" data-line="unread" data-harness=${notice.harness}>${notice.line}${
@@ -951,48 +949,53 @@ export class SessionsList extends LitElement {
       ${view.unlisted !== null ? html`<p class="note" data-line="unlisted">${view.unlisted}</p>` : nothing}`);
   }
 
+  /** The header: the title, the summary of the counts, and the acts at the right. */
+  #header(summary: SummaryPart[], turnsTitle: string | null, uploads: boolean) {
+    const pieces = (part: SummaryPart) => part.pieces.map((piece) => (piece.number ? html`<b>${piece.text}</b>` : piece.text));
+    return html`<header class="moxi-header" data-part="header"><div>
+        <h1 class="moxi-title">${TITLE}</h1>
+        ${summary.length > 0 ? html`<p class="moxi-summary" data-part="summary">${summary.map((part, at) => html`${at > 0
+          ? " · " : ""}<span data-line=${part.key}>${pieces(part)}</span>`)}</p>` : nothing}
+      </div>${turnsTitle !== null || uploads ? html`<div class="moxi-header-acts" data-part="acts">${turnsTitle !== null
+        ? this.#turnsLink(turnsTitle) : nothing}${uploads ? this.#uploadButton() : nothing}</div>` : nothing}</header>`;
+  }
+
   #status(status: StatusLine) {
     return html`<p class=${status.state === "waiting" ? "status dim" : "status"} data-line=${status.state}
       role="status">${status.line}</p>`;
   }
 
-  #find() {
-    return html`<div class="find" data-part="find">
-      <input type="text" aria-label=${FIND_LABEL} placeholder=${FIND_PLACEHOLDER} autocomplete="off" spellcheck="false"
-        .value=${live(this.#typed)} @input=${(event: Event) => this.#type((event.target as HTMLInputElement).value)}>
-      ${this.#typed !== "" ? html`<button type="button" class="x" data-action="clear-find"
-        @click=${() => this.#clearFind()}>${CLEAR}</button>` : nothing}
-    </div>`;
-  }
-
-  #filt(line: FilterLine, count: string | null, turnsLink: string | null, uploads: boolean) {
-    return html`<div class="filt" data-part="filters" @keydown=${(event: KeyboardEvent) => {
-        if (event.key === "Escape" && this.#menu !== null) this.#openMenu(null);
-      }}>
-      <span class="fs">
-        ${line.filters.map((filter, at) => html`<span class="f"><span class="k">${filter.label}</span><span class="anchor"
+  /** The toolbar: the find field, then the filters, each with its menu, and `Clear`. */
+  #toolbar(line: FilterLine) {
+    return html`<div class="moxi-toolbar" data-part="toolbar">
+      <div class="find" data-part="find">
+        <moxi-ui-icon name="find"></moxi-ui-icon>
+        <input type="text" aria-label=${FIND_LABEL} placeholder=${FIND_PLACEHOLDER} autocomplete="off" spellcheck="false"
+          .value=${live(this.#typed)} @input=${(event: Event) => this.#type((event.target as HTMLInputElement).value)}>
+        ${this.#typed !== "" ? html`<button type="button" class="x" data-action="clear-find"
+          @click=${() => this.#clearFind()}>${CLEAR}</button>` : nothing}
+      </div>
+      <div class="filters" data-part="filters" @keydown=${(event: KeyboardEvent) => {
+          if (event.key === "Escape" && this.#menu !== null) this.#openMenu(null);
+        }}>
+        ${line.filters.map((filter) => html`<span class="f"><span class="k">${filter.label}</span><span class="anchor"
             data-filter=${filter.key}>
-            <button type="button" class=${filter.set ? "set" : ""} data-action="filter" aria-haspopup="true"
-              aria-label=${`${filter.label}: ${filter.value}`} aria-expanded=${this.#menu === filter.key ? "true" : "false"}
+            <button type="button" class=${filter.set ? "moxi-button set" : "moxi-button"} data-action="filter"
+              aria-haspopup="true" aria-label=${`${filter.label}: ${filter.value}`}
+              aria-expanded=${this.#menu === filter.key ? "true" : "false"}
               @click=${() => this.#openMenu(this.#menu === filter.key ? null : filter.key)}>${filter.value}<span
               class="v" aria-hidden="true">▾</span></button>
-            ${this.#menu === filter.key ? this.#menuOf(filter.key) : nothing}</span>${
-            at < line.filters.length - 1 || line.clear !== null ? html`<span class="sep">·</span>` : nothing}</span>`)}
-        ${line.clear !== null ? html`<span class="f"><button type="button" data-action="clear"
+            ${this.#menu === filter.key ? this.#menuOf(filter.key) : nothing}</span></span>`)}
+        ${line.clear !== null ? html`<button type="button" class="moxi-button moxi-quiet" data-action="clear"
           @click=${() => this.#pick({ folder: null, project: null, harness: null, when: { kind: "any" } })}>${
-            line.clear}</button></span>` : nothing}
-      </span>
-      ${count !== null || turnsLink !== null || uploads ? html`<span class="n">${turnsLink !== null
-        ? this.#turnsLink(turnsLink) : nothing}${turnsLink !== null && count !== null ? html`<span class="sep">·</span>`
-        : nothing}${count !== null ? html`<span data-line="count">${count}</span>` : nothing}${uploads
-        && (turnsLink !== null || count !== null) ? html`<span class="sep">·</span>` : nothing}${uploads
-        ? this.#uploadButton() : nothing}</span>` : nothing}
+            line.clear}</button>` : nothing}
+      </div>
     </div>`;
   }
 
-  /** `Upload`, which opens the Upload panel under the filter line, or closes it. */
+  /** `Upload`, which opens the Upload panel under the header, or closes it. */
   #uploadButton() {
-    return html`<button type="button" class="x" data-action="upload" aria-expanded=${this.#uploading ? "true" : "false"}
+    return html`<button type="button" class="moxi-button" data-action="upload" aria-expanded=${this.#uploading ? "true" : "false"}
       @click=${() => this.#upload(!this.#uploading)}>${UPLOAD}</button>`;
   }
 
@@ -1012,11 +1015,11 @@ export class SessionsList extends LitElement {
 
   /** The link to turns' page, worded with its title; a plain click shows it in place. */
   #turnsLink(title: string) {
-    return html`<a class="x" href="/m/turns/" data-action="turns" @click=${(event: MouseEvent) => {
+    return html`<a class="moxi-button moxi-quiet" href="/m/turns/" data-action="turns" @click=${(event: MouseEvent) => {
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
       navigate("turns", "");
-    }}>${title}</a>`;
+    }}>${title}<moxi-ui-icon name="elsewhere"></moxi-ui-icon></a>`;
   }
 
   /** turns' page's title, where the list links it: turns' page is there, at the desk (turns'
@@ -1086,66 +1089,98 @@ export class SessionsList extends LitElement {
       ${menu.line !== null ? html`<p class="say" data-line="projects">${menu.line}</p>` : nothing}</div>`;
   }
 
+  /** What stands in the sections' place in a list with no row: no session yet, with the
+   * link to Home where launcher is installed, or none that matches. */
   #empty(empty: EmptyView) {
-    if (empty.sentence === null) {
-      return html`<div class="grps" data-part="groups"><p class="one d" data-line="empty">${empty.line}</p></div>`;
-    }
-    return html`<div class="quietline" data-line="empty">${empty.line}</div>
-      <div class="first"><p data-line="empty-sentence">${empty.sentence}</p>
-        ${empty.start !== null ? html`<p><a class="x" href="/m/ui/" data-action="home" @click=${(event: Event) => {
+    return html`<moxi-ui-empty data-line="empty" icon=${empty.sentence !== null ? "session" : "find"} line=${empty.line}
+        detail=${ifDefined(empty.sentence ?? undefined)}>${empty.start !== null ? html`<a slot="act" class="moxi-button"
+        href="/m/ui/" data-action="home" @click=${(event: Event) => {
           event.preventDefault();
           navigate("ui", "");
-        }}>${empty.start}</a></p>` : nothing}</div>`;
+        }}>${empty.start}</a>` : nothing}</moxi-ui-empty>`;
   }
 
-  #line(line: LineView, name: string, act: () => void, tone = "one d", expanded: boolean | null = null) {
-    return html`<div class=${tone} data-line=${name}><span>${line.text}</span><button type="button" class="t"
-      data-action=${name} aria-expanded=${ifDefined(expanded === null ? undefined : expanded ? "true" : "false")}
-      @click=${act}>${line.act}</button></div>`;
+  /** A row of one cell in a table: `12 more`, the program line, `Earlier`'s line. */
+  #line(line: LineView, name: string, act: () => void, expanded: boolean | null = null) {
+    return html`<div class="s-line" role="row" data-line=${name}><div role="cell"><span>${line.text}</span><button
+      type="button" class="moxi-button moxi-quiet moxi-small" data-action=${name}
+      aria-expanded=${ifDefined(expanded === null ? undefined : expanded ? "true" : "false")}
+      @click=${act}>${line.act}</button></div></div>`;
+  }
+
+  /** The label row of a table. */
+  #labels() {
+    const columns = columnsOf(this.#projects());
+    return html`<div class="moxi-labels" role="row">${columns.map((column) => html`<div role="columnheader"
+      class=${`c-${column.key}`}>${column.label}</div>`)}<div role="columnheader"><span
+      class="moxi-visually-hidden">${OPEN_COLUMN}</span></div></div>`;
+  }
+
+  /** A section's heading: the icon, the words, the count chip and the dim note. */
+  #head(id: string, icon: string, label: string, count: number | null, note: string | null) {
+    return html`<div class="moxi-section-head"><h2 id=${id} data-line="label"><moxi-ui-icon name=${icon}></moxi-ui-icon>${
+      label}</h2>${count !== null ? html`<span class="moxi-chip moxi-count" data-line="group-count">${count}</span>`
+      : nothing}${note !== null ? html`<span class="moxi-note" data-line="group-note">${note}</span>` : nothing}</div>`;
   }
 
   #group(group: GroupView) {
     const program = group.program;
-    return html`<section class="grp" data-group=${group.key}>
-      ${group.label !== null ? html`<div class="gk" data-line="label">${group.label}</div>` : nothing}
-      <div class="gl">
+    const id = `group-${group.key}`;
+    const rows = group.rows.length > 0 || (program?.rows.length ?? 0) > 0;
+    return html`<section class="moxi-section" data-group=${group.key}
+        aria-labelledby=${ifDefined(group.label !== null ? id : undefined)}>
+      ${group.label !== null ? this.#head(id, "time", group.label, group.count, group.note) : nothing}
+      <div class="moxi-box"><div class="moxi-table s-table" role="table"
+          aria-labelledby=${ifDefined(group.label !== null ? id : undefined)}
+          aria-label=${ifDefined(group.label === null ? FOUND : undefined)}>
+        ${rows ? this.#labels() : nothing}
         ${repeat(group.rows, (row) => row.key, (row) => this.#row(row))}
         ${group.more !== null ? this.#line(group.more, "more", () => this.#reader?.showMore(group.key)) : nothing}
-        ${program !== null ? html`${this.#line(program, "program", () => this.#reader?.toggleProgram(group.key), "one d", program.open)}
+        ${program !== null ? html`${this.#line(program, "program", () => this.#reader?.toggleProgram(group.key), program.open)}
           ${repeat(program.rows, (row) => row.key, (row) => this.#row(row))}
           ${program.more !== null ? this.#line(program.more, "program-more", () => this.#reader?.showMoreProgram(group.key)) : nothing}`
           : nothing}
-        ${group.earlier !== null ? this.#line(group.earlier, "earlier", () => this.#reader?.showMore(group.key), "one") : nothing}
-      </div>
+        ${group.earlier !== null ? this.#line(group.earlier, "earlier", () => this.#reader?.showMore(group.key)) : nothing}
+      </div></div>
     </section>`;
   }
 
-  /** The launches running now: a label and their rows, or a line in their place. */
+  /** The launches running now: a heading and their table, or a line in its place. */
   #runningGroup(group: RunningGroupView, desk: boolean) {
-    return html`<section class="grp" data-group="running">
-      <div class="gk" data-line="label">${group.label}</div>
-      <div class="gl">
-        ${repeat(group.rows, (row) => row.key, (row) => this.#row(row, row))}
-        ${group.line !== null ? html`<p class="one d" data-line="running-unread" role="status">${group.line}${
+    const id = "group-running";
+    return html`<section class="moxi-section" data-group="running" aria-labelledby=${id}>
+      ${this.#head(id, "session", group.label, group.rows.length > 0 ? group.count : null, group.note)}
+      <div class="moxi-box">${group.rows.length > 0 ? html`<div class="moxi-table s-table" role="table" aria-labelledby=${id}>
+          ${this.#labels()}
+          ${repeat(group.rows, (row) => row.key, (row) => this.#row(row, row))}</div>` : nothing}${group.line !== null
+        ? html`<p class="s-line" data-line="running-unread" role="status">${group.line}${
           group.reason !== null && desk ? html`: <span data-line="reason">${group.reason}</span>` : nothing}</p>` : nothing}
       </div>
     </section>`;
   }
 
+  /** One session's row of the table: its six cells, then what it shows opened. Each cell's
+   * template holds no space of its own, so a cell with nothing in it is empty. */
   #row(row: RowView, running: RunningRowView | null = null) {
     const toggle = (): void => this.#toggleRow(row);
-    const desk = !gateway();
-    const held = row.session !== "" ? heldOf(this.#roster, row.session) : null;
-    return html`<moxi-ui-row ?toggles=${row.act !== null || row.lines === 1} data-key=${row.key}
+    const { state } = row;
+    const chip = running !== null && row.session !== ""
+      ? keyed(row.session, html`<span data-part="state" data-session=${row.session}></span>`) : nothing;
+    return html`<moxi-ui-row layout="table" ?toggles=${row.opens} data-key=${row.key}
         data-request=${ifDefined(running?.request)} name=${row.name} where=${ifDefined(row.where ?? undefined)}
         fact=${ifDefined(row.fact ?? undefined)} ?fact-heavy=${row.factHeavy} lead=${ifDefined(row.lead ?? undefined)}
-        ?lead-heavy=${row.leadHeavy} lead-more=${ifDefined(running?.leadMore ?? undefined)} time=${ifDefined(row.time ?? undefined)} said-by=${ifDefined(row.saidBy ?? undefined)}
-        rest=${ifDefined(row.rest ?? undefined)} tail=${ifDefined(held ?? undefined)} note=${ifDefined(running?.note ?? undefined)} ?open=${row.open}
-        @moxi-row-toggle=${toggle}>
-      ${running !== null && row.session !== "" ? keyed(row.session, html`<span slot="acts" data-part="state"
-        data-session=${row.session}></span>`) : nothing}
-      ${row.act !== null && desk ? html`<button type="button" slot="acts" class="do" data-action="open"
-        aria-expanded=${row.open ? "true" : "false"} @click=${toggle}>${row.act}</button>` : nothing}
+        ?lead-heavy=${row.leadHeavy} lead-more=${ifDefined(running?.leadMore ?? undefined)}
+        time=${ifDefined(row.time ?? undefined)} said-by=${ifDefined(row.saidBy ?? undefined)}
+        rest=${ifDefined(row.rest ?? undefined)} note=${ifDefined(row.note ?? undefined)} ?open=${row.open}
+        @moxi-row-toggle=${toggle}><div slot="cell" role="cell" class="c-session name">${row.name}</div><div slot="cell"
+        role="cell" class="c-project where">${row.where ?? nothing}</div><div slot="cell" role="cell" class="c-state"
+        data-label="State"><span class="moxi-state"><moxi-ui-mark plain state=${state.mark}></moxi-ui-mark><span
+        class=${state.heavy ? "words moxi-need" : "words"}>${state.words}</span></span>${state.more !== null
+        ? html`<span class="more">${state.more}</span>` : nothing}</div><div slot="cell" role="cell" class="c-time"
+        data-label="Last message">${row.time ?? nothing}</div><div slot="cell" role="cell" class="c-cache"
+        data-label="Cache">${row.fact !== null ? html`<span class=${row.factHeavy ? "moxi-need" : ""}>${row.fact}</span>`
+        : nothing}</div><div slot="cell" role="cell" class="c-harness" data-label="Harness">${row.harnessName}${row.model
+        !== null ? html`<span class="model"> · ${row.model}</span>` : nothing}${chip}</div>
       ${row.open /* noqa: MX7 -- opened draws the opened row */ ? this.opened(row) : nothing}
     </moxi-ui-row>`;
   }

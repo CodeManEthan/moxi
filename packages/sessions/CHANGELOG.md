@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The Sessions list is drawn in the ui kit: the 1200 px page column, a header with
+  `Sessions`, the counts (`3 running · 1 working · 62 sessions`) and the `Live sessions`
+  and `Upload` acts, a toolbar of the find field and the filter buttons, and a section per
+  group (`Running`, `Active recently`, each day, `Earlier`) with an icon, a count chip and
+  a note over one boxed table. Each row is a line of six columns (Session, Project, State
+  with a plain mark, Last message, Cache, Harness with a running launch's model) and the
+  chevron, named `Open <name>`, in place of `Open`; comms' held mail moves to the row's
+  problem line beside turns' trouble, and launcher's state chip into the Harness cell. An
+  opened row shows the row's own message from the start, before the session's read answers
+  and when it fails. The empty list is the kit's empty state.
 - GitHub Copilot CLI is one of sessions' harnesses (`copilot`, in interface 21): its
   sessions, `<session>/events.jsonl` under `${COPILOT_HOME:-~/.copilot}/session-state`
   or sessions' new `copilot.sessions` setting, are found, listed and read by `find`,

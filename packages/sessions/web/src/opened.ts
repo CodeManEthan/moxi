@@ -7,8 +7,11 @@
 // Claude`, its claude.ai/code link, in that place), and `Copy id`.
 //
 // A piece whose fact the answer does not carry is null and is not drawn. The `Cache` line,
-// `Open` and `Copy id` come from the row itself, so they are there
-// while the answer is on its way and when it does not come. `Resume` comes from launcher's
+// `Open` and `Copy id` come from the row itself, so they are there while the answer is on
+// its way and when it does not come. So does the row's own message (`said`), which the
+// table leaves out of its line: as `You` where it was typed, else as `Reply`, until the
+// answer comes, when the read fails, and when the answer has no such piece; the answer's
+// own message of that kind replaces it. `Resume` comes from launcher's
 // answer, not this one: it is absent without launcher and where launcher can't resume the
 // session, and nothing stands in its place. The harness command line stays; on a row that
 // links `Resume` its label reads `Resume command`, so the two read apart.
@@ -20,7 +23,7 @@ import type { FeedState } from "./views.ts";
 import type { ListRow, Message, Root, SessionAnswer, SessionSubagent } from "./list-feed.ts";
 import { CACHE_LABEL, CACHE_LINK } from "./clocks.ts";
 import { folderWords, GONE, noticeOf, startWords, timeWords } from "./list.ts";
-import type { RowView, StatusLine } from "./list.ts";
+import type { RowSaid, RowView, StatusLine } from "./list.ts";
 import type { Times } from "/m/ui/client.js";
 
 /** A message is shown up to this many characters; the transcript has the rest. */
@@ -130,6 +133,11 @@ export function saidText(message: Message | null | undefined): string | null {
   return message.truncated === true ? `${text}…` : text;
 }
 
+/** The row's own message as the opened row shows it, under `label`. */
+function rowSaid(label: string, message: RowSaid, on: string, today: string, times: Times): SaidView | null {
+  return said(label, { at: message.at, text: message.text, truncated: false }, on, today, times);
+}
+
 function said(label: string, message: Message | null | undefined, on: string, today: string, times: Times): SaidView | null {
   const text = saidText(message);
   if (text === null || message === null || message === undefined) return null;
@@ -197,8 +205,11 @@ export function openedStatus(feed: FeedState<unknown> | null): StatusLine | null
  * `You` is the session's newest typed message and `Reply` the model's newest message
  * after it; a session a program started shows no `You`. `Subagents` lists the ones the
  * answer carries and says nothing of how many more there are: the transcript lists them
- * all. A row that had one line when closed shows what its answer carries all the same,
- * which is then the reply, the `Session` line and the command.
+ * all.
+ *
+ * The row's own message (`row.said`) stands as `You` when it was typed, else as `Reply`,
+ * before the answer, when the read fails, and when the answer carries no message of that
+ * kind. A session a program started has no message of the row's own.
  *
  * The `Cache` line is the row's own (`row.cache`), linked to cache's page with
  * `cacheLink`. `resumable` says launcher can resume the session, which draws `Resume`
@@ -231,9 +242,14 @@ export function openedView(row: RowView, feed: FeedState<SessionAnswer> | null,
     cloud: heldIn === "cloud" && link !== null ? { text: OPEN_IN_CLAUDE, href: link } : null,
     copyId: { text: COPY_ID, id: row.session },
   };
+  const own = row.said;
+  const ownPrompt = own !== null && own.you ? rowSaid(YOU, own, row.on, today, times) : null;
+  const ownReply = own !== null && !own.you ? rowSaid(REPLY, own, row.on, today, times) : null;
+  view.prompt = ownPrompt;
+  view.reply = ownReply;
   if (answer === null) return view;
-  view.prompt = answer.by_program === true ? null : said(YOU, answer.prompt, row.on, today, times);
-  view.reply = said(REPLY, answer.reply, row.on, today, times);
+  view.prompt = (answer.by_program === true ? null : said(YOU, answer.prompt, row.on, today, times)) ?? ownPrompt;
+  view.reply = said(REPLY, answer.reply, row.on, today, times) ?? ownReply;
   if (answer.subagents !== null && answer.subagents.length > 0) {
     const unread = answer.harness === "codex"
       ? roots.find((root) => root.harness === "codex" && root.reason === null
