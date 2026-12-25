@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A daemon that a Moxi module ships and the operator approved is no longer left alone
+  when it changes. When its unit starts another program than the one Moxi wrote, the
+  approval watch puts Moxi's back, copying each whole file first into services' state,
+  and tells the operator in one message that names the copies (on launchd and Task
+  Scheduler it says that other edits in the plist or task went too). The running process
+  is not stopped. Another change, such as an environment line, stays and reads changed
+  since approved, and is told once; a change `moxi install` wrote keeps the approval and
+  is told.
 - Inside services, `acts.adopted_kind`, `store.Ledger.last_asked`, `store.marks_of` and
   `told.about_json`, which nothing used, are gone, and so are two steps for a core older
   than the 0.1.14 services needs. What services does is unchanged.
