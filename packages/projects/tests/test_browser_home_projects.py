@@ -6,9 +6,13 @@ tests verify:
   `All N projects` and `Add project`, and no heading promising pins;
 - clicking a tile opens `/m/projects/open/<key>`, including an odd key and a project that
   was removed after Home loaded;
-- `Add project` opens the add dialog (with no Browse button), fills the name from the
-  folder (POSIX or Windows) until typed in then never again, and adds a project that then
-  appears first in the row;
+- `Add project` opens the add dialog, fills the name from the folder (POSIX or Windows)
+  until typed in then never again, and adds a project that then appears first in the row;
+- `Browse` in the dialog lists the folders under the home folder, folders alone with hidden
+  ones left out and names that differ by case alone kept apart, opens a folder and goes
+  back up its path, and `Use this folder` fills the folder and the name; it works by
+  keyboard inside the one dialog, Escape shutting the panel alone, and its roots line, a
+  gone root, a long list's count and long names clip no text at any width;
 - an install with no projects shows `No projects yet` and `Add project`;
 - a failed `/api/projects` read adds `couldn't read Projects` to Home's count line until
   a good read arrives;
@@ -361,8 +365,6 @@ def test_add_project_from_home_fills_name_from_dir_and_updates_the_row(desk_shel
     section.get_by_role("button", name="Add project").click()
     dialog = section.locator('[data-part="add-dialog"]')
     expect(dialog).to_be_visible()
-    # No Browse button.
-    expect(dialog.get_by_role("button", name=re.compile("Browse", re.I))).to_have_count(0)
 
     add = dialog.locator("moxi-projects-add")
     dir_field = add.get_by_label("Its folder", exact=True)
@@ -611,6 +613,136 @@ def test_add_dialog_holds_focus_on_tab_and_shift_tab_and_returns_it_on_close(des
     desk_page.mouse.click(5, 5)
     expect(dialog).to_have_count(0)
     expect(add_btn).to_be_focused()
+
+
+def _deep_active(page) -> dict | None:
+    """The focused element inside shadow roots: its tag, `data-*` set and whether it sits in
+    the Add dialog."""
+    return page.evaluate("""() => {
+      let el = document.activeElement;
+      while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+      if (!el) return null;
+      let node = el, inside = false;
+      while (node) {
+        if (node.dataset && node.dataset.part === "add-dialog") inside = true;
+        node = node.parentNode || (node.getRootNode && node.getRootNode().host) || null;
+      }
+      return { tag: el.localName, data: { ...el.dataset }, text: el.textContent.trim(), inside };
+    }""")
+
+
+def _open_browse(page):
+    section = _row_section(page)
+    section.get_by_role("button", name="Add project").click()
+    dialog = section.locator('[data-part="add-dialog"]')
+    add = dialog.locator("moxi-projects-add")
+    add.get_by_role("button", name="Browse", exact=True).click()
+    panel = add.locator('[data-part="browse"]')
+    expect(panel).to_have_attribute("data-state", "up")
+    return dialog, add, panel
+
+
+def _shown_folders(panel) -> list[str]:
+    return panel.locator('[data-part="folders"] button').all_text_contents()
+
+
+def test_browse_lists_folders_and_use_fills_the_folder_and_name(desk_shell, desk_page):
+    code = kit.home(desk_shell) / "code"
+    for name in ("Wren", "wren", ".wren-hidden"):
+        (code / name).mkdir(parents=True, exist_ok=True)
+    (code / "wren.txt").write_text("not a folder", encoding="utf-8")
+    dialog, add, panel = _open_browse(desk_page)
+    crumbs = panel.locator('[data-part="crumbs"]')
+    expect(crumbs).to_have_text(str(kit.home(desk_shell)))
+    panel.locator(f'[data-folder="{code}"]').click()
+    expect(crumbs).to_contain_text("code")
+    shown = _shown_folders(panel)
+    assert shown.index("Wren") + 1 == shown.index("wren"), shown
+    assert ".wren-hidden" not in shown and "wren.txt" not in shown
+    assert shown == sorted(shown, key=lambda name: (name.casefold(), name))
+
+    # Opening a folder, then going back up its path.
+    panel.locator(f'[data-folder="{code / "wren"}"]').click()
+    expect(panel.locator('[data-line="list"]')).to_have_text("No folders here.")
+    panel.locator(f'[data-part="crumbs"] button[data-path="{code}"]').click()
+    expect(panel.locator(f'[data-folder="{code / "wren"}"]')).to_be_visible()
+
+    panel.locator(f'[data-folder="{code / "wren"}"]').click()
+    expect(panel.locator('[data-line="list"]')).to_have_text("No folders here.")
+    panel.get_by_role("button", name="Use this folder").click()
+    expect(panel).to_have_count(0)
+    expect(add.get_by_label("Its folder", exact=True)).to_have_value(str(code / "wren"))
+    expect(add.get_by_label("Name", exact=True)).to_have_value("wren")
+    expect(add.get_by_role("button", name="Browse", exact=True)).to_be_focused()
+    expect(desk_page.locator("dialog[open]")).to_have_count(1)
+
+
+def test_browse_works_by_keyboard_inside_the_one_dialog(desk_shell, desk_page):
+    code = kit.home(desk_shell) / "code"
+    (code / "kbd-only").mkdir(parents=True, exist_ok=True)
+    section = _row_section(desk_page)
+    section.get_by_role("button", name="Add project").click()
+    dialog = section.locator('[data-part="add-dialog"]')
+    add = dialog.locator("moxi-projects-add")
+    expect(add.get_by_label("Its folder", exact=True)).to_be_focused()
+    desk_page.keyboard.press("Tab")
+    assert _deep_active(desk_page)["data"].get("action") == "browse"
+    desk_page.keyboard.press("Enter")
+    panel = add.locator('[data-part="browse"]')
+    expect(panel).to_have_attribute("data-state", "up")
+    expect(panel.locator('[data-part="folders"] button').first).to_be_focused()
+
+    # Down to code by Tab and Enter, never leaving the dialog.
+    for _ in range(60):
+        if _deep_active(desk_page)["data"].get("folder") == str(code):
+            break
+        desk_page.keyboard.press("Tab")
+        assert _deep_active(desk_page)["inside"], "Tab left the Add project dialog"
+    desk_page.keyboard.press("Enter")
+    expect(panel.locator('[data-part="crumbs"] [aria-current]')).to_have_text("code")
+    expect(panel.locator('[data-part="folders"] button').first).to_be_focused()
+    for _ in range(12):
+        desk_page.keyboard.press("Shift+Tab")
+        assert _deep_active(desk_page)["inside"], "Shift+Tab left the Add project dialog"
+
+    # Escape shuts the panel alone and gives the focus back to Browse; a second closes the dialog.
+    desk_page.keyboard.press("Escape")
+    expect(panel).to_have_count(0)
+    expect(dialog).to_be_visible()
+    expect(add.get_by_role("button", name="Browse", exact=True)).to_be_focused()
+    desk_page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+
+
+#: A Browse answer with two roots, one gone, a long list past 200 and long names, for the
+#: clip check: the page server's own answer for a real folder is in test_browse.py.
+LONG = "a-folder-name-long-enough-to-wrap-at-the-narrowest-width-there-is-" * 2
+
+
+def _long_answer(home: str) -> dict:
+    folders = [{"name": f"{i:03d}-{LONG}", "path": f"{home}/{i:03d}-{LONG}"} for i in range(200)]
+    return {"roots": [{"path": home, "state": "up"}, {"path": f"/srv/{LONG}", "state": "gone"}],
+            "note": None, "path": home, "root": home, "crumbs": [{"name": home, "path": home}],
+            "folders": folders, "more": 41, "problem": None}
+
+
+def test_browse_with_two_roots_and_a_long_list_clips_no_text(desk_shell, desk_page, ui_clip_check):
+    home = str(kit.home(desk_shell))
+    desk_page.route("**/m/projects/api/browse*", lambda route: route.fulfill(
+        status=200, content_type="application/json", body=json.dumps(_long_answer(home))))
+    try:
+        _dialog, _add, panel = _open_browse(desk_page)
+        roots = panel.locator('[data-part="roots"] button')
+        expect(roots).to_have_count(2)
+        expect(roots.nth(0)).to_have_attribute("aria-pressed", "true")
+        expect(roots.nth(1)).to_contain_text("isn't there")
+        expect(panel.locator('[data-part="folders"] button')).to_have_count(200)
+        expect(panel.locator('[data-line="list"]')).to_have_text(
+            "41 more folders aren't shown. Type the path to reach one.")
+        # The open dialog covers the top line, so the band is left as it is.
+        ui_clip_check(desk_page, toggle_band=False)
+    finally:
+        desk_page.unroute("**/m/projects/api/browse*")
 
 
 def test_home_projects_row_clips_no_text_at_any_width(desk_page, ui_clip_check):

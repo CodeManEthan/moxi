@@ -204,6 +204,26 @@ would run in a terminal, and refuses where that command refuses, before it makes
   the answer says how to fix it for good: set `PATH` in the service manager's environment
   and run `moxi ui stop`, or run the add in a terminal. When an add's answer is lost, the
   page reads its list again and says the project may have been added.
+- **Browse.** Home's add form has `Browse` beside its folder field. It opens a panel
+  inside the same dialog, listing the folders in your home folder: folders alone, never a
+  file, with hidden ones left out (a name starting with `.`, and on Windows one marked
+  hidden or system, on macOS one flagged hidden), by name, at most 200 with how many more
+  there are. A folder opens on a press, the path above it goes back up, and `Use this
+  folder` puts the folder shown in the field, as one that exists, so the name fills from
+  it. Every part of it works by keyboard; Escape or `Close` shuts the panel alone. Paths
+  show as your system writes them (`C:\Users\you\code`, `\\server\share\work`,
+  `/home/you/code`). Browse lists only under its roots: your home folder, then each folder
+  of `browse.roots`, in its order:
+
+  ```sh
+  moxi config set projects browse.roots --add /srv/work
+  ```
+
+  A path with a `..` part, and one outside every root, is refused, links resolved first,
+  so a link out of the roots is refused, and left out of a list. A root that isn't there
+  or can't be read shows with its path and says so, and a folder that doesn't answer in
+  time, on a mount that hangs, says so rather than hold the page. Browse only reads: it
+  makes no folder. The phone, which has no add form, can't reach it.
 - **Edit.** `Edit`, or `Change folder`, opens the same panel over the project: its folder,
   kind, lead, the agents who also work there (each with `Take off`, and a field to add
   one), and, with the notes module, its notes folder; the name stays as it is. `Save`
@@ -273,7 +293,7 @@ Other modules' pages can place three of projects' parts with the shell's `place(
 | `home-projects` | `<moxi-projects-home-projects>` | — | Home's Projects row: tiles by last activity, link to all projects, and Add project |
 | `picker` | `<moxi-projects-picker>` | `kind` | the projects, each by key with its root, to choose one |
 | `card` | `<moxi-projects-card>` | `key` (required) | one project's key, kind, root, lead and associated agents |
-| `add` | `<moxi-projects-add>` | `kind` (the kind it starts with) | the add form: folder (existing or new), name filled from the folder's last segment until typed in, and More settings |
+| `add` | `<moxi-projects-add>` | `kind` (the kind it starts with) | the add form: folder (existing or new, with Browse), name filled from the folder's last segment until typed in, and More settings |
 
 ```js
 import { place } from "/m/ui/client.js";

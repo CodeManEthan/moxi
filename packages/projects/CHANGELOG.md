@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The add form (`<moxi-projects-add>`, Home's Add project) gains `Browse`: a panel inside
+  the same dialog that lists the folders under the home folder and each folder of the new
+  `browse.roots` setting, folders alone with hidden ones left out, at most 200 by name with
+  how many more, and fills the folder and the name from the one picked. It reads the new
+  `/api/browse`, which refuses `..` and paths outside its roots once links are resolved,
+  says a root that is gone or can't be read, answers within 1.5 s on a folder that hangs,
+  writes nothing, and isn't reached from the phone.
 - Home gains a `Projects` section (`home-projects`, `home_as: "projects"`): one row of as
   many project tiles as fit the column, ordered by last activity (running sessions from
   launcher's `/api/running` and recent launches from one page of `/api/launches` when
