@@ -15,6 +15,8 @@ import page_kit as kit
 import pytest
 from playwright.sync_api import expect
 
+from moxi_ui.testing.browser import press
+
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
                                  reason="loadout's page is checked in a browser on Linux; "
@@ -53,7 +55,7 @@ def test_small_install_draws_no_use_and_reads_nothing_of_usages(world):
     expect(kit.shelf_row(panel, "review-diff")).to_be_visible()
     expect(panel.locator('[data-part="use"], [data-action="only-unused"], [data-line^="use-"]')).to_have_count(0)
     expect(panel.get_by_label("Sort").locator("option")).to_have_text(["A to Z", "Recently changed"])
-    kit.shelf_row(panel, "tidy-notes").click()
+    press(kit.shelf_row(panel, "tidy-notes"))
     expect(panel.locator('[slot="pane"] moxi-ui-markdown')).to_be_visible()
     expect(panel.locator('[data-part="pane-use"]')).to_have_count(0)
     expect(panel).not_to_contain_text("usage")
@@ -62,7 +64,7 @@ def test_small_install_draws_no_use_and_reads_nothing_of_usages(world):
 
 def test_small_install_reads_an_item_and_its_harness_lanes(world):
     panel = kit.open_page(world.page)
-    kit.shelf_row(panel, "tidy-notes").click()
+    press(kit.shelf_row(panel, "tidy-notes"))
     pane = panel.locator('[slot="pane"]')
     expect(pane.get_by_role("heading", name="tidy-notes")).to_be_visible()
     expect(pane.locator(".lane")).to_have_count(4)
@@ -77,7 +79,7 @@ def test_small_install_fits_desk_and_phone_in_both_schemes(world, width, colour)
     world.page.set_viewport_size({"width": width, "height": 860})
     world.page.emulate_media(color_scheme=colour)
     panel = kit.open_page(world.page)
-    kit.shelf_row(panel, "tidy-notes").click()
+    press(kit.shelf_row(panel, "tidy-notes"))
     expect(panel.locator('[slot="pane"]')).to_be_visible()
     assert world.page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     if width == 390:

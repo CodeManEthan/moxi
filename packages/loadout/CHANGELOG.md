@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- With usage, what the skill counts cover and what they did not read stand under the page's
+  tables. They stood above them and came a moment after the rows, so on a wide page the
+  rows moved down and a click at that moment was lost or opened the row above.
+
 ## 0.1.7 (2026-12-24)
 
 - The push asks each push address of its remote which branches and tags it has, and scans

@@ -18,6 +18,8 @@ import page_kit as kit
 import pytest
 from playwright.sync_api import expect
 
+from moxi_ui.testing.browser import press
+
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
                                  reason="loadout's page is checked in a browser on Linux; "
@@ -123,7 +125,7 @@ def test_the_shelf_counts_each_skills_loads_and_names_the_unused(page):
 def test_the_unused_filter_has_an_address_and_turns_off_again(page):
     panel = kit.open_page(page)
     unused = panel.get_by_role("button", name=re.compile(r"^Unused \d+$"))
-    unused.click()
+    press(unused)
     expect(page).to_have_url(re.compile(r"/m/loadout/only/unused$"))
     expect(shelf_row(panel, "review-diff")).to_be_visible()
     expect(shelf_row(panel, "tidy-notes")).to_have_count(0)
@@ -135,9 +137,29 @@ def test_the_unused_filter_has_an_address_and_turns_off_again(page):
     page.reload()
     expect(unused).to_have_attribute("aria-pressed", "true")
     expect(shelf_row(panel, "tidy-notes")).to_have_count(0)
-    unused.click()
+    press(unused)
     expect(page).to_have_url(re.compile(r"/m/loadout/?$"))
     expect(shelf_row(panel, "tidy-notes")).to_be_visible()
+
+
+@pytest.mark.parametrize("width", [1280, 760])
+def test_a_count_that_comes_during_a_press_moves_no_row_and_loses_no_click(page, width):
+    page.set_viewport_size({"width": width, "height": 860})
+    held: list = []
+    page.route(LOADS, lambda route: held.append(route))
+    panel = kit.open_page(page)
+    row = shelf_row(panel, "tidy-notes")
+    row.scroll_into_view_if_needed()
+    expect(row).to_contain_text("Not committed yet")
+    before = row.bounding_box()
+    page.mouse.move(before["x"] + 60, before["y"] + 20)
+    page.mouse.down()
+    held[0].continue_()
+    expect(panel.locator('[data-line="use-legend"]')).to_be_attached()
+    expect(use_of(panel, "tidy-notes")).to_have_text(re.compile(r"^\s*2 loads in 30 days$"))
+    assert row.bounding_box()["y"] == before["y"]
+    page.mouse.up()
+    expect(panel.locator('[slot="pane"]').get_by_role("heading", name="tidy-notes")).to_be_visible()
 
 
 def test_the_pane_says_how_often_and_where_it_was_counted(page):
@@ -247,7 +269,7 @@ def test_use_fits_the_desk_and_the_phone_width_in_both_schemes(page, width, colo
     expect(use_of(panel, "tidy-notes")).to_be_in_viewport(ratio=1)
     expect(use_of(panel, "review-diff")).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    shelf_row(panel, "tidy-notes").click()
+    press(shelf_row(panel, "tidy-notes"))
     expect(panel.locator('[data-part="pane-use"] moxi-ui-spark')).to_be_visible()
     # Beside the open pane the tools wrap inside the narrowed shelf.
     assert panel.locator(".tools").evaluate("tools => tools.scrollWidth <= tools.clientWidth")
