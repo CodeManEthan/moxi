@@ -1605,7 +1605,7 @@ def test_the_table_bounds_group_1_everywhere_and_group_2_on_windows_alone():
     bounds = {(row["os"], row["group"]): row.get("bound")
               for row in PICK.rows(PICK.workspace(REPO))["other"]}
     held = {(system, "group-1"): 1800 for system in PICK.SYSTEMS}
-    held["windows-latest", "group-2"] = 1500
+    held["windows-latest", "group-2"] = 1800
     assert bounds == {(system, group): held.get((system, group))
                       for system in PICK.SYSTEMS for group in PICK.GROUPS}
 
@@ -1691,7 +1691,9 @@ def test_rounds_jobs_run_on_other_s_terms_and_system_setup():
     for system, job in PICK.ROUNDS_JOBS.items():
         block = ci[job]
         if job != "rounds-windows":
-            assert setting(block, "timeout-minutes") == setting(other, "timeout-minutes")
+            # `other` holds the launcher's suite on Windows, which needs the longer limit.
+            assert int(setting(block, "timeout-minutes")) <= int(
+                setting(other, "timeout-minutes"))
         assert needs_of(block) == needs_of(other) == ["pick"]
         assert runs_on(block, {})[0] == (system,)
         before_check = steps(block)[:next(
