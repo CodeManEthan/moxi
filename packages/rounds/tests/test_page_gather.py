@@ -182,14 +182,14 @@ def test_every_part_is_made_again_when_the_config_changes(kit, made, write_confi
     assert remade(board_, made, lambda: write_config("[models]\n")) == {BUSY, QUIET, OTHER}
 
 
-def test_every_part_is_made_again_when_another_round_closes(kit, made):
+def test_a_round_s_close_makes_again_only_the_rows_that_asked(kit, made):
     board_ = ph.Board(clock=Clock())
     assert remade(board_, made, lambda: append(kit / "archive", "round.closed")) == {
-        BUSY, QUIET, OTHER}
-    assert set(board_.parts) == {BUSY, QUIET} and set(board_.closed) == {OTHER}
+        OTHER}
+    assert set(board_.rows) == {BUSY, QUIET} and set(board_.closed) == {OTHER}
 
 
-def test_the_git_pass_makes_again_the_parts_of_rounds_git_reads(kit, made):
+def test_a_git_pass_in_which_git_says_the_same_makes_no_row(kit, made):
     clock = Clock()
     board_ = ph.Board(clock=clock)
     board_.current()
@@ -199,12 +199,12 @@ def test_the_git_pass_makes_again_the_parts_of_rounds_git_reads(kit, made):
     assert made == []
     clock.now_s += 1
     board_.current()
-    assert made == [BUSY]
+    # Git says what it said, so no row is made again.
+    assert made == []
     assert board_.gathers == 2
 
 
-def test_a_build_s_git_state_is_the_current_reading_s_on_a_kept_part(kit, made,
-                                                                     monkeypatch):
+def test_a_build_s_git_state_is_the_current_reading_s(kit, made, monkeypatch):
     said = ["first reading"]
     real = open_builds.read
 
@@ -223,7 +223,8 @@ def test_a_build_s_git_state_is_the_current_reading_s_on_a_kept_part(kit, made,
     made.clear()
     (kit / "ledger" / "design.md").write_text("# ledger\n", encoding="utf-8")
     board_.current()
-    assert BUSY not in made
+    # What was said of its open build changed, so its row is made again.
+    assert BUSY in made
     facts = {one["key"]: one["value"]
              for one in board_.record("step", BUSY, column="build", stage="B1")["facts"]}
     assert facts["problem"] == "second reading"
@@ -811,7 +812,8 @@ def test_the_strip_reads_a_closed_round_only_while_it_can_hold_an_act(kit, monke
     value = board_.current()
     read_closed = [name for name in shown if name.startswith("kestrel/old-")]
     assert read_closed == names[::-1][:board.STRIP_SIZE]
-    every = [board_.parts[name].part for name in board_.parts]
+    every = [ph._make(name, board_.token.settings, board_.token.on_closed(),
+                      read=board_.held.reading.get(name, {})) for name in board_.rows]
     every += [ph._make(name, board_.token.settings, board_.token.on_closed(), read={})
               for name in names]
     assert value["recent"] == ph.cut(board.strip(every))

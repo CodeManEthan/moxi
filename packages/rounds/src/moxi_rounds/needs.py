@@ -47,7 +47,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import ending, folders, log, questions, write
+from . import ending, folders, kept_rows, log, questions, write
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, NoLog, NoRound, RoundsError, Unmet
@@ -114,13 +114,15 @@ Stamp = tuple[int, int, int]
 @dataclass
 class _Block:
     """What one `reading()` block keeps, each entry by its key with the stamp of the file
-    it was read from: `needed`, what each needed round's log said; `folds`, each log's
+    it was read from and the answers its read used (`kept_rows.recorded`): `needed`,
+    what each needed round's log said; `folds`, each log's
     fold; `summaries`, the index's summary of each log. `lock` guards the dicts, and each
     key's own lock (`locks`) is held while that key is read, so one thread reads it."""
 
-    needed: dict[Path, tuple[Stamp, Needed]] = field(default_factory=dict)
-    folds: dict[tuple[str, Path], tuple[Stamp, states.State]] = field(default_factory=dict)
-    summaries: dict[tuple, tuple[Stamp, Any]] = field(default_factory=dict)
+    needed: dict[Path, tuple[Stamp, Needed, tuple]] = field(default_factory=dict)
+    folds: dict[tuple[str, Path], tuple[Stamp, states.State, tuple]] = field(
+        default_factory=dict)
+    summaries: dict[tuple, tuple[Stamp, Any, tuple]] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
     locks: dict[object, threading.Lock] = field(default_factory=dict)
 
@@ -174,13 +176,15 @@ def reading() -> Iterator[None]:
 
 def _home(project: str, settings) -> folders.Home:
     """The home of `project` under `settings`, from the block's homes inside
-    `reading()`, else resolved now. A home that can't be resolved is not kept."""
+    `reading()`, else resolved now. A home that can't be resolved is not kept. A kept
+    home is recorded as the projects list gave it (`kept_rows.HOME`)."""
     kept = _HOMES.get()
     if kept is None:
         return folders.home(project, settings)
     key = (project, id(settings))
     had = kept.get(key)
     if had is not None and had[0] is settings:
+        kept_rows.record(kept_rows.HOME, project, (str(had[1].rounds_dir), had[1].lead))
         return had[1]
     found = folders.home(project, settings)
     with _homes_lock:
@@ -215,17 +219,20 @@ def _once(block: _Block, table: dict, key, path: Path, make: Callable[[], Any], 
     """What `make()` reads of the file `path`, from `table` of the block while the
     file's stamp is the one it was read at, else read now and kept there when `keeps`
     says so. The stamp is the one taken before the read, so a file appended between the
-    two reads as changed next time and is read again. A read that raises is not kept."""
+    two reads as changed next time and is read again. A read that raises is not kept.
+    The answers the read used (`kept_rows.recorded`) are kept beside it and handed to
+    every block a kept read is given to (`kept_rows.hand`)."""
     with block.key_lock((id(table), key)):
         stamp = _stamp(path)
         with block.lock:
             had = table.get(key)
         if had is not None and stamp is not None and had[0] == stamp:
+            kept_rows.hand(had[2])
             return had[1]
-        made = make()
+        made, answers = kept_rows.recorded(make)
         if stamp is not None and keeps(made):
             with block.lock:
-                table[key] = (stamp, made)
+                table[key] = (stamp, made, answers)
         return made
 
 

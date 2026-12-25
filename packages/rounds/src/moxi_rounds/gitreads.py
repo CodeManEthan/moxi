@@ -42,6 +42,7 @@ from pathlib import Path
 
 from moxi import git as core_git
 
+from . import kept_rows
 from .errors import RoundsError
 
 #: How long one git read gets to answer.
@@ -145,10 +146,15 @@ class Git:
                stdin_data: str | bytes | None = None) -> core_git.Answer:
         """What came of git run with `args` at the root, whatever it was: for a caller
         that tells the failures apart in words of its own. `timeout_s` is `GIT_TIMEOUT_S`
-        when None."""
-        return core_git.run(self.root, *args, env=git_env(), stdin_data=stdin_data,
-                            timeout_s=GIT_TIMEOUT_S if timeout_s is None else timeout_s,
-                            asks=True)
+        when None. Inside `kept_rows.recording()` the answer is recorded
+        (`kept_rows.GIT`)."""
+        found = core_git.run(self.root, *args, env=git_env(), stdin_data=stdin_data,
+                             timeout_s=GIT_TIMEOUT_S if timeout_s is None else timeout_s,
+                             asks=True)
+        if kept_rows.current() is not None:
+            kept_rows.record(kept_rows.GIT, (str(self.root), tuple(args), stdin_data),
+                             (found.code, found.out))
+        return found
 
     def _lines(self, *args: str, ok: tuple[int, ...] = (0,)) -> list[str]:
         return self._run(*args, ok=ok)[1].split()

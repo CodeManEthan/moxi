@@ -543,7 +543,7 @@ def test_an_older_ended_rounds_ruling_record_opens_outside_the_recent_strip(kit)
         ("/api/record", {"what": "ruling", "round": older, "id": "C1"}))
     assert status == 200
     assert older not in [one["round"] for one in value["recent"]]
-    assert older not in ph.BOARD.held.parts
+    assert older not in ph.BOARD.held.rows
     assert sent["gone"] is False
     assert (sent["record"]["holder"], sent["record"]["ruling"]["text"]) == (
         older, "Older rulings stay correctable.")

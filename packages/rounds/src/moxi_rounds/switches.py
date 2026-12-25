@@ -89,7 +89,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from . import at_once
+from . import at_once, kept_rows
 from . import corrections, ending, folders, places, pointers, questions, telling, walks, write
 from . import settings as own
 from . import stages as planned
@@ -651,15 +651,18 @@ def _show_module(module: str) -> str:
 def module_show(module: str) -> str:
     """The text of one `moxi config <module> show --json`. Inside
     `one_show_per_module`, the first call for a module runs it and every later call
-    reuses that text; outside, every call runs it."""
+    reuses that text; outside, every call runs it. Inside `kept_rows.recording()` the
+    text is recorded (`kept_rows.MODULE`)."""
     cached = _SHOWS.get()
     if cached is None:
-        return _show_module(module)
-    found = cached.get(module)
-    if found is None:
         found = _show_module(module)
-        with _shows_lock:
-            found = cached.setdefault(module, found)
+    else:
+        found = cached.get(module)
+        if found is None:
+            found = _show_module(module)
+            with _shows_lock:
+                found = cached.setdefault(module, found)
+    kept_rows.record(kept_rows.MODULE, module, found)
     return found
 
 
@@ -672,15 +675,18 @@ def read_key(module: str, name: str) -> Reading:
 
 def fenced_timers(module: str, name: str) -> list[str]:
     """The timers the core says the key `name` of `module` switches, which it refuses
-    an agent turning on; none when the core can't say."""
+    an agent turning on; none when the core can't say. Inside `kept_rows.recording()`
+    the answer is recorded (`kept_rows.TIMERS`)."""
     from moxi import units
 
     try:
-        return list(units.switched_timers(module, name))
+        found = list(units.switched_timers(module, name))
     except UnfencedTest:
         raise
     except Exception:  # noqa: BLE001 -- a module the core can't read names no timer
-        return []
+        found = []
+    kept_rows.record(kept_rows.TIMERS, (module, name), found)
+    return found
 
 
 @dataclass(frozen=True)

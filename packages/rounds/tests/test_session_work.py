@@ -115,7 +115,7 @@ def wren(add_project, tmp_path) -> Path:
 
 def column(name: str, stage: str) -> str:
     """The step the round's open build of `stage` is on, as the page's strip has it."""
-    part = ph.BOARD.parts[name].part
+    part = ph._part(ph.BOARD.held, name)
     return board.build_on(part, builds.current(part.state, stage))["step"]
 
 
@@ -153,7 +153,7 @@ def test_each_session_shows_the_open_build_it_holds_and_each_lead_its_rounds(wre
     assert not any(key.startswith("codex/") for key in keys)
     # theta's history can't be gone over, and the gather went on: its round is on the
     # board.
-    assert ph.BOARD.parts[name("theta")].work is None
+    assert ph.BOARD.rows[name("theta")].work is None
     assert name("theta") in {one["name"] for one in value["rounds"]}
 
 
