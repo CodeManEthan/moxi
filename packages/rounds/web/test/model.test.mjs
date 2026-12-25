@@ -4,7 +4,7 @@ import test from "node:test";
 import { duration, noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 
 import {
-  addressRoute, ageWord, arrange, cellTimes, KEY_COLUMNS, KEY_HERE, lineAge, markWord, stepCell, timesSection, failedWords, KEY_CODES, onWords, partCode, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdLines, holdOf, isOpenNow,
+  addressRoute, ageWord, arrange, cellTimes, KEY_COLUMNS, KEY_HERE, lineAge, markWord, stepCell, timesSection, failedWords, KEY_CODES, onWords, partCode, cardView, cellLabel, chips, closedWords, foldsOf, footWords, readingWords, holdLines, holdOf, isOpenNow,
   currentWorker, headingWorker, isShown, itemMarker, itemsOf, itemView, lineMotion, linesShown, liveMotion, markAttributes,
   markKey, moreLabel, noLongerOpen,
   parseAddress, parseMarkKey, lineBreak, passageText, phoneWaiting, phraseParts, pointerPath, popoverWidth,
@@ -584,6 +584,17 @@ test("the foot: when it was read, the parked questions, and a failed read after 
   assert.deepEqual(footWords(board(), at, "no answer from the shell", "2026-11-21", UTC),
                    ["Read 11:40; the last read failed: no answer from the shell"]);
   assert.deepEqual(footWords(null, null, null, "2026-11-21", UTC), []);
+  assert.deepEqual(footWords(board(), at, null, "2026-11-21", UTC, true), ["Read 11:40, reading again"]);
+});
+
+test("the one line while the first board is read", () => {
+  assert.equal(readingWords({ done: 120, of: 222 }), "Reading 120 of 222 rounds");
+  assert.equal(readingWords({ done: 0, of: 1 }), "Reading 0 of 1 round");
+  assert.equal(readingWords({ done: 216, of: 217 }), "Reading 216 of 217 rounds");
+  assert.equal(readingWords({ done: 217, of: 217 }), "Read 217 rounds, putting the page together");
+  assert.equal(readingWords({ done: 1, of: 1 }), "Read 1 round, putting the page together");
+  // Before the server has counted the rounds, nothing is read yet.
+  assert.equal(readingWords({ done: 0, of: 0 }), "Reading 0 of 0 rounds");
 });
 
 test("a question's or a decision's popover is wide, any other's is not", () => {

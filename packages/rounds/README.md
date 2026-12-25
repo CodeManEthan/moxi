@@ -6050,14 +6050,31 @@ command. Its routes, none open to the phone gateway:
 
 | Route | Gives |
 |---|---|
-| `GET /api/rounds` | the whole board, with what of the operator's is counted (`counted`) and what each session and lead works on (`work`), with the server's clock |
-| `GET /api/record` | one marker's record, a waiting item's or a round's card; `{"gone": true}` for a round no longer open. A question answers in every state, with the ruling that put it there; a ruling (`what=ruling`) answers with the newest ruling that replaces it |
-| `GET /api/events` | the stream, topic `rounds`: the board, published when it changes |
+| `GET /api/rounds` | the whole board, with what of the operator's is counted (`counted`) and what each session and lead works on (`work`), with the server's clock and the board's `mark`; within 3 seconds, as the next paragraph says |
+| `GET /api/record` | one marker's record, a waiting item's or a round's card; `{"gone": true}` for a round no longer open, and `{"reading": true}` before the server's first whole board. A question answers in every state, with the ruling that put it there; a ruling (`what=ruling`) answers with the newest ruling that replaces it |
+| `GET /api/events` | the stream, topic `rounds`: not the board, but that it changed: its `mark`, when its files were read (`read_at`) and how far the first reading is (`reading`) |
 | `GET /api/name` | `?name=&since=&until=`: the rounds one agent's name leads or builds in, with the step each is at, their events from `since` to `until` (left out: to now), and the operator's open questions asked in that span that the name asked or that its rounds hold (below) |
 | `GET /api/agents` | the agents comms knows, for the To picker, and whether the server sends through comms |
 | `GET /api/drop` | what dropping one open build would remove and keep, read now |
 | `POST /api/answers` | the tray sent: a receipt for each draft, and the messages sent |
 | `POST /api/drop/build` | the operator's drop of one open build, and its receipt |
+
+The topic stays about 200 bytes at any number of rounds. Its `mark` is `<start>.<n>`:
+`start` a random word made when the server starts, `n` counting the boards that differ, so
+a gather that changed nothing moves `read_at` alone. A page reads the route at another
+mark and at the same mark only moves its foot's time.
+
+One gather runs at a time and every request shares it. `GET /api/rounds` waits up to 3
+seconds, looking at the files included, for a board that holds what they said when the
+request came, with at most 16 requests waiting; past that it gives the last whole board with `behind` true and its own
+`read_at`, and the page's foot says `Read 4:41 PM, reading again` until the next mark, or
+30 seconds while the page is shown. Before the first whole board it gives `reading`,
+`{done, of}`, and no board: the page shows `Reading 120 of 222 rounds` in place of the
+rows, a count that never goes down, then `Read 222 rounds, putting the page together`. It
+follows the topic from the start, beside its first read, and reads again every 2 seconds, an address waits until the board is whole, Home's
+questions row reports unread, and `GET /api/name` answers in `state` `error` with
+"rounds is still reading its rounds". A server started again under an open page keeps
+its board drawn as stale until the new one comes.
 
 The server reads again every 5 seconds only what changed since its last read: each
 round's log, its project's log, its `design.md` and the config file. Git can change with
