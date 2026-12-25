@@ -1,18 +1,22 @@
 """The list of an agent's or a project's past sessions: whose it is, what stays out of it,
 who is calling, what it opens, and its times over a made-up history."""
 
+import json
+import subprocess
 import sys
 import threading
 import time
 
+import moxi.paths
 import pytest
 from moxi import store
-from moxi_dev.testing import timed_slack
+from moxi_dev.testing import PROC_WAIT_S, timed_slack
 from moxi_sessions import api as sessions
 
-from moxi_memory import clock, index, links, listing, settings, state, table
+from moxi_memory import cli, clock, index, links, listing, settings, state, table
 
-ME = ("claude", "me")
+#: The ask itself, which the `comms` fixture replaces with one that waits longer.
+ASK_CALLER = listing.ask_caller
 
 
 class FakeComms:
@@ -44,7 +48,10 @@ class FakeComms:
 
 @pytest.fixture
 def comms(monkeypatch):
-    """Install a fake comms link; returns a setter."""
+    """Install a fake comms link, waited for a minute, so a busy machine makes no name
+    late; returns a setter."""
+    monkeypatch.setattr(listing, "ask_caller", lambda: ASK_CALLER(timeout_s=60))
+
     def use(fake):
         monkeypatch.setattr(links, "comms", lambda: links.Link(links.READY, fake))
         return fake
@@ -160,8 +167,7 @@ def test_no_name_and_no_project_names_both_options(comms, conn, tmp_path):
 def test_a_name_that_comes_too_late_is_said_to_be_late(comms, conn, shop, monkeypatch):
     held = threading.Event()
     comms(FakeComms("planner", "now", name_waits=held))
-    monkeypatch.setattr(listing, "ask_caller",
-                        lambda ask=listing.ask_caller: ask(timeout_s=0.05))
+    monkeypatch.setattr(listing, "ask_caller", lambda: ASK_CALLER(timeout_s=0.05))
     listed(conn, "claude", "s1", identity="planner")
     try:
         with pytest.raises(listing.NameLate, match="didn't come in time; try again"):
@@ -172,22 +178,22 @@ def test_a_name_that_comes_too_late_is_said_to_be_late(comms, conn, shop, monkey
 
 def test_the_wait_for_comms_is_half_a_second_at_most():
     assert listing.CALLER_WAIT_S == 0.5
-    assert listing.ask_caller.__kwdefaults__ == {"timeout_s": 0.5}
+    assert ASK_CALLER.__kwdefaults__ == {"timeout_s": 0.5}
 
 
-def test_a_live_session_id_that_is_late_or_fails_leaves_nothing_out(comms, conn):
+def test_a_live_session_id_that_is_late_or_fails_leaves_nothing_out(comms):
     held = threading.Event()
     comms(FakeComms("planner", "now", id_waits=held))
     try:
-        assert listing.ask_caller(timeout_s=0.3) == listing.Caller("planner")
+        assert ASK_CALLER(timeout_s=2) == listing.Caller("planner")
     finally:
         held.set()
     comms(FakeComms("planner", id_fails=RuntimeError("the daemon is offline")))
-    assert listing.ask_caller(timeout_s=30) == listing.Caller("planner")
+    assert ASK_CALLER(timeout_s=60) == listing.Caller("planner")
     comms(FakeComms("planner", None))
-    assert listing.ask_caller(timeout_s=30) == listing.Caller("planner")
+    assert ASK_CALLER(timeout_s=60) == listing.Caller("planner")
     comms(FakeComms("planner", "now"))
-    assert listing.ask_caller(timeout_s=30) == listing.Caller("planner", "now")
+    assert ASK_CALLER(timeout_s=60) == listing.Caller("planner", "now")
 
 
 # -- how many ----------------------------------------------------------------------------
@@ -335,6 +341,74 @@ def test_an_empty_list_says_whose_it_is(comms, conn, shop):
         "no past sessions in project shop"]
 
 
+# -- the command -------------------------------------------------------------------------
+
+def command(capsys, *argv):
+    code = cli.main(["list", *argv], prog="moxi memory")
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+def test_the_command_lists_the_callers_own_and_exits_0(capsys, comms, conn):
+    comms(FakeComms("planner", "now"))
+    for n in range(3):
+        listed(conn, "claude", f"s{n}", identity="planner", newest=float(n))
+    listed(conn, "claude", "now", identity="planner", newest=9.0)
+    code, out, err = command(capsys, "--limit", "2")
+    assert (code, err) == (0, "")
+    assert out.splitlines() == [f"{clock.show(2.0)}  claude  s2",
+                                f"{clock.show(1.0)}  claude  s1",
+                                "the newest 2 of 3 (--limit for more)"]
+
+
+def test_the_command_lists_another_agent_and_a_project(capsys, conn):
+    listed(conn, "claude", "s1", identity="planner")
+    at = clock.show(1000.0)
+    assert command(capsys, "--agent", "planner") == (0, f"{at}  claude  s1\n", "")
+    assert command(capsys, "--project", "shop") == (0, f"{at}  claude  s1  planner\n", "")
+    assert command(capsys, "--agent", "nobody") == (0, "no past sessions of nobody\n", "")
+
+
+def test_the_commands_json(capsys, comms, conn, shop, monkeypatch):
+    monkeypatch.chdir(shop)
+    listed(conn, "codex", "s1", identity="planner", newest=1_700_000_000.0)
+    row = {"harness": "codex", "session_id": "s1", "time": 1_700_000_000.0,
+           "at": "2023-11-14T22:13:20Z", "agent": "planner"}
+    code, out, _ = command(capsys, "--agent", "planner", "--json")
+    assert code == 0 and json.loads(out) == {
+        "agent": "planner", "project": None, "sessions": [row], "total": 1,
+        "total_at_least": False, "notes": []}
+    comms(FakeComms(None))
+    code, out, _ = command(capsys, "--json")
+    assert code == 0 and json.loads(out) == {
+        "agent": None, "project": "shop", "sessions": [row], "total": 1,
+        "total_at_least": False,
+        "notes": ["you have no agent name here, so this is project shop"]}
+
+
+@pytest.mark.parametrize("raised, kind, code", [
+    (listing.NameLate, "name-late", 1), (listing.TableMissing, "missing", 1),
+    (listing.TableUnreadable, "unreadable", 1), (listing.NobodyNamed, "nobody-named", 2)])
+def test_a_refused_list_says_why_and_exits_by_its_kind(capsys, monkeypatch, raised, kind,
+                                                       code):
+    def refuse(**kwargs):
+        raise raised("why it is")
+
+    monkeypatch.setattr(listing, "read", refuse)
+    assert command(capsys) == (code, "", "moxi memory list: why it is\n")
+    got, out, err = command(capsys, "--json")
+    assert got == code and json.loads(out) == {"error": kind, "message": "why it is"}
+    assert err == "moxi memory list: why it is\n"
+
+
+@pytest.mark.parametrize("argv", [
+    ["--agent", "planner", "--project", "shop"], ["--agent", ""], ["--project", " "],
+    ["--limit", "0"], ["planner"]])
+def test_bad_arguments_exit_2(capsys, argv):
+    code, out, _ = command(capsys, *argv)
+    assert (code, out) == (2, "")
+
+
 # -- a long history ----------------------------------------------------------------------
 
 #: How many sessions the made-up history holds, all of one project and half of one agent.
@@ -363,3 +437,32 @@ def test_the_table_reads_of_a_long_history_in_time(history, asked, timed_reading
     timed_reading(took, READS_MS, "ms")
     assert (len(got.rows), got.total, got.total_at_least) == (20, listing.COUNT_CAP, True)
     assert took < READS_MS * timed_slack(), took
+
+
+#: What the whole command may take over it, its process included.
+COMMAND_S = 1.0
+
+
+@pytest.mark.timed
+@pytest.mark.parametrize("argv", [["--agent", "planner"], []], ids=["agent", "caller"])
+def test_the_command_answers_over_a_long_history_in_time(history, argv, shop, tmp_path,
+                                                         monkeypatch, timed_reading):
+    """The whole process, from the start of `moxi` to its exit, with byte code there as in
+    an install: a first run, not measured, writes it. With no option the command also
+    loads comms, where it is installed, and asks it for a name this process lacks."""
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    monkeypatch.setenv("PYTHONPYCACHEPREFIX", str(tmp_path / "pycache"))
+
+    def run():
+        return subprocess.run([str(moxi.paths.script("moxi")), "memory", "list", *argv],
+                              cwd=shop, capture_output=True, text=True,
+                              timeout=PROC_WAIT_S)
+
+    run()
+    began = time.perf_counter()
+    done = run()
+    took = time.perf_counter() - began
+    timed_reading(took, COMMAND_S, "s")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines()[-1] == "the newest 20 of 1000 or more (--limit for more)"
+    assert took < COMMAND_S * timed_slack(), took

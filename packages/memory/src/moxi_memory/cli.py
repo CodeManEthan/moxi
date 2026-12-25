@@ -1,7 +1,9 @@
-"""`moxi memory`: search past sessions, start an ingest or a rebuild, and see the index.
+"""`moxi memory`: search past sessions, list an agent's own, start an ingest or a rebuild,
+and see the index.
 
     moxi memory search "WORDS" [--project P] [--since TIME] [--harness H] [--results]
                                [--subagents] [--scratch] [--forks] [--limit N] [--json]
+    moxi memory list [--agent NAME | --project LABEL] [--limit N] [--json]
     moxi memory weigh [TEXT] [--project P] [--session ID] [--scratch] [--forks]
                              [--subagents] [--json]
     moxi memory ingest [--all]
@@ -30,6 +32,14 @@ answer incomplete: the first full read still filling, a rebuild running, or arch
 folders no walk has listed whole yet. A folder a walk read before that doesn't answer now
 isn't named on every search; `status` and the doctor name it. A missing or unreadable
 index exits 1 with what to run; so does a state store that can't be read, naming the store.
+
+`list` prints the caller's own past sessions, newest first: each one's time, harness and
+id, from the session table alone (`moxi_memory.listing`). `--agent` lists another agent's
+and `--project` a project's, with the agent that ran each. A caller with no name gets its
+folder's project, and a first line says so. When there are more than it shows, a last line
+says how many. A list that was read exits 0, also an empty one; one exits 1 when the
+caller's name didn't come in time, or with no session table or one that can't be read; and
+2 when the caller has neither a name nor a project.
 
 `weigh` prints the short note for TEXT or UTF-8 standard input, counting how many past
 sessions mention its parts. It uses search's project, scratch, fork and subagent scope;
@@ -118,6 +128,7 @@ from collections.abc import Sequence
 from moxi import exit as codes
 from moxi import times
 
+from . import listing
 from . import search as searching
 from .clock import show
 from .settings import HARNESSES
@@ -279,6 +290,29 @@ def _search(args, out, prog: str) -> int:
     if first is not None:
         print(f"\n{first}", file=out)
     for line in notes:
+        print(line, file=out)
+    return codes.OK
+
+
+def _list(args, out, prog: str) -> int:
+    try:
+        found = listing.read(agent=args.agent, project=args.project, limit=args.limit)
+    except listing.ListRefused as exc:
+        if args.json:
+            print(json.dumps({"error": exc.kind, "message": str(exc)}), file=out)
+        print(f"{prog} list: {exc}", file=sys.stderr)
+        return codes.USAGE if isinstance(exc, listing.NobodyNamed) else codes.ERROR
+    if args.json:
+        print(json.dumps({
+            "agent": found.agent, "project": found.project,
+            "sessions": [{"harness": row.harness, "session_id": row.session_id,
+                          "time": row.newest, "at": searching.stamp(row.newest),
+                          "agent": row.identity} for row in found.rows],
+            "total": found.total, "total_at_least": found.total_at_least,
+            "notes": [found.note] if found.note else [],
+        }), file=out)
+        return codes.OK
+    for line in listing.lines(found):
         print(line, file=out)
     return codes.OK
 
@@ -795,6 +829,7 @@ _VERBS = {
     "export": _export,
     "import": _import,
     "ingest": _ingest,
+    "list": _list,
     "reindex": _reindex,
     "search": _search,
     "snapshot": _snapshot,
@@ -835,6 +870,22 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                    help="search sessions launched as forks or as child presets too")
     p.add_argument("--limit", type=_positive, default=10, metavar="N",
                    help="how many hits (default 10)")
+    p.add_argument("--json", action="store_true", help="print one JSON object")
+
+    p = verbs.add_parser(
+        "list", help="list your own past sessions, newest first",
+        description="List the past sessions run under your agent name, from any project, "
+                    "newest first, without the one you are in. With no agent name, those "
+                    "of the project this runs in. moxi sessions read opens one.")
+    whose = p.add_mutually_exclusive_group()
+    whose.add_argument("--agent", type=_not_blank, metavar="NAME",
+                       help="this agent's sessions instead: its whole name, with its "
+                            "@scope when it has one")
+    whose.add_argument("--project", type=_not_blank, metavar="LABEL",
+                       help="the sessions of project label LABEL instead, each with the "
+                            "agent that ran it")
+    p.add_argument("--limit", type=_positive, default=listing.LIMIT, metavar="N",
+                   help=f"how many sessions (default {listing.LIMIT})")
     p.add_argument("--json", action="store_true", help="print one JSON object")
 
     p = verbs.add_parser(
@@ -1005,6 +1056,12 @@ def _positive(text: str) -> int:
     if n < 1:
         raise argparse.ArgumentTypeError(f"{n} is below 1")
     return n
+
+
+def _not_blank(text: str) -> str:
+    if not text.strip():
+        raise argparse.ArgumentTypeError("it is blank")
+    return text
 
 
 def _sandbox_refusal(args) -> str | None:
