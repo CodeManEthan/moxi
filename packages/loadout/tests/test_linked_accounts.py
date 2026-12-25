@@ -13,7 +13,7 @@ import pytest
 from moxi_dev.testing import console_script, need_symlinks
 from test_entries import FAKE_CLAUDE, FAKE_CODEX
 
-from moxi import config, paths
+from moxi import config, paths, place
 from moxi_loadout import cli, harness, install, ledger, teardown
 
 HOOK = '''
@@ -242,6 +242,96 @@ def test_an_item_dropped_under_a_third_account_goes_from_the_shared_file_too(
     kit.manifest(lo, MANAGED + USER + 'permissions = ["reads"]\n' + PERMS)
     run()
     assert held(real_dir) == held(c) == (True, False, True)
+
+
+def rules_of(*items: str, disabled: str = "") -> str:
+    """A manifest of permission items for Claude that each deny `rm`, `strict` `dd` too."""
+    more = {"strict": ', { shell = ["dd"] }'}
+    return MANAGED + f"[user]\npermissions = {json.dumps(items)}\n{disabled}" + "".join(
+        f'[permissions.{name}]\nharnesses = ["claude"]\n'
+        f'deny = [{{ shell = ["rm"] }}{more.get(name, "")}]\n' for name in items)
+
+
+def denied(account_dir: Path) -> list[str]:
+    """The commands `account_dir` denies."""
+    data = json.loads((account_dir / "settings.json").read_text(encoding="utf-8"))
+    return [rule.removeprefix("Bash(").removesuffix(":*)")
+            for rule in data.get("permissions", {}).get("deny", [])]
+
+
+@pytest.mark.parametrize("then", [
+    rules_of("strict"),
+    rules_of("safe", "strict", disabled='disabled = ["permissions:safe@claude"]\n')],
+    ids=["dropped", "disabled"])
+def test_a_rule_another_item_wants_stays_in_a_file_out_of_use(lo, use, tmp_path, then):
+    real_dir = share(tmp_path, "file", "a", "b")
+    list_accounts(tmp_path, "a", "b", "c")
+    kit.manifest(lo, rules_of("safe", "strict"))
+    use("a")
+    run()
+    c = use("c")
+    run()
+    kit.manifest(lo, then)
+    for _ in range(2):
+        run()
+        assert denied(real_dir) == denied(c) == ["rm", "dd"]
+    kit.manifest(lo, rules_of())
+    run()
+    assert denied(real_dir) == denied(c) == []
+    assert json.loads((real_dir / "settings.json").read_text()) == MINE
+
+
+def test_a_rule_a_new_item_takes_over_stays_in_a_file_out_of_use(lo, use, tmp_path):
+    real_dir = share(tmp_path, "file", "a", "b")
+    list_accounts(tmp_path, "a", "b", "c")
+    kit.manifest(lo, rules_of("safe"))
+    use("a")
+    run()
+    use("c")
+    kit.manifest(lo, rules_of("strict"))   # it has no record of the shared file yet
+    for _ in range(2):
+        run()
+        assert denied(real_dir) == ["rm"]
+    use("b")
+    run()
+    assert denied(real_dir) == ["rm", "dd"]
+    assert {item for item, _ in records()} == {"global:global", "permissions:strict"}
+    use("c")
+    kit.manifest(lo, rules_of())
+    run()
+    assert denied(real_dir) == []
+
+
+def test_a_rule_of_an_item_that_cannot_be_planned_stays(lo, use, monkeypatch):
+    a = use("a")
+    kit.manifest(lo, rules_of("safe", "strict"))
+    run()
+    table, *rest = place.harnesses()
+    monkeypatch.setattr(place, "harnesses", lambda *a, **k: (
+        {name: row for name, row in table.items() if name != "claude"}, *rest))
+    kit.manifest(lo, rules_of("strict"))
+    install.install()
+    assert denied(a) == ["rm", "dd"]
+
+
+def test_a_hook_deleted_by_hand_is_not_taken_for_an_edit_in_a_file_out_of_use(
+        lo, use, tmp_path):
+    real_dir = share(tmp_path, "file", "a", "b")
+    list_accounts(tmp_path, "a", "b", "c")
+    other = HOOK.replace("hook.guard", "hook.other").replace('"guard"', '"other"')
+    kit.manifest(lo, '[user]\nhooks = ["guard", "other"]\n' + HOOK + other)
+    use("a")
+    run()
+    use("c")
+    run()
+    path = real_dir / "settings.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    kept = [g for g in data["hooks"]["PreToolUse"] if g["hooks"][0]["command"] == "other"]
+    path.write_text(json.dumps({**data, "hooks": {"PreToolUse": kept}}), encoding="utf-8")
+    kit.manifest(lo, '[user]\nhooks = ["other"]\n' + other)
+    run()   # exit 0: no `modified`
+    assert json.loads(path.read_text(encoding="utf-8"))["hooks"]["PreToolUse"] == kept
+    assert ("hook:guard", str(tmp_path / "a" / "settings.json")) not in records()
 
 
 def test_a_file_the_default_account_reaches_is_left_with_no_account_listed(

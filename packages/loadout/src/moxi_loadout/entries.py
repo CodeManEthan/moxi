@@ -32,8 +32,8 @@ entries as they stand, and only a dropped or disabled item plans a remove. Per e
   another account's folder reaches the file too: while the item is wanted, its entry and
   record there stand.
 - **Shared**: two items that write one entry each keep a record, and the entry goes with
-  its last record. Two items wanting different values under one key: the second is
-  `blocked`, naming the first.
+  its last record, in a file of an account no longer in use too. Two items wanting
+  different values under one key: the second is `blocked`, naming the first.
 
 An OpenCode shell rule for the command `curl` is written as `curl *`. An older loadout
 wrote `curl*`, which matches `curlish` too: a record of that form is the same entry, reads
@@ -785,6 +785,9 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None) -> Run:
                               claimed=_claimed(claims, e.ident(), e.harness))
         by_location[e.location()] = action
         run.actions.append(action)
+    # The records that go on holding their entry: a planned one's, and each that stands.
+    held = left + [r for i, r in enumerate(records)
+                   if i in used or (r.get("item"), r.get("harness")) in carried]
     for i, r in enumerate(records):
         if i in used:
             continue
@@ -802,7 +805,7 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None) -> Run:
         kind, _, name = str(r.get("item")).partition(":")
         run.actions.append(
             _gone(
-                r, doc, records, used,
+                r, doc, records + left, held,
                 claimed=_claimed(claims, (kind, name), r.get("harness")), want=want,
             )
         )
@@ -1038,19 +1041,21 @@ def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
     return Action(e, rec, "blocked", "something else is there; --replace takes it over")
 
 
-def _gone(r: dict, doc, records: list, used: set, *, claimed: bool, want=()) -> Action:
+def _gone(r: dict, doc, records: list, held: list, *, claimed: bool, want=()) -> Action:
     """A record no wanted entry names: its item was dropped or disabled. While another
     item still wants the same entry, the entry stays and only this record goes; when
-    that item holds no record of it yet, this one is kept until it does."""
+    that item holds no record of it yet, this one is kept until it does. An item wants its
+    entry in the file in use, and in one that another account reaches. `records` are all
+    the ledger's, `held` the ones among them whose entry stays."""
     kind, key, written = r.get("kind"), r.get("key") or [], r.get("written")
     if r.get("prior"):
         return Action(None, r, "end")
-    others = [x for x in records if x is not r and (x.get("file"), x.get("kind"),
-              x.get("key"), x.get("written")) == (r.get("file"), kind, key, written)]
-    if any(records.index(x) in used for x in others):
+    if any((x.get("file"), x.get("kind"), x.get("key"), x.get("written"))
+           == (r.get("file"), kind, key, written) for x in held):
         return Action(None, r, "end")
-    if any(e.file == r.get("file") and e.kind == kind and key in (e.key, e.was)
+    if any(e.kind == kind and key in (e.key, e.was)
            and (e.sent == r.get("sent") if kind == "mcp" else e.value == written)
+           and (e.file == r.get("file") or e.harness == r.get("harness") and _reached(r))
            for e in want):
         return Action(None, r, "end", shared=True)
     if kind in MEMBERS:
