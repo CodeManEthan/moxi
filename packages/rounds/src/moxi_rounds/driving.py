@@ -57,16 +57,19 @@ handed in, puts its round back in the due set at the time of this call, behind t
 that wait, so a few broken rounds never take every call's turn. The due file's key
 `failed` counts, for each round, the calls in a row that put it back so (`count`, `since`,
 the streak's `id`, the newest `words`, and `told`, the names told). A round is counted only when another
-round's drive ran to its end in the same call, or once it is counted already; until
-then the fault is the call's own, and the notice timer's pass counts it at its step
-`sweep`. At the `TELL_AT`th in a row its lead is told once for the streak, under
+round's drive ran to its end in the same call, or in a call since the round was last put
+back (the due file's `through_at`, the time of the newest call with a drive that ran to
+its end), or once it is counted already; until then the fault is the call's own, and the
+notice timer's pass counts it at its step `sweep`, in words that name the round. At the
+`TELL_AT`th in a row its lead is told once for the streak, under
 `(FAILED_KEY, round, since, id)`, with the error's words. A round put back past
 `drive.per_tick` or for the lock, and one whose drive met a refusal it told (a verb's or
-the self-start's, or a `Refused` raised), neither counts nor clears; nor does the notice
-timer's sweep for a round of a project with only the self-start on, which that sweep does
-not drive. A drive that ran to its end, a round that is gone, and one no sweep lists any
-more clear it. An older rounds
-that writes the file drops the key, and the count starts again.
+the self-start's, or a `Refused` raised), neither counts nor clears. The notice timer's
+sweep leaves a round of a project with only the self-start on where it is in the due set,
+for a call that drives it. A count goes when its round's drive runs to its end, when a
+call finds the round gone or no longer wanted, and at a sweep that lists the round no
+more once it is no longer due; never while it is still due. An older rounds that writes
+the file drops `failed` and `through_at`, and the count starts again.
 
 **What it says.** Each error the driver stands is one line: through the timer's log in
 its pass, else on stderr as `rounds driver: ...`. No verb's stdout, `--json` output or
@@ -140,6 +143,8 @@ DUE_FILE = "drive-due.json"
 #: which a round's lead is told.
 FAILED = "failed"
 TELL_AT = 3
+#: The due file's key of the time of the newest call in which a drive ran to its end.
+THROUGH_AT = "through_at"
 #: The first segment of the shared teller's key of a round the driver can't drive.
 FAILED_KEY = "drive-failed"
 #: The steps of the notice timer's pass that `notices_pass` runs.
@@ -708,8 +713,8 @@ def notices_pass(*, by: str, settings, comms, env=None,
     as each pass has run it, then the sweep for rows 3 to 6. Gives each of its steps,
     `SELF_START_STEP` and `SWEEP_STEP`, with None where it went through, else the words
     of its fault, for the timer's record to count and say: an error it raised, or for
-    the sweep the error of a round no other round's drive went through beside
-    (`_drive_due`). `say` is given the line of each error the sweep stands for one
+    the sweep the round's name and the error of a round no other round's drive went
+    through beside (`_drive_due`). `say` is given the line of each error the sweep stands for one
     round (stderr, as the driver, when left out); one step's fault stops neither."""
     found: list[tuple[str, str | None]] = []
     try:
@@ -755,7 +760,14 @@ def _read_due(data: bytes | None, say: Callable[[str], None] | None = None) -> d
     return {"rounds": dict(rounds) if isinstance(rounds, dict) else {},
             "sweep_at": found.get("sweep_at") if isinstance(found.get("sweep_at"),
                                                              (int, float)) else None,
+            THROUGH_AT: _number(found.get(THROUGH_AT)),
             FAILED: _read_failed(found.get(FAILED))}
+
+
+def _number(value) -> float | None:
+    """`value` when it is a number of seconds, else None."""
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) \
+        else None
 
 
 def _read_failed(raw) -> dict[str, dict]:
@@ -973,9 +985,10 @@ def _drive_due(ended: Sequence[Mapping], *, settings, comms, start: bool, env=No
                say: Callable[[str], None] | None = None
                ) -> tuple[list[dict], list[Driven], str | None]:
     """`drive_due`'s work: the answers, each round taken up, and the call's own fault:
-    the words of a round put back with an error that no other round's drive went
-    through beside, and that has no count yet, else None. `say` is given the line of
-    each error (stderr, as the driver, when left out)."""
+    for a round put back with an error that no other round's drive went through beside,
+    nor since it was last put back, and that has no count yet, its name and the error's
+    words, else None. `say` is given the line of each error (stderr, as the driver, when
+    left out)."""
     say = say or _say
     first: list[str] = []
     errors: dict[str, str] = {}
@@ -1007,13 +1020,14 @@ def _drive_due(ended: Sequence[Mapping], *, settings, comms, start: bool, env=No
         if sweep:
             due["sweep_at"] = now
             listed = {*first, *swept}
-            for name in [one for one in due[FAILED] if one not in listed
-                         and not _start_alone(settings, one, start=start)]:
+            for name in [one for one in due[FAILED]
+                         if one not in listed and one not in due["rounds"]]:
                 due[FAILED].pop(name)
         return due
 
     due = _update_due(add, env, say)
-    order = [*first, *sorted((name for name in due["rounds"] if name not in first),
+    order = [*first, *sorted((name for name in due["rounds"] if name not in first
+                              and not _start_alone(settings, name, start=start)),
                              key=lambda name: due["rounds"][name])]
     per_tick = max(int(settings["drive.per_tick"]), 1)
     answers: dict[str, str | None] = {}
@@ -1043,8 +1057,6 @@ def _drive_due(ended: Sequence[Mapping], *, settings, comms, start: bool, env=No
                     neither.add(name)
             else:
                 answers[name] = None
-                if _start_alone(settings, name, start=start):
-                    neither.add(name)
         except UnfencedTest:
             raise
         except NoRound:
@@ -1068,6 +1080,8 @@ def _drive_due(ended: Sequence[Mapping], *, settings, comms, start: bool, env=No
         later = max(time.time(), now)
         stamp = log.stamp(now)
         failed = due[FAILED]
+        since = due[THROUGH_AT]
+        put_back = dict(due["rounds"])
         for name, why in answers.items():
             if why is None:
                 due["rounds"].pop(name, None)
@@ -1079,7 +1093,8 @@ def _drive_due(ended: Sequence[Mapping], *, settings, comms, start: bool, env=No
                 due["rounds"].setdefault(name, now)
         for name, words in faulted.items():
             entry = failed.get(name)
-            if name in neither or not (through or entry):
+            if name in neither or not (through or entry or _through_since(
+                    since, put_back.get(name))):
                 continue
             entry = dict(entry or {"count": 0, "since": stamp, "id": secrets.token_hex(6),
                                    "told": None})
@@ -1089,18 +1104,27 @@ def _drive_due(ended: Sequence[Mapping], *, settings, comms, start: bool, env=No
             counted.add(name)
             if entry["count"] >= TELL_AT and entry.get("told") is None:
                 owed.append(name)
+        if through:
+            due[THROUGH_AT] = now
         return due
 
     settled = _update_due(settle, env, say)
     if owed:
         _tell_failed(owed, settled[FAILED], settings=settings, comms=comms, env=env,
                      say=say, seen=seen)
-    fault = next((words for name, words in faulted.items()
+    fault = next((f"{name}: {words}" for name, words in faulted.items()
                   if name not in neither and name not in counted), None)
     return ([{"job": one.get("job"), "run": one.get("run"), "round": one.get("round"),
               "answer": DRIVEN if answers.get(str(one.get("round"))) is None else PUT_BACK,
               "reason": answers.get(str(one.get("round")))} for one in ended], driven,
             fault)
+
+
+def _through_since(through_at: float | None, put_back: object) -> bool:
+    """Whether a drive ran to its end at `through_at` in a call after the round was put
+    back, or made due, at `put_back`."""
+    return through_at is not None and isinstance(put_back, (int, float)) \
+        and through_at > put_back
 
 
 def _refused_in(driven: Driven) -> bool:
@@ -1215,7 +1239,8 @@ def _wanted(settings, project: str, *, start: bool) -> bool:
 
 def _start_alone(settings, name: str, *, start: bool) -> bool:
     """Whether the round `name` is one only a call with row 1 drives, and this is a call
-    without it: its count of failed drives is then not this call's to clear."""
+    without it: the call then leaves the round in the due set as it is, its count with
+    it, for a call that drives it."""
     project = name.partition("/")[0]
     return not start and any_on(settings, project) and not _rows_on(settings, project)
 
@@ -1314,6 +1339,7 @@ __all__ = [
     "STARTED",
     "SWEEP_STEP",
     "TELL_AT",
+    "THROUGH_AT",
     "TOLD",
     "WOULD_QUEUE",
     "after_finish",

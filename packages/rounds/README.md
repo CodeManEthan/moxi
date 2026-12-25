@@ -1120,15 +1120,20 @@ back at the time of the call, behind the rounds that wait, so a few broken round
 take every call's turn. The due set's file (`drive-due.json` in rounds' state folder)
 counts, under `failed`, the calls in a row that put each round back so, with the
 newest error's words. A round is counted once another round's drive went through in the
-same call, or once it has a count; until then the fault is the call's, and the notice
-timer counts it as a failed pass at its step `sweep`. At the third in a row the round's
-lead is told once, with the words, and not again until a drive of it goes through and
-it breaks anew; the launcher calls the driver each minute, so three in a row can be
-three minutes. A round put back past `drive.per_tick` or for another drive's lock, and
-one whose drive met a refusal it told, neither counts nor clears, and the notice timer's
-sweep, which drives no round of a project with only `start_when_ready` on, clears no
-count there; a round that is gone or closed clears. The doctor's `notice timer` row names each counted round. An older
-rounds that writes the file drops `failed`, and the count starts again. Each error the
+same call, or in a call since the round was last put back (the file's `through_at`, so
+`drive.per_tick = 1` blames too), or once it has a count; until then the fault is the
+call's, and the notice timer counts it as a failed pass at its step `sweep`, in words that
+name the round. At the third in a row the round's lead is told once, with the words, and
+not again until a drive of it goes through and it breaks anew; the launcher calls the
+driver each minute, so three in a row can be three minutes. A round put back past
+`drive.per_tick` or for another drive's lock, and one whose drive met a refusal it told,
+neither counts nor clears. The notice timer's sweep, which drives no round of a project
+with only `start_when_ready` on, leaves such a round in the due set for the launcher's
+call. A count goes only when the round's drive goes through or the round leaves the due
+set: a round that is gone or closed clears, and a sweep never clears a round that is
+still due, though it can't list it (a log it can't read, a project it can't find). The
+doctor's `notice timer` row names each counted round. An older rounds that writes the
+file drops `failed` and `through_at`, and the count starts again. Each error the
 driver stands is one line, in the timer's log in its pass and on stderr as `rounds
 driver: ...` after a verb, which changes no verb's output or exit code.
 Until the launcher calls the driver at the end of each queue job, a sweep or `moxi rounds

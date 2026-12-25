@@ -7,9 +7,11 @@
   dropped is now one line: in the timer's log, or on stderr as `rounds driver: ...` after
   a verb; an install step `installed` skipped is said too. The driver's due file gains a
   key `failed`: the calls in a row that put each round back with an error, counted once
-  another round's drive went through in the same call; at the third its lead is told once
-  per streak, and a round put back with an error goes behind the rounds that wait. A
-  full call, another drive's lock and a refusal already told neither count nor clear. The
+  another round's drive went through in the same call or since the round was last put
+  back (`through_at`); at the third its lead is told once per streak, and a round put back
+  with an error goes behind the rounds that wait. A full call, another drive's lock and a
+  refusal already told neither count nor clear, and a sweep clears no count of a round
+  still due. A round's fault that is the timer pass's names the round. The
   timer keeps a record of its passes (`passes/notices.json`): each of its steps is
   guarded, a fault fails the pass at that step and the later steps still run, the third
   failed pass in a row is told once to comms' queue owner (else the leads of the rounds

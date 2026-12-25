@@ -10,7 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from moxi_rounds import driving, finishing, log, opening, starting
+from moxi_rounds import (doctor, driving, finishing, log, notice_timer, opening,
+                         pass_record, starting)
 from moxi_rounds import settings as own
 from moxi_rounds.errors import Refused, Unmet
 
@@ -191,12 +192,12 @@ def test_a_round_no_other_drive_went_through_beside_is_the_calls_fault(due, comm
     answers, _driven, fault = driving._drive_due(
         (), settings=own.load(), comms=comms, start=False)
 
-    assert answers == [] and fault == WORDS and failed() is None
+    assert answers == [] and fault == f"{BAD}: {WORDS}" and failed() is None
     assert LINE in capsys.readouterr().err
     assert BAD in due_file()["rounds"]
     steps = driving.notices_pass(by="rounds", settings=own.load(), comms=comms,
                                  say=lambda _line: None)
-    assert dict(steps)[driving.SWEEP_STEP] == WORDS
+    assert dict(steps)[driving.SWEEP_STEP] == f"{BAD}: {WORDS}"
 
     due.seed(GOOD)
     driving.drive_due((), comms=comms)
@@ -230,7 +231,7 @@ def test_an_older_rounds_that_reads_and_writes_the_due_file_breaks_nothing(due, 
     due.seed(GOOD, BAD)
     driving.drive_due((), comms=comms)
     data = due_file()
-    assert set(data) == {"rounds", "sweep_at", driving.FAILED}
+    assert set(data) == {"rounds", "sweep_at", driving.FAILED, driving.THROUGH_AT}
     assert all(isinstance(at, (int, float)) for at in data["rounds"].values())
 
     rounds = data["rounds"]
@@ -358,3 +359,75 @@ def test_the_timers_sweep_keeps_the_count_of_a_round_only_the_self_start_drives(
     write_config(switches.format("false"))
     call(start=False)
     assert failed(alone) is None
+
+
+def test_a_round_that_breaks_alone_is_named_by_the_timers_record_its_stop_and_the_doctor(
+        due, comms, write_config, monkeypatch):
+    """With no other round driven beside it, the fault is the timer's pass's, at its step
+    sweep: the record's words, the stop told at the third pass and the doctor's row each
+    name the round."""
+    write_config("[defaults]\ndrive = true\n[notices]\ntimer = true\n"
+                 "[drive]\nsweep_minutes = 0\nper_tick = 4\n")
+    monkeypatch.setattr(notice_timer, "_comms", lambda api, interface: (api, interface))
+    due.outcome[BAD] = OSError(WORDS)
+    due.seed(BAD)
+
+    for at in (0, 900, 1800):
+        notice_timer.scan(settings=own.load(), comms=comms, clock=lambda at=at: at)
+
+    assert failed() is None
+    [stop] = [one for one in comms.told if one.key[0] == pass_record.FAILS_KEY]
+    assert f"{BAD}: {WORDS}" in stop.text and stop.to == ["lead-b"]
+    [row] = doctor._notice_timer()
+    assert row.state == "warn" and "the step sweep" in row.detail
+    assert f"{BAD}: {WORDS}" in row.detail
+
+
+def test_a_sweep_keeps_the_count_of_a_round_still_due_it_cant_list(
+        due, comms, write_config, monkeypatch):
+    """A round the sweep passes over (a log it can't read) stays due and is driven at each
+    call, so its count runs on and its lead hears once; once it is no longer due, a sweep
+    that doesn't list it takes its count."""
+    write_config("[defaults]\ndrive = true\n[drive]\nsweep_minutes = 1\nper_tick = 4\n")
+    clock = [1_800_000_000.0]
+    monkeypatch.setattr(driving.time, "time", lambda: clock[0])
+    monkeypatch.setattr(driving, "open_rounds",
+                        lambda settings=None, *, start=True, **_options: [GOOD])
+    due.outcome[BAD] = OSError(WORDS)
+    due.seed(BAD)
+
+    for _ in range(16):
+        clock[0] += 16
+        driving.drive_due((), comms=comms)
+    assert failed()["count"] == 16 and len(told(comms)) == 1
+
+    refused = driving.Decision("B1", "verify-build", 3, driving.REFUSED, "a gate refused",
+                               code="gate")
+    due.outcome[BAD] = driving.Driven(BAD, decisions=(refused,))
+    clock[0] += 16
+    driving.drive_due((), comms=comms)
+    assert failed()["count"] == 16 and BAD not in due_file()["rounds"]
+    clock[0] += 61
+    driving.drive_due((), comms=comms)
+    assert failed() is None
+
+
+def test_with_one_drive_a_call_a_round_is_counted_once_another_went_through_since(
+        due, comms, write_config, capsys):
+    """With `drive.per_tick = 1` no other drive runs in a broken round's call; a drive that
+    went through in a call since the round was last put back blames it all the same."""
+    write_config("[defaults]\ndrive = true\n[drive]\nsweep_minutes = 0\nper_tick = 1\n")
+    due.outcome[BAD] = OSError(WORDS)
+    due.seed(GOOD, at=-1.0)
+    due.seed(BAD)
+    _answers, _driven, fault = driving._drive_due(
+        (), settings=own.load(), comms=comms, start=False)
+    assert due.driven == [GOOD] and fault is None and failed() is None
+
+    faults = []
+    for _ in range(3):
+        faults.append(driving._drive_due(
+            (), settings=own.load(), comms=comms, start=False)[2])
+    assert due.driven == [GOOD, BAD, BAD, BAD] and faults == [None] * 3
+    assert failed()["count"] == 3 and [one.to for one in told(comms)] == [["lead-b"]]
+    capsys.readouterr()
