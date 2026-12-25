@@ -1,0 +1,21 @@
+{
+  "tip": "face22aa182e16a56a5dc0db94c3b02c2c72928f",
+  "base": "d9d50992150a050e78ae90937f3db92fa0d005f1",
+  "command": "uv run --locked moxi-dev check --base d9d50992150a050e78ae90937f3db92fa0d005f1",
+  "exit": 1,
+  "packages": {
+    "moxi": "not run",
+    "launcher": "not run",
+    "repo": "not run"
+  },
+  "failed_ids": [
+    "static: names packages/moxi/tests/test_path_alone.py:181 MX3 binding 'folder' uses folder or directory; name it <what>_dir",
+    "static: names packages/moxi/tests/test_run.py:194 MX3 'test_the_command_starts_with_a_copy_of_the_gate_s_environment' uses another word for the mapping; use env",
+    "static: names packages/repo/tests/test_pieces.py:166 MX3 'test_a_piece_s_git_gets_a_copy_of_this_process_s_environment' uses another word for the mapping; use env"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {},
+  "duration_s": 414,
+  "notes": "The names static step failed on 3 lines the build added (none are in BASE), so the check stopped before any suite ran: stamps, web, sync, lint and the moxi/launcher/repo suites never ran. Sandbox git 2.43.0 (the PPA was blocked by the proxy); Chromium linked from /opt/pw-browsers 1243 as 1248 and starts."
+}
