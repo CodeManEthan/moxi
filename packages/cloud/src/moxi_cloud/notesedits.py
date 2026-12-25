@@ -453,8 +453,8 @@ class Memory:
     unread: list[str] = field(default_factory=list)
     #: Per note that waited at the last look, the text git had put into its file.
     waited: dict[str, str | None] = field(default_factory=dict)
-    #: Per note in a clash at the last look with no command open, as a stash pop leaves it,
-    #: the text git was merging into HEAD's.
+    #: Where a clash stood at the last look with no command open, as a stash pop leaves it:
+    #: per note the text git was merging into HEAD's, also of the notes that didn't clash.
     popping: dict[str, str] = field(default_factory=dict)
     #: Notes written on a branch that has no commit yet.
     unborn: list[str] = field(default_factory=list)
@@ -594,7 +594,7 @@ class Look:
     hidden: frozenset[str]
     #: Notes whose index entry is assume-unchanged, skip-worktree or unmerged.
     marked: frozenset[str]
-    #: Per note in `unmerged`, the text git was merging into HEAD's.
+    #: Per note in a clash, settled in its file or not, the text git was merging into HEAD's.
     merging: dict[str, str]
     #: Notes whose file isn't what the index has. One git left there in a clash isn't among them.
     unstaged: frozenset[str]
@@ -769,7 +769,7 @@ def _read_files(clone: Clone, head: str | None, known: set[str], linked: frozens
         "not_carried": tuple(sorted(not_carried)), "waits": frozenset(waits),
         "ignored": tuple(sorted(ignored)), "hidden": frozenset(hidden),
         "marked": frozenset(marked),
-        "merging": {path: text for path, text in merging.items() if path in unmerged},
+        "merging": merging,
         "unstaged": frozenset(path for path, code in codes.items()
                               if code[1] in "MD?" and code not in _UNMERGED),
         "apart": frozenset(path for path, code in codes.items() if code[0] in " ?")}
@@ -863,6 +863,8 @@ class _Judge:
         self.popped = [entry for entry in memory.stash if entry not in look.stash]
         self.is_quiet = (look.has_log and not memory.is_recovered and self.stash_stood
                          and self._only_commits())
+        #: What a stash pop that clashed was merging, per note.
+        self.popping = self._read_popping()
         #: The log's new lines, an open or ended rebase as one line, and the commits they
         #: brought, each group with the old tip of the rebase that made it.
         self.steps: list[Line] = []
@@ -909,7 +911,7 @@ class _Judge:
             opens=sorted(look.opens), rebase=self.rebase, command=self.command,
             given_up=self.given_up, given_back=self.given_back, refused=self.refused,
             unread=sorted(unread), waited={note: self._put_by_git(note) for note in look.waits},
-            popping=dict(look.merging) if self.command is None else {},
+            popping=self.popping,
             unborn=[] if look.head else sorted(self.unborn), hidden=sorted(look.hidden),
             made=sorted(path for path in self.made if path in self.home.texts)), by_log
 
@@ -1078,8 +1080,10 @@ class _Judge:
                 if line.loose and self._is_added(note):
                     text = new
             elif line.loose:
-                if text != new:
-                    return None                 # git may have put its text there, or not
+                if text != new:                 # git may have put its text there, or not
+                    text = self._either(note, text, line)
+                    if text is None:
+                        return None
             elif old != new and (text == old or line.kind in ("commit", "rebase")):
                 text = new
             elif old != new and text is not None:
@@ -1092,6 +1096,16 @@ class _Judge:
         elif self._is_added(note) or position != self.look.head:
             return self.head.get(note)
         return None if text == _NOT_CARRIED else text
+
+    def _either(self, note: str, text: str | None, line: Line) -> str | None:
+        """After a reset to another commit the file has the `text` it had or that commit's.
+        Home's text that it was made from in both cases, None when that isn't one."""
+        if text in (None, _NOT_CARRIED) or line.stays or not self.stash_stood:
+            return None
+        copies = [self._sources(note, [[had]], commit) for had, commit in (
+            (text, line.old if text == self.clone.texts(line.old).get(note) else None),
+            (self.clone.texts(line.new).get(note), line.new))]
+        return self.home.texts[copies[0][0]] if copies[0] and copies[0] == copies[1] else None
 
     def _is_added(self, note: str) -> bool:
         return any(self.clone.stash_holds(entry, note) for entry in self.added)
@@ -1123,6 +1137,7 @@ class _Judge:
             if self.look.brings or self._popped_into(note):
                 texts += self._by_sides(note, [self.look.head, *self.look.brings])
         texts += self._popped_into(note)
+        texts += [self.popping[note]] if note in self.popping else []
         # A change that was popped and stashed again in this look isn't in the file.
         for entry in [] if self._is_added(note) else self.popped:
             stashed, before, stood = self.clone.stashed(entry)
@@ -1134,6 +1149,19 @@ class _Judge:
                  *(self.look.brings[:1] if "MERGE_HEAD" in self.look.opens else ()))
         return texts, next((side for side in sides if put_there is not None
                             and put_there == self.clone.texts(side).get(note)), None)
+
+    def _read_popping(self) -> dict[str, str]:
+        """Where a stash's pop has clashed, the text the entry has of each note it holds: git
+        merged the others into their files as well. The entry is the one that has the texts
+        git was merging where the clash stands."""
+        merging = self.look.merging if self.command is None else {}
+        for entry in self.look.stash if merging else ():
+            texts = self.clone.texts(entry)
+            if all(texts.get(note) == text for note, text in merging.items()):
+                held = {note: self.clone.stash_text(entry, note) for note in self.now
+                        if self.clone.stash_holds(entry, note)}
+                return {**{note: text for note, text in held.items() if text}, **merging}
+        return dict(merging)
 
     def _popped_into(self, note: str, until: Line | None = None) -> list[str]:
         """The text a stash pop clashed with, for one that settles the clash: only commits
