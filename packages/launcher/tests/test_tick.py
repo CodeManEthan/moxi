@@ -813,6 +813,26 @@ def test_a_plain_harness_run_carries_no_start_posture(usage, brief, tmp_path):
         assert "posture" not in typed and typed["brief"] == job.brief, harness
 
 
+def test_a_run_carries_the_name_its_job_notifies_as_its_lead(usage, brief, tmp_path,
+                                                             monkeypatch):
+    from moxi_launcher import lead
+
+    write_rotation(("a1", HARNESS_A, 1))
+    entry = rotation.entry("a1", {"harness": HARNESS_A})
+    told = add(brief, tmp_path, "--id", "j1", "--notify", "site-lead")
+    request = tick.launch_request(told, entry, "r1", first=True)
+    assert request.notify == "site-lead" and request.queued
+    resolved = SimpleNamespace(identity="builder", scope=None, values={})
+    assert lead.find(request, resolved, env={}, comms=None) == "site-lead"
+    monkeypatch.setattr(queue, "_notify_default", lambda: "ops")
+    assert tick.launch_request(add(brief, tmp_path, "--id", "j2"), entry, "r2",
+                               first=True).notify == "ops"
+    monkeypatch.setattr(queue, "_notify_default", lambda: "")
+    none = tick.launch_request(add(brief, tmp_path, "--id", "j3"), entry, "r3", first=True)
+    assert none.notify is None
+    assert lead.find(none, resolved, env={}, comms=None) is None
+
+
 def test_a_claude_queue_run_uses_the_stable_prefix_and_context_warning(
         usage, brief, tmp_path):
     write_rotation(("a1", HARNESS_A, 1))

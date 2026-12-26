@@ -42,7 +42,7 @@ LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "account", "pr
                  "usage_state_home", "memory_snapshot", "memory_snapshot_sandboxed",
                  "memory_snapshot_session",
                  "identity", "scope",
-                 "director", "takes_policy_directors",
+                 "director", "takes_policy_directors", "steered_by",
                  "instructions", "instructions_file", "brief", "brief_file", "handoff",
                  "handoff_to",
                  "posture", "target", "slot", "extra_flags", "name", "notes_dir", "warn_at",
@@ -71,7 +71,8 @@ def test_grok_lists_add_dir_in_help_but_does_not_offer_the_row():
 #: What a fork does with each shipped row: the rows that shape the request are copied,
 #: the rows about who the session is, its first turn and its life are dropped, and the
 #: rows the launcher composes for each launch are its own.
-FORK_DROPPED = {"identity", "scope", "director", "takes_policy_directors", "posture",
+FORK_DROPPED = {"identity", "scope", "director", "takes_policy_directors", "steered_by",
+                "posture",
                 "instructions", "instructions_file", "brief", "brief_file", "handoff",
                 "handoff_to",
                 "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at", "warn_at",
@@ -180,6 +181,7 @@ def test_the_appended_prompt_file_is_hidden():
 
 @pytest.mark.parametrize(("name", "requires"), [("director", "comms"),
                                                 ("takes_policy_directors", "comms"),
+                                                ("steered_by", "comms"),
                                                 ("slot", "slots"),
                                                 ("notes_dir", "notes"),
                                                 ("warn_at", "usage"),

@@ -685,6 +685,24 @@ def test_the_policy_opt_out_round_trips_through_the_form(work, monkeypatch):
     assert "--no-takes-policy-directors" in command
 
 
+def test_who_may_steer_it_round_trips_through_the_form(work, monkeypatch):
+    # An enum unset by default: a seat's value fills the form, a chosen one is typed.
+    monkeypatch.setattr(slots, "links", _every_module_but_projects)
+    write_presets(f'[defaults]\ncwd = {toml_string(work)}\n[seat.s]\nidentity = "s"\n'
+                  'steered_by = "nobody"\n[seat.t]\nidentity = "t"\n')
+    body = filled({"seat": "s"})
+    assert body["values"]["steered_by"] == "nobody"
+    request, _ = pagehandlers.launch_request(body, "r1")
+    assert "steered_by" not in request.typed and request.from_page
+    assert presets.resolve(request, available=slots.links).values["steered_by"] == "nobody"
+    chosen, command = pagehandlers.launch_request(
+        edited(body, {"steered_by": "anyone"}, []), "r2")
+    assert chosen.typed["steered_by"] == "anyone"
+    assert "--steered-by=anyone" in command
+    body = filled({"seat": "t"})
+    assert "steered_by" in body["leave_out"] and "steered_by" not in body["values"]
+
+
 def test_a_headless_grok_or_muse_form_drops_the_policy_switch_its_named_launch_takes(
         work, monkeypatch):
     # The switch is taken in a terminal, a slot and on acp; a headless form sends it on,
