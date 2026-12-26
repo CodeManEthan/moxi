@@ -33,7 +33,8 @@ calls it needs when first called, so importing this module costs nothing anywher
   environment to carry; and `cap_job_limit(ancestors, root_name)` finds the nearest job
   that holds the calling process with a memory limit: a cap's job found through that
   cell, or named for the process or an ancestor, or its own job.
-- `is_below_normal()` says whether this process runs below the normal priority class.
+- `is_below_normal()` says whether this process runs below the normal priority class, and
+  `lower_priority()` puts it in the class below normal.
 - `process_handle(pid)`, `wait_process(handle, timeout_ms)`, `terminate_process(handle)`
   and `close_handle(handle)` open, wait on, end and close one process's handle.
 - `PseudoConsole` is a pseudo-console (ConPTY) of a given size with one process started
@@ -252,6 +253,7 @@ def _bind():
     api.OpenThread = bind(kernel32, "OpenThread", w.HANDLE, w.DWORD, w.BOOL, w.DWORD)
     api.ResumeThread = bind(kernel32, "ResumeThread", w.DWORD, w.HANDLE)
     api.GetPriorityClass = bind(kernel32, "GetPriorityClass", w.DWORD, w.HANDLE)
+    api.SetPriorityClass = bind(kernel32, "SetPriorityClass", w.BOOL, w.HANDLE, w.DWORD)
     api.OpenProcessToken = bind(advapi32, "OpenProcessToken", w.BOOL, w.HANDLE, w.DWORD,
                                 ctypes.POINTER(w.HANDLE))
     api.GetTokenInformation = bind(advapi32, "GetTokenInformation", w.BOOL, w.HANDLE,
@@ -1228,6 +1230,18 @@ def is_below_normal() -> bool:
     if not priority:
         raise _error("GetPriorityClass")
     return priority in (_BELOW_NORMAL_PRIORITY_CLASS, _IDLE_PRIORITY_CLASS)
+
+
+def lower_priority() -> bool:
+    """Put this process in the below-normal priority class, unless it already runs below
+    normal. Returns whether it runs below normal now, read back: a job that sets the class
+    of its processes keeps its own, and the call still succeeds."""
+    if is_below_normal():
+        return True
+    api = _bind()
+    if not api.SetPriorityClass(api.GetCurrentProcess(), _BELOW_NORMAL_PRIORITY_CLASS):
+        raise _error("SetPriorityClass")
+    return is_below_normal()
 
 
 # -- pseudo-consoles ----------------------------------------------------------------------

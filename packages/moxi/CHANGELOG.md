@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi.proc.lower_priority`, new: a program that works in the background calls it to give
+  way to what you are doing. It lowers its own process, and what that starts afterwards,
+  to nice 10 on Linux and macOS and to the below-normal priority class on Windows. It
+  never raises a priority that is already lower, and returns False where the system
+  refuses.
 - `moxi install MODULE --set KEY=VALUE`, new: sets one of the module's settings before its
   setup runs, checked as `moxi config set` checks it. `--set OTHER:KEY=VALUE` does the
   same for an extra or a required module the install sets up. A value that is refused

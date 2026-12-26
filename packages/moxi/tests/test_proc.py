@@ -2419,3 +2419,88 @@ def test_an_interrupted_run_records_it_and_raises_it_on(monkeypatch):
         proc.run([PY, "-c", "pass"], timeout_s=30)
     record = proc.last_interrupt()
     assert record is not None and record["argv"][0] == PY and record["pid"] > 0
+
+
+# -- a lower priority --------------------------------------------------------------------------
+
+#: Starts a thread, takes a priority of its own when given one, lowers itself, starts a
+#: child, says what the call returned and the child's pid, and waits for stdin to close.
+LOWERED = """\
+import os, subprocess, sys, threading
+from moxi import proc
+
+done = threading.Event()
+threading.Thread(target=done.wait).start()
+if sys.argv[1] == "lowest" and os.name != "nt":
+    os.setpriority(os.PRIO_PROCESS, 0, 19)
+lowered = proc.lower_priority()
+child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"])
+print(lowered, child.pid, flush=True)
+sys.stdin.read()
+child.wait()
+done.set()
+"""
+
+
+def _lowered(first: str) -> tuple[str, list, list]:
+    """What `lower_priority` returned in a process that started at priority `first`
+    ("normal" or "lowest"), and the priorities the system gives that process, each of its
+    threads on Linux, and a child it started afterwards."""
+    import psutil
+
+    flags = {}
+    if sys.platform == "win32":
+        flags["creationflags"] = (subprocess.IDLE_PRIORITY_CLASS if first == "lowest"
+                                  else subprocess.NORMAL_PRIORITY_CLASS)
+    child = subprocess.Popen([sys.executable, "-c", LOWERED, first], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, text=True, **flags)
+    try:
+        lowered, grandchild = child.stdout.readline().split()
+        own = [psutil.Process(child.pid).nice()]
+        if sys.platform == "linux":
+            own = [os.getpriority(os.PRIO_PROCESS, int(name))
+                   for name in os.listdir(f"/proc/{child.pid}/task")]
+            assert len(own) == 2
+        return lowered, own, [psutil.Process(int(grandchild)).nice()]
+    finally:
+        child.communicate(timeout=PROC_WAIT_S)
+
+
+def test_lower_priority_lowers_the_whole_process_and_what_it_starts():
+    lowered, own, started = _lowered("normal")
+    want = (subprocess.BELOW_NORMAL_PRIORITY_CLASS if sys.platform == "win32"
+            else max(10, os.getpriority(os.PRIO_PROCESS, 0)))
+    assert lowered == "True"
+    assert set(own) == {want} and started == [want]
+
+
+def test_lower_priority_never_raises_a_lower_one():
+    lowered, own, started = _lowered("lowest")
+    want = subprocess.IDLE_PRIORITY_CLASS if sys.platform == "win32" else 19
+    assert lowered == "True"
+    # On Linux the script's other thread, which had no priority of its own, is at 10.
+    assert max(own) == want and started == [want]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no nice value")
+def test_a_refused_lower_priority_returns_false_and_changes_nothing(monkeypatch):
+    def refuse(which, who, priority):
+        raise PermissionError(1, "Operation not permitted")
+
+    before = os.getpriority(os.PRIO_PROCESS, 0)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "getpriority", lambda which, who: 0)
+        patch.setattr(os, "setpriority", refuse)
+        assert proc.lower_priority() is False
+    assert os.getpriority(os.PRIO_PROCESS, 0) == before
+
+
+def test_a_refused_lower_priority_returns_false_on_windows(monkeypatch):
+    from moxi import _win
+
+    def refuse():
+        raise OSError(5, "SetPriorityClass: access is denied")
+
+    monkeypatch.setattr(proc, "_WINDOWS", True)
+    monkeypatch.setattr(_win, "lower_priority", refuse)
+    assert proc.lower_priority() is False
