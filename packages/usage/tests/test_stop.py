@@ -2828,6 +2828,19 @@ def test_codex_may_add_a_words_file_by_patch_and_nothing_more(where):
     assert stop.decide(elsewhere) is not None
 
 
+@pytest.mark.parametrize("existing", [True, False], ids=["on-disk", "earlier-in-patch"])
+def test_codex_add_file_cannot_overwrite_words_on_the_host_filesystem(where, existing):
+    codex_latch()
+    words = Path(where.handoffs) / "words.json"
+    if existing:
+        words.write_text('"keep me"', encoding="utf-8")
+    first = Path(where.handoffs) / ("new.json" if existing else "words.json")
+    text = (f"*** Begin Patch\n*** Add File: {first}\n+{{}}\n"
+            f"*** Add File: {words}\n+{{}}\n*** End Patch\n")
+    reason = stop.decide(codex_call(where, "apply_patch", {"command": text}))
+    assert reason and "already exists" in reason
+
+
 def test_hand_in_counts_the_words_file_and_the_stamped_send(where, tmp_path):
     run = Claude(tmp_path / "projects")
     words = os.path.join(where.handoffs, "words.json")

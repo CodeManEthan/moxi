@@ -9,6 +9,7 @@ Saved settings are the made-up home's and project's only (the fence's home, `tmp
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import shlex
@@ -58,6 +59,14 @@ def write_json(path: Path, value) -> Path:
     return path
 
 
+@pytest.fixture
+def judged_as_linux(monkeypatch):
+    """Whether a shell sends, judged as on Linux on every system: on Windows Claude Code's
+    `acceptEdits` gives the tools."""
+    monkeypatch.setattr(shell_send, "answer",
+                        functools.partial(shell_send.answer, platform="linux"))
+
+
 def comms_tool_words(words) -> list[str]:
     return [w for w in words if "mcp__comms__" in w or w.startswith("--mcp-config=")]
 
@@ -97,6 +106,7 @@ def seven(command: str) -> list[str]:
         "send", "reply", "agents", "whoami", "history", "remove", "help")]
 
 
+@pytest.mark.usefixtures("judged_as_linux")
 def test_accept_edits_sends_from_the_shell_with_seven_rules_naming_the_full_path(
         claude, capsys):
     code, seen, out = claude(*MODE, capsys=capsys)
@@ -111,6 +121,7 @@ def test_accept_edits_sends_from_the_shell_with_seven_rules_naming_the_full_path
             "acceptEdits runs it); --comms-tools gives it them") in out.out
 
 
+@pytest.mark.usefixtures("judged_as_linux")
 def test_accept_edits_with_the_bare_command_names_it_bare(claude, capsys, monkeypatch):
     monkeypatch.setattr(session, "_claude_comms", lambda *a, **k: context.CommsCommand(
         context.BARE_COMMS, context.SAME))
@@ -118,6 +129,7 @@ def test_accept_edits_with_the_bare_command_names_it_bare(claude, capsys, monkey
     assert bash_rules(seen["cmd"]) == seven("moxi comms")
 
 
+@pytest.mark.usefixtures("judged_as_linux")
 def test_a_full_path_with_a_space_gives_the_tools(claude, capsys):
     _code, seen, out = claude(*MODE, command=SPACED, capsys=capsys)
     assert seen["env"]["MOXI_COMMS_MCP_URL"] == URL
@@ -170,6 +182,7 @@ def test_not_served_a_launch_carries_no_tools_whatever_it_asks(claude, capsys, m
             "isn't running; `moxi comms send` still works") in out.err
 
 
+@pytest.mark.usefixtures("judged_as_linux")
 def test_a_projects_own_file_that_asks_gives_the_tools_there_only(claude, capsys, project,
                                                                   tmp_path, monkeypatch):
     write_json(project / ".claude" / "settings.json",
@@ -183,6 +196,7 @@ def test_a_projects_own_file_that_asks_gives_the_tools_there_only(claude, capsys
     assert not set(PAIR) & set(seen["env"])
 
 
+@pytest.mark.usefixtures("judged_as_linux")
 def test_a_dry_run_says_what_the_launch_would_do_and_mints_nothing(claude, capsys,
                                                                     monkeypatch):
     monkeypatch.setattr(tokens, "mint", lambda: pytest.fail("a dry run mints nothing"))
@@ -229,6 +243,35 @@ def test_a_codex_launch_with_full_access_sends_from_its_shell(project):
     assert not set(PAIR) & set(env)
     assert env["MOXI_COMMS_COMMAND"] == launch.comms_path
     assert "MOXI_COMMS_SHELL_REACH" not in env
+
+
+@pytest.mark.usefixtures("judged_as_linux")
+@pytest.mark.parametrize("layer", ["launch-trusted-project", "system"])
+def test_codex_reaches_the_config_layers_the_host_loads(project, tmp_path, layer):
+    flags = ["--sandbox", "danger-full-access"]
+    if layer == "launch-trusted-project":
+        config = project / ".codex/config.toml"
+        trust = json.dumps(str(project))
+        flags += ["--option", f'projects.{trust}.trust_level="trusted"']
+    else:
+        config = tmp_path / "administrator/codex/config.toml"
+    assert not codex_plan(*flags, cwd=project).gives_tools
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("[shell_environment_policy]\ninherit = 'core'\n", encoding="utf-8")
+    launch = codex_plan(*flags, cwd=project)
+    assert launch.given_url == URL
+    assert str(config) in launch.tools_lines()[0]
+
+
+@pytest.mark.usefixtures("judged_as_linux")
+def test_codex_keeps_tools_if_its_shell_overrides_the_claim_socket(project, tmp_path):
+    flags = ["--sandbox", "danger-full-access", "--option",
+             f"shell_environment_policy.set.MOXI_LAUNCHER_SCRATCH={json.dumps(str(tmp_path))}"]
+    assert not codex_plan(*flags, cwd=project).gives_tools
+    launch = codex_plan(*flags, "--option",
+                        'shell_environment_policy.set.MOXI_COMMS_CLAIM_SOCKET=""', cwd=project)
+    assert launch.given_url == URL
+    assert "MOXI_COMMS_CLAIM_SOCKET" in launch.tools_lines()[0]
 
 
 def test_a_codex_launch_with_the_network_on_sends_from_its_shell(project):
@@ -345,7 +388,7 @@ def test_opencode_served_stamps_the_command_layer_one_names(project):
 # ================================================================================= Pi
 
 @pytest.fixture
-def pi(monkeypatch, project):
+def pi(monkeypatch, project, pi_shell_available):
     def run(*own, endpoint=None, capsys):
         monkeypatch.setattr(pi_wrapper, "tools_endpoint", endpoint or served())
         asked = []
@@ -361,12 +404,26 @@ def pi(monkeypatch, project):
     return run
 
 
+@pytest.mark.usefixtures("judged_as_linux")
 def test_pi_sends_from_its_shell(pi, capsys):
     code, asked, out = pi(capsys=capsys)
     assert code == 0
     assert not set(PAIR) & set(asked[0])
     assert ("  tools      none: the agent sends from its shell (Pi asks before no "
             "command or write); --comms-tools gives it them") in out.out
+
+
+@pytest.mark.usefixtures("judged_as_linux")
+@pytest.mark.parametrize("settings", [{"shellPath": "missing-shell"},
+                                     {"shellCommandPrefix": "exit 1"}])
+def test_pi_keeps_tools_if_its_shell_settings_change_the_command(pi, project, capsys, settings):
+    _code, asked, _out = pi(capsys=capsys)
+    assert not set(PAIR) & set(asked[0])
+    write_json(project / ".pi/settings.json", settings)
+    code, asked, out = pi(capsys=capsys)
+    assert code == 0
+    assert asked[0]["MOXI_COMMS_MCP_URL"] == URL
+    assert next(iter(settings)) in out.out
 
 
 def test_a_pi_launch_whose_flags_take_its_shell_gets_the_tools(pi, capsys):
@@ -480,7 +537,7 @@ def table(project, *, endpoint) -> dict:
     return rows
 
 
-@pytest.mark.usefixtures("opencode_found")
+@pytest.mark.usefixtures("judged_as_linux", "opencode_found")
 def test_no_launch_goes_from_a_way_to_send_to_none(project):
     """Before, a served launch had the tools and one not served its shell. Now every
     served launch has the tools or a shell shown to send, and one not served is as

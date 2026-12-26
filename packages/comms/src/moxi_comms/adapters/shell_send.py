@@ -25,10 +25,10 @@ on by itself, since the start text then names the full path.
   start of the comms command (under the name the start text gives, or the base name of
   its path, or of a shell that calls it), under full access too and whatever `allow`
   stands beside it; a rule that plainly names another command doesn't count. On when the
-  administrator's `requirements.toml` is there. On when the launch's config or a saved
-  one switches the shell tool off (`features.shell_tool`), or holds a
-  `shell_environment_policy` that can keep comms' variables, the agent's name among them,
-  from its shell: anything but `set`, `inherit = "all"` and `ignore_default_excludes`.
+  administrator's `requirements.toml` is there. The launch, user, system and possible
+  project configs count when they switch the shell tool off (`features.shell_tool`) or
+  hold a `shell_environment_policy` that can filter or replace the shell's comms
+  environment. Unreadable layers and unread project rules also give tools.
 * **Claude Code.** The mode is the last the launch passes (`--permission-mode`, or
   `--dangerously-skip-permissions` as `bypassPermissions`), else `permissions.defaultMode`
   of its `--settings`, else the first saved `mode`, else `default`. A project's own
@@ -54,10 +54,10 @@ on by itself, since the start text then names the full path.
   rules aren't in the reading, OpenCode's own `plan`, which denies edits by itself, and a
   value that is no text. `OPENCODE_PERMISSION`, `OPENCODE_CONFIG_CONTENT` or
   `OPENCODE_DISABLE_PROJECT_CONFIG` in the environment is can't tell.
-* **Pi** has no setting that asks before a command or a write: off. The reading doesn't
-  know Pi, and that alone isn't can't tell. On with a launch flag that picks its tools
-  (`PI_TOOL_FLAGS`), and with a saved `defaultTools`, the person's or the project's, that
-  does more than add tools: either can take the shell and leave comms' tools.
+* **Pi** asks before no command or write. Tools stay on if its launch flags or saved
+  `defaultTools` can remove a tool, its saved `shellPath` or `shellCommandPrefix` changes
+  how commands run, or the default shell can't be found. The reading doesn't know Pi,
+  and that alone isn't can't tell.
 * **A launch on the ACP host**, any harness: on (`on_acp_host`). Its modes can change in
   the session, and its host may put each call to a person.
 
@@ -74,11 +74,14 @@ import os
 import posixpath
 import re
 import shlex
+import shutil
 import sys
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+
+from moxi import paths
 
 #: The launcher's interface that offers `saved_asking`.
 LAUNCHER_INTERFACE = 18
@@ -118,9 +121,30 @@ SHELLS = frozenset({"bash", "cmd", "dash", "fish", "ksh", "nu", "powershell", "p
                     "sh", "zsh"})
 #: Codex's sandbox modes.
 FULL_ACCESS, WORKSPACE_WRITE, READ_ONLY = "danger-full-access", "workspace-write", "read-only"
-#: The keys of Codex's `shell_environment_policy` that take no variable from the shell but
-#: ones named like a key, a secret or a token.
-CODEX_ENV_KEEPS = ("ignore_default_excludes", "set")
+#: Shell settings that can redirect the claim, the executable or its startup.
+CODEX_SEND_ENV_KEYS = frozenset({
+    "APPDATA",
+    "BASH_ENV",
+    "COMSPEC",
+    "ENV",
+    "HOME",
+    "LOCALAPPDATA",
+    "PATH",
+    "PATHEXT",
+    "SHELL",
+    "SHELLOPTS",
+    "SYSTEMROOT",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "USERPROFILE",
+    "VIRTUAL_ENV",
+    "ZDOTDIR",
+    paths.ANCHOR_HOME_ENV,
+    paths.DEVICE_ENV,
+    paths.HOME_ENV,
+})
+CODEX_SEND_ENV_PREFIXES = ("DYLD_", "LD_", "MOXI_COMMS_", "PYTHON", "XDG_")
 
 
 @dataclass(frozen=True)
@@ -197,11 +221,11 @@ def _answer(harness, *, cwd, env, command, flags, options, platform, read) -> An
         return _claude(reading, cwd=cwd, env=env, command=command, flags=flags,
                        platform=platform)
     if harness == "codex":
-        return _codex(reading, command=command, options=options)
+        return _codex(reading, cwd=cwd, command=command, options=options, platform=platform)
     if harness == "opencode":
         return _opencode(reading, env=env, options=options)
     if harness == "pi":
-        return _pi(cwd=cwd, env=env, flags=flags)
+        return _pi(cwd=cwd, env=env, flags=flags, platform=platform)
     return _unsure(f"comms can't tell how {harness} asks")
 
 
@@ -479,23 +503,39 @@ def allow_rules(command: str) -> list[str]:
 
 # ---------------------------------------------------------------------------- Codex
 
-def _codex(reading, *, command, options) -> Answer:
-    for file in reading.files:
-        if str(file.file).endswith("requirements.toml") and file.is_there:
-            return _unsure("the administrator's requirements.toml is there, which can "
-                           "forbid a sandbox or an approval setting")
+def _codex(reading, *, cwd, command, options, platform) -> Answer:
+    requirements = next((f for f in reading.files
+                         if f.source == "managed" and Path(f.file).name == "requirements.toml"),
+                        None)
+    if requirements is None:
+        return _unsure("the reading doesn't locate Codex's system config")
+    if requirements.is_there:
+        return _unsure("the administrator's requirements.toml is there, which can "
+                       "forbid a sandbox or an approval setting")
     names = command_names(command)
     for rule in reading.rules:
         if (rule.tool == "shell" and rule.action in ("ask", "deny")
                 and _codex_rule_counts(rule.pattern, names)):
             return _no(f"a command rule {'forbids' if rule.action == 'deny' else 'asks before'} "
                        f"{rule.pattern}")
-    for where, table in [("its launch config", _table(options.get("config"))),
-                         *_saved_tables(reading, tomllib.loads)]:
+    if cwd is None:
+        return _unsure("the working folder for its project config isn't known")
+    project_dirs = _codex_project_dirs(cwd)
+    for where, table in _codex_tables(reading, project_dirs, Path(requirements.file).parent,
+                                      options):
         for part in (table, *_table(table.get("profiles")).values()):
-            why = _codex_shell_gap(_table(part))
+            why = _codex_shell_gap(_table(part), platform)
             if why:
                 return _unsure(f"{where} {why}")
+    known = {Path(f.file).resolve() for f in reading.files if f.rules_only}
+    for project_dir in project_dirs:
+        rules_dir = project_dir / "rules"
+        try:
+            for path in rules_dir.iterdir():
+                if path.suffix == ".rules" and path.resolve() not in known:
+                    return _unsure(f"its project command rule {path} isn't in the reading")
+        except (FileNotFoundError, NotADirectoryError):
+            continue
     if options.get("permissions"):
         return _unsure(f"its permission profile {options['permissions']} isn't read")
     sandbox = options.get("sandbox")
@@ -512,21 +552,67 @@ def _codex(reading, *, command, options) -> Answer:
     return _unsure(f"its sandbox {sandbox} isn't one comms reads")
 
 
-def _codex_shell_gap(table: Mapping) -> str | None:
+def _codex_project_dirs(cwd):
+    """Possible project config folders up to Codex's default Git project root."""
+    here = Path(cwd).absolute()
+    places: dict[Path, None] = {}
+    for start in dict.fromkeys((here, here.resolve())):
+        parents = (start, *start.parents)
+        root = next((i for i, parent in enumerate(parents)
+                     if (parent / ".git").is_file() or (parent / ".git/HEAD").is_file()), 0)
+        places.update(dict.fromkeys(parent / ".codex" for parent in parents[:root + 1]))
+    return tuple(places)
+
+
+def _codex_tables(reading, project_dirs, system_dir, options):
+    """Launch and saved tables plus the system and project layers Codex may enable.
+
+    The launch's trust override and Codex's project discovery can enable project files
+    outside the launcher's saved-trust reading. A possible restriction counts there too.
+    """
+    yield "its launch config", _table(options.get("config"))
+    yield from _saved_tables(reading, tomllib.loads)
+    places = [system_dir / "config.toml", system_dir / "managed_config.toml"]
+    places.extend(path / "config.toml" for path in project_dirs)
+    already_read = {Path(f.file) for f in reading.files}
+    for path in places:
+        if path in already_read:
+            continue
+        try:
+            yield str(path), tomllib.loads(path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+
+
+def _codex_shell_gap(table: Mapping, platform: str) -> str | None:
     """What in a Codex config `table` can leave the agent without a shell, or its shell
     without comms' variables; None for nothing."""
-    if _table(table.get("features")).get("shell_tool") is False:
-        return "switches the shell tool off"
-    policy = table.get("shell_environment_policy")
-    if policy is None:
+    if table.get("project_root_markers", [".git"]) != [".git"]:
+        return "changes how Codex finds its project config"
+    features = table.get("features", {})
+    if not isinstance(features, Mapping) or features.get("shell_tool", True) is not True:
+        return "switches the shell tool off or has unreadable shell tool settings"
+    policy = table.get("shell_environment_policy", {})
+    if isinstance(policy, Mapping) and all(
+            _codex_keeps_env(key, value) for key, value in policy.items()):
+        changed = policy.get("set", {})
+        for name in changed:
+            key = name.upper() if platform == "win32" else name
+            if key in CODEX_SEND_ENV_KEYS or key.startswith(CODEX_SEND_ENV_PREFIXES):
+                return f"can replace {name} in its shell environment"
         return None
-    for key, value in _table(policy).items() or [("", policy)]:
-        if key in CODEX_ENV_KEEPS or (key == "inherit" and value == "all"):
-            continue
-        if value not in ([], {}):
-            return ("holds a shell_environment_policy that can keep comms' variables from "
-                    "its shell")
-    return None
+    return "holds a shell_environment_policy that can keep comms' variables from its shell"
+
+
+def _codex_keeps_env(key, value) -> bool:
+    if key == "set":
+        return isinstance(value, Mapping) and all(
+            isinstance(name, str) and isinstance(word, str) for name, word in value.items())
+    if key == "inherit":
+        return value == "all"
+    if key == "ignore_default_excludes":
+        return isinstance(value, bool)
+    return key in ("exclude", "include_only") and value == []
 
 
 def _codex_rule_counts(pattern, names) -> bool:
@@ -635,15 +721,13 @@ def _opencode_tools(found, agent):
 
 # ---------------------------------------------------------------------------- Pi
 
-def _pi(*, cwd, env, flags) -> Answer:
+def _pi(*, cwd, env, flags, platform) -> Answer:
     words = list(flags)
     if "--" in words:
         words = words[:words.index("--")]
     for word in words:
         if word.partition("=")[0] in PI_TOOL_FLAGS:
             return _unsure(f"its {word.partition('=')[0]} picks its tools")
-    from moxi import paths
-
     places = [paths.pi_agent_dir(env) / "settings.json"]
     if cwd is not None:
         places.append(Path(cwd) / ".pi" / "settings.json")
@@ -652,11 +736,33 @@ def _pi(*, cwd, env, flags) -> Answer:
             text = place.read_text(encoding="utf-8-sig")
         except (FileNotFoundError, NotADirectoryError):
             continue
-        listed = _table(json.loads(text)).get("defaultTools")
+        settings = json.loads(text)
+        if not isinstance(settings, Mapping):
+            return _unsure(f"{place} doesn't contain a settings object")
+        for key in ("shellPath", "shellCommandPrefix"):
+            if key in settings and settings[key] != "":
+                return _unsure(f"{place} changes Pi's shell ({key})")
+        listed = settings.get("defaultTools")
         if listed is not None and not (isinstance(listed, list) and listed and all(
                 isinstance(name, str) and name.startswith("+") for name in listed)):
             return _unsure(f"{place} picks its tools (defaultTools)")
+    if not _pi_default_shell(env, platform):
+        return _unsure("Pi's default shell can't be confirmed from its launch environment")
     return _yes("Pi asks before no command or write")
+
+
+def _pi_default_shell(env, platform: str) -> bool:
+    """Check Pi's usual shell locations without starting a process."""
+    if platform == "win32":
+        # A generic bash.exe can be a WSL launcher, which won't inherit the claim.
+        return any((Path(value) / "Git/bin/bash.exe").is_file()
+                   for key, value in env.items()
+                   if key.casefold() in ("programfiles", "programfiles(x86)") and value)
+    bash = Path("/bin/bash")
+    if bash.exists():
+        return bash.is_file() and os.access(bash, os.X_OK)
+    path = env.get("PATH", os.defpath)
+    return bool(shutil.which("bash", path=path) or shutil.which("sh", path=path))
 
 
 __all__ = ["ALLOWED_VERBS", "Answer", "LAUNCHER_INTERFACE", "ON_ACP_HOST", "allow_rules",

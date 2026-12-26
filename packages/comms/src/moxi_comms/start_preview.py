@@ -401,30 +401,24 @@ def _pi_flags(settings) -> list[str]:
 
 
 def _opencode_options(settings) -> dict | None:
-    """A previewed OpenCode launch's options, from its rows; None for a row the test
-    can't read."""
-    options: dict = {}
-    config = _setting(settings, "config")
-    if isinstance(config, Mapping):
-        options.update(config)
-    elif _words(config):
+    """Use the launcher's OpenCode options composer, then apply the host's agent flag."""
+    from moxi import modules
+
+    from .adapters.shell_send import LAUNCHER_INTERFACE
+
+    found = modules.load("launcher", interface=LAUNCHER_INTERFACE)
+    if not found.ok or _words(settings.get("extra_flags")):
         return None
-    permission = _setting(settings, "permission")
-    if isinstance(permission, (str, Mapping)):
-        options["permission"] = permission
-    elif permission is not None:
-        table: dict = {}
-        for item in _words(permission):
-            key, sep, word = item.partition("=")
-            if not sep or not key:
-                return None
-            table[key.split(".", 1)[0]] = word.strip()
-        options["permission"] = table
-    extra = _words(_setting(settings, "extra_flags"))
-    agent = _setting(settings, "agent")
-    if "--agent" in extra[:-1]:
-        agent = extra[extra.index("--agent") + 1]
-    if agent:
+    try:
+        compose = found.api.compose
+        values = compose.common.with_defaults("opencode", settings)
+        for row in ("config", "permission"):
+            if isinstance(values.get(row), str):
+                values[row] = [values[row]]
+        options = compose.opencode.config_object(values, "host")
+    except Exception:  # noqa: BLE001 - unavailable composer or settings we can't compose
+        return None
+    if agent := values.get("agent"):
         options["default_agent"] = str(agent)
     return options
 

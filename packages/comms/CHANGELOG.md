@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Codex keeps message tools when a system or project config can restrict its shell or
+  when a launch can replace the shell's claim environment. Pi keeps them when custom
+  shell settings or an unconfirmed default shell may block a send. OpenCode's start
+  preview uses the launcher's options composer, including nested permission patterns.
+
 - comms' tools go only to a launch whose agent needs them. With the daemon serving them,
   `moxi comms claude`, `codex`, `opencode`, `pi` and `acp` give them to a launch that
   passes `--comms-tools`, whose agent's shell can't send under the settings it runs with,

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A stopped Codex session's patch can add a words file only at a new destination.
+
 - A stopped session may run comms' message verbs as the exact comms command comms
   stamped for it (`MOXI_COMMS_COMMAND`, from the guard's own environment, compared as
   text in the shell's own form, POSIX or PowerShell), besides the bare `moxi comms`; a

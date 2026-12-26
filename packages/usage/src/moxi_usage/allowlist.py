@@ -465,9 +465,9 @@ def _is_words_file(p: object) -> bool:
     return isinstance(p, str) and p.endswith(WORDS_SUFFIX)
 
 
-def _words_file(p: object, cwd: object, roots: object) -> None:
+def _words_file(p: object, cwd: object, roots: object) -> tuple[str, str, str]:
     """`p`, as typed, is a `.json` words file under a hand-off root by the path rule;
-    else `Refused`."""
+    return its joined, lexical and real paths, else raise `Refused`."""
     if not _is_words_file(p):
         raise Refused("a words file must end in .json")
     base = cwd if os.path.isabs(p) else _cwd(cwd)
@@ -480,6 +480,8 @@ def _words_file(p: object, cwd: object, roots: object) -> None:
     if not (lexical.endswith(WORDS_SUFFIX) and real.endswith(WORDS_SUFFIX)
             and _real(lexical).endswith(WORDS_SUFFIX)):
         raise Refused("a words file must end in .json")
+    joined = p if os.path.isabs(p) else os.path.join(base, p)
+    return joined, lexical, real
 
 
 def _is_int(v: object) -> bool:
@@ -559,9 +561,26 @@ def patch_sections(text: object) -> list[tuple[str, str]]:
 
 
 def _patch(text: object, cwd: object, roots: object, *, words_files: bool = False) -> None:
+    added_words: set[str] = set()
     for kind, path in patch_sections(text):
         if words_files and kind == "add" and _is_words_file(path):
-            _words_file(path, cwd, roots)
+            joined, lexical, real = _words_file(path, cwd, roots)
+            if _WINDOWS and ":" in ntpath.splitdrive(joined)[1]:
+                raise Refused(f"the words file {path!r} names a file stream")
+            destination = os.path.normcase(real)
+            if _WINDOWS:
+                destination = _plain_windows_path(destination)
+            if destination in added_words:
+                raise Refused(f"the words file {path!r} already exists in this patch")
+            for candidate in dict.fromkeys((joined, lexical, real)):
+                try:
+                    os.lstat(candidate)
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    raise Refused(f"can't check whether the words file {path!r} is new") from exc
+                raise Refused(f"the words file {path!r} already exists")
+            added_words.add(destination)
         else:
             _handoff_file(path, cwd, roots, words_files=words_files)
 

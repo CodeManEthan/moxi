@@ -6,6 +6,7 @@ previews."""
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import shutil
@@ -22,7 +23,7 @@ from moxi_dev.testing import timed_slack
 
 from moxi_comms import listener, start_preview
 from moxi_comms.adapters import acp, acp_wrapper, codex_wrapper, hosted_wrapper, session
-from moxi_comms.adapters import opencode_wrapper
+from moxi_comms.adapters import opencode_wrapper, shell_send
 from moxi_comms.context import POSIX
 from moxi_comms.daemon import Daemon
 from moxi_comms.mcp.additions import CLAUDE_RULES, SERVER
@@ -59,6 +60,13 @@ def serving(rig):
 def offline(rig):
     """No daemon at all: the rig's is stopped."""
     rig.daemon.stop()
+
+
+@pytest.fixture(autouse=True)
+def judged_as_linux(monkeypatch, pi_shell_available):
+    """Compare preview and wrapper under Linux policy with Pi's default shell present."""
+    monkeypatch.setattr(shell_send, "answer",
+                        functools.partial(shell_send.answer, platform="linux"))
 
 
 def daemon_for(request_, *, tools: bool):
@@ -725,8 +733,6 @@ def kinds(harness: str, **kw) -> set:
 def claude_gives(mode: str | None) -> bool:
     """Whether the Claude wrapper gives a served launch in `mode` the tools, by its own
     test (`session.main`)."""
-    from moxi_comms.adapters import shell_send
-
     choice = session._claude_comms()
     flags = [] if mode is None else ["--permission-mode", mode]
     found = shell_send.answer("claude", cwd=os.getcwd(), env=dict(os.environ),
@@ -804,6 +810,28 @@ def test_an_opencode_project_rule_is_what_its_wrapper_reads(serving, bind_answer
     lookups["armed"] = True
     assert text_of("opencode", target="slot", cwd=str(tmp_path)) == written
     assert "tools" in kinds("opencode", target="slot", cwd=str(tmp_path))
+
+
+@pytest.mark.parametrize(("settings", "given"), [
+    ({"config": ["formatter=false"]}, False),
+    ({"permission": ['bash."*"=deny', "bash.git=allow"]}, True),
+], ids=["ordinary-config-row", "nested-permission-patterns"])
+def test_opencode_preview_reads_the_options_the_wrapper_reads(
+        lookups, tmp_path, settings, given):
+    composer = pytest.importorskip("moxi_launcher.compose.opencode")
+    options_file = tmp_path / "options.json"
+    options_file.write_text(json.dumps(composer.config_object(settings, "host"), sort_keys=True),
+                            encoding="utf-8")
+    args = opencode_wrapper.build_parser().parse_args(
+        ["--name", NAME, "--options-file", str(options_file)])
+    def endpoint():
+        return "http://127.0.0.1:18450/mcp", ""
+
+    launch = opencode_wrapper.plan(args, cwd=str(tmp_path), endpoint=endpoint)
+    assert launch.gives_tools is given
+    lookups["armed"] = True
+    asked = request_of("opencode", cwd=str(tmp_path), target="slot", **settings)
+    assert start_preview.gives_tools("opencode", asked, served=True) is given
 
 
 @pytest.mark.parametrize("harness, settings", [

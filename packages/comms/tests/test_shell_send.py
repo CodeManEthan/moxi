@@ -109,6 +109,7 @@ def reading(harness="claude", **kw):
     ("opencode", {}),
     ("pi", {}),
 ])
+@pytest.mark.usefixtures("pi_shell_available")
 def test_a_tool_limit_gives_the_tools_whatever_its_list_holds(env, project, harness, extra):
     plain = shell_send.answer(harness, cwd=project, env=env, command=BARE, **extra)
     assert plain.sends is True and not plain.needs_tools
@@ -173,6 +174,7 @@ def test_a_reading_that_does_not_know_the_harness_gives_the_tools(env, project, 
     assert got.sends is None and "doesn't know" in got.why
 
 
+@pytest.mark.usefixtures("pi_shell_available")
 def test_pi_is_no_harness_the_reading_knows_and_sends(env, project):
     got = shell_send.answer("pi", cwd=project, env=env, command=BARE,
                             read=lambda *_a: saved_reading("pi", known=False))
@@ -567,6 +569,18 @@ def test_a_codex_config_that_keeps_the_shell_and_its_variables_sends(env, home, 
     assert codex(env, project, options).sends is True
 
 
+@pytest.mark.parametrize(("platform", "key", "given"), [
+    ("win32", "moxi_comms_claim_socket", True),
+    ("linux", "moxi_comms_claim_socket", False),
+    ("linux", "PATH", True),
+])
+def test_codex_shell_override_uses_the_platforms_env_names(env, project, platform, key, given):
+    options = {**full_access(), "config": {"shell_environment_policy": {"set": {key: ""}}}}
+    found = shell_send.answer("codex", cwd=project, env=env, command=BARE, options=options,
+                              platform=platform)
+    assert found.needs_tools is given
+
+
 def test_full_access_with_a_tool_limit_gives_the_tools(env, project):
     got = shell_send.answer("codex", cwd=project, env={**env, "MOXI_TURNS_TOOLS": ""},
                             command=BARE, options=full_access())
@@ -701,6 +715,7 @@ def test_a_pi_flag_that_picks_its_tools_gives_comms_tools(env, project, words):
     assert got.sends is None and words[0].partition("=")[0] in got.why
 
 
+@pytest.mark.usefixtures("pi_shell_available")
 def test_other_pi_flags_and_words_after_the_separator_send(env, project):
     assert pi(env, project, "--model", "m", "--no-skills").sends is True
     assert pi(env, project, "--", "--no-tools").sends is True
@@ -711,6 +726,7 @@ def test_other_pi_flags_and_words_after_the_separator_send(env, project):
     (["read"], None), ([], None), (["-bash"], None), (["+codemode", "-bash"], None),
     ("read", None), (["+codemode"], True),
 ])
+@pytest.mark.usefixtures("pi_shell_available")
 def test_pis_saved_default_tools_count(env, home, project, tmp_path, where, listed, sends):
     if where == "named":
         env = {**env, "PI_CODING_AGENT_DIR": str(tmp_path / "pi-named")}
@@ -726,6 +742,18 @@ def test_pi_settings_that_cannot_be_read_give_the_tools(env, home, project):
     path = write_json(home / ".pi/agent/settings.json", {})
     path.write_text("{", encoding="utf-8")
     assert pi(env, project).sends is None
+
+
+def test_pi_windows_needs_a_known_default_shell(env, project, tmp_path):
+    def answer():
+        return shell_send.answer("pi", cwd=project, env=env, command=BARE, platform="win32")
+
+    assert answer().needs_tools
+    env["PROGRAMFILES"] = str(tmp_path)
+    bash = tmp_path / "Git/bin/bash.exe"
+    bash.parent.mkdir(parents=True)
+    bash.touch()
+    assert answer().sends is True
 
 
 # ======================================================================== the pieces

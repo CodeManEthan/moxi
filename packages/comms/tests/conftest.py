@@ -1266,3 +1266,11 @@ def _saved_settings_in_tmp(tmp_path, monkeypatch):
         raise FileNotFoundError(place)
 
     monkeypatch.setattr(saved_asking, "_registry_text", no_registry_value)
+
+
+@pytest.fixture
+def pi_shell_available(monkeypatch):
+    """Treat Pi's default shell as installed in tests of its other settings."""
+    from moxi_comms.adapters import shell_send
+
+    monkeypatch.setattr(shell_send, "_pi_default_shell", lambda *_: True)
