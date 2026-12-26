@@ -23,7 +23,8 @@ const SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f";
 /** One entry as `/api/running` sends it, with nothing joined unless `more` says. */
 const entry = (request, more = {}) => ({
   request_id: request, harness: "claude", harness_name: "Claude Code", session_id: `${SID}-${request}`,
-  name: `${request}-name`, identity: null, where: { target: "slot", slot: "3", project_key: "kestrel", folder: "kestrel" },
+  name: `${request}-name`, has_recorded_name: false, identity: null, title: null,
+  where: { target: "slot", slot: "3", project_key: "kestrel", folder: "kestrel" },
   started_at: before(HOUR), model: "opus", effort: null, cache: null, waits: null, covered: false, activity: null,
   round_step: null, warn_at: null, ...more,
 });
