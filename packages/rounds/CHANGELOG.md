@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The Rounds page opens on Right now: what waits on the operator (questions, decisions,
+  jobs and switches, each with its button), what is stuck and what is running, read from
+  the board's `doing`, in place of the waiting line; then how many builds wait their turn
+  and how many are parked. The running list is never folded. A round's card lists its
+  switches, and `switch/<project>/<slug>/<id>` opens the card at one. The phone shows the
+  same lists, read only.
+
 - The board uses the current check, verification and render steps to say what a build
   is waiting for. Build history keeps each claim's recorded role and applies a step
   skip from the ruling onward. An edited design with settled verification shows as

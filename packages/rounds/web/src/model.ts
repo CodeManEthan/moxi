@@ -697,6 +697,7 @@ export type ItemAddress = { kind: ItemKind; holder: string; id: string };
 /** What the page has open, as its address names it. */
 export type Address =
   | { kind: "round"; round: string }
+  | { kind: "switch"; round: string; switch: string }
   | { kind: "step"; round: string; column: string; stage: string | null }
   | ItemAddress
   | { kind: "ruling"; holder: string; id: string }
@@ -720,6 +721,7 @@ export function addressRoute(address: Address | null): string {
   if (address === null) return "";
   switch (address.kind) {
     case "round": return `round/${holderSegments(address.round)}`;
+    case "switch": return `switch/${holderSegments(address.round)}/${enc(address.switch)}`;
     case "step": return `step/${holderSegments(address.round)}/${enc(address.column)}`
       + (address.stage ? `/${enc(address.stage)}` : "");
     case "walk": return address.item ? `walk/${addressRoute(address.item)}` : "walk";
@@ -748,6 +750,9 @@ export function parseAddress(route: string): Address | null {
   }
   if (!project || !slug) return null;
   if (kind === "round" && rest.length === 0 && slug !== "-") return { kind: "round", round: `${project}/${slug}` };
+  if (kind === "switch" && slug !== "-" && rest.length === 1 && rest[0]) {
+    return { kind: "switch", round: `${project}/${slug}`, switch: rest[0] };
+  }
   if (kind === "step" && slug !== "-" && (rest.length === 1 || rest.length === 2) && rest[0]) {
     return { kind: "step", round: `${project}/${slug}`, column: rest[0], stage: rest[1] || null };
   }
@@ -763,7 +768,7 @@ export function recordQuery(address: Address): string | null {
   const query = (pairs: Record<string, string | null>) => Object.entries(pairs)
     .filter(([, value]) => value).map(([key, value]) => `${key}=${enc(value!)}`).join("&");
   switch (address.kind) {
-    case "round": return `api/record?${query({ what: "card", round: address.round })}`;
+    case "round": case "switch": return `api/record?${query({ what: "card", round: address.round })}`;
     case "step": return `api/record?${query({ what: "step", round: address.round, column: address.column,
                                                stage: address.stage })}`;
     case "walk": case "key": return null;
@@ -786,6 +791,7 @@ const ITEM_NOUNS: Record<ViewKind, string> = {
 export function noLongerOpen(address: Address): string {
   switch (address.kind) {
     case "round": return `${address.round} is no longer open`;
+    case "switch": return `Switch ${address.switch} of ${address.round} no longer waits on you`;
     case "step": return `${stepName(address.column, address.stage)} on ${address.round} is no longer open`;
     case "walk": return "Nothing waits on you; the walk is no longer open";
     case "key": return "The key is no longer open";
@@ -803,6 +809,8 @@ export function isOpenNow(address: Address, board: Board): boolean {
   switch (address.kind) {
     case "round": return board.rounds.some((one) => one.name === address.round)
       || board.closed.some((one) => one.name === address.round);
+    case "switch": return (board.waiting.switches ?? []).some((one) => one.round === address.round
+                                                                  && one.id === address.switch);
     case "step": return board.rounds.some((one) => one.name === address.round)
       || board.recent.some((one) => one.round === address.round && one.stage === address.stage);
     case "walk": return items.length > 0 && (address.item === null
@@ -1170,6 +1178,14 @@ export function cardView(record: RecordValue, ctx: Context): { title: string; su
   const events = eventsSection(record.events ?? [], ctx);
   if (events) made.push(events);
   return { title: slugOf(record.name ?? ""), sub: record.project ?? "", sections: made };
+}
+
+/** The round's switches that wait on the operator, for its card: what each is, how it
+ * is done, and the command that records it. */
+export function switchesOf(board: Board, round: string)
+  : { id: string; what: string; how: string | null; command: string | null }[] {
+  return (board.waiting.switches ?? []).filter((one) => one.round === round)
+    .map((one) => ({ id: one.id, what: one.what || one.key || one.id, how: one.how, command: one.once_done }));
 }
 
 /** What a decision is, in one line. */

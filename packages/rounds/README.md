@@ -6309,13 +6309,36 @@ every open round as one line of its steps, the steps in columns lined up across 
 with a line under it for each build in flight. Reading it writes nothing; at a desk the
 operator answers from it (see Acting from the page). Top to bottom:
 
-- **Waiting on you.** The questions, decisions and jobs that wait on the operator,
-  counted with the number of rounds they are in, or `Nothing waits on you.` `Go through
-  in order` opens each item in turn at its marker: rounds in the board's order, and in
-  each its questions, decisions and jobs, then the project-level items. The arrow keys
-  and `j`/`k` move, Esc closes. A decision that
-  `list --waiting` says is not put to the operator is not counted, here or in a round's
-  line.
+- **Right now**, three lists under the line `A round is one piece of work: first a
+  design, then the builds that make it.` Each heading is a number and its words.
+  - **Waiting on you**: every question, decision, job and switch that waits on the
+    operator, each a card with its own words, its round, what it holds (`holds
+    phone-layout`, `holds 4 builds`) and a button: `Answer`, `Decide` or `Open`, whose
+    popover hangs from the card. A switch opens its round's card at that switch. The
+    order: questions that hold a build, decisions, other questions, jobs, switches,
+    oldest first in each. A decision that `list --waiting` says is not put to the
+    operator is left out. With two or more, `Go through in order` opens each item in
+    turn: rounds in the board's order, and in each its questions, decisions and jobs,
+    then the project-level items. The arrow keys and `j`/`k` move, Esc closes. With
+    none, `Nothing waits on you.`
+  - **Stuck**: each build or design with nothing recorded for 12 hours that is not in
+    the merge queue, parked or held by a question, the longest silence first: its name,
+    a red sentence (`Its check failed 13h ago`, `It was sent back from the merge queue
+    13h ago`, `Nothing has happened for 5d`), its round and `Open`, which opens its
+    step's record. A job of the operator's for the build is linked under it.
+  - **Running**: every other started build and unfinished design, by commission time,
+    with the words of its step (`being built`, `waiting for its check`, ...; a design is
+    `being written`). The list is never folded; with more than twelve it stands under the
+    other two over the whole width, in columns. With turns installed a row shows the
+    moving mark while its worker's session works, or `nobody is on it now`.
+
+  The first two show five, then `Show all N`. Where each build stands is the board's
+  `doing`: until it is served the stuck and running lists say `still reading`, never 0;
+  the asks show as soon as the server has them. A build's name opens its session where
+  one is known; a round's name scrolls to its line. Under the lists, `6 more are waiting
+  their turn.` and `2 are parked.` count the builds not started and the parked ones;
+  `Show them` lists each with its round and why it waits (`next`, `after B2`, `waits on
+  your answer`, `waits for another round`, `waits for its design`, `parked`).
 - **Last acted on.** The ten builds with the newest recorded step, across projects and
   closed rounds, each with a small rail of its stage and the step its build is on, with
   that step's state: `check owed`, `verify waits`, `finish not due`, or `landed` or
@@ -6361,7 +6384,9 @@ the operator opens the question, decision or job, with the answers it takes. A r
 line's where-it-is codes open its card, which counts what the finishes of its builds left
 behind (`left at finish`) when they left anything; `moxi rounds show` lists each one.
 Whatever is open is in the page's address, so a link reopens it and Back closes it. An
-address that names something no longer open says so at the foot.
+address that names something no longer open says so at the foot. A round's card lists
+the round's switches that wait on the operator: what each is, how it is done and the
+command that records it; `switch/<project>/<slug>/<id>` opens the card at that switch.
 
 With turns installed, an owed build step is marked moving while its current recorded
 worker is busy, or stalled once that worker has ended or gone idle. An absent worker is

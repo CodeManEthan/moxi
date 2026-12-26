@@ -146,13 +146,12 @@ def test_the_page_keeps_the_contract(shell, ui_page, ui_component_check):
 
 def test_the_operator_sees_what_waits_and_walks_it_in_order(shell, ui_page):
     panel = open_panel(ui_page)
-    waiting = panel.locator(".waiting")
-    expect(waiting).to_contain_text("Waiting on you")
-    expect(waiting).to_contain_text("3 questions in 2 rounds")
+    waiting = panel.locator(".nowasks")
+    expect(waiting.locator(".nowhead .n")).to_have_text("4")
+    expect(waiting.get_by_role("button", name="Answer")).to_have_count(3)
     # B1's decision is not put to the operator while B1 is not finished.
-    expect(waiting).not_to_contain_text("decision")
-    expect(waiting).to_contain_text("1 job")
-    expect(waiting).not_to_contain_text("ruling")
+    expect(waiting.get_by_role("button", name="Decide")).to_have_count(0)
+    expect(waiting.get_by_role("button", name="Open")).to_have_count(1)
     waiting.get_by_role("button", name="Go through in order").click()
     pop = popover(panel)
     expect(pop.locator(".title")).to_have_text("Question Q1")
@@ -759,6 +758,56 @@ def test_a_busy_board_cuts_off_no_text_at_any_width(ui_shells, install, install_
     assert panel.evaluate(ELLIPSES) == []
 
 
+#: Thirty started builds over three rounds, each round with one more not started.
+MANY_RUNNING = {f"kestrel/run-{n}": [f"run-{n}-build-{b}" for b in range(1, 12)] for n in range(1, 4)}
+
+
+def seed_many_running(own):
+    """`MANY_RUNNING` under `own`'s home: every build but each round's last commissioned now."""
+    with page_kit.under(own):
+        home = page_kit.shell_home(own)
+        page_kit.add_project("kestrel", home / "kestrel-notes")
+        for name, branches in MANY_RUNNING.items():
+            opening.open_round(name, description="a round with many builds", by="planner", flow="full")
+            rounds_dir = home / "kestrel-notes" / "rounds" / name.split("/")[1]
+            page_kit.design(rounds_dir, name, "\n".join(
+                f'[[stage]]\nid = "B{b}"\nrepo = "kestrel"\nbranch = "{branch}"\n'
+                'done_when = "tests"\nafter = []\n' for b, branch in enumerate(branches, 1)))
+            for b, branch in enumerate(branches[:-1], 1):
+                page_kit.append(rounds_dir, "build.commissioned", stage=f"B{b}", repo="kestrel",
+                                branch=branch, base=page_kit.BASE, target="main",
+                                builder="builder-1", build="0123456789abcdef", worktree=f"/w/B{b}")
+
+
+@pytest.mark.timeout(300, method="thread")
+def test_thirty_running_builds_all_show_without_a_click_at_desk_and_phone(ui_shells,
+                                                                          ui_shell_options,
+                                                                          times_page):
+    own = ui_shells(**ui_shell_options)
+    seed_many_running(own)
+    started = [branch for branches in MANY_RUNNING.values() for branch in branches[:-1]]
+    for width, height in ((1440, 900), (390, 844)):
+        page = times_page(own, viewport={"width": width, "height": height})
+        page.goto("/m/rounds/")
+        panel = page.locator("#moxi-panel > moxi-rounds-page")
+        running = panel.locator(".running")
+        expect(running.locator(".nowrow").filter(has_text="run-3-build-10")).to_have_count(1)
+        # The running list is never folded: every started build is a row, none behind a click.
+        expect(running.locator("[data-show-all]")).to_have_count(0)
+        for branch in started:
+            row = running.locator(".nowrow").filter(has=page.get_by_text(branch, exact=True))
+            expect(row).to_have_count(1)
+            expect(row).to_be_visible()
+            expect(row).to_contain_text("waiting for a builder")
+        # More than twelve: on the desk it stands under the other two, over the whole width.
+        if width == 1440:
+            expect(panel.locator(".now.wide")).to_have_count(1)
+        expect(panel.locator(".nowstuck")).to_contain_text("Nothing is stuck.")
+        expect(panel.locator("[data-turns]")).to_contain_text("3 more are waiting their turn.")
+        panel.locator("[data-turns]").get_by_role("button", name="Show them").click()
+        expect(panel.locator("[data-turns] .turnrow")).to_have_count(3)
+
+
 #: The busy board's shown width, its grid's least width with every branch whole, and
 #: whether the board lets its branches wrap.
 GRID_ROOM = """(page) => {
@@ -1045,11 +1094,11 @@ def test_a_new_question_appears_without_a_reload(ui_shells, ui_shell_options, ti
     with page_kit.under(own):
         page_kit.seed(page_kit.shell_home(own) / "notes")
     panel = open_panel(times_page(own))
-    waiting = panel.locator(".waiting")
-    expect(waiting).to_contain_text("3 questions in 2 rounds")
+    waiting = panel.locator(".nowasks .nowhead .n")
+    expect(waiting).to_have_text("4")
     with page_kit.under(own):
         asking.ask("kestrel/ledger", "Which ledger comes first?", by="scout", origin="comms:1")
-    expect(waiting).to_contain_text("4 questions in 3 rounds", timeout=20_000)
+    expect(waiting).to_have_text("5", timeout=20_000)
 
 
 #: The board's route, as the page reads it.
@@ -1068,7 +1117,7 @@ def own_shell(ui_shells, ui_shell_options):
 
 
 def ask_one_more(shell) -> None:
-    """A question in a round with none, which turns the count to 4 questions in 3 rounds."""
+    """A question in a round with none, which turns the count of asks to 5."""
     with page_kit.under(shell):
         asking.ask("kestrel/ledger", "Which ledger comes first?", by="scout", origin="comms:1")
 
@@ -1108,8 +1157,8 @@ def test_a_board_behind_says_reading_again_and_is_read_at_the_next_mark(ui_shell
     page.on("request", lambda request: streams.append(request.url)
             if ROUNDS_STREAM.match(request.url) else None)
     panel = open_panel(page)
-    waiting = panel.locator(".waiting")
-    expect(waiting).to_contain_text("3 questions in 2 rounds")
+    waiting = panel.locator(".nowasks .nowhead .n")
+    expect(waiting).to_have_text("4")
     # The stream's first event, the board's own mark, has come and gone.
     wait_until(page, lambda: len(streams) >= 1, "stream with rounds' topic")
     page.wait_for_timeout(1_000)
@@ -1122,7 +1171,7 @@ def test_a_board_behind_says_reading_again_and_is_read_at_the_next_mark(ui_shell
 
     page.route(BOARD_ROUTE, behind)
     ask_one_more(own)
-    expect(waiting).to_contain_text("4 questions in 3 rounds", timeout=25_000)
+    expect(waiting).to_have_text("5", timeout=25_000)
     expect(panel.locator(".foot")).to_contain_text(re.compile(r"Read .+, reading again"))
     # With the stream up and no new mark, the route isn't read again: past one of the
     # poller's looks, and well short of the 30 s a behind board waits.
@@ -1131,7 +1180,7 @@ def test_a_board_behind_says_reading_again_and_is_read_at_the_next_mark(ui_shell
     assert len(reads) == read, reads
     with page_kit.under(own):
         asking.ask("kestrel/ledger", "Which ledger closes first?", by="scout", origin="comms:2")
-    expect(waiting).to_contain_text("5 questions in 3 rounds", timeout=25_000)
+    expect(waiting).to_have_text("6", timeout=25_000)
     assert len(reads) > read
 
 
@@ -1140,8 +1189,8 @@ def test_a_server_started_again_under_an_open_page_keeps_its_rows_until_the_new_
     own = own_shell(ui_shells, ui_shell_options)
     page = times_page(own)
     panel = open_panel(page)
-    waiting = panel.locator(".waiting")
-    expect(waiting).to_contain_text("3 questions in 2 rounds")
+    waiting = panel.locator(".nowasks .nowhead .n")
+    expect(waiting).to_have_text("4")
     held = {"on": True}
     answered = first_reading(page, held)
     # The change's new mark reads the route, which answers as a server just started does.
@@ -1150,12 +1199,12 @@ def test_a_server_started_again_under_an_open_page_keeps_its_rows_until_the_new_
     expect(panel.locator(".foot")).to_contain_text("reading again")
     expect(panel.locator(".stale")).to_have_count(1)
     expect(panel.locator(f'moxi-ui-rail[data-round="{BUSY}"]').first).to_be_visible()
-    expect(waiting).to_contain_text("3 questions in 2 rounds")
+    expect(waiting).to_have_text("4")
     expect(panel.locator('[data-line="reading"]')).to_have_count(0)
     # It reads again by itself, with no event.
     wait_until(page, lambda: len(answered) >= 2, "second read while the server reads")
     held["on"] = False
-    expect(waiting).to_contain_text("4 questions in 3 rounds", timeout=10_000)
+    expect(waiting).to_have_text("5", timeout=10_000)
     expect(panel.locator(".stale")).to_have_count(0)
     expect(panel.locator(".foot")).not_to_contain_text("reading again")
 
@@ -1178,7 +1227,7 @@ def test_the_topics_count_shows_while_the_first_read_of_the_route_still_waits(sh
     ui_page.evaluate("delete window.heldTopics['rounds.rounds']")
     held["on"] = False
     waiting[0].continue_()
-    expect(panel.locator(".waiting")).to_contain_text("3 questions in 2 rounds")
+    expect(panel.locator(".nowasks .nowhead .n")).to_have_text("4")
     expect(line).to_have_count(0)
 
 
@@ -1220,7 +1269,10 @@ def test_the_first_rows_show_under_the_count_and_one_pressed_opens_with_the_boar
     panel = ui_page.locator("#moxi-panel > moxi-rounds-page")
     expect(panel.locator('[data-line="reading"]')).to_have_text("Reading 2 of 3 rounds")
     read = panel.locator("[data-so-far]")
-    expect(read.locator(".waiting")).to_contain_text("3 questions in 2 rounds")
+    expect(read.locator(".nowasks .nowhead .n")).to_have_text("4")
+    # Where each build stands isn't served before the first whole board.
+    expect(read.locator(".nowstuck [data-reading]")).to_have_text("still reading")
+    expect(read.locator(".running [data-reading]")).to_have_text("still reading")
     expect(mark(panel, "docket")).to_have_count(1)
     expect(panel.locator(f'moxi-ui-rail[data-round="{page_kit.SMALL}"]')).to_have_count(0)
     expect(panel.locator(".foot")).to_have_count(0)
@@ -1246,8 +1298,8 @@ def test_a_change_made_while_the_stream_is_down_shows_when_it_is_back(ui_shells,
     page.on("request", lambda request: streams.append(request.url)
             if ROUNDS_STREAM.match(request.url) else None)
     panel = open_panel(page)
-    waiting = panel.locator(".waiting")
-    expect(waiting).to_contain_text("3 questions in 2 rounds")
+    waiting = panel.locator(".nowasks .nowhead .n")
+    expect(waiting).to_have_text("4")
     wait_until(page, lambda: len(streams) >= 1, "stream with rounds' topic")
     # The stream goes down: every reopen is turned away as busy, to be tried in 1 s, and
     # one more topic makes the shell's client close the open stream and reopen it.
@@ -1265,9 +1317,9 @@ def test_a_change_made_while_the_stream_is_down_shows_when_it_is_back(ui_shells,
         return not board.get("behind") and len(board.get("waiting", {}).get("questions", [])) == 4
 
     wait_until(page, gathered, "board with the new question at the server", 30.0)
-    expect(waiting).to_contain_text("3 questions in 2 rounds")
+    expect(waiting).to_have_text("4")
     page.unroute(ROUNDS_STREAM)
-    expect(waiting).to_contain_text("4 questions in 3 rounds", timeout=15_000)
+    expect(waiting).to_have_text("5", timeout=15_000)
 
 
 def test_a_ruling_opens_from_a_cards_newest_rulings_and_offers_its_correction(shell, ui_page):
@@ -1486,7 +1538,12 @@ def test_the_phone_layout_fits_390_px_and_opens_a_sheet(shell, times_page, ui_wi
     page = times_page(shell, viewport={"width": 390, "height": 844})
     ui_width_check(page, module="rounds", width=390)
     panel = open_panel_phone(page)
-    expect(panel.locator(".waiting")).to_contain_text(re.compile(r"\d+ wait on you in \d+ rounds"))
+    # The phone reads the asks with no button, and says where they are answered.
+    asks = panel.locator(".nowasks")
+    expect(asks.locator(".nowhead .n")).to_have_text("4")
+    expect(asks.locator(".nowcard").first).to_be_visible()
+    expect(asks.get_by_role("button", name="Answer")).to_have_count(0)
+    expect(asks).to_contain_text("Answer these at your desk.")
     expect(panel.get_by_role("button", name="Go through in order")).to_have_count(0)
     panel.locator(f'.roundbox[data-box="{BUSY}"] .sheetbtn').click()
     sheet = panel.locator(".sheet")

@@ -136,7 +136,9 @@ def test_a_pick_is_corrected_from_its_receipt(shell, ui_page, ui_press):
     expect(receipt.get_by_role("button", name="That's what I said")).to_have_count(0)
     ui_press(receipt.get_by_role("button", name="Not what I said…"))
     pop.get_by_role("textbox", name="What you said").fill("The short header, not the long one.")
-    ui_press(pop.get_by_role("button", name="Add to answers"))
+    # The correction's own button, in the receipt: once the record is read again after the
+    # send, the question's form shows its own beside it.
+    ui_press(receipt.get_by_role("button", name="Add to answers"))
     correction = tray(panel).locator(".trow").filter(has=ui_page.locator(".top", has_text="Not what I said"))
     expect(correction).to_contain_text("The short header, not the long one.")
     expect(correction).to_contain_text("atlas words and records it")
@@ -197,7 +199,10 @@ def test_a_parked_question_opens_from_the_foot_and_is_unparked(shell, ui_page, u
     # the waiting line counts what rounds reads.
     open_now = open_in_rounds(shell)
     assert "Q4" in open_now
-    expect(panel.locator(".waiting .counts .n").first).to_have_text(str(len(open_now)))
+    # Past five asks the list folds: unfold it, once it shows the fold, to count them all.
+    if len(open_now) > 5:
+        panel.locator('[data-show-all="asks"]').click()
+    expect(panel.locator('.nowasks [data-now^="ask:question:"]')).to_have_count(len(open_now))
     expect(panel.get_by_role("button", name="1 parked question")).to_have_count(0)
 
 
