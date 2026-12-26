@@ -351,3 +351,8 @@ export class Feed<V> {
     this.#onChange();
   }
 }
+
+/** A feed's value while its last read was good, else null. */
+export function goodValue<V>(feed: Feed<V> | null): V | null {
+  return feed === null || feed.loading || feed.failure !== null || feed.gone ? null : feed.value;
+}

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The launcher's new `launch-names` component gives Home the name of each running launch by
+  its session: its comms identity, else its launch name without its date and time. A name
+  typed in the harness still comes first, and the launcher's own rows read as before.
 - A handoff can say what its session was about, in one line under its title: `About this
   session: <a sentence>`. With turns and sessions (interface 22), the launcher reads it
   when the turn that wrote the handoff ends, and sessions keeps it as that session's

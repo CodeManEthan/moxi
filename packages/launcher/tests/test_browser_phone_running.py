@@ -1,9 +1,10 @@
 """Home's Sessions row on the phone, through a gateway-mode test shell reached by
 `PhoneBridge`: the row the phone sees, opened with no click, with the count beside its
-label, each session's where on its second line and no act, time or message; the one
-launcher route the phone reaches, which carries no message text; the row reading that
-route again every 30 s while the page is shown, and when it is shown again; and Home's
-Launches and Queue rows, which show nothing on the phone.
+label, each session's where on its second line and no act, time or message; the names Home
+is given for those sessions, which are the ones the row draws; the one launcher route the
+phone reaches, which carries no message text; Home reading that route again every 30 s
+while the page is shown, and when it is shown again; and Home's Launches and Queue rows,
+which show nothing on the phone.
 
 The shell runs the fake turns in turns' place and reads the real cache and sessions over
 transcripts the tests write; its launches are slot launches whose process is this test's
@@ -42,6 +43,9 @@ ANSWER = "The login form is fixed."
 PASS_MS = 30_000
 #: How often the phone's row reads the route again while it is shown (`running.ts`).
 POLL_MS = 30_000
+#: What reads the route on the phone's Home, each at that same pace: the row, and the
+#: component that gives Home the launches' names (`launch-names.ts`).
+READERS = 2
 
 
 @pytest.fixture(scope="module")
@@ -241,6 +245,13 @@ def _reads(page) -> int:
     return page.evaluate("() => window.__runningReads")
 
 
+def _reach(page, reads: int) -> None:
+    """Wait until the page has made `reads` fetches of the route: a component asked while
+    its last read is still out makes the next once that one is in."""
+    wait_for(lambda: _reads(page) == reads, WAIT_MS / 1000, interval=0.05,
+             what=lambda: f"{reads} reads of the route; made {_reads(page)}")
+
+
 def _seen(page, *, visible: bool) -> None:
     """The document reads as shown or hidden, and says so as a browser does."""
     page.evaluate("""(visible) => {
@@ -250,7 +261,24 @@ def _seen(page, *, visible: bool) -> None:
     }""", visible)
 
 
-def test_on_the_phone_the_row_reads_again_every_30_s_while_shown_and_when_shown_again(
+def test_on_the_phone_home_has_the_names_the_row_draws_and_no_others(gw, phones, seeded):
+    shell, bridge, _ = gw
+    for name in ("planner", "20261201-1614-hd-draft"):
+        seeded(name)
+    page = pair_page(phones(bridge), shell)
+    row = _entry(page).locator("moxi-launcher-running")
+    expect(row.locator("moxi-ui-row")).to_have_count(2)
+
+    def names() -> list[str]:
+        return sorted(row.evaluate("(el) => Object.values(el.facts ?? {}).map((fact) => fact.name)"))
+
+    wait_for(lambda: len(names()) == 2, WAIT_MS / 1000, interval=0.1,
+             what=lambda: f"the names Home was given; last {names()}")
+    drawn = row.locator("moxi-ui-row").evaluate_all("rows => rows.map((one) => one.getAttribute('name'))")
+    assert names() == sorted(drawn) == ["hd-draft", "planner"]
+
+
+def test_on_the_phone_home_reads_again_every_30_s_while_shown_and_when_shown_again(
         gw, phones, seeded):
     shell, bridge, _ = gw
     seeded("planner")
@@ -259,26 +287,26 @@ def test_on_the_phone_the_row_reads_again_every_30_s_while_shown_and_when_shown_
     context.add_init_script(script=_COUNT_READS)
     page = pair_page(context, shell)
     expect(_entry(page).locator(".row .time")).to_have_text("1 running")
-    first = _reads(page)
-    assert first >= 1
+    _reach(page, READERS)
+    first = READERS
 
-    # The timers run as the clock moves on: one read 30 s after the row was placed, none
-    # before. The clock also runs on its own, a little since the row was placed.
+    # The timers run as the clock moves on: one read each 30 s after they were placed, none
+    # before. The clock also runs on its own, a little since then.
     page.clock.fast_forward("00:25")
     assert _reads(page) == first
     page.clock.fast_forward("00:06")
-    assert _reads(page) == first + 1
+    _reach(page, first + READERS)
 
     # Hidden, the page reads nothing however long it waits.
     _seen(page, visible=False)
     page.clock.fast_forward("02:00")
-    assert _reads(page) == first + 1
+    assert _reads(page) == first + READERS
 
     # Shown again, it reads at once, and every 30 s from then on.
     _seen(page, visible=True)
-    assert _reads(page) == first + 2
+    _reach(page, first + 2 * READERS)
     page.clock.fast_forward("00:30")
-    assert _reads(page) == first + 3
+    _reach(page, first + 3 * READERS)
 
 
 def test_the_phone_shows_no_launches_row_and_never_asks_for_the_launch_log(gw, phones, seeded):

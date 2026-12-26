@@ -12,7 +12,7 @@ import type { ApiResult } from "/m/ui/client.js";
 
 import { parseAgents } from "./agents-model.ts";
 import type { Agents } from "./agents-model.ts";
-import { failureWhy, Feed } from "./feed.ts";
+import { failureWhy, Feed, goodValue } from "./feed.ts";
 import type { Last } from "./fill-model.ts";
 import { parseLast } from "./fill-model.ts";
 import { nameUp, upOnly } from "./facts-model.ts";
@@ -34,11 +34,6 @@ export interface Shell {
   read(path: string): Promise<ApiResult>;
   subscribe(topic: string, fn: (data: unknown) => void): () => void;
   every(ms: number, fn: () => void): () => void;
-}
-
-/** A feed's value while its last read was good, else null. */
-function good<V>(feed: Feed<V> | null): V | null {
-  return feed === null || feed.loading || feed.failure !== null || feed.gone ? null : feed.value;
 }
 
 /** The reads of the opened project, and the key they are for. */
@@ -113,11 +108,11 @@ export class FactsReads {
   /** Each route's last good value; the opened project's reads only while they are its. */
   reads(): Reads {
     return {
-      running: upOnly(good(this.#running)),
-      presets: upOnly(good(this.#presets)),
-      last: upOnly(good(this.#opened?.last ?? null)),
-      name: nameUp(good(this.#opened?.name ?? null)),
-      agents: good(this.#opened?.agents ?? null),
+      running: upOnly(goodValue(this.#running)),
+      presets: upOnly(goodValue(this.#presets)),
+      last: upOnly(goodValue(this.#opened?.last ?? null)),
+      name: nameUp(goodValue(this.#opened?.name ?? null)),
+      agents: goodValue(this.#opened?.agents ?? null),
     };
   }
 

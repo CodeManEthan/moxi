@@ -16,7 +16,7 @@
 //
 // Home may hand the row facts about sessions, by each session's claim
 // (`<harness>/<session id>`): a name typed in the harness, which wins over the launcher's
-// own, and whether the session is in a turn, `working` or `idle`, drawn as a mark on a
+// own (`launch-names-model.ts` gives that one to Home too), and whether the session is in a turn, `working` or `idle`, drawn as a mark on a
 // session with no state of the launcher's own and counted on the line.
 //
 // Every string here goes into the page as text.
@@ -109,7 +109,7 @@ export type Case = "ordinary" | "covered" | "uncovered";
 
 /** What Home hands the row about one session, from other modules' facts. */
 export interface SessionFact {
-  /** A name typed for the session in its harness. */
+  /** A name typed for the session in its harness, else the launcher's own. */
   name?: string;
   mark?: "working" | "idle";
   /** The state's word. */
@@ -273,6 +273,11 @@ export function readHanded(value: unknown): Facts {
   return facts;
 }
 
+/** Whether the launcher has learned `entry`'s session, so that its claim names one. */
+export function knowsSession(entry: RunningEntry): boolean {
+  return entry.session_id !== null && entry.session_id !== "" && entry.harness !== "";
+}
+
 /**
  * The session a running launch names, as the contract spells a claim: `<harness>/<session
  * id>`, the harness as Moxi names it and the id the harness wrote. A launch whose session
@@ -280,15 +285,13 @@ export function readHanded(value: unknown): Facts {
  * module's claim.
  */
 export function claimOf(entry: RunningEntry): string {
-  return entry.session_id !== null && entry.session_id !== "" && entry.harness !== ""
-    ? `${entry.harness}/${entry.session_id}` : `request/${entry.request_id}`;
+  return knowsSession(entry) ? `${entry.harness}/${entry.session_id}` : `request/${entry.request_id}`;
 }
 
 /** The fact Home handed for `entry`'s session, by its claim; none for a launch whose
  * session the launcher hasn't learned. */
 export function factFor(entry: RunningEntry, facts: Facts): SessionFact | undefined {
-  if (entry.session_id === null || entry.session_id === "" || entry.harness === "") return undefined;
-  return facts[claimOf(entry)];
+  return knowsSession(entry) ? facts[claimOf(entry)] : undefined;
 }
 
 /** `at` as the time of day in the shown zone and clock; "" when it is no time. */
@@ -395,23 +398,30 @@ function isFolderAndTime(naming: Naming): boolean {
   return /^\d{2}:\d{2}$/.test(name.slice(folder.length + 1));
 }
 
-/** What a launch is called on Home: its comms identity; else its launch name without the
- * date and time it leads with; else, when that leaves nothing or the launch has no name of
- * its own, its folder and the time it started in the shown zone and clock
- * (`moxi · 04:13 PM`). */
-export function shownName(naming: Naming, times: Times): string {
+/** The name a launch has of its own: its comms identity; else its launch name without the
+ * date and time it leads with; "" when that leaves nothing or it was given no name. */
+export function ownName(naming: Naming): string {
   if (naming.identity) return naming.identity;
-  const named = isFolderAndTime(naming) ? "" : withoutStamp(naming.name);
+  return isFolderAndTime(naming) ? "" : withoutStamp(naming.name);
+}
+
+/** What a launch is called on Home: its `ownName`; else its folder and the time it started
+ * in the shown zone and clock (`moxi · 04:13 PM`). */
+export function shownName(naming: Naming, times: Times): string {
+  const named = ownName(naming);
   if (named !== "") return named;
   return [naming.folder, clock(naming.started_at, times)].filter(Boolean).join(" · ") || naming.name;
 }
 
-/** What a running session is called on its row: the name typed for it in its harness,
- * when a fact gives one; else `shownName`. */
+/** What names a running launch. */
+export function namingOf(entry: RunningEntry): Naming {
+  return { name: entry.name, identity: entry.identity, folder: entry.where.folder, started_at: entry.started_at };
+}
+
+/** What a running session is called on its row: the name a fact gives, one typed for it in
+ * its harness before the launcher's own (`launch-names-model.ts`); else `shownName`. */
 export function sessionName(entry: RunningEntry, times: Times, fact?: SessionFact): string {
-  if (fact?.name !== undefined) return fact.name;
-  return shownName({ name: entry.name, identity: entry.identity, folder: entry.where.folder,
-                     started_at: entry.started_at }, times);
+  return fact?.name ?? shownName(namingOf(entry), times);
 }
 
 /** The last segment of a folder's path, either separator; "" for none. */

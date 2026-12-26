@@ -4803,12 +4803,13 @@ dry run says each tell comms doesn't already hold.
 
 With the UI shell installed (`moxi install launcher --with ui`), the launcher works on the
 shell's Home and has no page of its own: the band shows no Launcher entry. It gives the
-shell ten pieces: the box on Home that starts a session, the tool boxes on Home's desk,
+shell eleven pieces: the box on Home that starts a session, the tool boxes on Home's desk,
 the phone's Sessions row, the Queue row, the Launches section last on Home, the Agents row
 on Home's desk, a launched session's state, red when it
 needs a look, a block under the launcher's Components on the Modules page listing each
 running launched session with its state, a block there listing the run queue's jobs with
-their state (see "The run queue"), and its facts on the Projects page.
+their state (see "The run queue"), its facts on the Projects page, and the names of its
+running launches, which it gives Home (see "The names it gives Home").
 
 - **Launch** from Home's box (below): the place, a seat or a project preset, the harness
   and model chip, `Options` with every other row of the catalog, and a preview with every
@@ -5183,13 +5184,33 @@ row contract") also carries `items` and `figures`:
 **Facts from other modules.** The row reads only the launcher's own routes; what other
 modules know of a session reaches it as facts Home hands it (the `facts` property), looked
 up by the session's claim, `<harness>/<session id>`. A launch whose session id the
-launcher hasn't learned yet gets none. A fact's `name`, a name typed for the session in
-its harness, wins over the launcher's own on the row and in the session's item; the item's
+launcher hasn't learned yet gets none. A fact's `name` is shown on the row and in the
+session's item: a name typed for the session in its harness, else the launcher's own, which
+Home hands back (below); the item's
 `key` stays the request id. A fact's `mark`, `working` or `idle`, is drawn as ui's
 `<moxi-ui-mark>` beside the harness mark, only on a session with no state of the
 launcher's own, so a session that waits, is kept warm or has gone cold keeps its own. The
 line counts the sessions a fact says are working: `3 running · 2 working`. With no facts
 the row draws what it draws without them.
+
+**The names it gives Home.** The `launch-names` component (`home_as: "facts"`, `about:
+"session"`, `order` 50) tells Home what each running launch is called, so that another
+module's row can name a launched session. It draws nothing. It sends what ui's
+`docs/home.md` asks of a facts component, a `moxi-home-facts` event: one fact for each
+running launch, keyed by its session's claim, with `name` its comms identity, else its
+launch name without the date and time it leads with, as the launcher's own rows name it:
+
+```json
+{"facts": [{"key": "claude/<session id>", "name": "hd-draft"}]}
+```
+
+A launch gives none when it has no name of its own (its rows show its folder and start
+time), when the launcher hasn't learned its session id, or when another running launch
+holds the same session. sessions gives the name typed in the harness at `order` 30, so that
+name wins. The component reads only `/api/running`: when it is placed, on the `running`
+topic and every 30 seconds, and nothing while the page is hidden. A read that fails or is
+refused, or an answer in `state` `error`, reports null. The phone, which has no stream,
+gets the same facts from the same route.
 
 The count and the names come from the launch log and are never more than a few seconds
 behind it. The cache, the latest message and what a session waits on are read by the page
