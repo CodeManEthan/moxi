@@ -129,6 +129,22 @@ INTERRUPT_WITH_HELD = ("--interrupt asks for the message to go into a running tu
                        "can't both hold; nothing was sent. Drop one of them.")
 
 
+#: A recipient a send that asked to steer can't steer, by the reason the daemon's
+#: `session` answer gave (`steers_not`). It says only what is certain: this message
+#: waits for the turn's end where the recipient is in one. `{harness}` is ` on <the
+#: harness's name>`, or nothing where the binding's kind names no harness.
+STEER_NOTES = {
+    "director": "NOTE: only its lead can steer {name}; if it is in a turn, this waits "
+                "until the turn ends.",
+    "nobody": "NOTE: {name} takes no message mid-turn from another agent; if it is in a "
+              "turn, this waits until the turn ends.",
+    "harness": "NOTE: {name}'s session{harness} takes no message mid-turn; if it is in a "
+               "turn, this waits until the turn ends.",
+}
+#: Added to a `STEER_NOTES` line when the sender set an expiry on this message.
+STEER_EXPIRES = " It expires in {span}, whether or not that turn has ended."
+
+
 # --------------------------------------------------------------------------- the person mark
 
 #: `args.person` for the terminal's `send` and `reply`: run the person test
@@ -225,6 +241,12 @@ class Recipient:
     delivery: str
     cold_at: int | None = None
     reason: str | None = None
+    #: On a send that asked to steer: True where the daemon said the recipient's setting
+    #: lets this sender in and its session takes messages mid-turn, and the message is
+    #: delivered now (`live` or `unchecked`); False where the send said it can't
+    #: (`STEER_NOTES`). It is no receipt: the recipient's adapter decides when the
+    #: message comes. None in every other case, and on every send that didn't ask.
+    steers: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -1325,7 +1347,8 @@ def _say_unchecked(ctx: Context, plan) -> None:
 
 def _say_notes(ctx: Context, plan) -> None:
     """Every NOTE a send prints, from its plan: one per recipient not bound, the `--held`
-    NOTE per bound recipient, then the checks' own, then the words NOTE
+    NOTE per bound recipient, then one per recipient a send that asked to steer can't
+    steer (`STEER_NOTES`), in line zero's order, then the checks' own, then the words NOTE
     (`WORDS_NOTE`). The post and `--check` both print
     them through here, so a check says what the send would; each was planned by
     `_send_checks` before anything was posted."""
@@ -1352,6 +1375,9 @@ def _say_notes(ctx: Context, plan) -> None:
                 ctx.note(_handed_note(plan, qualified))
             elif qualified in plan.waiting:
                 ctx.note(_waiting_note(qualified, plan.waiting[qualified], ctx))
+    for qualified in dict.fromkeys(plan.resolved):
+        if qualified in plan.steer_notes:
+            ctx.note(plan.steer_notes[qualified])
     for note in plan.notes + plan.ask_notes:
         ctx.note(note)
     if plan.words_note is not None:
@@ -1508,6 +1534,11 @@ class SendPlan:
     #: The NOTE a send that carries the operator's words gets when they won't count as
     #: theirs (`WORDS_NOTE`), set once the body is composed; None when there is none.
     words_note: str | None = None
+    #: On a send that asked to steer: each bound recipient's `steers`, as the daemon's
+    #: `session` answer gave it (None where it gave none), and the `STEER_NOTES` line of
+    #: each the send says it can't steer.
+    steers: dict = field(default_factory=dict)
+    steer_notes: dict = field(default_factory=dict)
 
 
 def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, project,
@@ -1596,6 +1627,10 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
     if interrupt_typed and getattr(args, "held", False):
         _refuse(ctx, "interrupt-with-held", INTERRUPT_WITH_HELD)
         return _USAGE, None
+    # The wish to steer: `--interrupt`, or the connector's `steer`. It is worked out
+    # here, before the daemon is asked, so the `session` read can carry the question.
+    steer = bool(getattr(args, "steer", False))
+    wish = interrupt_typed or steer
     expires = getattr(args, "expires", None)
     if expires is None:
         expires_in = config.load(env=ctx.env).delivery.expiry_seconds
@@ -1642,6 +1677,8 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
     check_asks = ((reply_to is None or noting) and not getattr(args, "new", False)
                   and not exempt)
     nominated, ask_notes = [], []
+    question, words_known = (_steer_question(args, ctx, sender, operator=operator_id
+                                             is not None) if wish else (None, True))
     try:
         resolved, deferred = [], []
         for tag in tags:
@@ -1694,7 +1731,9 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
                 # from it is never later than the read's last turn plus its lifetime.
                 t_ask[r["qualified"]] = ctx.clock()
                 if r["bound"]:
-                    targets.append(cache.session_target(client, r["qualified"]))
+                    targets.append(cache.session_target(
+                        client, r["qualified"],
+                        steer=None if r["qualified"] == OPERATOR else question))
         if claim_answer is not None:
             checked = _claim_token(ctx, sender, claim_answer)
             if isinstance(checked, int):
@@ -1798,8 +1837,7 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
     # `[interrupt]` likewise: the operator has no session to steer. The connector's
     # `steer` asks for it too, and its sender typed no interrupt, so only the typed flag
     # is noted.
-    steer = bool(getattr(args, "steer", False))
-    interrupt = (interrupt_typed or steer) and any(q != OPERATOR for q in resolved)
+    interrupt = wish and any(q != OPERATOR for q in resolved)
     if interrupt_typed and OPERATOR in resolved:
         notes.append(INTERRUPT_IGNORED_OPERATOR_TOOL if _tool(ctx)
                      else INTERRUPT_IGNORED_OPERATOR)
@@ -1827,13 +1865,19 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
     handed = frozenset(t.label for t in targets if t.asks)
     several = frozenset() if flagged else _several_open(
         [t for t in targets if t.asks and t.label not in {h.target for h in held}])
+    steers = ({t.label: t.steers for t in targets if t.label != OPERATOR}
+              if interrupt else {})
+    steer_notes = (_steer_notes(ctx, targets, cold=cold, words_known=words_known,
+                                expires_in=None if expires is None else expires_in)
+                   if interrupt else {})
     plan = SendPlan(resolved=resolved, deferred=deferred, tiers=tiers, held=held,
                     audience=audience, posture=posture, flagged=flagged,
                     cold_at=cold_at, marks=marks, sent_lines=sent_lines,
                     notes=notes, ask_notes=ask_notes, waiting=waiting,
                     interrupt=interrupt, expires_in=expires_in,
                     unchecked=unchecked, cold=cold,
-                    handed=handed, several=several)
+                    handed=handed, several=several, steers=steers,
+                    steer_notes=steer_notes)
 
     # ---- 7. the questions -------------------------------------------------------------
     code = _question_checks(args, ctx, plan, sender=sender, exempt=exempt, typed=typed,
@@ -1841,6 +1885,72 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
     if code is not None:
         return code, None
     return None, plan
+
+
+# --------------------------------------------------------------------------- steering
+
+def _steer_question(args, ctx: Context, sender, *, operator: bool) -> tuple:
+    """`(question, words_known)`: what a send that asks to steer adds to each bound
+    recipient's `session` read (`{"sender", "operator", "words"}`), and whether its
+    `words` could be told. `words` is True only when the sender is one of the
+    connector's names, carries the operator's words, and they will count
+    (`words_rights.connector_words_count`); a name in `[words] from` relays words but is
+    none of those. A config or a binding history that can't be read leaves it False and
+    `words_known` False."""
+    name = OPERATOR if operator else getattr(sender, "qualified", None)
+    question = {"sender": name, "operator": operator, "words": False}
+    said = getattr(args, "words", None)
+    if operator or said is None:
+        return question, True
+    from . import words_rights
+    from .store.books import stamp
+
+    try:
+        names = tuple(config.load(env=ctx.env).connector.names)
+        if name not in names:
+            return question, True
+        carried = words.validate(list(said), getattr(args, "asked", None))
+        tier = words_rights.tier_at(name, stamp(ctx.clock()))
+    except (config.ConfigError, DaemonError, words.WordsRefused) as exc:
+        log.info("whether the words count was not told: %s", type(exc).__name__)
+        return question, False
+    question["words"] = words_rights.connector_words_count(name, tier, carried, names)
+    return question, True
+
+
+def _steer_notes(ctx: Context, targets, *, cold: dict, words_known: bool,
+                 expires_in: int | None) -> dict:
+    """The `STEER_NOTES` line of each bound recipient the daemon's `session` answer says
+    this message can't steer (`steers` false), by its reason. None for the operator, a
+    recipient whose cache read holds the message (its `held:` line says when it reads
+    it), or, where whether the words count couldn't be told, a reason that is the
+    setting's. `expires_in` is the expiry the sender set on this message, in seconds;
+    None adds nothing."""
+    out = {}
+    for t in targets:
+        if t.label == OPERATOR or t.steers is not False or t.label in cold:
+            continue
+        if t.steers_not != "harness" and not words_known:
+            continue
+        harness = _harness_named(t.adapter) if t.steers_not == "harness" else None
+        note = STEER_NOTES[t.steers_not].format(
+            name=t.label, harness=f" on {harness}" if harness else "")
+        if expires_in is not None:
+            note += STEER_EXPIRES.format(span=cache.spoken_span(expires_in))
+        out[t.label] = note
+    return out
+
+
+def _harness_named(adapter: str | None) -> str | None:
+    """The name a person knows the harness of a binding of kind `adapter` by
+    (`moxi.harnesses.display_name`), or None for a kind that names no harness."""
+    from moxi import harnesses
+
+    from . import kinds
+
+    kind = kinds.load().get(adapter) if adapter else None
+    harness = getattr(kind, "harness", None)
+    return harnesses.display_name(harness) if harness else None
 
 
 # --------------------------------------------------------------------------- questions
@@ -3211,8 +3321,20 @@ def _recipients(plan, ctx) -> tuple:
             delivery, reason = DELIVERY_LIVE, None
         at = cold_at.get(qualified)
         at = None if at is None or at == machine_line.COLD_AT_LIVE else int(at)
-        out.append(Recipient(qualified, delivery, at, reason))
+        out.append(Recipient(qualified, delivery, at, reason,
+                             steers=_steers(plan, qualified, delivery)))
     return tuple(out)
+
+
+def _steers(plan, qualified: str, delivery: str) -> bool | None:
+    """`Recipient.steers`: False where the send said this one can't be steered, True
+    where the daemon said it can and the message is delivered now, else None."""
+    if qualified in plan.steer_notes:
+        return False
+    if (plan.steers.get(qualified) is True
+            and delivery in (DELIVERY_LIVE, DELIVERY_UNCHECKED)):
+        return True
+    return None
 
 
 # --------------------------------------------------------------------------- delete

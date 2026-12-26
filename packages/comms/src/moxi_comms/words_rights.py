@@ -4,7 +4,8 @@ What a words line is worth depends on who sent the message: one of the connector
 (`[connector] identity` and `identities`) or a name in `[words] from`, verified and bound
 as a standing identity when it sent it, or the operator. `api.operator_words` answers that
 for a message id. A session's adapter asks the same test of a message it holds
-(`from_connector`), before it lets one into a running turn.
+(`from_connector`), before it lets one into a running turn, and a send that asks to steer
+asks it of its own words before it posts (`connector_words_count`).
 """
 
 from __future__ import annotations
@@ -91,6 +92,15 @@ def refusal(name: str, tier: str, attribution: str, text: str, words,
     return f"it doesn't end in a {words_mod.SIGIL} line."
 
 
+def connector_words_count(name: str, tier: str, said, senders) -> bool:
+    """Whether the operator's words `said` (a parsed words line, as `words.validate`
+    gives it), carried by `name` bound at `tier`, will count as theirs from one of the
+    connector's names `senders`: the test `from_connector` makes of a delivered message,
+    asked by a send before it posts. A name in `[words] from` is none of `senders`."""
+    return (said is not None and name in senders
+            and refusal(name, tier, VERIFIED, "", said, tuple(senders)) is None)
+
+
 def from_connector(payload: dict) -> bool:
     """Whether a delivered `payload` carries the operator's exact words from one of the
     connector's names: the test of `api.operator_words`, less the names in
@@ -117,6 +127,7 @@ def from_connector(payload: dict) -> bool:
 __all__ = [
     # keep-sorted start
     "SESSION_TIERS",
+    "connector_words_count",
     "from_connector",
     "refusal",
     "sent_tier",

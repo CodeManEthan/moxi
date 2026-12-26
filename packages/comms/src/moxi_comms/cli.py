@@ -154,6 +154,11 @@ wakes it for this message alone. It holds a warm recipient too. It reads the rec
 caches like any send and is accepted for every recipient; to the operator it is ignored,
 with a NOTE.
 
+`--interrupt` asks the daemon, in the same `session` read, whether each bound recipient's
+session would take this sender's message mid-turn, by what its adapter told. A recipient
+it answers no for gets a NOTE that the message waits until the turn ends; the message is
+posted all the same, exit 0. Where the adapter told nothing, nothing is said.
+
 Length is the verb's business too. The record seam declares `max_content_length`, the
 one cap on one message; the verb checks it before any credential is resolved, and a
 message over it is refused with nothing posted. Comms does not split a message.
@@ -1617,7 +1622,9 @@ NO_CAP_HELP = ("on an open thread you opened: no reply limit (it still closes af
 
 INTERRUPT_HELP = ("go into the recipient's running turn where its harness can take it "
                   "there, instead of waiting for the turn to end. A recipient whose cache "
-                  "is cold still gets it at its next release point. Not with --held")
+                  "is cold still gets it at its next release point. The recipient's "
+                  "setup decides who may, and the send says when this one can't. Not "
+                  "with --held")
 EXPIRES_HELP = ("drop the message undelivered if it still waits after this long: a whole "
                 "number with s, m, h or d (30m, 6h, 3d), or never. The default is the "
                 "config's [delivery] expiry (24h). The sender is not told")

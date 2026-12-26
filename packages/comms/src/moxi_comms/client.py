@@ -95,7 +95,8 @@ ORDERED = ("activity", "turn_ended", "ready", "look", "relook", "injected")
 BUSY_RETRY = 0.5
 
 #: The session reports a `bind` carries, as an adapter's `report` names them.
-REPORT_FIELDS = ("session_id", "cache_source", "turned", "new_session", "agent_model")
+REPORT_FIELDS = ("session_id", "cache_source", "turned", "new_session", "takes_steer",
+                 "agent_model")
 
 
 def _error(exc: ipc.RpcError, cls=DaemonError) -> DaemonError:
@@ -249,7 +250,8 @@ class DaemonClient:
     def bind(self, *, name=None, scope=None, global_=False, project=None,
              adapter="claude-shim", session_id=None, projects_root=None,
              turned=None, report=None, endpoint=None, claim=None,
-             work_dir=None, launch=None, asks: bool = False) -> dict:
+             work_dir=None, launch=None, asks: bool = False, steering=None,
+             takes_steer=None) -> dict:
         """`bind`: the result's `identity`, `token` and `high`.
 
         `session_id`, `projects_root` and `turned` are the claude-shim's: which live
@@ -266,9 +268,19 @@ class DaemonClient:
         that can't read the launcher's stamp.
         `asks` True is the bind of a session that asks the daemon before each text it
         puts into its terminal (`hand_next`, `hand_report`); it goes only when True, so
-        every other bind is the same frame it always was."""
+        every other bind is the same frame it always was.
+        `steering` is who may steer the session, as the adapter holds it (`steering`,
+        below): it goes whole whenever it is given, a launch with no setting's included,
+        and None sends nothing (the connector's binding, a module's own). `takes_steer`
+        is a Claude adapter's word, beside `endpoint`, on whether its found session takes
+        a message mid-turn; None sends nothing. A hosted adapter sends the same in its
+        `report`."""
         params = {key: value for key, value in dict(report or {}).items()
                   if key in REPORT_FIELDS}
+        if steering is not None:
+            params["steering"] = dict(steering)
+        if takes_steer is not None:
+            params["takes_steer"] = bool(takes_steer)
         if session_id:
             params["session_id"] = session_id
         if projects_root:
@@ -352,6 +364,18 @@ class DaemonClient:
                 return None
             raise
         return {k: answer.get(k) for k in ATTRIBUTED_FIELDS}
+
+
+def steering(steered_by: str | None, lead: str | None, directors=(),
+             policy_directors=()) -> dict:
+    """The `steering` field a bind carries: the launch's setting (`directors.STEERED_BY`,
+    None for a launch that set none, which any sender steers), its lead, and its
+    directors and the part of them only the box's `[policy] directors` gave, each name
+    qualified as the adapter holds it. One field, so that it is told whole or not at
+    all."""
+    return {"steered_by": steered_by or None, "lead": lead or None,
+            "directors": list(directors or ()),
+            "policy_directors": list(policy_directors or ())}
 
 
 #: The fields `attributed_message` hands back for a message the record holds.

@@ -10,6 +10,7 @@ waits for the turn's end, arrives once and carries no `[interrupt]`.
 from __future__ import annotations
 
 import os
+import sys
 import time
 from types import SimpleNamespace
 
@@ -269,7 +270,10 @@ def test_a_message_that_may_not_steer_is_judged_once(rig, launched, harness, mon
     real = directors.may_steer
 
     def counted(author, *args, **kw):
-        judged.append(author["name"])
+        # The adapter's judgments only: the daemon asks the same rule to answer the
+        # sender (`session`'s `steers`), which is no judgment of the message.
+        if sys._getframe(1).f_globals.get("__name__") != "moxi_comms.daemon":
+            judged.append(author["name"])
         return real(author, *args, **kw)
 
     monkeypatch.setattr(directors, "may_steer", counted)

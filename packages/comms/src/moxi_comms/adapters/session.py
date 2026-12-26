@@ -715,7 +715,9 @@ def steering_line(steered_by, directors, policy=(), *, lead: str | None = None,
                                            provisioned(policy), lead=lead)
     if steers is False:
         return f"{said}; takes no message mid-turn"
-    return f"{said}; read at the next turn" if headless else said
+    if headless_mod.reads_steer_at_next_turn(headless=headless):
+        return f"{said}; read at the next turn"
+    return said
 
 
 def _claude_comms(env=None, *, find_script=None, which=shutil.which):

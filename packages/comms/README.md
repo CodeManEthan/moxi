@@ -82,6 +82,14 @@ with the value and the names it comes to. The setting holds for the session, `/c
 included; a later launch, a resume too, says it again. A launch without `--steered-by` lets
 every sender steer.
 
+The session's adapter tells comms its setting, so a send with `--interrupt` prints a
+`NOTE:` for each recipient whose setting keeps the sender out, or whose session takes no
+message mid-turn: `NOTE: only its lead can steer builder; if it is in a turn, this waits
+until the turn ends.` The message is sent all the same. `moxi comms agents` ends such a
+name's row with `, steered by director` (or the setting's other value), and `--seats` adds
+the lead's name and says `interrupt delivers at idle` for a session that takes no message
+mid-turn. A session whose adapter tells nothing is told nothing about.
+
 Where a session takes no message mid-turn, every message waits for the turn's end, and the
 setting is kept, stamped into the session's environment and printed, with `takes no
 message mid-turn` on its line. That is so for OpenCode, for a tool in your own terminal
@@ -289,7 +297,7 @@ mark, and that read clears the message's wait.
 | `moxi comms reply <message-id> "text"` | answer a message |
 | `moxi comms send ... --ask "<sentence>" [--asks REF,...] [--see PTR ...] [--on ROUND\|PROJECT]` | put questions to the user that a module keeps, with references for the new ones (also on `reply`) |
 | `moxi comms remove <message-id>` | take back a message you sent from whoever hasn't had it yet |
-| `moxi comms agents` | who you can message (`--seats`: bindings and waiting mail; `--json`: one row per address, as comms' browser panel lists them) |
+| `moxi comms agents` | who you can message, and who may steer each where its adapter told (`--seats`: bindings and waiting mail; `--json`: one row per address, as comms' browser panel lists them) |
 | `moxi comms history <name>` | an identity's record |
 | `moxi comms help [term]` | explain a comms word |
 | `moxi comms whois <name>` | the card an identity wrote about itself |
@@ -441,7 +449,7 @@ whoever opened it), after an hour with no message, or on a `--posture none` repl
 that, start a new send. A send as the operator needs no `--posture`. Other useful flags:
 `--held` (hold the message until the recipient's next turn, or until its session starts,
 is cleared or is compacted), `--interrupt` (go into the recipient's running turn where
-its harness can take it there), `--expires 30m|6h|3d|never` (drop the message if it
+its harness can take it there; a `NOTE:` says when one can't), `--expires 30m|6h|3d|never` (drop the message if it
 hasn't reached the recipient by then; the default is `[delivery] expiry`, 24 hours),
 `--new-name` (the recipient has not started yet), and
 `--check`, on `moxi comms send` and `moxi comms reply` (run every check the send makes before
@@ -1314,8 +1322,10 @@ there, as `--interrupt` mail does: its first line carries `[interrupt]`, the cha
 text with it, whole. Everything else a chat writes, `send_and_wait` included, waits until
 the turn ends. `[connector] steer_words` (on by default, read at each send) turns this
 off, and `send`'s optional `steer: false` makes one message wait; `steer: true` changes
-nothing. A message to you alone goes as an ordinary one, and nothing the chat is told
-about the send speaks of steering.
+nothing. A message to you alone goes as an ordinary one. For a message that asked to go in
+mid-turn, the answer carries the same `NOTE:` as `--interrupt` for each recipient that
+won't take it there, and `steers` on a recipient comms could tell about; a message that
+didn't ask, `send_and_wait`'s included, is answered as any other.
 
 A shell can change quotes and characters on the way, so `moxi comms send` and `moxi
 comms reply` take the words only from a message file, never from the command line. The

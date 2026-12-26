@@ -208,6 +208,9 @@ anything the text says. The lead of a launch that names none is proven the way a
 the claim socket of the session that ran the launch answers only a process inside that
 session, so a name set in the environment makes nobody the lead. A lead has the same limit
 as a declared director: once its session has ended, another session can bind the name.
+The adapter tells the daemon its setting, and the daemon tells a sender whose
+`--interrupt` won't steer a recipient; that answer is information for the sender, never a
+check: the adapter decides, and a sender told it would steer has no promise.
 
 **Policy directors and the provisioning guard.** `[policy] directors` (by default the
 plain name `fleet-lead`) directs every comms session on the box that doesn't opt out

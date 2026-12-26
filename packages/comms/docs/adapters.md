@@ -278,6 +278,14 @@ steer loses its interrupt mark in the queue: it is delivered at the turn's end w
 rest, in order, once, and its frame line has no `[interrupt]`. The adapter's log says so in
 one line. A launch with no `--steered-by` asks nothing.
 
+The adapter also tells the daemon that setting on `bind` (`steering`), and, once it has
+found its session, whether the session takes a message mid-turn (`takes_steer`, in its
+session report, or beside `endpoint` for Claude Code). The daemon answers a sender's
+`--interrupt` by `directors.may_steer` from what was told, so the sender learns which
+recipient its message won't steer; the adapter never relies on that answer and still
+decides itself. An adapter built outside comms that tells neither leaves its senders told
+nothing: the daemon guesses nothing from an adapter's kind.
+
 ## Adding a harness
 
 A harness is a port on the base, in a kind of its own, plus the cache clock for that
@@ -622,8 +630,9 @@ the bind.
 host posts it into the idle session and reports the turn that took it. The digest is
 handled when that turn answers and handed again on an error, abort, refusal or loss.
 Mail that arrives while a turn runs waits for its end. The OpenCode host offers no
-steer, so `--interrupt` mail waits too; `moxi comms agents --seats` says `interrupt
-delivers at idle` on the name's row. A launch keeps its `--steered-by`, or its row's
+steer, so `--interrupt` mail waits too; its adapter tells the daemon so, a sender's
+`--interrupt` prints a `NOTE:` that it waits, and `moxi comms agents --seats` says
+`interrupt delivers at idle` on the name's row. A launch keeps its `--steered-by`, or its row's
 `steered_by`, all the same, and its printout says `takes no message mid-turn`.
 
 **Your configuration.** The session loads your own OpenCode setup, as it does when you

@@ -787,7 +787,7 @@ def test_a_new_thread_after_no_record(rig, codex_wrapper):
         "new_session": True, "cache_source": adapter.cache_source()}
     assert [report for register, report in adapter.reports if not register][0] == {
         "session_id": adapter.thread_id, "turned": False,
-        "cache_source": adapter.cache_source()}
+        "cache_source": adapter.cache_source(), "takes_steer": True}
     assert wait_until(lambda: binding(rig).session_id == adapter.thread_id)
     assert binding(rig).turned is False
 

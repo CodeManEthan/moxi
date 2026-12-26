@@ -90,8 +90,9 @@ def descriptions(expiry: str = "24h", *, taught: bool = False) -> dict[str, str]
             "Send a message to agents or the operator by name. posture says what you "
             "want back: none (no reply), optional, once (one answer), or open (a "
             "back-and-forth). It waits in each recipient's inbox until they are idle. "
-            "Set interrupt to reach a busy recipient between its tool calls (on OpenCode "
-                f"it still waits for idle). {expires} Set new when a recipient owes you a "  # noqa: MX7 -- expires is a sentence
+            "Set interrupt to reach a busy recipient between its tool calls where its "
+            "setup and harness allow; a NOTE says when not. "
+                f"{expires} Set new when a recipient owes you a "  # noqa: MX7 -- expires is a sentence
             "reply and this is something else. Set new_name to message a name that "
             f"hasn't started yet.{relay}{teach}"),
         "reply": (
@@ -202,12 +203,17 @@ def _object(properties: dict) -> dict:
     return {"type": "object", "properties": properties, "required": list(properties)}
 
 
+#: One recipient of a send or a reply. `steers` is there only on a message that asked
+#: to steer, where the send could say (`sending.Recipient.steers`).
+_RECIPIENT = _object({
+    "name": _STR, "delivery": {"type": "string", "enum": list(sending.DELIVERIES)},
+    "reason": _NULL_STR})
+_RECIPIENT["properties"]["steers"] = {"type": "boolean"}
+
 _SENT = _object({
     "outcome": {"type": "string", "enum": [sending.OUTCOME_SENT, sending.OUTCOME_UNKNOWN]},
     "message_id": _NULL_STR,
-    "recipients": {"type": "array", "items": _object({
-        "name": _STR, "delivery": {"type": "string", "enum": list(sending.DELIVERIES)},
-        "reason": _NULL_STR})},
+    "recipients": {"type": "array", "items": _RECIPIENT},
     "expires_at": {"type": ["integer", "null"]},
     "interrupt": {"type": "boolean"},
     "notes": _STRS,
@@ -257,12 +263,19 @@ def _send_result(daemon, result: sending.SendResult, *, interrupt: bool) -> Call
     return _result(text, {
         "outcome": result.outcome,
         "message_id": result.message_id,
-        "recipients": [{"name": r.qualified, "delivery": r.delivery, "reason": r.reason}
-                       for r in result.recipients],
+        "recipients": [recipient_value(r) for r in result.recipients],
         "expires_at": expires_at,
         "interrupt": marked,
         "notes": list(result.notes),
     })
+
+
+def recipient_value(r: sending.Recipient) -> dict:
+    """One recipient as a send's answer gives it: `steers` only where it isn't None."""
+    value = {"name": r.qualified, "delivery": r.delivery, "reason": r.reason}
+    if r.steers is not None:
+        value["steers"] = r.steers
+    return value
 
 
 def _marks(daemon, message_id: str, *, interrupt: bool) -> tuple:

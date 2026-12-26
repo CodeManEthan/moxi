@@ -9,8 +9,9 @@ assert authority over its reader than it can assert a routing tag it is entitled
 for the same reason: tags are spoofable, names are cooperative labels, and nothing builds
 authorization on tag contents.
 
-It is INVISIBLE ON THE WIRE. No record, payload, daemon or protocol change: two things
-exist and nothing else does.
+It is INVISIBLE IN THE RECORD. No record or payload carries it, and the daemon renders
+nothing by it: two things exist and nothing else does (the adapter's `bind` tells the
+daemon the setting below only so a sender can be told, see **Who may steer**).
 
   * the DECLARATION -- qualified ONCE, at launch, and stamped into the session
     environment as `MOXI_COMMS_DIRECTORS` (comma-separated, qualified) beside the identity
@@ -42,7 +43,9 @@ turn. `may_steer` is the whole rule: a launch's setting (`--steered-by`: `anyone
 (`--lead`, else the agent whose session made the launch) counts where the launch declared
 no director; it steers and nothing more, so its messages stay information. Both are
 stamped beside the directors (`steer_stamp`). A session with no such stamp is steered by
-any sender.
+any sender. The session's adapter applies it, and tells the daemon its setting on `bind`;
+the daemon asks `may_steer` the same question to answer a sender's `--interrupt`, which is
+information for the sender and nothing the adapter relies on.
 
 Truth in labeling: this is authority CALIBRATION, not access control. A
 model can ignore its director or obey a stranger; what this fixes is the default.

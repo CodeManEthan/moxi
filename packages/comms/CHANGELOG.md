@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A session's adapter tells the daemon its steer setting on `bind` (`steering`) and, once
+  it has found its session, whether that session takes a message mid-turn
+  (`takes_steer`). `moxi comms send --interrupt`, `reply`, `--check`, comms' `send` and
+  `reply` tools and the connector's `send` with words ask the daemon, which answers by
+  `directors.may_steer`, and print a `NOTE:` for each recipient whose setting or session
+  keeps the message out of its running turn; the message is sent all the same, and a send
+  that didn't ask to steer is answered as before. `Recipient.steers` says it per
+  recipient. `moxi comms agents` shows `steered by` where told, `--seats` the lead and
+  `interrupt delivers at idle` for every session that takes no message mid-turn, and
+  `agents --json`, `api.Agent` and `api.RosterRow` carry `steered_by`, `lead` and
+  `takes_steer`. An older daemon or adapter that tells nothing leaves the sender told
+  nothing. Interface 14.
 - `moxi comms acp` and `moxi comms terminal` take `--steered-by` and `--lead` too, with
   the same checks, lookup of the lead and `steered by` line as the other wrappers; on
   `terminal` they go before the `--`. A `[codex]` or `[opencode]` roster row takes
