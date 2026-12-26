@@ -222,11 +222,21 @@ lands there; a batch that ended, a target off `H` or a member gone ends the chec
 pass is short: it reads CI, takes the red path's steps that need no local run, build,
 push or ranking, with a rerun, a failure log and a ref's removal bounded by
 `ci.status_timeout_s` (`remote_bound`; a failure log that runs out is read again at the
-next pass, not counted), tells, and reads the target with no push. It builds, merges,
-stacks, takes, pushes, starts no local check, retests, ranks and lands nothing, and
-takes no place of the check lock; the first pass after the check's end takes every step it put
-off up to the next carry's start, if one starts, and the rest at the first pass that starts
-none. A `carry check` run records the start: `onto`, `commit`, `base`, `check_kind`,
+next pass, not counted), tells, and reads the target with no push. It starts no local
+check, retests, ranks and lands nothing, and takes no place of the check lock; the first
+pass after the check's end takes every step it put off up to the next carry's start, if
+one starts, and the rest at the first pass that starts none. It builds, merges and
+pushes only at its last step (`build_during_carry`), with no critical hold: one batch,
+by `stack`'s rule, on the newest running batch's place, the commit the target will be
+at once the batches before it have landed (`place_after`), recorded `on` that batch. It
+is of the waiting members, or of a survivors group whose source batch belongs to no
+hunt, built with its `source`, `role` and `group_id` when it goes before the waiting
+members as in a full pass (`_carry_group`, `_grouped`); while any other group waits
+nothing is built, since such a group is judged against the target's own head and a
+base that hasn't landed would falsify that comparison. A batch on the merge lands after
+the carried batch, by fast-forward when that one lands; when that one ends without
+landing, the batch on it ends too (`cascade`) and its members wait again in their
+places. A `carry check` run records the start: `onto`, `commit`, `base`, `check_kind`,
 `argv`, `place` and `tag`. The check holds a place of the machine's check lock first in
 line and waits at most
 `CARRY_WAIT_S` for it. It is the repo's scoped check (`checking.scoped`), placeholders
@@ -360,7 +370,9 @@ too or for any other cause, the batch on it ends as well (`cascade`) and its mem
 wait again at their places. Source groups are built whatever the cap and run alone:
 nothing stacks while one runs or remains unbuilt, except on a survivors group outside a
 hunt (what is left of a batch a member left), which takes a stack as any batch does and
-then counts against the cap, and the stack beside a hunt below.
+then counts against the cap, and the stack beside a hunt below. During a carry's check
+a survivors group outside a hunt is built only as a stack is, on the newest batch's
+place (**Carry**), and in a full pass on the target's head.
 
 **Beside a hunt** (`build_beside`). A tree of batches that holds one ended `halved`
 and still has one running is a hunt (`queue_file.Trees`). In a pass
@@ -980,6 +992,34 @@ def _goes_first(queue: queue_file.Queue, groups, *, idle: bool) -> list:
     order = queue.level_order(waiting)
     return [(source, members) for source, members in groups
             if any(order(one) <= order(first) for one in members)]
+
+
+def _carry_group(queue: queue_file.Queue,
+                 groups) -> tuple[bool, tuple[str, int] | None]:
+    """Whether a short pass builds while `groups` wait (`queue_file.Queue.regrouped`)
+    during a carry's check, and the source of the group it builds, None for the waiting
+    members. Every group must be a survivors group whose source batch belongs to no hunt
+    (`queue_file.Trees.hunting`), which is built on the newest batch's place as a stack
+    is. Any other group (a half, suspect, rest, each-alone or confirmation group, a
+    survivors group of a hunt, or one with no role) is judged against the target's own
+    head, and a base that hasn't landed would falsify that comparison, so while one
+    waits nothing is built. The group built is the first that goes before the waiting
+    members (`_goes_first`) and keeps a member `_grouped` builds; with none going first
+    the waiting members are stacked and the groups built at a later pass, and with one
+    going first that keeps no member nothing is built."""
+    trees = queue.trees()
+    for source, _members in groups:
+        batch = queue.batch(source[0])
+        if (batch is None or queue.group_fields(source).get("role") != SURVIVORS
+                or trees.hunting(batch)):
+            return False, None
+    first = _goes_first(queue, groups, idle=False)
+    if not first:
+        return True, None
+    group = next((source for source, members in first
+                  if _grouped(members, paused=queue.paused is not None,
+                              started_idle=False)[0]), None)
+    return group is not None, group
 
 
 def _takes_now(queue: queue_file.Queue, member: queue_file.Member, *,
@@ -1926,19 +1966,24 @@ class _Pass:
 
     def build_during_carry(self) -> None:
         """The last step of a short pass while a carry's check this process started runs:
-        with no critical hold and no group waiting, `stack` builds the next batch on the
-        newest batch's place and pushes it. Nothing is built beside a hunt (`build_beside`,
-        `stack_beside`), and the carry's check is not touched: builds use the lander's
-        worktree, the check runs in the carry's."""
+        with no critical hold, `stack` builds the next batch on the newest batch's place
+        and pushes it: the survivors group `_carry_group` names, else waiting members.
+        Nothing is built beside a hunt (`build_beside`, `stack_beside`), and the carry's
+        check is not touched: builds use the lander's worktree, the check runs in the
+        carry's."""
         held = carrying(self.carry_place)
         if held is None or held.handle is None or self.critical is not None:
             return
         now = queue_file.read(self.repo, self.env)
-        if now.regrouped():
-            return
+        group = None
+        groups = now.regrouped()
+        if groups:
+            builds, group = _carry_group(now, groups)
+            if not builds:
+                return
         self.building = True
         try:
-            self.stack(now, now.trees().landing_order())
+            self.stack(now, now.trees().landing_order(), group=group)
         finally:
             self.building = False
 
@@ -2199,7 +2244,8 @@ class _Pass:
                  f"ahead, at {commit[:12]}")
         return True
 
-    def stack(self, queue: queue_file.Queue, running: list[queue_file.Batch]) -> None:
+    def stack(self, queue: queue_file.Queue, running: list[queue_file.Batch], *,
+              group: tuple[str, int] | None = None) -> None:
         """Build one batch on the newest running candidate when fewer than
         `batches_at_once` batches run, a survivors group among them counting, no other
         source group runs, and that candidate may take a stack (`stackable`). A
@@ -2207,7 +2253,10 @@ class _Pass:
         carry's check runs, the count leaves out a batch whose deciding jobs are over
         (`queue_file.deciding_jobs_run`), and the batch is built on the newest batch's
         place (`place_after`); otherwise on its recorded place when it has one. At a
-        `batches_at_once` of 1 nothing stacks."""
+        `batches_at_once` of 1 nothing stacks. The batch is of the members `take_batched`
+        gives, or, with `group` (a survivors group `_carry_group` named during a carry's
+        check), of that group's members as `_grouped` builds them, with its `source`,
+        `role` and `group_id`; a waiting group counts as members waiting."""
         counted = [one for one in running
                    if not self.building or queue_file.deciding_jobs_run(one)]
         if self.batches_at_once < 2 or len(counted) >= self.batches_at_once:
@@ -2216,7 +2265,7 @@ class _Pass:
         if any(one.source is not None
                and (one.role != SURVIVORS or trees.hunting(one)) for one in running):
             return
-        waiting = bool(take_batched(queue))
+        waiting = group is not None or bool(take_batched(queue))
         if not waiting and not self.building:
             return
         if self.building:
@@ -2229,6 +2278,17 @@ class _Pass:
             below = running[-1]
             base = self.places(queue).get(below.id) or str(below.candidate)
         if not self.stackable(below):
+            return
+        if group is not None:
+            members = next((found for source, found in queue.regrouped()
+                            if source == group), [])
+            members, _alone = _grouped(members, paused=queue.paused is not None,
+                                       started_idle=False)
+            if members:
+                fields = queue.group_fields(group)
+                self.build(queue, members, source=group, role=fields.get("role"),
+                           group_id=fields.get("group_id"), base=base,
+                           target=below.target, on=below.id)
             return
         members = take_batched(queue)
         if members:
