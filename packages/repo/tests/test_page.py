@@ -90,7 +90,7 @@ def read() -> dict:
     assert set(body) == {"now", "today", "home", "state", "detail", "repos", "offered",
                          "refused", "unindexed"}
     assert before <= body["now"] <= time.time()
-    assert body["today"] == dt.date.today().isoformat()
+    assert body["today"] == dt.datetime.fromtimestamp(body["now"]).date().isoformat()
     return body
 
 
@@ -202,8 +202,10 @@ def test_the_project_facts_component_is_inline_with_its_two_attributes():
 
 def test_with_no_repo_the_read_is_up_and_empty(demo):
     offered, refused = offered_now()
-    assert read() == {"now": pytest.approx(time.time(), abs=60),
-                      "today": dt.date.today().isoformat(), "home": str(paths.home()),
+    body = read()
+    assert body == {"now": pytest.approx(time.time(), abs=60),
+                      "today": dt.datetime.fromtimestamp(body["now"]).date().isoformat(),
+                      "home": str(paths.home()),
                       "state": "up", "detail": None, "repos": [], "offered": offered,
                       "refused": refused, "unindexed": []}
 

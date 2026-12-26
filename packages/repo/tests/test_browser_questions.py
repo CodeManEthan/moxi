@@ -25,6 +25,8 @@ from __future__ import annotations
 import json
 import re
 import sys
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 import repo_page_kit as kit
@@ -197,35 +199,36 @@ def test_rules_say_what_commit_rules_checks_and_reading_them_writes_nothing(cast
     ui_times.check(panel)
 
 
+@pytest.mark.parametrize("offset_s", [-2, 2], ids=["before-midnight", "after-midnight"])
 def test_a_refusal_is_news_and_two_breaks_make_one_open_problem(
-        ui_shells, ui_shell_options, ui_contexts, ui_times, hook_env):
-    shell = kit.own_shell(ui_shells, ui_shell_options)
+        ui_shells, ui_shell_options, ui_contexts, ui_times, hook_env, offset_s):
+    midnight = datetime(2026, 12, 7, tzinfo=ZoneInfo(ui_times.zone))
+    now = midnight + timedelta(seconds=offset_s)
+    options = {**ui_shell_options,
+               "env": {**ui_shell_options["env"], "DEMO_NOW": str(now.timestamp())}}
+    shell = kit.own_shell(ui_shells, options)
     # Set first, so every text the commits write is in the arrangement's zone and clock.
     ui_times.apply(shell)
     atlas = kit.make_repo(shell, "code/atlas-api")
     kit.hooked(shell, hook_env, atlas, "demo/gate", "demo/lint")
     refused = kit.commit(shell, atlas, "a.md", {"DEMO_GATE": "refuse"})
     assert refused.returncode != 0 and "gate says no" in refused.stderr
-    assert kit.commit(shell, atlas, "b.md", {"DEMO_LINT": "raise"}).returncode == 0
-    # Backdate the first doctor record so the next break has a different time.
-    store = kit.records_file(shell)
-    records = json.loads(store.read_text(encoding="utf-8"))
-    (key,) = records
-    records[key]["at"] = "2026-01-01T03:00:00Z"
-    store.write_text(json.dumps(records), encoding="utf-8")
+    first_break = {"DEMO_LINT": "raise", "DEMO_NOW": str(now.timestamp() - 1)}
+    assert kit.commit(shell, atlas, "b.md", first_break).returncode == 0
     assert kit.commit(shell, atlas, "c.md", {"DEMO_LINT": "raise"}).returncode == 0
-    last = json.loads(store.read_text(encoding="utf-8"))[key]["at"]
-    assert last != "2026-01-01T03:00:00Z"
+    last = kit.record_at(shell, "demo/lint broke")
+    assert last == now.timestamp()
     # Written again with the shell's Python, the entries read as this environment's.
     kit.moxi(shell, "repo", "git-hooks", "refresh", str(atlas))
 
     page = ui_times.context(shell).pages[0]
+    page.clock.set_fixed_time(now)
     panel = kit.open_page(page)
     expect(panel.locator("[data-line=verdict]")).to_have_text("1 thing needs you")
     hooks = panel.locator("[data-group=hooks]")
     expect(hooks.locator(".prob")).to_have_count(1)
     broke = kit.item(panel, "~/code/atlas-api: lint broke")
-    when = kit.shown_when(kit.record_at(shell, "demo/lint broke"), ui_times)
+    when = kit.shown_when(last, ui_times, now=now.timestamp())
     expect(broke.locator("[data-line=time]")).to_have_text(when)
     row = kit.row(panel, atlas)
     expect(row).to_have_attribute("note", f"lint broke at {when}")

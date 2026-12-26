@@ -17,6 +17,7 @@ pytestmark = kit.MARKS
 
 PIECE = "repo/commit-rules"
 SPEC = "notes/snapshot"
+NOW = datetime(2026, 12, 6, 23, 59, 58, tzinfo=UTC)
 
 DOCTOR = """import sys
 from moxi_repo import _records
@@ -45,7 +46,9 @@ def row(day, hour, minute, *, ended="refused", **fields):
 
 @pytest.fixture(scope="module")
 def ui_shell_options(tmp_path_factory, hook_env):
-    return kit.shell_options(tmp_path_factory, hook_env)
+    options = kit.shell_options(tmp_path_factory, hook_env)
+    options["env"]["DEMO_NOW"] = str(NOW.timestamp())
+    return options
 
 
 @pytest.fixture(scope="module")
@@ -57,7 +60,7 @@ def history_repos(ui_shell):
     for root in repos.values():
         kit.moxi(ui_shell, "repo", "git-hooks", "add", str(root), PIECE)
 
-    today = datetime.now(UTC).date()
+    today = NOW.date()
     yesterday = today - timedelta(days=1)
     atlas = repos["atlas-api"]
     put(atlas, today, row(today, 11, 24, line="Use an approved trailer for a release."),
@@ -99,6 +102,7 @@ def test_today_earlier_days_and_turn_off(history_repos, ui_shell, ui_contexts, u
     atlas = history_repos["atlas-api"]
     full = history_repos["full-catalog"]
     page = ui_contexts(ui_shell, viewport={"width": 1280, "height": 900}).pages[0]
+    page.clock.set_fixed_time(NOW)
     reads = []
     page.on("request", lambda request: reads.append(request.url) if "/api/history?" in request.url else None)
     panel = kit.open_page(page)
@@ -155,6 +159,7 @@ def test_today_earlier_days_and_turn_off(history_repos, ui_shell, ui_contexts, u
 
 def test_today_shows_when_older_lines_are_left_out(history_repos, ui_shell, ui_contexts):
     page = ui_contexts(ui_shell).pages[0]
+    page.clock.set_fixed_time(NOW)
     atlas = history_repos["atlas-api"]
 
     def answer(route):
