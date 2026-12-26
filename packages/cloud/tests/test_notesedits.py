@@ -273,6 +273,14 @@ CLASHING_FIXUP = ["write a.md m1", "git commit -qam one", "look", "write a.md m2
                   "git commit -qam 'fixup! one'", "look", "write a.md m3", "write k.md mk",
                   "git commit -qam 'fixup! one'", "look", "upstream a=newa/up k=uk",
                   "git fetch -q", "git rebase -q -i --autosquash origin/main", "look"]
+#: Commits of a note and then of another, both of which clash with origin's; the second one
+#: changes the first note too.
+CLASHING_NOTES = ["write a.md m1", COMMIT, "write a.md m1 f", "write b.md mb", COMMIT, "look",
+                  "upstream a=ua b=ub", "git fetch -q"]
+#: The same two on a branch of their own, to be picked in a row.
+PICKS = ["upstream a=ua b=ub", "look", "git fetch -q", "git checkout -q -b f origin/main~1",
+         "write a.md m1", COMMIT, "write a.md m1 f", "write b.md mb", COMMIT, "look", TO_MAIN,
+         MERGE, "look", "git cherry-pick f~1 f", "look", "write a.md mine x", "look"]
 
 
 def rebase_list(change):
@@ -2186,6 +2194,30 @@ NEAR_MISSES = [
     case("an edit at a second fixup that clashes, thrown away by --skip",
          [*CLASHING_FIXUP, "write a.md mine up", "look", SKIP],
          {"a.md": "up/mine", "a.copy-2.md": "up/m2", "k.md": "mk"}),
+    *(case(f"an edit at a clash, thrown away by --skip, which stops again at once, {name}",
+           [*CLASHING_NOTES, begin, "look", "write a.md mine x", "look",
+            {"a.md": "f/m1", "a.copy-2.md": "x/mine", "b.md": "mb"}, SKIP, *steps],
+           {"a.md": has, "a.copy-2.md": "x/mine", "b.md": "mb"})
+      for name, begin, steps, has in (
+          ("the note changed by the next step", "git rebase -q origin/main", [], "f/ua"),
+          ("the same with --apply", "git rebase -q --apply origin/main", [], "f/ua"),
+          ("and another edit in that look", "git rebase -q origin/main",
+           ["write a.md later y"], "y/later"))),
+    *(case(f"a new note in a stopped rebase, {name}, then edited on in that look",
+           ["write a.md m1", COMMIT, *more, "look", "upstream a=ua b=ub", REBASE, "look",
+            "write n.md fresh", "look", *steps, "write n.md later"],
+           {"a.md": "m1", "n.md": "later", **has})
+      for name, more, steps, has in (
+          ("--skip, which stops again", ["write b.md mb", COMMIT], [SKIP], {"b.md": "mb"}),
+          ("--skip to its end", [], [SKIP], {}),
+          ("--continue", ["write b.md mb", COMMIT],
+           ["write a.md m1", "git add notes/a.md", GO_ON], {"b.md": "mb"}))),
+    *(case(f"an edit at a clash in a row of picks, thrown away by --skip, {name}",
+           [*PICKS, "git cherry-pick --skip", *steps],
+           {"a.md": "f/m1", "a.copy-2.md": "x/mine", "a.copy-3.md": beside, "b.md": "mb"})
+      for name, steps, beside in (
+          ("the note changed by the next pick", [], "f/ua"),
+          ("and another edit in that look", ["write a.md later y"], "y/later"))),
     case("an edit at a second fixup that clashes, taken by --continue",
          [*CLASHING_FIXUP, "write a.md mine up", "look", "write k.md mk", "git add -A", GO_ON],
          {"a.md": "up/mine", "k.md": "mk"}),

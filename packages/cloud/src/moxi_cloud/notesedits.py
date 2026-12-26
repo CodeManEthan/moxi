@@ -49,6 +49,8 @@ READ_TIMEOUT_S = 60.0
 _SQUASHED = "SQUASH_MSG"
 _REVERTING = "REVERT_HEAD"
 _REBASE_DIRS = ("rebase-merge", "rebase-apply")
+#: The file in which each kind of rebase counts its steps.
+_STEP_COUNTS = {"rebase-merge": "msgnum", "rebase-apply": "next"}
 _OPEN = ("MERGE_HEAD", "CHERRY_PICK_HEAD", *_REBASE_DIRS, _SQUASHED)
 #: Where git keeps the stash entry it made itself of open edits.
 _AUTOSTASHES = ("MERGE_AUTOSTASH", *(f"{name}/autostash" for name in _REBASE_DIRS))
@@ -482,12 +484,14 @@ class Memory:
     stash: list[str] = field(default_factory=list)
     opens: list[str] = field(default_factory=list)
     #: An open rebase: `before`, HEAD before it, until a look has read that; `tips`, the
-    #: commits its lines brought, and `own`, how many of them up to its last own line.
+    #: commits its lines brought; `own`, how many of them up to its last own line; and `at`,
+    #: the number of the step it stood at.
     rebase: dict | None = None
     #: The command git stands open in: `head`, HEAD before it; the notes before it, as the
     #: commit `last` and what `differs` from it; `had`, per note home's copies and what
     #: home had given up before the first change since; `apart`, the notes whose change at
-    #: the last look was in the file alone, in a rebase only those HEAD doesn't have.
+    #: the last look was in the file alone, in a rebase only those HEAD doesn't have; and
+    #: `brings`, the commit a merge and the one a pick brings.
     command: dict | None = None
     #: What home gave up for the hand's older text or deletion, per note: the `copy`, the
     #: `texts` it had, in order, what the hand `put` there last, and per text how many
@@ -655,6 +659,8 @@ class Look:
     #: The commit an open command keeps as the one before it.
     stood_on: str | None
     in_rebase: bool
+    #: The number of the step an open rebase stands at, by its own count.
+    rebase_step: str | None
     #: The commits an open merge or rebase brings.
     brings: tuple[str, ...]
     #: An index lock older than `LEFT_LOCK_S` is there.
@@ -731,6 +737,8 @@ def read_look(clone: Clone, memory: Memory, home: Iterable[str]) -> Look:
         has_log=has_log, stash=clone.stash_entries(), opens=frozenset(there - {_REVERTING}),
         in_command=bool(there - {_SQUASHED}), stood_on=stood_on,
         in_rebase=rebase_dir is not None,
+        rebase_step=rebase_dir and _first_word(
+            clone.git_dir / rebase_dir / _STEP_COUNTS[rebase_dir]),
         brings=tuple(filter(None, brings)), left_lock=left_lock, **files)
     if _marks(clone) != (lock, before):
         raise NotCounted("a git command ran meanwhile")
@@ -1069,7 +1077,7 @@ class _Judge:
             self.steps.append(Line(
                 old, new, "", "rebase", step="open", loose=last is not None and last.loose,
                 same_branch=goes_on and self.clone.is_on_line(old, new, look.branch)))
-            self.rebase = {**rebase, "before": None}
+            self.rebase = {**rebase, "before": None, "at": look.rebase_step}
         else:
             self._quit_rebase()
         for line in lines:
@@ -1190,8 +1198,12 @@ class _Judge:
     def _is_untaken(self, note: str) -> bool:
         """Whether the last look saw an open edit of `note` in a stopped rebase that has gone
         on or ended since, and no commit and no `--continue` took it. git begins no step over
-        an open edit and doesn't end a rebase over one, so it was gone before that."""
-        if not self.was.rebase or self._last(note) == self.clone.texts(self.was.head).get(note):
+        an open edit and doesn't end a rebase over one, so it was gone before that. A note git
+        doesn't know is no such edit: a step leaves its file alone."""
+        was = self.was
+        if not was.rebase or self._last(note) == self.clone.texts(was.head).get(note):
+            return False
+        if was.command and note in was.command["apart"]:
             return False
         for line in self.look.lines:
             old, new = (self.clone.texts(side).get(note) for side in (line.old, line.new))
@@ -1199,7 +1211,9 @@ class _Judge:
                 return False
             if line.step:       # a skipped fixup's line says `continue` too, but changes nothing
                 return line.step != "abort" and (line.step != "continue" or old == new)
-        return False
+        # A `--skip` that stops again at once writes no line, but the rebase counts its steps.
+        stood_at, stands_at = was.rebase.get("at"), self.look.rebase_step
+        return None not in (stood_at, stands_at) and stood_at != stands_at
 
     def _made_from(self, note: str) -> tuple[list[str | None], str | None]:
         """The texts the file's text was made from, and the commit it was made on."""
@@ -1242,7 +1256,7 @@ class _Judge:
         """Whether a merge or a pick that changes `note` has stopped since the last look. git
         refuses to begin one over an open edit of such a note, so an edit that stood in the
         file was gone before, and the text there now wasn't made from it."""
-        if self.command is None or self.was.command is not None or note in self.was.hidden:
+        if self.command is None or note in self.was.hidden or not self._has_begun():
             return False
         head, clone = self.look.head, self.clone
         if "MERGE_HEAD" in self.look.opens and self.look.brings:
@@ -1251,6 +1265,15 @@ class _Judge:
         picked = clone.commit("CHERRY_PICK_HEAD") if "CHERRY_PICK_HEAD" in self.look.opens else None
         return picked is not None and (
             clone.texts(picked).get(note) != clone.texts(clone.commit(f"{picked}^")).get(note))
+
+    def _has_begun(self) -> bool:
+        """Whether the open command began since the last look, or in a row of picks the pick
+        that stands open. An open rebase's steps are `_is_untaken`'s."""
+        was = self.was.command
+        if was is None:
+            return True
+        return not self.look.in_rebase and "brings" in was and (
+            was["brings"] != self.command["brings"])
 
     def _read_popping(self) -> dict[str, str]:
         """Where a stash's pop has clashed, the text the entry has of each note it holds: git
@@ -1578,10 +1601,12 @@ class _Judge:
         # notes git doesn't have.
         apart = sorted(note for note in look.apart
                        if not look.in_rebase or note not in self.head)
+        now = {"apart": apart,
+               "brings": [self.clone.commit(name) for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD")]}
         if was.command is None:
             return {"head": look.stood_on or look.head, "last": was.head,
-                    "differs": dict(was.differs), "had": {}, "apart": apart}
-        return {**was.command, "had": dict(was.command["had"]), "apart": apart}
+                    "differs": dict(was.differs), "had": {}, **now}
+        return {**was.command, "had": dict(was.command["had"]), **now}
 
     def _is_aborted(self, note: str, state: str | None, was: str | None) -> bool:
         """Whether a command was closed and took back its change of `note`'s file just now."""
