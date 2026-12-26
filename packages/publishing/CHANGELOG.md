@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The two workflow files put uv in with setup-uv v10.4.2, which asks Astral's mirror for
+  uv's version list before GitHub, so a job no longer fails because GitHub can't serve
+  that list. The step now fails when it holds no checksum for the uv it downloads. Run
+  `moxi publishing workflows write` to take the new files.
+
 ## 0.1.1 (2026-12-24)
 
 - The push piece asks the address the push goes to which branches and tags it has, at each
