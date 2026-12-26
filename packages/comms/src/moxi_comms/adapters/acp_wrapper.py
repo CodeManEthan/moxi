@@ -164,6 +164,7 @@ class Launch(hosted_wrapper.HostedLaunch):
     def __post_init__(self) -> None:
         # The launch's directory and log are named for its host.
         self.KIND = self.host.kind
+        super().__post_init__()
 
     @property
     def writes_layer_one(self) -> bool:

@@ -121,6 +121,9 @@ class CodexAgent:
     #: roster launch asks for its one row (`roster_rows.row_lead`).
     steered_by: str | None = None
     lead: str | None = None
+    #: Whether the session never got comms' start text (`context.gets_start_text`): its
+    #: delivered mail then says which messages are information (`delivered.INFO_LINE`).
+    without_start_text: bool = False
 
     # ---------------------------------------------------------------- app-server
     def env(self, base=None) -> dict:
