@@ -86,6 +86,10 @@ def run():
             from moxi import config
             applied = config.set_value("demo", "relay.enabled", True, by="setup")
             note("setup", applied=[[a.change.name, a.change.action, a.ok] for a in applied])
+        elif how == "read":
+            from moxi import config, modules
+            settings = config.load("demo", config.schema_for(modules.load("demo")))
+            note("setup", enabled=settings["relay.enabled"])
     note("setup", end=how)
 """
 
@@ -348,6 +352,16 @@ def test_config_set_of_a_daemon_switch_from_setup_yields_in_the_settle_child(box
     done = parent_run(box, "demo")
     assert done.returncode == 0, done.stdout + done.stderr
     assert box.value("setup", "applied") == [["relay", "add", True]]
+    assert box.calls("enable") == [("enable", "--now", SERVICE)]
+
+
+def test_a_set_value_reaches_the_settle_child_which_writes_it_before_setup(box):
+    box.module(DAEMONS=ONE)
+    box.env["MOXITEST_SETUP"] = "read"
+    done = parent_run(box, "demo", "--set=relay.enabled=true")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "demo: relay.enabled set (by moxi install)" in done.stdout
+    assert box.value("setup", "enabled") is True
     assert box.calls("enable") == [("enable", "--now", SERVICE)]
 
 

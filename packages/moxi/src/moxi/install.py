@@ -3,6 +3,7 @@
     moxi install <module> [--with EXTRA,...] [--without EXTRA,...] [--all | --none]
                           [--from SPEC]... [--third-party] [--replace [--accept-diff]]
                           [--skills | --no-skills] [--skills-form auto|link|copy]
+                          [--set [MODULE:]KEY=VALUE]...
     moxi install <module> --setup-only
     moxi install <module> --units-only [--replace]
 
@@ -39,6 +40,12 @@
    its skills, its install questions, and every `moxi.installs` listener.
    `--skills` and `--no-skills` answer the skills question ahead for each module;
    `--skills-form` sets the core's `skills.form` before the first settle step.
+   `--set` gives a setting of a module this install sets up, the module named when it
+   names none: that module's settle step writes it after the move and before `SETUP`
+   (`moxi._settle._set_values`), and a value it refuses stops that module's setup. A
+   timer's switch is refused, before anything is installed when the module is already
+   here and its announcement declares the timer, else at that step. A value for a module
+   this install didn't set up is reported at the end, and the exit is 1.
 4. Offer each optional extra of the module not yet installed, one by one.
 5. Install the chosen extras by step 2's route, and set up each new module.
 6. Report. With no one at the keyboard (`moxi._settle.keyboard`) the settle steps ask no
@@ -79,7 +86,7 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -620,15 +627,18 @@ def left_count(python: str, modules: list[str]) -> int:
 
 
 def run_settle(python: str, module: str, *, replace: bool = False,
-               accept_diff: bool = False, install_skills: bool | None = None):
+               accept_diff: bool = False, install_skills: bool | None = None,
+               values: Sequence[tuple[str, str]] = ()):
     """Run module `module`'s settle step in a fresh process under this install's hold of
     the core lock, and wait for it however long it takes (`moxi._settle.run_child`).
-    Returns its `moxi._settle.Outcome`."""
+    `values` are the settings it writes before the module's `SETUP`. Returns its
+    `moxi._settle.Outcome`."""
     from . import _settle
 
     return _settle.run_child(_settle.child_argv(python, module, replace=replace,
                                                 accept_diff=accept_diff,
-                                                install_skills=install_skills))
+                                                install_skills=install_skills,
+                                                values=values))
 
 
 def run_units(python: str, module: str, *, replace: bool = False):
@@ -690,6 +700,11 @@ def _parser(prog: str):
     parser.add_argument("--skills-form", choices=("auto", "link", "copy"),
                         help="set how skills are placed (the core's skills.form) "
                              "before setting the modules up")
+    parser.add_argument("--set", dest="values", action="append", default=[],
+                        type=_given_setting, metavar="[MODULE:]KEY=VALUE",
+                        help="set one of the module's settings before its setup runs, or, "
+                             "with MODULE:, one of another module this install sets up; "
+                             "give it once per setting; a timer's switch is refused")
     parser.add_argument(SETUP_ONLY, dest="setup_only", action="store_true",
                         help="run the installed module's setup again and record it, "
                              "installing nothing and reaching no index; takes no other "
@@ -709,6 +724,7 @@ _OTHERS = (("with_", [], "--with"), ("without", [], "--without"), ("all", False,
            ("third_party", False, "--third-party"), ("replace", False, "--replace"),
            ("accept_diff", False, "--accept-diff"),
            ("skills", None, "--skills"), ("skills_form", None, "--skills-form"),
+           ("values", [], "--set"),
            ("units_only", False, "--units-only"))
 
 
@@ -720,6 +736,38 @@ def _options_given(args) -> list[str]:
         if value != ungiven:
             given.append("--no-skills" if dest == "skills" and value is False else flag)
     return given
+
+
+def _given_setting(text: str) -> tuple[str | None, str, str]:
+    """One `--set` value, `[MODULE:]KEY=VALUE`, as `(module, key, value)`; `module` is
+    None when it names none. A colon after the key's first dot is part of the key, so a
+    table's row whose name holds one can be given."""
+    import argparse
+
+    left, equals, value = text.partition("=")
+    head, colon, rest = left.partition(":")
+    module, key = (head, rest) if colon and "." not in head else (None, left)
+    if not equals or not key:
+        raise argparse.ArgumentTypeError(f"{text!r} is not [MODULE:]KEY=VALUE")
+    if module is not None and not names.is_module_name(module):
+        raise argparse.ArgumentTypeError(f"{module!r} in {text!r} is not a module name")
+    return module, key, value
+
+
+def _config_command(module: str, key: str, value: str) -> str:
+    """The `moxi config set` that sets `key`, as one line for this system's shell."""
+    from .terminal import pasted_line
+
+    return pasted_line(["moxi", "config", "set", module, key, value])
+
+
+def _instead(args) -> str:
+    """How to set the `--set` values of `args`, for a command that takes none of them."""
+    if not args.values:
+        return ""
+    lines = [_config_command(module or args.module, key, value)
+             for module, key, value in args.values]
+    return f"; to set a value, run: {', then: '.join(lines)}"
 
 
 def _names(values: list[str]) -> list[str]:
@@ -739,13 +787,14 @@ def main(argv: list[str] | None = None, prog: str = "moxi install") -> int:
         given = _options_given(args)
         if given:
             parser.error(f"{SETUP_ONLY} runs the module's setup alone and takes no other "
-                         f"option; drop {', '.join(given)}")
+                         f"option; drop {', '.join(given)}{_instead(args)}")
     elif args.units_only:
         given = [flag for flag in _options_given(args)
                  if flag not in ("--units-only", "--replace")]
         if given:
             parser.error(f"--units-only writes the module's units alone and takes no "
-                         f"option but --replace; drop {', '.join(given)}")
+                         f"option but --replace; drop {', '.join(given)}"
+                         f"{_instead(args)}")
     try:
         return Installer(args).run()
     except InstallError as exc:
@@ -765,6 +814,12 @@ class Installer:
         self.accept_diff = bool(getattr(args, "accept_diff", False))
         self.skills = getattr(args, "skills", None)
         self.skills_form = getattr(args, "skills_form", None)
+        #: Each `--set`, as `(module, key, value)`.
+        self.values = [(module or args.module, key, value)
+                       for module, key, value in getattr(args, "values", ())]
+        #: The `moxi config set` that sets each of `values`, made in `_check_values`,
+        #: before any uv call.
+        self.commands: list[str] = []
         self.setup_only = bool(getattr(args, "setup_only", False))
         self.units_only = bool(getattr(args, "units_only", False))
         #: The module's catalogue entry, when the catalogue lists it.
@@ -795,6 +850,7 @@ class Installer:
         if both:
             raise InstallError(f"--with and --without both name {', '.join(both)}")
         self._catalogue_gate(module)
+        self._check_values()
         with _core_lock():
             return self._run(module)
 
@@ -866,7 +922,7 @@ class Installer:
 
         # step 6 ----------------------------------------------------------------------
         self._report(after)
-        return 1 if self.setup_failed else 0
+        return 1 if self.setup_failed or self._unset() else 0
 
     # --setup-only ------------------------------------------------------------------
     def _setup_only(self, module: str) -> int:
@@ -1020,7 +1076,9 @@ class Installer:
                 continue
             guard_streams()
             outcome = run_settle(self.env.python, name, replace=self.replace,
-                                 accept_diff=self.accept_diff, install_skills=self.skills)
+                                 accept_diff=self.accept_diff, install_skills=self.skills,
+                                 values=[(key, value) for module, key, value in self.values
+                                         if module == name])
             if name not in self.settled:
                 self.settled.append(name)
             if outcome.interrupted:
@@ -1042,6 +1100,34 @@ class Installer:
         except config.ConfigError as exc:
             raise InstallError(f"skills.form was not set: {exc}") from None
         print(f"skills.form set to {self.skills_form}")
+
+    def _check_values(self) -> None:
+        """Refuse, before anything is installed, a `--set` this install can't take: one
+        of the core's own settings, or the switch of a timer that a module already here
+        declares. Any other timer's switch is refused at the settle step."""
+        if not self.values:
+            return
+        from . import modules
+        from ._settle import timer_switch_text
+        from .units._declare import is_switch_of
+
+        for module, key, value in self.values:
+            command = _config_command(module, key, value)
+            self.commands.append(command)
+            if module == names.HARNESS:
+                raise InstallError(f"{key} is one of moxi's own settings, which no install "
+                                   f"sets up; run: {command}")
+            if any(entry.get("switch") and is_switch_of(key, entry["switch"])
+                   for entry in modules.announced(module).timers.values()):
+                raise InstallError(f"{module}: {key} not set, and nothing was installed: "
+                                   f"{timer_switch_text(command)}")
+
+    def _unset(self) -> list[tuple[str, str, str]]:
+        """The `--set` values of modules this install didn't set up, each `(module, key,
+        command)`, `command` being the `moxi config set` that sets it."""
+        return [(module, key, command) for (module, key, _), command
+                in zip(self.values, self.commands, strict=True)
+                if module not in self.settled]
 
     # step 4 ------------------------------------------------------------------------
     def _check_answers(self, item: dict) -> None:
@@ -1101,6 +1187,9 @@ class Installer:
                 print(f"{name} offers {', '.join(left)} too: moxi install {name}")
         for name in self.setup_failed:
             print(f"setup failed for {name}; see above", file=sys.stderr)
+        for name, key, command in self._unset():
+            print(f"{name}: {key} not set: this install did not set {name} up. Run: "
+                  f"{command}", file=sys.stderr)
         self._left()
 
     def _left(self) -> None:

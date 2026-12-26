@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `moxi install MODULE --set KEY=VALUE`, new: sets one of the module's settings before its
+  setup runs, checked as `moxi config set` checks it. `--set OTHER:KEY=VALUE` does the
+  same for an extra or a required module the install sets up. A value that is refused
+  stops that module's setup and the install exits 1. An install question answered this
+  way isn't asked. A timer's switch isn't taken: the refusal names the `moxi config set`
+  to run once the module is installed.
 - `moxi.harnessfile.backup` names a backup from one reading of the clock, so a backup made
   as a second turns sorts after the ones before it and is not the one pruned.
 - `moxi uninstall` keeps every module the uninstalled one pulled in, and names each that

@@ -289,6 +289,8 @@ class Fake:
         self.interrupt: set[str] = set()
         self.replaces: list[bool] = []
         self.skills: list = []
+        #: The `--set` values each settle step was given, by module.
+        self.values: dict[str, list[tuple[str, str]]] = {}
         self.fail_run = False
         self.installed: set[str] = set()
         self.receipt = list(receipt)
@@ -324,7 +326,7 @@ class Fake:
         return cli.describe()
 
     def run_settle(self, python, module, *, replace=False, install_skills=None,
-                   accept_diff=False):
+                   accept_diff=False, values=()):
         from moxi import _settle, files, paths
 
         # The install holds the core lock while it settles each module.
@@ -332,6 +334,7 @@ class Fake:
         self.setups.append(module)
         self.replaces.append(replace)
         self.skills.append(install_skills)
+        self.values[module] = list(values)
         if module in self.interrupt:
             return _settle.Outcome(_settle.INTERRUPTED)
         return _settle.Outcome(1 if module in self.fail_setup else 0)
@@ -724,6 +727,83 @@ def test_skills_form_sets_the_core_setting_before_any_settle_step(fake, capsys, 
     assert config.history("moxi", "skills.form")[-1]["by"] == "moxi install"
     code, _, err = moxi_install(capsys, "comms", "--skills-form", "hardlink")
     assert code == 2 and "invalid choice" in err
+
+
+def test_set_gives_each_module_the_install_sets_up_its_own_values(fake, capsys):
+    code, _, err = moxi_install(capsys, "comms", "--with", "cache", "--set", "a.b=1",
+                                "--set", "turns:c=x=y", "--set", "comms:d=",
+                                "--set", "cache:rows.one:two=-3")
+    assert code == 0, err
+    assert fake.setups == ["turns", "comms", "cache"]
+    assert fake.values == {"turns": [("c", "x=y")], "comms": [("a.b", "1"), ("d", "")],
+                           "cache": [("rows.one:two", "-3")]}
+
+
+def test_set_goes_to_a_module_that_is_already_there(fake, capsys):
+    fake.site.module("turns")
+    code, _, err = moxi_install(capsys, "turns", "--set", "c=1")
+    assert code == 0, err
+    assert fake.runs == [] and fake.values == {"turns": [("c", "1")]}
+
+
+def test_a_value_for_a_module_the_install_did_not_set_up_ends_it_with_1(fake, capsys):
+    fake.site.module("turns")
+    code, out, err = moxi_install(capsys, "comms", "--none", "--set", "turns:c=a b",
+                                  "--set", "cache:d=1", "--set", "e=2")
+    assert code == 1
+    assert "installed comms" in out
+    assert fake.values == {"comms": [("e", "2")]}
+    from moxi.terminal import pasted_line
+
+    shown = pasted_line(["moxi", "config", "set", "turns", "c", "a b"])
+    assert f"turns: c not set: this install did not set turns up. Run: {shown}\n" in err
+    assert ("cache: d not set: this install did not set cache up. Run: "
+            "moxi config set cache d 1\n") in err
+    assert "comms: e" not in err
+
+
+@pytest.mark.parametrize("text, why", [
+    ("c", "'c' is not [MODULE:]KEY=VALUE"), ("=1", "'=1' is not [MODULE:]KEY=VALUE"),
+    ("turns:=1", "'turns:=1' is not [MODULE:]KEY=VALUE"),
+    ("Turns:c=1", "'Turns' in 'Turns:c=1' is not a module name")])
+def test_a_set_that_is_not_key_equals_value_is_refused(fake, capsys, text, why):
+    code, _, err = moxi_install(capsys, "comms", "--set", text)
+    assert code == 2 and why in err
+    assert fake.runs == [] and fake.setups == []
+
+
+def test_the_core_s_own_setting_is_refused_before_anything_is_installed(fake, capsys):
+    code, _, err = moxi_install(capsys, "comms", "--set", "moxi:skills.form=copy")
+    assert code == 1
+    assert "run: moxi config set moxi skills.form copy" in err
+    assert fake.runs == [] and fake.setups == []
+
+
+@pytest.mark.parametrize("key, value", [("snap.on_timer", "true"), ("snap.on_timer", "false"),
+                                        ("snap", "{on_timer = true}")])
+def test_the_switch_of_a_present_module_s_timer_is_refused_before_anything_is_installed(
+        fake, capsys, key, value):
+    fake.site.module("turns", TIMERS="{'snap': {'command': 'moxi-turns-snap', "
+                                     "'every': '5m', 'switch': 'snap.on_timer'}}")
+    code, _, err = moxi_install(capsys, "comms", "--set", f"turns:{key}={value}")
+    assert code == 1
+    from moxi.terminal import pasted_line
+
+    shown = pasted_line(["moxi", "config", "set", "turns", key, value])
+    assert (f"turns: {key} not set, and nothing was installed: it is a timer's switch, and "
+            "an install turns no timer on for you. Once the module is installed, run: "
+            f"{shown}\n") in err
+    assert fake.runs == [] and fake.setups == []
+
+
+@pytest.mark.parametrize("only", ["--setup-only", "--units-only"])
+def test_set_is_refused_with_the_setup_or_the_units_alone(fake, capsys, only):
+    fake.site.module("turns")
+    code, _, err = moxi_install(capsys, "turns", only, "--set", "c=1", "--set", "cache:d=2")
+    assert code == 2
+    assert ("drop --set; to set a value, run: moxi config set turns c 1, then: "
+            "moxi config set cache d 2") in err
+    assert fake.setup_onlys == [] and fake.units_onlys == []
 
 
 def test_an_interrupted_settle_step_ends_the_install(fake, capsys):

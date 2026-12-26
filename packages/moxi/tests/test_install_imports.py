@@ -191,6 +191,17 @@ def test_install_imports_no_moxi_module_after_its_uv_call(tmp_path, kind, extra)
     assert found["late"] == [], f"imported after the uv call: {found['late']}"
 
 
+def test_install_with_settings_imports_no_moxi_module_after_its_uv_call(tmp_path):
+    """One value for the module it sets up, and one for a module it doesn't, which the
+    report names."""
+    argv = ["install", "probe", "--from", SOURCE, "--set", "a=1", "--set", "other:b=2"]
+    found = _drive(tmp_path, "tool", argv, installed=False)
+    assert found["code"] == 1, found["output"]
+    assert "Run: moxi config set other b 2" in found["output"]
+    assert found["calls"] == 1, found["output"]
+    assert found["late"] == [], f"imported after the uv call: {found['late']}"
+
+
 def test_install_imports_no_moxi_module_after_its_uv_call_from_terminal(tmp_path):
     found = _drive(tmp_path, "plain", ["install", "probe", "--from", SOURCE],
                    installed=False, terminal=True)
