@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- With a core that lists what an install chose, `moxi install usage` no longer asks about
+  the worker ceiling, the limit notices' timer or usage's optional extras. The ceiling and
+  the notices stay off until you turn them on, and the list at the end of the install
+  gives the command for each.
 - Prices, a session's tab and Compare are drawn with the kit too: each part a heading over
   a box and each table in the kit's look. Prices' models with no price are one notice, its
   `Add a price` buttons under it, and a refused price is a failure notice. A session's tab

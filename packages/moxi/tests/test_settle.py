@@ -1961,7 +1961,7 @@ def test_a_key_that_is_not_switch_shaped_is_not_settled_and_exits_1(
     assert entries() == {"guard.push": False} and moxi.modules.setup_ran("demo")
 
 
-# -- install questions on the Settings page: show --json's marks and moxi config answer ----------
+# -- install choices on the Settings page: show --json's marks and moxi config answer ----------
 
 def shown(capsys) -> dict:
     """`moxi config demo show --json`, by key, each key's entries by `<key>.<entry>`."""

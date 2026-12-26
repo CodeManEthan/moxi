@@ -102,8 +102,8 @@ class Written:
 
     ``digest`` identifies the declaration that produced ``text``. ``program`` is the
     program and arguments that declaration starts, without Moxi's run gate. ``at`` is
-    the stored UTC write time. ``person`` is true only when a person answered yes to the
-    install question for this exact digest.
+    the stored UTC write time. ``person`` is true only when a person said yes to this
+    exact digest at their own terminal (``moxi install MODULE --units-only``).
 
     ``files`` holds each written file and its complete text for the core's restore path.
     Callers normally use the other fields. The keys the record keeps beside a row for

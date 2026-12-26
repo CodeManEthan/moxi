@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- `moxi install` no longer asks about a module's switches, its timers, its skills or its
+  optional extras, and it comes out the same whoever runs it, you or an agent. A new
+  install takes what Enter gave at each question: turns' removal guard goes on, every
+  other switch and every new timer stays off, and no extra is added. Skills are placed
+  only with `--skills`, extras with `--with` or `--all`. What you set or answered before
+  stays, and an update changes no choice: a switch nobody ever answered keeps the value it
+  has. A timer whose command or schedule changed still goes off, and the install says so.
+  A module's own setup may still ask about something that was yours before Moxi.
+- `moxi install` ends with one list: what is on, what is your own, what is off and what
+  isn't installed, with the command that changes each. An update prints only what is new
+  or changed. What failed stands on top, with the command to run again. The list takes
+  the place of the hints an install printed along the way.
+- `moxi modules --choices`, new, shows that list at any time, `moxi modules --choices
+  MODULE` one module's part of it, and `--json` gives it to a script.
+- Running `moxi install` again after one that was cut off also finishes the setup of each
+  required module that was left without one. It set up only the module you named.
+- `moxi config MODULE show --json`: a key's `install` has `settled`, true while the key
+  stands as an install left it and nobody has chosen. `moxi config set` and `unset` of
+  such a key now count as an answer, as `moxi config answer` does.
+- `moxi.choices`, new, for a module's code: `ask_own` asks the person about something of
+  their own during a setup, only at their terminal and only until the setup has finished
+  once; `Choice` is one line of the list; `listed` reads every line. A module adds lines
+  of its own with `CHOICES` in its announcement, which an older core ignores. `QUESTIONS`
+  and `QUESTIONS_YES` keep their form: they now name the switches an install settles and
+  those a new install turns on.
 - Announcement schema 6 adds a `DAEMONS` or `TIMERS` entry's words for a person, each
   optional and one line: `title` (at most 40 characters), `purpose` (at most 160) and,
   for a daemon only, `needed_by` (at most 160). A module that gives one without
@@ -19,8 +44,8 @@
 - `moxi install MODULE --set KEY=VALUE`, new: sets one of the module's settings before its
   setup runs, checked as `moxi config set` checks it. `--set OTHER:KEY=VALUE` does the
   same for an extra or a required module the install sets up. A value that is refused
-  stops that module's setup and the install exits 1. An install question answered this
-  way isn't asked. A timer's switch isn't taken: the refusal names the `moxi config set`
+  stops that module's setup and the install exits 1. An install choice given this way
+  counts as answered. A timer's switch isn't taken: the refusal names the `moxi config set`
   to run once the module is installed.
 - `moxi.harnessfile.backup` names a backup from one reading of the clock, so a backup made
   as a second turns sorts after the ones before it and is not the one pruned.

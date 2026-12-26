@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `moxi-dev check` and `moxi-dev contract` know the core's new public module
+  `moxi.choices`, so a module may import it.
 - `moxi-dev settle-changelogs --target REV --tip REV`: in a merge not committed yet, a
   build's new CHANGELOG lines go back under `## Unreleased` where the target has released
   since the build left it, and the released sections stay as the target has them. A merge
