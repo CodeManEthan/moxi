@@ -187,6 +187,7 @@ def sessions_dir(env=None) -> Path:
 INHERITED_COMMS_ENV = (NAME_ENV, SCOPE_ENV, GLOBAL_ENV,
                        "MOXI_COMMS_DIRECTORS", "MOXI_COMMS_POLICY_DIRECTORS", SOCKET_ENV, "MOXI_COMMS_SOCKET",
                        PROJECT_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, PATH_CLASS_ENV,
+                       directors_mod.STEERED_BY_ENV, directors_mod.LEAD_ENV,
                        *mcp_additions.STAMPS)
 
 
@@ -219,17 +220,20 @@ def stamped_env(base=None, **claim) -> dict:
 
 
 def identity_env(*, name=None, scope=None, global_=False,
-                 project=None, directors=(), policy_directors=()) -> dict:
+                 project=None, directors=(), policy_directors=(),
+                 steered_by=None, lead=None) -> dict:
     """The claim, stamped where the CLI reads it.
 
     `MOXI_COMMS_DIRECTORS` rides beside it: the qualified, comma-separated list this
     session was launched with, its launch's own then the box's policy directors it
     takes, and `MOXI_COMMS_POLICY_DIRECTORS` the part of it only the policy gave. They
     are a declaration, not a credential -- nothing downstream authorizes on them; the
-    adapter renders with them.
+    adapter renders with them. Beside them stand who may steer the session and its lead
+    (`directors.steer_stamp`), when its launch says so.
     """
     env = {}
     env.update(directors_mod.stamp(directors, policy_directors))
+    env.update(directors_mod.steer_stamp(steered_by, lead))
     if name:
         env[NAME_ENV] = name
     if global_:

@@ -266,6 +266,11 @@ every other refusal and comms' `unknown` end the send.
 * `WRAPPERS`: a frozenset of harness names, `{"codex", "opencode"}`: the harnesses
   whose comms wrapper takes `--name`, scope and director flags, and turns' host flags.
   A launcher treats a comms without it as offering only the Codex wrapper.
+* `STEERED_BY_WRAPPERS`: a frozenset of harness names, `{"claude", "codex", "opencode",
+  "pi"}`: the harnesses whose comms wrapper takes who may steer the session in the middle of its
+  turn, and its lead. `STEERED_BY` holds the values:
+  `anyone`, `director`, `nobody`. A comms without them takes neither, and there
+  every sender steers. `STEERED_BY_ENV` and `LEAD_ENV` name the stamps the wrappers set.
 * `ENDS_ON_BIND_TIMEOUT`: a frozenset of harness names, `{"claude", "codex",
   "opencode", "pi"}`: the
   harnesses whose comms wrapper ends the launch with exit 75 (`moxi.exit.TEMPFAIL`) when
@@ -328,9 +333,10 @@ from .. import words as _words
 from ..adapters.headless import HEADLESS, parse_exit
 from ..claimhold import ClaimServer
 from ..constants import (BACKEND_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, DIRECTORS_ENV,
-                         GLOBAL_ENV, MOCK_BACKEND_ENV, NAME_ENV, OPERATOR_ENV,
+                         GLOBAL_ENV, LEAD_ENV, MOCK_BACKEND_ENV, NAME_ENV, OPERATOR_ENV,
                          POLICY_DIRECTORS_ENV, PROJECT_ENV, SCOPE_ENV, SECRET_PREFIX_ENV, SHELL_REACH_ENV,
-                         SHIM_SOCKET_ENV, TOKEN_ENV, TOKEN_STORE_ENV, URL_ENV)
+                         SHIM_SOCKET_ENV, STEERED_BY, STEERED_BY_ENV, STEERED_BY_WRAPPERS,
+                         TOKEN_ENV, TOKEN_STORE_ENV, URL_ENV)
 from ..context import leaves_start_text_out
 from ..scoping import GLOBAL, NAME_RE, is_auto_name, qualify, split_tag
 from ..ring import RINGING_STATES, Ringing
@@ -1628,8 +1634,12 @@ __all__ = [
     "keeps_marked_replies",
     "keeps_person_mark",
     "leaves_start_text_out",
+    "LEAD_ENV",
     "queue_owner",
     "replies_to",
+    "STEERED_BY",
+    "STEERED_BY_ENV",
+    "STEERED_BY_WRAPPERS",
     "effective", "POLICY_DIRECTORS_ENV",
     "DaemonError", "DaemonOffline", "BACKEND_ENV", "CLAIM_SOCKET_ENV", "COMMAND_ENV",
     "DIRECTORS_ENV", "GLOBAL_ENV", "MOCK_BACKEND_ENV", "NAME_ENV", "OPERATOR_ENV",
