@@ -33,7 +33,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import kept_rows, log
+from . import log
 from .errors import (BadName, NoFolder, RoundsError, SharedFolder, UnfencedTest,
                      UnknownProject)
 
@@ -76,6 +76,8 @@ def home(project: str, settings=None) -> Home:
     `UnknownProject`, `NoFolder` when the folder can't be worked out, or `SharedFolder`
     when it is another project's rounds folder too. Inside `kept_rows.recording()` the
     answer, or the failure, is recorded (`kept_rows.HOME`)."""
+    from . import kept_rows
+
     try:
         found = _home(project, settings)
     except RoundsError as exc:
@@ -152,6 +154,8 @@ def root(project: str) -> tuple[str, Path]:
     stores it, and the folder its record names as its root: for a build's repo, where
     git is run. Raises `UnknownProject`. Inside `kept_rows.recording()` the answer, or the
     failure, is recorded (`kept_rows.ROOT`)."""
+    from . import kept_rows
+
     try:
         found = _root(project)
     except RoundsError as exc:

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Plain tool guard checks skip loading the Rounds page's row recorder. The project home
+  and root lookups load it when called.
 - The Rounds page's server no longer grows each time a branch moves. The answers kept from
   git about a commit go once a branch leaves that commit, in every process that reads a
   repo's branches, and a round's row that is made again reads that round's log and no
