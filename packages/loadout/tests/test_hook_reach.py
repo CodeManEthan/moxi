@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import random
+import re
+
 import pytest
 
 from moxi_loadout.hook_reach import Reach, reach
@@ -62,6 +65,7 @@ def test_no_matcher_means_every_tool_with_a_counterpart(matcher):
     ("exec_command", "no call in codex starts a hook on exec_command"),
     ("^(?!Bash)", "codex can't read the matcher ^(?!Bash), and leaves the hook out"),
     ("[", "codex can't read the matcher [, and leaves the hook out"),
+    ("^[Ww]eb[Ff]etch$", "no call in codex starts a hook on ^[Ww]eb[Ff]etch$"),
 ])
 def test_a_hook_no_call_reaches_is_off(matcher, off):
     assert codex(matcher) == Reach(off=off)
@@ -91,6 +95,8 @@ def written(*whys: str, other: str) -> str:
      f"{HYPHENED} {written(HYPHENS, other='mcp__brave[-_]search__.*')}"),
     (r"^mcp__brave\-search__(a|b)$",
      f"{HYPHENED} {written(HYPHENS, other='^mcp__brave[-_]search__(a|b)$')}"),
+    ("mcp__[Bb]rave-search__.*",
+     f"{HYPHENED} {written(HYPHENS, other='mcp__[Bb]rave[-_]search__.*')}"),
     ("mcp__a__do-it",
      f"mcp__a__do-it calls {written(HYPHENS, other='mcp__a__do-it|mcp__a__do_it')}"),
     ("Bash, mcp__a-b__c", "Bash and mcp__a-b__c calls " + written(
@@ -107,6 +113,8 @@ def test_a_matcher_that_finds_nothing_in_codex_is_off_and_the_reason_mends_it(ma
      f"Bash calls {written(SPLITS, other='Bash|Edit|Write')}; {PATCH}"),
     ("mcp__(brave-search|memory)__.*",
      f"{HYPHENED} {written(HYPHENS, other='mcp__(brave[-_]search|memory)__.*')}"),
+    ("mcp__(probe|[Bb]rave-search)__.*",
+     f"{HYPHENED} {written(HYPHENS, other='mcp__(probe|[Bb]rave[-_]search)__.*')}"),
     ("^(Bash|mcp__a-b__c)$",
      f"{HYPHENED} {written(HYPHENS, other='^(Bash|mcp__a[-_]b__c)$')}; {RUNNING}"),
     ("mcp__memory__x|mcp__a-b__c", "mcp__a-b__c calls " + written(
@@ -124,9 +132,30 @@ def test_a_pattern_that_tells_a_hyphen_from_an_underscore_names_what_it_misses(m
 @pytest.mark.parametrize("matcher", [
     "mcp__.*", "mcp__.*__write.*", "mcp__brave_search__.*", "mcp__brave[-_]search__.*",
     "mcp__brave.search__.*", r"mcp__\w+__x", r"^mcp__(?:a|b_c)__x{2,3}$", "mcp__a__x|mcp__b__y",
-    "mcp__reports__v2__x"])
+    "mcp__reports__v2__x", "mcp__[Pp]robe__.*", "mcp__.*__[Ee]cho.*", "mcp__.*[Dd]elete.*",
+    "mcp__[b-d]x__.*", r"mcp__\x62__.*", "mcp__[^a]__x"])
 def test_a_matcher_that_finds_every_mcp_tool_it_means_is_whole(matcher):
     assert codex(matcher) == Reach()
+
+
+@pytest.mark.parametrize("matcher", [
+    "(?i)bash", "(?i:mcp)__.*", "(?P<n>mcp__a)__.*", "(?<n>mcp__a)__.*", r"\AEdit", r"^Edit\Z",
+    "mcp__a++__x", "[[:alpha:]]+", r"\p{L}", "mcp__a{9999}"])
+def test_a_pattern_the_two_may_read_differently_is_placed_and_says_so(matcher):
+    for event in ("PreToolUse", "SessionStart", "SessionEnd", "SubagentStart"):
+        assert codex(matcher, event) == Reach(
+            f"loadout can't tell which calls in codex start a hook on {matcher}")
+
+
+def test_a_pattern_too_large_to_ask_of_every_mcp_tool_is_placed_and_says_so():
+    matcher = "Bash|(x|-)*x(x|-){14}__"
+    assert codex(matcher) == Reach(
+        f"{RUNNING}; loadout can't tell which MCP tools' calls in codex start a hook on {matcher}")
+
+
+def test_a_smaller_tool_is_named_unless_the_matcher_means_every_whole_one():
+    assert codex("An.*|^SendMessage$").partly == "SendMessage calls don't reach it"
+    assert "SendMessage" not in codex(r"\w+").partly
 
 
 @pytest.mark.parametrize("event, matcher, lost, other", [
@@ -163,11 +192,15 @@ def test_events_about_no_tool():
         assert codex(event=event) == Reach()
     assert codex("startup|clear", "SessionStart") == Reach()
     assert codex("[", "Stop") == Reach()   # it takes no matcher
-    assert codex("other", "SessionEnd") == codex("o.*", "SessionEnd") == Reach()
+    for matcher in ("other", "oth.*", ".*", "^[a-z_]+$"):
+        assert codex(matcher, "SessionEnd") == Reach()
     assert codex("other|logout", "SessionEnd").partly == \
         "no run has shown codex start it on logout"
-    assert codex("^clear$", "SessionEnd").partly == \
-        "no run has shown codex start it on ^clear$"
+    for matcher in ("^clear$", "^(other|clear)$"):
+        assert codex(matcher, "SessionEnd").partly == \
+            "no run has shown codex start it on clear"
+    assert codex("^[Qq]uit$", "SessionEnd").partly == \
+        "no run has shown codex start it on ^[Qq]uit$"
 
 
 def test_a_timeout_codex_cuts_is_named():
@@ -178,3 +211,55 @@ def test_a_timeout_codex_cuts_is_named():
 
 def test_every_call_reaches_a_hook_in_claude():
     assert reach("claude", {"event": "Notification", "matcher": "[", "command": "x"}) == Reach()
+
+
+#: Pieces of a made-up pattern, each with some texts it finds.
+PIECES = {
+    "git": ["git"], "a": ["a"], "b": ["b"], "-": ["-"], "_": ["_"], "x?": ["", "x"], "-?": ["", "-"],
+    "[Bb]": ["B", "b"], "[b-d]": ["b", "c", "d"], "[^a]": ["b", "-", "_"], "[a-z-]": ["q", "-"],
+    "[-_]": ["-", "_"], "[^_]+": ["b", "x-y"], r"\w": ["a", "_"], r"\w+": ["ab", "a_b"],
+    r"\W": ["-"], r"\x62": ["b"], r"\d{2}": ["07"], ".": ["a", "-", "_"], ".*": ["", "a-b", "x"],
+    "[sS]*?": ["", "Ss"], r"\b": [""], "$": [""], "^": [""], "__": ["__"],
+}
+
+
+def made_up(rng: random.Random, depth: int = 0) -> tuple[str, list[str]]:
+    """A made-up pattern and texts it may find."""
+    text, texts = "", [""]
+    for _ in range(rng.randint(1, 3)):
+        if depth < 2 and rng.random() < 0.25:
+            ways = [made_up(rng, depth + 1) for _ in range(rng.randint(1, 3))]
+            piece, found = f"({'|'.join(way for way, _ in ways)})", [t for _, ts in ways for t in ts]
+            if rng.random() < 0.3:
+                piece, found = piece + "{1,2}", [*found, *(one + two for one in found for two in found)]
+        else:
+            piece = rng.choice(list(PIECES))
+            found = PIECES[piece]
+        text += piece
+        texts = [one + two for one in texts for two in found]
+        texts = rng.sample(texts, min(len(texts), 6))
+    return text, texts
+
+
+def test_no_made_up_pattern_is_said_to_find_or_miss_what_it_doesnt():
+    rng, seen = random.Random(20261226), {"off": 0, "ok": 0, "partly": 0}
+    for _ in range(300):
+        (server, servers), (tool, tools) = made_up(rng), made_up(rng)
+        matcher = rng.choice(["", "^"]) + f"mcp__{server}__{tool}" + rng.choice(["", "$"])
+        names = {name for one in servers for two in tools for around in ("", "s")
+                 if re.fullmatch(r"mcp__[\w-]+__[\w-]+",
+                                 name := f"mcp__{around}{one}__{two}{around}")}
+        asked = re.compile(matcher)
+        found = {name for name in names if asked.search(name.replace("-", "_"))}
+        lost = {name for name in names - found if asked.search(name)}
+        said = codex(matcher)
+        assert not (said.off and found), (matcher, found)
+        assert said.off or said.partly or not lost, (matcher, lost)
+        seen["off" if said.off else "partly" if said.partly else "ok"] += 1
+        if said.mendable:
+            other = (said.off or said.partly).partition("write its matcher as ")[2]
+            mended = re.compile(other.partition(", which")[0])
+            for name in names:
+                if asked.search(name):
+                    assert mended.search(name) and mended.search(name.replace("-", "_")), matcher
+    assert min(seen.values()) > 15, seen

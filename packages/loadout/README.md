@@ -234,6 +234,13 @@ you have trusted it and every call it means reaches it:
   write `mcp__brave[-_]search__.*`, which finds its tools in both. A hook that misses calls
   for either reason reads `partly`, or `off` when it would get none; the reason gives the
   matcher to write, and the row counts among what needs you.
+- A pattern such as `mcp__[Gg]ithub__.*` is asked of every name an MCP tool can have, so its
+  row reads `ok` or `off` only when that is certain. Where it isn't, the hook is placed, and
+  the row reads `partly` and says that loadout can't tell which calls start it. That is so for
+  a pattern that is very large, and for a form Claude Code and Codex may read differently: a
+  flag such as `(?i)`, a named group, `\A` or `\Z`, `a++`, `[[:alpha:]]`. Write `[Bb]ash` for
+  `(?i)bash`, and `^` and `$` for `\A` and `\Z`. Look-arounds and back-references Codex
+  can't read at all, so a hook with one reads `off`.
 - It stops a `SessionEnd` hook after the seconds its `timeout` gives, 3 at most, and after 1
   when it names none.
 - A `SubagentStart` or `SubagentStop` matcher that names an agent only Claude Code has, such

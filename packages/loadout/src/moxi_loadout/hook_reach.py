@@ -4,7 +4,8 @@ them it doesn't get as Claude gives it.
 A hook is written to Claude's contract: Claude's event and tool names, and Claude's fields
 on stdin. What its matcher means is asked by Claude's rule, and what it finds by the
 harness's (`moxi_loadout.matchers`); each name it means and doesn't find is lost there, and
-the reason says so. The harness's side is in the table (`moxi_loadout.takes`), from runs.
+the reason says so. Where loadout can't tell what a pattern finds, the hook is placed and the
+reason says that. The harness's side is in the table (`moxi_loadout.takes`), from runs.
 """
 
 from __future__ import annotations
@@ -12,22 +13,20 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import NamedTuple
 
-from moxi_loadout import matchers, takes
+from moxi_loadout import matchers, patterns, takes
 
 #: The events whose matcher is asked of a tool's name.
 TOOL_EVENTS = ("PermissionRequest", "PostToolUse", "PostToolUseFailure", "PreToolUse")
 #: The events that take no matcher.
 _NO_MATCHER = ("Stop", "UserPromptSubmit")
-#: A name of no tool: a matcher that means it was written for every one.
-_NO_TOOL = "Any"
 #: The MCP tools a pattern means and doesn't find, which has no name for them.
 _HYPHENED = "an MCP server or tool with a - in its name"
 
 
 class Reach(NamedTuple):
-    """What of a hook's calls reaches it: `partly` says what doesn't, and `off` why none
-    does. Both are empty when each arrives as in Claude. `mendable` says that another
-    matcher would bring it more of them; the reason then gives it."""
+    """What of a hook's calls reaches it: `partly` says what doesn't, or that loadout can't
+    tell, and `off` why none does. Both are empty when each arrives as in Claude. `mendable`
+    says that another matcher would bring it more of them; the reason then gives it."""
 
     partly: str = ""
     off: str = ""
@@ -36,11 +35,13 @@ class Reach(NamedTuple):
 
 class _Found(NamedTuple):
     """What becomes of the names a matcher means: those `lost`, whether any call `arrives`,
-    and what else to say of the ones that do or can't (`gaps`)."""
+    and what else to say of the ones that do or can't (`gaps`). `unsure` says that loadout
+    can't tell it of the MCP tools."""
 
     lost: list[str]
     arrives: bool
     gaps: list[str]
+    unsure: bool = False
 
 
 def reach(harness: str, hook: Mapping) -> Reach:
@@ -54,14 +55,19 @@ def reach(harness: str, hook: Mapping) -> Reach:
     said: list[str] = []
     mendable = False
     if event not in _NO_MATCHER:
-        if matchers.finder(matcher) is None:
-            return Reach(off=f"{harness} can't read the matcher {matcher}, and leaves the "
-                             "hook out")
         ask = _calls if event in TOOL_EVENTS else _values
-        found = ask(row, event, matcher, matcher)
         other = matchers.for_both(matcher)
-        still = found if other == matcher or matchers.finder(other) is None \
-            else ask(row, event, matcher, other)
+        try:
+            if matchers.finder(matcher) is None:
+                return Reach(off=f"{harness} can't read the matcher {matcher}, and leaves the "
+                                 "hook out")
+            found = ask(row, event, matcher, matcher)
+        except patterns.Unsure:
+            other, found = matcher, _Found([], arrives=True, gaps=[
+                f"loadout can't tell which calls in {harness} start a hook on {matcher}"])
+        still = ask(row, event, matcher, other) if found.lost and not found.unsure else found
+        if still.unsure:   # nothing is offered that may lose calls
+            still = found
         mended = [name for name in found.lost if name not in still.lost]
         mendable = bool(mended)
         said = [_lost_line(row, event, matcher, mended, other)] if mended else []
@@ -81,14 +87,21 @@ def _calls(row: takes.Takes, event: str, matcher: str, written: str) -> _Found:
     """What becomes of the tool calls `matcher` means in Claude when `written` stands in the
     harness's file."""
     means, finds = matchers.meaning(matcher), matchers.finder(written)
-    names, any_name = matchers.listed(matcher), means(_NO_TOOL)
-    lost, gaps, arrives = [], [], False
+    every = all(means(name) for tool in row.tools if not tool.part for name in tool.claude
+                if name != takes.MCP)
+    lost, gaps, arrives, unsure = [], [], False, False
     for tool in row.tools:
         if tool.claude == (takes.MCP,):
-            tools = matchers.mcp_names(matcher)
-            gone = [name for name in tools if not finds(matchers.own_name(name))]
-            arrives |= len(gone) < len(tools)
-            lost += gone if names is not None else [_HYPHENED] * bool(gone)
+            try:
+                mcp = matchers.mcp_calls(matcher, written)
+            except patterns.Unsure:
+                arrives = unsure = True
+                gaps.append(f"loadout can't tell which MCP tools' calls in {row.name} start a "
+                            f"hook on {matcher}")
+                continue
+            arrives |= mcp.arrives
+            lost += mcp.lost if matchers.listed(matcher) is not None \
+                else [_HYPHENED] * bool(mcp.lost)
             continue
         meant = [name for name in _claude_names(tool)
                  if name not in row.by_shell and means(name)]
@@ -96,12 +109,12 @@ def _calls(row: takes.Takes, event: str, matcher: str, written: str) -> _Found:
             arrives = True
             if meant and tool.hook_gap:
                 gaps.append(tool.hook_gap)
-        elif not (any_name and tool.part):   # the whole tool speaks for its parts there
+        elif not (every and tool.part):   # each whole tool speaks for its parts there
             lost += [name for name in meant if name in tool.claude] or meant[:1]
     if files := [name for name in row.by_shell if means(name)]:
         gaps.append(f"{_listed(files)} calls don't reach it, since {row.name} reads and "
                     "searches files through its shell")
-    return _Found(lost, arrives, list(dict.fromkeys(gaps)))
+    return _Found(lost, arrives, list(dict.fromkeys(gaps)), unsure)
 
 
 def _values(row: takes.Takes, event: str, matcher: str, written: str) -> _Found:
@@ -109,7 +122,7 @@ def _values(row: takes.Takes, event: str, matcher: str, written: str) -> _Found:
     started, and not of a tool's name."""
     finds, names = matchers.finder(written), matchers.listed(matcher)
     lost = [name for name in names or () if not finds(name)]
-    unshown = _unshown(row.event_values.get(event), matcher, names, finds)
+    unshown = _unshown(row, event, matcher, finds)
     return _Found(lost, names is None or len(lost) < len(names), [
         f"no run has shown {row.name} start it on {_listed(unshown)}"] if unshown else [])
 
@@ -141,15 +154,20 @@ def _claude_names(tool: takes.Tool) -> list[str]:
                             if whole in tool.claude)]
 
 
-def _unshown(shown: tuple[str, ...] | None, matcher: str, names: list[str] | None,
+def _unshown(row: takes.Takes, event: str, matcher: str,
              finds: Callable[[str], bool]) -> list[str]:
-    """The values `matcher` finds that no run has shown, of an event with `shown` ones:
-    those of its `names`, or itself where it is a pattern."""
+    """What `matcher` finds that no run has shown to start a hook on `event`, where the row
+    has the values shown: those of a list, or for a pattern those of Claude's, and itself
+    where it finds none at all. One that finds them all is as good as no matcher."""
+    shown, values = row.event_values.get(event), takes.CLAUDE_VALUES.get(event, ())
     if shown is None or matcher in ("", "*"):
         return []
-    if names is not None:
+    if (names := matchers.listed(matcher)) is not None:
         return [name for name in names if name not in shown and finds(name)]
-    return [] if any(map(finds, shown)) else [matcher]
+    found = [value for value in values if finds(value)]
+    if len(found) == len(values):
+        return []
+    return [value for value in found if value not in shown] if found else [matcher]
 
 
 def _listed(words: list[str]) -> str:

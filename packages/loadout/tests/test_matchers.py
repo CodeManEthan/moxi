@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
-from moxi_loadout import matchers
+from moxi_loadout import matchers, patterns
 
 
 @pytest.mark.parametrize("matcher, names", [
@@ -47,23 +49,44 @@ def test_an_mcp_tool_has_its_own_name_in_a_harness(name, own):
     assert matchers.own_name(name) == own
 
 
-@pytest.mark.parametrize("matcher, name", [
-    ("mcp__(a-b|c)__.*", "mcp__a-b__x"),
-    ("mcp__(?:a|b(?P<n>c-d))__x", "mcp__bc-d__x"),
-    ("^mcp__[a-z]{3}-?__get_.+$", "mcp__xxx-__get_x"),
-    (r"mcp__a\.?__\d+", "mcp__a__0"),
-    ("mcp__a__x*(y|)$", "mcp__a__xy"),
-    ("search__.*", "mcp__search__x"),
-    (r"mcp__a\b.*", "mcp__a-__tool"),
-])
-def test_a_pattern_is_written_out_as_names_it_finds(matcher, name):
-    assert name in matchers.mcp_names(matcher)
-    assert all(map(matchers.meaning(matcher), matchers.mcp_names(matcher)))
+#: Matchers by what becomes of the MCP tools' calls where the same text stands in the
+#: harness's file: whether any arrives, and whether one is lost.
+MCP_CALLS = [
+    *[(matcher, True, False) for matcher in [
+        "", "*", ".*", "mcp__.*", "mcp__[Pp]robe__.*", "mcp__.*__[Ee]cho.*", "mcp__.*[Dd]elete.*",
+        "mcp__[b-d]x__.*", "mcp__[^a]", "[^a]", r"mcp__\w+__x", r"mcp__\x62__.*", r"mcp__\d{2,3}__.*",
+        "^mcp__(?:[Aa]|b_c)__x{2,3}$", "mcp__([Gg]it){2}[Hh]ub__.*?", "(^|_)[Gg]et$", "[Ss]earch",
+        "mcp__[Aa][-_]b__.*", "mcp__a__x|mcp__b__y", "Edit.*", "Read,|x"]],
+    *[(matcher, True, True) for matcher in [
+        "mcp__(probe|[Bb]rave-search)__.*", "mcp__[Bb]?-?x__.*", "mcp__[^_]+__get", "mcp__a__[b-]",
+        "mcp__([Aa]-|[Bb])+__.*", r"mcp__[Gg]it\b.*", "mcp__a__x|mcp__a-b__c"]],
+    *[(matcher, False, True) for matcher in [
+        "mcp__[Bb]rave-search__.*", "[b-d]-", r"mcp__\x62-c__.*", r"\W", r"mcp__(\w+-)+[gG]et$",
+        "mcp__a-b__c", "mcp__a__x, mcp__b__y"]],
+    *[(matcher, False, False) for matcher in [
+        "Edit|Write", "^Edit$", "^[Ee]dit$", "^Notebook", "mcp__a", "^mcp__[Aa]__$", "[.:]", ","]],
+]
 
 
-@pytest.mark.parametrize("matcher", ["Edit|Write", "^Edit$", "^Notebook", "startup"])
-def test_a_matcher_that_means_no_mcp_tool_gives_none(matcher):
-    assert matchers.mcp_names(matcher) == []
+@pytest.mark.parametrize("matcher, arrives, loses", MCP_CALLS)
+def test_what_becomes_of_the_mcp_calls_is_certain(matcher, arrives, loses):
+    calls = matchers.mcp_calls(matcher, matcher)
+    assert (calls.arrives, bool(calls.lost)) == (arrives, loses)
+    for name in calls.lost if matchers.listed(matcher) is None else []:
+        assert re.search(matcher, name) and not re.search(matcher, name.replace("-", "_"))
+
+
+@pytest.mark.parametrize("matcher", ["(?i)mcp__.*", r"mcp__\A", "mcp__a++__x", "a{9999}"])
+def test_a_matcher_loadout_cant_read_for_certain_is_never_said_to_find_or_miss(matcher):
+    for ask in (matchers.meaning, matchers.finder, lambda one: matchers.mcp_calls(one, one)):
+        with pytest.raises(patterns.Unsure):
+            ask(matcher)
+
+
+def test_a_matcher_that_means_less_in_claude_loses_calls():
+    assert matchers.mcp_calls("mcp__[ab]__.*", "mcp__a__.*").lost
+    assert matchers.mcp_calls("mcp__a-b__.*", "mcp__a_b__.*").lost   # found in the harness alone
+    assert not matchers.mcp_calls("mcp__a-b__.*", "mcp__a[-_]b__.*").lost
 
 
 @pytest.mark.parametrize("matcher, both", [
@@ -75,6 +98,5 @@ def test_a_matcher_that_means_no_mcp_tool_gives_none(matcher):
 ])
 def test_a_matcher_written_for_both(matcher, both):
     assert matchers.for_both(matcher) == both
-    means, finds = matchers.meaning(both), matchers.finder(both)
-    for name in matchers.mcp_names(matcher) if "[a-z-]" not in matcher else []:
-        assert means(name) and finds(matchers.own_name(name)), name
+    if "[a-z-]" not in matcher:
+        assert matchers.mcp_calls(matcher, both).lost == []

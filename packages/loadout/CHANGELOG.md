@@ -28,7 +28,9 @@
   `partly` even then, and one on `Read`, `Grep` or `Glob` alone reads `off`.
 - A hook whose matcher works in Claude Code and misses calls in Codex says so and gives the
   matcher that finds them in both: a list with commas or spaces (`Edit, Write`), and an MCP
-  server or tool with a `-` in its name, which Codex spells with `_`.
+  server or tool with a `-` in its name, which Codex spells with `_`. Where loadout can't be
+  certain what a pattern finds, for a flag such as `(?i)` or a very large pattern, the hook is
+  placed, reads `partly` and says so.
 - Taking a hook out of Codex's `hooks.json` moves the ones below it up, and Codex then no
   longer trusts them. The run now says how many hooks that aren't loadout's that concerns.
 - `moxi loadout take` and the page refuse an agent file from another harness's folder, such as

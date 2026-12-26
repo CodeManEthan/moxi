@@ -9,29 +9,35 @@ changed file's for one; no harness here starts a hook on those.) So `Edit, Write
 there and a pattern that finds nothing here.
 
 An MCP tool has another name there too: Claude keeps a `-` of its server's or its own name,
-and the harness writes `_`. A pattern doesn't say which tools it was written for, so
-`mcp_names` writes out names it finds, one for each way through it, and asks of each.
+and the harness writes `_`. Which tools there are, nobody can list, so `mcp_calls` asks a
+pattern of every name an MCP tool can have (`moxi_loadout.patterns`). What it says of them is
+certain. Where it can't be, because a pattern has a form the two may read differently or is
+too large to follow, everything here that reads the pattern raises `patterns.Unsure`.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from functools import lru_cache
+from typing import NamedTuple
+
+from moxi_loadout import patterns
 
 #: A matcher Claude reads as a list, and one a harness does.
 _CLAUDE_LIST = re.compile(r"[A-Za-z0-9_\-, |]+")
 _LIST = re.compile(r"[A-Za-z0-9_|]+")
-#: What a pattern may hold in Claude and not in a harness that has no such patterns.
-_LOOKS_AROUND = re.compile(r"\(\?<?[=!]|\\[1-9]")
-#: How often a piece of a pattern may stand there, with the least number where it has one.
-_REPEAT = re.compile(r"(?:[*+?]|\{(\d+)(?:,\d*)?\})[+?]?")
 #: An MCP tool's name in Claude.
 _MCP_NAME = re.compile(r"mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+")
-#: What may stand around a text a pattern finds in an MCP tool's name.
-_AROUND = [(before, after) for before in ("", "mcp__", "mcp__server", "mcp__server__")
-           for after in ("", "tool", "__tool")]
-#: Names of no server in particular, without a `-` and with one.
-_ANY_MCP = ("mcp__server__tool", "mcp__my-server__my-tool")
+
+
+class McpCalls(NamedTuple):
+    """What becomes of the MCP servers' calls: whether any there can be `arrives`, and the
+    tools, by Claude's names, that are `lost`: those of a list, or for a pattern one of
+    them. None lost is certain, and so is none arriving."""
+
+    arrives: bool
+    lost: list[str]
 
 
 def listed(matcher: str) -> list[str] | None:
@@ -51,7 +57,7 @@ def meaning(matcher: str) -> Callable[[str], bool]:
     """What tells whether `matcher`, one a harness can read (`finder`), means a name in
     Claude."""
     names = listed(matcher)
-    return _found_in(matcher) if names is None else names.__contains__
+    return _found_by(matcher) if names is None else names.__contains__
 
 
 def finder(matcher: str) -> Callable[[str], bool] | None:
@@ -59,19 +65,21 @@ def finder(matcher: str) -> Callable[[str], bool] | None:
     the harness can't read."""
     if _LIST.fullmatch(matcher):
         return matcher.split("|").__contains__
-    if _LOOKS_AROUND.search(matcher):
-        return None
+    if listed(matcher) is not None:   # its `|` alone is more than plain text in a pattern
+        return lambda name: any(text in name for text in matcher.split("|"))
     try:
-        return _found_in(matcher)
-    except re.error:
+        return _found_by(matcher)
+    except patterns.Unreadable:
         return None
 
 
-def _found_in(matcher: str) -> Callable[[str], bool]:
-    if matcher in ("", "*"):
-        return lambda name: True
-    pattern = re.compile(matcher)
-    return lambda name: pattern.search(name) is not None
+def _found_by(matcher: str) -> Callable[[str], bool]:
+    return (lambda name: True) if matcher in ("", "*") else _pattern(matcher).found_in
+
+
+@lru_cache(maxsize=16)
+def _pattern(matcher: str) -> patterns.Pattern:
+    return patterns.Pattern(matcher)
 
 
 def own_name(name: str) -> str:
@@ -80,16 +88,30 @@ def own_name(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_]", "_", name) if _MCP_NAME.fullmatch(name) else name
 
 
-def mcp_names(matcher: str) -> list[str]:
-    """MCP tools `matcher` means, by Claude's names: each it lists, or for a pattern some
-    that differ in every way it leaves open."""
+def mcp_calls(matcher: str, written: str) -> McpCalls:
+    """What becomes of the MCP servers' calls when `written` stands in the harness's file for
+    `matcher`. A call that `matcher` means in Claude is lost when `written` doesn't find it
+    in the harness, or doesn't mean it in Claude."""
     names = listed(matcher)
-    if names is None:
-        texts = _ways(matcher)
-        names = [*_ANY_MCP, *(before + text + after for text in texts
-                              for before, after in _AROUND)]
-    means = meaning(matcher)
-    return [n for n in dict.fromkeys(names) if _MCP_NAME.fullmatch(n) and means(n)]
+    if names is not None:
+        names, finds = [n for n in names if _MCP_NAME.fullmatch(n)], finder(written)
+        lost = [name for name in names if not finds(own_name(name))]
+        return McpCalls(len(lost) < len(names) or _finds_an_mcp_tool(written), lost)
+    if matcher in ("", "*"):
+        return McpCalls(arrives=True, lost=[])
+    asked = [(_pattern(matcher), False), (_pattern(written), True)]
+    if written != matcher:
+        asked.append((_pattern(written), False))
+    answers = patterns.answers(asked)
+    return McpCalls(any(found for _, found, *_ in answers), [
+        name for (means, *found), name in answers.items() if means and not all(found)][:1])
+
+
+def _finds_an_mcp_tool(matcher: str) -> bool:
+    """Whether `matcher`, a list of Claude's, finds any MCP tool in a harness."""
+    if _LIST.fullmatch(matcher):
+        return any(map(_MCP_NAME.fullmatch, matcher.split("|")))
+    return any(re.fullmatch(r"\w*", text) for text in matcher.split("|"))   # a tool may hold it
 
 
 def for_both(matcher: str) -> str:
@@ -102,58 +124,5 @@ def for_both(matcher: str) -> str:
                   lambda found: "[-_]" if found[0] in ("-", "\\-") else found[0], matcher)
 
 
-# -- a pattern, written out ----------------------------------------------------------------
-
-def _ways(pattern: str) -> list[str]:
-    """Texts `pattern` may find, from its first choice at each place and each other choice
-    at one place. They are to be asked of the pattern itself: what this reads too simply (an
-    anchor, a boundary) only makes one that it doesn't find."""
-    texts, end = _either(pattern, 0)
-    return texts if end >= len(pattern) else []
-
-
-def _either(pattern: str, at: int) -> tuple[list[str], int]:
-    """The texts of the alternatives from `at` to a `)` or the end, and where that is."""
-    out: list[str] = []
-    while True:
-        places: list[list[str]] = []
-        while at < len(pattern) and pattern[at] not in "|)":
-            texts, at = _piece(pattern, at)
-            if repeat := _REPEAT.match(pattern, at):
-                at, least = repeat.end(), int(repeat[1] or 1)
-                texts = [text * max(1, min(least, 99)) for text in texts]
-                texts += [""] if repeat[0][0] in "*?" or repeat[1] == "0" else []
-            places.append(texts or [""])
-        first = [texts[0] for texts in places]
-        out.append("".join(first))
-        out += ["".join([*first[:i], other, *first[i + 1:]])
-                for i, texts in enumerate(places) for other in texts[1:]]
-        if pattern[at:at + 1] != "|":
-            return out, at
-        at += 1
-
-
-def _piece(pattern: str, at: int) -> tuple[list[str], int]:
-    """The texts of the one piece of `pattern` at `at`, and where it ends."""
-    char = pattern[at]
-    if char == "(":
-        head = re.compile(r"\((?:\?(?:P?<\w+>|[a-zA-Z-]*:))?").match(pattern, at)
-        texts, end = _either(pattern, head.end())
-        return texts, end + 1
-    if char == "[":
-        found = re.compile(r"\[\^?\]?(?:\\.|[^\]\\])*\]").match(pattern, at)
-        return (_accepted(found[0]), found.end()) if found else ([], at + 1)
-    if char == "\\":
-        char = pattern[at + 1:at + 2]
-        return (_accepted("\\" + char) if char in "dDsSwW" else [""] if char in "bBAzZ"
-                else [char]), at + 2
-    return (["x", "-"] if char == "." else [""] if char in "^$" else [char]), at + 1
-
-
-def _accepted(one: str) -> list[str]:
-    """A character `one`, a class, takes, and `-` too where it takes that and no `_`."""
-    takes = [c for c in "xaXA019_-" if re.fullmatch(one, c)]
-    return takes[:1] + ["-"] * ("-" in takes[1:] and "_" not in takes)
-
-
-__all__ = ["listed", "has_commas", "meaning", "finder", "own_name", "mcp_names", "for_both"]
+__all__ = ["McpCalls", "listed", "has_commas", "meaning", "finder", "own_name", "mcp_calls",
+           "for_both"]

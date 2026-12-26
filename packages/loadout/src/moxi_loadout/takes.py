@@ -78,6 +78,12 @@ CLAUDE_ALIASES: Mapping[str, str] = {
     "TaskUpdate": "TodoWrite",
 }
 
+#: The values Claude gives an event that a row's `event_values` names, by its hooks reference
+#: (code.claude.com/docs/en/hooks) as read on 2026-12-26.
+CLAUDE_VALUES: Mapping[str, tuple[str, ...]] = {
+    "SessionEnd": ("clear", "resume", "logout", "prompt_input_exit", "other"),
+}
+
 #: Claude's tools that no harness here has a tool for, beside those a row's tools name. With
 #: those and `CLAUDE_ALIASES` it is every tool of Claude Code's own tools reference
 #: (code.claude.com/docs/en/tools-reference) as read on 2026-12-26, and older ones.
@@ -297,5 +303,5 @@ def with_own_keys(kind: str) -> list[str]:
     return [row.name for row in ROWS.values() if row.kind(kind).own_keys is not None]
 
 
-__all__ = ["CLAUDE_ALIASES", "CLAUDE_ONLY", "MCP", "Kind", "Tool", "Takes",
+__all__ = ["CLAUDE_ALIASES", "CLAUDE_ONLY", "CLAUDE_VALUES", "MCP", "Kind", "Tool", "Takes",
            "ROWS", "TOML_HARNESS", "names", "with_own_keys"]
