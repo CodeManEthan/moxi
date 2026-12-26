@@ -76,17 +76,19 @@ target that a merge added, under `kept`.
 
 from __future__ import annotations
 
+import calendar
 import functools
 import hashlib
 import json
 import re
+import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from . import (answering, builds, checking, ci, closing, cloud_check, corrections,
-               decisions, drift, findings, finish_actions, flows, holds, leads, needs, next_step, pointers,
+               decisions, drift, findings, finish_actions, flows, holds, leads, log, needs, next_step, pointers,
                questions, report_block, showing, skips, stages, step_workers, steps, switches,
                timing, versions, waits, workers)
 from . import usual_time
@@ -977,6 +979,75 @@ def acts(part_: Part) -> list[dict]:
                     newest[place] = event
     return [{"build": one, "event": newest[place]}
             for place, one in enumerate(every) if place in newest]
+
+
+#: The build events a day's list holds, each with its kind: what a build did (`build`)
+#: and what the merge queue did with it (`landing`).
+DAY_KINDS: dict[str, str] = {
+    "build.commissioned": "build",
+    "build.dropped": "build",
+    "build.handed_in": "build",
+    "check.ran": "build",
+    "finish.done": "build",
+    "queue.batch": "landing",
+    "queue.ejected": "landing",
+    "queue.join": "landing",
+    "queue.landed": "landing",
+    "verdict.recorded": "build",
+}
+#: How long back the day's list reaches, in seconds.
+DAY_S = 24 * 60 * 60
+#: The most acts the day's list holds.
+DAY_MAX = 100
+
+
+def day_since(now: str | None = None) -> str:
+    """When the day's list begins: `DAY_S` before `now` (an event's `at`; the clock's
+    time, with none), in the same form."""
+    when_s = time.time() if now is None else calendar.timegm(
+        time.strptime(now, "%Y-%m-%dT%H:%M:%SZ"))
+    return log.stamp(when_s - DAY_S)
+
+
+def day_acts(part_: Part, since: str) -> tuple[dict, ...]:
+    """The round's build events written at or after `since` (`DAY_KINDS`, each naming a
+    stage; a verdict only of a stage), newest first, each with its round, project,
+    stage, line (`n`), time, kind and act in words (`act_words`). The log is read from
+    its end and the reading stops at the first event written before `since`. A build the
+    queue landed is said once, by the queue's own `queue.landed`: its `finish.done` is
+    left out."""
+    found: list[dict] = []
+    for event in reversed(part_.state.history):
+        at = event.get("at")
+        if isinstance(at, str) and at < since:
+            break
+        if (event.get("type") in DAY_KINDS and isinstance(event.get("stage"), str)
+                and isinstance(at, str)):
+            found.append(event)
+    # Each event with its build, told apart by the commissions of its stage before it.
+    built: dict[str, int] = {}
+    placed: list[tuple[dict, tuple[str, int]]] = []
+    for event in reversed(found):
+        stage = event["stage"]
+        if event["type"] == "build.commissioned":
+            built[stage] = built.get(stage, 0) + 1
+        placed.append((event, (stage, built.get(stage, 0))))
+    queued = {build for event, build in placed if event["type"] == "queue.landed"}
+    return tuple(
+        {"round": part_.name, "project": part_.found.project, "stage": event["stage"],
+         "n": event.get("n", 0), "at": event["at"], "kind": DAY_KINDS[event["type"]],
+         "act": act_words(event)}
+        for event, build in reversed(placed)
+        if not (event["type"] == "finish.done" and build in queued))
+
+
+def day_of(lists: Iterable[Sequence[Mapping]], since: str, *,
+           size: int = DAY_MAX) -> list[dict]:
+    """The acts of `lists` (each a round's `day_acts`) written at or after `since`, newest
+    first, ties to the later event in its log, `size` of them."""
+    every = [one for acts_ in lists for one in acts_ if one["at"] >= since]
+    every.sort(key=lambda one: (one["at"], one["n"]), reverse=True)
+    return [dict(one) for one in every[:size]]
 
 
 #: Each type of event in a few words, as the strip says it when the type's fields add

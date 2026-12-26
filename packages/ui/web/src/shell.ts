@@ -28,9 +28,9 @@
 //
 // On Home, a side is drawn only while a section fills it. With none, nothing of either
 // side is in the document and the page is as it is without them. A section is a module's
-// block that declares `panel`: the shell places each once, in a host it keeps while the
-// module is there. A left section draws its rows under its heading and reports
-// `moxi-panel-section` `{count, needs}` for its strip item. A right section draws nothing:
+// block that declares `panel`: the shell places each once per visit to Home and removes
+// it on leaving Home or when the module goes. A left section draws its rows under its
+// heading and reports `moxi-panel-section` `{count, needs}` for its strip item. A right section draws nothing:
 // it sends `moxi-panel-feed` `{tiles, items}`, and the shell draws the tiles over one feed
 // (`feed.ts`). Sections may also come on the window event `moxi-panel-sections`
 // (`panel-model.ts` reads the detail), drawn as headings. Each side is open or closed to a
@@ -389,7 +389,7 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
 
   function onHome(): boolean {
     const at = where(location.pathname);
-    return at !== null && !at.windowed && isHomeRoute(at.route);
+    return at !== null && at.module === "ui" && !at.windowed && isHomeRoute(at.route);
   }
 
   function toggleButton(side: Side): HTMLButtonElement {
@@ -447,9 +447,10 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
       .map((item) => ({ order: item.block.order, feed: item.feed as Feed })));
   }
 
-  /** Places each panel block the modules name, once; one no longer named goes. */
+  /** Keeps the named panel blocks for this visit to Home. */
   function seat(): void {
-    const wanted = new Map(deps.blocks().map((block) => [`${block.module}.${block.name}`, block]));
+    const blocks = onHome() ? deps.blocks() : [];
+    const wanted = new Map(blocks.map((block) => [`${block.module}.${block.name}`, block]));
     for (const [key, item] of seated) {
       if (wanted.has(key)) continue;
       item.host.remove();
@@ -487,7 +488,6 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
       void deps.place(host, block.module, block.name);
     }
     gather();
-    draw();
   }
 
   /** A side's strip items: the left's sections; the right's Waiting on you, then each
@@ -1089,6 +1089,7 @@ export function boot(deps: ShellDeps): void {
   narrow.addEventListener("change", settle);
 
   const go = (): void => {
+    sides.seat();
     settle();
     renderBand();
     renderPanel();
@@ -1210,6 +1211,7 @@ export function boot(deps: ShellDeps): void {
   // the draw waits for its line.
   deps.onModules(() => {
     sides.seat();
+    sides.draw();
     renderBand();
     void showReview();
     gate.refresh(signature() !== shown, redraw);
@@ -1240,4 +1242,5 @@ export function boot(deps: ShellDeps): void {
   void showReview();
   renderPanel();
   sides.seat();
+  sides.draw();
 }

@@ -40,6 +40,10 @@
   machine's check line once it had its place. Each ticket holds its wait's tag, and a wait
   removes, rewrites or gives up only a ticket that holds it. A wait whose ticket is gone
   takes a new one where it stood, at its level, rank and priority, and says so.
+- Home's right side shows rounds' Live tile, the lines with an open build, over a feed of
+  the questions and decisions that wait on you and the builds' events of the last day,
+  which gains a line when a build moves, with no reload. The board gives those events as
+  `acts`, and the new `GET /api/feed` gives the side what it reads of the board.
 - A lane no longer refuses every check of a project after its first one there was cut off
   while git made the lane's repository. The repository is now made beside its name and
   renamed once it is whole, and one left half made earlier is made anew at the next check.
