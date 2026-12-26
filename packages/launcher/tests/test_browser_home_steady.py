@@ -2,8 +2,8 @@
 launcher's real page server: with the answers of the sections above held back and let in one
 after another, no launch's row is shown before its place is final; a section above that never
 answers holds the launches back no longer than Home's limit; an address that names a launch
-brings it into view once it is shown; and a press on `Resume` counts though a section above
-grew between press and release.
+brings it into view once it is shown; and a press on `Resume` or on `Rename` counts though a
+section above grew between press and release.
 
 The tests of the fill hold the page's clock and move it themselves, so a slow machine never
 reaches the limit by itself.
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -167,17 +168,38 @@ def test_an_address_brings_its_launch_into_view_once_the_section_is_shown(page, 
     expect(row).to_be_in_viewport(ratio=1)
 
 
+def _press_as_the_page_moves(page, control, held: Held, path: str) -> None:
+    """Press `control`, let the answer of `path` in, and release once the control was pushed
+    from under the mouse."""
+    # Moves the mouse there once the control is shown and stands still.
+    control.hover()
+    before = control.bounding_box()
+    page.mouse.down()
+    held.let_in(path)
+    wait_for(lambda: control.bounding_box()["y"] > before["y"] + before["height"], WAIT_S,
+             what="the control, pushed from under the mouse")
+    page.mouse.up()
+
+
 def test_a_press_on_resume_counts_though_a_section_above_grew_before_the_release(page, row):
     held = Held(page, RUNNING)
     page.goto("/m/ui/")
-    resume = row.get_by_role("link", name="Resume")
     expect(page.locator("moxi-launcher-prompt .chip")).to_be_visible()
-    # Moves the mouse there once the link is shown and stands still.
-    resume.hover()
-    before = resume.bounding_box()
-    page.mouse.down()
-    held.let_in(RUNNING)
-    wait_for(lambda: resume.bounding_box()["y"] > before["y"] + before["height"], WAIT_S,
-             what="the row, pushed from under the mouse")
-    page.mouse.up()
+    _press_as_the_page_moves(page, row.get_by_role("link", name="Resume"), held, RUNNING)
     expect(page).to_have_url(re.compile(r"/m/ui/box/resume/[^/]+$"))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a launch's process is read through the process table")
+def test_a_press_on_rename_counts_though_a_section_above_grew_before_the_release(ui_shell, page):
+    running = f"steady-{uuid.uuid4().hex[:8]}"
+    kit.seed(ui_shell, running, live=True, identity="merlin")  # an agent too, for a tile
+    try:
+        held = Held(page, AGENTS)
+        page.goto("/m/ui/")
+        expect(page.locator("moxi-launcher-prompt .chip")).to_be_visible()
+        line = page.locator(f"moxi-launcher-tools li[data-request='{running}']")
+        line.hover()  # which shows its Rename
+        _press_as_the_page_moves(page, line.locator("button.rename"), held, AGENTS)
+        expect(line.locator("input.title-field")).to_be_focused()
+    finally:
+        kit.end(ui_shell, running)
