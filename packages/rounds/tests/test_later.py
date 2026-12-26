@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import pytest
 
-from moxi_rounds import events, index, later, log
+from moxi_rounds import events, index, later, log, needs, opening, questions, reaching
 from moxi_rounds import state as states
+from moxi_rounds.errors import BadArgument, RoundsError
 
 PROJ = "proj-a"
 T0 = "2026-05-01T09:00:00Z"
@@ -193,3 +194,144 @@ def test_holding_names_the_projects_with_an_open_item(project_rounds):
                      later.ENDED, {"id": "D1", "how": later.REMOVED, "reason": "r"},
                      log=write.PROJECT))
     assert index.holding(index.LATER) == []
+
+
+# -- the reader of a wait ----------------------------------------------------------------
+
+#: 2026-05-01T09:00:00Z
+NOW_S = 1_777_626_000
+
+
+@pytest.fixture
+def waited(project_rounds):
+    """`proj-a/x` open with the stages B1 to B3; gives its log's path."""
+    opening.open_round(f"{PROJ}/x", description="a placeholder round", by="planner",
+                       flow="fix")
+    path = log.round_log(project_rounds / "x")
+    for stage in ("B1", "B2", "B3"):
+        log.append(path, "stage.declared", {"id": stage, "repo": PROJ,
+                                            "branch": f"b-{stage.lower()}"}, by="planner")
+    return path
+
+
+def test_a_wait_is_kept_in_full_and_a_date_as_a_utc_stamp():
+    assert reaching.parse("proj-a/x:B3") == "proj-a/x:B3"
+    assert reaching.parse("B3", round_name="proj-a/y") == "proj-a/y:B3"
+    assert reaching.parse("installed:B3", round_name="proj-a/y") == "installed:proj-a/y:B3"
+    assert reaching.parse("installed:proj-a/x:B3") == "installed:proj-a/x:B3"
+    assert reaching.parse("round:proj-a/x") == "round:proj-a/x"
+    assert reaching.parse("3d", now_s=NOW_S) == "2026-05-04T09:00:00Z"
+    assert reaching.parse("12h", now_s=NOW_S) == "2026-05-01T21:00:00Z"
+    assert reaching.parse("2026-05-04T09:00:00Z") == "2026-05-04T09:00:00Z"
+    assert reaching.kind_of(reaching.parse("2027-01-15")) == reaching.DATE
+    assert reaching.kind_of(reaching.parse("2027-01-15T09:00")) == reaching.DATE
+
+
+@pytest.mark.parametrize("text", ["once the Mac test passes", "B3", "round:x", "0d",
+                                  "2027-13-45", "next week"])
+def test_a_wait_code_cant_read_is_refused_with_what_to_write(text):
+    with pytest.raises(BadArgument) as raised:
+        reaching.parse(text)
+    said = f"{raised.value.reason} {raised.value.fix}"
+    assert "round" in said or "date" in said or "day" in said
+
+
+def test_a_date_comes_once_its_moment_has_passed():
+    wait = reaching.parse("3d", now_s=NOW_S)
+    assert reaching.read(wait, now_s=NOW_S).answer == reaching.WAITING
+    assert reaching.read(wait, now_s=NOW_S + 3 * 86400).answer == reaching.COME
+    assert reaching.read(wait, now_s=NOW_S + 3 * 86400).log is None
+
+
+def test_a_stage_waits_then_comes_when_finished(waited):
+    found = reaching.read("proj-a/x:B3")
+    assert (found.answer, found.log, found.kept) == (reaching.WAITING, waited, True)
+    log.append(waited, "finish.done", {"stage": "B3"}, by="lander")
+    assert reaching.read("proj-a/x:B3").answer == reaching.COME
+
+
+def test_a_stage_that_left_its_plan_or_was_never_there_can_never_come(waited):
+    log.append(waited, "ruling.recorded", {"id": "C1", "record": "comms:4", "kind": "act",
+                                           "rules": f"{questions.UNSTAGE}B3"}, by="lead")
+    assert reaching.read("proj-a/x:B3").answer == reaching.NEVER
+    assert reaching.read("proj-a/x:B7").answer == reaching.NEVER
+
+
+def test_a_round_that_ended_without_the_stage_can_never_bring_it(waited):
+    log.append(waited, "finish.done", {"stage": "B1"}, by="lander")
+    log.append(waited, "round.closed", {}, by="lead")
+    assert reaching.read("proj-a/x:B1").answer == reaching.COME
+    found = reaching.read("proj-a/x:B3")
+    assert found.answer == reaching.NEVER and "ended without B3" in found.reason
+
+
+def test_a_round_wait_comes_when_it_closes_and_never_when_dropped(waited, project_rounds):
+    assert reaching.read("round:proj-a/x").answer == reaching.WAITING
+    log.append(waited, "round.closed", {}, by="lead")
+    assert reaching.read("round:proj-a/x").answer == reaching.COME
+    opening.open_round(f"{PROJ}/z", description="a placeholder round", by="planner",
+                       flow="fix")
+    log.append(log.round_log(project_rounds / "z"), "round.dropped", {"by": "lead"},
+               by="lead")
+    assert reaching.read("round:proj-a/z").answer == reaching.NEVER
+
+
+def test_a_dropped_build_keeps_its_stage_waiting_and_names_its_line(waited):
+    n = log.append(waited, "build.commissioned", {"stage": "B3", "repo": PROJ,
+                                                  "branch": "b-b3"}, by="lead")["n"]
+    log.append(waited, "build.dropped", {"stage": "B3", "by": "lead"}, by="lead")
+    found = reaching.read("proj-a/x:B3")
+    assert (found.answer, found.dropped) == (reaching.WAITING, (n,))
+
+
+def test_a_round_not_found_or_unreadable_reads_unread(waited, project_rounds):
+    found = reaching.read("proj-a/nowhere:B1")
+    assert found.answer == reaching.UNREAD and "proj-a/nowhere" in found.reason
+    assert reaching.read("proj-q/x:B1").answer == reaching.UNREAD
+    with waited.open("ab") as fh:
+        fh.write(b"not json\n")
+    assert reaching.read("proj-a/x:B3").answer == reaching.UNREAD
+    assert reaching.read("round:proj-a/x").answer == reaching.UNREAD
+
+
+def test_a_need_reads_waiting_where_the_reader_says_unread(waited):
+    with waited.open("ab") as fh:
+        fh.write(b"not json\n")
+    assert needs.read("proj-a/x:B3") == needs.WAITING
+    with pytest.raises(RoundsError):
+        needs.look("proj-a/x")
+
+
+def test_installed_comes_at_finish_where_no_install_step_is_open(waited):
+    log.append(waited, "finish.done", {"stage": "B3"}, by="lander")
+    found = reaching.read("installed:proj-a/x:B3")
+    assert found.answer == reaching.COME and not found.kept
+
+
+def test_installed_waits_on_an_open_install_step_until_it_is_carried(waited, monkeypatch):
+    from moxi_rounds import install_steps
+
+    log.append(waited, "finish.done", {"stage": "B3"}, by="lander")
+    log.append(waited, "switch.recorded", {
+        "id": "N1", "what": "update the install", "how": "moxi update", "needs": "lead",
+        "stage": "B3", "kind": "install", "landing": "abc123", "repo": PROJ,
+        "prefix": "/opt/x", "host": "box-a"}, by="lander")
+    carried = []
+    monkeypatch.setattr(install_steps, "carry", lambda one, prefix=None: install_steps.Carry(
+        carried=bool(carried), commit=None, why="the install is at an older commit"))
+    found = reaching.read("installed:proj-a/x:B3")
+    assert found.answer == reaching.WAITING and "older commit" in found.reason
+    assert not found.kept
+    carried.append(True)
+    assert reaching.read("installed:proj-a/x:B3").answer == reaching.COME
+
+
+def test_inside_a_reading_block_an_unchanged_log_is_read_once(waited, monkeypatch):
+    real = log.read_round
+    reads = []
+    monkeypatch.setattr(log, "read_round", lambda path: reads.append(path) or real(path))
+    with needs.reading():
+        reaching.read("proj-a/x:B3")
+        reaching.read("proj-a/x:B2")
+        reaching.read("round:proj-a/x")
+    assert reads == [waited]
