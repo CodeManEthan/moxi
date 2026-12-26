@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Put-off work can be delivered after a machine takes over a pending send. Batches fit
+  in a Comms message and carry excess items to the next look. The all-project list
+  includes items written on other machines, unreadable-log alerts retry until delivery,
+  and an invalid calendar wait reports a usage error.
+- `moxi rounds later` keeps put-off work: `later add PROJECT|ROUND TEXT --until WAIT`
+  puts an item on the project's list, in the project's own log, with what it waits for: a
+  build (`proj/x:B3`), its install (`installed:proj/x:B3`), a round's close
+  (`round:proj/x`) or a date. `later wait`, `later done` and `later remove` set another
+  wait or end it, and `later list` shows the due items first, then the waiting ones;
+  `next ROUND` ends with a line for each due item. The helps and the README say that a
+  small fault never goes here but on the small-fix list. The look, run after every rounds
+  command that wrote and at each tick of the queue and pass of the notices timer, with no
+  switch, marks an item due once its wait came, can never come, or could not be read for
+  a day, and messages the first name of its owner, its round's lead, the project's lead
+  and comms' queue owner that can get mail, once, with a message that never expires.
+  Another machine that reads the same logs sends it once it has been due for a day and
+  nobody was told.
 - Commission retries put kind options before `--` and quote arguments for the
   current platform. A missing kind still lists the choices when the round log is
   unreadable, and the retry uses `KIND` when a suggestion needs the merge queue.

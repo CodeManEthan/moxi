@@ -176,6 +176,9 @@ BROKEN = "broken"
 #: its builder started and when it was handed over, under the line of its commission
 #: (`usual_time.items`). This is no item a log holds open: every build has one.
 SPAN = "span"
+#: And in a project's own log each put-off item that has not ended, with its state,
+#: what it waits for and whose it is (`later.items`).
+LATER = "later"
 
 
 def _step(folded: state.State):
@@ -221,6 +224,13 @@ def _broken(folded: state.State):
     return small_fixes.broken_items(folded)
 
 
+def _later(folded: state.State):
+    # The put-off list writes through the write path, which updates the index: it too
+    # is loaded when a log is first read.
+    from . import later
+    return later.items(folded)
+
+
 def _waits(folded: state.State):
     # The waiting items' module marks one done or misfiled through the write path,
     # which updates the index: it too is loaded when a log is first read.
@@ -234,7 +244,7 @@ ITEMS: dict[str, Callable[[state.State], Iterable[tuple[str, Mapping]]]] = {
     THREAD: versions.threads, STEP: _step, BUILD: builds.opened, WAIT: _waits,
     DECISION: decisions.items, STANDING: since.standing, SWITCH: _switches,
     HOLD: on_hold.items, LEVEL: levels.items,
-    BROKEN: _broken, SPAN: usual_time.items}
+    BROKEN: _broken, SPAN: usual_time.items, LATER: _later}
 
 #: The slug the tables give a project's own log.
 _PROJECT = ""
@@ -435,6 +445,24 @@ def landings(homes: Iterable[folders.Home], *, repo: str, target: str,
             found += [Landed(summary.name, one) for one in summary.landings
                       if one.repo == repo and one.target == target]
     return found
+
+
+def holding(kind: str, *, env=None) -> list[str] | None:
+    """The projects whose own log has a row of `kind` (a key of `ITEMS`), made by this
+    version's rules, in the order of their keys: one query. None when there is no index
+    a read can use. Writes nothing."""
+    with _reading(env) as conn:
+        if conn is None:
+            return None
+        try:
+            found = conn.execute(
+                "SELECT DISTINCT items.project FROM items JOIN logs "
+                "ON logs.project = items.project AND logs.slug = items.slug "
+                "WHERE items.kind = ? AND items.slug = ? AND logs.derived = ? "
+                "ORDER BY items.project", (kind, _PROJECT, DERIVED)).fetchall()
+        except sqlite3.Error:
+            return None
+    return [str(row[0]) for row in found]
 
 
 def usable(*, env=None) -> bool:
@@ -807,7 +835,7 @@ def _drop(conn, project: str, slug: str) -> None:
 
 __all__ = ["STEPS", "DERIVED", "QUESTION", "STAGE", "VERSION", "VERDICT", "THREAD", "STEP",
            "BUILD", "WAIT", "DECISION", "STANDING", "SWITCH", "HOLD", "LEVEL",
-           "SPAN",
+           "SPAN", "LATER",
            "PENDING", "ITEMS", "Item", "Summary", "Landed", "Disagreement", "on_append",
-           "refresh", "rebuild", "read", "rounds", "glance", "landings", "usable",
+           "refresh", "rebuild", "read", "rounds", "glance", "landings", "holding", "usable",
            "disagreements"]
