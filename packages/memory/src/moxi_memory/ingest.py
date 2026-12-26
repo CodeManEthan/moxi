@@ -247,6 +247,16 @@ new index whose newest time is old. Then it clears the note. One that finds, onc
 read everything, that old sessions were turned on meanwhile, or that the note is gone,
 drops its new generation and leaves the one in use.
 
+The note itself is what waits, with no request beside it: a request asked a second time
+would run after the removal as an ordinary rebuild, which drops a newer session whose file
+is gone. A `waiting` child that finds no request but finds the note does the removal, so a
+held lock or a kill never loses one. Every child that held the writer lock starts that
+child while the note stands, except one that tried the removal itself, so one that keeps
+failing starts no chain of children: the next session's end or the next command tries
+again. Once one has tried, a turn's child starts none either, since turns come often. A
+child that finds old sessions on clears the note (`old_sessions.forget_removal`), whoever
+turned them on.
+
 **The switch, thrown during a read.** A child that reads old sessions looks at the switch
 before each harness and each source, and after each batch (`Ingest.stop_if_off`). Once it
 is off the child stops: what it wrote stays, a rebuild's new generation is dropped and the
@@ -316,6 +326,7 @@ class Report:
     switched_off: bool = False
     removed_old: bool = False
     called_off: bool = False
+    is_file_left: bool = False
 
     def line(self) -> str:
         if self.imported:
@@ -346,6 +357,9 @@ class Report:
             text += f", {self.kept} kept from the last index"
         if self.removed_old:
             text += "; it holds nothing old now"
+            if self.is_file_left:
+                text += (", but a program still has the last index's file open, which goes "
+                         "at a later read")
         if self.switched_off:
             text += "; stopped, since old sessions were turned off"
         return text
@@ -2559,6 +2573,8 @@ def _rebuild(w, *, env, relabel: bool, config, launcher, not_before: float | Non
     the session table, as it keeps every row of a harness config `harnesses` leaves
     out."""
     with w.rebuilding() as started:
+        if removing:
+            _begin_removal(env)
         old = _open_replaced(env, not_before)
         stopped = False
         try:
@@ -2601,6 +2617,7 @@ def _rebuild(w, *, env, relabel: bool, config, launcher, not_before: float | Non
                     job.report.called_off = not stopped
                     return job.report
                 w.switch(n)
+                job.report.is_file_left = index.generations(env) != [n]
                 every_session = set(sc.execute("SELECT harness, session_id FROM sessions"))
                 if versioned:
                     seen = every_session
@@ -2686,10 +2703,18 @@ def _take(env) -> state.Request | None:
 
 
 def _is_removal_asked(env) -> bool:
-    """Whether someone asked for old sessions to be taken out, which is still to be done."""
+    """Whether old sessions are still to be taken out."""
     sc = state.connect(env)
     try:
         return state.read_removal(sc) is not None
+    finally:
+        sc.close()
+
+
+def _begin_removal(env) -> None:
+    sc = state.connect(env)
+    try:
+        state.write_removal_try(sc)
     finally:
         sc.close()
 
@@ -2713,18 +2738,19 @@ def _ask_again(env, request: state.Request) -> None:
         sc.close()
 
 
-def _after(env, then, *, walk: bool) -> None:
-    """After the writer lock is freed: start a child for the waiting request, or, when
-    none waits and `walk`, one walk."""
+def _after(env, then, *, walk: bool, removal: Callable[[Any], bool]) -> None:
+    """After the writer lock is freed: start a child for what waits, the request or, where
+    `removal` says so of the open state store, the removal of old sessions. When nothing
+    waits and `walk`, start one walk."""
     try:
         sc = state.connect(env)
         try:
-            waiting = state.read_request(sc)
+            waits = state.read_request(sc) is not None or removal(sc)
         finally:
             sc.close()
     except Exception:  # noqa: BLE001 - a store that can't be read starts nothing it holds
-        waiting = None
-    if waiting is not None:
+        waits = False
+    if waits:
         then([f"--{WAITING}"])
     elif walk:
         then(["--walk"])
@@ -2734,15 +2760,17 @@ def run(mode: str, harness: str | None = None, session_id: str | None = None, *,
         asked: bool = False, env: Mapping[str, str] | None = None, config=None,
         launcher: links.Link | None = None, then=None) -> Report:
     """Run one child's work: `turn`, `gone` or `walk` for a trigger; `walk` with `asked`,
-    `all`, `rebuild` or `relabel` for a request; `waiting` to run the request waiting.
+    `all`, `rebuild` or `relabel` for a request; `waiting` to run the request waiting, or
+    with none waiting to take old sessions out where that was asked for.
 
     A held writer lock gives a busy report at once; a request stays recorded for the
     holder to start. While config `import.from` is set (the index came from an export),
     and before memory's setup has run here (`old_sessions.settle`), it does nothing and
     records nothing. After it frees the lock, the child starts the next child with
-    `then(args)` (by default `moxi_memory.start.spawn`): the waiting request's, or, with
-    none waiting, one walk after a rebuild that finished and after a read or a rebuild
-    that stopped because old sessions were turned off meanwhile.
+    `then(args)` (by default `moxi_memory.start.spawn`): the waiting request's, or the one
+    that takes old sessions out unless this child tried to, or, with neither waiting, one
+    walk after a rebuild that finished and after a read or a rebuild that stopped because
+    old sessions were turned off or on meanwhile.
 
     Raises `old_sessions.IndexStays` when a rebuild with old sessions off left the index
     in use as it is; the request waits again unless a newer memory wrote that index.
@@ -2765,6 +2793,8 @@ def run(mode: str, harness: str | None = None, session_id: str | None = None, *,
     not_before = None if old_sessions.is_on(config) else moment
     is_on = old_sessions.watch(env) if given is None else (
         lambda: old_sessions.is_on(given))
+    if not_before is None:
+        old_sessions.forget_removal(env, is_on=is_on)
     kind = mode if mode in state.KINDS and (asked or mode not in TRIGGERS) else None
     if kind is not None:
         sc = state.connect(env)
@@ -2774,18 +2804,26 @@ def run(mode: str, harness: str | None = None, session_id: str | None = None, *,
             sc.close()
     given_on = {"env": env, "config": config, "launcher": launcher,
                 "not_before": not_before, "is_on": is_on}
-    held, taken = False, None
+    held, taken, tried = False, None, False
+
+    def is_removal_next(sc) -> bool:
+        return not (tried or state.read_removal(sc) is None
+                    or mode == "turn" and state.is_removal_tried(sc))
+
     try:
         with index.writer(env) as w:
             held = True
             if kind is None and mode != WAITING:
                 report = _do(w, mode, harness, session_id, **given_on)
             else:
+                tried = True        # a child that can't even look starts no other to look
                 taken = _take(env)
                 removing = not_before is not None and _is_removal_asked(env)
+                todo = "rebuild" if taken is None and removing else taken and taken.kind
+                tried = removing and todo in ("rebuild", "relabel")
                 try:
-                    report = (Report(mode, idle=True) if taken is None else
-                              _do(w, taken.kind, None, None, removing=removing, **given_on))
+                    report = (Report(mode, idle=True) if todo is None else
+                              _do(w, todo, None, None, removing=removing, **given_on))
                 except old_sessions.IndexStays as exc:
                     if not exc.is_newer:
                         _walk_instead(w, **given_on)
@@ -2797,13 +2835,14 @@ def run(mode: str, harness: str | None = None, session_id: str | None = None, *,
     except BaseException as exc:
         if held:
             try:
-                _after(env, then, walk=False)
+                _after(env, then, walk=False, removal=is_removal_next)
             except Exception:  # noqa: BLE001 - the error that stopped the child is raised
                 pass
-            if isinstance(exc, old_sessions.IndexStays) and not exc.is_newer:
+            if (isinstance(exc, old_sessions.IndexStays) and not exc.is_newer
+                    and taken is not None):
                 _ask_again(env, taken)      # last, so this child starts none for it
         raise
-    _after(env, then, walk=report.switched_off or (
+    _after(env, then, removal=is_removal_next, walk=report.switched_off or (
         report.mode in ("rebuild", "relabel") and not report.idle))
     return report
 

@@ -27,8 +27,9 @@ index. It holds these tables:
   `moxi_memory.old_sessions.settle` writes it, once), and whether the store already held a
   session when it gained this table (`earlier`), which shows an older memory was in use.
 - `removal`, at most one row: when someone asked for old sessions to be taken out of
-  memory (`ask_removal`). It stands until a rebuild has built an index without them, or
-  until they are turned on again (`clear_removal`), so a kill doesn't lose it.
+  memory (`ask_removal`), and when a child last began to (`write_removal_try`). It stands
+  until a rebuild has built an index without them, or until they are turned on again
+  (`clear_removal`), so a kill doesn't lose it.
 
 **Requests.** A walk, a full read, a rebuild or a relabel someone asked for is never lost
 to a held writer lock. The child started for it records it here before it tries the
@@ -186,7 +187,8 @@ SCHEMA = (
     """
     CREATE TABLE removal (
         one INTEGER PRIMARY KEY CHECK (one = 1),
-        asked REAL NOT NULL
+        asked REAL NOT NULL,
+        tried REAL
     );
     """,
 )
@@ -346,9 +348,9 @@ def write_moment(conn: sqlite3.Connection, moment: float) -> None:
 
 def ask_removal(conn: sqlite3.Connection, asked: float | None = None) -> None:
     """Record that someone asked, at `asked` (now by default), for old sessions to be taken
-    out. One that stands already keeps its time."""
+    out. One that stands already keeps its time, and counts as not tried yet."""
     conn.execute("INSERT INTO removal (one, asked) VALUES (1, ?) ON CONFLICT (one) DO "
-                 "NOTHING", (time.time() if asked is None else asked,))
+                 "UPDATE SET tried = NULL", (time.time() if asked is None else asked,))
 
 
 def read_removal(conn: sqlite3.Connection) -> float | None:
@@ -356,6 +358,17 @@ def read_removal(conn: sqlite3.Connection) -> float | None:
     done; None when nobody has. Reads only."""
     row = conn.execute("SELECT asked FROM removal WHERE one = 1").fetchone()
     return None if row is None else float(row[0])
+
+
+def write_removal_try(conn: sqlite3.Connection) -> None:
+    """Record that a child starts to take old sessions out now."""
+    conn.execute("UPDATE removal SET tried = ?", (time.time(),))
+
+
+def is_removal_tried(conn: sqlite3.Connection) -> bool:
+    """Whether a child has started to take old sessions out since that was last asked for.
+    Reads only."""
+    return conn.execute("SELECT 1 FROM removal WHERE tried IS NOT NULL").fetchone() is not None
 
 
 def clear_removal(conn: sqlite3.Connection) -> None:
@@ -623,4 +636,4 @@ __all__ = ["STATE_DB", "SCHEMA", "KINDS", "PROMPT_NOTE_KEEP_S", "Late", "PromptN
            "read_unfinished", "read_quietly", "attach", "Waiting", "read_waiting",
            "write_waiting", "has_waiting", "waiting_sessions", "FirstSetup",
            "read_first_setup", "write_moment", "ask_removal", "read_removal",
-           "clear_removal"]
+           "clear_removal", "is_removal_tried", "write_removal_try"]

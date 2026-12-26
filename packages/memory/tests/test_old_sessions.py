@@ -12,6 +12,8 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess
+import sys
 import textwrap
 import time
 import uuid
@@ -512,6 +514,11 @@ def waiting_request(kind):
     return path
 
 
+def waiting_removal(old, new):
+    ask_removal()
+    ingest.main(["--waiting"])
+
+
 def event(name):
     return lambda harness, sid: start.fire(
         SimpleNamespace(event=name, harness=harness, session_id=sid))
@@ -527,6 +534,7 @@ PATHS = {
     ("child", "rebuild"): by_child_with("--rebuild"),
     ("child", "relabel"): by_child_with("--relabel"),
     ("child", "waiting"): waiting_request("walk"),
+    ("child", "waiting", "for a removal"): waiting_removal,
     ("start", "spawn"): lambda old, new: start.spawn(["--walk", "--asked"]),
     ("start", "start_turn"): each_session(start.start_turn),
     ("start", "start_gone"): each_session(start.start_gone),
@@ -543,7 +551,7 @@ PATHS = {
 def test_every_way_a_read_starts_has_its_test():
     modes = set(re.findall(r"--([a-z]+)", ingest._parser().format_usage())) - {"asked"}
     started = {name for name in start.__all__ if inspect.isfunction(getattr(start, name))}
-    assert set(PATHS) == ({("child", mode) for mode in modes}
+    assert {path[:2] for path in PATHS} == ({("child", mode) for mode in modes}
                           | {("start", name) for name in started}
                           | {("kind", kind) for kind in state.KINDS})
 
@@ -1436,6 +1444,10 @@ def ask_removal():
         sc.close()
 
 
+def forget_removal():
+    assert old_sessions.forget_removal()
+
+
 def removal():
     """When someone asked for old sessions to be taken out, while that is to be done."""
     sc = state.connect()
@@ -1632,6 +1644,36 @@ def test_a_removal_copies_no_line_with_no_time(moment_past):
     assert held_words("untimedword", "newword") == {"newword"}
 
 
+@pytest.mark.parametrize("removing", [True, False])
+def test_a_removal_forgets_a_source_that_gave_no_session(removing, moment_past):
+    Chat("claude", moment_past + 60).say("newword")
+    run()
+    conn = sqlite3.connect(index.db_path(index.current()), isolation_level=None)
+    conn.execute("INSERT INTO sources (harness, source, read) VALUES ('claude', 'x', 1.0)")
+    conn.close()
+    turn_switch(on=False)
+    if removing:
+        ask_removal()
+    run("rebuild")
+    with index.open_read() as reader:
+        sources = {source for (source,) in reader.conn.execute("SELECT source FROM sources")}
+    assert ("x" in sources) is not removing and held_words("newword") == {"newword"}
+
+
+def test_a_removal_leaves_a_session_with_a_line_left_in_the_table(moment_past):
+    """Whatever time the table has for it."""
+    chat = Chat("claude", moment_past + 60).say("newword")
+    run()
+    lose_files(chat)
+    sc = state.connect()
+    sc.execute("UPDATE sessions SET newest = ?", (moment_past - 9000,))
+    sc.close()
+    turn_switch(on=False)
+    ask_removal()
+    run("rebuild")
+    assert held_words("newword") == {"newword"} and table_sessions() == {chat.sid}
+
+
 def test_a_removal_takes_a_session_with_no_lines_out_of_the_table(moment_past):
     """One a start wrote and no child read, and one that began while the rebuild ran."""
     sc = state.connect()
@@ -1666,6 +1708,341 @@ def test_a_removal_leaves_an_index_it_cant_read(cant_read, moment_past, spawned)
         assert held() == before
     else:
         assert held_words("oldword", "goneword", "newword") == {"newword"}
+
+
+NEWER = "0190b000-0000-7000-8000-00000000e1a2"      # the new one of `old_gone_and_new`
+
+
+def newer_without_file(moment):
+    """An old session and a newer one whose file is gone since it was read. Only a removal
+    keeps the second: an ordinary rebuild drops it."""
+    Chat("claude", moment - 9000).say("oldword")
+    new = Chat("claude", moment + 60, serial=2).say("newword")
+    run()
+    lose_files(new)
+    turn_switch(on=False)
+    ask_removal()
+
+
+def finds_the_lock_held(mode="--waiting"):
+    """Whether a child in a process of its own finds the writer lock held."""
+    child = subprocess.run([sys.executable, "-c",
+                            "import sys\nfrom moxi_memory import ingest\n"
+                            f"sys.exit(ingest.main([{mode!r}]))"],
+                           capture_output=True, text=True, timeout=60)
+    return child.returncode == 0 and "another ingest is running" in child.stdout
+
+
+def is_removed():
+    assert held_words("oldword", "newword") == {"newword"}
+    return removal() is None and waiting() is None
+
+
+def test_a_waiting_child_does_the_removal_with_no_request(moment_past):
+    newer_without_file(moment_past)
+    follow = Followed()
+    report = follow.run("waiting")
+    assert report.removed_old and is_removed() and follow.started == [["--walk"]]
+    assert follow.run("waiting").idle and is_removed()
+
+
+@pytest.mark.parametrize("mode", ["walk", "gone", "turn", "all"])
+def test_a_removal_asked_for_while_another_child_reads_comes_after_it(mode, moment_past,
+                                                                      monkeypatch):
+    """The child of the command finds the lock held, and the one that holds it starts the
+    next."""
+    newer_without_file(moment_past)
+    forget_removal()
+    follow, real = Followed(), ingest._do
+
+    def asked_meanwhile(*args, **kw):
+        ask_removal()
+        assert finds_the_lock_held()
+        return real(*args, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ingest, "_do", asked_meanwhile)
+        follow.run(mode, *(("claude", NEWER) if mode in ("turn", "gone") else ()))
+    assert follow.started == [["--waiting"]] and removal() is not None
+    assert held_words("oldword", "newword") == {"oldword", "newword"}
+    follow.run("waiting")
+    assert is_removed()
+
+
+@pytest.mark.parametrize("mode", ["rebuild", "relabel"])
+def test_a_rebuild_already_running_leaves_a_removal_to_the_next(mode, moment_past, monkeypatch):
+    old_gone_and_new(moment_past)
+    turn_switch(on=False)
+    follow, real = Followed(), ingest.Ingest.walk
+
+    def asked_meanwhile(self, **kw):
+        ask_removal()
+        return real(self, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ingest.Ingest, "walk", asked_meanwhile)
+        assert not follow.run(mode).removed_old
+    words = ("oldword", "goneword", "newword")
+    assert held_words(*words) == set(words) and removal() is not None
+    assert follow.started == [["--waiting"]]
+    assert follow.run("waiting").removed_old and held_words(*words) == {"newword"}
+
+
+def test_a_removal_asked_for_again_while_it_runs_loses_no_newer_session(moment_past,
+                                                                        monkeypatch):
+    newer_without_file(moment_past)
+    follow, real = Followed(), ingest.Ingest.walk
+
+    def asked_again(self, **kw):
+        ask_removal()
+        assert finds_the_lock_held()
+        return real(self, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ingest.Ingest, "walk", asked_again)
+        assert follow.run("waiting").removed_old
+    assert is_removed() and follow.started == [["--walk"]]
+    follow.run("waiting")
+    follow.run("walk")
+    assert is_removed()
+
+
+@pytest.mark.parametrize("kind", state.KINDS)
+def test_a_request_waiting_beside_a_removal_is_done_too(kind, moment_past):
+    newer_without_file(moment_past)
+    sc = state.connect()
+    state.ask(sc, kind)
+    sc.close()
+    follow = Followed()
+    follow.run("waiting")
+    if kind in ("walk", "all"):
+        assert follow.started == [["--waiting"]] and removal() is not None
+        follow.run("waiting")
+    assert is_removed() and follow.started[-1] == ["--walk"]
+
+
+def killed(self, *args, **kw):
+    raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize("step", ["walk", "copy_unread", "rebuild_waiting"])
+def test_a_removal_killed_half_way_is_done_after_the_next_sessions_end(step, moment_past,
+                                                                       monkeypatch):
+    newer_without_file(moment_past)
+    before, generation = held(), index.current()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ingest.Ingest, step, killed)
+        patch.setattr(ingest, "_after", lambda *args, **kw: None)
+        patch.setattr(state, "clear_entry", lambda conn: None)
+        with pytest.raises(KeyboardInterrupt):
+            Followed().run("waiting")
+    assert len(index.generations()) == 2 and index.current() == generation
+    assert held() == before and removal() is not None and waiting() is None
+    follow = Followed()
+    follow.run("turn", "claude", NEWER)
+    assert follow.started == []         # turns come often, and one child has tried
+    follow.run("gone", "claude", NEWER)
+    assert follow.started == [["--waiting"]]
+    follow.run("waiting")
+    assert is_removed()
+
+
+def test_a_removal_killed_after_the_switch_is_done_again(moment_past, monkeypatch):
+    newer_without_file(moment_past)
+    with monkeypatch.context() as patch:
+        patch.setattr(table, "remove_unseen", killed)
+        patch.setattr(ingest, "_after", lambda *args, **kw: None)
+        with pytest.raises(KeyboardInterrupt):
+            Followed().run("waiting")
+    assert held_words("oldword", "newword") == {"newword"} and removal() is not None
+    Followed().run("waiting")
+    assert is_removed() and len(table_sessions()) == 1
+
+
+def test_a_removal_over_an_index_that_stays_locked_starts_no_chain(moment_past):
+    newer_without_file(moment_past)
+    before, generation, follow = held(), index.current(), Followed()
+    with lock_held():
+        for mode in ("waiting", "waiting"):
+            with pytest.raises(old_sessions.IndexStays):
+                follow.run(mode)
+        assert follow.started == []
+        follow.run("turn", "claude", NEWER)
+        assert follow.started == []
+        follow.run("gone", "claude", NEWER)
+        assert follow.started == [["--waiting"]]
+        with pytest.raises(old_sessions.IndexStays):
+            follow.run("waiting")
+        assert follow.started == [["--waiting"]]
+    assert index.current() == generation and held() == before
+    assert removal() is not None and waiting() is None
+    follow.run("gone", "claude", NEWER)
+    follow.run("waiting")
+    assert is_removed()
+
+
+def test_a_removal_tried_and_asked_for_again_is_started_by_a_turn_too(moment_past):
+    newer_without_file(moment_past)
+    follow = Followed()
+    with lock_held(), pytest.raises(old_sessions.IndexStays):
+        follow.run("waiting")
+    follow.run("turn", "claude", NEWER)
+    assert follow.started == []
+    ask_removal()
+    follow.run("turn", "claude", NEWER)
+    assert follow.started == [["--waiting"]]
+
+
+def test_a_removal_over_a_newer_memorys_index_waits_for_the_update(moment_past):
+    newer_without_file(moment_past)
+    before, follow = held(), Followed()
+    with written_by_a_newer_memory():
+        for mode in ("waiting", "gone", "waiting"):
+            with pytest.raises((old_sessions.IndexStays, store.StoreError)):
+                follow.run(mode, *(("claude", NEWER) if mode == "gone" else ()))
+        assert follow.started in ([], [["--waiting"]])
+        assert removal() is not None and waiting() is None
+    assert held() == before
+    follow.run("waiting")
+    assert is_removed()
+
+
+@pytest.mark.parametrize("spoil", [something_else_in_its_place, lost_beside_two_indexes])
+def test_a_removal_guesses_no_index_when_the_pointer_breaks_meanwhile(spoil, moment_past):
+    newer_without_file(moment_past)
+    before, generation, follow = held(), index.current(), Followed()
+    pointer = index.pointer_path()
+    aside = pointer.with_name("aside")
+    shutil.copy(pointer, aside)
+    spoil(pointer)
+    left = index.generations()
+    for mode in ("waiting", "gone", "waiting"):
+        with pytest.raises(index.PointerUnreadable):
+            follow.run(mode, *(("claude", NEWER) if mode == "gone" else ()))
+    assert follow.started == [] and removal() is not None and index.generations() == left
+    if pointer.is_dir():
+        pointer.rmdir()
+    aside.rename(pointer)
+    assert index.current() == generation and held() == before
+    follow.run("gone", "claude", NEWER)
+    assert follow.started == [["--waiting"]]
+    follow.run("waiting")
+    assert is_removed() and index.generations() == [index.current()]
+
+
+def test_a_child_that_cant_take_its_request_starts_no_other(moment_past, monkeypatch):
+    def full(env):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    newer_without_file(moment_past)
+    follow = Followed()
+    with monkeypatch.context() as patch:
+        patch.setattr(ingest, "_take", full)
+        with pytest.raises(sqlite3.OperationalError):
+            follow.run("waiting")
+    assert follow.started == [] and removal() is not None
+
+
+def test_a_removal_leaves_the_file_a_program_has_open_and_says_so(moment_past):
+    """Its words leave the disk at a later read, so nothing says before that they are gone."""
+    newer_without_file(moment_past)
+    generation = index.current()
+    held_open = index.open_read()
+    try:
+        report = Followed().run("waiting")
+        assert report.removed_old and report.is_file_left
+        assert "still has the last index's file open" in report.line()
+        assert is_removed() and index.generations() == [generation, index.current()]
+    finally:
+        held_open.close()
+    run()
+    assert index.generations() == [index.current()]
+
+
+# -- a removal called off --------------------------------------------------------------------
+
+@pytest.mark.parametrize("mode", [*state.KINDS, "waiting", "turn", "gone"])
+def test_a_child_that_finds_old_sessions_on_forgets_the_removal(mode, moment_past):
+    """Turned on by hand, and off again later: nothing is taken out."""
+    newer_without_file(moment_past)
+    turn_switch(on=True)
+    run(mode, *(("claude", NEWER) if mode in ("turn", "gone") else ()))
+    assert removal() is None
+    turn_switch(on=False)
+    run("waiting")
+    run("rebuild")
+    assert held_words("oldword") == {"oldword"}
+
+
+def test_a_child_that_finds_the_lock_held_forgets_the_removal_too(moment_past):
+    newer_without_file(moment_past)
+    turn_switch(on=True)
+    with index.writer():
+        assert finds_the_lock_held("--walk")
+    assert removal() is None
+
+
+def test_a_removal_asked_for_right_after_the_switch_went_off_is_not_forgotten(moment_past):
+    """A child that read the config while old sessions were on looks at it again once
+    nobody else can write the store."""
+    newer_without_file(moment_past)
+    assert not old_sessions.forget_removal(is_on=old_sessions.watch())
+    assert removal() is not None
+    turn_switch(on=True)
+    assert old_sessions.forget_removal(is_on=old_sessions.watch()) and removal() is None
+    assert not old_sessions.forget_removal()
+
+
+@pytest.mark.parametrize("call_off", [lambda: turn_switch(on=True), forget_removal],
+                         ids=["turned on", "note gone"])
+@pytest.mark.parametrize("step", ["walk", "rebuild_waiting"])
+def test_a_removal_called_off_while_it_runs_leaves_the_index_in_use(
+        call_off, step, rebuild, moment_past, monkeypatch):
+    old_gone_and_new(moment_past)
+    turn_switch(on=False)
+    ask_removal()
+    before, sessions, generation = held(), table_sessions(), index.current()
+    real = getattr(ingest.Ingest, step)
+
+    def called_off(self, *args, **kw):
+        call_off()
+        return real(self, *args, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ingest.Ingest, step, called_off)
+        report = rebuild()
+    assert report.called_off and not report.removed_old
+    assert "aren't to be taken out any more" in report.line()
+    assert index.current() == generation and index.generations() == [generation]
+    assert held() == before and table_sessions() == sessions
+
+
+def test_a_removal_called_off_is_followed_by_a_walk(moment_past, monkeypatch):
+    newer_without_file(moment_past)
+    follow, real = Followed(), ingest.Ingest.rebuild_waiting
+
+    def turned_on(self):
+        turn_switch(on=True)
+        return real(self)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ingest.Ingest, "rebuild_waiting", turned_on)
+        assert follow.run("waiting").called_off
+    assert follow.started == [["--walk"]]
+    follow.run("walk")
+    assert removal() is None and held_words("oldword", "newword") == {"oldword", "newword"}
+
+
+def test_enable_and_disable_forget_a_removal_from_before(moment_past, spawned, capsys):
+    newer_without_file(moment_past)
+    assert memory(capsys, "old-sessions", "disable")[0] == 0
+    assert removal() is not None            # still off, so it is still asked for
+    assert memory(capsys, "old-sessions", "enable")[0] == 0 and removal() is None
+    turn_switch(on=False)
+    ask_removal()
+    turn_switch(on=True)                    # and no child or command until the next
+    assert memory(capsys, "old-sessions", "disable")[0] == 0 and removal() is None
 
 
 class Followed:

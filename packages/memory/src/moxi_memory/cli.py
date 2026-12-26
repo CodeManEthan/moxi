@@ -581,7 +581,27 @@ def _set_old_sessions(*, on: bool) -> None:
 
     from . import old_sessions, settings
 
+    was_on = old_sessions.is_on(settings.read())
+    if was_on and not on:
+        _forget_removal()       # one from before they were last on, which nobody asks for now
     config.set_value(settings.MODULE, old_sessions.KEY, value=on, by=_BY)
+    if on:
+        _forget_removal()
+
+
+def _forget_removal() -> None:
+    """Forget a removal of old sessions still asked for. Where the state store can't be
+    written now, the next child that finds old sessions on does it."""
+    import sqlite3
+
+    from moxi.store import StoreError
+
+    from . import old_sessions, state
+
+    try:
+        old_sessions.forget_removal()
+    except (OSError, StoreError, sqlite3.Error, state.Late):
+        pass
 
 
 def _enable_old_sessions(args, out, prog: str) -> int:

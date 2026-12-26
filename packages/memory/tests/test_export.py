@@ -5,6 +5,7 @@ import that builds an index from it."""
 import json
 import os
 import subprocess
+import time
 
 import moxi_secrets
 import pytest
@@ -1289,6 +1290,28 @@ def test_an_import_builds_a_searchable_index_and_turns_ingest_off(world):
     report = run(config=settings.read())
     assert report.imported and "import.from" in report.line()
     assert {h.session_id for h in api.search("zebrafish").hits} == {mine.session_id}
+
+
+@pytest.mark.parametrize("is_asked, is_old", [(True, True), (True, False), (False, True)])
+def test_an_import_ends_a_removal_still_asked_for_and_says_what_it_holds(world, is_asked,
+                                                                         is_old):
+    from moxi_memory import importer
+
+    session(world["a"], "work")
+    run()
+    export.export(world["a"], to=world["out"], push=False)
+    fresh_machine()
+    with state.connect() as sc:
+        sc.execute("UPDATE first_setup SET moment = ?",
+                   (time.time() + 9000 if is_old else 1.0,))
+        if is_asked:
+            state.ask_removal(sc)
+    done = importer.import_export(world["out"])
+    with state.connect() as sc:
+        assert state.read_removal(sc) is None
+    said = "taking old sessions out is no longer asked for"
+    assert (said in done.lines[-1]) is (is_asked and is_old)
+    assert done.ok and len(done.lines) == 1 + (is_asked and is_old)
 
 
 def test_the_cli_import_and_a_refused_ingest(world, capsys):

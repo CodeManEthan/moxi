@@ -337,6 +337,7 @@ def test_the_state_template_keeps_the_kept_sessions_empties_the_queues_and_the_l
                      "VALUES (?, ?, 'proj', ?, ?)",
                      [("claude", "kept", at + 50, at + 60), ("claude", "gone", at - 9, at - 9)])
     state.ask(conn, "walk", at + 5)
+    state.ask_removal(conn, at + 5)
     conn.close()
     log = recalls.recall_dir() / recalls.LOG
     log.mkdir(parents=True)
@@ -351,7 +352,9 @@ def test_the_state_template_keeps_the_kept_sessions_empties_the_queues_and_the_l
     template_conn = store.connect(template / state.STATE_DB, create=False)
     assert template_conn.execute("SELECT session_id, newest, written FROM sessions").fetchall() == [
         ("kept", at - 1, at)]
-    for table in snapshot.EMPTIED_TABLES:
+    tables = {name for (name,) in template_conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table'")}
+    for table in tables - {"sessions", "first_setup"}:      # every table kept is named here
         assert template_conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
     template_conn.close()
     lines = (template / recalls.DIR_NAME / recalls.LOG / "kept.jsonl").read_text().splitlines()

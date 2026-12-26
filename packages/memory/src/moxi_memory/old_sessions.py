@@ -271,6 +271,30 @@ def is_surely_new(stored: Iterable[Mapping[str, Any]],
     return is_new
 
 
+def forget_removal(env: Mapping[str, str] | None = None, *,
+                   is_on: Callable[[], bool] | None = None) -> bool:
+    """Forget that old sessions are to be taken out (`state.ask_removal`); with `is_on`,
+    only if it says that they are on. It is asked while nobody else can write the store, so
+    a request made right after they were turned off is never the one forgotten. Returns
+    whether there was one to forget. Makes no store where there is none."""
+    from moxi import store
+
+    try:
+        sc = state.connect(env, create=False)
+    except store.StoreError:
+        return False
+    try:
+        if state.read_removal(sc) is None:
+            return False
+        with store.transaction(sc):
+            if is_on is not None and not is_on():
+                return False
+            state.clear_removal(sc)
+            return True
+    finally:
+        sc.close()
+
+
 def mark(conn, moment: float) -> None:
     """Write on the generation `conn` opens that lines from before `moment` are left out
     of it."""
@@ -405,6 +429,6 @@ def _asked(sc) -> bool:
 
 
 __all__ = ["BY", "DISABLE_LINE", "ENABLE_LINE", "KEY", "LEFT_OUT_KEY", "REINDEX_LINE",
-           "UPDATE_LINE", "IndexStays", "count_kept", "has_begun", "is_busy", "is_marked",
+           "UPDATE_LINE", "IndexStays", "count_kept", "forget_removal", "has_begun", "is_busy", "is_marked",
            "is_on", "is_surely_new", "mark", "read_moment", "settle", "settle_errors",
            "take_in_again", "turn_time", "watch", "why_it_stays"]
