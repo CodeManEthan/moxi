@@ -67,6 +67,18 @@ tender whose handoff or queue is late still gets `queue: not read in time`; wher
 that is not read in time, no queue line is given. Each reader may be missing (no
 launcher, an older one, no comms, a log that can't be read): each gives its short line or
 none, and nothing here raises into a session's start but the test fence's refusal.
+
+**The preview.** `preview(key)` gives the lines a session of the key would get, for
+turns' start count (`start_preview`): the start's reads, by the same functions and within
+the same bound, counted from the preview's first line, and composed by `_compose`, less
+three. It calls no `next_line`, which runs git: each round shown has its short line from
+the index (`_short`). It asks no `seat_handoff`, which can bring an older launch log up
+to date: it counts from the last day, by the half of `_seat` past the handoff
+(`_seat_of`). It asks no `start_skipped`, which is about a launch that exists. A read
+still running at the bound raises `Late`, and a read that fails where a start logs and
+goes on raises its error; nothing is logged. What a start says in words of a queue it
+can't read stays in the lines. `listed(env)` says whether `rounds` is on turns'
+`start.order` in its config of `env`.
 """
 
 from __future__ import annotations
@@ -156,16 +168,46 @@ def lines(env: Mapping[str, str], *, cwd: str | None = None, settings=None,
     left out); `bound_s` is how long after it the ask answers, `ASK_SHARE` of turns'
     `listen.wait_ms` when left out. The reads run in daemon threads; at the bound the
     lines are made from what they have read, and the threads are not waited for."""
-    started = time.monotonic() if started is None else started
     reading = _Reading(env, cwd, settings)
-    worker = threading.Thread(target=reading.run, name=THREAD, daemon=True)
-    worker.start()
-    bound = _bound_s() if bound_s is None else bound_s
-    reading.done.wait(max(0.0, started + bound - ANSWER_MARGIN_S - time.monotonic()))
+    _wait(reading, bound_s=bound_s, started=started)
     got = reading.close()
     if got.raised is not None:
         raise got.raised
     return _compose(got)
+
+
+class Late(RuntimeError):
+    """A preview's read was still running at the bound."""
+
+
+def preview(key: str, *, bound_s: float | None = None,
+            started: float | None = None) -> tuple[list[str], bool]:
+    """The start lines a session of `key` would get, for turns' start count, and whether
+    they are the tender's queue lines alone (no line of a round of the key's). The reads
+    are the start's, by the same functions and within the same bound, less three: no
+    `next_line` (so no git), each round shown gets its short line from the index
+    (`_short`); no seat handoff, the time is the last day's (`_seat_of`); and no
+    `start_skipped`. A read still running at the bound raises `Late`, and a read that
+    fails where a start logs and goes on raises its error; nothing is logged."""
+    reading = _Reading({}, None, None, key=key)
+    if not _wait(reading, bound_s=bound_s, started=started):
+        reading.close()
+        raise Late("the start lines were not read within the bound")
+    got = reading.close()
+    if got.raised is not None:
+        raise got.raised
+    return _compose(got), _queue_only(got)
+
+
+def _wait(reading: "_Reading", *, bound_s: float | None, started: float | None) -> bool:
+    """Run `reading` in a daemon thread and wait for it until the bound, counted from
+    `started` (now when None); whether every read had ended by then."""
+    started = time.monotonic() if started is None else started
+    worker = threading.Thread(target=reading.run, name=THREAD, daemon=True)
+    worker.start()
+    bound = _bound_s() if bound_s is None else bound_s
+    return reading.done.wait(max(0.0, started + bound - ANSWER_MARGIN_S
+                                 - time.monotonic()))
 
 
 #: Said of a read the ask did not wait for.
@@ -198,10 +240,15 @@ class _Read:
 class _Reading:
     """The reads of one ask, in `run` and the index's thread it starts, kept in a `_Read`
     that `close` hands over once: nothing read after it is kept. `done` is set once
-    every thread has ended."""
+    every thread has ended. With `key` the reads are a preview's (`preview`): the key
+    is given, and the reads that write, start a program or ask about a launch that
+    exists are left out; a read that fails is kept for the preview to raise, not
+    logged."""
 
-    def __init__(self, env: Mapping[str, str], cwd: str | None, settings) -> None:
+    def __init__(self, env: Mapping[str, str], cwd: str | None, settings, *,
+                 key: str | None = None) -> None:
         self.env, self.cwd, self.given = env, cwd, settings
+        self.key, self.is_preview = key, key is not None
         self.done = threading.Event()
         self._indexed = threading.Event()
         self._lock = threading.Lock()
@@ -236,8 +283,11 @@ class _Reading:
                 reads()
             except UnfencedTest:
                 raise
-            except Exception:  # noqa: BLE001 -- a session's start goes on with what was read
-                logger.exception("the start lines' reads failed")
+            except Exception as exc:  # noqa: BLE001 -- a session's start goes on with what was read
+                if self.is_preview:
+                    self._keep(raised=exc)
+                else:
+                    logger.exception("the start lines' reads failed")
         except UnfencedTest as exc:
             self._keep(raised=exc)
 
@@ -260,7 +310,8 @@ class _Reading:
         settings = own.load() if self.given is None else self.given
         if not self._keep(settings=settings):
             return
-        open_rounds, closed, still_open = _led(key, settings)
+        open_rounds, closed, still_open = (_rounds_of(key, settings) if self.is_preview
+                                           else _led(key, settings))
         if self._keep(led=(open_rounds, closed, still_open),
                       order=_ordered(open_rounds, [])):
             self._touch()
@@ -275,20 +326,21 @@ class _Reading:
                             if _written(one.round_dir) >= _epoch(seat.since)])
 
     def _run(self) -> None:
-        key = _key(self.env)
+        key = self.key if self.is_preview else _key(self.env)
         if not self._keep(key=key) or key is None:
             return
         index = threading.Thread(target=self._index, args=(key,), name=THREAD, daemon=True)
         with self._lock:
             self._running += 1
         index.start()
-        skipped = _skipped(self.env)
+        skipped = False if self.is_preview else _skipped(self.env)
         if not self._keep(skipped=skipped) or skipped:
             return
         tender = _is_tender(key)
         if not self._keep(is_tender=tender):
             return
-        seat = _seat(key, self.cwd, tender=tender)
+        seat = (_seat_of(key, None, tender=tender) if self.is_preview
+                else _seat(key, self.cwd, tender=tender))
         if not self._keep(seat=seat):
             return
         self._touch()
@@ -308,7 +360,7 @@ class _Reading:
         order = _ordered(open_rounds, failed)
         if not self._keep(failed=failed, order=order):
             return
-        if not self._keep(landed=_landed(touched, seat.since)):
+        if not self._keep(landed=_landed(touched, seat.since)) or self.is_preview:
             return
         self._next_lines(order[:max(1, int(settings["start_lines.rounds"]))], jobs,
                          settings)
@@ -379,12 +431,26 @@ def _compose(got: _Read) -> list[str]:
     return out[:most]
 
 
+def _queue_only(got: _Read) -> bool:
+    """Whether the lines of `got` are the tender's alone: no open round of the key's,
+    and nothing of its rounds landed or failed."""
+    if not got.is_tender or got.led is None:
+        return bool(got.is_tender)
+    open_rounds, closed, _still_open = got.led
+    return not open_rounds and _since_line(got, any_rounds=bool(closed)) is None
+
+
 # -- whose session, and since when ---------------------------------------------------------
 
 
 def _key(env: Mapping[str, str]) -> str | None:
-    name = env.get(COMMS_NAME_ENV)
-    base = name.split("@", 1)[0] if name else ""
+    return key_of(env.get(COMMS_NAME_ENV))
+
+
+def key_of(name: str | None) -> str | None:
+    """The key of the comms name `name`: the name without its `@scope`, or None where
+    there is none or it is not a name."""
+    base = name.split("@", 1)[0] if isinstance(name, str) and name else ""
     return base if leads.is_name(base) else None
 
 
@@ -413,6 +479,12 @@ def _seat(key: str, cwd: str | None, *, tender: bool) -> Seat:
             raise
         except Exception as exc:  # noqa: BLE001 -- an unread handoff reads the last day
             logger.info("the launcher's seat_handoff failed: %s", exc)
+    return _seat_of(key, written, tender=tender)
+
+
+def _seat_of(key: str, written, *, tender: bool) -> Seat:
+    """The seat of `key` from the handoff `written` (the launcher's `seat_handoff`, or
+    None): since its time, else in the last day."""
     at = written.get("written_at") if isinstance(written, Mapping) else None
     if isinstance(at, str) and _instant(at) is not None:
         since, said = at, f"since {times.near(at)}"
@@ -439,11 +511,23 @@ def _is_tender(key: str) -> bool:
 
 
 def _led(key: str, settings) -> tuple[list[Led], list[Led], frozenset[str]]:
+    """`_rounds_of(key, settings)`, or none where the rounds can't be listed, which is
+    logged."""
+    try:
+        return _rounds_of(key, settings)
+    except UnfencedTest:
+        raise
+    except (RoundsError, OSError) as exc:
+        logger.info("the rounds could not be listed: %s", exc)
+        return [], [], frozenset()
+
+
+def _rounds_of(key: str, settings) -> tuple[list[Led], list[Led], frozenset[str]]:
     """The key's open rounds, its rounds that ended, and the names of every round the
     index reads as open, whoever leads it: read from the index alone, with no git read
     and nothing written, at a glance but for the key's open rounds. A round whose log
     can't be read names no lead of its own, so it is the key's when the key leads its
-    project."""
+    project. Raises where the rounds can't be listed."""
     open_rounds: list[Led] = []
     closed: list[Led] = []
     still_open: set[str] = set()
@@ -452,30 +536,24 @@ def _led(key: str, settings) -> tuple[list[Led], list[Led], frozenset[str]]:
         lead = leads.chosen(summary.lead, home.lead)
         return lead is not None and lead["name"].split("@", 1)[0] == key
 
-    try:
-        homes, _unplaced = folders.homes(settings)
-        for home in homes:
-            def whole(summary, home=home) -> bool:
-                return summary.status in (states.OPEN, None) and is_keys(summary, home)
+    homes, _unplaced = folders.homes(settings)
+    for home in homes:
+        def whole(summary, home=home) -> bool:
+            return summary.status in (states.OPEN, None) and is_keys(summary, home)
 
-            for summary in index.glance(home.project, home.rounds_dir, whole=whole):
-                if summary.unreadable is None and summary.status in (states.OPEN, None):
-                    still_open.add(summary.name)
-                if not is_keys(summary, home):
-                    continue
-                if summary.unreadable is not None:
-                    open_rounds.append(Led(summary.name, str(summary.log_dir), None,
-                                           is_open=True, unreadable=True))
-                    continue
-                step = next((dict(item.body) for item in summary.of(index.STEP)), None)
-                is_open = summary.status in (states.OPEN, None)
-                (open_rounds if is_open else closed).append(
-                    Led(summary.name, str(summary.log_dir), step, is_open))
-    except UnfencedTest:
-        raise
-    except (RoundsError, OSError) as exc:
-        logger.info("the rounds could not be listed: %s", exc)
-        return [], [], frozenset()
+        for summary in index.glance(home.project, home.rounds_dir, whole=whole):
+            if summary.unreadable is None and summary.status in (states.OPEN, None):
+                still_open.add(summary.name)
+            if not is_keys(summary, home):
+                continue
+            if summary.unreadable is not None:
+                open_rounds.append(Led(summary.name, str(summary.log_dir), None,
+                                       is_open=True, unreadable=True))
+                continue
+            step = next((dict(item.body) for item in summary.of(index.STEP)), None)
+            is_open = summary.status in (states.OPEN, None)
+            (open_rounds if is_open else closed).append(
+                Led(summary.name, str(summary.log_dir), step, is_open))
     return open_rounds, closed, frozenset(still_open)
 
 
@@ -637,21 +715,46 @@ def _load(name: str, interface: int):
 def _bound_s() -> float:
     """`ASK_SHARE` of turns' `listen.wait_ms`, in seconds; of its default where it can't
     be read."""
-    from moxi import config
-
     wait_ms = TURNS_WAIT_MS
     try:
-        found = modules.announced("turns")
-        schema = config.schema_for(found) if getattr(found, "ok", False) else None
-        if schema is not None:
-            read = config.load("turns", schema)[TURNS_WAIT]
-            if isinstance(read, int) and not isinstance(read, bool) and read >= 0:
-                wait_ms = read
+        read = _turns_setting(TURNS_WAIT)
+        if isinstance(read, int) and not isinstance(read, bool) and read >= 0:
+            wait_ms = read
     except UnfencedTest:
         raise
     except Exception:  # noqa: BLE001 -- turns' default bound stands
         pass
     return wait_ms * ASK_SHARE / 1000
+
+
+def _turns_setting(key: str, env: Mapping[str, str] | None = None):
+    """The value of `key` in turns' config of `env` (this process's when None), or None
+    where turns names no settings. Raises where the config can't be read."""
+    from moxi import config
+
+    found = modules.announced("turns")
+    schema = config.schema_for(found) if getattr(found, "ok", False) else None
+    if schema is None:
+        return None
+    return config.load("turns", schema, env=env)[key]
+
+
+#: turns' start list, which names the modules whose `start` rows it asks.
+TURNS_ORDER = "start.order"
+
+
+def listed(env: Mapping[str, str] | None = None) -> bool:
+    """Whether `rounds` is on turns' start list in its config of `env` (this process's
+    when None); true where the list can't be read."""
+    try:
+        order = _turns_setting(TURNS_ORDER, env)
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 -- a list that can't be read is read as holding rounds
+        return True
+    if not isinstance(order, (list, tuple)):
+        return True
+    return "rounds" in order
 
 
 def _read_from(since: str, now: datetime | None = None) -> str:
@@ -683,4 +786,4 @@ def cwd_of(event, env: Mapping[str, str]) -> str:
     return getattr(event, "cwd", None) or env.get("PWD") or os.getcwd()
 
 
-__all__ = ["SOURCES", "Seat", "cwd_of", "lines"]
+__all__ = ["SOURCES", "Late", "Seat", "cwd_of", "key_of", "lines", "listed", "preview"]
