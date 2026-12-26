@@ -221,9 +221,15 @@ commands:
   stores, and exits 1 when a row fails. `--json` prints the rows as JSON, each with its
   `module`, `name`, `state`, `detail` and `fix`; an `off` row about a part that is not
   installed adds `needs`, naming it: a module (`projects`) or `<module>[<extra>]`
-  (`ui[gateway]`). `--costs` also measures each module's daemons. `--fix` ends each
-  Moxi memory scope whose waiter is gone. `moxi doctor --clear <module> <key>` removes a
-  record a program left for the doctor.
+  (`ui[gateway]`). A row that carries them adds `problem`, one plain sentence saying what
+  is wrong, and its fix in parts: `fix_words`, what to do in words, and `fix_command`,
+  the one command to run, quoted for this system's shell. `fix` is always the whole fix
+  as one text (`<words>. Run: <command>` for a fix in parts), null when there is none.
+  Each line of the plain report reads state, module, name, the problem when there is one,
+  the detail and the fix. `--costs` also measures each module's daemons. `--fix` ends
+  each Moxi memory scope whose waiter is gone. `moxi doctor --clear <module> <key>`
+  removes a record a program left for the doctor; the fix of a record's row names that
+  command.
   In an environment installed from a source tree that holds a source record (below), the
   doctor's `install source` row on module `moxi`, right after its setup versions row,
   compares the install with its branch: `ok` when it is level ("level with main at
