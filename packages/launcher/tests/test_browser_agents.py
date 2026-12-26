@@ -1,9 +1,7 @@
 """The Agents row and All agents on Home's desk in a browser, through a real shell that
 starts the launcher's real page server.
 
-No installed module declares Home's tools section yet, so the shell holds `peer`, a module
-of the tests' own, with a stand-in tools component added, which turns Home's desk on. The
-shell's launch log, presets and projects are seeded: a running name only the log knows, a
+The launcher's tool boxes turn Home's desk on. The shell's launch log, presets and projects are seeded: a running name only the log knows, a
 seat that a project preset and a second seat also start, a seat whose folder is gone, a
 project preset whose folder is gone and names the log knows from ended launches. The row shows the running agent first, then the last started, as many
 as fit beside `All N agents` and New agent; a name in a seat and a project preset is one row
@@ -31,35 +29,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
 AGENTS = "/m/launcher/api/agents"
 
-TOOLS = '''
-COMPONENTS["tools"] = {"script": "tools.js", "title": "Peer tools", "doc": "A stand-in tool box",
-                       "contract": 1, "place": "block", "home": True, "home_as": "tools",
-                       "order": 10}
-'''
-
-TOOLS_JS = """\
-const TAG = "moxi-peer-tools";
-
-if (!customElements.get(TAG)) {
-  customElements.define(TAG, class extends HTMLElement {
-    connectedCallback() {
-      if (this.shadowRoot === null) this.attachShadow({ mode: "open" }).textContent = "Tools stand-in";
-    }
-  });
-}
-"""
-
 #: The names the log knows from ended launches, oldest first.
 ENDED = ("old-hand", "scribe", "tinker", "drifter", "planner")
-
-
-@pytest.fixture(scope="module")
-def ui_shell_options(tmp_path_factory):
-    site = kit.install_peer(tmp_path_factory.mktemp("desk-site"))
-    with (site / "moxi_peer" / "module.py").open("a") as fh:
-        fh.write(TOOLS)
-    (site / "moxi_peer" / "web" / "tools.js").write_text(TOOLS_JS)
-    return {"site": [str(site)]}
 
 
 @pytest.fixture(scope="module")
@@ -100,7 +71,7 @@ def _open(desk, ui_contexts, width: int = 1440):
     page.set_viewport_size({"width": width, "height": 900})
     with page.expect_response(lambda answer: AGENTS in answer.url) as read:
         page.goto("/m/ui/")
-    expect(_home(page).locator("moxi-peer-tools")).to_be_attached()
+    expect(_home(page).locator("moxi-launcher-tools")).to_be_attached()
     expect(_agents(page).locator(".tile").first).to_be_visible()
     return page, read.value.json()
 

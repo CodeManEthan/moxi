@@ -151,20 +151,31 @@ export function placeWords(agent: Agent): string {
   return "no set place";
 }
 
-/** The agent's state word: `folder missing`, the word its session's facts give while it
- * runs (`waiting on you` included), `running`, `2 running`, or `not running`. */
+/** The words Home's facts hold under the agent's name, `@<name>` (a session waiting on its
+ * person, `waiting on you`), while it runs; null for none. */
+function namedWords(agent: Agent, facts: Readonly<Record<string, Fact>>): string | null {
+  if (agent.running === 0 || agent.folder_missing) return null;
+  return facts[`@${agent.name}`]?.words?.trim() || null;
+}
+
+/** The agent's state word, as the tool boxes word its session's line: `folder missing`;
+ * while it runs, the words Home's facts hold under its name (`@<name>`) first, then the word
+ * its session's facts give, `running`, `2 running`; or `not running`. */
 export function stateWord(agent: Agent, facts: Readonly<Record<string, Fact>>): string {
   if (agent.folder_missing) return "folder missing";
   if (agent.running === 0) return "not running";
   const fact = agent.session === null ? undefined : facts[agent.session];
-  const words = fact?.words?.trim() || fact?.mark;
+  const words = namedWords(agent, facts) || fact?.words?.trim() || fact?.mark;
   if (agent.running > 1) return `${agent.running} running${words ? `, newest ${words}` : ""}`;
   return words || "running";
 }
 
-/** The mark Home's facts give the agent's newest session while it runs, or null. */
-export function markOf(agent: Agent, facts: Readonly<Record<string, Fact>>): "working" | "idle" | null {
-  if (agent.running === 0 || agent.session === null || agent.folder_missing) return null;
+/** The mark of the agent's state while it runs: `yours` while Home's facts hold words under
+ * its name, else the mark its newest session's facts give; null for none. */
+export function markOf(agent: Agent, facts: Readonly<Record<string, Fact>>): "working" | "idle" | "yours" | null {
+  if (agent.running === 0 || agent.folder_missing) return null;
+  if (namedWords(agent, facts) !== null) return "yours";
+  if (agent.session === null) return null;
   return facts[agent.session]?.mark ?? null;
 }
 

@@ -281,6 +281,9 @@ TICK = 1.0
 REGATHER = 5.0
 #: Seconds the first call of `/api/running` waits for the feed's first join pass to end.
 FIRST_JOIN_WAIT_S = 3.0
+#: Seconds the list of the harnesses whose program is found is kept before it is looked
+#: up again: the `running` topic is gathered every few seconds.
+INSTALLED_KEEP_S = 60.0
 
 log = logging.getLogger("moxi.launcher.page")
 
@@ -1929,7 +1932,8 @@ async def tick_queue(call: Any) -> dict[str, Any]:
 def running_entry(found: api.Running, known: dict[str, str] | None = None) -> dict[str, Any]:
     """A launch running now as `/api/running` sends it, with nothing joined: its folder
     is the last segment of its directory, and the directory itself is not sent; `known`
-    as `harness_name` takes it."""
+    as `harness_name` takes it. `round_step` (`{round, stage, step}`, its `role` left out)
+    and `warn_at` are the values its launch row records, each null where it records none."""
     return {"request_id": found.request_id, "harness": found.harness,
             "harness_name": harness_name(found.harness, known),
             "session_id": found.session_id, "name": found.name, "identity": found.identity,
@@ -1937,17 +1941,55 @@ def running_entry(found: api.Running, known: dict[str, str] | None = None) -> di
                       "project_key": found.project_key,
                       "folder": os.path.basename(os.path.normpath(found.cwd))},
             "started_at": found.created_at, "model": found.model, "effort": found.effort,
-            **UNJOINED}
+            **UNJOINED,
+            "round_step": None if found.round_step is None else dict(found.round_step),
+            "warn_at": found.warn_at}
+
+
+_installed_lock = threading.Lock()
+#: The harnesses last found installed, and when (`time.monotonic`); None before the first.
+_installed: tuple[float, list[dict[str, str]]] | None = None
+
+
+def _found(harness: str) -> bool:
+    """Whether `moxi.harnesses.binary` finds `harness`'s program; a look-up that raises
+    counts as not found."""
+    try:
+        from moxi.harnesses import binary
+
+        return binary(harness) is not None
+    except Exception:
+        return False
+
+
+def installed_harnesses() -> list[dict[str, str]]:
+    """Each harness of `catalog.HARNESSES` whose program `moxi.harnesses.binary` finds, in
+    that order, as `{harness, harness_name}`. The list is kept for `INSTALLED_KEEP_S`
+    seconds before the programs are looked up again. Runs off the event loop, where
+    `gather_running` runs. Never raises."""
+    global _installed
+    with _installed_lock:
+        now = time.monotonic()
+        if _installed is not None and now - _installed[0] < INSTALLED_KEEP_S:
+            return [dict(one) for one in _installed[1]]
+        known: dict[str, str] = {}
+        found = [{"harness": harness, "harness_name": harness_name(harness, known)}
+                 for harness in catalog.HARNESSES if _found(harness)]
+        _installed = (now, found)
+        return [dict(one) for one in found]
 
 
 def gather_running(joined: Mapping[str, Mapping[str, Any]] | None = None) -> dict[str, Any]:
     """The `running` topic's value, which `/api/running` answers too: every launch running
     now, newest first, with the facts `joined` holds for its request id laid over it,
-    unless they hold a `session_id` other than the launch's. Never raises."""
+    unless they hold a `session_id` other than the launch's, and `installed_harnesses`,
+    the harnesses whose program is found (`installed_harnesses`), empty on an `error`.
+    Never raises."""
     try:
         found = api.running()
     except Exception as exc:
-        return _failed(exc, "gathering the running launches failed", count=0, sessions=[])
+        return _failed(exc, "gathering the running launches failed", count=0, sessions=[],
+                       installed_harnesses=[])
     kept = joined or {}
     known: dict[str, str] = {}
     entries = []
@@ -1957,7 +1999,8 @@ def gather_running(joined: Mapping[str, Mapping[str, Any]] | None = None) -> dic
             facts = {}
         entries.append({**running_entry(launch, known),
                         **{key: facts[key] for key in UNJOINED if key in facts}})
-    return _up(count=len(entries), sessions=entries)
+    return _up(count=len(entries), sessions=entries,
+               installed_harnesses=installed_harnesses())
 
 
 class _Version:
@@ -3526,6 +3569,7 @@ __all__ = [
     "harness_name",
     "head",
     "hold_queue_job",
+    "installed_harnesses",
     "last",
     "launch",
     "launch_request",

@@ -6,8 +6,10 @@
 // where it works, its state and Open (a running agent, to its newest launch on Home's
 // Launches list) or Start. Start opens Home's box on the name: a seat's name opens the seat
 // with its preset, any other name fills the box's comms name. An agent whose folder is gone
-// says `folder missing` and offers Edit, not Start. The state of a running agent is the
-// word Home's facts give its newest session (`about: "session"`), else `running`.
+// says `folder missing` and offers Edit, not Start. The state of a running agent is worded
+// as the tool boxes word its session's line: the words Home's facts hold under its name
+// (`@<name>`, such as `waiting on you`) first, with ui's amber diamond, then the word they
+// give its newest session (`about: "session"`), else `running`.
 //
 // All agents lists every agent with search, the filters All, Running, Own folder and In a
 // project, where each works, its state and when it last started, Start or Open, and Edit on
@@ -368,9 +370,10 @@ export class LauncherAgents extends LitElement {
       <div class="top">${agent.harness ? html`<moxi-ui-harness name=${agent.harness}
         label=${agent.harness}></moxi-ui-harness>` : nothing}<span class="name" title=${agent.name}>${agent.name}</span></div>
       <span class="dim" title=${agent.cwd ?? ""}>${placeWords(agent)}</span>
-      <span class="dim" data-state>${mark === null ? nothing : html`<moxi-ui-mark quiet
-        state=${mark === "working" ? "owed" : "none"} ?moving=${mark === "working"}
-        label=${mark}></moxi-ui-mark> `}${stateWord(agent, facts)}</span>
+      <span class="dim" data-state>${mark === null ? nothing : mark === "yours"
+        ? html`<moxi-ui-mark quiet state="yours" label="waiting on you"></moxi-ui-mark> `
+        : html`<moxi-ui-mark quiet state=${mark === "working" ? "owed" : "none"} ?moving=${mark === "working"}
+          label=${mark}></moxi-ui-mark> `}${stateWord(agent, facts)}</span>
       <div class="acts">${this.#acts(agent)}</div>
     </div>`;
   }

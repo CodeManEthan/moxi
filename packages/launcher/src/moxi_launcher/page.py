@@ -504,7 +504,10 @@ ACTIVITY = _table(nullable=True, at=_text(), by=_text(nullable=True),
 #: One launch running now. `harness_name` is the name a person knows its harness by
 #: (`moxi.harnesses.display_name`); `started_at` is when its row was written; `model` and `effort`
 #: are the values it was launched with, null where it set none; `seat` is the name of the
-#: seat preset it was made from, null for none. `next_keep_alive_at` is
+#: seat preset it was made from, null for none. `round_step` is the round's step it was
+#: made for as its row records it, `{round, stage, step}` (`stage` null for a round's own
+#: step), null for a launch made for none; `warn_at` is its warning mark as its row records
+#: it (`1x`, `1.5x`, `2x`, `30%`, `off`), null for none. `next_keep_alive_at` is
 #: when keep-warm's next nudge is due, set only while `covered` is true: `cache.until`
 #: less `keepwarm.OPEN_S` (900 s), a UTC time in whole seconds with `Z`, the moment its
 #: window opens; a time already past means the next ask nudges. `cache`, `waits`,
@@ -517,9 +520,16 @@ RUNNING_LAUNCH = _table(
     model=_text(nullable=True), effort=_text(nullable=True), cache=CACHE,
     waits=WAITS, covered=Out("bool"), activity=ACTIVITY,
     next_keep_alive_at=_text(nullable=True),
+    round_step=_table(nullable=True, round=_text(), stage=_text(nullable=True), step=_text()),
+    warn_at=_text(nullable=True),
 )
-#: The launches running now, newest first: `count` of them, every one in `sessions`.
-RUNNING = {**STANDING, "count": Out("int"), "sessions": Out("list", items=RUNNING_LAUNCH)}
+#: A harness whose program is found here: its name and the name a person knows it by.
+INSTALLED_HARNESS = _table(harness=_text(), harness_name=_text())
+#: The launches running now, newest first: `count` of them, every one in `sessions`; and
+#: `installed_harnesses`, each harness of the catalog whose program is found, in the
+#: catalog's order, empty when the read failed.
+RUNNING = {**STANDING, "count": Out("int"), "sessions": Out("list", items=RUNNING_LAUNCH),
+           "installed_harnesses": Out("list", items=INSTALLED_HARNESS)}
 
 #: usage's last room answer for one rotation entry, from `queue-room.json`.
 QUEUE_ANSWER = _table(
@@ -1030,6 +1040,7 @@ __all__ = [
     "FORM_ROW",
     "HANDED",
     "INBOX",
+    "INSTALLED_HARNESS",
     "LAST",
     "LAUNCH",
     "LAUNCHED",
