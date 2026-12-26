@@ -9,8 +9,8 @@ into a Pi session, and comms' tools reach it through turns' launch additions for
 Pi, which this wrapper is the one caller of on this launch path. They are given where
 comms' daemon serves them and the launch passes `--comms-tools`, or its agent's shell
 can't be shown to send (`shell_send.answer`: Pi asks before no command or write, so its
-shell sends unless the launch limits its tools or the launcher can't read the saved
-settings); served and not given, the agent sends from its shell. A launch with
+shell sends unless the launch or a saved `defaultTools` picks its tools, or the launcher
+can't be asked); served and not given, the agent sends from its shell. A launch with
 `--no-mcp` among its words gets no comms tools and is refused when it has a comms
 name. A headless launch (`--headless`) keeps `pi` running: its adapter hands the
 brief to the session once as its first turn and ends the session by its exit
@@ -193,7 +193,8 @@ def main(argv=None, prog: str = PROG) -> int:
     if tools_url is not None and not args.comms_tools:
         from . import shell_send
 
-        answer = shell_send.answer("pi", cwd=os.getcwd(), env=env, command=session.comms)
+        answer = shell_send.answer("pi", cwd=os.getcwd(), env=env, command=session.comms,
+                                   flags=passthrough)
     given = tools_given(tools_url, asked=args.comms_tools, answer=answer)
     stamp_tools(env, tools_url if given else None,
                 token=MINTED_AT_LAUNCH if args.dry_run else None)

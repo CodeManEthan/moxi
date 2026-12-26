@@ -296,7 +296,8 @@ def opencode_found(monkeypatch):
         FULL, context.POSIX, None))
 
 
-def test_no_opencode_to_ask_about_its_shell_gives_the_tools(project):
+def test_no_opencode_to_ask_about_its_shell_gives_the_tools(project, monkeypatch):
+    monkeypatch.setattr(opencode_wrapper, "_binary", lambda env: None)
     launch = opencode_plan(cwd=project)
     assert launch.comms_path is None and launch.gives_tools
 
@@ -355,7 +356,7 @@ def pi(monkeypatch, project):
             return real(harness, **kw)
 
         monkeypatch.setattr(moxi_turns, "launch_additions", additions)
-        code = pi_wrapper.main(["--name", NAME, *own, "--dry-run"])
+        code = pi_wrapper.main(["--name", NAME, "--dry-run", *own])
         return code, asked, capsys.readouterr()
     return run
 
@@ -366,6 +367,12 @@ def test_pi_sends_from_its_shell(pi, capsys):
     assert not set(PAIR) & set(asked[0])
     assert ("  tools      none: the agent sends from its shell (Pi asks before no "
             "command or write); --comms-tools gives it them") in out.out
+
+
+def test_a_pi_launch_whose_flags_take_its_shell_gets_the_tools(pi, capsys):
+    _code, asked, out = pi("--", "--tools", "read", capsys=capsys)
+    assert asked[0]["MOXI_COMMS_MCP_URL"] == URL
+    assert "--tools picks its tools" in out.out
 
 
 def test_pi_comms_tools_gives_them(pi, capsys):

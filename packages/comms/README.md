@@ -287,10 +287,10 @@ decides:
 
 | Launch | Sends from its shell | Gets the tools |
 | --- | --- | --- |
-| Claude Code (`moxi comms claude`) | mode `acceptEdits` or `bypassPermissions`, with no sandbox switched on, no ask or deny rule on the shell or a write, and a `--tools` list that keeps the shell and `Write` | any other mode; a sandbox; such a rule or list; an administrator's settings file; on Windows any mode but `bypassPermissions`; in `acceptEdits`, a comms command that needs quotes |
-| Codex (`moxi comms codex`) | `danger-full-access`, or `workspace-write` with the network on, and no rule that asks before or forbids the comms command | a sandbox with the network off (the default where the tools are served), `read-only`, a permission profile, an administrator's `requirements.toml`, such a rule |
-| OpenCode (`moxi comms opencode`) | the agent it runs (`build` unless named) with no ask or deny on `*`, `bash`, `edit` or `write` | such a rule; an agent the settings don't name; OpenCode settings in the environment |
-| Pi (`moxi comms pi`) | always: Pi asks before no command or write | `--comms-tools` only |
+| Claude Code (`moxi comms claude`) | mode `acceptEdits` or `bypassPermissions`, with no sandbox switched on, no ask or deny rule on the shell or a write, and a `--tools` list that keeps the shell and `Write` | any other mode; a sandbox; such a rule or list; an agent named for the session (`--agent`, or `agent` in its settings); `--bare`, `--restricted` or `--setting-sources`; `bypassPermissions` that stands only in a project's own settings, or that a settings file switches off; an administrator's settings file; on Windows any mode but `bypassPermissions`; in `acceptEdits`, a comms command that needs quotes |
+| Codex (`moxi comms codex`) | `danger-full-access`, or `workspace-write` with the network on, and no rule that asks before or forbids the comms command | a sandbox with the network off (the default where the tools are served), `read-only`, a permission profile, an administrator's `requirements.toml`, such a rule, the shell tool switched off, a `shell_environment_policy` that can keep comms' variables from the shell |
+| OpenCode (`moxi comms opencode`) | the agent it runs (`build` unless named) with no ask or deny on `*`, `bash`, `edit` or `write` | such a rule; an agent the settings don't name, one described in a Markdown file, or OpenCode's own `plan`; OpenCode settings in the environment |
+| Pi (`moxi comms pi`) | with Pi's own tools: Pi asks before no command or write | a launch flag that picks its tools (`--tools`, `--exclude-tools`, `--no-tools`, `--no-builtin-tools`), or a saved `defaultTools` that does more than add some |
 | ACP host (`moxi comms acp`) | can't be told: its session can change its mode, and its host may ask a person at each call | always |
 | Terminal host (`moxi comms terminal`) | always | never: it takes no tools |
 

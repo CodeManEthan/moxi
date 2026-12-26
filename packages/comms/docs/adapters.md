@@ -368,10 +368,10 @@ turns' start count asks comms the same before a launch (`moxi_comms.start_previe
 builds the block with the code the start runs and reads the daemon's roster and tools
 within 1.2 s, and writes, binds and starts nothing. It asks whether the tools are given
 with the wrappers' own test, from the rows of its request (Claude Code's
-`permission_mode`, `settings`, `tools` and `disallowed_tools`; Codex's `sandbox` and
-`config`; OpenCode's `agent`, `permission` and `config`; each one's `extra_flags` and
-`target`); `comms_tools` true gives them. With the daemon off, the tools part needs
-`[mcp] enabled` and the tools given. On Codex and OpenCode the one sentence
+`permission_mode`, `settings`, `tools`, `disallowed_tools` and `agent`; Codex's `sandbox`
+and `config`; OpenCode's `agent`, `permission` and `config`; Pi's `tools` and
+`exclude_tools`; each one's `extra_flags` and `target`); `comms_tools` true gives them.
+With the daemon off, the tools part needs `[mcp] enabled` and the tools given. On Codex and OpenCode the one sentence
 that names which comms to run can differ from the start's, since the wrapper asks the
 agent's own shell and the count looks the command up on the launch's `PATH`.
 

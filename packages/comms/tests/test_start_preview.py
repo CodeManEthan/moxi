@@ -754,8 +754,16 @@ def test_claude_codes_launch_settings_rows_count(serving, tmp_path):
     assert "tools" in kinds("claude", permission_mode="acceptEdits",
                             disallowed_tools=["Bash"])
     assert "tools" in kinds("claude", permission_mode="acceptEdits", tools=["Read"])
+    assert "tools" in kinds("claude", permission_mode="acceptEdits", agent="reviewer")
     assert "tools" in kinds("claude", extra_flags=["--permission-mode", "default"])
     assert "tools" not in kinds("claude", extra_flags=["--permission-mode", "acceptEdits"])
+
+
+def test_pis_rows_that_pick_its_tools_count(serving):
+    assert "tools" not in kinds("pi")
+    assert "tools" in kinds("pi", tools=["read"])
+    assert "tools" in kinds("pi", exclude_tools=["bash"])
+    assert "tools" in kinds("pi", extra_flags=["--no-builtin-tools"])
 
 
 @pytest.mark.parametrize("harness, settings", [

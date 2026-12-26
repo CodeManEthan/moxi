@@ -6,8 +6,8 @@ from __future__ import annotations
 
 import json
 import os
+import tomllib
 from pathlib import Path
-
 from types import SimpleNamespace
 
 import pytest
@@ -260,7 +260,7 @@ def test_the_first_saved_mode_counts(env, home, project):
     write_json(home / ".claude" / "settings.json",
                {"permissions": {"defaultMode": "plan"}})
     write_json(project / ".claude" / "settings.local.json",
-               {"permissions": {"defaultMode": "bypassPermissions"}})
+               {"permissions": {"defaultMode": "acceptEdits"}})
     assert claude(env, project).sends is True
 
 
@@ -387,6 +387,68 @@ def test_a_projects_own_file_that_asks_turns_them_on_there_only(env, project, tm
     assert claude(env, other, "--permission-mode", "acceptEdits").sends is True
 
 
+@pytest.mark.parametrize("words", [
+    ["--agent", "reviewer"], ["--agent=reviewer"], ["--bare"], ["--restricted"],
+    ["--setting-sources", "user"],
+])
+def test_a_flag_that_changes_the_tools_or_the_settings_gives_the_tools(env, project, words):
+    got = claude(env, project, "--permission-mode", "bypassPermissions", *words)
+    assert got.sends is None and words[0].partition("=")[0] in got.why
+
+
+def test_the_simple_mode_in_its_env_gives_the_tools(env, project):
+    got = claude({**env, "CLAUDE_CODE_SIMPLE": "1"}, project, "--permission-mode",
+                 "bypassPermissions")
+    assert got.sends is None and "CLAUDE_CODE_SIMPLE" in got.why
+
+
+@pytest.mark.parametrize("name", ["settings.json", "settings.local.json"])
+def test_a_projects_own_bypass_is_cant_tell_and_its_accept_edits_counts(env, home, project,
+                                                                        name):
+    path = project / ".claude" / name
+    write_json(path, {"permissions": {"defaultMode": "bypassPermissions"}})
+    got = claude(env, project)
+    assert got.sends is None and "project's own" in got.why
+    write_json(path, {"permissions": {"defaultMode": "acceptEdits"}})
+    assert claude(env, project).sends is True
+    path.unlink()
+    write_json(home / ".claude/settings.json",
+               {"permissions": {"defaultMode": "bypassPermissions"}})
+    assert claude(env, project).sends is True
+
+
+@pytest.mark.parametrize("where", ["user", "project", "launch"])
+@pytest.mark.parametrize("held, why", [
+    ({"permissions": {"disableBypassPermissionsMode": "disable"}}, "off"),
+    ({"agent": "reviewer"}, "agent"),
+])
+def test_settings_that_switch_bypass_off_or_name_an_agent_give_the_tools(
+        env, home, project, where, held, why):
+    flags = ["--permission-mode", "bypassPermissions"]
+    assert claude(env, project, *flags).sends is True
+    if where == "launch":
+        flags += ["--settings", json.dumps(held)]
+    else:
+        write_json({"user": home, "project": project}[where] / ".claude/settings.json", held)
+    got = claude(env, project, *flags)
+    assert got.sends is None and why in got.why
+
+
+def test_bypass_switched_off_does_not_count_in_accept_edits(env, home, project):
+    write_json(home / ".claude/settings.json",
+               {"permissions": {"disableBypassPermissionsMode": "disable"}})
+    assert claude(env, project, "--permission-mode", "acceptEdits").sends is True
+
+
+@pytest.mark.parametrize("rule, sends", [
+    ("*", False), ("B*", False), ("Wri?e", False), ("mcp__*", True), ("Web*", True),
+])
+def test_a_rule_on_tools_by_a_wildcard_covers_the_shell_and_a_write(env, home, project,
+                                                                    rule, sends):
+    write_json(home / ".claude/settings.json", {"permissions": {"ask": [rule]}})
+    assert claude(env, project, "--permission-mode", "bypassPermissions").sends is sends
+
+
 def test_the_allow_rules_name_the_command_as_the_start_text_does():
     assert shell_send.allow_rules(BARE) == [
         f"--allowedTools=Bash(moxi comms {verb}:*)" for verb in
@@ -468,6 +530,43 @@ def test_a_requirements_file_that_is_there_gives_the_tools(env, project, tmp_pat
     assert got.sends is None and "requirements.toml" in got.why
 
 
+CODEX_GAPS = [
+    ("[features]\nshell_tool = false\n", "shell tool off"),
+    ("[shell_environment_policy]\ninherit = 'core'\n", "variables"),
+    ("[shell_environment_policy]\ninclude_only = ['PATH']\n", "variables"),
+    ("[shell_environment_policy]\nexclude = ['MOXI_*']\n", "variables"),
+    ("[shell_environment_policy.filters]\n'MOXI_*' = 'exclude'\n", "variables"),
+    ("shell_environment_policy = 'none'\n", "variables"),
+    ("[profiles.lean.shell_environment_policy]\ninherit = 'none'\n", "variables"),
+]
+
+
+@pytest.mark.parametrize("text, why", CODEX_GAPS)
+def test_a_codex_config_that_takes_the_shell_or_its_variables_gives_the_tools(
+        env, home, project, text, why):
+    got = codex(env, project, {**full_access(), "config": tomllib.loads(text)})
+    assert got.sends is None and why in got.why and "launch config" in got.why
+    path = home / ".codex/config.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text(text, encoding="utf-8")
+    got = codex(env, project, full_access())
+    assert got.sends is None and why in got.why and str(path) in got.why
+
+
+@pytest.mark.parametrize("text", [
+    "[features]\nshell_tool = true\n",
+    "[shell_environment_policy]\ninherit = 'all'\nignore_default_excludes = false\n"
+    "exclude = []\n[shell_environment_policy.set]\nPLACE = 'x'\n",
+])
+def test_a_codex_config_that_keeps_the_shell_and_its_variables_sends(env, home, project,
+                                                                     text):
+    path = home / ".codex/config.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text(text, encoding="utf-8")
+    options = {**full_access(), "config": tomllib.loads(text)}
+    assert codex(env, project, options).sends is True
+
+
 def test_full_access_with_a_tool_limit_gives_the_tools(env, project):
     got = shell_send.answer("codex", cwd=project, env={**env, "MOXI_TURNS_TOOLS": ""},
                             command=BARE, options=full_access())
@@ -537,6 +636,31 @@ def test_a_default_agent_that_is_no_text_is_cant_tell(env, home, project):
     assert opencode(env, project).sends is None
 
 
+def test_opencodes_own_plan_agent_is_cant_tell_with_rules_too(env, home, project):
+    assert opencode(env, project, {"default_agent": "plan"}).sends is None
+    opencode_file(home, {"agent": {"plan": {"permission": {"webfetch": "allow"}}}})
+    got = opencode(env, project, {"default_agent": "plan"})
+    assert got.sends is None and "plan" in got.why
+
+
+@pytest.mark.parametrize("agent", ["build", "free"])
+@pytest.mark.parametrize("place", [".config/opencode/agent", ".config/opencode/agents"])
+def test_an_agent_a_markdown_file_describes_is_cant_tell(env, home, project, agent, place):
+    opencode_file(home, {"agent": {"free": {"permission": {"webfetch": "allow"}}}})
+    assert opencode(env, project, {"default_agent": agent}).sends is True
+    described = home / place / f"{agent}.md"
+    described.parent.mkdir(parents=True)
+    described.write_text("---\npermission:\n  bash: deny\n---\n", encoding="utf-8")
+    got = opencode(env, project, {"default_agent": agent})
+    assert got.sends is None and str(described) in got.why
+
+
+@pytest.mark.parametrize("rule, sends", [("ba*", False), ("web*", True)])
+def test_an_opencode_rule_on_tools_by_a_wildcard_counts(env, home, project, rule, sends):
+    opencode_file(home, {"permission": {rule: "ask"}})
+    assert opencode(env, project).sends is sends
+
+
 def test_the_launchs_own_options_count(env, project):
     assert opencode(env, project, {"permission": {"bash": "ask"}}).needs_tools
     assert opencode(env, project, {"default_agent": "careful",
@@ -560,6 +684,48 @@ def test_an_opencode_projects_file_turns_them_on_there_only(env, project, tmp_pa
     write_json(project / "opencode.json", {"permission": {"bash": "ask"}})
     assert opencode(env, project).needs_tools
     assert opencode(env, other).sends is True
+
+
+# ======================================================================== Pi
+
+def pi(env, cwd, *flags):
+    return shell_send.answer("pi", cwd=cwd, env=env, command=BARE, flags=flags)
+
+
+@pytest.mark.parametrize("words", [
+    ["--tools", "read,grep"], ["--tools=read"], ["-t", "read"], ["--no-tools"], ["-nt"],
+    ["--no-builtin-tools"], ["-nbt"], ["--exclude-tools", "bash"], ["-xt", "bash"],
+])
+def test_a_pi_flag_that_picks_its_tools_gives_comms_tools(env, project, words):
+    got = pi(env, project, *words)
+    assert got.sends is None and words[0].partition("=")[0] in got.why
+
+
+def test_other_pi_flags_and_words_after_the_separator_send(env, project):
+    assert pi(env, project, "--model", "m", "--no-skills").sends is True
+    assert pi(env, project, "--", "--no-tools").sends is True
+
+
+@pytest.mark.parametrize("where", ["home", "named", "project"])
+@pytest.mark.parametrize("listed, sends", [
+    (["read"], None), ([], None), (["-bash"], None), (["+codemode", "-bash"], None),
+    ("read", None), (["+codemode"], True),
+])
+def test_pis_saved_default_tools_count(env, home, project, tmp_path, where, listed, sends):
+    if where == "named":
+        env = {**env, "PI_CODING_AGENT_DIR": str(tmp_path / "pi-named")}
+    settings_dir = {"home": home / ".pi/agent", "named": tmp_path / "pi-named",
+                    "project": project / ".pi"}[where]
+    write_json(settings_dir / "settings.json", {"theme": "dark"})
+    assert pi(env, project).sends is True
+    write_json(settings_dir / "settings.json", {"defaultTools": listed})
+    assert pi(env, project).sends is sends
+
+
+def test_pi_settings_that_cannot_be_read_give_the_tools(env, home, project):
+    path = write_json(home / ".pi/agent/settings.json", {})
+    path.write_text("{", encoding="utf-8")
+    assert pi(env, project).sends is None
 
 
 # ======================================================================== the pieces

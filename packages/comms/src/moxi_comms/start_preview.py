@@ -20,7 +20,8 @@ daemon serves the tools; given, whether this agent gets them: served, and the se
 `comms_tools` true (the wrapper's `--comms-tools`), a launch on the ACP host, or an agent
 whose shell `adapters.shell_send.answer` doesn't show to send. That is the wrappers' own
 test, asked with the launch the launcher's rows describe, turned into what the wrapper
-would get: Claude Code's `permission_mode`, `settings`, `tools`, `disallowed_tools`;
+would get: Claude Code's `permission_mode`, `settings`, `tools`, `disallowed_tools`,
+`agent`; Pi's `tools` and `exclude_tools`;
 Codex's `sandbox` and `config`, with the network default served decides
 (`codex_wrapper.preview_options`); OpenCode's `agent`, `permission` and `config`; and for
 each `extra_flags`. A row the request doesn't hold is unset. The folder and the
@@ -109,6 +110,7 @@ _DEFAULTS: dict[str, object] = {
     "config": (),
     "director": (),
     "disallowed_tools": (),
+    "exclude_tools": (),
     "extra_flags": (),
     "lead": "",
     "mode": "",
@@ -383,6 +385,18 @@ def _claude_flags(settings) -> list[str]:
     disallowed = _words(_setting(settings, "disallowed_tools"))
     if disallowed:
         flags += ["--disallowedTools", *disallowed]
+    if _setting(settings, "agent"):
+        flags += ["--agent", str(_setting(settings, "agent"))]
+    return flags + _words(_setting(settings, "extra_flags"))
+
+
+def _pi_flags(settings) -> list[str]:
+    """A previewed Pi launch's own words, from its rows."""
+    flags: list[str] = []
+    for row, flag in (("tools", "--tools"), ("exclude_tools", "--exclude-tools")):
+        listed = _words(_setting(settings, row))
+        if listed:
+            flags += [flag, ",".join(listed)]
     return flags + _words(_setting(settings, "extra_flags"))
 
 
@@ -444,7 +458,8 @@ def gives_tools(way: str, request, *, served: bool):
         found = shell_send.answer("claude", cwd=request.cwd, env=env, command=comms,
                                   flags=_claude_flags(settings))
     else:
-        found = shell_send.answer("pi", cwd=request.cwd, env=env, command=comms)
+        found = shell_send.answer("pi", cwd=request.cwd, env=env, command=comms,
+                                  flags=_pi_flags(settings))
     return found.needs_tools
 
 
