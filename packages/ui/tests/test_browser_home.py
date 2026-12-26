@@ -22,7 +22,7 @@ import pytest
 from moxi import modules
 from moxi_dev.testing import wait_for
 from moxi_ui.checks import CHECKS_FILE
-from moxi_ui.testing import WAIT_S
+from moxi_ui.testing import WAIT_S, browser
 from moxi_ui.testing.browser import copied, ready_copying, tab
 from playwright.sync_api import expect
 
@@ -627,6 +627,39 @@ def test_health_leads_with_a_checks_sentence_and_copy_takes_its_command_alone(ui
     copy.click()
     expect(copy).to_have_text("Copied")
     assert copied(page) == WORDED["fix_command"]
+
+
+@pytest.mark.render
+@pytest.mark.timeout(300, method="thread")
+def test_home_renders_open_health_with_worded_and_legacy_fixes(
+        ui_shells, ui_contexts, ui_render, fixture_site, monkeypatch):
+    legacy = {**FAIL, "name": "worker guard"}
+    shell = ui_shells(kept={"at": _now(), "rows": [PASS, WORDED, legacy]},
+                      site=[fixture_site], leave_out=_others())
+    page = ui_contexts(shell).pages[0]
+    open_page = browser._open_page
+
+    def open_health(page, module, route):
+        assert route == "#health"
+        open_page(page, module, "")
+        home = _home(page)
+        row = home.get_by_role("button", name=re.compile("Health"))
+        expect(row.locator(".fact")).to_have_text(f"2 checks failing · {WORDED['problem']}")
+        row.click()
+        health = home.locator("moxi-ui-health")
+        worded = health.locator("[data-check='turns.guard']")
+        expect(worded.get_by_text(WORDED["problem"], exact=True)).to_be_visible()
+        expect(worded.get_by_text(WORDED["fix_words"], exact=True)).to_be_visible()
+        expect(worded.locator("code")).to_have_text(WORDED["fix_command"])
+        expect(worded.get_by_role("button", name="Copy the fix for guard")).to_be_visible()
+        old = health.locator("[data-check='turns.worker guard']")
+        expect(old.get_by_text(legacy["detail"], exact=True)).to_be_visible()
+        expect(old.locator("code")).to_have_text(legacy["fix"])
+        expect(old.get_by_role("button", name="Copy the fix for worker guard")).to_be_visible()
+
+    # Each shot opens a fresh Home. Give this view its own shot name and open Health in each one.
+    monkeypatch.setattr(browser, "_open_page", open_health)
+    ui_render(page, module="ui", route="#health")
 
 
 @pytest.mark.timeout(210, method="thread")    # two runs of the doctor
