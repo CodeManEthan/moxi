@@ -252,7 +252,13 @@ SOFT, MIXED, HARD = ("git reset -q --soft origin/main", "git reset -q origin/mai
 MERGE = "git pull -q --no-rebase origin main"
 REBASE = "git pull -q --rebase origin main"
 STASH, POP = "git stash", "git stash pop"
+OLDER_POP = "git stash pop stash@{1}"
 HOME_EDIT = [MINE, "look", COMMIT, "look"]
+#: What stands in the files, committed on a branch of its own, and main again.
+ON_TOPIC = ["git checkout -q -b topic", COMMIT, "look", TO_MAIN, "look"]
+#: A helper's edit of the same note, put on the one stash from a work tree of its own.
+HELPERS_STASH = ["git worktree add -q --detach ../w", "elsewhere w/notes/a.md helper",
+                 "git -C ../w stash"]
 #: Two notes home has, each from a commit of its own, and the second's clash settled.
 TWO_HOME = [MINE, COMMIT, "write b.md minb", COMMIT, "look"]
 SETTLED = ["write b.md minb", "git add -A", "git rebase --continue"]
@@ -2349,6 +2355,7 @@ NEAR_MISSES = [
           ("thrown away by --skip", [SKIP], {"a.md": "mine"}),
           ("thrown away by --skip and written anew", [SKIP, "write a.md later"],
            {"a.md": "mine", "a.copy-2.md": "later"}),
+          ("thrown away by --skip, and a hard reset", [SKIP, HARD], {"a.md": "mine"}),
           ("thrown away by --abort", ["git rebase --abort"], {}))),
     case("a commit skipped that held a note's change, and that note edited at the next stop",
          ["write a.md m1", "write b.md mb", COMMIT, "write b.md mb2", COMMIT, "look",
@@ -2374,6 +2381,58 @@ NEAR_MISSES = [
          ["write a.md m1", "git commit -qam one", "write a.md m2", "git commit -qam 'fixup! one'",
           "write a.md m3", "git commit -qam 'fixup! one'", "look", "upstream a=newa/up",
           "git fetch -q", "git rebase -q -i --autosquash origin/main"], {"a.md": "up/m3"}),
+    case("another note's staged part in a stash by its path, popped where the edit isn't",
+         ["write a.md newa p", "git add -A", "write a.md q p", "write b.md mb", "look",
+          "git stash push -- notes/b.md", "look", *ON_TOPIC, POP],
+         {"a.md": "p/q", "a.copy-2.md": "p/newa", "b.md": "mb"}),
+    case("the staged part and the rest stashed apart in one look",
+         ["write a.md newa p", "git add -A", "write a.md q p", "look", "git stash push --staged",
+          STASH, "look", OLDER_POP], {"a.md": "p/q", "a.copy-2.md": "p/newa"}),
+    *(case(f"a helper's stash popped here, the edit {name}",
+           [MINE, "look", *HELPERS_STASH, *steps], {"a.md": "mine", "a.copy-2.md": "helper"})
+      for name, steps in (
+          ("committed on another branch", ["look", *ON_TOPIC, POP]),
+          ("stashed", ["look", STASH, "look", OLDER_POP]),
+          ("stashed in that look", [STASH, "look", OLDER_POP]))),
+    case("two stashes that changed places, popped where the first isn't",
+         [MINE, "look", STASH, "look", "write a.md later", "look", STASH, OLDER_POP, "look",
+          *ON_TOPIC, "upstream a=newa/up", "git pull -q", "look", POP],
+         {"a.md": "mine", "a.copy-2.md": "up/later"}),
+    case("an edit committed on a branch, another stashed on main in that look, and popped",
+         [MINE, "look", "git checkout -q -b topic", COMMIT, TO_MAIN, "write a.md later", STASH,
+          "look", POP], {"a.md": "mine", "a.copy-2.md": "later"}),
+    case("an edit written on, staged and stashed in one look, then popped",
+         [MINE, "look", "write a.md later", "git add -A", STASH, "look", POP], {"a.md": "later"}),
+    *(case(f"a stash that clashes on another branch, dropped before git add, {name}",
+           ["git checkout -q -b topic", "write a.md newa c", COMMIT, "look", "write a.md mine c",
+            "look", STASH, "look", "upstream a=ua", TO_MAIN, "git pull -q", "look", POP, "look",
+            "write a.md both", *steps], {"a.md": "c/mine", "a.copy-2.md": last})
+      for name, steps, last in (
+          ("each step looked at", ["look", "git stash drop", "look", "write a.md later", "look",
+                                   "git add -A"], "later"),
+          ("settled and dropped in one look", ["git stash drop"], "both"))),
+    *(case(f"a stash that clashes on its own branch, dropped before git add, {name}",
+           [MINE, "look", STASH, "look", "upstream a=ua", "git pull -q", "look", POP, "look",
+            "write a.md both", *steps, "write a.md later", "look", "git add -A"],
+           {"a.md": "later"})
+      for name, steps in (("each step looked at", ["look", "git stash drop", "look"]),
+                          ("settled and dropped in one look", ["git stash drop", "look"]))),
+    *(case(f"a stash moved to a branch {name} and a new edit in one look",
+           [MINE, "look", STASH, "look", *moved, COMMIT, TO_MAIN, *steps, "write a.md later"], home)
+      for name, moved, steps, home in (
+          ("by a pop", ["git checkout -q -b topic", POP], [],
+           {"a.md": "mine", "a.copy-2.md": "later"}),
+          ("by git stash branch", ["git stash branch topic"], [],
+           {"a.md": "mine", "a.copy-2.md": "later"}),
+          ("with an edit of its own",
+           ["git checkout -q -b topic", "write a.md newa c", COMMIT, POP], [],
+           {"a.md": "c/mine", "a.copy-2.md": "later"}),
+          ("that is merged", ["git checkout -q -b topic", POP], ["git merge -q topic"],
+           {"a.md": "later"}))),
+    case("two stashes, each committed on a branch of its own in one look",
+         [MINE, STASH, "write a.md later", STASH, "look", "git checkout -q -b one", OLDER_POP,
+          COMMIT, "git checkout -q -b two main", POP, COMMIT],
+         {"a.md": "mine", "a.copy-2.md": "later"}),
 ]
 
 

@@ -1266,18 +1266,22 @@ class _Judge:
 
     def _read_stash_from(self) -> dict[str, dict[str, list[str]]]:
         """What each stash entry was made from. An entry takes the file as it is, so its text
-        has in it what the file had when the entry was made. The first new one that holds a
-        note took what was there; one after it was made from HEAD's text."""
+        has in it what the file had when the entry was made, where the file shows that it took
+        it: git puts HEAD's text back then, and `git stash apply` the entry's. An entry may hold
+        a note's staged part alone, or be another work tree's. Of two new ones that hold a note
+        nothing tells which took the file."""
         out = {entry: self.was.stash_from[entry] for entry in self.look.stash
                if entry in self.was.stash_from}
-        taken: set[str] = set()
         for entry in self.added:
             texts, before, stood = self.clone.stashed(entry)
+            if self._times_at(stood) > 1:       # which text it took isn't known then
+                continue
             made_from = {}
             for note in sorted(texts.keys() | before.keys() | self.now.keys()):
-                if note in taken or not self.clone.stash_holds(entry, note):
+                holders = [new for new in self.added if self.clone.stash_holds(new, note)]
+                if holders != [entry] or self.now.get(note) not in (
+                        self.head.get(note), self.clone.stash_text(entry, note)):
                     continue
-                taken.add(note)
                 had = [self._put_there(note, stood=stood),
                        *self._joined_by_pop(note, stood, stood)]
                 own = (None, before.get(note), self.clone.stash_text(entry, note))
@@ -1286,6 +1290,13 @@ class _Judge:
             if made_from:
                 out[entry] = made_from
         return out
+
+    def _times_at(self, commit: str | None) -> int:
+        """How often HEAD came to stand on `commit` since the last look, whose place counts."""
+        places = [self.was.head]
+        for line in self.look.lines:
+            places += [side for side in (line.old, line.new) if side != places[-1]]
+        return places.count(commit)
 
     def _applied(self, note: str, text: str | None) -> list[str]:
         """For a text that a stash entry has: what that entry was made from. `git stash apply`
@@ -1324,7 +1335,7 @@ class _Judge:
         if self._is_added(note, until):     # popped and stashed again: it isn't in the file
             return []
         return self._joined_by_pop(note, *(
-            (until.old, until.new) if until else (self.look.head, self.look.head)))
+            (until.old, until.new) if until else (self.look.head, self.look.head)), until)
 
     def _is_brought(self, commit: str, note: str) -> bool:
         """Whether what `commit`, an open merge's or an open rebase's step's, has of `note` is
@@ -1340,16 +1351,33 @@ class _Judge:
             return True
         return self.head.get(note) != self.clone.texts(self.rebase["tips"][0]).get(note)
 
-    def _joined_by_pop(self, note: str, stood_on: str | None,
-                       made: str | None) -> list[str | None]:
+    def _joined_by_pop(self, note: str, stood_on: str | None, made: str | None,
+                       until: Line | None = None) -> list[str | None]:
         """The texts that the entries which went away brought to `note` as it was in
         `stood_on`, on the line of `made`: each entry's own, and those it was made from."""
         texts = []
         for entry in self.popped:
-            if self._has_stashed(entry, note, stood_on, made):
+            if self._has_stashed(entry, note, stood_on, made) and (
+                    not self._is_taken_off(entry, note, made, until)):
                 texts += [self.clone.stash_text(entry, note),
                           *self.was.stash_from.get(entry, {}).get(note, ())]
         return texts
+
+    def _is_taken_off(self, entry: str, note: str, made: str | None,
+                      until: Line | None) -> bool:
+        """Whether a commit of this look off the line of `made` took what an entry that went
+        away had of `note`. That is the commit with the entry's very text; where none has it,
+        any before the line `until` that git can have joined it to."""
+        text = self.clone.stash_text(entry, note)
+        lines = [line for line in self.look.lines if line.made_commit and not line.stays
+                 and self.clone.texts(line.new).get(note) != self.clone.texts(line.old).get(note)]
+        if same := [line for line in lines
+                    if text and self.clone.texts(line.new).get(note) == text]:
+            return not any(self.clone.is_on_line(line.new, made) for line in same)
+        if until in lines:
+            lines = lines[:lines.index(until)]
+        return any(self._has_stashed(entry, note, line.old, line.new)
+                   and not self.clone.is_on_line(line.new, made) for line in lines)
 
     def _has_stashed(self, entry: str, note: str, stood_on: str | None,
                      made: str | None) -> bool:
@@ -1387,19 +1415,25 @@ class _Judge:
     def _read_popping(self) -> dict[str, list[str]]:
         """Where a stash's pop has clashed, the text the entry has of each note it holds, and
         what that was made from: git merged the others into their files as well. The entry is
-        the newest that has the texts git was merging where the clash stands. It counts for a
-        note only as one that went away does."""
+        the newest that has the texts git was merging where the clash stands, one dropped
+        since the last look too. It counts for a note only as one that went away does. Where no
+        entry has them any more, what an earlier look found holds while the clash stands, and
+        what a command brought that was quit in its clash."""
         merging = self.look.merging if self.command is None else {}
-        for entry in reversed(self.look.stash) if merging else ():
+        entries = [*reversed(self.look.stash), *reversed(self.popped)]
+        for entry in entries if merging else ():
             texts = self.clone.texts(entry)
             if all(texts.get(note) == text for note, text in merging.items()):
                 held = {note: self.clone.stash_text(entry, note) for note in self.now
                         if self.clone.stash_holds(entry, note)}
-                had = self.stash_from.get(entry, {})
+                had = self.stash_from.get(entry) or self.was.stash_from.get(entry, {})
                 return {note: [text, *had.get(note, ())]
                         for note, text in (held | merging).items()
                         if text and self._has_stashed(entry, note, self.look.head, self.look.head)}
-        return {note: [text] for note, text in merging.items() if text}
+        if self.was.command is not None and self.stash_stood:   # a command quit in its clash
+            return {note: [text] for note, text in merging.items() if text}
+        return {note: list(texts) for note, texts in self.was.popping.items()
+                if merging and merging.get(note, texts[0]) == texts[0]}
 
     def _popped_into(self, note: str, until: Line | None = None) -> list[str]:
         """The text a stash pop clashed with, for one that settles the clash: only commits
