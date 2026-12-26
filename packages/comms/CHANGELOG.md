@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The start count uses the running daemon's tool descriptions and honors Codex's
+  network overrides. It leaves short socket directories alone and reports a busy
+  daemon as unknown after one connection attempt.
 - turns' start count (`moxi.turns.start_previews`) now gets what a named launch reads of
   comms at its start: the block of how to use its mail, on Claude Code through the start
   list and on Codex, OpenCode, an ACP host and turns' terminal host in the session's

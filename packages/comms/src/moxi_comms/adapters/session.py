@@ -109,6 +109,7 @@ import shutil
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from moxi import exit as moxi_exit
@@ -573,26 +574,37 @@ def tools_endpoint(socket_path=None, timeout: float = ENDPOINT_WAIT
     except Exception:                                            # noqa: BLE001
         return None, "comms' daemon isn't running"
     try:
-        return endpoint_answer(client)
+        answer = endpoint_answer(client)
+        return answer.url, answer.why
     except Exception as exc:                                       # noqa: BLE001
         return None, f"comms' daemon didn't say whether it serves them: {exc}"
     finally:
         client.close()
 
 
-def endpoint_answer(client, *, timeout_s: float | None = None) -> tuple[str | None, str]:
-    """(the URL comms' tools answer at, why not) from the daemon's `mcp_endpoint` read on
-    `client`, a connected `DaemonClient`: None, with the reason, when the daemon is a comms
-    without them or doesn't serve them. `timeout_s` bounds the read (None: the client's
-    own). Raises what `DaemonClient.call` raises."""
+@dataclass(frozen=True)
+class EndpointAnswer:
+    """Where the tools are served, why they are off, and their description inputs."""
+
+    url: str | None = None
+    why: str = ""
+    description_inputs: tuple[str, bool] | None = None
+
+
+def endpoint_answer(client, *, timeout_s: float | None = None) -> EndpointAnswer:
+    """Read `mcp_endpoint` on a connected `DaemonClient`. `timeout_s` bounds the read
+    (None: the client's own). Raises what `DaemonClient.call` raises."""
     if "mcp" not in client.capabilities:
-        return None, "comms' daemon is a comms without them"
+        return EndpointAnswer(why="comms' daemon is a comms without them")
     answer = client.call("mcp_endpoint", timeout=timeout_s)
-    url = answer.get("url") if isinstance(answer, dict) else None
-    if isinstance(answer, dict) and answer.get("served") and isinstance(url, str) and url:
-        return url, ""
-    why = answer.get("why") if isinstance(answer, dict) else None
-    return None, _NOT_SERVED.get(why, f"comms' daemon doesn't serve them ({why})")
+    url = answer.get("url")
+    if answer.get("served") and isinstance(url, str) and url:
+        expiry, teaches_questions = answer.get("expiry"), answer.get("teaches_questions")
+        inputs = ((expiry, teaches_questions)
+                  if isinstance(expiry, str) and isinstance(teaches_questions, bool) else None)
+        return EndpointAnswer(url=url, description_inputs=inputs)
+    why = answer.get("why")
+    return EndpointAnswer(why=_NOT_SERVED.get(why, f"comms' daemon doesn't serve them ({why})"))
 
 
 def tools_off(why: str) -> str:

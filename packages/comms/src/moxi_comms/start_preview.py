@@ -23,11 +23,11 @@ command and its class, and the tools pair with the dry run's placeholder for the
 wrapper writes into the session's instructions; the person's own instructions after it
 are not comms' text. The form follows the wrapper (`context.layer_one_form`): the tools
 form while the daemon serves the tools and the launch carries them, and the form for a
-shell that can't reach comms as the wrapper judges it (`codex_wrapper.shell_reach_off`,
-`acp_wrapper.SANDBOXED_SHELL`). A launch on turns' terminal host gets no tools, so its
-text is the command line form. The directors are those of the setting `director` and the
-machine's policy ones (`directors.effective`), by comms' config read with `request.env`;
-only a launch-declared one adds the director's sentence.
+shell that can't reach comms as the wrapper judges it (`codex_wrapper.preview_shell_reach_off`,
+including launch config overrides, or `acp_wrapper.SANDBOXED_SHELL`). A launch on turns'
+terminal host gets no tools, so its text is the command line form. The directors are those
+of the setting `director` and the machine's policy ones (`directors.effective`), by comms'
+config read with `request.env`; only a launch-declared one adds the director's sentence.
 
 **The command line.** The Claude wrapper looks `moxi` up on the `PATH` with no shell
 (`session._claude_comms`), and so does the preview, with `request.env`'s `PATH`, for
@@ -47,16 +47,17 @@ line.
 them (`- mcp__comms` on Codex, `mcp__comms__send` and the rest on every other), and their
 definitions as the daemon serves them (`mcp.definitions`), one compact JSON object to a
 line. With the daemon on there is a part only when it serves the tools; with it off,
-comms' `[mcp] enabled` decides, and the note says so.
+comms' `[mcp] enabled` decides, and the note says so. The daemon gives the settings it
+used for its descriptions. An offline preview uses the launch's settings.
 
 **A preview changes nothing.** It writes no file, starts no process and no shell, binds no
 name, makes no token, sends nothing, prints nothing and logs nothing. It talks to nobody
 but comms' daemon on this computer, and only reads there: one connection, its `agents`
 and `mcp_endpoint` reads, all of it, the connecting included, within `DAEMON_WAIT_S`. It
-never starts the daemon. A daemon that is there and doesn't answer in that time, a config
-that can't be read, or a name or a director that can't be one raises, and turns shows the
-row as unknown. Stamps of another session in `request.env` count for nothing: they are
-scrubbed as a wrapper scrubs them (`session.stamped_env`).
+never starts the daemon. A busy refusal, a daemon that doesn't answer in time or serves
+tools without reporting their description settings, unreadable config, or an invalid
+name or director makes the preview raise. Turns shows the row as unknown. Stamps of
+another session in `request.env` are scrubbed as a wrapper scrubs them (`session.stamped_env`).
 """
 
 from __future__ import annotations
@@ -89,6 +90,7 @@ TERMINAL_HOST_HARNESSES = ("grok", "muse")
 
 #: The launcher's rows the preview reads, each with its default.
 _DEFAULTS: dict[str, object] = {
+    "config": (),
     "director": (),
     "mode": "",
     "sandbox": "",
@@ -142,13 +144,17 @@ def _names(value) -> list[str]:
 
 class _Answer:
     """What the daemon said: `online` whether it answered the hello in this comms'
-    version, `roster` its `agents` answer (None for none), `tools_url` where it serves the
-    tools (None when it doesn't)."""
+    version, `roster` its `agents` answer (None for none), and `endpoint` its tools
+    endpoint answer (None when there is no answer)."""
 
-    def __init__(self, *, online: bool, roster=None, tools_url: str | None = None):
+    def __init__(self, *, online: bool, roster=None, endpoint=None):
         self.online = online
         self.roster = roster
-        self.tools_url = tools_url
+        self.endpoint = endpoint
+
+    @property
+    def tools_url(self) -> str | None:
+        return self.endpoint.url if self.endpoint is not None else None
 
 
 _OFF = _Answer(online=False)
@@ -157,8 +163,8 @@ _OFF = _Answer(online=False)
 def read_daemon(socket_path, *, wait_s: float = DAEMON_WAIT_S) -> _Answer:
     """The daemon's `agents` and `mcp_endpoint` reads on one connection, within `wait_s`
     in all, the connecting included. Nothing there, a refused version or a connection that
-    ends reads as off. Raises `TimeoutError` when the daemon is there and hasn't answered
-    in `wait_s`. Prints nothing, logs nothing, starts nothing."""
+    ends reads as off. Raises `TimeoutError` when the daemon hasn't answered in `wait_s`,
+    and `DaemonError` when it refuses the read because it is busy."""
     deadline = time.monotonic() + wait_s
     got: dict = {}
 
@@ -185,34 +191,42 @@ def _left(deadline: float) -> float:
 def _ask(socket_path, deadline: float) -> _Answer:
     from moxi import ipc
 
+    from . import wire
     from .adapters.session import endpoint_answer
     from .client import DaemonClient, DaemonError, DaemonOffline, DaemonTimeout
 
     late = TimeoutError("comms' daemon didn't answer in time")
     try:
-        client = DaemonClient(socket_path, timeout=_left(deadline)).connect()
+        client = DaemonClient(socket_path, timeout=_left(deadline), retry_busy=False).connect()
     except DaemonOffline as exc:
-        if isinstance(exc.__cause__, ipc.Timeout):
+        cause = exc.__cause__
+        if isinstance(cause, ipc.Timeout):
             raise late from None
+        if isinstance(cause, ipc.RpcError) and cause.code == wire.BUSY:
+            raise DaemonError(cause.message, cause.code) from exc
         return _OFF
     try:
         try:
             roster = client.call("agents", timeout=_left(deadline))
         except DaemonTimeout:
             raise late from None
-        except DaemonError:
+        except DaemonError as exc:
+            if exc.code == wire.BUSY:
+                raise
             roster = None
         try:
-            url, _why = endpoint_answer(client, timeout_s=_left(deadline))
+            endpoint = endpoint_answer(client, timeout_s=_left(deadline))
         except DaemonTimeout:
             raise late from None
-        except DaemonError:
-            url = None
+        except DaemonError as exc:
+            if exc.code == wire.BUSY:
+                raise
+            endpoint = None
     except DaemonOffline:
         return _OFF
     finally:
         client.close()
-    return _Answer(online=True, roster=roster, tools_url=url)
+    return _Answer(online=True, roster=roster, endpoint=endpoint)
 
 
 def with_own_row(info, *, qualified: str, name: str, scope: str, adapter: str,
@@ -265,12 +279,9 @@ def text_of(way: str, request, *, qualified: str, name: str, scope: str, directo
     if carries:
         session.stamp_tools(env, answer.tools_url, token=session.MINTED_AT_LAUNCH)
     if way == _CODEX:
-        # The thread parameters the wrapper's flags come to (`codex_wrapper.comms_flags`):
-        # the sandbox asked for, with the network off where the launch carries the tools.
-        sandbox = str(_setting(settings, "sandbox") or codex_wrapper.DEFAULT_SANDBOX)
-        options = {"sandbox": sandbox,
-                   "config": {"sandbox_workspace_write": {"network_access": not carries}}}
-        if codex_wrapper.shell_reach_off(options):
+        if codex_wrapper.preview_shell_reach_off(
+                _setting(settings, "sandbox"), _setting(settings, "config"),
+                carries_tools=carries):
             env[SHELL_REACH_ENV] = SHELL_REACH_OFF
     elif _setting(settings, "target") == ACP_TARGET:
         mode = _setting(settings, "mode") or None
@@ -299,15 +310,19 @@ def tools_part(request, cfg, answer: _Answer):
     if answer.online:
         if answer.tools_url is None:
             return None
+        inputs = answer.endpoint.description_inputs
+        if inputs is None:
+            raise ValueError("comms' daemon did not report the settings for its tool descriptions")
+        expiry, taught = inputs
         note = TOOLS_NOTE
     else:
         if not cfg.mcp.enabled:
             return None
+        expiry, taught = cfg.delivery.expiry, asks.taught(request.env)
         note = TOOLS_NOTE_OFF
     names = (f"- mcp__{SERVER}" if request.harness == _CODEX else "\n".join(CLAUDE_RULES))
     later = "\n".join(json.dumps(one, ensure_ascii=False, separators=(",", ":"))
-                      for one in definitions(cfg.delivery.expiry,
-                                             taught=asks.taught(request.env)))
+                      for one in definitions(expiry, taught=taught))
     return StartPart(kind="tools", text=names, later_text=later, route=LAUNCH, note=note)
 
 
@@ -337,7 +352,7 @@ def preview(request) -> list | None:
         _names(_setting(settings, "director")), cfg, own=qualified,
         use_policy=bool(_setting(settings, "takes_policy_directors")))
     takes_tools = way != _TERMINAL
-    answer = read_daemon(daemon_socket(request.env))
+    answer = read_daemon(daemon_socket(request.env, make=False))
     parts = []
     if way != _PI:
         carries = takes_tools and answer.tools_url is not None

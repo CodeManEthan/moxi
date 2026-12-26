@@ -157,6 +157,7 @@ class Tools:
 
     def __init__(self, daemon):
         self.daemon = daemon
+        self.description_inputs: dict = {}
 
     # ---- on the loop
     async def call(self, body, params: dict) -> CallToolResult:
@@ -286,13 +287,15 @@ class Tools:
         except Exception:  # noqa: BLE001 - the description keeps the default
             log.warning("comms' [delivery] expiry couldn't be read for the send tool's "
                         "description; it says 24 hours")
-        texts = descriptions(expiry, taught=asks.taught())
+        teaches_questions = asks.taught()
+        texts = descriptions(expiry, taught=teaches_questions)
         for name, fn in self._functions().items():
             server.add_tool(fn, name=name, description=texts[name],
                             structured_output=False)
             tool = server._tool_manager.get_tool(name)
             tool.parameters = INPUTS[name]
             tool.fn_metadata.output_schema = OUTPUTS[name]
+        self.description_inputs = {"expiry": expiry, "teaches_questions": teaches_questions}
 
     def _functions(self) -> dict:
         """The async parts, one per tool. Their signatures validate the arguments; the

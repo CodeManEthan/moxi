@@ -714,6 +714,38 @@ def test_the_counted_tools_are_the_ones_the_endpoint_lists(serving):
         f"mcp__comms__{t['name']}" for t in listing]
 
 
+def test_the_online_count_keeps_the_served_expiry_and_question_text(
+        request, monkeypatch):
+    from moxi_comms import asks
+    from moxi_comms.mcp.definitions import definitions
+
+    monkeypatch.delenv("MOXI_COMMS_DELIVERY_EXPIRY")
+    write_config(None, '[delivery]\nexpiry = "24h"\n')
+    monkeypatch.setattr(asks, "taught", lambda env=None: True)
+    daemon, token = request.getfixturevalue("serving")
+    listing = endpoint_listing(daemon, token)
+    assert listing == definitions("24h", taught=True)
+    write_config(None, '[delivery]\nexpiry = "2h"\n')
+    monkeypatch.setattr(asks, "taught", lambda env=None: False)
+    assert definitions_of(counted_tools()) == listing
+    daemon.stop()
+    assert definitions_of(counted_tools()) == definitions("2h", taught=False)
+
+
+def test_an_online_count_with_no_definition_inputs_raises(serving, monkeypatch):
+    real = DaemonClient.call
+
+    def call(self, method, *args, **kw):
+        answer = real(self, method, *args, **kw)
+        if method == "mcp_endpoint":
+            return {key: answer[key] for key in ("served", "url", "why")}
+        return answer
+
+    monkeypatch.setattr(DaemonClient, "call", call)
+    with pytest.raises(ValueError, match="tool descriptions"):
+        counted_tools()
+
+
 def test_a_daemon_that_does_not_serve_them_counts_none(rig):
     assert DaemonClient(daemon_socket()).connect().call("mcp_endpoint")["served"] is False
     assert counted_tools() is None
@@ -758,13 +790,13 @@ def test_the_definitions_and_the_preview_load_no_mcp_library():
     code = ("import sys\n"
             "import moxi_comms.mcp.definitions as d, moxi_comms.start_preview\n"
             "d.definitions('24h', taught=True)\n"
+            "assert 'moxi_comms.daemon' not in sys.modules\n"
             "print(sorted({n.split('.')[0] for n in sys.modules} & "
             "{'mcp', 'uvicorn', 'starlette', 'pydantic', 'httpx2'}))")
     done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True,
                           text=True, timeout=120, env=dict(os.environ))
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "[]"
-    assert "moxi_comms.daemon" not in done.stdout
 
 
 # ======================================================================= the operator's words

@@ -209,3 +209,51 @@ def test_the_preview_tests_no_archive_and_records_nothing(tmp_path):
             archive_dir, ok=True)):
         assert got == listener.start(event(alpha))
     assert "[archives: " in got and "offline" not in got
+
+
+@pytest.mark.parametrize("project_row", [False, True])
+def test_the_preview_uses_an_answering_archive_for_a_launch_or_project_row(
+        tmp_path, project_row):
+    from moxi.archives import ArchiveAnswer, held_tests
+
+    from dirs_kit import add_project, no_subprocess
+
+    vault = tmp_path / "vault"
+    archived = vault / "clips"
+    archived.mkdir(parents=True)
+    set_row("media.archives", f'["{vault.as_posix()}"]')
+    cwd = archived
+    if project_row:
+        cwd = home() / "code" / "alpha"
+        cwd.mkdir(parents=True)
+        add_project("alpha", cwd, "--dir", f"media={archived}")
+
+    def tested(archive_dir, *, fresh=False):
+        pytest.fail(f"the preview tested {archive_dir}")
+
+    with held_tests(stand_in=tested), no_subprocess():
+        got = previewed(cwd)
+    assert got.startswith(f"Media directory: {home() / 'media' / 'clips'}")
+    with held_tests(stand_in=lambda archive_dir, *, fresh=False: ArchiveAnswer(
+            archive_dir, ok=True)):
+        assert got == listener.start(event(cwd))
+
+
+def test_the_preview_keeps_the_closed_projects_store_bytes():
+    from moxi.paths import Layout
+
+    from dirs_kit import add_project
+
+    alpha = home() / "code" / "alpha"
+    alpha.mkdir(parents=True)
+    media_dir = home() / "custom" / "media"
+    add_project("alpha", alpha, "--dir", f"media={media_dir}")
+    data_dir = Layout("projects").data_dir()
+    store = data_dir / "projects.db"
+    before = store.read_bytes()
+    paths = set(data_dir.iterdir())
+    sidecars = {data_dir / "projects.db-wal", data_dir / "projects.db-shm"}
+    assert not paths & sidecars
+    assert previewed(alpha) == MEDIA_LINE.replace("{dir}", str(media_dir))
+    assert store.read_bytes() == before
+    assert set(data_dir.iterdir()) - sidecars == paths

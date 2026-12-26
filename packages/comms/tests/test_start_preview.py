@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import socket
+import stat
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -335,6 +336,29 @@ def test_codexs_text_is_what_its_wrapper_writes(request, bind_answered, lookups,
     assert text_of("codex", **settings) == written
 
 
+@pytest.mark.parametrize("override", [None, "true", "false"])
+def test_codex_network_reach_matches_the_wrapper(serving, bind_answered, lookups,
+                                                monkeypatch, tmp_path, override):
+    config = ([] if override is None else
+              [f"sandbox_workspace_write.network_access={override}"])
+    words = ["--sandbox", "workspace-write"]
+    for item in config:
+        words.extend(["--option", item])
+    bound(bind_answered, "codex")
+    written = wrapper_text("codex", monkeypatch, tmp_path, *words)
+    lookups["armed"] = True
+    future_dir = tmp_path / "future"
+    assert text_of("codex", cwd=str(future_dir), sandbox="workspace-write",
+                   config=config) == written
+    assert not future_dir.exists()
+
+
+@pytest.mark.parametrize("item", ["bad-option", "sandbox_mode='workspace-write'"])
+def test_the_codex_preview_refuses_config_the_host_refuses(offline, item):
+    with pytest.raises(codex_wrapper.Refused):
+        preview("codex", config=[item])
+
+
 @pytest.mark.parametrize("tools", [True, False])
 def test_opencodes_text_is_what_its_wrapper_writes(request, bind_answered, lookups,
                                                    monkeypatch, tmp_path, tools):
@@ -500,6 +524,59 @@ def test_a_preview_reads_the_daemon_on_one_connection(rig, monkeypatch):
     monkeypatch.setattr(client_mod.DaemonClient, "connect", connect)
     preview("claude")
     assert len(made) == 1
+
+
+def test_a_busy_daemon_is_unknown_after_one_connection(rig, monkeypatch):
+    from moxi import ipc
+
+    made = []
+    real = ipc.connect
+
+    def connect(address, **kw):
+        made.append(address)
+        return real(address, **kw)
+
+    monkeypatch.setattr(ipc, "connect", connect)
+    monkeypatch.setattr(rig.daemon.host, "max_connections", rig.daemon.host.connections)
+    parts = moxi_turns.start_parts(request("claude"))
+    assert made == [str(daemon_socket())]
+    assert parts.answers["comms"].reason == "its preview raised DaemonError"
+
+
+def test_a_busy_hello_is_unknown(rig, monkeypatch):
+    from moxi import ipc
+
+    from moxi_comms import wire
+    from moxi_comms.client import DaemonError
+
+    def hello(*args, **kw):
+        raise ipc.RpcError(wire.BUSY, "no room for this connection")
+
+    monkeypatch.setattr(ipc.Client, "hello", hello)
+    with pytest.raises(DaemonError, match="no room for this connection"):
+        preview("claude")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows uses named pipes")
+def test_a_long_runtime_preview_preserves_the_short_socket_dir(offline, rig, monkeypatch):
+    from moxi import paths
+
+    runtime = paths.Layout("comms").runtime_dir()
+    short_root = Path(paths._SHORT_ROOT) / "short"
+    monkeypatch.setattr(paths, "_SHORT_ROOT", str(short_root))
+    monkeypatch.setenv("MOXI_COMMS_RUNTIME_DIR", str(runtime / ("r" * 100)))
+    assert "once comms runs" in by_kind(preview("claude"))["tools"].note
+    assert not short_root.exists()
+
+    daemon = Daemon(rig.record, clock=rig.clock, start_trim_thread=False,
+                    serve_tools=True, mcp_port=0)
+    rig.daemon = daemon
+    daemon.start()
+    short_dir = daemon_socket().parent
+    assert short_dir.parent == short_root
+    short_dir.chmod(0o755)
+    assert by_kind(preview("claude"))["tools"].note == "its six message tools"
+    assert stat.S_IMODE(short_dir.stat().st_mode) == 0o755
 
 
 # ====================================================================== nothing changes

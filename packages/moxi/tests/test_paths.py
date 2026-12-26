@@ -539,6 +539,23 @@ def test_a_long_socket_path_is_hashed_into_a_private_dir(monkeypatch, tmp_path):
 
 
 @POSIX
+def test_a_long_socket_lookup_preserves_the_short_dir(monkeypatch, tmp_path):
+    monkeypatch.setattr(paths, "_SHORT_ROOT", str(tmp_path))
+    given = {"MOXI_CACHE_RUNTIME_DIR": str(tmp_path / ("r" * 100))}
+    got = paths.socket_path("cache", "daemon", given, make=False)
+    short_dir = Path(got).parent
+    assert not short_dir.exists()
+    assert paths.socket_path("cache", "daemon", given) == got
+    short_dir.chmod(0o755)
+    assert paths.socket_path("cache", "daemon", given, make=False) == got
+    assert stat.S_IMODE(short_dir.stat().st_mode) == 0o755
+    short_dir.rmdir()
+    short_dir.symlink_to(tmp_path / "missing", target_is_directory=True)
+    with pytest.raises(PermissionError, match="symbolic link"):
+        paths.socket_path("cache", "daemon", given, make=False)
+
+
+@POSIX
 def test_a_socket_name_is_one_plain_name(monkeypatch, tmp_path):
     monkeypatch.setattr(paths, "_SHORT_ROOT", str(tmp_path))
     for bad in ("", "..", "a/b"):
