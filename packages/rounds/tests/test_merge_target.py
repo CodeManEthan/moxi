@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 import generated_kit as kit
+import settled_kit
 from moxi_rounds import commissioning, log, merging, opening, rebuilding
 from moxi_rounds.cli import main
 from moxi_rounds.errors import Refused
@@ -36,9 +37,9 @@ def repo(git_repo, tmp_path, monkeypatch):
 
 @pytest.fixture
 def configure(write_config):
-    def write(*modes: str, has_generated_files: bool = True) -> None:
+    def write(*modes: str, has_generated_files: bool = True, merged: str = "") -> None:
         table = kit.generated_files(*modes)
-        write_config("[projects.proj-a]\n" + (
+        write_config(f"[projects.proj-a]\n{merged}\n" + (
             f"generated_files = {{ paths = {json.dumps(table['paths'])}, "
             f"commands = {json.dumps(table['commands'])} }}\n" if has_generated_files else ""))
 
@@ -186,6 +187,84 @@ def test_a_hook_refusing_after_the_rebuild_was_staged_leaves_the_merges_conflict
     assert merging.merge_target(ROUND, "B1").outcome == merging.REBUILT
 
 
+# -- settled files ----------------------------------------------------------------------------
+
+def news_on_both(repo, tree) -> None:
+    """The settling command on both branches, and news of its own on each."""
+    settled_kit.start(repo)
+    tree.git("merge", "-q", "--no-edit", "main")
+    tree.commit("news.txt", settled_kit.news("the build's"))
+    repo.commit("news.txt", settled_kit.news("the target's"))
+
+
+SETTLED = "# the target's | the build's\nold\nthe build's\nthe target's\n"
+
+
+@pytest.mark.parametrize("has_generated_files", [False, True])
+def test_a_clean_merge_settles_the_settled_files_with_the_sides_told_apart(
+        repo, tree, configure, has_generated_files, monkeypatch, capsys):
+    configure(has_generated_files=has_generated_files, merged=settled_kit.table())
+    news_on_both(repo, tree)
+    monkeypatch.chdir(tree.root)
+    assert main(["merge-target"]) == 0
+    said = capsys.readouterr().out.splitlines()
+    assert said[0].startswith(f"merged main at {repo.rev('main')[:12]}: ")
+    assert said[1:] == ["settled: news.txt",
+                        "no Commit-Check line: the repo module is not installed"]
+    assert (tree.root / "news.txt").read_bytes().decode() == SETTLED
+    assert parents(tree, tree.rev())[1] == repo.rev("main")
+    assert tree.git("log", "-1", "--format=%B") == MESSAGE and kit.status(tree) == ""
+
+
+def test_a_settling_that_fails_leaves_the_merge_and_a_second_run_finishes_it(
+        repo, tree, configure, monkeypatch, capsys):
+    configure(has_generated_files=False, merged=settled_kit.table("fail"))
+    news_on_both(repo, tree)
+    before = tree.rev()
+    monkeypatch.chdir(tree.root)
+    assert main(["merge-target"]) == 1
+    said = capsys.readouterr().out
+    assert "settling files failed: " in said
+    assert "exited 3: the news can't be sorted" in said and "fix the command" in said
+    assert merging_head(tree) and tree.rev() == before
+    configure(has_generated_files=False, merged=settled_kit.table())
+    done = merging.merge_target(ROUND, "B1")
+    assert done.outcome == merging.MERGED and done.rebuilt == ("news.txt",)
+    assert (tree.root / "news.txt").read_bytes().decode() == SETTLED
+
+
+def test_a_source_resolved_by_hand_and_the_settled_files_are_settled_in_one_commit(
+        repo, tree, configure):
+    configure(merged=settled_kit.table())
+    news_on_both(repo, tree)
+    kit.edit(repo, "a.txt", "the target's a")
+    assert merging.merge_target(ROUND, "B1").outcome == merging.CONFLICT
+    (tree.root / "src" / "a.txt").write_text("both a's\n", encoding="utf-8")
+    tree.git("add", "src/a.txt")
+    done = merging.merge_target(ROUND, "B1")
+    assert done.outcome == merging.REBUILT and "news.txt" in done.rebuilt
+    assert (tree.root / "news.txt").read_bytes().decode() == SETTLED
+    assert (tree.root / "out" / "a.gen").read_text(encoding="utf-8") == "BOTH A'S\n"
+
+
+def test_a_command_that_commits_leaves_the_worktree_as_it_left_it_with_the_way_back(
+        repo, tree, configure, monkeypatch, capsys):
+    configure(has_generated_files=False, merged=settled_kit.table("commit"))
+    news_on_both(repo, tree)
+    before = tree.rev()
+    monkeypatch.chdir(tree.root)
+    assert main(["merge-target"]) == 1
+    said = capsys.readouterr().out
+    assert f"a command committed or ended the merge: HEAD was {before} and is " in said
+    assert f"git reset --hard {before} in " in said and "git merge --abort" not in said
+    # Not put back: the saved index would be laid over the command's commit.
+    assert tree.rev() != before and not merging_head(tree) and kit.status(tree) == ""
+    tree.git("reset", "-q", "--hard", before)
+    configure(has_generated_files=False, merged=settled_kit.table())
+    assert merging.merge_target(ROUND, "B1").outcome == merging.MERGED
+    assert (tree.root / "news.txt").read_bytes().decode() == SETTLED
+
+
 # -- refusals --------------------------------------------------------------------------------
 
 def refused() -> list[str]:
@@ -218,6 +297,15 @@ def test_a_continuing_run_refuses_an_unresolved_source_and_an_unstaged_change(re
     reasons = refused()
     assert reasons == ["the merge leaves sources unmerged: src/a.txt",
                        "a change outside generated_files.paths is not staged: src/b.txt"]
+
+
+def test_a_continuing_run_with_settled_files_alone_refuses_any_change_not_staged(
+        repo, tree, configure):
+    configure(has_generated_files=False, merged=settled_kit.table())
+    news_on_both(repo, tree)
+    tree.git("merge", "--no-ff", "--no-commit", "-q", "main")
+    (tree.root / "out" / "a.gen").write_text("an edit not staged\n", encoding="utf-8")
+    assert refused() == ["a change is not staged: out/a.gen"]
 
 
 def test_a_merge_of_something_else_is_refused(repo, tree):

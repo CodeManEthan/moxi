@@ -286,7 +286,7 @@ BUILD_KEYS = ("into", "land", "check", "check_by", "check_places", "cloud_check"
               "shared_paths",
               "drift_ignore", "drift_merge", "keep_branch", "lock_ref", "brief", "disposable",
               "landed_to",
-              "director", "private_files", "generated_files", "batches_at_once",
+              "director", "private_files", "generated_files", "settled_files", "batches_at_once",
               "ci_server_error_minutes",
               "let_finish_minutes",
               "role_brief", "bookkeeping")
@@ -394,14 +394,20 @@ _PROJECT_ONLY = {"into": None, "land": LAND_FINISH, "check": None,
                  "ci": None, "finish": DEFAULT_FINISH,
                  "shared_paths": (), "drift_ignore": (), "drift_merge": DRIFT_MERGE_ALWAYS,
                  "keep_branch": False, "lock_ref": None,
-                 "private_files": (), "generated_files": None, "bookkeeping": None}
+                 "private_files": (), "generated_files": None, "settled_files": None,
+                 "bookkeeping": None}
 
-#: The keys of a project's `generated_files` table: the globs of the paths its commands
-#: write, the command lines that remake them, and how long all of them together may run.
+#: The keys of a project's `generated_files` table, and of its `settled_files`: the globs
+#: of the paths its commands write, the command lines, and how long all of them together
+#: may run.
 GENERATED_KEYS = ("paths", "commands", "timeout_s")
 #: How long a rebuild's commands may run in all where `generated_files` gives no
 #: `timeout_s`, in seconds.
 GENERATED_TIMEOUT_S = 300
+
+#: How long the commands of `settled_files` may run in all where it gives no `timeout_s`,
+#: in seconds.
+SETTLED_TIMEOUT_S = 60
 
 
 def round_setting(settings, project: str, key: str):
@@ -498,6 +504,25 @@ def generated_files(settings, repo: str) -> dict | None:
         return None
     return {"paths": list(found["paths"]), "commands": list(found["commands"]),
             "timeout_s": found.get("timeout_s", GENERATED_TIMEOUT_S)}
+
+
+def settled_files(settings, repo: str) -> dict | None:
+    """The project `repo`'s `settled_files` table with `timeout_s` filled in where it is
+    left out, or None when the project names none: the files its own commands settle in
+    a merge before it is committed."""
+    found = build_setting(settings, repo, "settled_files")
+    if not found:
+        return None
+    return {"paths": list(found["paths"]), "commands": list(found["commands"]),
+            "timeout_s": found.get("timeout_s", SETTLED_TIMEOUT_S)}
+
+
+def has_merge_target(settings, repo: str) -> bool:
+    """Whether `moxi rounds merge-target` has work in the project `repo`: it names
+    `generated_files` or `settled_files`, which a merge made by hand would leave as git
+    merged them."""
+    return (generated_files(settings, repo) is not None
+            or settled_files(settings, repo) is not None)
 
 
 def project_setting(settings, project: str, key: str) -> list:
@@ -1875,8 +1900,8 @@ def _check_globs(file, where, value, *,
     written with `/`: an entry that is empty, holds a backslash, starts with `/` or `./`,
     or has no character besides `/` outside `*`, `?` and bracket expressions, which would
     match every path (`every` says what that would do). The legacy `drift_ignore`,
-    `bookkeeping.paths`, `generated_files.paths` and a render table's paths are held to
-    these rules."""
+    `bookkeeping.paths`, `generated_files.paths`, `settled_files.paths` and a render
+    table's paths are held to these rules."""
     _check_strings(file, where, value)
     for entry in value:
         if not entry:
@@ -1895,28 +1920,47 @@ def _check_globs(file, where, value, *,
 
 
 def _check_generated_files(file, where, value) -> None:
-    """Refuse a `generated_files` value that is not a table of `paths`, a non-empty list
-    of path globs held to `_check_globs`'s rules, `commands`, a non-empty list of
+    """Refuse a `generated_files` value `_check_path_commands` refuses."""
+    _check_path_commands(
+        file, where, value, key="generated_files",
+        example='generated_files = { paths = ["build/*"], commands = ["make build"], '
+                "timeout_s = 300 }",
+        paths_what="the globs of the paths the commands write",
+        commands_what="the command lines that remake them",
+        every="so every conflict would read as generated")
+
+
+def _check_settled_files(file, where, value) -> None:
+    """Refuse a `settled_files` value `_check_path_commands` refuses."""
+    _check_path_commands(
+        file, where, value, key="settled_files",
+        example='settled_files = { paths = ["CHANGELOG.md"], commands = '
+                '["python tools/settle.py {target} {tip}"], timeout_s = 60 }',
+        paths_what="the globs of the paths the commands settle",
+        commands_what="the command lines that settle them",
+        every="so the commands would run at every merge and could write any file")
+
+
+def _check_path_commands(file, where, value, *, key: str, example: str, paths_what: str,
+                         commands_what: str, every: str) -> None:
+    """Refuse a value of the setting `key` that is not a table of `paths`, a non-empty
+    list of path globs held to `_check_globs`'s rules, `commands`, a non-empty list of
     command lines that each split into a command, and an optional `timeout_s`."""
-    example = ('generated_files = { paths = ["build/*"], commands = ["make build"], '
-               "timeout_s = 300 }")
     if not isinstance(value, dict):
         raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
                           f"write it as {example}")
     for other in value:
         if other not in GENERATED_KEYS:
-            raise ConfigError(file, f"{where}.{other}", "is not a key of generated_files",
-                              "remove it; generated_files takes "
-                              + ", ".join(f"`{key}`" for key in GENERATED_KEYS))
-    for key, what in (("paths", "the globs of the paths the commands write"),
-                      ("commands", "the command lines that remake them")):
-        found = value.get(key)
+            raise ConfigError(file, f"{where}.{other}", f"is not a key of {key}",
+                              f"remove it; {key} takes "
+                              + ", ".join(f"`{one}`" for one in GENERATED_KEYS))
+    for name, what in (("paths", paths_what), ("commands", commands_what)):
+        found = value.get(name)
         if not isinstance(found, list) or not found:
-            raise ConfigError(file, f"{where}.{key}",
+            raise ConfigError(file, f"{where}.{name}",
                               "is missing" if found is None else "is not a non-empty list",
                               f"give {what} as a list with at least one item: {example}")
-    _check_globs(file, f"{where}.paths", value["paths"],
-                        every="so every conflict would read as generated")
+    _check_globs(file, f"{where}.paths", value["paths"], every=every)
     for command in value["commands"]:
         if not isinstance(command, str) or not command.strip():
             raise ConfigError(file, f"{where}.commands",
@@ -2805,6 +2849,7 @@ _PROJECT_CHECKS = {
     "lock_ref": lambda file, where, value: _check_string(file, where, value, "a git ref"),
     "private_files": _check_private_files,
     "generated_files": _check_generated_files,
+    "settled_files": _check_settled_files,
     "bookkeeping": _check_bookkeeping,
     "checklist": _check_checklist, "watched_paths": _check_watched_paths,
     "verifier_brief": _check_strings}
@@ -2855,6 +2900,7 @@ __all__ = [
     "MEMORY_FIELD",
     "MEMORY_MIB_MIN",
     "MERGE",
+    "SETTLED_TIMEOUT_S",
     "MODULE",
     "MOVED_LANE_KEYS",
     "PAGE_FORM",
@@ -2884,6 +2930,7 @@ __all__ = [
     "fill_precheck",
     "finish_actions",
     "generated_files",
+    "has_merge_target",
     "has_notes_dir",
     "has_render_command",
     "lane",
@@ -2893,6 +2940,7 @@ __all__ = [
     "machine_notes",
     "machines_api",
     "memory_mib",
+    "settled_files",
     "move_fix",
     "page_problem",
     "precheck_workers",
