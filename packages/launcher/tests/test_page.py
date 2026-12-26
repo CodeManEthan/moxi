@@ -473,7 +473,7 @@ EVERY_LINK = ("cache", "comms", "projects", "slots", "turns", "usage")
 #: shipped harness whose `acp` mode links comms: the comms rows, and the start posture and
 #: instructions a plain launch carries there alone.
 ACP_ROWS = ("director", "headless_exit", "identity", "instructions", "instructions_file",
-            "posture", "scope", "takes_policy_directors")
+            "posture", "scope", "steered_by", "takes_policy_directors")
 
 
 @pytest.mark.parametrize("links", [(), EVERY_LINK])
@@ -712,7 +712,7 @@ def test_the_form_lays_each_shipped_harness_as_a_launch_on_some_target_of_it(mon
     # whose acp mode alone links comms: Grok's and Muse's terminal mode links it too.
     on_target = presets.layered(presets.Request(), harness=harness, available=slots.links)
     assert set(laid.values) - set(on_target.values) == (
-        {"director", "headless_exit", "takes_policy_directors"}
+        {"director", "headless_exit", "steered_by", "takes_policy_directors"}
         if harness == "antigravity" else set())
 
 

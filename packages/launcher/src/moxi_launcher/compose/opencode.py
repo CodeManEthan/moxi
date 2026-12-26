@@ -17,10 +17,14 @@ The mode follows from the target and turns:
                  --options-file <file> [--instructions-file F]
                  [--auto-approve] [--resume SESSION | --fork SESSION] [--no-window]
     host, comms  moxi comms opencode --name N [--scope S] [--director D ...]
-                 [--no-policy-directors] [--model M] [--agent A]
+                 [--no-policy-directors] [--steered-by WHO] [--lead=NAME]
+                 [--model M] [--agent A]
                  --options-file <file> [--instructions-file F]
                  [--auto-approve] [--resume SESSION | --fork SESSION]
                  [--headless [--exit W ...] --brief <first turn>]
+
+`--steered-by` and `--lead` are who may steer the session and its lead, where comms'
+wrapper takes them (`common.director_words`).
 
 A launch with a comms identity runs comms' OpenCode wrapper, which takes the
 host's flags and execs the host, so it needs the host too. The instructions
@@ -428,7 +432,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
             argv: list[str] = [ctx.moxi, "comms", HARNESS, "--name", identity]
             if scope:
                 argv += ["--scope", scope]
-            argv += common.director_words(values, ctx)
+            argv += common.director_words(values, ctx, wrapper=HARNESS)
             argv += flags
             argv += ["--options-file", options_file.path,
                      "--instructions-file", instructions_file.path]

@@ -69,8 +69,11 @@ A named Grok or Muse launch in a terminal or a slot runs behind comms' terminal 
 the tool's own command line above after its `--`:
 
     <moxi> comms terminal --harness <h> --name <identity> [--scope S] [--director D]...
-        [--no-policy-directors] --cwd <dir> --instructions-file <runs>/<id>.opencode.md
-        -- <command> ...
+        [--no-policy-directors] [--steered-by WHO] [--lead=NAME] --cwd <dir>
+        --instructions-file <runs>/<id>.opencode.md -- <command> ...
+
+`--steered-by` and `--lead` are who may steer the session and its lead, where comms'
+wrapper takes them (`common.director_words`).
 
 The instructions file holds the seat text: the identity block, the standing instructions
 and the start posture line. The target watches the wrapper's bind, as for Codex. The
@@ -388,7 +391,7 @@ def _behind_wrapper(harness: str, values: Mapping[str, object], ctx: Context,
     scope = str(values.get("scope") or "")
     if scope:
         words += ["--scope", scope]
-    words += common.director_words(values, ctx)
+    words += common.director_words(values, ctx, wrapper=TERMINAL_WRAPPER[1])
     words += ["--cwd", cwd]
     block = common.identity_block(
         cwd=cwd, project_key=ctx.project_key, handoff_dir=ctx.handoff_dir,
