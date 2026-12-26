@@ -65,7 +65,9 @@ name may stand first.
 
 `uname()` is `platform.uname()`, read on Windows without the WMI query that can corrupt
 the process (its docstring says how); Moxi's code reads the system, its release and
-machine and the host name through it.
+machine and the host name through it. In a process of Moxi's own `platform` makes no WMI
+query at all, whoever asks (`moxi._mark`, No WMI query); `uname()` keeps a user's
+program that imports the core from the query too.
 
 `link_target(path)` is the target a link or junction holds, spelled as this system spells
 a path (on Windows without the `\\\\?\\` prefix and with `\\` for `/`). Moxi's code reads
@@ -486,8 +488,10 @@ def uname():
     it. Here the query is refused while `uname()` and its processor are read, so
     `platform` takes its own fallback (`sys.getwindowsversion()`, the `ver` command, the
     `PROCESSOR_*` variables) and keeps the answer for the process: the six calls above
-    then make no query. `platform.win32_ver()` and `platform.platform()` still do. Moxi's
-    own code reads those six through this first.
+    then make no query. In a user's program that imports the core, `platform.win32_ver()`
+    and `platform.platform()` still do; in a process of Moxi's own nothing does, since the
+    core's import refuses the query there for good (`moxi._mark.no_wmi`). Moxi's own code
+    reads those six through this first.
 
     Elsewhere it is `platform.uname()`, which makes no query.
     """

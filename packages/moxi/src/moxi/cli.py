@@ -354,15 +354,21 @@ def _distribution(name: str):
 
 def _applies(req, extra: str) -> bool:
     """True when `req` is installed here with extra `extra` asked for ("" for none)."""
+    return _marker_says(req, extra) is True
+
+
+def _marker_says(req, extra: str) -> bool | None:
+    """Whether `req` is installed here with extra `extra` asked for ("" for none), or
+    None when its marker cannot be evaluated."""
     if req.marker is None:
         return not extra
     from . import paths
 
     paths.uname()  # the marker reads `platform`; this fills it without a WMI query
     try:
-        return req.marker.evaluate({"extra": extra})
+        return bool(req.marker.evaluate({"extra": extra}))
     except (ValueError, KeyError):
-        return False
+        return None
 
 
 def requirements(dist_name: str, extra: str | None = None) -> list:

@@ -88,12 +88,13 @@ def launch_stamp() -> str:
     return f"{os.getpid()}@{started}"  # noqa: MX7 -- a process id
 
 
-def plan_head(agent, roster, say, *, record: str) -> None:
+def plan_head(agent, roster, say, *, record: str, harness: str = "") -> None:
     """The head of a wrapper's plan: the identity, roster, cwd, `record` (the
     harness's own line for the thread or session it keeps), and the agent's directors
     when it has any, each policy director marked (`session.directors_line`), or that it
-    opted out of them."""
-    from .session import directors_line
+    opted out of them. A launch that says who may steer the agent gets its line too
+    (`session.steering_line`), by what turns' adapter for `harness` can do."""
+    from .session import directors_line, steering_line
 
     say(f"identity   {agent.qualified}")
     say(f"  roster     {roster.source}")
@@ -103,6 +104,11 @@ def plan_head(agent, roster, say, *, record: str) -> None:
                           opted_out=not getattr(agent, "takes_policy_directors", True))
     if said:
         say(f"  directors  {said}")
+    steering = steering_line(harness, getattr(agent, "steered_by", None), agent.directors,
+                             getattr(agent, "policy_directors", ()),
+                             lead=getattr(agent, "lead", None))
+    if steering:
+        say(f"  steered by {steering}")
 
 
 def plan_comms(comms_path, say) -> None:

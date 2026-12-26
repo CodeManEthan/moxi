@@ -71,6 +71,10 @@ INTERNAL_ENV = {
                             "declared then the box's policy directors it takes",
     "MOXI_COMMS_POLICY_DIRECTORS": "wrapper stamp: the session's directors that only the "
                                    "box's [policy] directors gave",
+    "MOXI_COMMS_STEERED_BY": "wrapper stamp: who may steer the session in the middle of "
+                             "its turn, anyone, director or nobody",
+    "MOXI_COMMS_LEAD": "wrapper stamp: the agent that leads a session whose launch "
+                       "declared no director, for steering alone",
     "MOXI_COMMS_SOCKET": "wrapper stamp: the daemon socket the session was launched "
                          "against",
     "MOXI_COMMS_CLAIM_SOCKET": "wrapper stamp: the claim socket the session's adapter "
@@ -86,13 +90,17 @@ INTERNAL_ENV = {
     "MOXI_COMMS_SECRET_": "the secrets chain's env step: one credential per variable",
     "MOXI_COMMS_MOCK_BACKEND": "test seam: the mock record's JSON store",
 }
-#: The variables comms' wrappers stamp per session for comms' tools, which a launcher
-#: scrubs before every launch so no session inherits another's. comms reads them too, so
-#: each is also in INTERNAL_ENV.
+#: The variables a launcher scrubs before every launch: those comms' wrappers stamp per
+#: session, for comms' tools and for who may steer it, so no session inherits another's,
+#: and the operator's stamp, which belongs to the operator's own terminal and never to a
+#: session. comms reads them too, so each is also in INTERNAL_ENV.
 SESSION_ENV = {
+    "MOXI_COMMS_LEAD": "the agent that leads this session, for steering alone",
     "MOXI_COMMS_MCP_TOKEN": "this session's token for comms' tools",
     "MOXI_COMMS_MCP_URL": "the address of comms' tools for this session",
+    "MOXI_COMMS_OPERATOR": "the operator's stamp, which no session inherits",
     "MOXI_COMMS_SHELL_REACH": "off when this session's shell can't reach comms",
+    "MOXI_COMMS_STEERED_BY": "who may steer this session in the middle of its turn",
 }
 SETTINGS = "settings.toml"
 #: Provisioning at install, through the store's one opener: a comms 0.2 home whose files

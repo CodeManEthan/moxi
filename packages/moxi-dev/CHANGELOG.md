@@ -6,6 +6,9 @@
   build's new CHANGELOG lines go back under `## Unreleased` where the target has released
   since the build left it, and the released sections stay as the target has them. A merge
   queue runs it through rounds' `settled_files` setting.
+- The test fence waits for the writes a module finishes on a thread of its own (turns'
+  record of a start's sizes) before it goes up and before it comes down, so such a write
+  never lands in another test's fence.
 
 ## 0.1.3 (2026-12-24)
 

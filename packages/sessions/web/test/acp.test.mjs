@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  actVisibility, agentName, CHAT_UNREADABLE, chatReadNote, closedWords, hasUndrawableRequired,
+  actVisibility, agentName, callWords, CHAT_UNREADABLE, chatReadNote, closedWords, hasUndrawableRequired,
   mergeChat, parseChat, parseInteraction, parseLiveSessions, parseOptions, planEntries,
-  questionErrors, questionFields, requestAgentName, toolBlocks,
+  questionErrors, questionFields, phoneAnswers, requestAgentName, toolBlocks,
 } from "../src/acp-model.ts";
 
 const PERMISSION = {
@@ -30,6 +30,32 @@ test("interactions keep every permission option and reject malformed marked fiel
   assert.deepEqual(parsed.options.map((one) => one.option), ["once", "always"]);
   assert.deepEqual(parsed.detail.locations, ["/work"]);
   assert.equal(parseInteraction({ ...PERMISSION, detail: { ...PERMISSION.detail, locations: [{}] } }), null);
+});
+
+test("a request and a tool row as the gateway sends them stay readable, the paths left out", () => {
+  const sent = { ...PERMISSION, title: "Run a command",
+    detail: { title: null, kind: "execute", locations: [{ path: null }], rawInput: null },
+    options: PERMISSION.options.map((one) => ({ ...one, name: null })) };
+  const parsed = parseInteraction(sent);
+  assert.deepEqual(parsed.detail.locations, []);
+  assert.deepEqual(parsed.options.map((one) => one.name), [null, null]);
+  const chat = parseChat({ session: "s-1", cursor: 1, items: [
+    item("tool", 1, 1, { kind: "tool", tool_kind: "edit", locations: [{ path: null }], content: "[]" })] });
+  assert.deepEqual([chat.items[0].locations, chat.items[0].whole_content], [[], null]);
+});
+
+test("the phone's answers go by kind, and leave out one that allows for good, an unknown kind and two that read the same", () => {
+  const option = (id, kind) => ({ option: id, name: "a secret", kind });
+  assert.deepEqual(phoneAnswers([option("a", "allow_once"), option("b", "reject_once")]),
+    { answers: [{ option: "a", words: "Allow once" }, { option: "b", words: "Reject once" }], left: false });
+  assert.deepEqual(phoneAnswers([option("a", "allow_once"), option("b", "allow_always"), option("c", "reject_always")]),
+    { answers: [{ option: "a", words: "Allow once" }, { option: "c", words: "Reject always" }], left: true });
+  assert.deepEqual(phoneAnswers([option("a", "reject_once"), option("b", "reject_once"), option("c", "reject_always")]),
+    { answers: [{ option: "c", words: "Reject always" }], left: true });
+  assert.deepEqual(phoneAnswers([option("a", "toString"), option("b", "")]), { answers: [], left: true });
+  assert.equal(callWords("execute"), "Run a command");
+  assert.equal(callWords("toString"), "Use a tool");
+  assert.equal(callWords(null), "Use a tool");
 });
 
 test("chat updates replace by id but stay ordered by creation time", () => {

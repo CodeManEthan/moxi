@@ -10,11 +10,11 @@
     moxi rounds fix off PROJECT NAME --reason TEXT [--as NAME]
     moxi rounds fold ROUND [--records-only --record PTR] [--as NAME]
     moxi rounds verdict ROUND REPORT.md [--as NAME]
-    moxi rounds commission ROUND STAGE --builder NAME [--record PTR] [--existing]
-                           [--kind KIND [--rank N] [--unblocks REF] [--reason TEXT]]
-    moxi rounds commission ROUND --repo KEY --branch NAME --builder NAME
+    moxi rounds commission ROUND STAGE --builder NAME --kind KIND [--record PTR] [--existing]
+                           [--rank N] [--unblocks REF] [--reason TEXT]
+    moxi rounds commission ROUND --repo KEY --branch NAME --builder NAME --kind KIND
                            [--slice ID=TEXT --minutes N]... [--record PTR] [--existing]
-                           [--kind KIND [--rank N] [--unblocks REF] [--reason TEXT]]
+                           [--rank N] [--unblocks REF] [--reason TEXT]
                            [--as NAME]
     moxi rounds brief ROUND STAGE --role build|fix|merge|check [--slices FILE]
                       [--report FILE] [--base-read PATH]... [--note TEXT] [--out FILE]
@@ -2455,10 +2455,10 @@ def _declare_commission(verbs) -> None:
                              "open build (a branch inside or around one is taken), or "
                              "came onto the target by another build's finish")
     parser.add_argument("--kind", metavar="KIND",
-                        help="optional; the build's kind, a configured one; it sets the "
-                             "level the build goes in at, after its guards run; a level "
+                        help="required; the build's kind, a configured one. It sets the "
+                             "level the build goes in at, after its guards run. A level "
                              "that asks the operator first puts the question on the "
-                             "round's record. Left out, the build has no kind. A kind "
+                             "round's record. A kind "
                              "whose level differs from the level the round's kind goes "
                              "in at needs --reason; the round's own kind needs none")
     parser.add_argument("--rank", metavar="N",
@@ -2478,6 +2478,8 @@ def _declare_commission(verbs) -> None:
 def _commission(args, out) -> int:
     from . import commissioning, sizing
 
+    if args.kind is None:
+        _refuse_commission_without_kind(args)
     if len(args.slices) != len(args.minutes):
         raise BadArgument(f"{len(args.slices)} --slice and {len(args.minutes)} "
                           "--minutes are given, and each slice has its minutes",
@@ -2521,6 +2523,41 @@ def _commission(args, out) -> int:
     if made.act_line is not None:
         print(made.act_line, file=out, flush=True)
     return codes.OK
+
+
+def _refuse_commission_without_kind(args) -> None:
+    from . import checking, commissioning, folders, kind_guards, log, needs
+    from . import settings as own
+
+    settings = own.load()
+    kinds = kind_guards.configured(settings)
+    suggestion = None
+    try:
+        project, slug = folders.split(args.round)
+        home = needs.home(project, settings)
+        state = needs.round_state(log.round_log(home.round_dir(slug)))
+        suggestion = commissioning.suggested_kind(state, settings=settings, kinds=kinds)
+    except UnfencedTest:
+        raise
+    except Exception:
+        # The optional suggestion can fail at any point without losing the refusal.
+        pass
+    kind_words = ["--kind", commissioning.KIND_WORD]
+    # The retry uses the placeholder for a kind that depends on the merge queue.
+    if suggestion is not None and not suggestion.needs_target_red:
+        kind_words[1] = suggestion.name
+        if suggestion.names_unblocked and args.unblocks is None:
+            kind_words.extend(["--unblocks", commissioning.UNBLOCKS_WORD])
+
+    words = args.commission_argv.copy()
+    position = words.index("--") if "--" in words else len(words)
+    words[position:position] = kind_words
+    retry = " ".join(checking._pasted(word) for word in words)
+
+    reason = "give --kind for the build"
+    if kinds:
+        reason += f". Configured kinds: {kind_guards.listed(kinds)}"
+    raise BadArgument(reason, f"{args.prog} {retry}")
 
 
 # -- brief -------------------------------------------------------------------------------
@@ -4613,6 +4650,8 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi rounds") -> int
         args = parser.parse_args(words)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else codes.USAGE
+    if args.verb == "commission":
+        args.commission_argv = words
     if command is not None or not hasattr(args, "command"):
         # `line`'s command after `--`; a verb that parses its own (quiet) keeps it.
         args.command = command

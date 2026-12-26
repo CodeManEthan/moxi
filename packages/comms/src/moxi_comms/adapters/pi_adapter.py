@@ -39,6 +39,10 @@ class PiAgent:
     cwd: str
     directors: list = field(default_factory=list)
     policy_directors: list = field(default_factory=list)
+    #: Who may steer this agent (`directors.STEERED_BY`), None for a launch with no
+    #: setting, and the launch's lead, qualified.
+    steered_by: str | None = None
+    lead: str | None = None
     #: The session id the launch names to Pi, or None until turns names one.
     session_id: str | None = None
     #: The session this launch resumes, or None for a fresh session.

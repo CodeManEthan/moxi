@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- The start count: `start_parts(PreviewRequest(...))` asks each package's preview in the
+  new group `moxi.turns.start_previews` what it would give an agent at its start
+  (`StartPart`s of text, tools and skills), and `start_cost(parts, off=(), reached=True)`
+  gives one count of it, `StartCost`: a row per package (`StartCostRow`), the total in
+  characters and rounded tokens (`rounded_tokens`), whether it is a lower bound, the room
+  and how much of it is used, and what comes later. Counting starts no agent, calls no
+  listener, runs no program, writes no file and logs nothing; its answer holds no text.
+  turns' own preview is its session id line. At the end of each start turns records each
+  entry's sizes, never its text, in `start-sizes.json` in its state folder, which the
+  count reads for an entry with no preview. A start's text and log lines are unchanged.
+  This is interface 16.
+- The phone is no longer sent a tool's input in other words. Before, only the raw input was
+  hidden, and the same command, with any secret in it, could reach the phone in a permission
+  request's title and option names and in a chat tool row's title, paths and edit diffs. Now
+  the phone gets the kind of call, its status and its output's text. The desk is sent all of
+  it, a call's content in full as `whole_content` where `content` leaves some out.
 - A session can go without the text of some start entries: a launcher stamps their names in
   `MOXI_TURNS_START_TEXT_OFF` (`START_TEXT_OFF_ENV`, read by `start_text_off(env)`), and
   turns drops their answers at each start, resume, clear and compaction, before the room is

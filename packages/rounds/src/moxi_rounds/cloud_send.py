@@ -1463,17 +1463,19 @@ class Checked:
         fields = {**check_line.me(), "round": self.name, "stage": self.stage,
                   "step": "send", "repo": self.repo}
         on_poll = self._in_line(request, lock_path)
+        ticket_tag = check_line.new_tag()
         if self.level is not None:
             fields |= self.level.fields_now(wait=wait, look=self.on_look,
                                             before_waiting=self._leave_count)
             on_poll = functools.partial(self.level.poll, lock_path, on_poll,
-                                        look=self.on_look, before_leaving=self._leave_count)
+                                        look=self.on_look, before_leaving=self._leave_count,
+                                        tag=ticket_tag)
         if self.first:
             fields |= {"priority": check_line.above_all(lock_path), "priority_by": self.by}
         with ExitStack() as held:
             try:
                 held.enter_context(check_line.slot(lock_path, fields, wait=wait,
-                                                   on_poll=on_poll))
+                                                   on_poll=on_poll, ticket_tag=ticket_tag))
             except check_line.NotFree as exc:
                 if not exc.timed_out:
                     raise TurnTaken from None

@@ -264,6 +264,13 @@ waited on, not put back: the text may already be in a turn. Codex can steer inte
 mail into a running turn. OpenCode's host offers no steer, so interrupt mail waits for
 idle with the rest.
 
+Before interrupt mail goes into a running turn, the adapter asks `directors.may_steer`
+about each message, by its launch's `--steered-by`, directors and lead
+(`claude_shim.lower_barred_interrupts`, which every port shares). A message that may not
+steer loses its interrupt mark in the queue: it is delivered at the turn's end with the
+rest, in order, once, and its frame line has no `[interrupt]`. The adapter's log says so in
+one line. A launch with no `--steered-by` asks nothing.
+
 ## Adding a harness
 
 A harness is a port on the base, in a kind of its own, plus the cache clock for that
@@ -407,6 +414,7 @@ is started for it.`
 
 ```text
 moxi comms claude --name NAME [--scope SCOPE | --global] [--director NAME]...
+                  [--steered-by WHO] [--lead NAME]
                   [--session-id UUID] --headless [--exit WHEN]...
                   (--brief TEXT | --brief-file F) [--dry-run] [-- CLAUDE FLAGS]
 ```
@@ -432,7 +440,9 @@ background subagent or monitor that a turn started runs on after the turn's answ
 its report comes as a turn of its own. While a run holds such work the host lists it
 (`agents`), and `done`, `cold`, `idle=` and a failed brief wait for it as for a Codex
 session's background terminals. Mail that arrives meanwhile goes into the same run as its
-next turn, and `--interrupt` mail into the running turn, by `steer`.
+next turn. `--interrupt` mail is handed to the running turn, by `steer`, but `claude -p`
+finishes that turn before it acts on it, so the session reads it at its next turn; a launch
+with `--steered-by` says `read at the next turn`.
 
 Refused with exit 2 before anything starts: what the Codex wrapper refuses of `--exit`,
 `--brief` and `--brief-file`; a resume that names no id (`--continue`, `-c`, `--resume`
@@ -456,7 +466,7 @@ runs `codex app-server` and its hooks and keeps the session's endpoint. Install 
 
 ```text
 moxi comms codex --name NAME [--scope SCOPE | --global] [--director NAME]...
-                 [--no-policy-directors]
+                 [--no-policy-directors] [--steered-by WHO] [--lead NAME]
                  [--model M] [--sandbox MODE | --permissions PROFILE]
                  [--option KEY=VALUE]... [--options-file F]
                  [--no-window] [--dry-run]
@@ -491,7 +501,8 @@ hands turns one digest with `deliver`, which starts a turn. Mail that arrives wh
 turn runs, yours or the one a digest started, waits for that turn's end and goes in as
 one digest then. Mail sent with `--interrupt` goes into the running turn at once, by
 turns' `steer`, with `[interrupt]` on its frame line so the model knows why it came
-mid-turn; if the turn ended in between, it goes by `deliver` instead, once. Every
+mid-turn; if the turn ended in between, it goes by `deliver` instead, once. A sender the
+launch's `--steered-by` keeps out waits for the turn's end, unmarked. Every
 digest, steered or not, carries `by="comms"` and its senders' names; a headless launch's
 brief carries neither. Each digest is acked when the turn that took it ends with an
 answer, and handed again otherwise. A hand-in whose answer never came is waited on, not
@@ -567,7 +578,8 @@ roster form keeps the free-model choice and opens a window by default:
 
 ```text
 moxi comms opencode --name NAME [--scope SCOPE | --global] [--director NAME]...
-                    [--no-policy-directors] [--model M] [--agent A]
+                    [--no-policy-directors] [--steered-by WHO] [--lead NAME]
+                    [--model M] [--agent A]
                     [--options-file F] [--instructions-file F]
                     [--instruction-file F]... [--auto-approve]
                     [--resume SESSION | --fork SESSION] [--no-window] [--dry-run]
@@ -604,7 +616,8 @@ host posts it into the idle session and reports the turn that took it. The diges
 handled when that turn answers and handed again on an error, abort, refusal or loss.
 Mail that arrives while a turn runs waits for its end. The OpenCode host offers no
 steer, so `--interrupt` mail waits too; `moxi comms agents --seats` says `interrupt
-delivers at idle` on the name's row.
+delivers at idle` on the name's row. A launch keeps its `--steered-by` all the same, and
+its printout says `takes no message mid-turn`.
 
 **Your configuration.** The session loads your own OpenCode setup, as it does when you
 run OpenCode yourself: your OpenCode config and sign-in, your `~/.claude/CLAUDE.md`, and

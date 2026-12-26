@@ -584,6 +584,28 @@ export interface SegmentElement extends HTMLElement {
 export interface SwitchChange {
     value: string;
 }
+/**
+ * `<moxi-ui-toggle>`, an on/off switch, defined by this script; for one choice of a few,
+ * take `<moxi-ui-switch>`. It draws what it carries and decides nothing:
+ *
+ * - the element itself is the switch: `role="switch"`, `aria-checked`, its name and its
+ *   one tab stop are on it, beside the page's own attributes.
+ * - `on` present, it is on: its ground and edge `--moxi-text`, its knob at the right;
+ *   absent, it is off, edged in `--moxi-text-dim`, its knob at the left. With
+ *   `tone="danger"` it is `--moxi-danger` while on; any other tone draws as unset.
+ * - `label` names it, as `aria-label`; unset or blank, the name the page gave it stands.
+ *   `disabled` takes its tab stop away, marks it `aria-disabled` and sends nothing.
+ * - a click, or Space or Enter pressed once with no modifier, sends `moxi-toggle-change`
+ *   with the state asked for, bubbling and crossing shadow roots. The page sets or takes
+ *   away `on`; the toggle never changes by itself. Space does not scroll the page.
+ * - it is 36 by 20 px; `hidden` hides it.
+ */
+export interface ToggleElement extends HTMLElement {
+}
+/** The detail of `moxi-toggle-change`: the state a press asked for. */
+export interface ToggleChange {
+    on: boolean;
+}
 declare global {
     interface HTMLElementTagNameMap {
         "moxi-ui-markdown": MarkdownElement;
@@ -603,6 +625,7 @@ declare global {
         "moxi-ui-popover": PopoverElement;
         "moxi-ui-switch": SwitchElement;
         "moxi-ui-segment": SegmentElement;
+        "moxi-ui-toggle": ToggleElement;
     }
 }
 /** What a list key does: `next` (`j`), `previous` (`k`), `read` (Enter), `popOut` (`o`),

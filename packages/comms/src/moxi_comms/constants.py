@@ -11,6 +11,7 @@ CLAIM_SOCKET_ENV = "MOXI_COMMS_CLAIM_SOCKET"
 COMMAND_ENV = "MOXI_COMMS_COMMAND"
 DIRECTORS_ENV = "MOXI_COMMS_DIRECTORS"
 GLOBAL_ENV = "MOXI_COMMS_GLOBAL"
+LEAD_ENV = "MOXI_COMMS_LEAD"
 MOCK_BACKEND_ENV = "MOXI_COMMS_MOCK_BACKEND"
 NAME_ENV = "MOXI_COMMS_NAME"
 OPERATOR_ENV = "MOXI_COMMS_OPERATOR"
@@ -21,6 +22,7 @@ SCOPE_ENV = "MOXI_COMMS_SCOPE"
 SECRET_PREFIX_ENV = "MOXI_COMMS_SECRET_"
 SHELL_REACH_ENV = "MOXI_COMMS_SHELL_REACH"
 SHIM_SOCKET_ENV = "MOXI_COMMS_SHIM_SOCKET"
+STEERED_BY_ENV = "MOXI_COMMS_STEERED_BY"
 TOKEN_ENV = "MOXI_COMMS_MCP_TOKEN"
 TOKEN_STORE_ENV = "MOXI_COMMS_TOKEN_STORE"
 URL_ENV = "MOXI_COMMS_MCP_URL"
@@ -47,6 +49,16 @@ ACP_WRAPPER_FLAGS = frozenset({
     "--needs-guards",
     "--off-posture",
     "--resume",
+})
+
+# Who may steer a session in the middle of its turn: the values of `--steered-by`, and the
+# harnesses whose wrapper takes it, and `--lead` beside it.
+STEERED_BY = ("anyone", "director", "nobody")
+STEERED_BY_WRAPPERS = frozenset({
+    "claude",
+    "codex",
+    "opencode",
+    "pi",
 })
 
 # --- agent cards ---------------------------------------------------------------------

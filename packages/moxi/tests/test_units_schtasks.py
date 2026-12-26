@@ -5,6 +5,7 @@ at the end and skip elsewhere."""
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -278,6 +279,34 @@ def w(site, tmp_path, monkeypatch):
                                     module=module, plan=plan, apply=apply, ready=ready,
                                     fence=Fence("schtasks", sup), tmp=tmp_path,
                                     clock=clock)
+
+
+def _with_words(table: str, **words) -> str:
+    """`table`, a `DAEMONS` or `TIMERS` value as source, with `words` in each entry."""
+    entries = ast.literal_eval(table)
+    return repr({name: {**entry, **words} for name, entry in entries.items()})
+
+
+def test_a_units_words_for_a_person_change_no_task_and_no_digest(w):
+    """A unit's `title`, `purpose` and `needed_by`, given or changed, leave each planned
+    task XML and digest as it was, and each registered task's XML the same."""
+    def planned():
+        return [(c.name, c.kind, c.action, c.paths, c.texts, c.digest)
+                for c in units.plan("demo")]
+
+    w.module(DAEMONS=DAEMON, TIMERS=TIMER)
+    w.apply(w.ready(units.plan("demo")))
+    before = planned()
+    registered = dict(w.sup.xml)
+    assert registered
+    for purpose in ("Carries the messages agents send.", "Carries every message."):
+        w.module(ANNOUNCES="6",
+                 DAEMONS=_with_words(DAEMON, title="Relay", purpose=purpose,
+                                     needed_by="Messages wait until it runs again."),
+                 TIMERS=_with_words(TIMER, title="Snapshots", purpose=purpose))
+        assert planned() == before
+        w.apply(w.ready(units.plan("demo")))
+        assert w.sup.xml == registered
 
 
 def spec(kind="daemon", **kw) -> Spec:

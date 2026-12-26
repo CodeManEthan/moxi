@@ -25,7 +25,9 @@ entry. Every source other than the seat's own block is read (`read_sources`): th
 managed files and folder the documentation names for the system (and, on macOS, the
 managed preferences), the server-managed settings' cached copy, the user settings in the
 harness home, the project and local files in the run's clone, and the settings value the
-launch passes. A source that is there and can't be read is refused, since its keys can't
+launch passes. The managed ones are listed by `managed_paths` and `managed_files`, and a
+managed preferences file is parsed by `parse_plist`, which `saved_asking` reads them by
+too. A source that is there and can't be read is refused, since its keys can't
 be checked. A `sandbox` key outside the set that can only narrow the filesystem reach or
 leaves it alone is refused, naming the file and the key: `enabled` true,
 `failIfUnavailable` true, `allowUnsandboxedCommands` false, `autoAllowBashIfSandboxed`,
@@ -70,6 +72,7 @@ REMOTE_CACHE = "remote-settings.json"
 MANAGED_DIRS: Mapping[str, str] = {
     "darwin": "/Library/Application Support/ClaudeCode",
     "linux": "/etc/claude-code",
+    "win32": "C:\\Program Files\\ClaudeCode",
 }
 #: The managed preferences domain's file on macOS, beside each user's own.
 MANAGED_PREFERENCES = "/Library/Managed Preferences"
@@ -191,19 +194,36 @@ def read_sources(*, seat_dir: str, settings_dirs: Iterable[str], home_dir: str |
     return out
 
 
+def managed_files(path: Path) -> tuple[list[Path], OSError | None]:
+    """The files one of `managed_paths` stands for, and the error that kept a folder from
+    being listed (else None): for the `managed-settings.d` folder its `.json` files in
+    name order, the order Claude Code merges them in, none when the folder isn't there;
+    for any other path the path itself, there or not."""
+    if not path.name.endswith(".d"):
+        return [path], None
+    if not os.path.lexists(path):
+        return [], None
+    try:
+        names = sorted(n for n in os.listdir(path) if n.endswith(".json"))
+    except OSError as exc:
+        return [], exc
+    return [path / n for n in names], None
+
+
+def parse_plist(data: bytes) -> Any:
+    """The managed preferences file's bytes `data` as a property list; raises what
+    `plistlib.loads` raises on a bad one."""
+    return plistlib.loads(data)
+
+
 def _managed(path: Path, root: str) -> list[Source]:
     if path.suffix == ".plist":
         return _plist(path, root)
-    if path.name.endswith(".d"):
-        if not os.path.lexists(path):
-            return []
-        try:
-            names = sorted(n for n in os.listdir(path) if n.endswith(".json"))
-        except OSError as exc:
-            return [Source("managed settings", str(path), None, root,
-                           f"its folder can't be read ({exc.strerror or exc})")]
-        return [s for n in names for s in _file("managed settings", path / n, root)]
-    return _file("managed settings", path, root)
+    files, exc = managed_files(path)
+    if exc is not None:
+        return [Source("managed settings", str(path), None, root,
+                       f"its folder can't be read ({exc.strerror or exc})")]
+    return [s for file in files for s in _file("managed settings", file, root)]
 
 
 def _file(label: str, path: Path, root: str) -> list[Source]:
@@ -225,10 +245,11 @@ def _plist(path: Path, root: str) -> list[Source]:
     if not os.path.lexists(path):
         return []
     try:
-        with open(path, "rb") as fh:
-            content = plistlib.load(fh)
+        data = path.read_bytes()
     except OSError as exc:
         return [Source(label, str(path), None, root, f"it can't be read ({exc.strerror or exc})")]
+    try:
+        content = parse_plist(data)
     except Exception as exc:  # noqa: BLE001 -- plistlib raises several kinds on a bad file
         return [Source(label, str(path), None, root, f"it isn't a property list ({exc})")]
     if not isinstance(content, dict):
@@ -472,8 +493,10 @@ __all__ = [
     "SOCKET_KEYS",
     "Source",
     "both",
+    "managed_files",
     "managed_paths",
     "merged",
+    "parse_plist",
     "read_sources",
     "refusals",
     "sandbox_settings",

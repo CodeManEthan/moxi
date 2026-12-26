@@ -942,6 +942,79 @@ def test_a_thread_a_test_left_importing_writes_no_byte_code_into_a_later_test(py
     assert not (src / "__pycache__").exists()
 
 
+LATE_WRITE_CONFTEST = '''
+import sys
+import threading
+import types
+
+import pytest
+
+pytest_plugins = ["moxi_dev.testing"]
+
+#: Somebody waits for the writes: only then do they go.
+WAITED = threading.Event()
+THREADS = []
+
+
+def write_later(path):
+    def run():
+        WAITED.wait(30)
+        path.write_text("late")
+
+    THREADS.append(threading.Thread(target=run, daemon=True))
+    THREADS[-1].start()
+
+
+def wait_written(timeout_s):
+    WAITED.set()
+    for thread in THREADS:
+        thread.join(timeout_s)
+    WAITED.clear()
+    return True
+
+
+writer = types.ModuleType("moxi_turns.start_sizes")
+writer.wait_written = wait_written
+sys.modules[writer.__name__] = writer
+
+
+@pytest.fixture
+def later():
+    return write_later
+
+
+@pytest.fixture(scope="module")
+def wide(tmp_path_factory):
+    path = tmp_path_factory.mktemp("wide") / "record"
+    write_later(path)
+    return path
+'''
+
+LATE_WRITE_TESTS = '''
+LEFT = []
+
+
+def test_asks_for_a_write(later, tmp_path):
+    LEFT.append(tmp_path / "record")
+    later(LEFT[0])
+
+
+def test_the_write_is_over_before_the_next_test():
+    assert LEFT[0].read_text() == "late"
+
+
+def test_a_wider_fixtures_write_is_over_before_the_fence_goes_up(wide):
+    assert wide.read_text() == "late"
+'''
+
+
+def test_a_write_a_module_finishes_later_ends_inside_its_own_tests_fence(pytester):
+    pytester.makeconftest(LATE_WRITE_CONFTEST)
+    pytester.makepyfile(test_late=LATE_WRITE_TESTS)
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider")
+    result.assert_outcomes(passed=3)
+
+
 def test_the_run_gets_its_byte_code_switch_back_at_its_end(pytester):
     pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
     pytester.makepyfile(test_switch='''
