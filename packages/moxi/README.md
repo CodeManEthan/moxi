@@ -113,7 +113,14 @@ commands:
   and uv's record of the `moxi` tool one it can write back. If not, it stops with nothing
   changed and says what to fix. If removing the package fails all the same, the module
   stays installed without its teardown's work, units and skills, and
-  `moxi install <module>` sets them up again.
+  `moxi install <module>` sets them up again. The modules it pulled in stay installed:
+  each one nothing else holds is named with its own `moxi uninstall` line, so it can go
+  later with its own teardown. In a uv tool environment, what is held is what uv's record
+  asks for, with its extras, all the way down; a module only an extra nobody asked for
+  would bring is not held, so it is written into that record and named. A module that
+  another one named requires is held by that one, and named when that one goes. In a
+  plain environment only the module's package goes, and the report names in the same way
+  each module it requires that no other installed module requires.
 - `moxi shortcut <module>` puts a bare `<module>` command on PATH. It is off by default
   and refused when the name is already taken; `--remove` takes it off.
 - `moxi config <module>` shows a module's settings and its config file; `moxi config set

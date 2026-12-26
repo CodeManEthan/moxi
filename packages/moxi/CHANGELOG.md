@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `moxi uninstall` keeps every module the uninstalled one pulled in, and names each that
+  nothing else holds with its own uninstall line: in a uv tool environment it follows
+  what the receipt asks for, with its extras, all the way down, so a module that only an
+  extra nobody asked for would reach is written into the receipt instead of going
+  without its teardown. A module that the receipt asks for by itself is not named.
+  If an earlier `moxi uninstall` took turns away like that, its two plugins are still on
+  in Claude Code: `moxi install turns`, then `moxi uninstall turns`, takes them out.
 - `moxi.modules.extensions` takes `module`, the name of one module: it then reads the
   group's entries from that module's own distribution and opens no other, as
   `moxi.modules.load` does. A command that wants one module's entry starts quicker with it.
