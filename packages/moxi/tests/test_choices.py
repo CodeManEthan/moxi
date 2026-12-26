@@ -295,6 +295,44 @@ def test_a_service_goes_by_its_switch_or_its_unit(machine, monkeypatch):
         Choice("door", ON, "The relay and the sweep", "moxi uninstall door")]
 
 
+UNITS = """\
+def declared():
+    return {"timers": {
+        "watch": {"command": "moxi-door-watch", "every": "5m",
+                  "doc": "tell when the queue stops, or a lead goes cold"},
+        "mine": {"argv": ["/usr/bin/mine"], "every": "5m", "doc": "my own job"},
+        "resting": {"command": "moxi-door-resting", "every": "5m", "doc": "rest",
+                    "enabled": False},
+        "unwritten": {"command": "moxi-door-unwritten", "every": "5m", "doc": "wait"}},
+        "daemons": {"theirs": {"argv": ["/usr/bin/theirs"], "doc": "their server"},
+                    "lamp": {"command": "moxi-door-lamp", "doc": "the lamp",
+                             "switch": "enabled"}}}
+"""
+
+
+def test_a_unit_declared_at_run_time_is_listed_where_the_module_runs_its_own_program(
+        machine, monkeypatch, capsys):
+    from moxi import units
+
+    machine.site.write("moxi_door/units.py", UNITS)
+    machine.module("door", rows=[("enabled", "The lamp", "Lights the door.")], QUESTIONS="{}",
+                   DAEMONS="{'relay': {'command': 'moxi-door-relay', 'doc': 'the relay'}}",
+                   UNITS_FROM="'moxi_door.units:declared'")
+    monkeypatch.setattr(units, "written",
+                        lambda module, name: None if name == "unwritten" else name)
+    assert choices.listed() == [
+        Choice("door", OFF, "The lamp", "moxi config set door enabled true", "enabled"),
+        Choice("door", ON, "The relay and tell when the queue stops", "moxi uninstall door")]
+
+    machine.site.write("moxi_door/units.py", "def declared():\n    raise OSError('bent')\n")
+    del sys.modules["moxi_door.units"]
+    lines, problems = choices.read()
+    assert [line.words for line in lines] == ["The relay"]
+    assert len(problems) == 1 and problems[0].startswith(
+        "door: what it declares at run time can't be read: ")
+    assert "bent" in problems[0]
+
+
 def test_skills_are_off_until_they_are_placed(machine, site):
     from moxi import place
 

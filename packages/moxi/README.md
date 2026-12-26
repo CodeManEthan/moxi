@@ -337,7 +337,9 @@ come right after a backslash. An empty list of words has no line (`ValueError`).
 
 A module names the switches an install settles in its announcement's `QUESTIONS`, and
 those a new install turns on in `QUESTIONS_YES`. They get their lines in the list by
-themselves, as its timers, services and skills do. A module adds lines of its own with
+themselves, as its timers, services and skills do. Of the units a module declares at run
+time (`UNITS_FROM`), those that give `command` are its own and get lines; one that gives
+`argv` counts as registered by somebody and gets none. A module adds lines of its own with
 `CHOICES`, which names a function (`package.module:function`) that takes the environment
 and returns a list of `moxi.choices.Choice(module, state, words, change)`. It only reads,
 and returns at once. A core that doesn't know `CHOICES` ignores it.

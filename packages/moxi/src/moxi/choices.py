@@ -109,12 +109,15 @@ def read(modules: Iterable[str] | None = None) -> tuple[list[Choice], list[str]]
             continue
         own = _own(found, problems)
         taken = {line.key for line in own if line.key}
-        for part in (_switches, _services, _skills):
+        daemons, timers = _units(found, problems)
+        parts = {"switches": lambda: _switches(found, timers),
+                 "services": lambda: _services(found, daemons, timers),
+                 "skills": lambda: _skills(found)}
+        for part, made in parts.items():
             try:
-                own += [line for line in part(found) if line.key not in taken]
+                own += [line for line in made() if line.key not in taken]
             except Exception as exc:  # noqa: BLE001 - one part never costs the others
-                problems.append(f"{name}: its {part.__name__[1:]} can't be read: "
-                                f"{_reason(exc)}")
+                problems.append(f"{name}: its {part} can't be read: {_reason(exc)}")
         lines += [_filled(line, required) for line in own]
     return lines, problems
 
@@ -136,7 +139,28 @@ def _own(found, problems: list[str]) -> list[Choice]:
         return []
 
 
-def _switches(found) -> list[Choice]:
+def _units(found, problems: list[str]) -> tuple[dict[str, Mapping], dict[str, Mapping]]:
+    """The module's own services and timers, by name, which its install writes: those it
+    announces, and of those it declares at run time (`UNITS_FROM`) the ones that run a
+    program of its own (`command`) and aren't off (`enabled`). One that names its program
+    in full (`argv`) is what somebody registered, and no install chose it."""
+    from .units import declarations
+
+    daemons, timers = dict(found.daemons), dict(found.timers)
+    if found.units_from is not None:
+        try:
+            declared = declarations(found.name)
+        except Exception as exc:  # noqa: BLE001 - the module's own code
+            problems.append(f"{found.name}: what it declares at run time can't be read: "
+                            f"{_reason(exc)}")
+        else:
+            for own, every in ((daemons, declared.daemons), (timers, declared.timers)):
+                own.update((name, entry) for name, entry in every.items()
+                           if "command" in entry and entry.get("enabled", True))
+    return daemons, timers
+
+
+def _switches(found, timers: Mapping[str, Mapping]) -> list[Choice]:
     """One line for each settled install choice, and for the switch of each timer an
     install has met."""
     from . import _questions, config
@@ -144,7 +168,7 @@ def _switches(found) -> list[Choice]:
 
     settled = set(_questions.entries(found.name))
     keys = {key: text for key, text in found.questions.items() if key in settled}
-    for name, entry in found.timers.items():
+    for name, entry in timers.items():
         switch = entry.get("switch")
         if (switch and switch not in found.questions
                 and _state.recorded(found.name, name) is not None):
@@ -170,17 +194,18 @@ def _switch(module: str, key: str, text: str, schema, *, on: bool) -> Choice:
     return Choice(module, ON if on else OFF, words, change, key)
 
 
-def _services(found) -> list[Choice]:
+def _services(found, daemons: Mapping[str, Mapping],
+              timers: Mapping[str, Mapping]) -> list[Choice]:
     """One line for each service with a switch of its own, by that switch, and one for all
-    the module's other services whose unit is written. A switch that is an install choice
-    or a timer's too has its line already. A unit declared at run time (`UNITS_FROM`) is
-    what somebody registered, not what an install chose, and isn't listed."""
+    the module's services and timers without a switch whose unit is written. A switch that
+    is an install choice or a timer's too has its line already."""
     from . import config, units
 
     listed_already = {*found.questions, *(entry.get("switch")
-                                          for entry in found.timers.values())}
+                                          for entry in timers.values())}
     plain, switched = [], {}
-    for name, entry in found.daemons.items():
+    unswitched = {name: entry for name, entry in timers.items() if not entry.get("switch")}
+    for name, entry in {**daemons, **unswitched}.items():
         words = _unit_words(name, entry)
         switch = entry.get("switch")
         if switch is None:
