@@ -1674,6 +1674,27 @@ def test_a_removal_leaves_a_session_with_a_line_left_in_the_table(moment_past):
     assert held_words("newword") == {"newword"} and table_sessions() == {chat.sid}
 
 
+@pytest.mark.parametrize("has_files", [True, False])
+def test_a_removal_leaves_a_session_whose_helper_went_on_in_the_table(has_files, moment_past):
+    """Its own lines are all old, and those of its subagent aren't."""
+    read_subagents()
+    chat = Chat("claude", moment_past - 9000)
+    helper = chat.made.subagent()
+    helper.clock = moment_past + 60
+    helper.user("helperword")
+    chat.say("oldword")
+    run()
+    named("claude", chat.sid, "a name")
+    if not has_files:
+        os.remove(chat.made.path)
+        shutil.rmtree(Path(chat.made.path).with_suffix(""))
+    turn_switch(on=False)
+    ask_removal()
+    run("rebuild")
+    assert held_words("oldword", "helperword") == {"helperword"}
+    assert table_row("claude", chat.sid).identity == "a name"
+
+
 def test_a_removal_takes_a_session_with_no_lines_out_of_the_table(moment_past):
     """One a start wrote and no child read, and one that began while the rebuild ran."""
     sc = state.connect()
