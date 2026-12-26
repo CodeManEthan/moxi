@@ -23,7 +23,7 @@ REAL_FOUND = pagehandlers._found
 #: The keys of every entry, in the order they are declared.
 ENTRY = ["request_id", "harness", "harness_name", "session_id", "name", "identity", "seat", "where", "started_at",
          "model", "effort", "cache", "waits", "covered", "activity",
-         "next_keep_alive_at", "round_step", "warn_at"]
+         "next_keep_alive_at", "round_step", "warn_at", "title"]
 
 
 @pytest.fixture(autouse=True)

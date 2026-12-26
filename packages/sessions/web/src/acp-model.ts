@@ -41,6 +41,7 @@ export type ChatItem = {
   tool_kind: string | null;
   status: string | null;
   input: string | null;
+  /** The call's output as JSON text; null on the phone, except from a turns that still sends it. */
   content: string | null;
   /** The call's content as the agent gave it, where `content` leaves some out; null where it
    * doesn't, on the phone, and from a turns that doesn't send it. */
@@ -133,6 +134,11 @@ const CALL_WORDS = new Map([
   ["switch_mode", "Switch mode"],
 ]);
 export const callWords = (kind: string | null): string => CALL_WORDS.get(kind ?? "") ?? "Use a tool";
+
+/** Whether a tool call at `status` has output or may have: not one that is pending, or that
+ * has no status yet. */
+export const mayHaveOutput = (status: string | null): boolean =>
+  status !== null && status !== "pending";
 
 const ANSWER_WORDS = new Map([
   ["allow_once", "Allow once"], ["reject_once", "Reject once"], ["reject_always", "Reject always"],

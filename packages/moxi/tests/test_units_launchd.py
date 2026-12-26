@@ -5,6 +5,7 @@ only on a Mac with `MOXI_TEST_REAL_SUPERVISOR=1`."""
 
 from __future__ import annotations
 
+import ast
 import os
 import plistlib
 import shutil
@@ -689,6 +690,40 @@ def test_enabled_false_is_written_and_disabled_and_a_flip_takes_effect_now(mac, 
 
 TIMER = ("{'snapshot': {'command': 'moxi-demo-snap', 'every': '5m', "
          "'switch': 'snapshot.enabled', 'doc': 'take a snapshot'}}")
+
+
+def _with_words(table: str, **words) -> str:
+    """`table`, a `DAEMONS` or `TIMERS` value as source, with `words` in each entry."""
+    entries = ast.literal_eval(table)
+    return repr({name: {**entry, **words} for name, entry in entries.items()})
+
+
+def test_a_units_words_for_a_person_change_no_unit_file_and_no_digest(mac):
+    """A unit's `title`, `purpose` and `needed_by`, given or changed, leave each planned
+    text and digest as it was, and an applied unit's plists are byte for byte the same."""
+    mac.script("moxi-demo-relay")
+    mac.script("moxi-demo-snap")
+
+    def planned():
+        return [(c.name, c.kind, c.action, c.paths, c.texts, c.digest)
+                for c in units.plan("demo")]
+
+    mac.module(DAEMONS=DAEMON, TIMERS=TIMER)
+    baseline = units.plan("demo")
+    [timer] = [change for change in baseline if change.kind == "timer"]
+    _state.record("demo", timer.name, timer.digest)
+    mac.apply(baseline)
+    before = planned()
+    written = {path: path.read_bytes() for path in sorted(mac.agents.rglob('*')) if path.is_file()}
+    assert timer.paths and all(path in written for path in timer.paths)
+    for purpose in ("Carries the messages agents send.", "Carries every message."):
+        mac.module(ANNOUNCES="6",
+                 DAEMONS=_with_words(DAEMON, title="Relay", purpose=purpose,
+                                     needed_by="Messages wait until it runs again."),
+                 TIMERS=_with_words(TIMER, title="Snapshots", purpose=purpose))
+        assert planned() == before
+        mac.apply(units.plan("demo"))
+        assert {path: path.read_bytes() for path in sorted(mac.agents.rglob('*')) if path.is_file()} == written
 
 
 def test_a_switched_timer_is_written_after_the_settle_step_records_it(mac):

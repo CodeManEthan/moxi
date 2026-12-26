@@ -8,6 +8,11 @@
   opens or closes. Waiting sessions carry their diamond and heavier text in the open picker.
 - At the desk, a session with an open ACP request rises to the top of its group and
   shows what it asks and since when in the Sessions list, running column and picker.
+- The live chat's note that the agent started work on its own stands in from the box's edge,
+  as everything around it does.
+- On the phone, a chat tool row no longer shows what the tool printed, which could hold a
+  secret. A call that has run, or may have, says that any output is hidden there and can be
+  read at the desk.
 - On the phone, a permission request and a chat tool row show the kind of call in place of
   the agent's title, which could hold the command and any secret in it. The request says that
   what it would run is hidden and can be read at the desk, its buttons read by their kind

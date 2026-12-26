@@ -125,9 +125,10 @@ is `regrouped`.
 
 **Trees** (`Queue.trees`). A batch's parent is the batch its `on` names, the batch it
 stands on, else the batch its `source` names; its root is the first batch up that chain
-with neither. Only a survivors group built during a carry's check has both, and it
-belongs to the tree of the batch it stands on; no batch an older lander wrote has both,
-so every older file reads as it did. A root's tree is the root and every batch whose
+with neither. Only a survivors group outside a hunt, built on a running batch as a stack
+is, in a full pass or during a carry's check, has both, and it belongs to the tree of the
+batch it stands on. A file with no batch that has both reads the same whichever of the two
+is asked first. A root's tree is the root and every batch whose
 root it is. A batch belongs to a hunt when a batch of its root's tree ended `halved`
 (`HALVED`); a hunt is such a tree with a batch running. A batch built `beside`
 (`Batch.beside`) is an ordinary batch the lander built while a hunt ran, and a tree whose root is one is a beside tree. A batch

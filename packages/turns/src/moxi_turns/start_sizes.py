@@ -145,9 +145,11 @@ def record_later(harness: str, cwd: str | None, sizes: Mapping[str, tuple[int, i
         thread = threading.Thread(target=_write,
                                   args=(path, harness, cwd, records, tuple(listed), at),
                                   name="turns-start-sizes", daemon=True)
+        # Listed once it runs, so `wait_written` never joins one that hasn't started; its
+        # end takes the same lock, so it can't leave the list before it is on it.
         with _writing_lock:
+            thread.start()
             _writing.add(thread)
-        thread.start()
     except Exception as exc:  # noqa: BLE001 - a record never fails a start
         _failed(exc)
         return None

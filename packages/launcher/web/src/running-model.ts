@@ -92,6 +92,9 @@ export interface RunningEntry {
   round_step: RoundStep | null;
   /** Its warning mark as its row records it (`1x`, `1.5x`, `2x`, `30%`, `off`); null for none. */
   warn_at: string | null;
+  /** The title the user gave its session on its row; null for none, and from a launcher
+   * that sends none. */
+  title: string | null;
 }
 
 /** The value of `/api/running` and of the topic `running`. */
@@ -240,6 +243,7 @@ function parseEntry(value: unknown): RunningEntry | null {
     activity: parseActivity(value.activity),
     round_step: parseRoundStep(value.round_step),
     warn_at: text(value.warn_at) || null,
+    title: text(value.title) || null,
   };
 }
 
@@ -406,12 +410,25 @@ export function shownName(naming: Naming, times: Times): string {
   return [naming.folder, clock(naming.started_at, times)].filter(Boolean).join(" · ") || naming.name;
 }
 
-/** What a running session is called on its row: the name typed for it in its harness,
- * when a fact gives one; else `shownName`. */
+/** The longest title a session is given on its row, in characters: the page server's
+ * own limit (`names.TITLE_MAX_CHARS`), which the field holds too. */
+export const TITLE_MAX_CHARS = 80;
+
+/** What a session is called wherever Home lists it, its running row and its launch alike:
+ * the title the user gave it (`title`); else the name typed for it in its harness (`typed`),
+ * when one is known; else `shownName`. */
+export function titledName(title: string | null, typed: string | undefined, naming: Naming,
+                           times: Times): string {
+  if (title) return title;
+  if (typed !== undefined) return typed;
+  return shownName(naming, times);
+}
+
+/** What a running session is called on its row (`titledName`), with the name typed for it
+ * in its harness when a fact gives one. */
 export function sessionName(entry: RunningEntry, times: Times, fact?: SessionFact): string {
-  if (fact?.name !== undefined) return fact.name;
-  return shownName({ name: entry.name, identity: entry.identity, folder: entry.where.folder,
-                     started_at: entry.started_at }, times);
+  return titledName(entry.title, fact?.name, { name: entry.name, identity: entry.identity,
+                    folder: entry.where.folder, started_at: entry.started_at }, times);
 }
 
 /** The last segment of a folder's path, either separator; "" for none. */

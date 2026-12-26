@@ -1,6 +1,6 @@
 """What the phone is sent of an ACP session's requests and chat, through a real gateway: a
 shell in gateway mode, its own redaction, and a host with a stand-in agent whose tool input
-holds a made-up secret wherever an agent may repeat it."""
+and output hold a made-up secret wherever an agent may repeat it."""
 
 from __future__ import annotations
 
@@ -50,6 +50,24 @@ ASK = {
     ]},
 }
 
+REPLY = "All three are written."
+#: What each call of `PRINTED` printed, by the call's status.
+SAID = {status: f"{SECRET} printed by a {status} call"
+        for status in ("completed", "failed", "in_progress")}
+PRINTED = {
+    "updates": [
+        {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": REPLY}},
+        *({"sessionUpdate": "tool_call", "toolCallId": f"call-{status}", "title": "Run it",
+           "kind": "execute", "status": "in_progress"} for status in SAID),
+        *({"sessionUpdate": "tool_call_update", "toolCallId": f"call-{status}",
+           "status": status, "content": [text_block(said)]} for status, said in SAID.items()),
+    ],
+    # The failed call asked for again, with what it printed still in it.
+    "request": {"toolCall": {"toolCallId": "call-failed", "title": "Run it", "kind": "execute",
+                             "content": [text_block(SAID["failed"])]},
+                "options": [{"optionId": "once", "name": "Allow once", "kind": "allow_once"}]},
+}
+
 
 @pytest.fixture(scope="module")
 def gateway():
@@ -72,9 +90,9 @@ def hosted(gateway, turns_env, tmp_path, monkeypatch):
     monkeypatch.setenv("MOXI_TURNS_RUNTIME_DIR", str(root))
     endpoints = []
 
-    def start(prompt: str):
+    def start(prompt: str, ask: dict = ASK):
         host, endpoint = launch(make_test_profile((sys.executable, str(FAKE))), cwd=tmp_path,
-                                env={**os.environ, "FAKE_ACP_ASK": json.dumps(ASK)})
+                                env={**os.environ, "FAKE_ACP_ASK": json.dumps(ask)})
         endpoints.append(endpoint)
         endpoint.deliver(prompt, by="test")
         return shell.session(), phone, host.session_id
@@ -119,9 +137,8 @@ def test_no_byte_the_phone_is_sent_holds_a_tools_input_and_the_desk_has_it_all(h
     assert [(one["option"], one["kind"]) for one in sent["options"]] == [
         ("once", "allow_once"), ("always", "allow_always")]
     [ran, edited] = [one for one in chats["phone"]["items"] if one["kind"] == "tool"]
-    assert (ran["tool_kind"], ran["status"], json.loads(ran["content"])) == (
-        "execute", "completed", [])
-    assert json.loads(edited["content"]) == [text_block(OUTPUT)]
+    assert (ran["tool_kind"], ran["status"]) == ("execute", "completed")
+    assert (edited["tool_kind"], edited["status"]) == ("edit", "completed")
     [asked] = [one for one in chats["phone"]["items"] if one["interaction"]]
     assert asked["interaction"] == sent
 
@@ -135,7 +152,55 @@ def test_no_byte_the_phone_is_sent_holds_a_tools_input_and_the_desk_has_it_all(h
     assert json.loads(edited["input"]) == CALL["rawInput"]
     assert edited["locations"] == CALL["locations"]
     assert json.loads(ran["whole_content"]) == [text_block(f"about {SECRET}")]
+    assert json.loads(edited["content"]) == [text_block(OUTPUT)]
     assert json.loads(edited["whole_content"]) == [text_block(OUTPUT), DIFF]
+
+
+def raw_read(phone, path: str) -> bytes:
+    """The bytes of one answer the phone is sent."""
+    conn = phone.bridge.connection(timeout=WAIT_S)
+    try:
+        conn.request("GET", path, headers=phone.headers())
+        answer = conn.getresponse()
+        assert answer.status == 200, answer.status
+        return answer.read()
+    finally:
+        conn.close()
+
+
+def raw_pushed(phone, topic: str, sid: str) -> bytes:
+    """The bytes of a topic's stream up to the end of the first value that names `sid`."""
+    with phone.stream(f"/m/ui/api/push?topics=turns.{topic}", timeout=WAIT_S) as events:
+        lines = []
+        while not (lines and lines[-1].startswith(b"data:") and sid.encode() in lines[-1]):
+            lines.append(events.response.readline())
+            assert lines[-1], "the stream ended"
+        return b"".join(lines)
+
+
+def test_no_byte_the_phone_is_sent_holds_what_a_tool_printed_and_the_desk_has_it(hosted):
+    desk, phone, sid = hosted("ask-given", PRINTED)
+    request_of(desk, sid)
+    status, whole = desk.get(f"/m/turns/api/chat?session={sid}")
+    assert status == 200, status
+    sent = {
+        "/api/chat": raw_read(phone, f"/m/turns/api/chat?session={sid}"),
+        "/api/interactions": raw_read(phone, "/m/turns/api/interactions"),
+        "the chat topic": raw_pushed(phone, "chat", sid),
+        "the interactions topic": raw_pushed(phone, "interactions", sid),
+    }
+    assert [name for name, raw in sent.items() if sid.encode() not in raw] == []
+    assert [name for name, raw in sent.items() if SECRET.encode() in raw] == []
+
+    items = json.loads(sent["/api/chat"])["items"]
+    assert [(one["tool_kind"], one["status"], one["content"], one["whole_content"])
+            for one in items if one["kind"] == "tool"] == [
+        ("execute", status, None, None) for status in SAID]
+    assert [one["text"] for one in items if one["kind"] == "message"] == ["ask-given", REPLY]
+
+    printed = {one["status"]: json.loads(one["content"]) for one in whole["items"]
+               if one["kind"] == "tool"}
+    assert printed == {status: [text_block(said)] for status, said in SAID.items()}
 
 
 def test_the_phone_is_sent_a_questions_title_and_form(hosted):

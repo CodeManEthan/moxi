@@ -257,6 +257,28 @@ def small_shell(ui_shells, tmp_path_factory):
     return shell
 
 
+@pytest.fixture
+def on_page() -> list:
+    """What a test does to the first page of each context opened after it adds to this list,
+    those `ui_render` opens for its shots included."""
+    return []
+
+
+@pytest.fixture
+def ui_contexts(ui_contexts, on_page):
+    """ui's `ui_contexts`, with `on_page` done to each context's first page. A service worker
+    would answer in place of a page's routes, so such a context has none."""
+    def open_context(*args: Any, **kwargs: Any) -> Any:
+        if not on_page:
+            return ui_contexts(*args, **kwargs)
+        context = ui_contexts(*args, **{"service_workers": "block", **kwargs})
+        for act in on_page:
+            act(context.pages[0])
+        return context
+
+    return open_context
+
+
 def open_session(page: Any):
     page.goto(f"/m/sessions/claude/{SESSION}")
     panel = page.locator(PANEL)
@@ -354,6 +376,11 @@ def test_without_turns_there_is_no_waiting_list_or_live_chat(small_shell, ui_con
     assert not any("/m/turns/" in url for url in asked)
 
 
+#: The documents a test has the shell serve as its gateway does: a session's page, and the
+#: landing page `ui_render` opens the panel from.
+_DOCUMENTS = re.compile(r"/m/(sessions/claude/|ui/blank$)")
+
+
 def through_gateway_without_acts(page: Any) -> None:
     def serve(route: Any) -> None:
         if route.request.resource_type != "document":
@@ -366,7 +393,7 @@ def through_gateway_without_acts(page: Any) -> None:
         route.fulfill(response=response, body=text.replace(
             "<html ", '<html data-gateway="on" data-gateway-acts="off" ', 1))
 
-    page.route(re.compile(r"/m/sessions/claude/"), serve)
+    page.route(_DOCUMENTS, serve)
 
 
 @pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
@@ -438,8 +465,9 @@ def test_refused_acts_and_a_refused_picker_are_shown_and_undone(full_shell, ui_c
     TurnsRoutes(page, refuse=True)
     panel = open_session(page)
     chat = panel.locator("moxi-sessions-chat")
-    expect(chat.get_by_text(
-        "The agent started work on its own, and Moxi can't see that work end.")).to_be_visible()
+    note = chat.get_by_text("The agent started work on its own, and Moxi can't see that work end.")
+    expect(note).to_be_visible()
+    expect(note).to_have_css("padding", "8px 12px")
     composer = chat.locator("form.composer")
     composer.get_by_label("Message").fill("steer this")
     composer.get_by_role("button", name="Send", exact=True).click()
@@ -468,7 +496,7 @@ def through_gateway_with_acts(page: Any, turns: TurnsRoutes) -> None:
         route.fulfill(response=response, body=text.replace(
             "<html ", '<html data-gateway="on" data-gateway-acts="on" ', 1))
 
-    page.route(re.compile(r"/m/sessions/claude/"), serve)
+    page.route(_DOCUMENTS, serve)
 
     def prepare(route: Any) -> None:
         turns.posts.append(("answer-phone", route.request.post_data_json["body"]))
@@ -500,6 +528,7 @@ def test_the_confirmed_phone_answer_reads_its_status_back(full_shell, ui_context
 
 SECRET = "made-up-secret"
 HIDDEN = "What it would run is hidden here. You can read it at the desk."
+OUTPUT_HIDDEN = "Any output is hidden here. You can read it at the desk."
 LEFT = "Some answers can be chosen only at the desk."
 
 
@@ -520,28 +549,43 @@ def as_sent_before(ask: dict) -> dict:
     return {**ask, "detail": {**ask["detail"], "rawInput": None}}
 
 
-@pytest.mark.render
-@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
-                    reason="turns is not installed")
-@pytest.mark.parametrize("sent", [as_sent, as_sent_before])
-def test_the_phone_draws_a_permission_and_a_tool_row_by_kind(
-        full_shell, ui_contexts, ui_render, sent):
-    page = ui_contexts(full_shell, service_workers="block", viewport={"width": 390, "height": 844}).pages[0]
-    page.add_init_script("if (navigator.serviceWorker) navigator.serviceWorker.register = () => Promise.resolve();")
+NO_WORKER = "if (navigator.serviceWorker) navigator.serviceWorker.register = () => Promise.resolve();"
+
+
+def secret_permission() -> dict:
+    """A permission whose own words hold a secret wherever an agent may put them."""
     named = {**interaction("permission", "permission-1"), "title": SECRET}
     named["detail"] = {**named["detail"], "title": SECRET}
     named["options"] = [
         option("once", f"Allow {SECRET}", "allow_once"), option("no", "No", "reject_once"),
         option("a", f"Always {SECRET}", "allow_always"),
         option("odd", "Odd", "allow_some")]
-    tool = {**chat_item("tool", 10, kind="tool", title=None if sent is as_sent else SECRET,
-                        status="completed", content=json.dumps(
-                            [{"type": "content", "content": {"type": "text", "text": "done"}}]
-                            + ([] if sent is as_sent else [{"type": "diff", "newText": SECRET}]))),
-            "tool_kind": "edit"}
+    return named
+
+
+def phone_tool(key: str, at: float, status: str | None, *, kind: str = "edit",
+               before: bool = False) -> dict:
+    """A tool row as turns sends it through the gateway; with `before`, from a turns that
+    hides only the raw input."""
+    content = json.dumps([{"type": "content", "content": {"type": "text", "text": SECRET}},
+                          {"type": "diff", "newText": SECRET}]) if before else None
+    return {**chat_item(key, at, kind="tool", title=SECRET if before else None, status=status,
+                        content=content), "tool_kind": kind, "whole_content": None}
+
+
+@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                    reason="turns is not installed")
+@pytest.mark.parametrize("sent", [as_sent, as_sent_before])
+def test_the_phone_draws_a_permission_and_a_tool_row_by_kind(full_shell, ui_contexts, sent):
+    page = ui_contexts(full_shell, service_workers="block", viewport={"width": 390, "height": 844}).pages[0]
+    page.add_init_script(NO_WORKER)
+    statuses = ["completed", "failed", "in_progress", "unknown", "pending", None]
     turns = TurnsRoutes(page, items=[
-        tool, chat_item("question", 30, kind="interaction", ask=interaction("question", "question-1"))])
-    turns.permission = sent(named)
+        *(phone_tool(f"tool-{at}", at, status, before=sent is as_sent_before)
+          for at, status in enumerate(statuses, 10)),
+        chat_item("reply", 20, role="agent", text="Both files are written."),
+        chat_item("question", 30, kind="interaction", ask=interaction("question", "question-1"))])
+    turns.permission = sent(secret_permission())
     through_gateway_with_acts(page, turns)
     panel = open_phone_session(page)
     waiting = panel.locator("moxi-sessions-waiting")
@@ -550,11 +594,12 @@ def test_the_phone_draws_a_permission_and_a_tool_row_by_kind(
     expect(waiting.get_by_text(LEFT)).to_be_visible()
     expect(waiting.locator(".answers button")).to_have_text(["Allow once", "Reject once"])
     chat = panel.locator("moxi-sessions-chat")
-    expect(chat.locator('[data-kind="tool"]')).to_have_text(re.compile(r"^\s*Edit\s+done\s+completed\s*$"))
+    expect(chat.locator('[data-kind="tool"]')).to_have_text(
+        [f"Edit {OUTPUT_HIDDEN} {status}" for status in statuses[:4]] + ["Edit pending", "Edit"])
+    expect(chat.get_by_text("Both files are written.")).to_be_visible()
     expect(chat.get_by_label("Tell the agent").get_by_label("Summary")).to_be_visible()
     expect(chat.get_by_text(HIDDEN)).to_have_count(0)
     expect(panel.get_by_text(SECRET)).to_have_count(0)
-    ui_render(page, module="sessions")
     waiting.get_by_role("button", name="Reject once").click()
     sheet = page.locator("moxi-ui-confirm dialog")
     expect(sheet).to_contain_text("Answer “Run a command” with “Reject once”.")
@@ -562,6 +607,28 @@ def test_the_phone_draws_a_permission_and_a_tool_row_by_kind(
     sheet.get_by_role("button", name="Confirm").click()
     expect(sheet).to_be_hidden()
     assert [body["option"] for _, body in turns.posts] == ["no"]
+
+
+@pytest.mark.render
+@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                    reason="turns is not installed")
+def test_the_phones_live_chat_cuts_off_no_text(full_shell, ui_contexts, ui_render, on_page):
+    def as_phone(page: Any) -> None:
+        page.add_init_script(NO_WORKER)
+        turns = TurnsRoutes(page, items=[
+            chat_item("ask", 10, role="user", text="Check the release and write its notes."),
+            phone_tool("ran", 11, "completed", kind="execute"),
+            phone_tool("broke", 12, "failed", kind="search"),
+            phone_tool("waits", 13, "pending"),
+            chat_item("reply", 20, role="agent", text="The checks pass; one search failed.")])
+        turns.permission = as_sent(secret_permission())
+        through_gateway_with_acts(page, turns)
+
+    on_page.append(as_phone)
+    page = ui_contexts(full_shell, viewport={"width": 390, "height": 844}).pages[0]
+    panel = open_phone_session(page)
+    expect(panel.locator("moxi-sessions-chat").get_by_text(OUTPUT_HIDDEN)).to_have_count(2)
+    ui_render(page, module="sessions", route=f"claude/{SESSION}")
 
 
 @pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),

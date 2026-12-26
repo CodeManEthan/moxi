@@ -29,7 +29,7 @@ import type { LaunchRow, Launches } from "./feed.ts";
 import { groupJobs, jobKindText, queueCounts } from "./queue-model.ts";
 import type { QueueJob, QueueJobs } from "./queue-model.ts";
 import {
-  caseOf, claimOf, folderOf, harnessFigures, hrefOf, modelAndWhere, openPlace, sessionName, sessionTitle, shownName,
+  caseOf, claimOf, folderOf, harnessFigures, hrefOf, modelAndWhere, openPlace, sessionName, sessionTitle, titledName,
 } from "./running-model.ts";
 import type { Running, RunningEntry, Waits } from "./running-model.ts";
 import type { Times } from "/m/ui/client.js";
@@ -392,6 +392,9 @@ export interface Line {
   title: string;
   /** Where the name links; null for a starting launch. */
   href: string | null;
+  /** The title the line's edit starts from, "" for none; null for a starting launch,
+   * which has no edit. */
+  rename: string | null;
   context: LineContext | null;
   work: LineWork;
   state: LineState;
@@ -425,7 +428,8 @@ export function sessionLine(entry: RunningEntry, context: Context): Line {
     time: timeOf(entry, known, context.now, context.times),
     name: sessionName(entry, context.times, known.joined.name === undefined ? undefined : { name: known.joined.name }),
     title: where ? `${sessionTitle(entry)} · ${where}` : sessionTitle(entry),
-    href: hrefOf(openPlace(entry, context.sessions)), context: contextOf(entry, known), work: workOf(entry, known),
+    href: hrefOf(openPlace(entry, context.sessions)), rename: entry.title ?? "",
+    context: contextOf(entry, known), work: workOf(entry, known),
     state: stateOf(entry, known, context.times), launched: stamp(entry.started_at), last: lastAt(entry, known),
   };
 }
@@ -449,8 +453,10 @@ export function startingLine(row: LaunchRow, context: Context): Line {
   return {
     key: row.request_id, starting: true, isNew: isNew(context.fresh, row.request_id, context.now),
     time: { text: "now", title: "" },
-    name: shownName({ name: row.name, identity: row.identity, folder, started_at: row.created_at }, context.times),
-    title: "", href: null, context: null, work: folder ? { kind: "step", text: folder } : { kind: "none" },
+    name: titledName(typeof row.title === "string" ? row.title : null, undefined,
+                     { name: row.name, identity: row.identity, folder, started_at: row.created_at }, context.times),
+    title: "", href: null, rename: null, context: null,
+    work: folder ? { kind: "step", text: folder } : { kind: "none" },
     state: { mark: "scheduled", words: "starting", heavy: false, title: "", kind: "rest" },
     launched: stamp(row.created_at), last: Infinity,
   };
