@@ -94,7 +94,9 @@ def test_an_acp_launch_gives_its_mode_as_the_host_is_told(rig, real_start_count,
     assert "mode" not in asked_with[-1].settings
 
 
-def test_a_codex_launch_gives_no_mode(rig, real_start_count, asked_with):
+def test_a_codex_launch_gives_no_mode(rig, real_start_count, asked_with, monkeypatch):
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    monkeypatch.setattr(presets, "codex_host", lambda: "/bin/codex-host")
     request = launch_request(rig, "codex")
     composition = api.preview(request)
     assert composition.values["mode"] == "host"
@@ -419,8 +421,9 @@ def one_file(path, tokens=None, **over):
 
 
 def own_lines(files, **over):
+    home = os.path.join(os.sep, "home", "you")
     got = block(cost_of(own_files=own(files=tuple(files), **over)),
-                cwd=os.path.join(os.sep, "work"), env={"HOME": os.path.join(os.sep, "home", "you")})
+                cwd=os.path.join(os.sep, "work"), env={"HOME": home, "USERPROFILE": home})
     return got[1:-1]
 
 

@@ -49,12 +49,15 @@ def write_presets(text: str) -> None:
 @pytest.fixture
 def rig(tmp_path, monkeypatch):
     """The fake harnesses on PATH, comms' names free and its wrapper stood in for, the
-    ACP host, the OpenCode host and Grok's terminal stood in for; a work folder."""
+    ACP host, turns' Codex and OpenCode hosts and Grok's terminal stood in for; a work
+    folder."""
     Harness.on_path(tmp_path, monkeypatch)
     monkeypatch.setattr(api, "_identity_taken", lambda name, scope, replacing=None: None)
     monkeypatch.setattr(compose, "moxi_command", lambda: "moxi-comms-fake")
     monkeypatch.setattr(presets, "acp_host", lambda: "/bin/acp-host")
     monkeypatch.setattr(presets, "acp_command", lambda harness, env=None: ("agent-acp",))
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    monkeypatch.setattr(presets, "codex_host", lambda: "/bin/codex-host")
     monkeypatch.setattr(presets, "_opencode_host_installed", lambda: True)
     monkeypatch.setattr(presets, "opencode_host", lambda: "/bin/opencode-host")
     monkeypatch.setattr(named_terminal, "run_version", lambda argv, env: (0, "9.9.9"))
@@ -188,7 +191,8 @@ def test_an_acp_seat_is_its_instructions_file_and_its_start_row(rig, held, harne
     assert start_preview.NO_SESSION_ID in lines.text
 
 
-def test_an_opencode_host_seat_text_is_its_instructions_file(rig):
+def test_an_opencode_seat(rig):
+    # A short name: its folder is in the options file's path, which Windows holds to 260.
     request = launch_request(rig, "opencode", target="terminal", instructions="Be brief.",
                              posture="go")
     composition = api.preview(request)
