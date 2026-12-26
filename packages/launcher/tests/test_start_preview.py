@@ -197,7 +197,10 @@ def test_an_opencode_host_seat_text_is_its_instructions_file(rig):
     assert parts_of(request, composition)["its name and instructions"].text == written
 
 
-def test_a_tool_behind_comms_terminal_wrapper_reads_its_instructions_file(rig):
+def test_a_tool_behind_comms_terminal_wrapper_reads_its_instructions_file(
+        rig, monkeypatch):
+    # A named session is refused on a system it was never tried on; the text is the same.
+    monkeypatch.setitem(named_terminal.SEEN_ON, "grok", (sys.platform,))
     request = launch_request(rig, "grok", target="terminal", identity="gk",
                              instructions="Be brief.")
     composition = api.preview(request)
