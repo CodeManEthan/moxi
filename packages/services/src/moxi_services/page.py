@@ -3,7 +3,8 @@
     GET  /api/rows      every row, each with its verdict, its state and the last health
                         result, and the modules whose run-time declarations failed
     GET  /api/row       one row, by `id`, with a timer's newest runs and today's count,
-                        the units the supervisor knows it by, and the log hint
+                        the units the supervisor knows it by, the log hint and its
+                        switch's label
     GET  /api/unit      what the supervisor says of a unit not yet adopted, by `ref`
                         and the `kind` it is read as; desk only
     GET  /api/projects  every project, by key, for the add form's picker
@@ -52,7 +53,8 @@ mounts its acts; elsewhere the phone's sheet points to the desk.
 marked: a command line and a health command `redact` (either may carry a token), a
 working directory `path`, and `redact` on every text that passes the supervisor's or the
 core's words through (a verdict's reason and fix, the supervisor's detail, a timer's last
-run, a health check's line, an act's lines and fix, the log hint) and on a row's doc. The
+run, a health check's line, an act's lines and fix, the log hint) and on a row's doc and
+its switch's label. The
 gateway acts on the marks; the desk gets every value. The one exception is the block a
 press approves (`APPROVE`), which goes out unmarked, whole, so a paired phone shows the
 whole command line it approves; it is filled only in `/api/row`'s answer to a request
@@ -316,9 +318,13 @@ TODAY = lb.Out("table", nullable=True, items={
 #: null with no supervisor), `units` every id the supervisor knows it by, and `today`,
 #: a timer's runs today (null for a daemon and for a timer whose runs no run line
 #: records), `approve`, what a press approves (`APPROVE`), `put_back`, what a press
-#: of Put it back puts back (`PUT_BACK`), and `restarted`, how a launchd daemon's last
-#: detached restart went (`RESTARTED`).
-ONE = {"row": ROW, "runs": lb.Out("list", items=RUN), "log": _MAYBE_SAYS,
+#: of Put it back puts back (`PUT_BACK`), `restarted`, how a launchd daemon's last
+#: detached restart went (`RESTARTED`), and `switch_label`, the plain words its switch's
+#: setting carries as its page `label` (`moxi.config`), null for a row with no switch and
+#: for a setting with no label; marked `redact`, so the phone gets null and its `Switch`
+#: line shows the key alone.
+ONE = {"row": ROW, "switch_label": _MAYBE_SAYS, "runs": lb.Out("list", items=RUN),
+       "log": _MAYBE_SAYS,
        "unit": _MAYBE, "units": lb.Out("list", items=_TEXT), "today": TODAY,
        "approve": APPROVE, "put_back": PUT_BACK, "restarted": RESTARTED}
 

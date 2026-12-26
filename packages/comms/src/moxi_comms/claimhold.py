@@ -20,8 +20,13 @@ headless session's adapter also answers `end` to any local caller: it ends the s
 as `moxi comms exit-session` asks. An adapter whose claim is not headless refuses it.
 There is no other op.
 
-`moxi comms whoami` is here too (`whoami`), with the read of a session whose adapter is gone
-(`dead_adapter_answer`).
+The sender's verdict is here too (`sender_verdict`): who a send from this process would go
+out as, or why it would be refused, from the claim socket and the stamps beside it. `moxi
+comms send`, `reply`, `remove` and `whoami` (`whoami`) all take it, so whoami answers what
+the send would do. With the operator's stamp inside a session whose holder answers for
+this process, the stamp is ignored and the verdict is the session's name
+(`STAMP_IGNORED`); a holder that can't answer proves nothing, and neither does the read
+of a session whose adapter is gone (`dead_adapter_answer`).
 """
 
 from __future__ import annotations
@@ -33,6 +38,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from moxi import ipc
@@ -556,50 +562,294 @@ def remove_socket(path) -> None:
         Path(ipc_lock_path(str(path))).unlink(missing_ok=True)
 
 
-# --------------------------------------------------------------------------- whoami
+# --------------------------------------------------------------------------- the verdict
 
-def whoami(env=None, say=print, proc=None) -> int:
-    """`moxi comms whoami`: what this session holds, `<qualified> (<state>)`,
-    or the line a send would refuse with; then `session <id>` when the claim records
-    its launch session. `OK` when it holds an identity; `REFUSED` when it holds none, the
-    code a send from the same process exits with; `ERROR` for an adapter that speaks
-    another comms wire, as for a send."""
-    from moxi import exit as moxi_exit
+#: Who a send from a process goes out as (`Verdict.lane`): an agent through its
+#: session's claim, the operator's lane, or nobody (the send is refused).
+LANE_AGENT, LANE_OPERATOR, LANE_NONE = "agent", "operator", "none"
 
+#: How a refused send ends (`Refused.end`): refused, failed (an adapter that speaks
+#: another wire), or offline (a claim with no live adapter connection).
+END_REFUSED, END_FAILED, END_OFFLINE = "refused", "failed", "offline"
+
+
+@dataclass(frozen=True)
+class Refused:
+    """Why a send from this process would post nothing: a stable `code`, the send's
+    `text` (it says that nothing was sent) and how it ends (`END_REFUSED`, `END_FAILED`
+    or `END_OFFLINE`)."""
+
+    code: str
+    text: str
+    end: str = END_REFUSED
+
+    @property
+    def exit_code(self) -> int:
+        from moxi import exit as moxi_exit
+
+        return {END_FAILED: moxi_exit.ERROR,
+                END_OFFLINE: moxi_exit.TEMPFAIL}.get(self.end, moxi_exit.REFUSED)
+
+
+#: A process that carries the operator's stamp inside a session whose claim holder
+#: doesn't answer for it with an identity.
+OPERATOR_IN_SESSION = ("comms cannot tell who this process is: it carries the operator's "
+                       "own stamp inside an agent's session — nothing was sent. The "
+                       "operator's lane is its own terminal.")
+#: The operator's stamp beside an agent's name variable, with no claim socket.
+OPERATOR_AND_CLAIM = ("comms cannot tell who this process is: it carries the operator's "
+                      "own stamp and an agent's claim at the same time — nothing was "
+                      "sent. A claimed session is never the operator, and comms will not "
+                      "choose between them on your behalf. The operator's lane is its own "
+                      "terminal. (Both stamps are named in this process's comms log.)")
+#: No claim socket, no stamp and no operator's lane.
+NO_IDENTITY = ("comms has no identity for this process: nothing was sent. A session "
+               "sends as its identity through its own claim socket, which its comms "
+               "adapter gives it at launch, and this process has none. Launching is the "
+               "operator's; ask them.")
+#: A stamp naming an identity a live session holds, from outside that session.
+NOT_IN_SESSION = ("this process is not inside the session that holds {stamped} — "
+                  "nothing was sent. A session sends as its identity through its own "
+                  "claim socket.")
+#: A stamp no live session holds, with no claim socket.
+NO_CLAIM_SOCKET = ("this process has no comms claim socket, so it sends under no "
+                   "identity — nothing was sent. Its launch stamp names {stamped}, but a "
+                   "stamp is not a live session holding a name: a session sends as its "
+                   "identity through its own claim socket.")
+#: A claim socket whose adapter is gone, with no live claim file this process is inside.
+ADAPTER_GONE = ("this session's comms adapter is gone and it holds no comms identity — "
+                "nothing was sent.")
+#: What a send that went out says when the operator's stamp in its shell was ignored:
+#: the claim holder answered for the process with an identity. `{verb}` is `Sent` or
+#: `Withdrawn`.
+STAMP_IGNORED = ("{verb} as {name}: this shell is inside {name}'s session, so the "
+                 "operator's stamp in it doesn't count.")
+#: The same, as `moxi comms whoami` says it.
+STAMP_IGNORED_WHOAMI = ("this shell is inside {name}'s session, so the operator's stamp "
+                        "in it doesn't count.")
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """What a send from one process would go out as, by the checks a send makes before
+    it reads a recipient: `lane` (`LANE_AGENT`, `LANE_OPERATOR`, `LANE_NONE`), and for
+    `LANE_NONE` the `refused` the send says. An agent's `answer` is its claim holder's
+    (the claim, its state and, while bound, its credential), from the socket at `path`;
+    `held` is why that claim can't post now (`token_refusal`), or None. The operator's
+    lane carries `user_id`; its credential is read where the send reads it. `stamp_ignored`
+    says the operator's stamp is in the environment and the claim holder answered for
+    this process with an identity, so the stamp doesn't count."""
+
+    lane: str
+    refused: Refused | None = None
+    path: Path | None = None
+    answer: dict | None = field(default=None, repr=False)
+    held: Refused | None = None
+    user_id: str | None = None
+    stamp_ignored: bool = False
+
+    @property
+    def qualified(self) -> str | None:
+        return ((self.answer or {}).get("claim") or {}).get("qualified")
+
+    @property
+    def refusal(self) -> Refused | None:
+        """Why a send would post nothing, the claim's state and credential included."""
+        return self.refused or self.held
+
+
+def inside_a_session() -> bool:
+    """Is this process inside a live comms session by the membership rule?"""
+    live = claimfile.live_records()
+    return bool(live) and bool(sessions_of(os.getpid(), claimfile.membership_table(live)))
+
+
+def claim_sender(path, *, timeout=None, proc=None) -> tuple[dict | None, Refused | None]:
+    """This session's claim as its holder answers it at `path`, or, for an adapter that
+    is gone, its claim file read for a process inside its session: `(answer, None)`, or
+    `(None, the refusal)` when it leaves no identity to send as."""
+    try:
+        answer = call(path, "claim") if timeout is None else call(path, "claim",
+                                                                  timeout=timeout)
+    except AdapterMismatch as exc:
+        return None, Refused("adapter-mismatch", str(exc), END_FAILED)
+    except ClaimUnreachable:
+        answer = dead_adapter_answer(path, proc=proc)
+        if answer is None:
+            return None, Refused("adapter-gone", ADAPTER_GONE)
+    claim = answer.get("claim") or {}
+    refusal = answer.get("error") if not answer.get("ok") else answer.get("line")
+    if refusal and not claim.get("qualified"):
+        return None, Refused("claim-refused", f"{refusal} — nothing was sent.")
+    return answer, None
+
+
+def token_refusal(qualified: str, answer: dict) -> Refused | None:
+    """Why the claim in `answer` can't post now: its adapter is gone or offline, it is
+    not bound, or it handed no credential. None when it can."""
+    if answer.get("dead_adapter"):
+        return Refused("offline",
+                       f"{qualified} is offline: this session's comms adapter is gone, so "
+                       "it holds no posting credential — nothing was sent. Relaunch the "
+                       "session.", END_OFFLINE)
+    state = answer.get("state")
+    if state == OFFLINE:
+        return Refused("offline",
+                       f"{qualified} is offline: this session's comms adapter is not "
+                       "connected to the daemon, so it holds no posting credential — "
+                       "nothing was sent. The adapter reconnects on its own; send again "
+                       "once `moxi comms whoami` shows bound.", END_OFFLINE)
+    if state != BOUND:
+        refusal = answer.get("line") or f"{qualified} is held by another session"
+        return Refused("claim-refused", f"{refusal} — nothing was sent.")
+    token = answer.get("token")
+    if not isinstance(token, str) or not token:
+        return Refused("claim-credential",
+                       f"{qualified} is bound, but this session's adapter handed comms no "
+                       "posting credential — nothing was sent. Relaunch the session; if a "
+                       "module holds this name, update it.")
+    return None
+
+
+def _proves(answer: dict | None) -> bool:
+    """Did the claim holder itself answer for this process with an identity? A dead
+    adapter's claim file is no answer from a holder."""
+    return bool(answer and answer.get("ok") and not answer.get("dead_adapter")
+                and (answer.get("claim") or {}).get("qualified"))
+
+
+def sender_verdict(env=None, *, timeout=None, proc=None) -> Verdict:
+    """Who a send from this process goes out as, by the one check `moxi comms send`,
+    `reply`, `remove` and `whoami` make.
+
+    With a claim socket, the claim holder is asked first. When the environment also
+    carries the operator's stamp (`MOXI_COMMS_OPERATOR`), only the holder's own answer
+    for this process with an identity decides: the process is that agent and the stamp
+    is ignored (`stamp_ignored`). A holder that doesn't answer, is gone, or says this
+    process isn't in its session leaves it unproven, and the send is refused. Without a
+    socket, the operator's stamp is the operator's lane, refused beside a name variable
+    and inside a live session; a process with neither sends under no identity."""
+    from .constants import OPERATOR_ENV
     from .paths import OutsideRuntime
+    from .sender import OperatorRefused, operator_from_env
 
     env = env if env is not None else os.environ
     try:
         path = socket_from_env(env)
     except OutsideRuntime as exc:
-        say(f"{exc} Nothing was asked.")
-        return moxi_exit.REFUSED
-    if not path:
-        say("this process has no claim socket: it is inside no comms session and holds "
-            "no comms identity")
-        return moxi_exit.REFUSED
+        return Verdict(LANE_NONE, Refused("outside-runtime", f"{exc} Nothing was sent."))
+    stamped = bool((env.get(OPERATOR_ENV) or "").strip())
+    if path:
+        answer, refused = claim_sender(path, timeout=timeout, proc=proc)
+        if stamped and not _proves(answer):
+            return Verdict(LANE_NONE, Refused("operator-in-session", OPERATOR_IN_SESSION),
+                           path=path)
+        if refused is not None:
+            return Verdict(LANE_NONE, refused, path=path)
+        claim = answer.get("claim") or {}
+        return Verdict(LANE_AGENT, path=path, answer=answer,
+                       held=token_refusal(claim["qualified"], answer),
+                       stamp_ignored=stamped)
     try:
-        answer = call(path, "claim")
-    except AdapterMismatch as exc:
-        say(str(exc).replace(" Nothing was sent.", ""))
-        return moxi_exit.ERROR
-    except ClaimUnreachable:
-        answer = dead_adapter_answer(path, proc=proc)
-        if answer is None:
-            say("this session's comms adapter is gone and it holds no comms identity")
-            return moxi_exit.REFUSED
-    if not answer.get("ok"):
-        say(answer.get("error"))
-        return moxi_exit.REFUSED
-    claim = answer.get("claim") or {}
+        operator_id = operator_from_env(env)
+    except OperatorRefused:
+        return Verdict(LANE_NONE, Refused("operator-and-claim", OPERATOR_AND_CLAIM))
+    if operator_id is not None:
+        if inside_a_session():
+            # The operator's lane is a terminal outside every session: a process the
+            # membership rule places inside a live session is refused it, even when it
+            # carries no agent's claim. That keeps a session from taking the operator's
+            # lane by mistake. It is no wall against a process of this user outside
+            # every session, which can read the operator's credential just as a send
+            # does.
+            return Verdict(LANE_NONE, Refused("operator-in-session", OPERATOR_IN_SESSION))
+        return Verdict(LANE_OPERATOR, user_id=operator_id)
+    # Only a live session holding a name sends under it, so a process with no claim
+    # socket, outside the operator's lane, sends under no identity. The launch stamp is
+    # read only to NAME, in the refusal, the identity it claims.
+    name = _stamped_identity(env)
+    if name is None:
+        return Verdict(LANE_NONE, Refused("no-identity", NO_IDENTITY))
+    if any(claimfile.names_identity(r, name) for _k, r in claimfile.live_records()):
+        return Verdict(LANE_NONE, Refused("not-in-session",
+                                          NOT_IN_SESSION.format(stamped=name)))
+    return Verdict(LANE_NONE, Refused("no-claim-socket", NO_CLAIM_SOCKET.format(stamped=name)))
+
+
+def _stamped_identity(env) -> str | None:
+    """The qualified identity a launch stamp claims, for a refusal to name, or None when
+    there is no stamp. A malformed stamp still names its identity."""
+    from .scoping import GLOBAL, qualify
+    from .sender import MalformedStamp, sender_from_env
+
+    try:
+        sender = sender_from_env(env, None)
+    except MalformedStamp:
+        name = env.get(NAME_ENV)
+        scope = GLOBAL if env.get(GLOBAL_ENV) else (env.get(SCOPE_ENV) or GLOBAL)
+        return qualify(name, scope)
+    return sender.qualified if sender is not None else None
+
+
+def unsent(text: str) -> str:
+    """A send's refusal without its words that nothing was sent, as `whoami` says it."""
+    for tail in (" — nothing was sent.", " Nothing was sent."):
+        if text.endswith(tail):
+            return text[:-len(tail)]
+    return (text.replace(" — nothing was sent", "")
+            .replace(": nothing was sent.", "."))
+
+
+# --------------------------------------------------------------------------- whoami
+
+def whoami(env=None, say=print, proc=None, credential=None) -> int:
+    """`moxi comms whoami`: whether a send from this process would go out, by the check
+    a send makes (`sender_verdict`), and as whom. It sends nothing and prints no
+    credential.
+
+    A claim that can send: `<qualified> (<state>)`, then `session <id>` when the claim
+    records its launch session, then one line when the operator's stamp here is
+    ignored; exit `OK`. One that can't: the same first line (or the line a send refuses
+    with, when the claim names no identity), `session <id>`, then the reason a send
+    gives, and a send's exit code. The operator's terminal: `operator`, then, when
+    `credential()` answers a `Refused`, its reason; exit `OK` or that refusal's code.
+    Anything else: the reason a send gives, and its exit code."""
+    from moxi import exit as moxi_exit
+
+    verdict = sender_verdict(env, proc=proc)
+    if verdict.lane == LANE_OPERATOR:
+        say(OPERATOR_LINE)
+        refused = credential() if credential is not None else None
+        if refused is not None:
+            say(unsent(refused.text))
+            return refused.exit_code
+        return moxi_exit.OK
+    if verdict.lane == LANE_NONE:
+        if verdict.refused.code == "no-identity":
+            say(NO_SOCKET_LINE)
+        say(unsent(verdict.refused.text))
+        return verdict.refused.exit_code
+    answer = verdict.answer
     line = answer.get("line")
-    if line is None:
-        say(f"{claim.get('qualified')} ({answer.get('state')})")
-    else:
-        say(line)
+    head = line if line is not None else f"{verdict.qualified} ({answer.get('state')})"
+    say(head)
     if answer.get("launch_session"):
         say(f"session {answer['launch_session']}")
-    return moxi_exit.OK if line is None else moxi_exit.REFUSED
+    if verdict.stamp_ignored:
+        say(STAMP_IGNORED_WHOAMI.format(name=verdict.qualified))
+    if verdict.held is None:
+        return moxi_exit.OK
+    reason = unsent(verdict.held.text)
+    if reason != head:
+        say(reason)
+    return verdict.held.exit_code
+
+
+#: What `whoami` says in the operator's own terminal.
+OPERATOR_LINE = "operator"
+#: What `whoami` says first for a process with no claim socket and no stamp at all.
+NO_SOCKET_LINE = ("this process has no claim socket: it is inside no comms session and "
+                  "holds no comms identity")
 
 
 def dead_adapter_answer(path, proc=None, pid=None) -> dict | None:
@@ -889,12 +1139,45 @@ class ClaimServer:
             self._stop.wait(next(delays))
 
 
-__all__ = ["AdapterMismatch", "CLAIM_OPS", "CLAIM_SOCKET_ENV", "ClaimUnreachable", "END_OPS",
-           "MAIL_OPS", "MethodUnknown", "STAMP_VARS", "claim_overlay", "ClaimHolder", "ClaimServer",
-           "NOT_HEADLESS", "NOT_INSIDE",
-           "OLD_ADAPTER", "OPS", "STATE_OPS", "call", "checked_socket",
-           "dead_adapter_answer", "is_given_refusal", "record_at", "remove_socket",
-           "send_line", "socket_from_env", "whoami"]
+__all__ = ["AdapterMismatch",
+           "CLAIM_OPS",
+           "CLAIM_SOCKET_ENV",
+           "ClaimUnreachable",
+           "END_FAILED",
+           "END_OFFLINE",
+           "END_OPS",
+           "END_REFUSED",
+           "LANE_AGENT",
+           "LANE_NONE",
+           "LANE_OPERATOR",
+           "MAIL_OPS",
+           "MethodUnknown",
+           "Refused",
+           "STAMP_IGNORED",
+           "STAMP_VARS",
+           "Verdict",
+           "claim_overlay",
+           "ClaimHolder",
+           "ClaimServer",
+           "NOT_HEADLESS",
+           "NOT_INSIDE",
+           "OLD_ADAPTER",
+           "OPS",
+           "STATE_OPS",
+           "call",
+           "checked_socket",
+           "claim_sender",
+           "dead_adapter_answer",
+           "inside_a_session",
+           "is_given_refusal",
+           "record_at",
+           "remove_socket",
+           "send_line",
+           "sender_verdict",
+           "socket_from_env",
+           "token_refusal",
+           "unsent",
+           "whoami"]
 
 
 STAMP_VARS = (NAME_ENV, SCOPE_ENV, GLOBAL_ENV)

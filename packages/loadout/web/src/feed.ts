@@ -18,6 +18,9 @@ export interface Row {
   /** `install --replace` places over what stands in its way: an occupant, one git tracks
    * among them, or a file edited by hand. */
   replaceable: boolean;
+  /** The user can make a `partly` row hold in full; false in every other state. Absent on
+   * a row of a job that ran before rows had it. */
+  mendable?: boolean;
 }
 
 /** One copy a run kept under the core's `displaced/` folder before it wrote over what
@@ -112,7 +115,7 @@ export interface Projects {
   cause: string | null;
 }
 
-/** `/api/drift`: how many items aren't ok, and the harness homes' note. */
+/** `/api/drift`: how many items need the user, and the harness homes' note. */
 export interface Drift {
   problem: string | null;
   count: number;
@@ -147,6 +150,9 @@ export interface ViewRow extends Row {
   applies: string | null;
   /** A `would-commit` row that install covers by writing loadout's ignore file. */
   ignores: boolean;
+  /** An `off` row whose harness takes no item of that kind or form. An item switched off,
+   * or a skill whose module isn't installed or is broken, isn't that. */
+  unsupported: boolean;
 }
 
 /** Why a section can't be placed this run. */
@@ -185,7 +191,7 @@ export interface ViewItem extends Item {
 }
 
 /** A note on one item for one harness: `code` one of `trust`, `agents-off` (Codex's agents
- * switch is off, so it reads no agent file), `unconfirmed`, `no-hooks`, `writes-nothing`. */
+ * switch is off, so it reads no agent file), `unconfirmed`, `writes-nothing`. */
 export interface ItemNote {
   kind: string;
   name: string;
@@ -369,10 +375,16 @@ export interface UsageLane {
 export interface LanesRead { lanes: UsageLane[] }
 
 /** Every state an item's row can be in. */
-export const STATES = ["ok", "missing", "stale", "modified", "blocked", "would-commit",
+export const STATES = ["ok", "partly", "missing", "stale", "modified", "blocked", "would-commit",
                        "bad-source", "off"] as const;
-/** The states the drift count leaves out. */
-export const FINE: ReadonlySet<string> = new Set(["ok", "off"]);
+/** The states that make no run fail. */
+export const FINE: ReadonlySet<string> = new Set(["ok", "partly", "off"]);
+
+/** Whether the user has something to do about `row`: any state not in `FINE`, or a
+ * `partly` row they can mend. */
+export function needsYou(row: Pick<Row, "state" | "mendable">): boolean {
+  return !FINE.has(row.state) || (row.state === "partly" && row.mendable === true);
+}
 
 /**
  * The event the page sends on the document once one of its acts has ended, so that every
@@ -412,7 +424,8 @@ function isRow(value: unknown): value is Row {
   return isObj(value) && isStr(value.state) && isStr(value.reason)
     && isStrOrNull(value.scope) && isStrOrNull(value.kind) && isStrOrNull(value.name)
     && isStrOrNull(value.harness) && isStrOrNull(value.target)
-    && typeof value.replaceable === "boolean";
+    && typeof value.replaceable === "boolean"
+    && (value.mendable === undefined || typeof value.mendable === "boolean");
 }
 
 function isCounts(value: unknown): value is Record<string, number> {
@@ -463,7 +476,7 @@ const isStringsOrNull = (value: unknown): value is string[] | null =>
 function isViewRow(value: unknown): value is ViewRow {
   return isRow(value) && isObj(value) && isStrOrNull(value.form) && isBool(value.edited)
     && isStringsOrNull(value.covers) && isBool(value.prior) && isStrOrNull(value.applies)
-    && isBool(value.ignores);
+    && isBool(value.ignores) && isBool(value.unsupported);
 }
 
 function isRefusal(value: unknown): value is Refusal {

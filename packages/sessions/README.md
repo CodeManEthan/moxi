@@ -1500,6 +1500,13 @@ the running group draws) and a dim note, over a box that holds one table. The fi
 after the running one notes that its rows are `ended, or started outside Moxi`, since the
 list can't tell which.
 
+At the desk, an open ACP request leads its row's State cell with `waiting on you` and
+an amber diamond. The row gives the first line of the request's title, up to 80 characters,
+or `has several requests`, followed by the time the oldest request opened. The Running
+and Active recently groups put these rows first, oldest request first. A request appears
+on a row after it has been open for one second. If turns gives only the count, the state
+reads `waiting on you` alone.
+
 Each table has six columns: Session, Project (Folder where projects is not installed),
 State, Last message, Cache and Harness, then the row's chevron. A row is named by the name
 typed for the session in its harness, with its folder in the second column; without one, by the folder and when it started. With the
@@ -1695,11 +1702,13 @@ gateway read, `/api/phone`, returns only the shape version). turns' gateway supp
 the chat and open requests. Where the gateway has confirmed acts mounted, answers go
 through its confirmed answer route and the page then reads the answer's status back.
 Otherwise the page says that requests can be shown but answered only at the desk, and
-it shows no answer controls. The gateway has already taken out what holds a tool's input,
-by turns' marks: the input, a call's title and paths, a permission's option names and an
-edit's diff. So on the phone a permission request and a tool row show the kind of call
+it shows no answer controls. The gateway has already taken out what holds a tool's input or
+output, by turns' marks: the input, a call's title, paths and content, and a permission's
+option names. So on the phone a permission request and a tool row show the kind of call
 (`Run a command`), and the request says that what it would run is hidden there and can be
-read at the desk. Its buttons read `Allow once`, `Reject once` or `Reject always`, by the
+read at the desk. A tool row has its status too and, unless the call has yet to run, says
+that any output is hidden there and can be read at the desk; the page draws none there even
+from a turns that still sends it. A request's buttons read `Allow once`, `Reject once` or `Reject always`, by the
 option's kind. An option that allows for good is not offered there, since what it would
 allow is hidden, nor is one of another kind or options that would read the same, and the
 page says that some answers can be chosen only at the desk. A question keeps its title and its form, and is answered there.
@@ -1715,6 +1724,9 @@ launcher's own `state` component. The session shown is marked; one no launch run
 picked under its own name. A session started by hand has no row there; the list holds it.
 At the column's foot, with turns installed, turns' `Live sessions` links turns' page. With
 nothing running, a failed read of the launches, or without launcher, none of this is drawn.
+At the desk, the column and picker put sessions with an open ACP request first, in the
+same order as Running on the list. Each waiting session's row shows the diamond, request
+text and time in the column and the open picker.
 
 The first line has `Sessions`, which goes back to the list (as it was left, when the
 session was opened from it), the session's name, where it runs and `Refresh`. Where

@@ -180,7 +180,8 @@ then gets the request's `stamps`.
 
 **A launch's stamps** (interface 4): a `LaunchRequest`'s `stamps` are variables set on
 its environment after the scrub, under a fork's rule: each one a present module lists in
-its `SESSION_ENV` under its own prefix, never the launcher's or turns'. Its values keep
+its `SESSION_ENV` under its own prefix, never the launcher's or turns' and never the
+operator's own stamp (`MOXI_COMMS_OPERATOR`). Its values keep
 them (`STAMPS`), and a replay given stamps keeps its own the same way.
 
 **Fresh headless reuse** (interface 5): `LaunchRequest.reuse` takes only a recorded
@@ -2702,8 +2703,9 @@ def fork(session_id: str, *, target: str = "terminal", slot: int | str | None = 
     `stamps` are variables set on the fork's environment after the scrub. Each must be
     one a present module lists in its `SESSION_ENV` under its own prefix
     (`MOXI_<MODULE>_`): the prefix says which module owns it. The launcher's and turns'
-    are refused, since the launch stamps those itself. On Linux and macOS a fork into this
-    terminal does not return: the process becomes the harness."""
+    are refused, since the launch stamps those itself, and so is `MOXI_COMMS_OPERATOR`,
+    which no session may hold. On Linux and macOS a fork into this terminal does not
+    return: the process becomes the harness."""
     from . import fork as forks
 
     result, _ = forks.start(
@@ -2751,7 +2753,8 @@ class Running:
     for one made from a project preset or none. `round_step` is the round's step the
     launch was made for, `{round, stage, step}` as its row records them (`stage` None for a
     round's own step), None for a launch made for none; `warn_at` is its row's warning
-    mark as text (`1x`, `1.5x`, `2x`, `30%`, `off`), None where it records none."""
+    mark as text (`1x`, `1.5x`, `2x`, `30%`, `off`), None where it records none; `title`
+    is the title the user gave its session (`moxi_launcher.names.title`), None for none."""
 
     request_id: str
     harness: str
@@ -2769,6 +2772,7 @@ class Running:
     seat: str | None = None
     round_step: dict[str, str | None] | None = None
     warn_at: str | None = None
+    title: str | None = None
 
 
 def _round_step(value: object) -> dict[str, str | None] | None:
@@ -2819,7 +2823,7 @@ def running(*, live_only: bool = True, limit: int = 200,
                 effort=_spelled(values.get("effort")),
                 seat=row.preset_name if row.preset_kind == "seat" else None,
                 round_step=_round_step(values.get("round_step")),
-                warn_at=_spelled(values.get("warn_at"))))
+                warn_at=_spelled(values.get("warn_at")), title=row.title))
     return tuple(found)
 
 

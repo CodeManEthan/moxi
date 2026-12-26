@@ -634,7 +634,8 @@ def test_a_stage_that_declared_its_slices_prints_the_mark_that_sizes_a_brief(
     opening.open_round(ROUND, description="a placeholder round", by="planner",
                        flow="fix")
     assert main(["commission", ROUND, "--repo", "proj-a", "--branch", "work",
-                 "--builder", "coder", "--slice", "1a=the log", "--minutes", "30"]) == 0
+                 "--builder", "coder", "--kind", "work", "--slice", "1a=the log",
+                 "--minutes", "30"]) == 0
     round_dir = tmp_path / "notes" / "rounds" / "a-fix"
     state = states.fold(log.read(log.round_log(round_dir)))
     worktree = builds.current(state, "B1")

@@ -120,7 +120,7 @@ STEPS = ("""
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 43
+DERIVED = 44
 
 #: How long a write's update of the index waits for the index's write lock, in seconds.
 WRITE_WAIT_S = 5.0
@@ -176,6 +176,9 @@ BROKEN = "broken"
 #: its builder started and when it was handed over, under the line of its commission
 #: (`usual_time.items`). This is no item a log holds open: every build has one.
 SPAN = "span"
+#: And in a project's own log each put-off item that has not ended, with its state,
+#: what it waits for and whose it is (`later.items`).
+LATER = "later"
 
 
 def _step(folded: state.State):
@@ -221,6 +224,13 @@ def _broken(folded: state.State):
     return small_fixes.broken_items(folded)
 
 
+def _later(folded: state.State):
+    # The put-off list writes through the write path, which updates the index: it too
+    # is loaded when a log is first read.
+    from . import later
+    return later.items(folded)
+
+
 def _waits(folded: state.State):
     # The waiting items' module marks one done or misfiled through the write path,
     # which updates the index: it too is loaded when a log is first read.
@@ -234,7 +244,7 @@ ITEMS: dict[str, Callable[[state.State], Iterable[tuple[str, Mapping]]]] = {
     THREAD: versions.threads, STEP: _step, BUILD: builds.opened, WAIT: _waits,
     DECISION: decisions.items, STANDING: since.standing, SWITCH: _switches,
     HOLD: on_hold.items, LEVEL: levels.items,
-    BROKEN: _broken, SPAN: usual_time.items}
+    BROKEN: _broken, SPAN: usual_time.items, LATER: _later}
 
 #: The slug the tables give a project's own log.
 _PROJECT = ""
@@ -400,17 +410,17 @@ def rounds(project: str, rounds_dir: Path, *, env=None) -> list[Summary]:
 
 
 def glance(project: str, rounds_dir: Path, *, whole: Callable[[Summary], bool],
-           env=None) -> list[Summary]:
+           env=None, read_only: bool = False) -> list[Summary]:
     """Every round in the rounds folder `rounds_dir` of the project `project`, by slug,
     read with no more than a look over many rounds needs. A round whose row is of this
     version and was readable, and whose log is still the length the row was made from,
     is given from its row alone: no items, no landings, and the log not read, so a
     rewrite that keeps the log's length goes unseen. `whole` of that summary says
     whether it is read in full instead; every other round is as `read` gives it.
-    Writes nothing."""
+    With `read_only`, the index is opened read-only, whatever its journal mode."""
     rounds_dir = Path(rounds_dir)
     found = []
-    with _reading(env) as conn:
+    with _reading(env, read_only=read_only) as conn:
         rows = {} if conn is None else _rows(conn, project)
         for slug in folders.slugs(rounds_dir):
             summary = _glanced(rows.get(slug), project, slug, rounds_dir)
@@ -435,6 +445,24 @@ def landings(homes: Iterable[folders.Home], *, repo: str, target: str,
             found += [Landed(summary.name, one) for one in summary.landings
                       if one.repo == repo and one.target == target]
     return found
+
+
+def holding(kind: str, *, env=None) -> list[str] | None:
+    """The projects whose own log has a row of `kind` (a key of `ITEMS`), made by this
+    version's rules, in the order of their keys: one query. None when there is no index
+    a read can use. Writes nothing."""
+    with _reading(env) as conn:
+        if conn is None:
+            return None
+        try:
+            found = conn.execute(
+                "SELECT DISTINCT items.project FROM items JOIN logs "
+                "ON logs.project = items.project AND logs.slug = items.slug "
+                "WHERE items.kind = ? AND items.slug = ? AND logs.derived = ? "
+                "ORDER BY items.project", (kind, _PROJECT, DERIVED)).fetchall()
+        except sqlite3.Error:
+            return None
+    return [str(row[0]) for row in found]
 
 
 def usable(*, env=None) -> bool:
@@ -657,11 +685,12 @@ def _writing(env, *, wait_s: float = WRITE_WAIT_S) -> Iterator[sqlite3.Connectio
 
 
 @contextmanager
-def _reading(env) -> Iterator[sqlite3.Connection | None]:
+def _reading(env, *, read_only: bool = False) -> Iterator[sqlite3.Connection | None]:
     """The index open for a read, or None when there is none a read can use: no file,
     one not set up yet, one of another schema, or one that can't be opened. A read then
-    answers from the logs. Opening creates and changes nothing."""
-    conn = _open(paths.index_file(env))
+    answers from the logs. With `read_only`, opening leaves the database and any
+    pending WAL untouched."""
+    conn = _open(paths.index_file(env), read_only=read_only)
     try:
         yield conn
     finally:
@@ -669,13 +698,14 @@ def _reading(env) -> Iterator[sqlite3.Connection | None]:
             conn.close()
 
 
-def _open(path: Path) -> sqlite3.Connection | None:
+def _open(path: Path, *, read_only: bool = False) -> sqlite3.Connection | None:
     try:
         if os.path.getsize(path) == 0:
             # Created a moment ago by a write that has not set it up; opening it for a
             # read must not do that for it.
             return None
-        conn = store.connect(path, create=False)
+        conn = (store.connect_read_only(path) if read_only
+                else store.connect(path, create=False))
     except (OSError, store.StoreError, sqlite3.Error):
         return None
     try:
@@ -805,7 +835,7 @@ def _drop(conn, project: str, slug: str) -> None:
 
 __all__ = ["STEPS", "DERIVED", "QUESTION", "STAGE", "VERSION", "VERDICT", "THREAD", "STEP",
            "BUILD", "WAIT", "DECISION", "STANDING", "SWITCH", "HOLD", "LEVEL",
-           "SPAN",
+           "SPAN", "LATER",
            "PENDING", "ITEMS", "Item", "Summary", "Landed", "Disagreement", "on_append",
-           "refresh", "rebuild", "read", "rounds", "glance", "landings", "usable",
+           "refresh", "rebuild", "read", "rounds", "glance", "landings", "holding", "usable",
            "disagreements"]

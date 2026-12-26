@@ -865,11 +865,13 @@ def with_store(run):
 def test_a_terminal_resume_keeps_the_id_and_later_acts_find_the_new_launch(work, harness,
                                                                               no_exec):
     first_launch(work)
+    with_store(lambda c: store.set_title(c, "r1", "Fix the login page"))
     resume.resume(SID, request_id="r2", turns=None, slots_api=None)
     argv = no_exec[-1]["argv"]
     assert argv[1:3] == ["--resume", SID] and "--session-id" not in argv
     new = with_store(lambda c: store.get(c, "r2"))
     assert (new.session_id, new.resume_of, new.target) == (SID, "r1", "terminal")
+    assert new.title == "Fix the login page"
     assert with_store(lambda c: store.resolve(c, SID)).request_id == "r2"
     # The resumed session's endpoint claims the new launch, and an act on the id finds it.
     endpoint = f"{me().pid}@{me().started:.6f}"

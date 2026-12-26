@@ -81,6 +81,19 @@ test("Moxi's row: its check, Switch, Unit, and the foot's links", () => {
   assert.deepEqual(line(lines, "Switch"), { label: "Switch", text: "on", dim: "cache.watch.enabled",
                                             link: { text: "Settings › cache", module: "ui", route: "settings/cache" } });
   assert.equal(line(lines, "Unit").dim, "comes with cache");
+  // A setting with a label leads with it at the desk, its key dim after it; the phone,
+  // which gets no label, shows the line as without one.
+  const labelled = one({ unit: "moxi-cache-watch.service", switch_label: "Watch the caches" });
+  assert.deepEqual(line(openedLines(m, labelled, null, WHEN, DESK), "Switch"),
+                   { label: "Switch", text: "Watch the caches: on", dim: "cache.watch.enabled",
+                     link: { text: "Settings › cache", module: "ui", route: "settings/cache" } });
+  assert.equal(line(openedLines(moduleRow({ flag: false }), labelled, null, WHEN, DESK), "Switch").text,
+               "Watch the caches: off");
+  assert.equal(line(openedLines(moduleRow({ flag: null }), labelled, null, WHEN, DESK), "Switch").text,
+               "Watch the caches: can't be read");
+  assert.deepEqual(line(openedLines(m, labelled, null, WHEN, PHONE), "Switch"), line(lines, "Switch"));
+  assert.deepEqual(line(openedLines(m, one({ switch_label: null }), null, WHEN, DESK), "Switch"), line(lines, "Switch"));
+  assert.deepEqual(line(openedLines(m, null, null, WHEN, DESK), "Switch"), line(lines, "Switch"));
   const bare = moduleRow({ switch: null, has_switch: false, verdict: verdict("ok", "running") });
   assert.equal(line(openedLines(bare, one({ unit: "u" }), null, WHEN, DESK), "Unit").dim,
                "comes with cache · on while cache is installed");

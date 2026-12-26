@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- fleet answers turns' start count (the group `moxi.turns.start_previews`, turns'
+  interface 16): `moxi_fleet.start.preview` gives the lead's start text, built as the
+  start row builds it, for a launch whose `lead_fleet` setting is true or, without that
+  setting, whose environment carries `MOXI_FLEET_LEAD`, and nothing for any other.
+
 ## 0.1.0 (2026-12-18)
 
 - The package metadata names Linux, macOS and Windows as the systems CI covers.

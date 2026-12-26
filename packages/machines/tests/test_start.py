@@ -1,20 +1,26 @@
 """The start line: its text for each mix of machines, its cap, a cut by turns at a line
-break, the row turns asks, and `list --start-line`."""
+break, the row turns asks, `list --start-line`, and the preview turns' start count asks."""
 
 from __future__ import annotations
 
 import importlib
 import json
+import logging
 import os
+import platform
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
-from moxi import modules
+from moxi import modules, paths
 
 from machines_kit import write_record
 from moxi_machines import api, cli, listeners, record, start
 
 moxi_turns = modules.load("turns").api
 turns_listeners = importlib.import_module("moxi_turns.listeners")
+turns_startcost = importlib.import_module("moxi_turns.startcost")
 
 FIRST = ('Your machines (moxi machines list). This machine runs Linux. A check that needs '
          'Windows runs on a Windows test machine below, and a Linux check asked to run off '
@@ -154,3 +160,245 @@ def test_list_start_line_prints_exactly_the_line_or_nothing(capsys, on_linux):
     assert cli.main(["list", "--start-line", "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == {"start_line": api.start_line()}
     assert cli.main(["list", "--start-line", "--role", "test"]) == 2
+
+
+# -- the preview turns' start count asks -------------------------------------------------
+
+NO_TEST_RECORD = ('[machines.nas]\nos = "linux"\nroles = ["backup"]\n'
+                  '[machines.lab-pc]\nreach = "none"\nos = "windows"\nroles = ["test"]\n')
+MANY_RECORD = "".join(f'[machines.box-{i:02}]\nos = "linux"\n' for i in range(12)) + (
+    '[machines.t-a]\nos = "linux"\nroles = ["test"]\n'
+    '[machines.t-b]\nos = "windows"\nroles = ["test"]\n')
+UNREADABLE_RECORD = '[machines.box-a]\nos = "plan9"\n'
+
+
+def _request(env=None, cwd=None):
+    return moxi_turns.PreviewRequest("claude", cwd or os.getcwd(),
+                                     env=dict(os.environ) if env is None else env)
+
+
+def _answered(env=None):
+    """What the `start` row gives a start in `env` (this process's when None)."""
+    return start.answer(moxi_turns.SessionEvent(
+        "start", "claude", "me", env=dict(os.environ) if env is None else env))
+
+
+@pytest.mark.parametrize("text, count", [
+    (RECORD, 4), (NO_TEST_RECORD, 2), (MANY_RECORD, 14), (UNREADABLE_RECORD, None),
+], ids=["tests-and-others", "no-test", "past-twelve", "unreadable"])
+def test_the_preview_gives_the_line_answer_gives(on_linux, text, count):
+    write_record(text)
+    parts = start.preview(_request())
+    assert len(parts) == 1
+    part = parts[0]
+    assert isinstance(part, moxi_turns.StartPart)
+    assert part.text == _answered() == api.start_line()
+    assert (part.kind, part.route, part.kept, part.most_chars, part.later_text) == (
+        "text", "start-list", False, None, "")
+    assert part.note == ("your machines record can't be read" if count is None
+                         else f"your {count} machines")
+    assert part.if_off == ("it won't know your machines, or where to run a check for "
+                           "another system")
+
+
+def test_the_preview_counts_one_machine_and_every_machine_past_the_listed():
+    write_record('[machines.box-a]\nos = "linux"\n')
+    assert start.preview(_request())[0].note == "your 1 machine"
+    write_record("".join(f'[machines.box-{i:02}]\nos = "linux"\n' for i in range(20)))
+    part = start.preview(_request())[0]
+    assert part.note == "your 20 machines"
+    assert part.text.endswith("- and 8 more (moxi machines list)")
+
+
+def test_an_empty_record_has_no_preview():
+    write_record("")
+    assert start.preview(_request()) is None
+    assert _answered() is None
+
+
+def _other_home(tmp_path: Path) -> dict[str, str]:
+    """This process's environment with machines' own home elsewhere."""
+    return {**os.environ, "MOXI_MACHINES_HOME": str(tmp_path / "elsewhere" / "machines")}
+
+
+def test_the_preview_reads_the_record_of_the_requests_env(on_linux, tmp_path):
+    write_record(RECORD)
+    other = _other_home(tmp_path)
+    path = paths.Layout("machines").config_file(other)
+    path.parent.mkdir(parents=True)
+    path.write_text('[machines.far-box]\nos = "macos"\n', encoding="utf-8")
+    part = start.preview(_request(other))[0]
+    assert part.text == _answered(other) == api.start_line(other)
+    assert "- far-box (macOS): ssh far-box" in part.text
+    assert "box-a" not in part.text
+    assert part.note == "your 1 machine"
+    # An empty environment reads this process's, as the row does.
+    assert start.preview(_request({}))[0].text == _answered({}) == api.start_line()
+
+
+def test_a_cwd_that_does_not_exist_gives_the_same_preview(on_linux, tmp_path):
+    write_record(RECORD)
+    there = start.preview(_request())
+    missing = start.preview(_request(cwd=str(tmp_path / "no" / "such" / "folder")))
+    assert [(p.text, p.note, p.if_off) for p in missing] == [
+        (p.text, p.note, p.if_off) for p in there]
+
+
+def _tree(*roots: Path) -> dict[str, bytes | None]:
+    """Every folder (None) and file (its bytes) under `roots`."""
+    out: dict[str, bytes | None] = {}
+    for root in roots:
+        for path in [root, *root.rglob("*")] if root.exists() else []:
+            out[str(path)] = None if path.is_dir() else path.read_bytes()
+    return out
+
+
+@pytest.fixture
+def no_start(monkeypatch):
+    """Starting a process raises."""
+    def refused(*_args, **_kwargs):
+        raise AssertionError("the preview started a process")
+
+    monkeypatch.setattr(subprocess, "Popen", refused)
+    for name in dir(os):
+        if (name in {"fork", "forkpty", "popen", "startfile", "system"}
+                or name.startswith(("exec", "posix_spawn", "spawn"))):
+            monkeypatch.setattr(os, name, refused)
+
+
+def test_the_windows_preview_starts_nothing_with_a_cold_platform_cache(monkeypatch, no_start):
+    write_record(RECORD)
+    request = _request()
+    expected = start.text(api.machines(), here="Windows")
+
+    def wmi_unavailable(*_keys):
+        raise OSError("WMI is disabled")
+
+    with monkeypatch.context() as windows:
+        windows.setattr(sys, "platform", "win32")
+        windows.delattr(os, "uname", raising=False)
+        if not hasattr(sys, "getwindowsversion"):
+            windows.setattr(sys, "getwindowsversion", lambda: (10, 0, 22631), raising=False)
+        windows.setattr(platform, "_wmi_query", wmi_unavailable)
+        windows.setattr(platform, "_uname_cache", None)
+        parts = start.preview(request)
+        answer = _answered()
+
+    assert len(parts) == 1
+    assert parts[0].text == answer == expected
+
+
+@pytest.mark.parametrize("text", [RECORD, UNREADABLE_RECORD, ""],
+                         ids=["record", "unreadable", "empty"])
+def test_the_preview_changes_nothing_logs_nothing_and_starts_nothing(
+        on_linux, no_start, caplog, tmp_path, text):
+    write_record(text)
+    roots = [tmp_path, Path(os.environ["MOXI_MACHINES_HOME"])]
+    before = _tree(*roots)
+    with caplog.at_level(logging.DEBUG):
+        found = start.preview(_request())
+    assert (found is None) == (text == "")
+    assert caplog.records == []
+    assert _tree(*roots) == before
+
+
+def _bare_home(tmp_path: Path) -> tuple[dict[str, str], Path]:
+    """This process's environment with a home of its own, empty, and no Moxi home
+    named: every Moxi folder would be made under it."""
+    old = str(tmp_path / "home")
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    env = {}
+    for key, value in os.environ.items():
+        if value.startswith(old):
+            env[key] = str(bare) + value[len(old):]
+        elif not (key.startswith(("MOXI_", "XDG_")) and key.endswith(("_HOME", "_DIR"))):
+            env[key] = value
+    return env, bare
+
+
+def test_a_home_without_moxi_stays_empty(no_start, caplog, tmp_path):
+    env, bare = _bare_home(tmp_path)
+    assert str(paths.Layout("machines").config_file(env)).startswith(str(bare))
+    with caplog.at_level(logging.DEBUG):
+        assert start.preview(_request(env)) is None
+    assert caplog.records == []
+    assert list(bare.iterdir()) == []
+
+
+@pytest.mark.parametrize("name, interface", [
+    ("nosuchmodule", 16),  # turns missing
+    ("turns", 10 ** 6),  # a turns without the interface asked
+])
+def test_without_turns_at_its_interface_the_preview_gives_none(monkeypatch, name,
+                                                               interface):
+    write_record(RECORD)
+    found = modules.load(name, interface=interface)
+    assert not found.ok
+    asked = []
+
+    def load(name, *, interface=None):
+        asked.append((name, interface))
+        return found
+
+    monkeypatch.setattr(modules, "load", load)
+    assert start.preview(_request()) is None
+    assert asked == [("turns", 16)]
+
+
+def test_importing_start_loads_only_its_own_modules_and_the_standard_library():
+    script = ("import json, sys\nbefore = set(sys.modules)\nimport moxi_machines.start\n"
+              "print(json.dumps(sorted(set(sys.modules) - before)))\n")
+    done = subprocess.run([sys.executable, "-I", "-c", script], capture_output=True,
+                          text=True, timeout=60, check=True)
+    loaded = json.loads(done.stdout)
+    own = [name for name in loaded if name.split(".")[0] not in sys.stdlib_module_names]
+    assert own == ["moxi_machines", "moxi_machines.start"]
+
+
+@pytest.fixture
+def only_machines(monkeypatch):
+    """turns' listener and preview groups hold machines' own entries alone."""
+    real = modules.extensions
+
+    def extensions(group, **kwargs):
+        found = real(group, **kwargs)
+        if group in (turns_listeners.GROUP, turns_startcost.GROUP):
+            return [ep for ep in found if ep.name == "machines"]
+        return found
+
+    monkeypatch.setattr(modules, "extensions", extensions)
+
+
+def _turns_order(order):
+    path = paths.Layout("turns").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"[start]\norder = {json.dumps(order)}\nlimit_chars = 0\n",
+                    encoding="utf-8")
+
+
+def test_the_installed_entry_is_in_turns_preview_group():
+    ours = [ep for ep in modules.extensions(turns_startcost.GROUP) if ep.name == "machines"]
+    assert [ep.target for ep in ours] == ["moxi_machines.start:preview"]
+    assert ours[0].load() is start.preview
+
+
+def test_turns_counts_the_line_on_the_start_list_and_none_off_it(on_linux, only_machines):
+    write_record(RECORD)
+    _turns_order(["machines"])
+    parts = moxi_turns.start_parts(_request())
+    cost = moxi_turns.start_cost(parts)
+    assert [(r.name, r.kind, r.route) for r in cost.rows] == [
+        ("machines", "text", "start-list")]
+    row = cost.rows[0]
+    assert row.is_known and not row.is_off
+    assert row.chars == len(_answered())
+    assert row.note == "your 4 machines"
+    assert row.if_off == start.IF_OFF
+    off = moxi_turns.start_cost(parts, off=("machines",)).rows
+    assert [(r.name, r.is_off, r.chars, r.uncut_chars) for r in off] == [
+        ("machines", True, 0, len(_answered()))]
+    _turns_order([])
+    cost = moxi_turns.start_cost(moxi_turns.start_parts(_request()))
+    assert cost.rows == ()
+    assert "machines" in cost.unlisted

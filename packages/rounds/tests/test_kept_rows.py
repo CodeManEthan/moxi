@@ -428,10 +428,10 @@ def test_a_gather_lets_go_of_each_round_s_fold_once_its_row_is_made(kit, monkeyp
             folds.append((events[0]["at"], weakref.ref(found)))
         return found
 
-    def strip(self, *args):
+    def strip(self, *args, **kwargs):
         gc.collect()
         alive.extend(at for at, one in folds if one() is not None)
-        return real_strip(self, *args)
+        return real_strip(self, *args, **kwargs)
 
     monkeypatch.setattr(states, "fold", fold)
     monkeypatch.setattr(log, "read_round", read)

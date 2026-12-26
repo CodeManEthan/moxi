@@ -522,10 +522,12 @@ def _keeps_urgent_place(state: states.State, stage: str, record: dict | None) ->
 
 
 def move_waiting(name: str, line: dict, *, repo: str, by: str, settings,
-                 configured: tuple[levels.Level, ...], env=None) -> str | None:
+                 configured: tuple[levels.Level, ...], env=None,
+                 reconcile_park: bool = False) -> str | None:
     """Move the stage's member waiting in `repo`'s merge queue to the level `line` sets,
     with a queue `level` event, and say what the queue does with it; None for a repo
-    that lands by finish or a build not waiting in its queue."""
+    that lands by finish or a build not waiting in its queue. With `reconcile_park`,
+    only repair a mismatch involving the level that never runs."""
     if not checking.queued(settings, repo):
         return None
     stage = line["stage"]
@@ -533,33 +535,44 @@ def move_waiting(name: str, line: dict, *, repo: str, by: str, settings,
         member = queue.member(name, stage)
         if member is None or not member.waiting:
             return None
+        if reconcile_park:
+            current = (member.level, member.as_set, member.rank)
+            wanted = (line["level"], line["as_set"], line["rank"])
+            if current == wanted or queue_file.NEVER not in (
+                    member.runs, line["as_set"].get("runs")):
+                return None
         kept = member.batch_level or levels.plain(configured).name
         add({"event": queue_file.LEVEL, write.ROUND: name, "stage": stage,
              "level": line["level"], "as_set": line["as_set"], "rank": line["rank"],
              "by": by})
         if member.state == queue_file.IN_BATCH:
             return f"merge queue: in batch {member.batch} at {kept} until it ends"
+        if line["level"] is None:
+            return "merge queue: restored its unmarked level"
         return f"merge queue: moved at once to {line['level']}"
+
+
+def answer_level(question: states.Question, chose: str | None,
+                 configured: tuple[levels.Level, ...]) -> levels.Level | None:
+    """The level a choice gives: the level asked on a yes, `below` on a no, or the
+    level a hurry option names. None for other choices or a missing level."""
+    if is_hurry_question(question):
+        name = hurry_levels(question).get(chose or "")
+        return next((one for one in configured if one.name == name), None)
+    elif is_level_question(question) and chose in (YES, NO):
+        name = str(question.about)[len(ABOUT):]
+    else:
+        return None
+    given = next((one for one in configured if one.name == name), None)
+    return levels.below(configured) if given is not None and chose == NO else given
 
 
 def answered(state: states.State, question: states.Question, chose: str | None, *,
              ruling_id: str, record: str | None, by: str,
              configured: tuple[levels.Level, ...]) -> list[dict]:
-    """The level lines an answer to a level question writes: for every open build whose
-    newest level line names the question as `asked`, the level asked on a yes and the
-    level `below` gives on a no, and for a hurry question the level its option names,
-    each agreed by the ruling. Nothing for any other answer, or a level no longer
-    configured."""
-    if is_hurry_question(question):
-        given = next((one for one in configured
-                      if one.name == hurry_levels(question).get(chose or "")), None)
-    elif is_level_question(question) and chose in (YES, NO):
-        name = str(question.about)[len(ABOUT):]
-        level = next((one for one in configured if one.name == name), None)
-        given = (None if level is None
-                 else level if chose == YES else levels.below(configured))
-    else:
-        return []
+    """The level an answer gives (`answer_level`) for each open build whose newest
+    level line names the question as `asked`, agreed by the ruling."""
+    given = answer_level(question, chose, configured)
     if given is None:
         return []
     lines = []
@@ -594,6 +607,7 @@ __all__ = [
     "above",
     "agreed",
     "answer_about",
+    "answer_level",
     "answered",
     "as_set",
     "goes_in_at",

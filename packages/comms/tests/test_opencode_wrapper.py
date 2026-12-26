@@ -168,7 +168,8 @@ def test_a_row_that_names_binary_is_refused_naming_path(tmp_path):
 
 #: What each row key becomes: a host flag, the identity's own, or a refusal.
 ROW_KEYS = {"cwd": "flag", "model": "flag", "directors": "identity",
-            "takes_policy_directors": "identity", "session_file": "identity",
+            "takes_policy_directors": "identity", "steered_by": "identity",
+            "session_file": "identity",
             "binary": "refusal"}
 
 

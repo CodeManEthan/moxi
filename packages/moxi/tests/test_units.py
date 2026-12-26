@@ -207,6 +207,116 @@ def test_a_run_time_daemons_stop_command_needs_the_schema_that_reads_it(w, annou
         assert not decl.rejected
 
 
+@pytest.mark.parametrize("key, kind", [("title", "daemon"), ("purpose", "daemon"),
+                                       ("needed_by", "daemon"), ("title", "timer"),
+                                       ("purpose", "timer")])
+@pytest.mark.parametrize("announces", [5, 6])
+def test_a_run_time_units_words_need_the_schema_that_reads_them(w, announces, key, kind):
+    table, name = ("daemons", "web") if kind == "daemon" else ("timers", "tick")
+    entry = ({"command": "moxi-demo-web"} if kind == "daemon"
+             else {"command": "moxi-demo-tick", "every": "1m"})
+    entry[key] = "Words for a person."
+    w.module(ANNOUNCES=str(announces), units_from=f"""
+             def units():
+                 return {{{table!r}: {{{name!r}: {entry!r}}}}}
+             """)
+    decl = units.declarations("demo")
+    if announces == 5:
+        assert not decl.daemons and not decl.timers
+        assert decl.rejected[(kind, name)] == (
+            f"UNITS_FROM (moxi_demo.runtime:units) has {table}[{name!r}] {key} = "
+            f"'Words for a person.', a {kind} key that comes with ANNOUNCES = 6; the "
+            "module announces 5")
+    else:
+        assert getattr(decl, table)[name][key] == "Words for a person." and not decl.rejected
+
+
+def test_a_run_time_units_words_are_held_to_the_announcements_rules(w):
+    w.module(ANNOUNCES="6", units_from="""
+             def units():
+                 return {"daemons": {"web": {"command": "moxi-demo-web", "title": "t" * 41}},
+                         "timers": {"tick": {"command": "moxi-demo-tick", "every": "1m",
+                                             "needed_by": "Rows pile up."}}}
+             """)
+    decl = units.declarations("demo")
+    assert not decl.daemons and not decl.timers
+    assert decl.rejected == {
+        ("daemon", "web"): ("UNITS_FROM (moxi_demo.runtime:units) has daemons['web'] title "
+                            f"= {'t' * 41!r}; it has 41 characters; it must have at most 40"),
+        ("timer", "tick"): ("UNITS_FROM (moxi_demo.runtime:units) has timers['tick'] key "
+                            "'needed_by', a daemon's key; a timer has none"),
+    }
+
+
+WORDS = {"title": "Relay", "purpose": "Carries the messages agents send.",
+         "needed_by": "Messages wait until it runs again."}
+
+
+def test_a_units_spec_carries_its_words_and_none_without_them(w, monkeypatch):
+    for name in ("moxi-demo-relay", "moxi-demo-snap", "moxi-demo-web"):
+        w.script(name)
+    relay = {"command": "moxi-demo-relay", **WORDS}
+    snap = {"command": "moxi-demo-snap", "every": "5m", "switch": "snapshot.enabled",
+            "title": "Snapshots", "purpose": "Takes a snapshot every five minutes."}
+    w.module(ANNOUNCES="6", DAEMONS=repr({"relay": relay, "bare": {
+                 "command": "moxi-demo-relay"}}), TIMERS=repr({"snap": snap}),
+             units_from="""
+             def units():
+                 return {"daemons": {"web": {"command": "moxi-demo-web",
+                                             "purpose": "Serves the page."}}}
+             """)
+    specs = {}
+    render = w.backend.render
+    monkeypatch.setattr(w.backend, "render",
+                        lambda spec: specs.setdefault(spec.name, spec) and render(spec))
+    w.plan()
+    words = {name: (s.title, s.purpose, s.needed_by) for name, s in specs.items()}
+    assert words == {
+        "relay": (WORDS["title"], WORDS["purpose"], WORDS["needed_by"]),
+        "bare": (None, None, None),
+        "snap": ("Snapshots", "Takes a snapshot every five minutes.", None),
+        "web": (None, "Serves the page.", None),
+    }
+    assert specs["relay"].doc == "relay"
+
+
+def test_a_units_words_change_no_text_no_digest_and_no_written_unit(w):
+    """Adding the words, or changing one, leaves every planned text and digest as it was,
+    so an applied unit is kept as written."""
+    w.script("moxi-demo-relay")
+    w.script("moxi-demo-snap")
+    relay = {"command": "moxi-demo-relay", "doc": "the relay"}
+    snap = {"command": "moxi-demo-snap", "every": "5m", "switch": "snapshot.enabled"}
+
+    def planned():
+        return {key: (c.action, c.paths, c.texts, c.digest) for key, c in w.plan().items()}
+
+    w.module(DAEMONS=repr({"relay": relay}), TIMERS=repr({"snap": snap}))
+    w.apply(list(w.plan().values()))
+    before = planned()
+    assert before[("relay", "daemon")][0] == "keep"
+    daemon_digest = units.digest(units.declarations("demo").daemons["relay"])
+    written = {path: path.read_bytes() for path in sorted(w.root.iterdir())}
+    record = {key: _written.read("demo", key[0]) for key in before}
+    for purpose, needed_by in (
+        (WORDS["purpose"], WORDS["needed_by"]),
+        ("Carries every message.", "Delivery pauses until it runs again."),
+    ):
+        described_relay = {**relay, **WORDS, "purpose": purpose, "needed_by": needed_by}
+        sys.modules.pop("moxi_demo.module", None)
+        w.module(ANNOUNCES="6", DAEMONS=repr({"relay": described_relay}),
+                 TIMERS=repr({"snap": {**snap, "title": "Snapshots", "purpose": purpose}}))
+        entry = units.declarations("demo").daemons["relay"]
+        assert entry["needed_by"] == needed_by
+        assert units.digest(entry) == daemon_digest
+        assert planned() == before
+        w.apply(list(w.plan().values()))
+        assert {path: path.read_bytes() for path in sorted(w.root.iterdir())} == written
+        assert {key: _written.read("demo", key[0]) for key in before} == record
+    assert _declare.digest({**snap, "title": "Snapshots", "purpose": "x"}) == \
+        _declare.digest(snap)
+
+
 def test_switched_daemons_names_a_daemon_by_its_switch_or_its_login_key(w):
     w.module(ANNOUNCES="2", DAEMONS=(
         "{'relay': {'command': 'moxi-demo-relay', 'switch': 'relay.enabled'}, "

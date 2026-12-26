@@ -786,16 +786,15 @@ def test_a_huge_question_is_cut_and_its_record_with_it(kit):
 
 # -- the strip ---------------------------------------------------------------------------
 
-def _closed_rounds(kit, count: int) -> list[str]:
-    """`count` closed rounds, each with one act a minute after the last, its log last
-    written at that act. Returns their names, oldest first."""
+def _closed_rounds(kit, stamps_s: list[int]) -> list[str]:
+    """One closed round per stamp, its act and log modification at that time.
+    Returns their names in the order of `stamps_s`."""
     names = []
-    for k in range(count):
+    for k, at_s in enumerate(stamps_s):
         name = f"kestrel/old-{k:02d}"
         opening.open_round(name, description="a placeholder round", by="planner",
                            flow="fix")
         round_dir = kit / f"old-{k:02d}"
-        at_s = 4_000_000_000 + 60 * k
         at = log.stamp(at_s)
         append(round_dir, "stage.declared", at=at, id="B1", repo="kestrel",
                branch="branch-b1", after=[])
@@ -806,18 +805,33 @@ def _closed_rounds(kit, count: int) -> list[str]:
     return names
 
 
-def test_the_strip_reads_a_closed_round_only_while_it_can_hold_an_act(kit, monkeypatch,
-                                                                       capsys):
-    names = _closed_rounds(kit, 13)
+@pytest.mark.parametrize(("recent_count", "read_count"), [(7, 10), (13, 13)],
+                         ids=["strip-needs-older-rounds", "feed-needs-more-than-strip"])
+def test_the_strip_reads_a_closed_round_only_while_it_can_hold_an_act(
+        kit, monkeypatch, capsys, recent_count, read_count):
+    # Place the closed logs on both sides of the board's day and after the open round.
+    now_s = int(time.time()) + 3 * board.DAY_S
+    older = [now_s - 2 * board.DAY_S + 60 * k for k in range(16 - recent_count)]
+    recent = [now_s - board.DAY_S // 2 + 60 * k for k in range(recent_count)]
+    names = _closed_rounds(kit, older + recent)
     capsys.readouterr()
+    stamp = log.stamp
+    monkeypatch.setattr(log, "stamp",
+                        lambda when_s=None: stamp(now_s if when_s is None else when_s))
     shown = []
     real = showing.show
     monkeypatch.setattr(showing, "show",
                         lambda name, **kwargs: shown.append(name) or real(name, **kwargs))
-    board_ = ph.Board(clock=Clock())
+    clock = Clock()
+    board_ = ph.Board(clock=clock)
     value = board_.current()
-    read_closed = [name for name in shown if name.startswith("kestrel/old-")]
-    assert read_closed == names[::-1][:board.STRIP_SIZE]
+    clock.now_s += ph.GIT_PASS_S
+    again = board_.current()
+    assert board_.gathers == 2
+    assert [name for name in shown if name in names] == names[::-1][:read_count]
+    assert [act["round"] for act in value["acts"] if act["round"] in names] == (
+        names[::-1][:recent_count])
+    assert again["acts"] == value["acts"]
     every = [ph._make(name, board_.token.settings, board_.token.on_closed(),
                       read=board_.held.reading.get(name, {})) for name in board_.rows]
     every += [ph._make(name, board_.token.settings, board_.token.on_closed(), read={})

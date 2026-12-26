@@ -217,10 +217,16 @@ def test_a_stamp_no_live_session_names_is_refused_too(rig):
 
 
 def test_the_operators_lane_is_refused_inside_a_session(rig, world):
+    """Inside a session whose claim holder answers for this process, the operator's
+    stamp doesn't count: the send goes out as the agent and says so. With no claim
+    socket, the stamp inside a session is refused."""
     s = world.real("planner")
-    code, out = rig.cli(["send", "--posture", "none", "nobody", "hi"],
+    code, out = rig.cli(["send", "--posture", "none", "--new-name", "nobody", "hi"],
                         env={**as_claim(s), "MOXI_COMMS_OPERATOR": rig.prov.operator_user_id})
-    assert code == 3 and "operator's lane is its own terminal" in out
+    assert code == 0, out
+    assert (f"Sent as {PLANNER}: this shell is inside {PLANNER}'s session, so the "
+            "operator's stamp in it doesn't count.") in out.splitlines()
+    assert last(rig).author_id == PLANNER
     code, out = rig.cli(["send", "--posture", "none", "nobody", "hi"],
                         env={"MOXI_COMMS_OPERATOR": rig.prov.operator_user_id})
     assert code == 3 and "inside an agent's session" in out

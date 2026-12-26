@@ -235,6 +235,16 @@ _JS_MOUNT_KIT = """async () => {
   }
   wrap.append(sw);
 
+  // On/off switches: off, on, and on in the danger tone.
+  for (const [id, attrs] of [["kit-toggle", {}], ["kit-toggle-on", {on: ""}],
+                             ["kit-toggle-danger", {on: "", tone: "danger"}]]) {
+    const toggle = document.createElement("moxi-ui-toggle");
+    toggle.id = id;
+    toggle.setAttribute("label", id);
+    for (const [name, value] of Object.entries(attrs)) toggle.setAttribute(name, value);
+    wrap.append(toggle);
+  }
+
   // Strip of three tabs, the second selected.
   const tabs = document.createElement("moxi-ui-tabs");
   tabs.id = "kit-tabs";
@@ -434,6 +444,11 @@ def test_shell_and_kit_elements_borders(ui_page, theme, mode, colour_set):
                       label=f"switch chosen {tag}")
         _assert_edges(ui_page.locator("#kit-switch moxi-ui-segment[value=b]"),
                       _all_sides("rgba(0, 0, 0, 0)"), label=f"switch unchosen {tag}")
+
+        # On/off switch (<moxi-ui-toggle>): off, on, and on in the danger tone.
+        _assert_edges(ui_page.locator("#kit-toggle"), _all_sides("text-dim"), label=f"toggle {tag}")
+        _assert_edges(ui_page.locator("#kit-toggle-on"), _all_sides("text"), label=f"toggle on {tag}")
+        _assert_edges(ui_page.locator("#kit-toggle-danger"), _all_sides("danger"), label=f"toggle danger {tag}")
 
         # Tabs (<moxi-ui-tabs>, three tabs with the second selected).
         tabs = ui_page.locator("#kit-tabs")
@@ -842,8 +857,8 @@ def test_settings_and_phones_borders(ui_page, theme, mode, colour_set):
                       label=f"settings .fld {tag}")
         _assert_edges(settings.locator(".pick select.fld"), _all_sides("border-strong"),
                       label=f"settings .pick select.fld {tag}")
-        _assert_edges(settings.locator("button.sw[data-control='plain.three']"), _all_sides("text-dim"),
-                      label=f"settings .sw {tag}")
+        _assert_edges(settings.locator("moxi-ui-toggle[data-control='plain.three']"), _all_sides("text-dim"),
+                      label=f"settings moxi-ui-toggle {tag}")
         _assert_edges(settings.locator(".tok").first, _all_sides("border-strong"),
                       label=f"settings .tok {tag}")
         _assert_edges(settings.locator(".set[data-key='long.text'] .wide"), _all_sides("border"),
@@ -881,7 +896,7 @@ def test_settings_and_phones_borders(ui_page, theme, mode, colour_set):
     settings.locator(".set[data-key='long.text'] [data-act=edit]").click()
     expect(settings.locator(".set[data-key='long.text'] textarea.fld")).to_be_visible()
     settings.locator("input[data-control='plain.one']").fill("updated")
-    settings.locator("button.sw[data-control='plain.three']").click()
+    settings.locator("moxi-ui-toggle[data-control='plain.three']").click()
     for width in WIDTHS:
         _set_view(ui_page, theme, mode, width)
         tag = f"{colour_set}@{width}"

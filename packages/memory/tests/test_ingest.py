@@ -13,7 +13,7 @@ from moxi_dev.testing import PROC_WAIT_S, wait_for
 from moxi_secrets import REDACT_VERSION
 from moxi_sessions import api
 
-from moxi_memory import index, ingest, links, rows, start, state, table
+from moxi_memory import index, ingest, links, old_sessions, rows, start, state, table
 
 
 T = api.testing
@@ -330,6 +330,7 @@ def test_a_held_writer_lock_makes_a_child_exit_at_once():
     from moxi import files
 
     claude().write()
+    old_sessions.settle(from_setup=True)
     with files.lock(index.writer_lock_path(), timeout_s=0):
         began = time.monotonic()
         done = subprocess.run([str(moxi.paths.script(start.SCRIPT)), "--walk"],
@@ -916,6 +917,7 @@ def test_the_real_child_ingests_detached():
     t = claude()
     t.user("detached child text")
     t.write()
+    old_sessions.settle(from_setup=True)
     start.start_walk()
     wait_for(lambda: index.current() is not None and "detached child text" in texts(),
              timeout=30)

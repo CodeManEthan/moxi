@@ -113,6 +113,9 @@ export interface LaunchRow {
   /** Its run as `moxi launcher log` reads it: `running`, `ended`, `gone` (its process went
    * with no end written) or `-` (not known yet); null when it could not be read. */
   run?: string | null;
+  /** The title the user gave its session; null for none, absent from a launcher that sends
+   * none. */
+  title?: string | null;
 }
 
 /** The value of `/api/launches` and of the topic `launches`. */

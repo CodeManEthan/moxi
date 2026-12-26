@@ -30,7 +30,8 @@ again:
 
     parts = start_parts(PreviewRequest("claude", cwd, settings={"model": m}, env=env))
     cost = start_cost(parts, off=("notes",))
-    cost.as_dict()                   # plain JSON: rows, total, room, later, unlisted
+    cost.as_dict()                   # plain JSON: rows, total, room, later, unlisted,
+                                     # own_files
 
 `start_parts` asks every package at once, each in a daemon thread (its import included),
 and waits `wait_s` for all together. It reads the start list from turns' config of the
@@ -47,6 +48,10 @@ loaded at the start is in the total; what comes later (a tool's definitions wher
 agent searches its tools) stands beside it. The texts stay inside turns: neither the
 answer nor the `repr` of a request, a part or the parts holds one.
 
+`start_parts` also finds the instruction files of the person's own the tool reads at its
+start (`own_files.find_own_files`), on a daemon thread beside the previews, under the same
+wait; the count keeps them as `own_files`, outside its rows, its total and its room.
+
 Tools count by the agent's tool: on `codex` the names count and the definitions come
 later; on `opencode` and `pi` the definitions count in place of the names and nothing
 comes later; on `claude` as on `codex` while Claude Code's tool search is on and as on
@@ -58,6 +63,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import sys
 import threading
 import time
@@ -65,6 +71,10 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .own_files import OwnFiles
 
 #: The entry-point group.
 GROUP = "moxi.turns.start_previews"
@@ -181,6 +191,9 @@ class StartParts:
     sizes: Mapping[str, object]
     #: Claude Code's tool search for a `claude` launch, None for any other.
     tool_search: str | None
+    #: The instruction files of the person's own the tool reads at the start
+    #: (`own_files.find_own_files`), sizes and paths alone.
+    own_files: OwnFiles
 
     def __repr__(self) -> str:
         known = sorted(name for name, a in self.answers.items() if a.reason is None)
@@ -248,7 +261,9 @@ class StartCost:
     `later_tokens` are what comes after the start, in sum. `unlisted` names the modules
     with start-list text that are not on the start list: they have no row and are off for
     every agent. `reached` is false for a launch no start text reaches: its start-list
-    rows count nothing."""
+    rows count nothing. `own_files` is the instruction files of the person's own the
+    tool reads at the start (`OwnFiles`): outside the rows, the total, the room and
+    `at_least`, and the same whatever `off` and `reached` say."""
 
     harness: str
     rows: tuple[StartCostRow, ...]
@@ -261,6 +276,7 @@ class StartCost:
     later_tokens: int
     unlisted: tuple[str, ...]
     reached: bool
+    own_files: OwnFiles
 
     def as_dict(self) -> dict[str, object]:
         """The count as plain JSON: sizes, names and short notes, never a text."""
@@ -270,7 +286,7 @@ class StartCost:
             "at_least": self.at_least, "room_chars": self.room_chars,
             "used_chars": self.used_chars, "later_chars": self.later_chars,
             "later_tokens": self.later_tokens, "unlisted": list(self.unlisted),
-            "reached": self.reached,
+            "reached": self.reached, "own_files": self.own_files.as_dict(),
         }
 
 
@@ -298,9 +314,11 @@ def start_parts(request: PreviewRequest, *, wait_s: float = WAIT_S) -> StartPart
                         f"{type(request).__name__}")
     from moxi import modules
 
-    from . import listeners, start_sizes
+    from . import listeners, own_files, start_sizes
 
     deadline = time.monotonic() + max(0.0, wait_s)
+    reads = _SettingsReads()
+    own = own_files._started(request, deadline, reads)
     answers, asked = _ask(modules.extensions(GROUP), request)
     order, limit = _start_settings(request.env)
     registry = listeners.load(order=listeners.default_order() if order is None else order,
@@ -318,16 +336,17 @@ def start_parts(request: PreviewRequest, *, wait_s: float = WAIT_S) -> StartPart
             except (OSError, UnicodeError):
                 files[e.entry] = None
     sizes = start_sizes.read(request.harness, request.env)
-    tool_search = (claude_tool_search(request.env, request.cwd, request.settings)
+    tool_search = (_tool_search(request.env, request.cwd, request.settings, reads)
                    if request.harness == "claude" else None)
     answers.update(_collected(asked, deadline, wait_s))
+    found_own = own_files._collected(own, deadline, wait_s)
     on_list = set(registry.start_order())
     unlisted = set(the_plan.off_list) | {
         name for name, answer in answers.items()
         if name not in on_list and any(_start_list_text(p) for p in answer.parts)}
     return StartParts(request.harness, request.cwd, room, listed, tuple(sorted(unlisted)),
                       MappingProxyType(answers), MappingProxyType(files),
-                      MappingProxyType(sizes), tool_search)
+                      MappingProxyType(sizes), tool_search, found_own)
 
 
 def _start_settings(env: Mapping[str, str]) -> tuple[tuple[str, ...] | None, int]:
@@ -504,7 +523,7 @@ def start_cost(parts: StartParts, *, off: Iterable[str] = (),
     later = sum(row.later_chars for row in rows)
     return StartCost(parts.harness, tuple(rows), total, rounded_tokens(total),
                      any(not row.is_known for row in rows), parts.room_chars, used, later,
-                     rounded_tokens(later), parts.unlisted, reached)
+                     rounded_tokens(later), parts.unlisted, reached, parts.own_files)
 
 
 def _listing(parts: StartParts, entry: _Listed) -> _Listing:
@@ -667,12 +686,18 @@ def claude_tool_search(env: Mapping[str, str], cwd: str,
     is neither `true` nor `false`; `ANTHROPIC_BASE_URL` or a variable that sends Claude
     Code to another provider is set; or the model is a haiku, or not a Claude model.
     Otherwise on; no model named is no reason for unknown. Writes nothing."""
+    return _tool_search(env, cwd, settings, _SettingsReads())
+
+
+def _tool_search(env: Mapping[str, str], cwd: str, settings: Mapping[str, object] | None,
+                 reads: _SettingsReads) -> str:
+    """`claude_tool_search`, its settings files read through `reads`."""
     found: dict[str, set[str]] = {}
     for name in _SEARCH_ENVS:
         if name in env:
             found.setdefault(name, set()).add(str(env[name]))
     for path in _settings_files(env, cwd):
-        part = _settings_env(path)
+        part = _env_part(reads.data(path))
         if part is False:
             return TOOL_SEARCH_UNKNOWN
         for name in _SEARCH_ENVS:
@@ -703,38 +728,48 @@ def claude_tool_search(env: Mapping[str, str], cwd: str,
     return TOOL_SEARCH_ON
 
 
-def _settings_files(env: Mapping[str, str], cwd: str) -> list[Path]:
-    """Claude Code's settings files for a launch in `cwd`: the managed one, the person's,
-    the project's and the project's local one. The managed one's paths are those
-    `acp.grok.MANAGED` names, and `ClaudeCode/managed-settings.json` under `%ProgramFiles%`
-    on Windows."""
+def _settings_places(env: Mapping[str, str], cwd: str) -> dict[str, Path]:
+    """Claude Code's settings files for a launch in `cwd`, by source: `managed`, `user`
+    (the person's), `project` and `local` (the project's local one), each only where a
+    path can be given. The managed one's paths are those `acp.grok.MANAGED` names, and
+    `ClaudeCode/managed-settings.json` under `%ProgramFiles%` on Windows."""
     from moxi.paths import claude_home
 
     from .acp.grok import MANAGED
 
-    out: list[Path] = []
+    out: dict[str, Path] = {}
     if sys.platform == "win32":
         program_files = env.get("ProgramFiles") or env.get("PROGRAMFILES")
         if program_files:
-            out.append(Path(program_files, *WINDOWS_MANAGED))
+            out["managed"] = Path(program_files, *WINDOWS_MANAGED)
     elif sys.platform in MANAGED:
-        out.append(Path(MANAGED[sys.platform]))
+        out["managed"] = Path(MANAGED[sys.platform])
     try:
-        out.append(claude_home(env) / "settings.json")
+        out["user"] = claude_home(env) / "settings.json"
     except LookupError:
         pass
     if cwd:
         project = Path(os.path.abspath(cwd)) / ".claude"
-        out += [project / "settings.json", project / "settings.local.json"]
+        out["project"] = project / "settings.json"
+        out["local"] = project / "settings.local.json"
     return out
 
 
-def _settings_env(path: Path) -> Mapping[str, str] | None | bool:
-    """The `env` part of a settings file: None when the file is not there or has none,
-    False when it is there and cannot be read."""
+def _settings_files(env: Mapping[str, str], cwd: str) -> list[Path]:
+    """Claude Code's settings files for a launch in `cwd`, in `_settings_places`' order:
+    the managed one, the person's, the project's and the project's local one."""
+    return list(_settings_places(env, cwd).values())
+
+
+def _settings_data(path: Path) -> Mapping[str, object] | None | bool:
+    """A settings file's object: None when the file is not there, False when it is there
+    and cannot be read as a JSON object (a folder, a pipe or a device among them: only a
+    regular file is opened)."""
     try:
         if not os.path.lexists(path):
             return None
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return False
         with open(path, "rb") as fh:
             data = fh.read(SETTINGS_MAX_BYTES + 1)
         if len(data) > SETTINGS_MAX_BYTES:
@@ -742,9 +777,44 @@ def _settings_env(path: Path) -> Mapping[str, str] | None | bool:
         found = json.loads(data.decode("utf-8"))
     except (OSError, ValueError, RecursionError):
         return False
-    if not isinstance(found, dict):
+    return found if isinstance(found, dict) else False
+
+
+class _SettingsReads:
+    """Each settings file read once for every use in one count, whichever thread asks
+    first; a second ask waits for the first and shares its answer."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._locks: dict[str, threading.Lock] = {}
+        self._done: dict[str, Mapping[str, object] | None | bool] = {}
+
+    def data(self, path: Path) -> Mapping[str, object] | None | bool:
+        """`_settings_data` of `path`, read at most once."""
+        key = str(path)
+        with self._lock:
+            one = self._locks.setdefault(key, threading.Lock())
+        with one:
+            if key not in self._done:
+                self._done[key] = _settings_data(path)
+            return self._done[key]
+
+
+def _settings_env(path: Path) -> Mapping[str, str] | None | bool:
+    """The `env` part of a settings file: None when the file is not there or has none,
+    False when it is there and cannot be read."""
+    return _env_part(_settings_data(path))
+
+
+def _env_part(data: object) -> Mapping[str, str] | None | bool:
+    """The `env` part of a settings file's object (`_settings_data`): None when there is
+    no file or no part, False when the file cannot be read or the part is no object or
+    gives a tool search variable a value that is no scalar."""
+    if data is None:
+        return None
+    if not isinstance(data, dict):
         return False
-    part = found.get("env")
+    part = data.get("env")
     if part is None:
         return None
     if not isinstance(part, dict):
