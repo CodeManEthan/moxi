@@ -33,6 +33,10 @@ def _parser() -> argparse.ArgumentParser:
                      help="new <module>: start a new package under packages/")
     verbs.add_parser("precheck", add_help=False,
                      help="show, run or describe stateless pre-check parts")
+    verbs.add_parser("settle-changelogs", add_help=False,
+                     help="settle-changelogs --target REV --tip REV: in a merge not "
+                          "committed yet, keep a build's CHANGELOG lines under "
+                          "## Unreleased where the target has released")
     verbs.add_parser("shots", add_help=False,
                      help="shots --since REV --out DIR [...]: screenshot the pages a change "
                           "touches and write their index.json")
@@ -60,6 +64,9 @@ def main(argv: list[str] | None = None) -> int:
     if verb == "precheck":
         from moxi_dev import precheck
         return precheck.main(args[1:])
+    if verb == "settle-changelogs":
+        from moxi_dev import settle_changelogs
+        return settle_changelogs.main(args[1:])
     if verb == "shots":
         from moxi_dev import shots
         return shots.main(args[1:])
