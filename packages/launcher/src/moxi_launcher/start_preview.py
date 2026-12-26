@@ -25,11 +25,12 @@ with none:
   (`listen_codex.held_text`). The session id isn't known before the launch, so it is
   `NO_SESSION_ID`, of a UUID's length: a tool whose ids have another length gets a text
   that differs by those few characters;
-- **the handoff lines** (`listen_handoff`'s `_lines`), for a launch that isn't headless, a
-  fork or a relaunch (`RELAUNCH_ENV` in the request's environment). The key is the
-  launch's (`handoffs.key_of_row`, a bad key not logged again), the folder its handoff
-  folder (`handoffs.handoff_dir`, made nowhere and logged nowhere), and the launch log is
-  read read-only, at most `LOG_WAIT_S` for its lock. The handoff the launch is given
+- **the handoff lines** (`listen_handoff`'s `_lines`), where start-list text reaches a
+  launch that isn't headless, a fork or a relaunch (`RELAUNCH_ENV` in the request's
+  environment). The key is the launch's (`handoffs.key_of_row`, a bad key not logged
+  again), the folder its handoff folder (`handoffs.handoff_dir`, made nowhere and logged
+  nowhere), and the launch log is read read-only, at most `LOG_WAIT_S` for its lock.
+  The handoff the launch is given
   counts as picked, as it does once its row is written. No handoff folder, or a notes
   that can't be read: no lines, as at a start. No launch log, or one from before
   handoffs were recorded: nothing was picked. A log locked past the wait, broken or
@@ -85,7 +86,7 @@ class LaunchStart:
     """What the launcher composed for one launch's start, as `api.preview` gives it on the
     composition: the seat text (`seat_text`, kept out of the `repr`), the launch's comms
     name and scope, its project key, its preset's kind and name, its start posture, the
-    mode its composer built and whether it is a fork."""
+    mode its composer built, whether it is a fork and whether start-list text reaches it."""
 
     seat_text: str = field(repr=False)
     identity: str | None
@@ -96,11 +97,14 @@ class LaunchStart:
     posture: str
     composed_mode: str
     is_fork: bool
+    start_list_reached: bool = field(repr=False)
 
 
 def launch_start(composition, resolved, *, is_fork: bool) -> LaunchStart:
-    """The `LaunchStart` of `composition`, composed from `resolved` (`presets.Resolved`).
-    Reads nothing new."""
+    """The `LaunchStart` of `composition`, using `resolved` (`presets.Resolved`) and
+    `start_text.reached`."""
+    from . import start_text
+
     run_file = composition.instructions_file or composition.prompt_file
     return LaunchStart(
         seat_text=run_file.text if run_file is not None else "",
@@ -110,7 +114,8 @@ def launch_start(composition, resolved, *, is_fork: bool) -> LaunchStart:
         preset_kind=getattr(resolved, "preset_kind", None),
         preset_name=getattr(resolved, "preset_name", None),
         posture=str(getattr(resolved, "posture", None) or ""),
-        composed_mode=composition.mode, is_fork=is_fork)
+        composed_mode=composition.mode, is_fork=is_fork,
+        start_list_reached=start_text.reached(composition))
 
 
 def preview(request) -> list | None:
@@ -211,7 +216,8 @@ def _handoff_lines(start: LaunchStart, settings: Mapping[str, object], env) -> s
     """The handoff lines a start of the launch would show (`listen_handoff`), joined."""
     from . import handoffs, listen_handoff, listeners
 
-    if (settings.get(TARGET_SETTING) == "headless" or start.is_fork
+    if (not start.start_list_reached or settings.get(TARGET_SETTING) == "headless"
+            or start.is_fork
             or env.get(listeners.RELAUNCH_ENV)):
         return ""
     key = handoffs.key_of_row(start, warn=False)
@@ -227,8 +233,8 @@ def _handoff_lines(start: LaunchStart, settings: Mapping[str, object], env) -> s
 
 def _log_read(env, read):
     """`read` of the launch log opened read-only, without migrating it, its lock waited
-    for at most `LOG_WAIT_S`; `read(None)` with no launch log, an empty one, or one that
-    records no handoffs. Raises `store.Busy` for a lock held past the wait,
+    for at most `LOG_WAIT_S`; `read(None)` with no launch log, an empty one, or one at
+    version 0. Raises `store.Busy` for a lock held past the wait,
     `moxi.store.StoreTooNew` for a log a newer launcher wrote, and SQLite's own error for
     a broken one."""
     import sqlite3
@@ -250,10 +256,14 @@ def _log_read(env, read):
         version = int(conn.execute("PRAGMA user_version").fetchone()[0])
         if version > len(store.STEPS):
             raise core_store.StoreTooNew(str(db), version, len(store.STEPS))
+        if version == 0:
+            return read(None)
         tables = {name for (name,) in conn.execute(
             "SELECT name FROM sqlite_schema WHERE type = 'table'")}
-        if version == 0 or not {"launches", "picks"} <= tables:
-            return read(None)
+        missing = {"launches", "picks"} - tables
+        if missing:
+            raise sqlite3.DatabaseError(
+                f"the launch log is missing required tables: {', '.join(sorted(missing))}")
         return read(conn)
     except sqlite3.OperationalError as exc:
         if store._busy(exc):

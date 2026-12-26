@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -227,7 +228,7 @@ def test_a_first_turn_file_is_no_start_text(rig):
 def launch_start(**over) -> LaunchStart:
     fields = {"seat_text": "", "identity": None, "scope": None, "project_key": None,
               "preset_kind": "seat", "preset_name": "lead", "posture": "",
-              "composed_mode": "interactive", "is_fork": False}
+              "composed_mode": "interactive", "is_fork": False, "start_list_reached": True}
     return LaunchStart(**{**fields, **over})
 
 
@@ -340,12 +341,19 @@ def test_with_no_launch_log_nothing_was_picked_and_none_is_made():
     assert not store.path().exists()
 
 
-def test_an_empty_log_from_before_handoffs_were_recorded_picked_nothing():
+@pytest.mark.parametrize("is_empty", [True, False])
+def test_an_empty_or_unversioned_log_picked_nothing(is_empty):
     path = write_handoff("lead", "2026-11-07")
-    store.path().parent.mkdir(parents=True, exist_ok=True)
-    store.path().write_bytes(b"")
+    db = store.path()
+    db.parent.mkdir(parents=True, exist_ok=True)
+    if is_empty:
+        db.touch()
+    else:
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute("CREATE TABLE earlier (entry TEXT)")
+    before = db.read_bytes()
     assert str(path) in note_text(preview_of(launch_start()), "waiting handoffs")
-    assert store.path().read_bytes() == b""
+    assert db.read_bytes() == before
 
 
 def test_an_older_log_is_read_as_it_is_and_keeps_its_version_and_bytes():
@@ -383,6 +391,27 @@ def test_a_broken_log_raises():
     store.path().write_bytes(b"not a database, " * 64)
     with pytest.raises(sqlite3.DatabaseError):
         preview_of(launch_start())
+
+
+@pytest.mark.parametrize("version", [1, len(store.STEPS)])
+@pytest.mark.parametrize("missing", ["launches", "picks"])
+def test_a_versioned_log_missing_a_required_table_has_an_unknown_count(
+        rig, real_start_count, version, missing):
+    write_handoff("lead", "2026-11-07")
+    db = store.path()
+    db.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(db)) as conn:
+        conn.executescript((TESTS / "launcher_v1.sql").read_text(encoding="utf-8"))
+        conn.execute(f"DROP TABLE {missing}")
+        conn.execute(f"PRAGMA user_version = {version}")
+    before = db.read_bytes()
+    request = launch_request(rig, "claude", target="terminal")
+    cost = api.start_count(request, api.preview(request)).cost()
+    assert cost.reached
+    [row] = [row for row in cost.rows
+             if row.name == "launcher" and row.route == "start-list"]
+    assert not row.is_known and row.reason == "its preview raised DatabaseError"
+    assert db.read_bytes() == before
 
 
 def test_a_log_locked_past_a_second_raises_busy():
@@ -482,6 +511,20 @@ def test_the_skill_placed_for_the_tool_gives_its_line(harness):
 def test_the_skill_placed_for_another_tool_gives_nothing():
     place_skill(skills_dir_of("codex"))
     assert skill_of("claude") is None
+
+
+def test_standalone_codex_counts_its_skill_with_a_broken_launch_log(
+        rig, real_start_count, monkeypatch):
+    monkeypatch.setattr(presets, "_host_installed", lambda: False)
+    place_skill(skills_dir_of("codex"))
+    write_handoff("lead", "2026-11-07")
+    store.path().parent.mkdir(parents=True, exist_ok=True)
+    store.path().write_bytes(b"not a database, " * 64)
+    request = launch_request(rig, "codex", target="terminal")
+    cost = api.start_count(request, api.preview(request)).cost()
+    assert not cost.reached
+    [row] = [row for row in cost.rows if row.name == "launcher" and row.kind == "skill"]
+    assert row.is_known and row.tokens > 0
 
 
 def test_the_placed_files_own_words_are_read():

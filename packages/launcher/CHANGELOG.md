@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The start estimate counts a placed handoff skill even if the launch log is broken
+  when no start-list text reaches the launch. If the estimate needs the log, a
+  versioned log missing a required table makes the launcher's share unknown.
 - `moxi launcher preview` prints what a launch's agent would read at its start: turns'
   count (interface 17) of every installed package's start preview, one row each, the
   total in tokens at 4 characters a token, the start text's room, what is off for this

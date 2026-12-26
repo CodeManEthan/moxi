@@ -532,6 +532,13 @@ def test_turns_preview_is_its_start_line_and_counts_only_on_the_list(launch, tur
     assert cost.rows == () and cost.unlisted == ("turns",)
 
 
+def test_preview_request_repr_omits_launch_settings():
+    settings = {"instructions": MARK}
+    request = startcost.PreviewRequest("claude", "/work", settings=settings)
+    assert request.settings == settings
+    assert repr(request) == repr(startcost.PreviewRequest("claude", "/work"))
+
+
 def test_no_text_is_in_the_answer_or_any_repr(launch, turns_env):
     start_targets.ANSWERS.update({"alpha": [f"plain {MARK}", KeptText(f"kept {MARK}")],
                                   "beta": f"{MARK} " * 3000})
