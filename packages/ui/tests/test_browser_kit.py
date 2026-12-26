@@ -92,7 +92,7 @@ def test_every_icon_of_the_set_is_drawn_beside_its_name_in_the_texts_colour(ui_c
 
 def test_an_icon_named_chevron_draws_and_a_name_the_set_lacks_draws_nothing(ui_contexts):
     page = _kit(ui_contexts, "light", DESK)
-    seen = page.evaluate("""() => ["chevron", "pin", ""].map((name) => {
+    seen = page.evaluate("""() => ["chevron", "pins", ""].map((name) => {
       const icon = document.createElement("moxi-ui-icon");
       icon.setAttribute("name", name);
       document.body.append(icon);
@@ -100,13 +100,13 @@ def test_an_icon_named_chevron_draws_and_a_name_the_set_lacks_draws_nothing(ui_c
       icon.remove();
       return out;
     })""")
-    assert seen == [{"name": "chevron", "svgs": 1, "width": 16}, {"name": "pin", "svgs": 0, "width": 0},
+    assert seen == [{"name": "chevron", "svgs": 1, "width": 16}, {"name": "pins", "svgs": 0, "width": 0},
                     {"name": "", "svgs": 0, "width": 0}], seen
 
 
 def test_an_icon_the_set_lacks_takes_no_room_in_a_flex_row_either(ui_contexts):
     page = _kit(ui_contexts, "light", DESK)
-    gaps = page.evaluate("""() => ["pin", "chevron", null].map((name) => {
+    gaps = page.evaluate("""() => ["pins", "chevron", null].map((name) => {
       const line = document.createElement("div");
       line.style.cssText = "display: flex; gap: 8px; width: max-content";
       const first = document.createElement("span");

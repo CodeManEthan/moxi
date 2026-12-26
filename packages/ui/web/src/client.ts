@@ -1460,13 +1460,26 @@ let pinsHeld: Pin[] = [];
 const pinsCallers = new Set<{ fn: (pins: Pin[]) => void }>();
 let pinsStop: (() => void) | null = null;
 let pinsPushRevision = 0;
+/** The whole value last heard, `{pins, state, aside}`, for the shell's Pinned section,
+ * which shares the one subscription with `pins`; null before the first value. */
+let pinsWholeText: string | null = null;
+let pinsWholeHeld: PinsValue | null = null;
+const pinsWholeCallers = new Set<{ fn: (value: PinsValue) => void }>();
 
 /** Takes a value of `ui.pins`, or the pin act's answer, and tells each caller of `pins`
- * when its list differs from the one last heard. */
+ * when its list differs from the one last heard, and each caller of `pinsValue` when the
+ * whole value does. */
 function takePins(value: unknown): void {
   if (pinsStop === null) return;
   const list = pinsOf(value);
   if (list === null) return;
+  const whole = pinsValueOf(list, value);
+  const wholeText = same(whole);
+  if (wholeText !== pinsWholeText) {
+    pinsWholeText = wholeText;
+    pinsWholeHeld = whole;
+    for (const caller of [...pinsWholeCallers]) caller.fn(copyPinsValue(whole));
+  }
   const text = same(list);
   if (text === pinsText) return;
   pinsText = text;
@@ -1490,22 +1503,63 @@ export function pins(fn: (pins: Pin[]) => void): () => void {
   if (typeof fn !== "function") throw new TypeError("pins takes a function");
   const caller = { fn };
   pinsCallers.add(caller);
-  if (pinsStop === null) {
-    // Held before the subscription opens, so a value it gives at once is taken.
-    pinsStop = () => {};
-    pinsStop = subscribe("ui", "pins", (value) => {
-      pinsPushRevision += 1;
-      takePins(value);
-    });
-  } else if (pinsText !== null) {
-    fn(pinsHeld.map((item) => ({ ...item })));
-  }
+  if (pinsStop === null) openPins();
+  else if (pinsText !== null) fn(pinsHeld.map((item) => ({ ...item })));
   return () => {
-    if (!pinsCallers.delete(caller) || pinsCallers.size > 0 || pinsStop === null) return;
-    pinsStop();
-    pinsStop = null;
-    pinsText = null;
-    pinsHeld = [];
+    if (pinsCallers.delete(caller)) closePins();
+  };
+}
+
+/** The shell's pins with the file's state, `{pins, state, aside}`, as `/m/ui/api/pins`
+ * gives them. */
+interface PinsValue {
+  pins: Pin[];
+  state: "ok" | "unreadable" | "aside" | "unavailable";
+  aside: string | null;
+}
+
+function pinsValueOf(list: Pin[], value: unknown): PinsValue {
+  const record = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+  const state = record.state === "unreadable" || record.state === "aside" || record.state === "unavailable"
+    ? record.state : "ok";
+  return { pins: list, state, aside: typeof record.aside === "string" ? record.aside : null };
+}
+
+function copyPinsValue(value: PinsValue): PinsValue {
+  return { ...value, pins: value.pins.map((item) => ({ ...item })) };
+}
+
+/** Opens the tab's one subscription to `ui.pins`. */
+function openPins(): void {
+  // Held before the subscription opens, so a value it gives at once is taken.
+  pinsStop = () => {};
+  pinsStop = subscribe("ui", "pins", (value) => {
+    pinsPushRevision += 1;
+    takePins(value);
+  });
+}
+
+/** Ends the subscription once no caller of `pins` or `pinsValue` listens. */
+function closePins(): void {
+  if (pinsCallers.size > 0 || pinsWholeCallers.size > 0 || pinsStop === null) return;
+  pinsStop();
+  pinsStop = null;
+  pinsText = null;
+  pinsHeld = [];
+  pinsWholeText = null;
+  pinsWholeHeld = null;
+}
+
+/** As `pins`, with the whole value: calls `fn` with `{pins, state, aside}` now, when the
+ * tab has heard it, and at every change, on the subscription `pins` shares. For the
+ * shell's Pinned section. */
+function pinsValue(fn: (value: PinsValue) => void): () => void {
+  const caller = { fn };
+  pinsWholeCallers.add(caller);
+  if (pinsStop === null) openPins();
+  else if (pinsWholeHeld !== null) fn(copyPinsValue(pinsWholeHeld));
+  return () => {
+    if (pinsWholeCallers.delete(caller)) closePins();
   };
 }
 
@@ -1541,6 +1595,19 @@ export async function unpin(kind: string, key: string): Promise<PinAnswer> {
   wordArgument("unpin", "kind", kind);
   wordArgument("unpin", "key", key);
   return await pinAct({ act: "remove", kind, key });
+}
+
+/** Moves the pin of `kind` and `key` before the pin `before` names, or to the end for
+ * null. When either is gone nothing changes. Resolves as `pin` does, and the list takes
+ * the act's answer only if no push came in while it was out. For the shell's Pinned
+ * section. */
+async function movePin(kind: string, key: string, before: { kind: string; key: string } | null): Promise<PinAnswer> {
+  const body: Record<string, string> = { act: "move", kind, key };
+  if (before !== null) {
+    body.before_kind = before.kind;
+    body.before_key = before.key;
+  }
+  return await pinAct(body);
 }
 
 // --- start ------------------------------------------------------------------------------
@@ -1610,6 +1677,13 @@ if (document.getElementById("moxi-shell") !== null) {
     })),
     known: (module) => row(module) !== undefined,
     blocks: () => panelBlocks(view.modules),
+    pinKinds: () => pinKinds(view.modules),
+    pinsValue,
+    pin,
+    unpin,
+    move: movePin,
+    toast,
+    clock: (dueMs) => new WaitClock(dueMs),
     onModules: (fn) => watchers.add(fn),
     onSession: (fn) => {
       sessionWatchers.add(fn);

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- While a module announces a kind of pin, Home's left side opens with a Pinned section at
+  its top: each pin's row drawn by its kind's block (`moxi-pin-state`), `Pin` and a finder
+  that asks each kind what fits the text typed (`moxi-pin-options`), `Remove`, Alt+Up and
+  Alt+Down or a drag to put the pins in another order, 12 rows before `Show all`, a line
+  for a pins file that can't be read, and an item per pin on the closed side's strip with
+  its state and count. The section hears `ui.pins` on the tab's one subscription; the
+  phone reads the pins and changes none. The icon set gains `pin`. No shipped module
+  announces a kind, so every page looks as it did.
 - Pinning accepts long names and shortens their stored labels. The shell refuses invalid
   UTF-8 pin text, the control keeps newer updates over delayed act replies, and uncertain
   replies ask you to check the pin before retrying.

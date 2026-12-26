@@ -229,8 +229,112 @@ refusal shows its words. A press on the control does not reach the row around it
 installed module announces its kind, unless it carries `own`: then the page that placed it
 shows that kind's pins itself.
 
+### What a kind's block draws and sends
+
+The shell places the block that declares `pin_kind` in two ways, and hears it through two
+events, both bubbling and composed. Every field is optional, and one of the wrong type
+reads as none.
+
+With `key` set, the block draws one pin's row in its own shadow root: its mark, its name,
+a harness chip where it has one, and one fact. It sends `moxi-pin-state` whenever these
+change:
+
+```js
+this.dispatchEvent(new CustomEvent("moxi-pin-state", { bubbles: true, composed: true, detail: {
+  label: "moxi/acp",                       // the thing's name now
+  mark: "yours",                           // one of <moxi-ui-mark>'s states, or ""
+  count: 2, waits: true,                   // a whole number, and whether it waits on the person
+  words: "2 questions waiting on you",     // what the strip's label adds
+  gone: false,                             // true when the module can't find the thing
+} }));
+```
+
+With `find` set and no `key`, it draws nothing and answers with `moxi-pin-options`. `find`
+holds the text typed so far, empty at first. A module whose list is short sends it once;
+one with a long list may read again when `find` changes. `error` is a line shown in place
+of the items:
+
+```js
+this.dispatchEvent(new CustomEvent("moxi-pin-options", { bubbles: true, composed: true, detail: {
+  items: [{ key: "acp", label: "moxi/acp", words: "2 questions waiting", mark: "yours", harness: "claude" }],
+  error: "",
+} }));
+```
+
+The rows of one module share one read of its list: one read for all its pins, never one
+each. The shell reads nothing per pin.
+
+### The Pinned section
+
+While an installed module announces a kind, Home's left side is there, even with no other
+section, and the Pinned section stands above every left section. It starts when the left
+side is first drawn, so not on another page and not at 720 px and under. From then on it
+keeps its rows placed while the side is a strip, so they keep reporting. Opening Home adds
+no request of its own: the pins come on the page's push stream, as the topic `ui.pins`,
+once for the section and every control of the tab. With no kind announced nothing of it is
+drawn and nothing is asked for.
+
+Its heading holds the `pin` glyph, `Pinned`, the number of pins drawn, `Pin` (named `Pin
+something`) and a button that folds the section. The fold is kept in this browser under the
+`localStorage` item `moxi-ui-pinned`.
+
+Each pin is a row: the kind's block, placed once with the pin's `key` and kept while the
+pin is there, and `Remove`, named `Unpin <name>`. `Remove` shows on hover and on focus in
+the row, always on a device without hover, and is always in the tab order; its room is
+kept, so a long name wraps the same either way. Until the block has reported, when it
+could not be placed, and when it reports `gone`, the stored label stands in its place,
+dim, with `not found` for `gone`. A pin of a kind no installed module announces is not
+drawn and not counted, and stays in the file. A row that joins after the section first
+heard the pins says `New` for six seconds. After `Remove` the focus goes to the next row's
+`Remove`, else the one before, else `Pin`.
+
+Past 12 pins the first 12 show, with `Show all <n>` under them, then `Show 12`. The rows
+past 12 are placed too, so their counts reach the strip. With no pin the section says
+`Nothing pinned yet. Pin a work session or a round to keep it here.`, naming the kinds
+announced. Before the first value nothing shows under the heading, then `Reading…` after
+400 ms. A pins file that can't be read says so in one line under the heading.
+
+### The finder
+
+`Pin` opens a finder 340 px wide, at most the window's width: a field, named `Find
+something to pin`, which takes the focus, then one group per kind, headed by its glyph and
+its block's `title`, then `Enter pins, Esc closes.` On opening it places each kind's block
+once, hidden, with `find` empty, and sets `find` again 200 ms after typing stops; on closing
+it removes them. The shell filters what each kind sent as well: every word typed must be in
+an item's label, words or key, whatever the case. At most 50 lines show per kind, then
+`<n> more. Type to narrow.` A thing whose key is over 300 characters is left out.
+
+The field and the list follow the combobox pattern. Up and Down walk every option and wrap;
+the first is chosen until they do. Enter or a click pins it, with the toast `Pinned
+<label>.` and `Undo`, and closes the finder. A thing pinned already says `Pinned`, and Enter
+on it does nothing. Escape closes the finder alone, and the focus goes back to `Pin`.
+
+### The order
+
+With the focus anywhere in a row, Alt+Up and Alt+Down move it by one place among the rows
+drawn; at either end nothing happens. The focus stays on what held it, and the page says
+`<name>, 2 of 6` to a screen reader. With a mouse or a pen a row can be dragged once it has
+moved 6 px: a line shows where it lands, Escape cancels the drag and nothing else, and the
+click that ends a drag does nothing. Touch scrolls and doesn't drag. Each move is the act's
+`move`, with the pin that then follows as `before`, or none at the end, and the list takes
+the order the act answers. An act's answer never puts back an older list over a newer push.
+A refused move leaves the row where it was, and a toast says why.
+
+### The strip
+
+On the closed left side's strip, from the top: `Pinned`, whose count is the number of pins
+whose row waits on the person with a count above 0, in amber; one item per pin; then the
+left sections' items. A pin's item has its kind's glyph, its state as a plain mark at the
+glyph's foot, and its count over the glyph, amber while it waits. Its name is its kind, the
+thing's name now and the row's words: `Pinned round Login rework, 2 questions waiting on you`.
+The pins that don't fit the strip's height end in one item, `+7`, named `7 more pins`; at
+least one pin shows. A press on a pin opens the side at its row, past 12 too; one on
+`Pinned` or `+7` opens it at the section's heading.
+
 ### On the phone
 
 The phone reads the pins, through `GET /m/ui/api/pins` and the topic, and changes none:
 the act is not on the gateway, and the control draws nothing there. Each label reaches the
-phone with every path in it cut to its last folder name; a key goes as it is.
+phone with every path in it cut to its last folder name; a key goes as it is. Home's Pinned
+section shows its rows there, with no `Pin`, no finder, no `Remove`, no drag and no Alt
+keys.
