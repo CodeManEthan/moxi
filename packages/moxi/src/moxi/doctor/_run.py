@@ -1407,7 +1407,8 @@ def _call(fn: Callable[[], object], seconds: float, label: str,
           *, deadline: float | None = None) -> tuple[str, object]:
     """`fn()` in a daemon worker thread, waited on for `seconds`: `("ok", value)`,
     `("raised", exc)` or `("overran", None)`. A `deadline` bounds the wait and the
-    worker's result by the same clock as the rows it gives."""
+    worker's result by the same clock as the rows it gives, so one that overran has a
+    clock past the `deadline`, and every row it gives from then on is late."""
     box: list[tuple[str, object]] = []
     result_lock = threading.Lock()
 
@@ -1422,8 +1423,13 @@ def _call(fn: Callable[[], object], seconds: float, label: str,
 
     thread = threading.Thread(target=work, name=f"moxi-doctor {label}", daemon=True)
     thread.start()
-    wait_s = seconds if deadline is None else max(0.0, deadline - time.monotonic())
-    thread.join(wait_s)
+    if deadline is None:
+        thread.join(seconds)
+    else:
+        # A wait can end while the clock, which moves in steps of about 16 ms on Windows,
+        # still reads the deadline or just before it: wait on until it is past.
+        while thread.is_alive() and (left := deadline - time.monotonic()) >= 0:
+            thread.join(max(left, 0.001))
     with result_lock:
         if not box:
             return "overran", None
