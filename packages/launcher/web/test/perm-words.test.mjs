@@ -29,7 +29,7 @@ function valueOf(text) {
 function catalogFields(harness) {
   const rows = {};
   let row = "";
-  for (const line of readFileSync(new URL(`${harness}.toml`, CATALOG), "utf8").split("\n")) {
+  for (const line of readFileSync(new URL(`${harness}.toml`, CATALOG), "utf8").split(/\r?\n/)) {
     const head = /^\[([A-Za-z0-9_]+)\]\s*$/.exec(line);
     if (head !== null) {
       row = head[1];
