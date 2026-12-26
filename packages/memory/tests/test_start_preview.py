@@ -14,11 +14,11 @@ from types import SimpleNamespace
 
 import moxi_turns as turns
 import pytest
-from moxi import modules
+from moxi import modules, store
 from moxi.paths import Layout
 from moxi_turns import PreviewRequest, start_cost, start_parts
 
-from moxi_memory import links, listener, listing, start_preview, state, table
+from moxi_memory import links, listener, start_preview, state, table
 
 #: How turns joins a package's start texts.
 JOIN = start_preview.START_JOIN
@@ -33,6 +33,8 @@ FIVE = (("5c1f6e2a-93d0-4c55-8f1e-2b7c9d40a611", "2026-12-24T23:56:00"),
         ("c4a8e2f6-1b3d-4e5f-9a7c-2d6e8f0a1b3c", "2026-12-21T23:05:00"))
 #: A line of the most characters sessions keeps, in words a redaction leaves alone.
 LONGEST_LINE = " ".join(["word"] * 23 + ["words"])
+#: A line kept for a session.
+KEPT_LINE = "Moved the checkout form to the new layout."
 
 
 @pytest.fixture
@@ -104,6 +106,11 @@ def own_sessions(conn, count, *, identity="planner", line=None):
             assert sessions.save_description("claude", sid, line) is True
 
 
+def lines_store():
+    """Where sessions keeps the sessions' lines."""
+    return Layout("sessions").state_dir() / "descriptions.db"
+
+
 def refusing(*entries):
     """This process's environment, as a session's whose launch refuses `entries`."""
     return {**os.environ,
@@ -147,29 +154,30 @@ def test_an_agents_preview_is_its_start_with_five_two_and_no_past_sessions(
     assert joined(parts) == started(event(shop))
 
 
-def test_without_lines_and_with_them_the_preview_is_the_start_without_its_lines(
-        monkeypatch, comms, conn, shop):
-    """sessions' read of the lines can leave files beside its store, so the preview
-    leaves them out: it is the start as it is without lines, and its `most_chars` holds
-    the start with them."""
+@pytest.mark.parametrize("with_line", [5, 2], ids=["each-with-its-line", "two-of-five"])
+def test_the_preview_is_the_start_with_the_sessions_lines(comms, conn, shop, with_line):
+    from moxi_sessions import api as sessions
+
     comms("planner")
-    own_sessions(conn, 3, line="Moved the checkout form to the new layout.")
+    own_sessions(conn, 5)
+    for n, (sid, _) in enumerate(FIVE[:with_line]):
+        assert sessions.save_description("claude", sid, f"{KEPT_LINE} Part {n}.") is True
     parts = start_preview.preview(request(shop, name="planner"))
-    with_lines = started(event(shop))
-    assert "Moved the checkout form" in with_lines
-    monkeypatch.setattr(listing, "read_descriptions", lambda keys, *, timeout_s: {})
-    assert joined(parts) == started(event(shop)) != with_lines
-    assert most(parts) >= len(with_lines)
+    rows = parts[1].text.splitlines()[1:]
+    assert [row.partition(KEPT_LINE)[2] for row in rows] == [
+        f" Part {n}." if n < with_line else "" for n in range(5)]
+    assert joined(parts) == started(event(shop))
+    assert most(parts) >= len(joined(parts))
 
 
-def test_the_preview_never_asks_sessions_for_the_lines(monkeypatch, comms, conn, shop):
-    def asked(*args, **kwargs):
-        raise AssertionError("the preview read the sessions' lines")
-
+def test_lines_that_cannot_be_read_are_left_out_as_at_the_start(comms, conn, shop):
+    comms("planner")
     own_sessions(conn, 2)
-    monkeypatch.setattr(listing, "read_descriptions", asked)
-    assert start_preview.preview(request(shop, name="planner"))[1].text.startswith(
-        "your last sessions (planner):")
+    lines_store().parent.mkdir(parents=True, exist_ok=True)
+    lines_store().write_bytes(b"not a database, " * 64)
+    parts = start_preview.preview(request(shop, name="planner"))
+    assert len(parts[1].text.splitlines()) == 3
+    assert joined(parts) == started(event(shop))
 
 
 @pytest.mark.parametrize("name, scope, full", [
@@ -305,6 +313,7 @@ def test_most_chars_is_a_real_starts_text_with_five_of_the_longest_sessions(comm
     assert sessions.descriptions(keys, timeout_s=5.0) == dict.fromkeys(keys, LONGEST_LINE)
     whole = started(event(shop))
     after = start_preview.preview(request(shop, name="planner"))
+    assert joined(after) == whole
     assert before[0].most_chars == len(whole) == most(after)
     assert after[0].most_chars == len(after[0].text)
     assert all(p.most_chars >= len(p.text) for p in after)
@@ -457,6 +466,25 @@ def test_a_store_that_is_not_a_database_raises_and_turns_counts_the_row_unknown(
     assert parts.answers["memory"].reason == "its preview raised DatabaseError"
 
 
+def test_a_store_that_is_there_and_cannot_be_opened_raises(monkeypatch, conn, shop):
+    """Only a store that isn't there gives no list."""
+    def refused(path, **kwargs):
+        raise store.StoreError(f"{path} does not exist")
+
+    own_sessions(conn, 2)
+    monkeypatch.setattr(store, "connect_read_only", refused)
+    with pytest.raises(store.StoreError):
+        start_preview.preview(request(shop, name="planner"))
+    assert start_parts(request(shop, name="planner")).answers["memory"].reason == (
+        "its preview raised StoreError")
+
+
+def test_a_store_sqlite_cannot_open_raises(shop):
+    state.path().mkdir(parents=True)
+    with pytest.raises(sqlite3.OperationalError):
+        start_preview.preview(request(shop, name="planner"))
+
+
 def test_no_store_is_opened_where_no_list_can_show(monkeypatch, shop):
     unreadable_store()
     assert [p.text for p in start_preview.preview(
@@ -499,7 +527,7 @@ def test_the_modules_import_without_turns():
     assert done.stdout.strip() == "imported"
 
 
-# -- nothing changes ------------------------------------------------------------------
+# -- the stores stay as they were -----------------------------------------------------
 
 def tree(*roots):
     """Every entry under `roots`, by path: a folder, or a file's bytes."""
@@ -521,6 +549,20 @@ def home_tree():
     layout = Layout("memory")
     return tree(Path.home(), layout.state_root(), layout.config_root(),
                 layout.cache_root(), layout.data_root())
+
+
+def assert_kept(before):
+    """The folders of `home_tree` are as `before` had them, but for SQLite's own files
+    beside the two stores a preview reads: a new or a changed `-shm`, and a new, empty
+    `-wal`."""
+    after = home_tree()
+    for read in (state.path(), lines_store()):
+        shm, wal = f"{read}-shm", f"{read}-wal"
+        if shm in after:
+            before = {**before, shm: after[shm]}
+        if wal not in before and after.get(wal) == b"":
+            before = {**before, wal: b""}
+    assert after == before
 
 
 _STARTS = []
@@ -552,41 +594,87 @@ def both(req, caplog):
     return parts
 
 
-def test_a_closed_store_with_no_side_files_stays_as_it_was(conn, shop, caplog):
+def keep_as(kind, holders):
+    """Leave the two stores as `kind` says: `closed`, with nobody at them; `held` by
+    `holders`, connections whose changes aren't folded in; `left`, with such changes and
+    nobody at them, as a process that was killed leaves them; or `delete`, closed and in
+    DELETE mode."""
+    stores = [state.path(), lines_store()]
+    pending = {}
+    if kind in ("held", "left"):
+        for path in stores:
+            pending[path] = (path.read_bytes(), Path(f"{path}-wal").read_bytes())
+            assert pending[path][1]
+    if kind == "held":
+        return
+    for holder in holders:
+        holder.close()
+    for path in stores:
+        assert not os.path.exists(f"{path}-wal")
+        if kind == "left":
+            path.write_bytes(pending[path][0])
+            Path(f"{path}-wal").write_bytes(pending[path][1])
+        elif kind == "delete":
+            in_delete_mode(path)
+
+
+def in_delete_mode(path):
+    store_conn = sqlite3.connect(path)
+    try:
+        assert store_conn.execute("PRAGMA journal_mode = DELETE").fetchone()[0] == "delete"
+    finally:
+        store_conn.close()
+
+
+@pytest.mark.parametrize("kind", ["closed", "held", "left", "delete"])
+def test_both_stores_and_their_pending_changes_keep_their_bytes(comms, conn, shop, caplog,
+                                                                kind):
     from moxi_sessions import api as sessions
 
-    own_sessions(conn, 2)
-    assert sessions.save_description("claude", FIVE[0][0], "a kept line") is True
-    conn.close()
-    assert not os.path.exists(f"{state.path()}-wal")
-    before = home_tree()
-    parts = both(request(shop, name="planner"), caplog)
-    assert len(parts.answers["memory"].parts) == 2
-    assert parts.answers["notes"].reason is None
-    assert home_tree() == before
+    comms("planner")
+    assert sessions.save_description("claude", "first", KEPT_LINE) is True
+    lines_conn = sqlite3.connect(lines_store())
+    try:
+        lines_conn.execute("SELECT count(*) FROM descriptions").fetchone()
+        own_sessions(conn, 2, line=KEPT_LINE)
+        keep_as(kind, (conn, lines_conn))
+        before = home_tree()
+        parts = both(request(shop, name="planner"), caplog)
+        assert_kept(before)
+        assert parts.answers["notes"].reason is None
+        text = joined(parts.answers["memory"].parts)
+        assert text.count(KEPT_LINE) == 2
+        assert text == started(event(shop))
+    finally:
+        lines_conn.close()
 
 
-def test_a_store_another_connection_holds_open_stays_as_it_was(conn, shop, caplog):
+def test_with_no_line_ever_kept_sessions_store_is_not_made(conn, shop, caplog):
+    """sessions notes the missing store at debug level, and nothing else is logged."""
     own_sessions(conn, 2)
-    table.row(conn, "claude", FIVE[0][0])
-    assert os.path.exists(f"{state.path()}-wal")
     before = home_tree()
-    parts = both(request(shop, name="planner"), caplog)
-    assert len(parts.answers["memory"].parts) == 2
-    assert home_tree() == before
+    caplog.set_level(logging.DEBUG)
+    assert len(start_preview.preview(request(shop, name="planner"))) == 2
+    assert_kept(before)
+    assert not lines_store().exists()
+    assert {(r.name, r.levelno) for r in caplog.records} <= {
+        ("moxi.sessions", logging.DEBUG)}
 
 
 @pytest.mark.parametrize("version", [1, len(state.SCHEMA) + 1], ids=["older", "newer"])
 def test_an_older_and_a_newer_store_stay_as_they_were(shop, caplog, version):
+    from moxi_sessions import api as sessions
+
     make_store(min(version, len(state.SCHEMA)), [("own", "planner", 20.0)])
     if version > len(state.SCHEMA):
         store_conn = sqlite3.connect(state.path())
         store_conn.execute(f"PRAGMA user_version = {version}")
         store_conn.close()
+    assert sessions.save_description("claude", "own", KEPT_LINE) is True
     before = home_tree()
     parts = both(request(shop, name="planner"), caplog)
     assert len(parts.answers["memory"].parts) == (2 if version == 1 else 1)
-    assert home_tree() == before
+    assert_kept(before)
 
 
 def test_no_store_at_all_stays_none(shop, caplog):
@@ -600,7 +688,7 @@ def test_no_store_at_all_stays_none(shop, caplog):
 def test_a_snapshot_seats_env_writes_no_ledger(conn, shop, caplog):
     from moxi_memory import snapshot
 
-    own_sessions(conn, 2)
+    own_sessions(conn, 2, line=KEPT_LINE)
     conn.close()
     run_dir = snapshot.snapshots_dir() / "0123456789ab" / snapshot.RUNS_DIR / "l1"
     run_dir.mkdir(parents=True)
@@ -608,43 +696,104 @@ def test_a_snapshot_seats_env_writes_no_ledger(conn, shop, caplog):
     env = {**os.environ, "MOXI_MEMORY_SNAPSHOT": str(run_dir)}
     parts = both(request(shop, name="planner", env=env), caplog)
     assert parts.answers["memory"].reason is None
-    assert home_tree() == before
+    assert_kept(before)
     assert not snapshot.ledger_path().exists()
 
 
-@pytest.mark.parametrize("closes", [True, False], ids=["closed", "open"])
-def test_a_writer_between_the_open_and_the_look_after_gives_the_new_answer(
-        monkeypatch, conn, shop, caplog, closes):
-    """A writer comes while the store is read: the answer read then is thrown away and
-    the store read again, so the new session shows. Nothing but the writer's own change
-    is left."""
-    own_sessions(conn, 2)
-    conn.close()
-    before = home_tree()
-    real = listener.listed
-    writers = []
+def write_newest(store_conn, sid):
+    """One more session of the planner's, newer than every other."""
+    listed(store_conn, "claude", sid, identity="planner", newest=at(FIVE[0][1]) + 60)
 
-    def listed_then_written(c, *args, **kwargs):
-        answer = real(c, *args, **kwargs)
-        if not writers:
-            writer = state.connect(check_same_thread=False)
-            writers.append(writer)
-            listed(writer, "claude", FIVE[2][0], identity="planner",
-                   newest=at(FIVE[0][1]) + 60)
-            if closes:
-                writer.close()
+
+def previewed_during(monkeypatch, req, caplog, *, before_query=None, after_query=None):
+    """The list a preview gives, through turns, with a call before or after its query."""
+    real = listener.listed
+
+    def listed_meanwhile(*args, **kwargs):
+        if before_query is not None:
+            before_query()
+        answer = real(*args, **kwargs)
+        if after_query is not None:
+            after_query()
         return answer
 
-    monkeypatch.setattr(listener, "listed", listed_then_written)
+    with monkeypatch.context() as patch:
+        patch.setattr(listener, "listed", listed_meanwhile)
+        parts = both(req, caplog)
+    assert parts.answers["memory"].reason is None
+    return parts.answers["memory"].parts[1].text
+
+
+@pytest.mark.parametrize("closes", [True, False], ids=["closed", "open"])
+@pytest.mark.parametrize("moment", ["before_query", "after_query"])
+def test_a_writer_that_commits_while_the_preview_reads_changes_nothing_in_its_answer(
+        monkeypatch, conn, shop, caplog, moment, closes):
+    """The answer is whole, the one of the moment the read began, and the next has the
+    change. Nothing but the writer's own change is left."""
+    own_sessions(conn, 2, line=KEPT_LINE)
+    conn.close()
+    req = request(shop, name="planner")
+    old = start_preview.preview(req)[1].text
+    before = home_tree()
+    writers = []
+
+    def write():
+        writers.append(state.connect(check_same_thread=False))
+        write_newest(writers[0], FIVE[2][0])
+        if closes:
+            writers[0].close()
+
     try:
-        parts = both(request(shop, name="planner"), caplog)
-        text = parts.answers["memory"].parts[1].text
+        text = previewed_during(monkeypatch, req, caplog, **{moment: write})
+        new = start_preview.preview(req)[1].text
     finally:
         for writer in writers:
             writer.close()
-    assert text.splitlines()[1].startswith(f"- {FIVE[2][0]}  ")
-    assert len(text.splitlines()) == 4
-    store_files = {str(state.path()), f"{state.path()}-wal", f"{state.path()}-shm"}
+    assert text == old
+    assert new.splitlines()[1].startswith(f"- {FIVE[2][0]}  ")
+    assert new.splitlines()[2:] == old.splitlines()[1:]
+    changed = {str(state.path()), f"{state.path()}-wal", f"{state.path()}-shm",
+               f"{lines_store()}-shm"}
     after = home_tree()
-    assert {k: v for k, v in after.items() if k not in store_files} == {
-        k: v for k, v in before.items() if k not in store_files}
+    assert {k: v for k, v in after.items() if k not in changed} == {
+        k: v for k, v in before.items() if k not in changed}
+
+
+def test_a_writer_in_delete_mode_commits_once_the_preview_has_read(monkeypatch, conn, shop,
+                                                                   caplog):
+    from moxi_dev.testing import PROC_WAIT_S
+
+    own_sessions(conn, 2, line=KEPT_LINE)
+    conn.close()
+    in_delete_mode(state.path())
+    req = request(shop, name="planner")
+    old = start_preview.preview(req)[1].text
+    written = threading.Event()
+    failed = []
+
+    def write():
+        try:
+            store_conn = sqlite3.connect(state.path(), timeout=PROC_WAIT_S,
+                                         isolation_level=None)
+            try:
+                store_conn.execute("BEGIN IMMEDIATE")
+                store_conn.execute("UPDATE sessions SET newest = newest + 86400")
+                written.set()
+                store_conn.execute("COMMIT")
+            finally:
+                store_conn.close()
+        except Exception as exc:  # noqa: BLE001 - the test shows it
+            failed.append(exc)
+            written.set()
+
+    writer = threading.Thread(target=write, daemon=True)
+
+    def begin():
+        writer.start()
+        assert written.wait(PROC_WAIT_S)
+
+    text = previewed_during(monkeypatch, req, caplog, before_query=begin)
+    writer.join(PROC_WAIT_S)
+    assert not writer.is_alive() and failed == []
+    assert text == old
+    assert start_preview.preview(req)[1].text != old

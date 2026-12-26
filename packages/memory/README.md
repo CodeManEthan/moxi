@@ -862,9 +862,9 @@ Its record says `none` where the reminder would have come. The start rows still 
 session's row and identity, and each turn still starts the ingest.
 
 Before a launch, turns' start count asks memory what the start would give
-(`moxi_memory.start_preview`): the same start line and list, read from the session table
-without changing it, with the sessions' kept lines left out of the list and counted in
-the most it grows to.
+(`moxi_memory.start_preview`): the same start line and list, the sessions' kept lines
+included, read from the two stores without changing them. SQLite may leave its own `-shm`
+file and an empty `-wal` file beside a store it reads.
 
 None of these tells a session to run a command its launch refuses it, as a launcher
 child's `parent_refuse` does for its parent session (turns' `refused_command` reads the

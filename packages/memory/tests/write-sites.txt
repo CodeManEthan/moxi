@@ -5,6 +5,3 @@
 src/moxi_memory/connector/walk.py _Probe.__init__ sqlite3.connect
 # The memory snapshot review's in-memory FTS5 tables (`:memory:`): no file is written.
 src/moxi_memory/snapshot_review.py _in_memory sqlite3.connect
-# The state store opened read-only and immutable for the start preview
-# (`state.read_quietly`): SQLite takes no lock and writes no file beside it.
-src/moxi_memory/state.py _open_immutable sqlite3.connect

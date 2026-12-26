@@ -37,9 +37,8 @@ A call that must not wait long (a listener's write or query) opens the store wit
 which also stops a statement that runs past the same deadline with a progress handler.
 Either way the call raises `Late`, and the caller skips that step.
 
-`read_quietly` reads the store for turns' start count without changing a file: read-only
-and immutable where nobody has it open, read once more by `moxi.store.connect_read_only`
-where a writer has it or came while it was read, never brought up to date.
+`read_quietly` reads the store for turns' start count without changing it: opened by
+`moxi.store.connect_read_only`, in one transaction, never brought up to date.
 
 `sqlite3` is imported inside the calls, so importing this module is cheap.
 """
@@ -492,71 +491,35 @@ def peek(env: Mapping[str, str] | None = None) -> tuple[Request | None, float | 
         conn.close()
 
 
-# -- a read that changes nothing ------------------------------------------------------
+# -- a read that leaves the store as it is --------------------------------------------
 
 def read_quietly(read: Callable[[sqlite3.Connection], T],
                  env: Mapping[str, str] | None = None, *, timeout_s: float) -> T | None:
-    """`read(conn)` on the store, opened so that the read writes nothing on disk; None,
+    """`read(conn)` on the store, opened read-only (`moxi.store.connect_read_only`); None,
     with `read` not called, when there is no store, no session table yet, or a store of
     a newer memory. An older store is read as it is and never brought up to date.
 
-    Where no `-wal` file stands beside the store, it is opened read-only and immutable:
-    SQLite then takes no lock and makes no file beside it, which a read-only open of a
-    store in write-ahead-log mode does when nobody has it open. Such an open notices no
-    writer, so after the read the store is looked at again: where a `-wal` file stands
-    now, or its size or time of change is not the one from before, that answer is thrown
-    away and the store read once more by `moxi.store.connect_read_only`, which is also
-    the open where a `-wal` file stood from the start. That open waits `timeout_s` for a
-    lock. A store that is locked past it, can't be read or goes wrong under a writer
-    raises (`sqlite3.Error`, `OSError`, or `Late` from a `bounded` block in `read`)."""
-    where = path(env)
-    wal = where.with_name(where.name + "-wal")
-    try:
-        before = _file_stamp(where)
-    except FileNotFoundError:
-        return None
-    if not os.path.lexists(wal):
-        conn = _open_immutable(where)
-        try:
-            answer = _read_current(conn, read)
-        finally:
-            conn.close()
-        try:
-            unchanged = not os.path.lexists(wal) and _file_stamp(where) == before
-        except FileNotFoundError:
-            unchanged = False
-        if unchanged:
-            return answer
+    The store and a `-wal` file with changes not folded into it yet keep their bytes.
+    SQLite may make a `-shm` file and an empty `-wal` file beside a store in
+    write-ahead-log mode, or change the `-shm`, and leave them there. Everything is read
+    in one transaction, so a writer that commits meanwhile changes nothing in the answer.
+
+    A lock is waited for `timeout_s`. A store that is locked past it, or is there and
+    can't be read, raises (`sqlite3.Error`, `OSError`, `moxi.store.StoreError`, or `Late`
+    from a `bounded` block in `read`)."""
     from moxi import store
 
+    where = path(env)
     try:
-        conn = store.connect_read_only(where, timeout_s=timeout_s)
-    except store.StoreError:
+        os.stat(where)
+    except FileNotFoundError:
         return None
+    conn = store.connect_read_only(where, timeout_s=timeout_s)
     try:
         conn.execute("BEGIN")
         return _read_current(conn, read)
     finally:
         conn.close()
-
-
-def _file_stamp(where: Path) -> tuple[int, int]:
-    found = os.stat(where)
-    return found.st_size, found.st_mtime_ns
-
-
-def _open_immutable(where: Path) -> sqlite3.Connection:
-    """The store opened read-only and immutable (`read_quietly`)."""
-    import sqlite3
-
-    conn = sqlite3.connect(where.resolve().as_uri() + "?mode=ro&immutable=1", uri=True,
-                           isolation_level=None)
-    try:
-        conn.execute("PRAGMA query_only = ON")
-    except BaseException:
-        conn.close()
-        raise
-    return conn
 
 
 def _read_current(conn: sqlite3.Connection,

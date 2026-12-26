@@ -67,8 +67,7 @@ line. In a snapshot seat sessions gives no line while its cut list is set.
 
 Steps 4 and 5 are `listed(conn, identity, label, clock)`, which turns' start count also
 calls through `moxi_memory.start_preview` on a store it opens read-only, with no session
-of its own to leave out and without the lines. `label_of` gives the label of a folder for
-both.
+of its own to leave out. `label_of` gives the label of a folder for both.
 """
 
 from __future__ import annotations
@@ -557,14 +556,14 @@ def format_lists(identity: str | None, agent_rows, label: str | None,
 
 
 def listed(conn, identity: str | None, label: str | None, clock, *,
-           me: tuple[str, str] | None = None, read_lines: bool = True) -> str | None:
+           me: tuple[str, str] | None = None) -> str | None:
     """The lists' text from the open store `conn`, within `clock`'s time: `identity`'s
-    last sessions, each with its line where it has one and `read_lines` is set, or, with
-    no identity, the sessions of the project `label` (none without a label). `me`, a
-    session's (harness, id), is left out. None when the list has no rows. Each query runs
-    within `QUERY_WAIT`, cut to the time left, and raises `state.Late` when it runs past
-    it or no time is left; any other failure of the store raises as it comes. The lines
-    get `DESCRIPTIONS_WAIT`, cut to the time left, and are left out without it."""
+    last sessions, each with its line where it has one, or, with no identity, the sessions
+    of the project `label` (none without a label). `me`, a session's (harness, id), is
+    left out. None when the list has no rows. Each query runs within `QUERY_WAIT`, cut to
+    the time left, and raises `state.Late` when it runs past it or no time is left; any
+    other failure of the store raises as it comes. The lines get `DESCRIPTIONS_WAIT`, cut
+    to the time left, and are left out without it."""
     from . import state, table
 
     if identity is None and not label:
@@ -584,7 +583,7 @@ def listed(conn, identity: str | None, label: str | None, clock, *,
         return None
     descriptions = {}
     cap = clock.cap(DESCRIPTIONS_WAIT)
-    if read_lines and cap > 0:
+    if cap > 0:
         from . import listing
 
         descriptions = listing.read_descriptions(

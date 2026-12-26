@@ -23,9 +23,10 @@ use (`listener.start_line`, `listener.listed`). Each part goes through the start
   store, no session table yet or a store of a newer memory gives no list, as at a start.
   A store locked past the wait, or one that can't be read, raises, and turns shows the
   row as unknown.
-- **The sessions' lines** are left out of the list: sessions' read of them opens its store
-  in a way that can leave files beside it, and a preview changes nothing. `most_chars`
-  counts them.
+- **The sessions' lines** are read by the call a start makes
+  (`listing.read_descriptions`), for `listener.DESCRIPTIONS_WAIT` at most. A line that is
+  missing, late or unreadable is left out of its row, as at a start. sessions finds its
+  store by this process's environment, not by `request.env`.
 - **`most_chars`**, for an agent with a name, is its text with `listener.SHOWN` sessions
   listed, each with a whole id, the widest time and a line of `LINE_MAX_CHARS`
   characters, as `listener.format_lists` writes them. With no list, the line's part
@@ -33,9 +34,13 @@ use (`listener.start_line`, `listener.listed`). Each part goes through the start
   length and the list's part the rest. Never less than a part's text. Refused
   `moxi sessions read`, it is the line's own length. A session without a name gets none.
 
-A preview writes no file and no row, starts no process, uses no network and logs nothing:
-no row, no identity, no ledger of a snapshot seat (`listener.record_seat`). turns'
-start-text stamp in `request.env` is not read: turns takes the text away itself.
+A preview writes nothing: no row, no identity, no ledger of a snapshot seat
+(`listener.record_seat`). The stores it reads, and changes in a `-wal` file not folded
+into them yet, keep their bytes; SQLite's own `-shm` file and an empty `-wal` file may
+stay beside a store. It uses no network and memory logs nothing. Its one process is the
+one secrets scans the lines in where RE2 isn't installed (`moxi_secrets.fallback`), as at
+a start. turns' start-text stamp in `request.env` is not read: turns takes the text away
+itself.
 
 Imports nothing beyond the standard library at load; `preview` imports turns' part type
 when it is called.
@@ -63,7 +68,7 @@ IF_OFF_NAMELESS = "it won't be told that it can search past sessions"
 
 def preview(request) -> list | None:
     """memory's start preview for the launch `request` (a `moxi_turns.PreviewRequest`):
-    the start line's part and the list's part, or None for nothing. No side effect;
+    the start line's part and the list's part, or None for nothing. Writes nothing;
     raises where the store can't be read."""
     from moxi_turns import StartPart
 
@@ -120,16 +125,16 @@ def _comms_names() -> bool:
 
 
 def _listed(request, name: str | None, label: str | None) -> str | None:
-    """The list a start would give, read from the store of `request.env` without a
-    change; None for no list."""
+    """The list a start would give, its lines included, read from the store of
+    `request.env` as it is; None for no list."""
     from . import listener, state
 
     if name is None and not label:
         return None
     clock = listener._Clock(listener.DEADLINE)
     return state.read_quietly(
-        lambda conn: listener.listed(conn, name, label, clock, read_lines=False),
-        request.env, timeout_s=listener.ROW_WAIT)
+        lambda conn: listener.listed(conn, name, label, clock), request.env,
+        timeout_s=listener.ROW_WAIT)
 
 
 def most_list_chars(name: str) -> int:
