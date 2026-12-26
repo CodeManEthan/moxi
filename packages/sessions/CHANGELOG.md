@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Sessions find clears old excerpts from paged name results when prompt search is unavailable.
+  Bold text follows the search's case matching for each word.
 - Sessions find includes matches from your typed prompts when they can be searched.
   Matching rows show an excerpt with the matched words in bold.
 - Waiting on you cards omit the session link and show the subagent ID when two live

@@ -378,8 +378,9 @@ export interface Refreshed {
  * answer's rows replace the kept ones and sit where the answer puts them. Rows a group
  * read past the answer's own stand only while the group's count and first row are the
  * answer's; when either changed they are dropped and the group is read again to the same
- * depth (`reads`). The same holds for the days `earlier` opened, by its count and the
- * place it starts at. A day's opened program sessions are not in a list answer: when
+ * depth (`reads`). Kept find rows lose their excerpts when the answer has no prompt search.
+ * Kept days stand while `earlier` has the same count and starts at the same place.
+ * A day's opened program sessions are not in a list answer: when
  * their count changed they are dropped and read again, and otherwise they stand while a
  * read from their start checks their first row. Rows opened in place stay open, and an
  * opened program line stays open.
@@ -392,6 +393,7 @@ export function refresh(kept: ListState | null, answer: ListAnswer, query: Query
                         { restart?: boolean; rereadFindPages?: boolean } = {}): Refreshed {
   const old = !restart && kept !== null && sameQuery(kept.query, query) ? kept : null;
   const now = answer.now;
+  const findsTyped = answer.finds_typed === true;
   const reads: MoreRequest[] = [];
   const fresh = new Set<string>();
   for (const group of answer.groups) for (const row of group.rows ?? []) fresh.add(keyOf(row));
@@ -402,7 +404,9 @@ export function refresh(kept: ListState | null, answer: ListAnswer, query: Query
     if (before === undefined || group.key === "earlier") return next;
     if (before.pages > 0) {
       if (!rereadFindPages && before.count === next.count && sameRow(before.rows[0], next.rows[0])) {
-        next.rows = [...next.rows, ...before.rows.filter((row) => !fresh.has(keyOf(row)))];
+        const keptRows = before.rows.filter((row) => !fresh.has(keyOf(row)));
+        const rows = findsTyped ? keptRows : keptRows.map((row) => row.typed ? { ...row, typed: null } : row);
+        next.rows = [...next.rows, ...rows];
         next.before = before.before;
         next.pages = before.pages;
       } else if (next.before !== null) {
@@ -448,7 +452,7 @@ export function refresh(kept: ListState | null, answer: ListAnswer, query: Query
       all: answer.all,
       total: answer.total,
       unreadable: answer.unreadable ?? null,
-      findsTyped: answer.finds_typed === true,
+      findsTyped,
       roots: answer.roots,
       harnesses: answer.harnesses,
       groups,
@@ -744,20 +748,30 @@ function foldChar(char: string): string {
   return char.toUpperCase().toLowerCase();
 }
 
+const isAscii = (word: string): boolean => /^[\x00-\x7f]+$/u.test(word);
+const foldAscii = (char: string): string => /[A-Z]/u.test(char) ? char.toLowerCase() : char;
+
 /** Mark each occurrence of each find word, including overlaps and parts of words.
+ * ASCII words use ASCII folding, as in the search. Other words use Unicode folding.
  * The folded offsets point back to the original characters, which are shown as sent. */
 export function typedPieces(text: string, find: string): TypedPiece[] {
   const chars = Array.from(text);
-  const folded = chars.map(foldChar);
-  const owners = folded.flatMap((part, index) => Array<number>(part.length).fill(index));
-  const haystack = folded.join("");
+  const words = find.split(/[\p{White_Space}\u001c-\u001f]+/u).filter(Boolean);
   const matches = new Set<number>();
-  for (const word of find.split(/[\p{White_Space}\u001c-\u001f]+/u).filter(Boolean)) {
-    const needle = Array.from(word, foldChar).join("");
-    for (let at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + 1)) {
-      for (let index = owners[at]; index <= owners[at + needle.length - 1]; index += 1) matches.add(index);
+  const mark = (words: string[], fold: (char: string) => string): void => {
+    if (words.length === 0) return;
+    const folded = chars.map(fold);
+    const owners = folded.flatMap((part, index) => Array<number>(part.length).fill(index));
+    const haystack = folded.join("");
+    for (const word of words) {
+      const needle = Array.from(word, fold).join("");
+      for (let at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + 1)) {
+        for (let index = owners[at]; index <= owners[at + needle.length - 1]; index += 1) matches.add(index);
+      }
     }
-  }
+  };
+  mark(words.filter(isAscii), foldAscii);
+  mark(words.filter((word) => !isAscii(word)), foldChar);
   const pieces: TypedPiece[] = [];
   for (const [index, char] of chars.entries()) {
     const match = matches.has(index);

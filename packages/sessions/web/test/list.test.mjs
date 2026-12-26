@@ -591,12 +591,47 @@ test("prompt matches have their own heading, snippets and scope even beside no n
   assert.equal(older.findScope, null);
 });
 
-test("bold pieces mark substrings with literal punctuation, overlaps and folds that grow", () => {
-  const text = "…<b>RÉcho</b> &amp; <script>echo</script> Straße ﬃ aaa 🐈…";
-  const pieces = typedPieces(text, "éCH echo &amp; STRASSE ffi aa 🐈");
+for (const [reason, hasTypedShape] of [["the provider stops answering", true], ["the server uses the older shape", false]]) {
+  test(`a paged name find drops its kept excerpt when ${reason}`, () => {
+    const query = queryOf({ ...NO_FILTERS, find: "echo" }, TODAY, UTC);
+    const rows = Array.from({ length: 31 }, (_, index) => row(`echo-${index}`, NOW - index));
+    const found = { key: "found", count: rows.length, rows: rows.slice(0, 30), before: "first" };
+    const empty = { key: "typed", count: 0, rows: [], before: null };
+    const available = answer([found, empty], { total: rows.length, finds_typed: true, typed_late: false });
+    const first = refresh(null, available, query).state;
+    const match = { ...rows[30], typed: { at: NOW, text: "An Echo." } };
+    const more = showMore(first, "found");
+    const paged = addMore(first, more, { group: "found", rows: [match], before: null }).state;
+    const opened = toggleOpen(paged, keyOf(match));
+
+    const stillAvailable = refresh(opened, available, query);
+    assert.deepEqual(stillAvailable.reads, []);
+    assert.deepEqual(draw(stillAvailable.state).groups[0].rows.at(-1).typed, typedPieces("An Echo.", "echo"));
+
+    const unavailable = hasTypedShape
+      ? answer([found, empty], { total: rows.length, finds_typed: false, typed_late: false })
+      : answer([found], { total: rows.length });
+    const { state, reads } = refresh(stillAvailable.state, { ...unavailable, now: NOW + 1 }, query);
+    assert.deepEqual(reads, []);
+    assert.deepEqual(names(state.groups[0].rows), names(rows));
+    assert.equal(state.groups[0].pages, 1);
+    assert.equal(showMore(state, "found"), null);
+    const view = draw(state);
+    assert.equal(view.findHint, FIND_PLACEHOLDER);
+    assert.equal(view.findScope, null);
+    assert.equal(view.groups[0].rows.at(-1).open, true);
+    assert.equal(view.groups[0].rows.at(-1).typed, null);
+  });
+}
+
+test("bold pieces use ASCII folding for ASCII words and Unicode folding for other words", () => {
+  const text = "…<b>RÉcho</b> &amp; <script>echo</script> Straße and STRASSE, ﬃ and FFI, aaa 🐈…";
+  const pieces = typedPieces(text, "écho echo &amp; STRASSE ffi aa 🐈");
   assert.equal(pieces.map(({ text }) => text).join(""), text);
   assert.deepEqual(pieces.filter(({ match }) => match).map(({ text }) => text),
-    ["Éch", "&amp;", "echo", "Straße", "ﬃ", "aaa", "🐈"]);
+    ["Écho", "&amp;", "echo", "STRASSE", "FFI", "aaa", "🐈"]);
+  assert.deepEqual(typedPieces("STRASSE and FFI", "straße ﬃ").filter(({ match }) => match).map(({ text }) => text),
+    ["STRASSE", "FFI"]);
 });
 
 // -- the count line -----------------------------------------------------------------------------
