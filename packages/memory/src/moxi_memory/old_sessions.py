@@ -60,7 +60,8 @@ from __future__ import annotations
 import json
 import os
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from enum import Enum
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -237,19 +238,39 @@ def to_take_out(moment: float, env: Mapping[str, str] | None = None) -> Taken:
     """What taking old sessions out would take now, by the rule for a stored row
     (`is_surely_new`). A session whose rows only lack what tells their age counts where no
     file gives it again, since a file does tell. With no index only the session table counts.
-    Raises `index.IndexUnreadable` when the index or that table can't be read now."""
+    Raises `index.IndexUnreadable` when the index or that table can't be read now, or the
+    index is damaged where this looks."""
     listed = _old_entries(moment, env)
     try:
         reader = index.open_read(env)
     except index.IndexMissing:
         return Taken(frozenset(), frozenset(), frozenset(listed))
-    with reader:
+    with reader, _damage_named(env):
         old, untold = _old_in(reader.conn, moment)
-        lost = without_file(untold, reader.conn)
+        lost = without_file(untold, reader.conn, env)
         held = set(reader.conn.execute("SELECT harness, session_id FROM rows UNION "
                                        "SELECT harness, session_id FROM tails"))
     codex = {key for key in lost if key[0] == "codex"}
     return Taken(frozenset(old | lost - codex), frozenset(codex), frozenset(listed - held))
+
+
+@contextmanager
+def _damage_named(env) -> Iterator[None]:
+    """Raise `index.IndexUnreadable` for an SQLite error in the block that says the index is
+    damaged, in a file that still opens. A rebuild stops there too, so no command replaces
+    it."""
+    import sqlite3
+
+    try:
+        yield
+    except sqlite3.DatabaseError as exc:
+        if not _is_damage(exc):
+            raise
+        raise index.IndexUnreadable(
+            f"The index in use is damaged in part ({exc}), so what it holds can't be counted "
+            "or taken out. To build it anew from your session files, which leaves out what has "
+            f"no file: delete the folder {index.index_dir(env)}, then {REINDEX_LINE}"
+            ) from exc
 
 
 def _old_entries(moment: float, env) -> set[tuple[str, str]]:
@@ -336,10 +357,12 @@ def _old_in(conn, moment: float) -> tuple[set[tuple[str, str]], set[tuple[str, s
     return old, untold - old
 
 
-def without_file(sessions: Iterable[tuple[str, str]], conn) -> set[tuple[str, str]]:
+def without_file(sessions: Iterable[tuple[str, str]], conn,
+                 env: Mapping[str, str] | None = None) -> set[tuple[str, str]]:
     """Those of `sessions` the index `conn` opens has rows of and no file memory can read
     now gives again: each file is gone, compressed, or can't be read by a rebuild now
-    (`ingest.readable_now`)."""
+    (`ingest.readable_now`). Raises `index.IndexUnreadable` when the index is damaged where
+    this looks."""
     from moxi_sessions import api
 
     from .ingest import COMPRESSED, readable_now, source_key
@@ -356,7 +379,8 @@ def without_file(sessions: Iterable[tuple[str, str]], conn) -> set[tuple[str, st
         return any(not hit.compressed and (harness == "opencode" or is_readable(
             harness, source_key(hit.source))) for hit in found.hits)
 
-    return {key for key in sessions if not has_file(*key)}
+    with _damage_named(env):
+        return {key for key in sessions if not has_file(*key)}
 
 
 def turn_time(turn_id: str | None) -> float | None:

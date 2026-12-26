@@ -350,7 +350,8 @@ of sessions go too, also of an old session the index holds nothing of.
 It builds a new index in the background from your newer sessions and switches to it. Until
 then a search still finds the old ones, and `moxi memory status` shows how far it is. If the
 work is cut off, it is done again after the next session ends. `enable` before it is done
-calls it off, and so does an import. Until it is done, `moxi memory reindex` builds no index
+calls it off, and so does an import. Over an index that is damaged in part it starts nothing,
+and says how to build the index anew. Until it is done, `moxi memory reindex` builds no index
 of its own, which would drop the newer sessions whose files are gone: this one answers it, and
 derives the labels again where you gave `--relabel`.
 

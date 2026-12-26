@@ -2634,6 +2634,47 @@ def test_it_starts_nothing_over_an_index_it_cant_read(cant_read, remove, moment_
     assert STARTED not in out
 
 
+def damage_in_part(name):
+    """Spoil the first page of the table or index `name`, in a file that still opens."""
+    path = index.db_path(index.current())
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    (page,), (size,) = (conn.execute(sql).fetchone() for sql in (
+        f"SELECT rootpage FROM sqlite_master WHERE name = '{name}'", "PRAGMA page_size"))
+    conn.close()
+    with open(path, "r+b") as fh:
+        fh.seek((page - 1) * size)
+        fh.write(b"\xff" * size)
+
+
+@pytest.mark.parametrize("name", ["rows", "sources"])
+def test_it_starts_nothing_over_an_index_damaged_in_part(name, remove, moment_past,
+                                                         monkeypatch, capsys):
+    """And what it says to do works."""
+    old_gone_and_new(moment_past)
+    children = Children(monkeypatch)
+    damage_in_part(name)
+    code, out, err = remove("--yes")
+    assert code == 1 and "nothing was started" in err and "damaged in part" in err
+    assert children.left == [] and removal() is None and switch() == (False, config.FILE)
+    assert STARTED not in out
+    said = f"delete the folder {index.index_dir()}, then {old_sessions.REINDEX_LINE}"
+    assert said in err
+    shutil.rmtree(index.index_dir())
+    assert memory(capsys, "reindex")[0] == 0
+    children.run()
+    assert held_words("oldword", "goneword", "newword") == {"newword"}
+
+
+def test_disable_turns_old_sessions_off_over_an_index_damaged_in_part(moment_past, spawned,
+                                                                      capsys):
+    old_gone_and_new(moment_past)
+    damage_in_part("rows")
+    code, out, err = memory(capsys, "old-sessions", "disable")
+    assert code == 0 and out.endswith("What was read earlier stays.\n") and err == ""
+    assert switch() == (False, config.FILE) and spawned == []
+
+
 @pytest.mark.parametrize("spoil", [something_else_in_its_place, lost_beside_two_indexes])
 def test_it_starts_nothing_over_a_pointer_it_cant_read(spoil, remove, moment_past, spawned):
     old_gone_and_new(moment_past)
