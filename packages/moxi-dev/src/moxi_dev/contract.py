@@ -175,6 +175,7 @@ CORE_ENV_READERS = frozenset({"moxi.paths", "moxi.config", "moxi.log", "moxi.pro
 CORE_INTERNAL_ENV = frozenset({
     "MOXI_CHECKOUT_STORE_UPGRADE",
     "MOXI_CORE_LOCK_FD",
+    "MOXI_INSTALL_PERSON",
     "MOXI_REAL_PLACES",
     "MOXI_STARTED_BY",
     "MOXI_TEST_RUN_PID",

@@ -1,0 +1,64 @@
+"""Whether a person is at the terminal of a `moxi install`, for the questions it asks.
+
+An install runs each setup in a child process of its own (`moxi._settle`), and in every
+process Moxi started `moxi.terminal.person()` is False. Who typed the command is a fact
+about the command, so `moxi install` takes it once, of itself (`moxi.terminal.person()`),
+before it starts anything, and hands it to each settle child:
+
+- `hand_over(env, person=...)` writes the answer into a child's environment
+  (`INSTALL_PERSON_ENV`), over whatever stood there, so a value the install was itself
+  started with never reaches a setup.
+- `take(claimed=...)` is the child's, as it takes the install's claim on the core lock
+  (`moxi.files.adopt_core_claim`). It takes the answer out of the environment, so nothing
+  a setup starts finds it, and keeps a yes only where the claim checked: without the
+  claim no install started this process, and nobody is there.
+- `person()` is what a question asks. In a settle child it is True only for a yes that
+  was kept, and where this process finds for itself that terminals are on both its
+  standard streams and that no agent harness is above it (`moxi.terminal.agent()`). In
+  every other process, a module's own setup command for one, it is
+  `moxi.terminal.person()`.
+
+Only the questions of an install go by this: `moxi.choices.ask_own`, moving a file aside
+under `--replace`, and those of `--units-only`. An operator's approval, and a change a
+module keeps for the operator, go by `moxi.terminal.person()` and stay refused in a settle
+child. Like that test this is a fence for agents that follow their rules, not a security
+boundary: a program that opens the lock file itself and hands it on can still pass.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from collections.abc import MutableMapping
+
+#: The variable through which an install tells a settle child whether a person is there:
+#: `1` for yes, `0` for no. Only `take` reads it.
+INSTALL_PERSON_ENV = "MOXI_INSTALL_PERSON"
+
+#: What this process was told, as a settle child; None in every other process.
+_told: bool | None = None
+
+
+def hand_over(env: MutableMapping[str, str], *, person: bool) -> None:
+    """Write the install's answer into a child's environment, over any value there."""
+    env[INSTALL_PERSON_ENV] = "1" if person else "0"
+
+
+def take(*, claimed: bool) -> None:
+    """Take the install's answer out of this process's environment and keep it; `claimed`
+    says whether this process holds the install's claim on the core lock."""
+    global _told
+    value = os.environ.pop(INSTALL_PERSON_ENV, None)
+    _told = claimed and value == "1"
+
+
+def person() -> bool:
+    """Whether a person is there to answer a question of an install (module doc)."""
+    from . import terminal
+    from .terminal._record import _stream_terminal
+
+    if _told is None:
+        return terminal.person()
+    return (_told and _stream_terminal(sys.stdin, is_output=False)
+            and _stream_terminal(sys.stdout, is_output=True)
+            and terminal.agent() is None)

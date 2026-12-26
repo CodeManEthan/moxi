@@ -531,7 +531,7 @@ def asked(monkeypatch):
                 raise EOFError
             return left.pop(0)
         monkeypatch.setattr("builtins.input", ask)
-        monkeypatch.setattr("moxi.terminal.person", lambda *args, **kwargs: there)
+        monkeypatch.setattr("moxi._install_person.person", lambda: there)
         return shown
     return person
 

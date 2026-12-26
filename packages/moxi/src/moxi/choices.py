@@ -56,18 +56,23 @@ def ask_own(module: str, question: str, *, suggest: bool) -> bool | None:
     """Ask the person `question` about something of their own that `module`'s setup would
     change: the only question a setup asks. True or False is their answer; an empty one is
     `suggest`. None when nothing was asked or nobody answered: no person is at the
-    terminal (`moxi.terminal.person`), the module's setup has finished here before, the
-    input ended, or three answers were neither yes nor no. On None the setup leaves what
-    is the person's as it is.
+    terminal, the module's setup has finished here before, the input ended, or three
+    answers were neither yes nor no. On None the setup leaves what is the person's as it
+    is.
+
+    In a setup that `moxi install` runs, the terminal is the one the install was typed
+    in, and a person is there when a person typed it (`moxi._install_person`). Called
+    anywhere else, by a module's own setup command say, it goes by
+    `moxi.terminal.person()`.
 
     `question` may be several lines, the last one the question itself; `[Y/n]` or `[y/N]`
     is added. Nothing is printed when nothing is asked."""
-    from . import modules, terminal
+    from . import _install_person, modules
     from ._choice_list import note
 
     if modules.setup_ran(module):
         return None
-    if not terminal.person():
+    if not _install_person.person():
         note("own", module, "nobody")
         return None
     prompt = f"{question} {'[Y/n]' if suggest else '[y/N]'} "

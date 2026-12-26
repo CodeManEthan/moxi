@@ -17,7 +17,7 @@ import pytest
 
 import moxi.paths
 from conftest import WINDOWS, drop_modules, is_link, link_text
-from moxi import _settle, config, doctor, files, home, units
+from moxi import _install_person, _settle, config, doctor, files, home, units
 from moxi.units import _backend, _declare, _plan, _state, _written
 from moxi_dev.testing import console_script, need_symlinks
 
@@ -1079,6 +1079,76 @@ def test_only_a_setup_child_gets_the_store_upgrade_answer(monkeypatch):
     assert _settle._child_env(setup, base)["KEPT"] == "yes"
 
 
+@pytest.mark.parametrize("stood", [None, "1", "0"])
+def test_every_child_is_told_whether_a_person_typed_the_install(stood):
+    """Whatever stood in the install's own environment; without an answer it is a no."""
+    base = {} if stood is None else {_install_person.INSTALL_PERSON_ENV: stood}
+    for how in ({}, {"setup_only": True}, {"units_only": True}, {"teardown": True}):
+        argv = _settle.child_argv("/py", "demo", **how)
+        told = [_settle._child_env(argv, base, **given)[_install_person.INSTALL_PERSON_ENV]
+                for given in ({"person": True}, {"person": False}, {})]
+        assert told == ["1", "0", "0"]
+
+
+def test_a_teardown_is_told_that_nobody_is_there(monkeypatch):
+    from moxi import files, uninstall
+
+    monkeypatch.setenv(_install_person.INSTALL_PERSON_ENV, "1")
+    envs = []
+
+    def start(argv, env, fd):
+        envs.append(env)
+        raise OSError("not started")
+    monkeypatch.setattr(_settle, "_start", start)
+    with files.lock(moxi.paths.core_lock()):
+        uninstall.run_teardown("/py", "demo")
+    assert [env[_install_person.INSTALL_PERSON_ENV] for env in envs] == ["0"]
+
+
+@pytest.mark.parametrize("claimed, value, stdin, stdout, agent, expected", [
+    (True, "1", True, True, None, True),
+    (False, "1", True, True, None, False),
+    (True, "0", True, True, None, False),
+    (True, None, True, True, None, False),
+    (True, "yes", True, True, None, False),
+    (True, "1", False, True, None, False),
+    (True, "1", True, False, None, False),
+    (True, "1", True, True, "claude", False)])
+def test_a_child_has_a_person_only_by_the_claim_the_answer_and_its_own_look(
+        monkeypatch, claimed, value, stdin, stdout, agent, expected):
+    from moxi.terminal import _record
+
+    monkeypatch.setattr(_install_person, "_told", None)
+    monkeypatch.setattr("moxi.terminal.person", lambda: pytest.fail("the walk was asked"))
+    monkeypatch.setattr("moxi.terminal.agent", lambda: agent)
+    monkeypatch.setattr(_record, "_stream_terminal",
+                        lambda stream, *, is_output: stdout if is_output else stdin)
+    monkeypatch.delenv(_install_person.INSTALL_PERSON_ENV, raising=False)
+    if value is not None:
+        monkeypatch.setenv(_install_person.INSTALL_PERSON_ENV, value)
+    _install_person.take(claimed=claimed)
+    assert _install_person.INSTALL_PERSON_ENV not in os.environ
+    assert _install_person.person() is expected
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_outside_an_install_the_terminal_s_person_test_answers(monkeypatch, there):
+    """Also with the answer in the environment: only a settle child reads it."""
+    monkeypatch.setattr("moxi.terminal.person", lambda: there)
+    monkeypatch.setenv(_install_person.INSTALL_PERSON_ENV, "0" if there else "1")
+    assert _install_person.person() is there
+
+
+def test_a_question_reaches_a_terminal_that_is_no_console(monkeypatch):
+    """Git Bash's window gives a native program pipes, which the person test counts as a
+    terminal, so the question must be asked there and not taken as a no."""
+    monkeypatch.setattr(sys, "stdin", io.StringIO("y\n"))
+    monkeypatch.setattr("builtins.input", lambda question: "y")
+    assert _settle._ask("Move it? ") is False
+    monkeypatch.setattr("moxi.terminal.keyboard", lambda stdin: True)
+    assert _settle._ask("Move it? ") is True
+
+
 @pytest.mark.parametrize("there", ["a person", "no terminal", "an agent's terminal"])
 def test_a_new_switched_timer_is_off_whoever_runs_the_install(w, capsys, monkeypatch, there):
     w.module(TIMERS=TIMER)
@@ -1271,7 +1341,7 @@ def test_a_paused_timer_stays_paused_through_an_agents_and_the_operators_units_o
     code, out = units_only(capsys)
     assert code == 3 and units.pauses("demo", "snapshot") == before, out
     at_terminal(monkeypatch, "y")
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: True)
+    monkeypatch.setattr("moxi._install_person.person", lambda: True)
     code, out = units_only(capsys)
     assert code == 0 and (w.root / TIMER_FILE).exists(), out
     assert units.written("demo", "snapshot").person is True
@@ -1283,7 +1353,7 @@ def test_units_only_marks_only_a_persons_yes_to_write_and_run(
         w, capsys, monkeypatch, answer, approved):
     switched_on(w)
     at_terminal(monkeypatch, answer)
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: True)
+    monkeypatch.setattr("moxi._install_person.person", lambda: True)
     code, out = units_only(capsys)
     record = units.written("demo", "snapshot")
     assert code == 0, out
@@ -1323,7 +1393,7 @@ def test_units_only_marks_only_a_persons_yes_to_a_switchless_timer(
         w, capsys, monkeypatch, answer, approved):
     w.module(units_from=SWITCHLESS)
     at_terminal(monkeypatch, answer)
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: True)
+    monkeypatch.setattr("moxi._install_person.person", lambda: True)
     code, out = units_only(capsys)
     record = units.written("demo", "tick")
     assert code == 0, out
@@ -1383,7 +1453,7 @@ def test_units_only_marks_only_a_persons_yes_to_keep_a_changed_timer_on(
     config.set_value("demo", "snapshot.enabled", value=True, by="test")
     w.module(TIMERS=TIMER.replace("'5m'", "'10m'"))
     at_terminal(monkeypatch, answer)
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: True)
+    monkeypatch.setattr("moxi._install_person.person", lambda: True)
     code, out = units_only(capsys)
     record = units.written("demo", "snapshot")
     assert code == 0, out
@@ -1394,7 +1464,7 @@ def test_a_terminal_that_fails_the_person_test_is_asked_nothing_and_holds_the_ti
         w, capsys, monkeypatch):
     switched_on(w)
     at_terminal(monkeypatch, "y")
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: False)
+    monkeypatch.setattr("moxi._install_person.person", lambda: False)
     monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
     code, out = units_only(capsys)
     assert (code, out) == (3, WAITS + "\n")
@@ -1405,7 +1475,7 @@ def test_a_terminal_that_fails_the_person_test_is_asked_nothing_and_holds_the_ti
 def test_a_full_install_without_the_person_writes_a_new_timer_off(w, capsys, monkeypatch):
     switched_on(w)
     at_terminal(monkeypatch, "y")
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: False)
+    monkeypatch.setattr("moxi._install_person.person", lambda: False)
     monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
     code, out = settle(w, capsys, monkeypatch)
     assert code == 0, out
@@ -1445,7 +1515,7 @@ def test_with_services_a_switchless_timer_still_asks_the_operator(w, capsys):
 def test_automatic_timer_writes_are_not_approved(w, capsys, monkeypatch):
     w.module(TIMERS=TIMER)
     at_terminal(monkeypatch, "y")
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: False)
+    monkeypatch.setattr("moxi._install_person.person", lambda: False)
     code, out = units_only(capsys)
     assert code == 0, out
     assert units.written("demo", "snapshot").person is False
@@ -1454,7 +1524,7 @@ def test_automatic_timer_writes_are_not_approved(w, capsys, monkeypatch):
 def test_a_yes_is_not_marked_over_a_record_file_moxi_cannot_read(w, capsys, monkeypatch):
     w.module(units_from=SWITCHLESS)
     at_terminal(monkeypatch, "y")
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: True)
+    monkeypatch.setattr("moxi._install_person.person", lambda: True)
     bad = b'{"version": 9, "units": {"other/row": {"digest": "x", "person": true}}}'
     _written.path().parent.mkdir(parents=True, exist_ok=True)
     _written.path().write_bytes(bad)
@@ -1468,7 +1538,7 @@ def test_a_person_mark_waits_for_a_failed_write_of_the_same_digest(
         w, capsys, monkeypatch):
     w.module(units_from=SWITCHLESS)
     at_terminal(monkeypatch, "y")
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: True)
+    monkeypatch.setattr("moxi._install_person.person", lambda: True)
     real_apply = units.apply
 
     def fail(changes, **kwargs):
@@ -1876,7 +1946,7 @@ def at_terminal(monkeypatch, *answers):
     asked: list[str] = []
     left = list(answers)
     monkeypatch.setattr(sys, "stdin", Tty())
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: True)
+    monkeypatch.setattr("moxi._install_person.person", lambda: True)
     monkeypatch.setattr("builtins.input", lambda q: asked.append(q) or left.pop(0))
     return asked
 
@@ -3020,10 +3090,10 @@ def test_at_a_terminal_a_different_occupant_is_asked_about_once(sk, capsys, monk
     asked = []
     monkeypatch.setattr(sys, "stdin", Tty())
     monkeypatch.setattr("builtins.input", lambda q: asked.append(q) or "n")
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: False)
+    monkeypatch.setattr("moxi._install_person.person", lambda: False)
     code, out = place_settle(sk, capsys, skills=True, replace=True)
     assert code == 1 and asked == []           # an agent's terminal is nobody
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: True)
+    monkeypatch.setattr("moxi._install_person.person", lambda: True)
     code, out = place_settle(sk, capsys, skills=True, replace=True)
     assert code == 1 and len(asked) == 1
     assert asked[0].startswith(f"{mine} differs from what would be placed")

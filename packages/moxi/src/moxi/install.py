@@ -654,36 +654,38 @@ def choice_list(python: str, request: dict) -> dict:
 
 def run_settle(python: str, module: str, *, replace: bool = False,
                accept_diff: bool = False, install_skills: bool | None = None,
-               values: Sequence[tuple[str, str]] = ()):
+               values: Sequence[tuple[str, str]] = (), person: bool = False):
     """Run module `module`'s settle step in a fresh process under this install's hold of
     the core lock, and wait for it however long it takes (`moxi._settle.run_child`).
-    `values` are the settings it writes before the module's `SETUP`. Returns its
+    `values` are the settings it writes before the module's `SETUP`; `person` is whether
+    a person typed the install, so whether the step may ask. Returns its
     `moxi._settle.Outcome`."""
     from . import _settle
 
     return _settle.run_child(_settle.child_argv(python, module, replace=replace,
                                                 accept_diff=accept_diff,
                                                 install_skills=install_skills,
-                                                values=values))
+                                                values=values), person=person)
 
 
-def run_units(python: str, module: str, *, replace: bool = False):
+def run_units(python: str, module: str, *, replace: bool = False, person: bool = False):
     """Run module `module`'s unit step alone in a fresh process under this install's hold
-    of the core lock (`--units-only`), and wait for it however long it takes. Returns its
-    `moxi._settle.Outcome`."""
+    of the core lock (`--units-only`), and wait for it however long it takes. `person` is
+    as `run_settle` takes it. Returns its `moxi._settle.Outcome`."""
     from . import _settle
 
     return _settle.run_child(_settle.child_argv(python, module, replace=replace,
-                                                units_only=True))
+                                                units_only=True), person=person)
 
 
-def run_setup(python: str, module: str):
+def run_setup(python: str, module: str, *, person: bool = False):
     """Run module `module`'s `SETUP` alone, and its record, in a fresh process under this
     install's hold of the core lock (`--setup-only`), and wait for it however long it
-    takes. Returns its `moxi._settle.Outcome`."""
+    takes. `person` is as `run_settle` takes it. Returns its `moxi._settle.Outcome`."""
     from . import _settle
 
-    return _settle.run_child(_settle.child_argv(python, module, setup_only=True))
+    return _settle.run_child(_settle.child_argv(python, module, setup_only=True),
+                             person=person)
 
 
 # -- the installer ------------------------------------------------------------------------
@@ -863,6 +865,9 @@ class Installer:
         self.started = False
         self.setup_only = bool(getattr(args, "setup_only", False))
         self.units_only = bool(getattr(args, "units_only", False))
+        #: Whether a person typed this install at a terminal of theirs: taken once, before
+        #: anything is started, and handed to every settle step (`moxi._install_person`).
+        self.person = False
         #: The module's catalogue entry, when the catalogue lists it.
         self.listed = None
         self.setup_failed: list[str] = []
@@ -881,6 +886,9 @@ class Installer:
 
     # step 1 ----------------------------------------------------------------------
     def run(self) -> int:
+        from . import terminal
+
+        self.person = terminal.person()
         try:
             return self._checked()
         except InstallError as exc:
@@ -1077,7 +1085,7 @@ class Installer:
                                + (f": {found.reason}" if found.reason else ""))
         with _core_lock():
             guard_streams()
-            outcome = run_setup(str(paths.python()), module)
+            outcome = run_setup(str(paths.python()), module, person=self.person)
         if outcome.interrupted:
             raise InstallError(f"interrupted in {module}'s setup. Run "
                                f"`{setup_command(module)}` again to finish.")
@@ -1101,7 +1109,8 @@ class Installer:
                                + (f": {found.reason}" if found.reason else ""))
         with _core_lock():
             guard_streams()
-            outcome = run_units(str(paths.python()), module, replace=self.replace)
+            outcome = run_units(str(paths.python()), module, replace=self.replace,
+                                person=self.person)
         if outcome.interrupted:
             raise InstallError(f"interrupted in {module}'s units. Run "
                                f"`{units.write_fix(module, replace=self.replace)}` again "
@@ -1218,7 +1227,8 @@ class Installer:
                 forget_told()
             outcome = run_settle(self.env.python, name, replace=self.replace,
                                  accept_diff=self.accept_diff, install_skills=self.skills,
-                                 values=[(value.key, value.value) for value in given])
+                                 values=[(value.key, value.value) for value in given],
+                                 person=self.person)
             if given:
                 told = [SET] * len(given) if outcome.code == 0 else take_told()
                 for value, state in zip(given, told):

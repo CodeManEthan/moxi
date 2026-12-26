@@ -379,7 +379,10 @@ A setup asks the person with `moxi.choices.ask_own(module, question, suggest=Fal
 only about something that was theirs before Moxi and that a yes would change. The answer
 is True, False or None. None means that nobody answered, as when no person is at the
 terminal or the module's setup has finished here before. The setup then leaves what is the
-person's as it is.
+person's as it is. In a setup that `moxi install` runs, a person is there when a person
+typed the install, in the terminal they typed it in; the install of an agent, a script or
+a timer has nobody. `moxi.terminal.person()` itself is False in every setup an install
+runs, since Moxi started it, so a setup asks with `ask_own` and not by that test.
 
 ## The harness table
 

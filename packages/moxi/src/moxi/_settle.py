@@ -20,6 +20,11 @@ A child given the variable whose claim does not check prints one line and exits 
 any step. Run by hand, with no variable, it holds no claim and each core call takes the
 lock itself.
 
+With the claim the parent hands over whether a person typed the install, and the child
+believes that answer only together with the claim (`moxi._install_person`). Every question
+a step asks goes by `moxi._install_person.person()`; a child run by hand has nobody there,
+and neither has a teardown.
+
 On POSIX a parent killed outright leaves the child running with the lock's descriptor,
 so the lock stays held until the child exits; on Windows the lock is freed when the
 parent dies.
@@ -90,7 +95,7 @@ daemon for a version change (a daemon restarts only when its own unit text chang
 second run with nothing changed writes and restarts nothing, and says its units are
 current. Its timers are decided by `_decide`, not `_switches`: a timer is written only
 when the step clears it by name (`apply`'s `cleared`), and it clears one only when writing
-it arms nothing or the person (`moxi.terminal.person()`) says yes. A timer that will
+it arms nothing or the person (`moxi._install_person.person()`) says yes. A timer that will
 run (its switch reads on, it has no switch, or it shares a switch that reads on) is
 otherwise held: nothing written, recorded or switched, and one line naming the way to
 it: a full install, which writes it off, then `moxi services enable`, which asks the
@@ -115,6 +120,8 @@ import sys
 from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+
+from . import _install_person
 
 _WINDOWS = sys.platform == "win32"
 
@@ -305,10 +312,10 @@ def child_argv(python: str, module: str, *, replace: bool = False,
                units_only: bool = False, install_skills: bool | None = None,
                values: Sequence[tuple[str, str]] = ()) -> list[str]:
     """The settle child's command line (or the teardown child's, the `--setup-only`
-    child's or the `--units-only` child's). `install_skills` is the install's answer
-    ahead to the skills question: True for `--skills`, False for `--no-skills`, None to
-    ask. `values` are the module's settings the install was given (`--set`), each a key
-    and its value as typed."""
+    child's or the `--units-only` child's). `install_skills` is the install's flag for
+    the module's skills: True for `--skills`, False for `--no-skills`, None for neither,
+    which places none that weren't placed before. `values` are the module's settings the
+    install was given (`--set`), each a key and its value as typed."""
     from .units import UNITS_ONLY
 
     argv = [str(python), "-P", "-m", "moxi._settle"]
@@ -327,9 +334,11 @@ def child_argv(python: str, module: str, *, replace: bool = False,
     return argv
 
 
-def run_child(argv: list[str], *, env: dict[str, str] | None = None) -> Outcome:
+def run_child(argv: list[str], *, person: bool = False,
+              env: dict[str, str] | None = None) -> Outcome:
     """Start a settle or teardown child with this process's claim on the core lock, and
-    wait for it to exit, however long it takes.
+    wait for it to exit, however long it takes. `person` is whether a person typed the
+    install; the child is told so (`moxi._install_person`).
 
     The caller holds the core lock (`moxi.files.lock(core_lock())`). While the child
     runs, this process's handlers for `signals()` record each signal and, on POSIX,
@@ -340,7 +349,7 @@ def run_child(argv: list[str], *, env: dict[str, str] | None = None) -> Outcome:
     from . import files, paths
 
     fd = files._descriptor(paths.core_lock())
-    child_env = _child_env(argv, os.environ if env is None else env)
+    child_env = _child_env(argv, os.environ if env is None else env, person=person)
     seen: list[int] = []
     box: list[subprocess.Popen] = []
 
@@ -379,8 +388,9 @@ def run_child(argv: list[str], *, env: dict[str, str] | None = None) -> Outcome:
     return Outcome(code, tuple(seen))
 
 
-def _child_env(argv: list[str], env) -> dict[str, str]:
-    """The settle child's environment, including the install command's store answer."""
+def _child_env(argv: list[str], env, *, person: bool = False) -> dict[str, str]:
+    """The settle child's environment, including the install command's store answer and
+    whether a person typed the install."""
     child_env = dict(env)
     from . import CHECKOUT_STORE_UPGRADE_ENV, _checkout_store_upgrade
     from .units import UNITS_ONLY
@@ -392,6 +402,7 @@ def _child_env(argv: list[str], env) -> dict[str, str]:
         child_env[CHECKOUT_STORE_UPGRADE_ENV] = "1"
     else:
         child_env.pop(CHECKOUT_STORE_UPGRADE_ENV, None)
+    _install_person.hand_over(child_env, person=person)
     return child_env
 
 
@@ -1074,13 +1085,13 @@ def _decide(step: Settle, changes) -> bool:
     - whose switch reads on: asked about at the keyboard, `[Y/n]`; a yes writes its entry
       and clears it, a no sets the switch false, writes the entry and clears it.
 
-    Only a run that passes the person test (`moxi.terminal.person()`) is asked. In any
-    other, each timer that would be asked about is held: nothing written for it, and one
+    Only a run that passes the person test (`moxi._install_person.person()`) is asked. In
+    any other, each timer that would be asked about is held: nothing written for it, and one
     line (`_held_line`) naming the way to it (`step.waiting`). A config
     that won't load clears no switched timer, with one line. A `keep` whose entry is
     missing or differs has its entry written: the unit is already on disk, so that arms
     nothing new."""
-    from . import config, terminal, units
+    from . import config, units
     from .units import _apply
     from .units import _state as recorded
 
@@ -1090,7 +1101,7 @@ def _decide(step: Settle, changes) -> bool:
 
     def at_keyboard() -> bool:
         if not person:
-            person.append(terminal.person())
+            person.append(_install_person.person())
         return person[0]
 
     def hold(change, line: str) -> None:
@@ -1205,11 +1216,10 @@ def _held_line(change, *, replace: bool = False) -> str:
 
 
 def _mark_person(change, digest: str) -> None:
-    """Mark a yes to one of the unit questions when the terminal person test holds."""
-    from . import terminal
+    """Mark a yes to one of the unit questions when the install's person test holds."""
     from .units import _written
 
-    if terminal.person():
+    if _install_person.person():
         try:
             _written.mark_person(change.module, change.name, digest)
         except _written.WriteRecordError as exc:
@@ -1219,9 +1229,12 @@ def _mark_person(change, digest: str) -> None:
 def _ask(question: str, *, suggest_yes: bool = False) -> bool:
     """Ask `question` at a terminal. `y` or `yes` is yes; an empty answer is
     `suggest_yes`; anything else is no. With no terminal on standard input, or at its end,
-    the answer is no."""
+    the answer is no. A terminal is one the person test counts (`moxi.terminal.keyboard`),
+    so a person in a Git Bash window on Windows is asked, not taken to have said no."""
+    from . import terminal
+
     stdin = sys.stdin
-    if stdin is None or not stdin.isatty():
+    if stdin is None or not (stdin.isatty() or terminal.keyboard(stdin)):
         return False
     try:
         answer = input(question)
@@ -1509,7 +1522,7 @@ def _skills(step: Settle) -> bool:
     held span. Returns False when the skills can't be read or a placement was refused
     for another cause or failed, or when a skill's folder name is not a skill name
     (`moxi.names.is_skill_name`): that skill alone is not placed, and its line says so."""
-    from . import place, terminal
+    from . import place
 
     module, found = step.module, step.found
     try:
@@ -1559,7 +1572,7 @@ def _skills(step: Settle) -> bool:
     if not own and (not wanted or not skills_wanted(step)):
         return not misnamed
     # Asked only about moving a file of the person's aside, which `--replace` alone does.
-    person = step.replace and terminal.person()
+    person = step.replace and _install_person.person()
     with held():
         done = place.apply(steps, replace=step.replace, accept_diff=step.accept_diff,
                            ask=_ask if person else None,
@@ -1871,12 +1884,15 @@ def _parse(argv: list[str]):
 
 def main(argv: list[str] | None = None,
          before: Callable[[], object] | None = None) -> int:
-    """The child: adopt the parent's claim, take the signals, then run the step. `before`
+    """The child: adopt the parent's claim, with its answer on whether a person typed the
+    install (`moxi._install_person`), take the signals, then run the step. `before`
     runs after the handlers are in place and before the step (tests)."""
     from . import files, paths
 
     handed = files._claim_handed()
-    if not files.adopt_core_claim(paths.core_lock()) and handed:
+    claimed = files.adopt_core_claim(paths.core_lock())
+    _install_person.take(claimed=claimed)
+    if handed and not claimed:
         say("the install's lock claim did not check; nothing done", err=True)
         return 1
     guard_streams()

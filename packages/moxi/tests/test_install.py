@@ -290,6 +290,8 @@ class Fake:
         self.interrupt: set[str] = set()
         self.replaces: list[bool] = []
         self.skills: list = []
+        #: Whether a person typed the install, as each child was told.
+        self.persons: list[bool] = []
         #: The `--set` values each settle step was given, by module.
         self.values: dict[str, list[tuple[str, str]]] = {}
         #: What a settle child does with them: the keys it refuses, those that are a
@@ -360,7 +362,7 @@ class Fake:
                 else {"text": _choice_list._end(request)})
 
     def run_settle(self, python, module, *, replace=False, install_skills=None,
-                   accept_diff=False, values=()):
+                   accept_diff=False, values=(), person=False):
         from moxi import _settle, files, paths
 
         # The install holds the core lock while it settles each module.
@@ -368,6 +370,7 @@ class Fake:
         self.setups.append(module)
         self.replaces.append(replace)
         self.skills.append(install_skills)
+        self.persons.append(person)
         self.values[module] = list(values)
         early = module in self.interrupt | self.fail_setup and module not in self.late
         wrote = not early and self._write(module, values)
@@ -401,22 +404,24 @@ class Fake:
             _settle.values_path().write_text(json.dumps(told), encoding="utf-8")
         return _settle.SET in told[-1:] or not values
 
-    def run_setup(self, python, module):
+    def run_setup(self, python, module, *, person=False):
         from moxi import _settle, files, paths
 
         # `--setup-only` holds the core lock while its child runs, as the install does.
         files._descriptor(paths.core_lock())
         self.setup_onlys.append(module)
+        self.persons.append(person)
         if module in self.interrupt:
             return _settle.Outcome(_settle.INTERRUPTED)
         return _settle.Outcome(1 if module in self.fail_setup else 0)
 
-    def run_units(self, python, module, *, replace=False):
+    def run_units(self, python, module, *, replace=False, person=False):
         from moxi import _settle, files, paths
 
         # `--units-only` holds the core lock while its child runs, as the install does.
         files._descriptor(paths.core_lock())
         self.units_onlys.append((module, replace))
+        self.persons.append(person)
         if module in self.interrupt:
             return _settle.Outcome(_settle.INTERRUPTED)
         return _settle.Outcome(self.units_code)
@@ -599,6 +604,28 @@ def test_install_asks_about_no_extra_at_a_terminal(fake, capsys, monkeypatch):
     assert code == 0 and "[y/N]" not in out
     assert "  cache     Holds a cold send\n" in out
     assert fake.runs[-1][3:6] == ["moxi", "--with", "moxi-comms"]
+
+
+@pytest.mark.parametrize("there", [True, False])
+@pytest.mark.parametrize("options, children", [
+    ((), 2), (("--setup-only",), 1), (("--units-only",), 1)])
+def test_an_install_asks_who_is_there_once_before_it_starts_anything(
+        fake, capsys, monkeypatch, there, options, children):
+    """Every child it starts is told the same, whatever its own environment says."""
+    if options:
+        moxi_install(capsys, "comms")
+        fake.persons.clear()
+    started = len(fake.runs)
+    asked = []
+
+    def person():
+        asked.append(len(fake.runs) - started + len(fake.persons))
+        return there
+    monkeypatch.setattr("moxi.terminal.person", person)
+    monkeypatch.setenv("MOXI_INSTALL_PERSON", "0" if there else "1")
+    code, _, err = moxi_install(capsys, "comms", *options)
+    assert code == 0, err
+    assert asked == [0] and fake.persons == [there] * children
 
 
 def test_a_run_after_one_that_was_cut_off_sets_up_every_module_left(fake, capsys):

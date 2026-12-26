@@ -204,14 +204,14 @@ def parent(argv: list[str]) -> int:
     subprocess.Popen.send_signal = send_signal
 
     def run_settle(python, module, *, replace=False, teardown=False, install_skills=None,
-                   accept_diff=False, values=()):
+                   accept_diff=False, values=(), person=False):
         child = [sys.executable, str(HERE), "child"]
         child += ["--teardown", module] if teardown else [module]
         child += ["--replace"] if replace else []
         child += ["--skills"] if install_skills else []
         child += [f"--set={key}={value}" for key, value in values]
         note("parent", settle=module)
-        outcome = _settle.run_child(child)
+        outcome = _settle.run_child(child, person=person)
         note("parent", outcome=outcome.code, signals=[int(s) for s in outcome.signals])
         return outcome
 
@@ -260,10 +260,10 @@ def _units_only(module: str, *, replace: bool) -> int:
     """`moxi install MODULE --units-only` as the command runs it, its child this helper's."""
     from moxi import _settle, install
 
-    def run_units(python, module, *, replace=False):
+    def run_units(python, module, *, replace=False, person=False):
         note("parent", locked=True)
         child = [sys.executable, str(HERE), "child", module, "--units-only"]
-        outcome = _settle.run_child(child + (["--replace"] if replace else []))
+        outcome = _settle.run_child(child + (["--replace"] if replace else []), person=person)
         note("parent", outcome=outcome.code, signals=[int(s) for s in outcome.signals])
         return outcome
 
@@ -282,14 +282,14 @@ def _units_only(module: str, *, replace: bool) -> int:
 # -- the child -------------------------------------------------------------------------------
 
 def child(argv: list[str]) -> int:
-    from moxi import _settle, files, paths, terminal
+    from moxi import _install_person, _settle, files, paths, terminal
     from moxi.units import _backend
 
     b = box()
     paths._scripts = lambda: Path(b["scripts"])
     # The walk above this helper meets the test run itself; on the test's terminal the
-    # person test is its terminal and agent halves, as at a person's own terminal.
-    terminal.person = lambda *a, **k: sys.stdin.isatty() and terminal.agent() is None
+    # install's person test is its terminal and agent halves, as at a person's own.
+    _install_person.person = lambda *a, **k: sys.stdin.isatty() and terminal.agent() is None
     _backend._override.append(backend())
     if not os.environ.get("MOXITEST_LATER"):
         _settle._later_steps = lambda step: note("child", later=step.module) or 0
