@@ -181,6 +181,15 @@ test("a row the place fixes is marked so", () => {
   assert.equal(read.rows[0].fixed, true);
 });
 
+test("a value that launches what another does is listed once, as the panel's leave-out choice", () => {
+  const fields = formOf("claude").map((field) => field.name === "permission_mode"
+    ? { ...field, values: [...field.values, "leave out (launches default)"] } : field);
+  const read = permWords("claude", fields, {}, "interactive");
+  const words = read.rows[0].choices.map((choice) => choice.word);
+  assert.deepEqual(words, ["default", "acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"]);
+  assert.equal(read.rows[0].choices.filter((choice) => choice.current).length, 1);
+});
+
 test("the tools chip says all, read-only or how many, and some where another row narrows them", () => {
   const fields = formOf("claude");
   assert.equal(toolsWords("claude", fields, {}, "interactive").text, ALL_TOOLS);

@@ -188,14 +188,17 @@ export function permWords(harness: string, fields: readonly PanelField[], values
   const said = won !== "" ? won : capital(parts.join(", "));
   const rows = mains.map(({ row, field }) => {
     const now = keyOf(field, valueNow(field, values));
-    return {
-      name: field.name, label: rowLabel(field), field, fixed: fixed.has(field.name),
-      choices: choicesOf(field).map((value) => {
-        const key = keyOf(field, value === "" ? null : value);
-        return { value, phrase: phraseOf(row, field, key), word: catalogWord(field, key), current: key === now,
-                 danger: isDanger(field, key) };
-      }),
-    };
+    // A value that launches what an earlier one launches, as the panel's `leave out
+    // (launches default)` does, is that value again: the menu lists it once.
+    const seen = new Set<string>();
+    const choices = choicesOf(field).flatMap((value) => {
+      const key = keyOf(field, value === "" ? null : value);
+      if (seen.has(key)) return [];
+      seen.add(key);
+      return [{ value, phrase: phraseOf(row, field, key), word: catalogWord(field, key), current: key === now,
+                danger: isDanger(field, key) }];
+    });
+    return { name: field.name, label: rowLabel(field), field, fixed: fixed.has(field.name), choices };
   });
   return { text: counted.length === 0 ? said : `${said}, ${counted.length} more`, danger, rows, counted };
 }

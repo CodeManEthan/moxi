@@ -1,6 +1,7 @@
 // <moxi-launcher-prompt>: the launcher's piece for Home's main spot: a box to say what the
-// agent should do, the line above it that says where the session starts, the chip in it
-// that says which harness and model run it, and the button that starts it.
+// agent should do, the line above it that says where the session starts, the title that
+// says what the session will be called, the chip in it that says which harness and model
+// run it, the two beside that say what the agent may do, and the button that starts it.
 //
 // Home places it in its spot and expects no report from it: a main piece is shown as it
 // is. The caret is in the box as soon as the piece is drawn.
@@ -91,8 +92,9 @@
 // the line on that project. The piece brings
 // itself into view. A resume address reads that one session and skips the fill from the
 // last launch, so the box stays the brief. A line at the top of the box names the session
-// (`pastLine`), and the place, the harness and model chip and Options are shown off, since
-// the press sends only the session and the box's text.
+// (`pastLine`), and the place, the harness and model chip and Options are shown off, and the
+// title and the Permissions and Tools chips are not drawn, since the press sends only the
+// session and the box's text.
 //
 // A press sends the whole form to `/api/preview` and, with its ticket, to `/api/launch`,
 // as the launcher's panel does, then reads the 202's status path until the launch's row
@@ -105,7 +107,8 @@
 // Code session on claude.ai through `/api/cloud-start` in place of the preview and the
 // launch, and `Preview` is dim. Its row is dim, with the reason, while Scratch is on the line or a brief file is
 // set; a pick it no longer offers falls back to the default and comes back with them gone.
-// While it is picked the chip, `Options`, `Preset` and the `+` are off, and the lines under
+// While it is picked the chip, the Permissions and Tools chips, `Options`, `Preset` and the
+// `+` are off, the title is not drawn, and the lines under
 // the box that name what a launch sets (changed rows, the fill, the preset's permission
 // rows, the handoff, the brief file) and `Run again` are hidden, their state held; a dim
 // line says what a cloud session gets. Where `/api/targets` says `cloud_notes_offered` and a
@@ -265,6 +268,25 @@
 // shell's own settings route, never the launcher's, so a key the shell was started with locked is
 // refused in the shell's words, and the name is read again after a save.
 //
+// After the harness and model chip, `Permissions` says in a phrase whether the agent asks
+// before it acts (`Asks first`, `Edits without asking`, `Doesn't ask`), and `Tools` which
+// tools it may use (`All tools`, `Read-only`, `6 tools`, `Some tools`); their words come
+// from `perm-words-model.ts`, read from the rows the launch takes in the place the button
+// points to. Permissions counts every other permission row off its shipped value
+// (`Asks first, 2 more`) and is in the warning colour when any of them can do harm. Its menu
+// lists each main row's choices, the one in force ticked and a row the place fixes shown but
+// not pickable, then the counted rows and `All of them in Options`, which opens the panel at
+// Access. A pick there is a changed row as one in the panel is, and a value that can do harm
+// asks with `Turn on` inside the menu. Tools offers `All tools`, `Read-only` and `A list…`,
+// which opens the panel at Access > Tool limit. It is drawn only on a harness that can run a
+// limit and only where the form has the limit row (turns installed). A limit composes the
+// permission rows itself, so picking one lets go of those set here or filled from the last
+// launch, and says so in the menu; while one is on, Permissions is not drawn on Claude Code.
+// A harness with no permission row in the place has no Permissions chip. When the row can't
+// hold every control on one line, by measure, so a side panel that narrows the box counts,
+// the Tools chip leaves it first; what it says stays in Options. At 720 px and under
+// nothing leaves: the row wraps.
+//
 // A dim `+` at the left of the chip opens a menu drawn like the chip's. `Brief from a file`
 // opens a field for a path: while one is set the box is off, a dim line under the box names
 // the file with `Clear`, and the launch's first turn is that file, not the box's text. A
@@ -296,7 +318,7 @@
 // Every menu opens inside the page: after a render while one is open, and on a resize, the
 // piece measures it, and shifts it left by what it passes 16 px from the page's right edge,
 // or right to 16 px from the left one. A menu too wide for both keeps its left edge at
-// 16 px. On a narrow page the plus, the chip and the options word wrap onto more lines.
+// 16 px. On a narrow page the plus, the chips and the options word wrap onto more lines.
 
 import {
   // keep-sorted start
