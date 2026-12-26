@@ -251,22 +251,35 @@ def test_a_missing_log_is_the_problem_and_control_characters_are_taken_out(tmp_p
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows' share modes")
-def test_on_windows_a_log_being_read_can_still_roll(tmp_path):
+def test_on_windows_a_log_being_read_can_still_roll(tmp_path, monkeypatch):
+    import threading
+
+    from moxi import run
     from moxi._win import open_shared
 
     log = tmp_path / "gate.log"
     older = tmp_path / "gate.log.1"
     log.write_bytes(b"new\n")
-    older.write_bytes(b"old\n")
-    held = [open_shared(log), open_shared(older)]
+    held = open_shared(log)
     try:
-        os.replace(log, older)  # as the gate rolls its log, over the older half
-        log.write_bytes(b"fresh\n")
-        assert os.read(held[0], 10) == b"new\n"
+        os.replace(log, older)  # a log held by a reader can still be renamed
+        assert os.read(held, 10) == b"new\n"
     finally:
-        for fd in held:
-            os.close(fd)
-    assert older.read_bytes() == b"new\n"
+        os.close(held)
+    # A reader holding the `.1` makes a replace over it fail for a moment; the gate's
+    # roll waits for the read to end and loses nothing.
+    monkeypatch.setattr(run, "LOG_CAP", 8)
+    gate = run._Log(log)
+    gate.write(b"aaaa\nbbb")  # full: the next write rolls it
+    held = open_shared(older)
+    let_go = threading.Timer(0.1, os.close, (held,))
+    let_go.start()
+    try:
+        gate.write(b"\ncc\n")
+    finally:
+        let_go.join()
+        gate.close()
+    assert older.read_bytes() == b"aaaa\nbbb" and log.read_bytes() == b"\ncc\n"
     with pytest.raises(FileNotFoundError):
         open_shared(tmp_path / "gone.log")
 

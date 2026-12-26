@@ -623,8 +623,9 @@ def private_file(path: str | os.PathLike) -> None:
 
 def open_shared(path: str | os.PathLike) -> int:
     """A read-only descriptor of the file `path`, opened with every share mode, delete
-    included, so another process may rename, replace or delete the file while it is
-    open (Python's own `open` leaves delete out, and a rename of the file then fails).
+    included, so another process may rename or delete the file while it is open
+    (Python's own `open` leaves delete out, and a rename of the file then fails). A
+    replace of another file over `path` still fails while it is open.
     Raises `FileNotFoundError` when nothing is at `path`, `OSError` for any other
     failure."""
     import errno

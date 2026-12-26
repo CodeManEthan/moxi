@@ -8,7 +8,9 @@ still be being written. A log that rolls (`<file>` to `<file>.1`) is read on fro
 of `<file>.1` into `<file>` as one text, since the roll falls in the middle of a line;
 whatever began `<file>.1` is taken to be the rest of a line. A file is opened so that the
 writer may roll it meanwhile: on Windows with every share mode (`moxi._win.open_shared`),
-since there a file open the ordinary way can't be renamed.
+since there a file open the ordinary way can't be renamed. A replace over a `<file>.1`
+being read still fails there until the read ends, so each file is held for one read only;
+the gate's roll waits that long (`moxi.files.replace`).
 
 A journal read (`journal_lines`) gives one line per entry, one more for each line end
 inside its message. An entry journald cut at its line limit (`_LINE_BREAK=line-max`) is
