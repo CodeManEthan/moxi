@@ -7,6 +7,7 @@ import importlib
 import json
 import logging
 import os
+import shlex
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -2786,9 +2787,10 @@ def test_a_words_file_beside_the_handoff_is_written_then_sent(where):
     env = comms_stamps(where, POSIX_STAMP)
     assert stop.decide(call(where, "Write", {"file_path": words, "content": "{}"},
                             env=env)) is None
-    command = f"{POSIX_STAMP} send fleet-lead --message-file {words}"
+    typed = shlex.quote(words)
+    command = f"{POSIX_STAMP} send fleet-lead --message-file {typed}"
     assert stop.decide(bash(where, command, env=env)) is None
-    assert stop.decide(bash(where, f"moxi comms send fleet-lead --message-file {words}",
+    assert stop.decide(bash(where, f"moxi comms send fleet-lead --message-file {typed}",
                             env=env)) is None
 
 
@@ -2845,7 +2847,8 @@ def test_hand_in_counts_the_words_file_and_the_stamped_send(where, tmp_path):
     run = Claude(tmp_path / "projects")
     words = os.path.join(where.handoffs, "words.json")
     wrote = run.use("Write", {"file_path": words, "content": "{}"})
-    sent = run.use("Bash", {"command": f"{POSIX_STAMP} send lead --message-file {words}"})
+    sent = run.use("Bash", {
+        "command": f"{POSIX_STAMP} send lead --message-file {shlex.quote(words)}"})
     other = run.use("Bash", {"command": "/elsewhere/moxi comms send lead x"})
     env = comms_stamps(where, POSIX_STAMP)
     got = stop.hand_in(SESSION, harness="claude", stamps=env, cwd=where.work,
