@@ -4,14 +4,15 @@ asks that stop a build's step."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
 from test_board import (ROUND, append, build_verdict, commission, kit, part, question,  # noqa: F401
                         ran, seen_of, stage, verified)
 
-from moxi_rounds import (board, build_count, ci_times, flows, log, right_now, session_work,
-                         showing, state, steps, stretches)
+from moxi_rounds import (board, build_count, ci_times, flows, log, render_step, right_now,
+                         session_work, showing, state, steps, stretches)
 from moxi_rounds.errors import Unmet
 from moxi_rounds.right_now import ASK, PARKED, RUNNING, STUCK
 
@@ -199,7 +200,30 @@ def test_a_flow_that_does_not_verify_its_design_leaves_nothing_to_check():
     assert design_of(flow="small").step == stretches.BUILDING
     assert design_of(planned("B1"), flow="small") is None
     changed = design_of(planned("B1"), flow="small", seen=MOVED)
-    assert (changed.step, changed.since_at) == (stretches.BUILDING, at(0))
+    assert (changed.step, changed.since_at) == (stretches.BUILDING, at(1))
+
+
+SKIP_DESIGN = {"type": "ruling.recorded", "id": "C1", "rules": "skip:verify-design"}
+TAKE_BACK_DESIGN_SKIP = {"type": "ruling.recorded", "id": "C2", "revokes": "C1"}
+
+
+@pytest.mark.parametrize("settlement", [
+    (checked("publishable"), frozen(2, records_only=True)),
+    (SKIP_DESIGN,),
+    (SENT_BACK, {"type": "thread.decided", "thread": "scope", "decision": "close"}),
+])
+def test_a_moved_design_with_verification_settled_is_being_written(settlement):
+    made = part_of(planned("B1"), *settlement, seen=MOVED)
+    assert made.step(steps.VERIFIES, None).settled
+    assert not made.step(steps.COMMISSION, "B1").settled
+    found = right_now.design_of(made)
+    assert (found.step, found.since_at) == (stretches.BUILDING, at(1 + len(settlement)))
+
+
+def test_taking_back_a_design_skip_restores_the_newest_check_record():
+    found = design_of(planned("B1"), claimed("verify-design"), SKIP_DESIGN,
+                      TAKE_BACK_DESIGN_SKIP, seen=MOVED)
+    assert (found.step, found.since_at) == (stretches.CHECKING, at(2))
 
 
 def test_a_flow_with_no_design_has_no_design_to_finish():
@@ -239,8 +263,8 @@ def waits_to_finish(kit):  # noqa: F811
     return round_dir
 
 
-def facts_of(items) -> right_now.BuildFacts:
-    made = part(seen=seen_of("B1"))
+def facts_of(items, made=None) -> right_now.BuildFacts:
+    made = part(seen=seen_of("B1")) if made is None else made
     [build] = [one for one in build_count.builds_of(ROUND, made.state.history)[0]]
     return right_now.build_facts(
         made, build, stretches.by_build(made.state.history)[build.n], items)
@@ -275,6 +299,36 @@ def test_a_build_the_queue_holds_aside_or_that_left_is_not_queued(waits_to_finis
     append(waits_to_finish, stage="B1", **event)
     found = facts_of(ASKS)
     assert (found.step, found.is_queued) == (stretches.MERGING, is_queued)
+
+
+@pytest.mark.parametrize("owed", [None, "check", "verify-build", "render"])
+def test_the_open_wait_uses_the_board_for_each_step_that_can_hold_the_merge(
+        waits_to_finish, owed):
+    append(waits_to_finish, "verdict.recorded", stage="B1", kind="step", step="render",
+           verdict="publishable", head="1" * 40)
+    seen = seen_of("B1")
+    if owed == "check":
+        seen = seen_of("B1", check=("new-check",))
+    if owed == "verify-build":
+        seen["B1"] = replace(seen["B1"], since=("2" * 40,))
+    if owed == "render":
+        seen = seen_of("B1", render=render_step.Owed(owed=True, why="a page changed"))
+    made = part(seen=seen)
+    assert {name for name in stretches.STEP_OF.values()
+            if not made.step(name, "B1").settled} == ({owed} if owed else set())
+    found = facts_of(ASKS, made)
+    assert found.step == (stretches.TO_CHECK if owed else stretches.MERGING)
+
+
+def test_a_build_that_leaves_by_hand_uses_the_board_for_its_wait(waits_to_finish):
+    append(waits_to_finish, "queue.join", stage="B1", tip="1" * 40)
+    made = part(seen=seen_of("B1", check=("new-check",)))
+    assert facts_of(ASKS, made).step == stretches.MERGING
+
+    append(waits_to_finish, "queue.left", stage="B1", reason="by hand")
+    made = part(seen=seen_of("B1", check=("new-check",)))
+    found = facts_of(ASKS, made)
+    assert (found.step, found.is_queued) == (stretches.TO_CHECK, False)
 
 
 def test_a_check_the_repo_does_not_declare_is_never_owed(kit):  # noqa: F811

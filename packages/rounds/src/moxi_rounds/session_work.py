@@ -85,7 +85,7 @@ def of_part(part_: board.Part, items: board.Items) -> RoundWork | None:
         return None
     current = {(one.stage, one.n): one for one in builds.builds(state)}
     open_ = []
-    events = stretches.by_build(state.history)
+    histories = stretches.by_build(state.history)
     for one in made:
         if one.ended is not None:
             continue
@@ -93,7 +93,7 @@ def of_part(part_: board.Part, items: board.Items) -> RoundWork | None:
         open_.append(OpenBuild(
             one, None if found is None else workers.build_id(state, found),
             None if found is None else board.build_on(part_, found)["step"],
-            right_now.build_facts(part_, one, events[one.n], items)))
+            right_now.build_facts(part_, one, histories[one.n], items)))
     lead = part_.lead
     return RoundWork(part_.name, part_.found.project, part_.found.slug,
                      None if lead is None else lead["name"], tuple(open_),

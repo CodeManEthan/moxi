@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The board uses the current check, verification and render steps to say what a build
+  is waiting for. Build history keeps each claim's recorded role and applies a step
+  skip from the ruling onward. An edited design with settled verification shows as
+  being written while it awaits a new freeze.
+
 - `GET /api/rounds` says what each started build and each unfinished design of an open
   round is doing (`doing`): one entry each, with its step (`to-build`, `building`,
   `to-check`, `checking`, `to-fix`, `fixing` or `merging`) and since when, when something

@@ -8,14 +8,14 @@ version was frozen and still holds a build (`board.design_moved`, `board.design_
 
 **What a round's row keeps** (`build_facts`, `design_of`), read while the row is made: the
 step each is in and since when, what last sent it back, the asks that stop it and whether
-it is in the merge queue. A build's step is the stretch it is in now (`stretches`); of
-what its log leaves open, its own `verify-build` and `render` steps say what is owed.
+it is in the merge queue. A build's step is the stretch it is in now (`stretches`). The
+board's `check`, `verify-build` and `render` steps name an open wait outside the queue.
 
-A design's step comes from the newest record of the round's own steps: `to-check` from a
-version frozen, `checking` from a claim of its check, `to-fix` from a report that sent it
-back, else `building`. In a flow with no `verify-design` a version frozen leaves nothing
-to check, so it is `building`. Its last event (`last_at`) is the round's newest one that
-names no stage: not as its `stage` or in its `stages`, not in its `id` or in what it
+A design with verification owed takes its step from the newest record of its own steps:
+`to-check` from a version frozen, `checking` from a claim of its check, `to-fix` from a
+report that sent it back, else `building`. A design with verification settled or absent
+is `building` while it still needs a freeze. Its last event (`last_at`) is the round's
+newest one that names no stage: not as its `stage` or in its `stages`, not in its `id` or in what it
 `rules`, and not through the act of a build it settles.
 
 **An ask that stops a build** (`held_by`) is an open question of the operator's that the
@@ -38,15 +38,14 @@ Nothing here reads a file, git or a clock.
 
 from __future__ import annotations
 
-import dataclasses
 import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
-from . import (board, build_count, ci_times, finish_gates, flows, questions, queue_log,
-               report_block, steps, stretches)
+from . import (board, build_count, ci_times, finish_gates, questions, queue_log,
+               report_block, skips, steps, stretches)
 from . import state as states
 
 if TYPE_CHECKING:
@@ -59,7 +58,8 @@ STUCK = "stuck"
 #: The places, in the order a build or a design takes the first that fits.
 PLACES = (RUNNING, PARKED, ASK, STUCK)
 
-#: A stage's id inside an event's `id` or in what it `rules`, as in `B2.M1`.
+#: A stage's id inside an event's `id` or in what it `rules`, such as a stage-scoped
+#: decision.
 _STAGE = re.compile(rf"\b{questions.STAGE.pattern}\b")
 
 
@@ -88,20 +88,15 @@ class DesignFacts:
     opened_at: str
 
 
-def build_facts(part_: board.Part, build: build_count.Build, events: Sequence[Mapping],
+def build_facts(part_: board.Part, build: build_count.Build, history: stretches.BuildHistory,
                 items: board.Items) -> BuildFacts:
-    """The facts of the open build `build` of the round `part_`, from its `events` as
+    """The facts of the open build `build` of the round `part_`, from its history as
     `stretches.by_build` gives them and the round's items of the operator's. Raises
     `ValueError` for an event whose time does not read."""
     state, stage = part_.state, build.stage
-    flow = stretches.flow_of(state, stage)
-    if part_.step(stretches.STEP_OF[stretches.CHECK], stage) is None:
-        # Its repo declares no check, so the stage has no such step.
-        flow = dataclasses.replace(flow, needs=flow.needs - {stretches.CHECK})
-    found = stretches.of_build(events, flow, owed_now=frozenset(
-        kind for kind in (stretches.REPORT, stretches.PICTURES)
-        if (step := part_.step(stretches.STEP_OF[kind], stage)) is not None
-        and not step.settled))
+    found = stretches.of_build(history, owed_now=frozenset(
+        kind for kind, column in stretches.STEP_OF.items()
+        if (step := part_.step(column, stage)) is not None and not step.settled))
     standing = queue_log.standing(state, stage)
     return BuildFacts(
         step=found.now.part, since_at=found.now.from_at, failed=found.failed,
@@ -126,9 +121,10 @@ def _held_by(part_: board.Part, stage: str, items: board.Items) -> tuple[str, ..
 def design_of(part_: board.Part) -> DesignFacts | None:
     """The facts of the round's design; None for one that is finished, and for a flow
     that has none."""
-    own = [step for step in (part_.step(steps.DESIGN, None), part_.step(steps.VERIFIES, None))
-           if step is not None]
-    if all(step.settled for step in own) and not (
+    own = part_.step(steps.DESIGN, None)
+    verify = part_.step(steps.VERIFIES, None)
+    owes_verify = verify is not None and not verify.settled
+    if (own is None or own.settled) and not owes_verify and not (
             board.design_moved(part_) is not None and board.design_holds(part_)):
         return None
     state = part_.state
@@ -136,19 +132,23 @@ def design_of(part_: board.Part) -> DesignFacts | None:
     if opened_at is None or not _reads(opened_at):
         return None
     step, since_at = stretches.BUILDING, opened_at
-    is_verified = flows.has(state.steps, steps.VERIFIES)
+    skip_ids = {skip.id for skip in skips.live(state) if skip.step == steps.VERIFIES}
     for event in state.history:
-        found = _design_step(event, is_verified=is_verified)
-        if found is not None and found != step and _reads(event.get("at")):
+        found = _design_step(event)
+        if not owes_verify and (found is not None or event.get("type") == "thread.decided"
+                                or (event.get("type") == "ruling.recorded"
+                                    and event.get("id") in skip_ids)):
+            found = stretches.BUILDING
+        if found is not None and (not owes_verify or found != step) and _reads(event.get("at")):
             step, since_at = found, event["at"]
     return DesignFacts(step, since_at, _last_at(state) or opened_at, opened_at)
 
 
-def _design_step(event: Mapping, *, is_verified: bool) -> str | None:
+def _design_step(event: Mapping) -> str | None:
     """The step the design is in from `event` on; None where it says nothing of it."""
     kind = event.get("type")
     if kind == "design.frozen" and event.get("version") is not None:
-        return stretches.TO_CHECK if is_verified else stretches.BUILDING
+        return stretches.TO_CHECK
     if kind == "step.claimed" and event.get("step") in (steps.DESIGN, steps.VERIFIES):
         return (stretches.CHECKING if event["step"] == steps.VERIFIES
                 else stretches.BUILDING)

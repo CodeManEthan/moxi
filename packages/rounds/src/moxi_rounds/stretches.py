@@ -10,6 +10,8 @@ a record of its own round's log moves it (`of_build`):
 - a hand-in that says done, while it is `TO_BUILD`, `BUILDING`, `TO_FIX` or `FIXING`:
   where it stands;
 - a claim in any other role: `CHECKING`;
+- a skip of a step or its take-back, outside the queue and while waiting or checking:
+  where it stands;
 - a report on the build or on its rendered pages: where it stands;
 - a run of the project's check that begins while it is `TO_CHECK`, `TO_FIX` or
   `MERGING` out of the queue: `CHECKING`; one that ends, unless it is `TO_BUILD`,
@@ -27,28 +29,31 @@ answered; `MERGING`, while nothing is owed before its merge; `TO_CHECK`. A build
 and a join end every such claim.
 
 **What sends it back** is a report, the newest of its kind, that does so, the run that
-counts when it failed, and an ejection. A builder's claim and a hand-in that says done
-answer all of them; a later run that passes answers a failed run and an ejection.
+counts when it failed, and an ejection. A skipped step's failure is ignored while the
+skip stands. A builder's claim and a hand-in that says done answer all of them; a later
+run that passes answers a failed run and an ejection.
 
 **The run that counts** is the newest one at the commit that the newest hand-in or report
 names, or later than both. A builder's claim, an ejection and a leave for any reason but
 by hand end what the runs before them said. A run that was cut (`checking.is_cut`), a read
 of CI that is neither green nor red and a run of a batch of the queue give no answer.
 
-**What is owed before the merge** has three kinds (`KINDS`), each counted only where the
-build has the step (`Flow.needs`):
+**What is owed before the merge** has three kinds (`KINDS`). For a completed wait, each
+counts where the flow has the step (`Flow.needs`) and no skip of it stands:
 
 - `CHECK`: owed unless the run that counts passed;
 - `REPORT`: owed with no report, or one whose answer is on record; not owed after one
   that passed; left open by the log once the builder claimed the build after that;
 - `PICTURES`: owed while the newest set of pictures lists a page, or one it couldn't
   take, and no judge has reported since; not owed after a judge's report that passed or
-  an empty set, until the builder claims the build again; else left open.
+  an empty set with no open render finding, until the builder claims the build again;
+  else left open.
 
 A wait (`TO_CHECK` or `MERGING` out of the queue) is named by what is owed. What the log
 leaves open was owed where the record that ended the wait is of that kind: a claim or a
 report of the checker for `REPORT`; a set of pictures, a claim or a report of the judge
-for `PICTURES`. For the wait going on now the caller says what of it is owed (`owed_now`).
+for `PICTURES`. For the wait going on now the board's steps say all that is owed
+(`owed_now`).
 A set and a report end the wait before them, so two parts of one wait can have different
 names; neighbours with one name are one stretch.
 
@@ -69,8 +74,7 @@ import bisect
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
-from . import flows, log, report_block, usual_time
-from . import state as states
+from . import corrections, findings, flows, log, report_block, usual_time
 
 #: The steps a build is in, one at a time.
 TO_BUILD = "to-build"
@@ -96,6 +100,7 @@ PICTURES = "pictures"
 KINDS = (CHECK, REPORT, PICTURES)
 #: The flow's step that asks for each kind.
 STEP_OF = {CHECK: "check", REPORT: "verify-build", PICTURES: "render"}
+_KIND_OF = {step: kind for kind, step in STEP_OF.items()}
 
 #: What last sent a build back: its check (a run or a report), or the merge queue.
 BY_CHECK = "check"
@@ -108,7 +113,8 @@ _ROUND_ENDS = frozenset({"round.closed", "round.dropped"})
 #: A wait out of the queue, before what is owed names it.
 _WAIT = "wait"
 #: What ended a stretch, where its name depends on it.
-_CLAIMED, _HANDED_IN, _REPORTED, _OTHER = "claimed", "handed in", "reported", "other"
+_CLAIMED, _HANDED_IN, _REPORTED, _SKIPPED, _OTHER = (
+    "claimed", "handed in", "reported", "skipped", "other")
 
 
 @dataclass(frozen=True)
@@ -121,6 +127,15 @@ class Flow:
     builder: str = usual_time.BUILDER
     checker: str = "checker"
     judge: str = "judge"
+
+
+@dataclass(frozen=True)
+class BuildHistory:
+    """A build's records and the flow and skips in effect at its commission."""
+
+    events: tuple[Mapping, ...]
+    flow: Flow = Flow()
+    skipped: Mapping[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -149,53 +164,96 @@ class Stretches:
         return last if last is not None and last.to_at is None else None
 
 
-def flow_of(state: states.State, stage: str) -> Flow:
-    """The `Flow` of the builds of `stage`, by the flow the round follows now: a kind is
-    needed where the flow has its step and no skip that stands lets the stage past it."""
-    from . import skips  # it imports the index
-
+def _flow_of(entries: Sequence[Mapping]) -> Flow:
     def by(step: str, default: str) -> str:
-        found = (flows.entry_of(state.steps, step) or {}).get("by")
+        found = (flows.entry_of(entries, step) or {}).get("by")
         return found if isinstance(found, str) and found else default
 
     return Flow(needs=frozenset(kind for kind, step in STEP_OF.items()
-                                if flows.has(state.steps, step)
-                                and not skips.is_skipped(state, step, stage)),
-                builder=usual_time.builder_role(state.steps),
+                                if flows.has(entries, step)),
+                builder=usual_time.builder_role(entries),
                 checker=by(STEP_OF[REPORT], Flow.checker),
                 judge=by(STEP_OF[PICTURES], Flow.judge))
 
 
-def by_build(history: Iterable[Mapping]) -> dict[int, tuple[Mapping, ...]]:
+def _flow_change(event: Mapping) -> Flow | None:
+    kind = event.get("type")
+    moved = kind in ("round.opened", "flow.changed") or (
+        kind == "ruling.recorded" and (event.get("rules") or "").startswith(corrections.FLOW))
+    entries = event.get("steps")
+    if moved and isinstance(event.get("flow"), str) and isinstance(entries, list):
+        return _flow_of(entries)
+    return None
+
+
+def _skip_of(event: Mapping) -> tuple[str, str] | None:
+    """The stage and kind a ruling skips, where it skips something owed before a merge."""
+    rules = event.get("rules") or ""
+    if not rules.startswith(corrections.SKIP):
+        return None
+    step, _, stage = rules[len(corrections.SKIP):].partition(":")
+    kind = _KIND_OF.get(step)
+    return (stage, kind) if stage and kind is not None else None
+
+
+def _record_skip(skipped: dict[str, str], event: Mapping, kind: str | None) -> None:
+    if kind is not None:
+        skipped[kind] = event["id"]
+    elif (revoked := event.get("revokes")) is not None:
+        for step, ruling in tuple(skipped.items()):
+            if ruling == revoked:
+                del skipped[step]
+
+
+def by_build(history: Iterable[Mapping]) -> dict[int, BuildHistory]:
     """The events of each build of a round's log, by the line of its commission: from its
     commission to the record that ends it, or to the log's end."""
-    found: dict[int, list[Mapping]] = {}
+    found: dict[int, tuple[list[Mapping], Flow, dict[str, str]]] = {}
     open_by_stage: dict[str, list[Mapping]] = {}
+    flow = Flow()
+    skipped: dict[str, dict[str, str]] = {}
+    skip_stages: dict[str, str] = {}
     for event in history:
         kind, stage = event.get("type"), event.get("stage")
         if kind in _ROUND_ENDS:
             for one in open_by_stage.values():
                 one.append(event)
             break
+        if (changed := _flow_change(event)) is not None:
+            flow = changed
+            for one in open_by_stage.values():
+                one.append(event)
+            continue
+        if kind == "ruling.recorded":
+            skip_kind = None
+            if (skip := _skip_of(event)) is not None and isinstance(event.get("id"), str):
+                stage, skip_kind = skip
+                skip_stages[event["id"]] = stage
+            elif (revokes := event.get("revokes")) in skip_stages:
+                stage = skip_stages[revokes]
+            if isinstance(stage, str):
+                _record_skip(skipped.setdefault(stage, {}), event, skip_kind)
+        elif kind == findings.MARKED and isinstance(event.get("id"), str):
+            stage = event["id"].partition(".")[0]
         if not isinstance(stage, str):
             continue
         one = open_by_stage.get(stage)
         if one is not None:
             one.append(event)
         if kind == "build.commissioned":
-            found[event["n"]] = open_by_stage[stage] = [event]
+            open_by_stage[stage] = [event]
+            found[event["n"]] = (open_by_stage[stage], flow, dict(skipped.get(stage, {})))
         elif kind in _ENDS:
             open_by_stage.pop(stage, None)
-    return {n: tuple(one) for n, one in found.items()}
+    return {n: BuildHistory(tuple(events), initial_flow, initial_skips)
+            for n, (events, initial_flow, initial_skips) in found.items()}
 
 
-def of_build(events: Sequence[Mapping], flow: Flow | None = None, *,
-             owed_now: Collection[str] = ()) -> Stretches:
-    """The stretches of the build whose `events` are as `by_build` gives them. `owed_now`
-    names the kinds, of those the log may leave open (`REPORT`, `PICTURES`), that the
-    build's own steps say are owed now; a build that ended needs none. Raises
+def of_build(history: BuildHistory, *, owed_now: Collection[str] | None = None) -> Stretches:
+    """The stretches of a build as `by_build` gives it. `owed_now` names all the kinds
+    that the board's steps say are owed now. With None, only the log is read. Raises
     `ValueError` for an event whose time does not read."""
-    walk = _Walk(events, Flow() if flow is None else flow)
+    walk = _Walk(history)
     return walk.stretches(owed_now)
 
 
@@ -205,27 +263,29 @@ class _Walk:
     it]`, in seconds). A fact is kept with its place in the log, so the later of two is
     known."""
 
-    def __init__(self, events: Sequence[Mapping], flow: Flow) -> None:
-        self.flow = flow
+    def __init__(self, history: BuildHistory) -> None:
+        self.flow = history.flow
+        self.skipped = dict(history.skipped or {})
         self.ended: list[list] = []
         self.step, self.since = TO_BUILD, 0
         self.is_over = self.in_queue = False
         #: The newest builder's claim, and the newest record that answered what sent the
         #: build back.
         self.claimed = self.answered = -1
-        self.readers: set[str] = set()
+        self.readers: set[frozenset[str]] = set()
         self.going: set[int] = set()
         #: The newest report of each kind, `(place, whether it passed)`.
         self.reports: dict[str, tuple[int, bool]] = {}
         #: The newest set of pictures, `(place, whether it lists a page)`.
         self.pictures: tuple[int, bool] | None = None
+        self.render_findings: dict[str, bool] = {}
         #: The runs that ended with an answer, `(place, commit, whether it passed)`.
         self.runs: list[tuple[int, object, bool]] = []
         #: The commit the newest hand-in or report names, with its place.
         self.named: tuple[int, object] = (-1, None)
         self.ejected: int | None = None
-        self.sent_by: str | None = None
-        self._read(events)
+        self.fix_causes: list[tuple[int, str]] = []
+        self._read(history.events)
 
     # -- the records, in order -----------------------------------------------------------
 
@@ -267,6 +327,10 @@ class _Walk:
         if kind in _ENDS or kind in _ROUND_ENDS or kind == "build.commissioned":
             self._move(None, at, name=self._waited())
             self.is_over = True
+        elif (flow := _flow_change(event)) is not None:
+            self.flow = flow
+        elif kind == "ruling.recorded":
+            self._skip_changed(at, event)
         elif kind == "build.claimed":
             if event.get("role") == self.flow.builder:
                 self._builder_claimed(at, place)
@@ -276,6 +340,10 @@ class _Walk:
             self._handed_in(at, place, event)
         elif kind == "verdict.recorded":
             self._reported(at, place, event)
+        elif kind == findings.MARKED:
+            id_ = event["id"].partition(".")[2]
+            if id_ in self.render_findings:
+                self.render_findings[id_] = event.get("state") == report_block.OPEN
         elif kind == "render.ran":
             self._pictured(at, place, event)
         elif kind == "queue.join":
@@ -294,23 +362,38 @@ class _Walk:
         elif _run(event):
             self._run_ended(at, place, event)
 
+    def _skip_changed(self, at: int, event: Mapping) -> None:
+        skip = _skip_of(event)
+        kind = skip[1] if skip is not None else None
+        name = self._waited()
+        if self.step == _WAIT and kind in self.flow.needs and kind not in self.skipped:
+            name = TO_CHECK
+        before = set(self.skipped)
+        _record_skip(self.skipped, event, kind)
+        if (before != self.skipped.keys() and not self.in_queue
+                and self.step not in (TO_BUILD, BUILDING, FIXING)):
+            self._move(self._stands(), at, _SKIPPED, name=name)
+
     def _builder_claimed(self, at: int, place: int) -> None:
-        name, sent = self._waited(), self._sent_back()
+        name = self._waited()
+        failures = self._failures()
+        sent = self._sent_back(failures)
         self.claimed = self.answered = place
         self.readers.clear()
         self.runs.clear()
         if self.in_queue:
             return
         if sent is not None:
-            self.sent_by = sent
+            self.fix_causes = failures
         fixes = sent is not None or self.step == FIXING
         self._move(FIXING if fixes else BUILDING, at, _CLAIMED, name=name)
 
     def _reader_claimed(self, at: int, role: str) -> None:
-        name = self._waited({kind for kind, by in ((REPORT, self.flow.checker),
-                                                   (PICTURES, self.flow.judge))
-                             if by == role})
-        self.readers.add(role)
+        kinds = frozenset(kind for kind, by in ((REPORT, self.flow.checker),
+                                                (PICTURES, self.flow.judge))
+                          if by == role and kind in self.flow.needs)
+        name = self._waited(kinds)
+        self.readers.add(kinds)
         if not self.in_queue:
             self._move(CHECKING, at, name=name)
 
@@ -332,16 +415,20 @@ class _Walk:
 
     def _reported(self, at: int, place: int, event: Mapping) -> None:
         if event.get("kind") == "build":
-            kind, role = REPORT, self.flow.checker
+            kind = REPORT
         elif event.get("kind") == "step" and event.get("step") == STEP_OF[PICTURES]:
-            kind, role = PICTURES, self.flow.judge
+            kind = PICTURES
         else:
             return
         if event.get("verdict") not in report_block.VERDICTS:
             return
         name = self._waited({kind})
-        self.readers.discard(role)
+        self.readers = {kinds for kinds in self.readers if kind not in kinds}
         self.reports[kind] = (place, event["verdict"] == report_block.PUBLISHABLE)
+        if kind == PICTURES:
+            for finding in event.get("findings") or ():
+                if isinstance(id_ := finding.get("id"), str):
+                    self.render_findings[id_] = finding.get("state") == report_block.OPEN
         if event.get("head"):
             self.named = (place, event["head"])
         if not self.in_queue:
@@ -357,7 +444,8 @@ class _Walk:
                 or (lists and event.get("exit_code") == 0 and not event.get("problems"))):
             return
         name = self._waited({PICTURES})
-        self.pictures = (place, lists)
+        if lists or not any(self.render_findings.values()):
+            self.pictures = (place, lists)
         if self.step == _WAIT:
             self._move(_WAIT, at, name=name)
 
@@ -398,25 +486,31 @@ class _Walk:
         run = self._run_that_counts()
         return run is None or not run[2]
 
-    def _sent_back(self) -> str | None:
-        """What last sent the build back of all that nothing has answered."""
-        found = [(place, BY_CHECK) for place, passed in self.reports.values() if not passed]
+    def _failures(self) -> list[tuple[int, str]]:
+        """Each failure that neither a claim nor a hand-in has answered."""
+        found = [(place, kind) for kind, (place, passed) in self.reports.items() if not passed]
         run = self._run_that_counts()
         if run is not None and not run[2]:
-            found.append((run[0], BY_CHECK))
+            found.append((run[0], CHECK))
         if self.ejected is not None:
             found.append((self.ejected, BY_MERGE))
-        found = [one for one in found if one[0] > self.answered]
-        return max(found)[1] if found else None
+        return [one for one in found if one[0] > self.answered]
+
+    def _sent_back(self, failures: Iterable[tuple[int, str]]) -> str | None:
+        """The latest of these failures whose step has no skip."""
+        latest = max((one for one in failures if one[1] not in self.skipped), default=None)
+        if latest is None:
+            return None
+        return BY_MERGE if latest[1] == BY_MERGE else BY_CHECK
 
     def _stands(self) -> str:
         if self.readers or self.going:
             return CHECKING
-        return _WAIT if self._sent_back() is None else TO_FIX
+        return _WAIT if self._sent_back(self._failures()) is None else TO_FIX
 
     def _owes(self, kind: str) -> bool | None:
         """Whether `kind` is owed by the log; None where the log leaves it open."""
-        if kind not in self.flow.needs:
+        if kind not in self.flow.needs or kind in self.skipped:
             return False
         if kind == CHECK:
             return self._owes_check()
@@ -424,7 +518,7 @@ class _Walk:
         if kind == REPORT:
             return True if not passed else None if place < self.claimed else False
         shot, lists = (-1, False) if self.pictures is None else self.pictures
-        if lists and shot > place:
+        if (lists and shot > place) or any(self.render_findings.values()):
             return True
         is_judged = passed and place > self.claimed
         is_empty = self.pictures is not None and not lists and shot > self.claimed
@@ -448,8 +542,6 @@ class _Walk:
         """End the stretch the build is in at `at`, by a record of the sort `by`, and put
         the build in `step`, None at its end. `name` is the wait's (`_waited`), read
         before the record changed any fact."""
-        if step == TO_FIX:
-            self.sent_by = self._sent_back() or self.sent_by
         if step == self.step and step != _WAIT:
             return
         self._cut(self.step if name is None else name, at, by, was_wait=name is not None)
@@ -462,11 +554,16 @@ class _Walk:
         elif at > self.since or not was_wait:
             self.ended.append([step, self.since, at, by])
 
-    def stretches(self, owed_now: Collection[str]) -> Stretches:
+    def stretches(self, owed_now: Collection[str] | None) -> Stretches:
         parts: list[Stretch] = []
         ended, since, step = self.ended, self.since, None
         if not self.is_over:
-            step = self._waited(owed_now) or self.step
+            step = self.step
+            if step == _WAIT:
+                if owed_now is None:
+                    step = self._waited()
+                else:
+                    step = TO_CHECK if owed_now else MERGING
             if ended and _is_one(ended[-1], step):
                 since, ended = ended[-1][1], ended[:-1]
         for found, from_s, to_s, by in ended:
@@ -477,7 +574,12 @@ class _Walk:
                 parts.append(Stretch(part, log.stamp(from_s), log.stamp(to_s)))
         if step is not None:
             parts.append(Stretch(step, log.stamp(since), None))
-        return Stretches(tuple(parts), self.sent_by if step in (TO_FIX, FIXING) else None)
+        failed = None
+        if step == TO_FIX:
+            failed = self._sent_back(self._failures())
+        elif step == FIXING:
+            failed = self._sent_back(self.fix_causes)
+        return Stretches(tuple(parts), failed)
 
 
 def _is_one(last: Sequence, step: str) -> bool:
@@ -492,7 +594,7 @@ def _called(step: str, by: str) -> str:
         return NOT_RECORDED
     if step == BUILDING and by == _REPORTED:
         return BUILT_AND_CHECKED
-    if step in (TO_FIX, FIXING) and by not in (_CLAIMED, _HANDED_IN):
+    if step in (TO_FIX, FIXING) and by not in (_CLAIMED, _HANDED_IN, _SKIPPED):
         return FIXED_OR_WAITING
     if step == TO_CHECK and by == _REPORTED:
         return WAITED_AND_CHECKED
@@ -526,6 +628,7 @@ __all__ = [
     "BUILT_AND_CHECKED",
     "BY_CHECK",
     "BY_MERGE",
+    "BuildHistory",
     "CHECK",
     "CHECKING",
     "FIXED_OR_WAITING",
@@ -546,7 +649,6 @@ __all__ = [
     "UNSURE",
     "WAITED_AND_CHECKED",
     "by_build",
-    "flow_of",
     "of_build",
     # keep-sorted end
 ]

@@ -8,7 +8,7 @@ import random
 
 import pytest
 
-from moxi_rounds import log, state, stretches
+from moxi_rounds import flows, log, state, stretches
 from moxi_rounds.stretches import (BUILDING, BUILT_AND_CHECKED, CHECKING, FIXED_OR_WAITING,
                                    FIXING, MERGING, NOT_RECORDED, PICTURES, REPORT,
                                    TO_BUILD, TO_CHECK, TO_FIX, WAITED_AND_CHECKED)
@@ -61,8 +61,9 @@ def events(*given):
             for n, one in enumerate((START, *given))]
 
 
-def found(*given, owed=(), flow=None):
-    return stretches.of_build(events(*given), flow, owed_now=owed)
+def found(*given, owed=None, flow=None):
+    history = stretches.BuildHistory(tuple(events(*given)), flow or stretches.Flow())
+    return stretches.of_build(history, owed_now=owed)
 
 
 def parts(*given, **more):
@@ -237,9 +238,8 @@ NEXT = (JOIN, LANDED)
     ((CLAIM, handed(), ran(), report(), shot(2), judged()), MERGING, MERGING),
     ((CLAIM, handed(), ran(), report(), shot(2), shot(0)), MERGING, MERGING),
 ])
-def test_what_the_log_says_is_owed_names_the_wait_live_and_over(given, live, over):
-    for owed in ((), (REPORT, PICTURES)):
-        assert now(*given, owed=owed) == live
+def test_what_the_log_says_is_owed_names_the_wait_without_a_board(given, live, over):
+    assert now(*given) == live
     assert parts(*given, *NEXT) == [*parts(*given)[:-1], *dict.fromkeys((over, MERGING))]
 
 
@@ -286,23 +286,101 @@ def test_a_step_the_flow_has_not_is_never_owed():
     assert now(CLAIM, handed(), flow=needing()) == MERGING
     assert now(CLAIM, handed(), ran(), flow=needing("check")) == MERGING
     assert now(CLAIM, handed(), report(), flow=needing("report")) == MERGING
-    assert now(CLAIM, handed(), report(), owed=(PICTURES,),
-               flow=needing("report")) == MERGING
+    assert now(CLAIM, handed(), report(), flow=needing("report")) == MERGING
 
 
 def test_the_flow_gives_the_steps_and_the_roles():
-    def of(steps, *more):
-        opened = {"v": 1, "n": 0, "type": "round.opened", "at": log.stamp(START_S),
-                  "actor": "lead", "description": "a placeholder round",
-                  "flow": "own", "steps": steps}
-        return state.fold([opened, *more])
+    def of(steps):
+        opened = {"type": "round.opened", "flow": "own", "steps": steps}
+        return stretches.by_build(events(opened, START))[2].flow
 
     built = {"step": "build", "by": "coder"}
-    flow = stretches.flow_of(of([built, {"step": "verify-build", "by": "reader"},
-                                 {"step": "render", "by": "eye"}]), "B1")
+    flow = of([built, {"step": "verify-build", "by": "reader"},
+               {"step": "render", "by": "eye"}])
     assert flow == stretches.Flow(frozenset({"check", "report", "pictures"}), "coder",
                                   "reader", "eye")
-    assert stretches.flow_of(of([built]), "B1").needs == {"check", "pictures"}
+    assert of([built]).needs == {"check", "pictures"}
+
+
+def replay(*given, before=()):
+    opened = {"type": "round.opened", "flow": "full", "steps": flows.BUILT_IN["full"],
+              "description": "a placeholder round"}
+    records = events(opened, *before, START, *given)
+    folded = state.fold([{"v": 1, "actor": "lead", **one} for one in records[1:]])
+    build = stretches.by_build(folded.history)[2 + len(before)]
+    return stretches.of_build(build)
+
+
+@pytest.mark.parametrize("kind", ["flow.changed", "ruling.recorded"])
+def test_roles_of_past_claims_survive_a_flow_change(kind):
+    by = {"build": "coder", "verify-build": "reader"}
+    changed = {"type": kind, "rules": "flow:own", "flow": "own",
+               "steps": [{**one, "by": by.get(one["step"], one["by"])}
+                         for one in flows.BUILT_IN["full"]]}
+    found = replay(CLAIM, handed(), READS, changed, report(), ran(), shot(0))
+    assert [one.part for one in found.parts] == [
+        TO_BUILD, BUILDING, TO_CHECK, CHECKING, TO_CHECK, MERGING]
+    assert replay(CLAIM, changed, {**CLAIM, "role": "coder"}).now.part == BUILDING
+
+
+def skip(step):
+    return {"type": "ruling.recorded", "stage": None, "id": "C1",
+            "rules": f"skip:{step}:B1"}
+
+
+@pytest.mark.parametrize(("step", "bad"), [
+    ("check", ran(exit_code=1)), ("verify-build", BAD), ("render", judged("fold-first")),
+])
+def test_a_skip_retires_only_its_own_failure_and_preserves_the_prior_stretch(step, bad):
+    skipped = replay(*PASSED, bad, skip(step))
+    assert skipped.now.part == MERGING
+    assert skipped.failed is None
+    assert skipped.parts[-2].part == TO_FIX
+    assert skipped.parts[-2].to_at == skipped.now.from_at
+
+    independent = BAD if step == "check" else ran(exit_code=1)
+    both = replay(*PASSED, bad, independent, skip(step))
+    assert (both.now.part, both.failed) == (TO_FIX, "check")
+
+    taken_back = {"type": "ruling.recorded", "stage": None, "id": "C2", "revokes": "C1"}
+    restored = replay(*PASSED, bad, skip(step), taken_back)
+    assert (restored.now.part, restored.failed) == (TO_FIX, "check")
+
+    skipped_earlier = replay(*PASSED, bad, before=(skip(step),))
+    assert skipped_earlier.now.part == MERGING
+
+
+@pytest.mark.parametrize("given", [(CLAIM, handed(), report(), ran()), PASSED])
+def test_a_skip_ends_a_wait_as_a_wait_for_that_step(given):
+    found = replay(*given, skip("render"), DONE)
+    assert [one.part for one in found.parts][-2:] == [TO_CHECK, MERGING]
+
+
+def test_a_skip_does_not_retire_an_ejection_or_another_stage_s_failure():
+    found = replay(*PASSED, BAD, JOIN, EJECTED, skip("verify-build"))
+    assert (found.now.part, found.failed) == (TO_FIX, "merge")
+    other_stage = {**skip("verify-build"), "rules": "skip:verify-build:B2"}
+    found = replay(*PASSED, BAD, other_stage)
+    assert (found.now.part, found.failed) == (TO_FIX, "check")
+
+
+def test_a_skip_updates_the_reason_for_fixing_without_ending_the_stretch():
+    given = (*PASSED, BAD, CLAIM)
+    fixing = replay(*given)
+    skipped = replay(*given, skip("verify-build"))
+    assert skipped.now == fixing.now
+    assert (skipped.now.part, skipped.failed) == (FIXING, None)
+
+
+def test_an_empty_set_while_a_render_finding_is_open_does_not_settle_the_wait():
+    bad = {**judged("fold-first"), "findings": [{"id": "L1", "state": "open"}]}
+    given = (*PASSED, bad, CLAIM, handed(), ran(), shot(0))
+    assert replay(*given).now.part == TO_CHECK
+    found = replay(*given, JOIN, DONE)
+    assert [one.part for one in found.parts][-2:] == [TO_CHECK, MERGING]
+    marked = {"type": "finding.marked", "stage": None, "id": "B1.L1", "state": "fixed"}
+    found = replay(*PASSED, bad, CLAIM, handed(), ran(), marked, shot(0))
+    assert found.now.part == MERGING
 
 
 # -- what an ended stretch is called -------------------------------------------------------
@@ -344,7 +422,7 @@ def test_each_build_has_the_events_from_its_commission_to_its_end():
              START, {**START, "stage": "B2"}, {"type": "round.closed", "stage": None},
              CLAIM]
     logged = [{"n": n, "stage": "B1", **one} for n, one in enumerate(lines)]
-    assert {n: [one["n"] for one in found_]
+    assert {n: [one["n"] for one in found_.events]
             for n, found_ in stretches.by_build(logged).items()} == {
         0: [0, 2, 3], 1: [1, 6], 5: [5, 7], 6: [6, 7]}
 
