@@ -572,6 +572,26 @@ def peek(env: Mapping[str, str] | None = None) -> tuple[Request | None, float | 
         conn.close()
 
 
+def peek_removal(env: Mapping[str, str] | None = None) -> float | None:
+    """When someone asked for old sessions to be taken out, while that is still to be done
+    (`read_removal`), read as `peek` reads; None also where it can't be read."""
+    import sqlite3
+
+    from moxi import store
+
+    try:
+        conn = store.connect(path(env), create=False, timeout_s=0.25)
+    except (store.StoreError, sqlite3.Error):
+        return None
+    try:
+        conn.execute("PRAGMA query_only = 1")
+        return read_removal(conn)
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+
+
 # -- a read that leaves the store as it is --------------------------------------------
 
 def read_quietly(read: Callable[[sqlite3.Connection], T],
@@ -636,4 +656,4 @@ __all__ = ["STATE_DB", "SCHEMA", "KINDS", "PROMPT_NOTE_KEEP_S", "Late", "PromptN
            "read_unfinished", "read_quietly", "attach", "Waiting", "read_waiting",
            "write_waiting", "has_waiting", "waiting_sessions", "FirstSetup",
            "read_first_setup", "write_moment", "ask_removal", "read_removal",
-           "clear_removal", "is_removal_tried", "write_removal_try"]
+           "clear_removal", "is_removal_tried", "peek_removal", "write_removal_try"]

@@ -27,8 +27,8 @@ from moxi_sessions import api
 
 from moxi_memory import api as memory_api
 from moxi_memory import doctor as memory_doctor
-from moxi_memory import (cli, clock, importer, index, ingest, links, old_sessions, recalls,
-                         roots, rows, settings, setup, start, state, table)
+from moxi_memory import (cli, clock, export, importer, index, ingest, links, old_sessions, recalls,
+                         roots, rows, settings, setup, snapshot, start, state, table)
 
 T = api.testing
 
@@ -2216,7 +2216,8 @@ def test_disable_keeps_what_was_read_and_enable_reads_what_was_left_out(
     code, out, _ = memory(capsys, "old-sessions", "disable")
     assert code == 0 and switch() == (False, config.FILE)
     assert out == (f"Old sessions are off: nothing from before {clock.show(moment_past)} is "
-                   "read from now on. 1 session read earlier can still be searched.\n")
+                   "read from now on. 1 session read earlier can still be searched. To take them "
+                   "out: moxi memory old-sessions remove\n")
     Chat("claude", moment_past - 8000, serial=1).say("otherword")
     Chat("codex", moment_past - 8000, serial=2).say("codexword")
     Chat("claude", moment_past + 60, serial=3).say("newword")
@@ -2299,6 +2300,272 @@ def test_enable_whose_read_doesnt_start_says_how_to_start_it(moment_past, monkey
     code, _, err = memory(capsys, "old-sessions", "enable")
     assert code == 1 and "no room for a process" in err and "moxi memory ingest" in err
     assert switch() == (True, config.FILE)
+
+
+# -- the commands that take old sessions out -------------------------------------------------
+
+REMOVES = [["old-sessions", "remove"], ["old-sessions", "disable", "--remove"]]
+STARTED = ("Memory is taking them out in the background, and reads your newer sessions again "
+           "for it. Until it's done they can still be found. See how far it is: moxi memory "
+           "status\n")
+
+
+@pytest.fixture
+def at_a_terminal(monkeypatch):
+    """A person at a terminal, who gives `answers` in turn; the questions asked."""
+    asked = []
+
+    def answer(*answers):
+        left = list(answers)
+        monkeypatch.setattr("moxi.terminal.person", lambda: True)
+        monkeypatch.setattr("builtins.input",
+                            lambda question: asked.append(question) or left.pop(0))
+        return asked
+    return answer
+
+
+@pytest.fixture(params=REMOVES, ids=" ".join)
+def remove(request, capsys):
+    """Either command as someone types it: `disable --remove` with old sessions still on."""
+    def typed(*more):
+        turn_switch(on=request.param[1] == "disable")
+        return memory(capsys, *request.param, *more)
+    return typed
+
+
+def test_a_yes_takes_old_sessions_out(remove, moment_past, monkeypatch, at_a_terminal):
+    monkeypatch.setattr(start, "spawn", ingest.main)
+    old, gone, _ = old_gone_and_new(moment_past)
+    asked = at_a_terminal("what", "y")
+    code, out, _ = remove()
+    assert code == 0 and out.endswith(STARTED) and switch() == (False, config.FILE)
+    assert asked == [
+        f"Take everything from before {clock.show(moment_past)} out of memory? That is 2 "
+        "sessions, some only in part. Your session files stay. 1 of them has no file memory "
+        "can read any more, so what goes of those can't be read again. [y/N] "] * 2
+    assert held_words("oldword", "goneword", "newword") == {"newword"}
+    assert removal() is None and os.path.exists(old.made.path)
+
+
+@pytest.mark.parametrize("answer", ["", "n", "no"])
+def test_a_no_takes_nothing_out(answer, remove, moment_past, spawned, at_a_terminal):
+    old_gone_and_new(moment_past)
+    at_a_terminal(answer)
+    code, out, _ = remove()
+    assert code == 0 and out.endswith("Nothing is taken out.\n")
+    assert spawned == [] and removal() is None and switch() == (False, config.FILE)
+
+
+def test_with_nobody_there_it_says_what_goes_and_needs_yes(remove, moment_past, spawned):
+    old_gone_and_new(moment_past)
+    code, out, err = remove()
+    assert code == 1 and "add --yes" in err and "That is 2 sessions" in out
+    assert spawned == [] and removal() is None and switch() == (False, config.FILE)
+    code, out, _ = remove("--yes")
+    assert code == 0 and "Taking everything from before" in out and "?" not in out
+    assert out.endswith(STARTED) and spawned == [["--waiting"]] and removal() is not None
+
+
+def test_typed_twice_it_asks_once_and_loses_no_newer_session(moment_past, spawned, capsys):
+    newer_without_file(moment_past)
+    forget_removal()
+    for more in (["--yes"], [], []):
+        code, out, _ = memory(capsys, "old-sessions", "remove", *more)
+        assert code == 0 and out.endswith(STARTED)
+    assert out == STARTED and spawned == [["--waiting"]] * 3 and waiting() is None
+    for _ in spawned:
+        run("waiting")
+    assert is_removed()
+
+
+def test_remove_with_old_sessions_on_names_the_command_that_does_both(moment_past, spawned,
+                                                                      capsys):
+    old_gone_and_new(moment_past)
+    code, out, err = memory(capsys, "old-sessions", "remove", "--yes")
+    assert code == 1 and out == "" and "moxi memory old-sessions disable --remove" in err
+    assert spawned == [] and removal() is None and switch() == (True, config.DEFAULT)
+
+
+def test_yes_without_remove_is_a_wrong_argument(moment_past, spawned, capsys):
+    code, _, err = memory(capsys, "old-sessions", "disable", "--yes")
+    assert code == 2 and "--remove" in err and switch() == (True, config.DEFAULT)
+
+
+def test_it_says_when_there_is_nothing_to_take_out(remove, moment_past, spawned):
+    code, out, _ = remove("--yes")                  # no index yet
+    assert code == 0 and "Memory holds nothing from before" in out
+    Chat("claude", moment_past + 60).say("newword")
+    run()
+    code, out, _ = remove("--yes")
+    assert code == 0 and "Memory holds nothing from before" in out
+    assert spawned == [] and removal() is None
+
+
+def test_it_doesnt_say_nothing_is_there_while_the_last_index_is(moment_past, spawned, capsys):
+    newer_without_file(moment_past)
+    with index.open_read():
+        run("waiting")
+        _, out, _ = memory(capsys, "old-sessions", "remove", "--yes")
+    assert "The one before it is still on the disk" in out and spawned == []
+
+
+@pytest.mark.parametrize("cant_read", [*CANT_READ, damaged_now])
+def test_it_starts_nothing_over_an_index_it_cant_read(cant_read, remove, moment_past, spawned):
+    old_gone_and_new(moment_past)
+    with cant_read():
+        code, out, err = remove("--yes")
+    assert code == 1 and "nothing was started" in err and spawned == []
+    assert ("damaged" in err) is (cant_read is damaged_now)
+    assert ("it stays as it is" in err) is (cant_read is not damaged_now)
+    assert removal() is None and switch() == (False, config.FILE)
+    assert STARTED not in out
+
+
+@pytest.mark.parametrize("spoil", [something_else_in_its_place, lost_beside_two_indexes])
+def test_it_starts_nothing_over_a_pointer_it_cant_read(spoil, remove, moment_past, spawned):
+    old_gone_and_new(moment_past)
+    pointer = index.pointer_path()
+    spoil(pointer)
+    code, _, err = remove("--yes")
+    assert code == 1 and str(pointer) in err and "nothing was started" in err
+    assert old_sessions.REINDEX_LINE not in err
+    assert spawned == [] and removal() is None and switch() == (False, config.FILE)
+
+
+def test_before_setup_and_on_an_import_it_starts_nothing(remove, spawned):
+    code, out, err = remove("--yes")
+    assert "Memory isn't set up yet" in out + err and removal() is None
+    config.set_value("memory", importer.FROM_KEY, EXPORTS, by="test")
+    code, out, _ = remove("--yes")
+    assert code == 1 and "came from the export in" in out
+    assert spawned == [] and removal() is None
+
+
+def test_a_removal_whose_child_doesnt_start_stays_asked_for(remove, moment_past, monkeypatch):
+    def refused(args):
+        raise OSError("no room for a process")
+
+    old_gone_and_new(moment_past)
+    monkeypatch.setattr(start, "spawn", refused)
+    code, _, err = remove("--yes")
+    assert code == 1 and "no room for a process" in err and "after the next session" in err
+    assert removal() is not None
+
+
+def test_both_commands_count_what_a_removal_takes(moment_past, spawned, capsys):
+    """Each case that goes by something other than a line's time, and the same cases in
+    files that are still there, which tell."""
+    copied = copied_thread(moment_past)             # an older turn's line, copied
+    compact = codex_thread(6, moment_past + 60)     # a turn whose id holds no time
+    compact.turn(turn_id="auto-compact-1")
+    compact.user("untoldword")
+    compact.turn(turn_id=turn_begun(moment_past + 90))
+    compact.user("ownword")
+    compact.write()
+    untimed = Chat("claude", moment_past + 60, serial=1)
+    untimed.made.user("untimedword")
+    untimed.made.lines[-1] = without_time(untimed.made.lines[-1])
+    untimed.say("newword")
+    plain = Chat("pi", moment_past + 60, serial=2).say("plainword")
+    run()
+    turn_switch(on=False)
+
+    def said():
+        _, disabled, _ = memory(capsys, "old-sessions", "disable")
+        _, removed, _ = memory(capsys, "old-sessions", "remove")
+        return disabled, removed
+
+    disabled, removed = said()
+    assert " 1 session read earlier" in disabled and "That is 1 session, or" in removed
+    assert "Codex" not in removed and "no file" not in removed
+    for path in (copied.path, compact.path, untimed.made.path, plain.made.path):
+        os.remove(path)
+    disabled, removed = said()
+    assert " 2 sessions read earlier" in disabled and "That is 2 sessions" in removed
+    assert "2 of them have no file" in removed and "1 newer Codex session loses" in removed
+    before = {row[1] for row in held()["rows"]}
+    ask_removal()
+    run("waiting")
+    assert before and held_words("copiedword", "untoldword", "untimedword", "newword",
+                                 "ownword", "plainword") == {"newword", "ownword", "plainword"}
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+def test_it_says_which_old_sessions_cant_be_read_again(harness, moment_past, spawned, capsys,
+                                                       tmp_path):
+    old = Chat(harness, moment_past - 9000).say("oldword")
+    run()
+    turn_switch(on=False)
+
+    def says_no_file():
+        return "no file memory can read" in memory(capsys, "old-sessions", "remove")[1]
+
+    assert not says_no_file()
+    if harness == "opencode":
+        lose_files(old)
+        assert says_no_file()
+        return
+    path = Path(old.made.path)
+    archive = tmp_path / "archive"
+    moved = archive / path.relative_to(api.root(harness))
+    moved.parent.mkdir(parents=True)
+    path.rename(moved)
+    assert says_no_file()
+    config.set_value("sessions", f"{harness}.archives", [str(archive)], by="test")
+    assert not says_no_file()       # an archive folder sessions reads holds it
+    if harness == "codex":
+        moved.rename(f"{moved}.zst")
+        assert says_no_file()
+        run()                       # which notes the compressed file as a source
+        with index.open_read() as reader:
+            assert reader.conn.execute("SELECT count(*) FROM sources WHERE reuse IS NOT NULL "
+                                       "AND source LIKE '%.zst'").fetchone()[0] == 1
+        assert says_no_file()
+
+
+def test_it_names_the_snapshots_and_exports_that_hold_old_sessions(moment_past, spawned,
+                                                                    tmp_path, capsys):
+    def out_dir(name, *times):
+        sessions_dir = tmp_path / name / export.SESSIONS_DIR
+        sessions_dir.mkdir(parents=True)
+        (sessions_dir / "s.jsonl").write_text("".join(
+            json.dumps({"tier": 1, "time": at}) + "\n" for at in times), encoding="utf-8")
+        return str(tmp_path / name)
+
+    old_dir, new_dir = out_dir("old", moment_past + 5, moment_past - 5), out_dir(
+        "new", moment_past + 5)
+    config.set_value("memory", "export.dirs", {
+        str(tmp_path / "a"): old_dir, str(tmp_path / "b"): new_dir,
+        str(tmp_path / "c"): str(tmp_path / "none")}, by="test")
+    new = Chat("claude", moment_past + 60).say("newword")
+    cut_at = time.time()
+    run()
+    snapshot.add(snapshot.Ask(name="newer", at=cut_at))
+    Chat("claude", moment_past - 9000, serial=1).say("oldword")
+    run()
+    snapshot.add(snapshot.Ask(name="older", at=cut_at))
+    turn_switch(on=False)
+    _, out, _ = memory(capsys, "old-sessions", "remove", "--yes")
+    assert "The memory snapshot older holds" in out and "snapshot newer" not in out
+    assert f"The export in {old_dir} holds" in out and new_dir not in out
+    assert "none" not in out and new.sid not in out
+    run("waiting")
+    assert [kept.name for kept in snapshot.listed(decay=False)] == ["newer", "older"]
+
+
+def test_disable_and_reindex_and_status_say_that_old_sessions_go(moment_past, spawned, capsys):
+    old_gone_and_new(moment_past)
+    turn_switch(on=False)
+    line = "old sessions: to be taken out at the next read"
+    assert line not in memory(capsys, "status")[1]
+    assert "stays. A newer session" in memory(capsys, "reindex")[1]
+    ask_removal()
+    assert line in memory(capsys, "status")[1]
+    said = memory(capsys, "reindex")[1]
+    assert "goes, since you asked for that; newer sessions stay." in said
+    assert "stays." not in said and "A newer session" not in said
+    said = memory(capsys, "old-sessions", "disable")[1]
+    assert "until they are taken out, as you asked" in said and "remove" not in said
 
 
 ASKS = [["ingest"], ["ingest", "--all"], ["reindex"], ["reindex", "--relabel"]]

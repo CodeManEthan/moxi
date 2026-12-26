@@ -1920,7 +1920,7 @@ class Ingest:
                     or (not self.subagents and _is_subagent_key(w.harness, w.source))):
                 cleared.append(key)
             elif ((w.harness, w.root_dir, w.lookup) in self.asked_waiting
-                  and key not in self.touched and _gone(w.harness, w.source)):
+                  and key not in self.touched and is_gone(w.harness, w.source)):
                 cleared.append(key)
         if add or cleared:
             state.write_waiting(self.sc, add, cleared)
@@ -2153,7 +2153,7 @@ class Ingest:
         """Whether a source of the replaced generation that this run didn't read is gone:
         its file isn't there and `find`, asked for its session, names neither it nor a
         compressed rollout. Never while a folder of its harness doesn't answer."""
-        if not _gone(harness, skey):
+        if not is_gone(harness, skey):
             return False
         root_dir = self._root_of(harness, skey)
         lookup = root_dir and _lookup(harness, root_dir, skey)
@@ -2351,7 +2351,7 @@ def _is_subagent_key(harness: str, skey: str) -> bool:
     return harness in ("claude", "copilot") and split_key(harness, skey)[1] is not None
 
 
-def _gone(harness: str, skey: str) -> bool:
+def is_gone(harness: str, skey: str) -> bool:
     """Whether the file a source key names no longer exists. An agent's key checks the
     file it names (`split_key`), so a Copilot helper isn't gone while its session's file
     is there; a key that isn't a file (an OpenCode `<database>#<session>`) is gone too,
@@ -2907,6 +2907,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 __all__ = ["MAX_BYTES", "RECORD", "REPLACED_KEY", "TRIGGERS", "WAITING", "WHOLE_READ", "Report",
-           "Role", "Ingest", "Writerless", "key_range", "reader_is_right", "source_key",
+           "Role", "Ingest", "Writerless", "is_gone", "key_range", "reader_is_right", "source_key",
            "split_key",
            "imported", "not_read", "writerless", "rebuild", "run", "main"]
