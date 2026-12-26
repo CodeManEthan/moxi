@@ -221,6 +221,10 @@ RESTARTED = lb.Out("table", nullable=True, items={
 #:   `nobackend`, `off`, `unknown`), `enabled` whether it starts at login or its schedule
 #:   is armed, `pid`, `since` (UTC, ISO 8601 with `Z`) and `detail` as the supervisor
 #:   gives them, null when it was not read.
+#: - `ended` when a daemon that is not running last stopped (UTC, ISO 8601 with `Z`), and
+#:   `exit` the code its last process exited with (128 + the signal for one a signal
+#:   ended); `next_run` when a timer that will fire fires next (UTC). Each is null where
+#:   the supervisor doesn't say it, and on a state read from a core that gives none.
 #: - `last_run` a timer's last run, `checked` a running daemon's last health result.
 #: - `streak` a timer's run of failed runs, on a timer whose verdict is its last run
 #:   failed; else null.
@@ -256,6 +260,9 @@ ROW = lb.Out("table", items={
     "enabled": _MAYBE_FLAG,
     "pid": _MAYBE_INT,
     "since": _MAYBE,
+    "ended": _MAYBE,
+    "exit": _MAYBE_INT,
+    "next_run": _MAYBE,
     "detail": _MAYBE_SAYS,
     "last_run": LAST_RUN,
     "checked": CHECKED,

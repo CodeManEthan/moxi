@@ -161,6 +161,18 @@ sub = "Comms"
 label = "Takes policy directors"
 shown_with = "comms"
 
+[steered_by]
+type = "enum"
+default = ""
+values = ["anyone", "director", "nobody"]
+requires = "comms"
+doc = "Whose messages may go into the agent's running turn: anyone, director (its directors, or the agent that started it where it names none) or nobody; the operator always may, and everyone else's wait for the turn's end. Unset, comms' own default."
+fork = "drop"
+group = "seat"
+sub = "Comms"
+label = "Who may steer it"
+shown_with = "comms"
+
 [instructions]
 type = "string"
 default = ""

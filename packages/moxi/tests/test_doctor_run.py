@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 import types
 from pathlib import Path
@@ -1932,6 +1933,36 @@ def test_a_row_given_after_the_overrun_is_not_seen_or_counted(d, cut_off, monkey
         Row("demo", "second", "ok", "fine too"),
         Row("demo", "DOCTOR", "fail", "moxi_demo.checks:one_by_one did not finish in 1 s; 2 rows "
             "came in that time, and the rest was not looked at")]
+
+
+def test_a_row_given_after_the_overrun_is_dropped_by_a_clock_that_moves_in_steps(monkeypatch):
+    """A clock with steps, as Windows' is, can still read the deadline once the wait for it
+    has ended; the wait goes on until the clock is past it, so no late row counts as one
+    given in time."""
+    step = 0.25
+    clock = types.SimpleNamespace(monotonic=lambda: time.monotonic() // step * step)
+    monkeypatch.setattr(_run, "time", clock)
+    # Two steps exactly: the clock stands on the deadline for a whole step.
+    monkeypatch.setattr(_run, "DOCTOR_SECONDS", 2 * step)
+    go_on, ended = threading.Event(), threading.Event()
+    call = _run._call
+
+    def rows():
+        yield Row("demo", "first", "ok", "fine")
+        go_on.wait(30)
+        yield Row("demo", "late", "ok", "too late")
+        ended.set()
+
+    def release_after_overrun(*args, **kwargs):
+        result = call(*args, **kwargs)
+        go_on.set()
+        assert ended.wait(30)
+        return result
+
+    monkeypatch.setattr(_run, "_call", release_after_overrun)
+    got = _run._rows_of("demo:rows", lambda: rows, "demo", "DOCTOR")
+    assert [row.name for row in got] == ["first", "DOCTOR"]
+    assert "1 row came in that time" in got[-1].detail
 
 
 def test_a_check_cut_off_after_good_rows_makes_the_command_fail(cut_off, capsys):

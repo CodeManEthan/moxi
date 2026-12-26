@@ -21,6 +21,7 @@ import sqlite3
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -47,6 +48,7 @@ def fresh_page(monkeypatch, site, fake):
     monkeypatch.setattr(pagehandlers, "JOBS", table)
     monkeypatch.setattr(pagehandlers, "_known", {})
     monkeypatch.setattr(pagehandlers, "_streaks", {})
+    monkeypatch.setattr(pagehandlers, "_next_runs", {})
     monkeypatch.setattr(pagehandlers, "_logged", set())
     yield fake
     table.close()
@@ -384,6 +386,100 @@ def test_last_run_carries_the_gate_lines_exit_code(fake):
                     "exit": 3}
     found = read("/api/row", "id=nightly")
     assert [r["exit"] for r in found["runs"]] == [0, 3]
+
+
+def test_a_down_daemon_carries_when_it_ended_and_its_exit_code(fake):
+    a_daemon(enable=True)
+    unit = fake.written["web"]
+    unit.active, unit.failed = False, True
+    unit.ended, unit.exit = 1_763_460_000.0, 137
+    web = by_id()["services/web"]
+    assert (web["ended"], web["exit"], web["next_run"]) == ("2025-11-18T10:00:00Z", 137, None)
+    assert (web["verdict"]["state"], web["verdict"]["cause"]) == ("fail", "not-running")
+    unit.ended, unit.exit = None, None
+    web = by_id()["services/web"]
+    assert (web["ended"], web["exit"]) == (None, None)
+    unit.active, unit.failed, unit.ended, unit.exit = True, False, 1_763_460_000.0, 1
+    web = by_id()["services/web"]
+    assert (web["state"], web["ended"], web["exit"]) == ("active", None, None)
+
+
+def test_an_armed_timer_carries_its_next_run_held_steady_within_two_seconds(fake):
+    a_timer()
+    unit = fake.written["nightly"]
+    unit.enabled = True
+    unit.next_run = 1_763_460_000.4
+    assert by_id()["services/nightly"]["next_run"] == "2025-11-18T10:00:00Z"
+    # Worked out anew at each read, it moves by a part of a second: the kept one stands.
+    for moved in (1_763_460_000.9, 1_763_460_001.3, 1_763_459_999.6):
+        unit.next_run = moved
+        assert by_id()["services/nightly"]["next_run"] == "2025-11-18T10:00:00Z"
+    assert read("/api/row", "id=nightly")["row"]["next_run"] == "2025-11-18T10:00:00Z"
+    unit.next_run = 1_763_463_600.0
+    assert by_id()["services/nightly"]["next_run"] == "2025-11-18T11:00:00Z"
+    unit.next_run = None
+    assert by_id()["services/nightly"]["next_run"] is None
+    unit.next_run, unit.stopped = 1_763_463_600.0, True
+    assert by_id()["services/nightly"]["next_run"] is None
+
+
+def test_a_paused_timer_with_unknown_enablement_omits_its_next_run(fake, monkeypatch):
+    from moxi.units import Pause
+
+    a_timer()
+    unit = fake.written["nightly"]
+    unit.enabled, unit.active, unit.next_run = None, True, 1_763_460_000.0
+    before = by_id()["services/nightly"]
+    assert (before["verdict"]["cause"], before["next_run"]) == ("unknown", "2025-11-18T10:00:00Z")
+    read_state = fake._state
+
+    def paused(module, name, unit, *args, **kwargs):
+        found = read_state(module, name, unit, *args, **kwargs)
+        if name == "nightly":
+            return replace(found, pause=Pause("warn", "kept off", "pause.json"))
+        return found
+
+    monkeypatch.setattr(fake, "_state", paused)
+    after = by_id()["services/nightly"]
+    assert (after["verdict"], after["next_run"]) == (before["verdict"], None)
+
+
+def test_a_state_from_a_core_that_gives_no_end_exit_or_next_run_reads_as_today(fake, monkeypatch):
+    from types import SimpleNamespace
+
+    a_daemon(enable=True)
+    unit = fake.written["web"]
+    unit.active, unit.failed, unit.ended, unit.exit = False, True, 1_763_460_000.0, 1
+    plain = fake._state
+
+    def older(*args, **kwargs):
+        st = plain(*args, **kwargs)
+        fields = {k: v for k, v in vars(st).items() if k not in ("ended", "exit", "next_run")}
+        return SimpleNamespace(**fields)
+    monkeypatch.setattr(fake, "_state", older)
+    web = by_id()["services/web"]
+    assert (web["ended"], web["exit"], web["next_run"]) == (None, None, None)
+    assert (web["state"], web["verdict"]["cause"]) == ("failed", "not-running")
+
+
+def test_the_list_makes_one_core_status_read_with_or_without_state_facts(fake):
+    a_daemon(enable=True)
+    a_timer()
+    daemon, timer = fake.written["web"], fake.written["nightly"]
+    daemon.active, daemon.failed, timer.enabled = False, True, True
+
+    def calls_of_one_list() -> list:
+        fake.calls.clear()
+        by_id()
+        return list(fake.calls)
+    before = calls_of_one_list()
+    daemon.ended, daemon.exit, timer.next_run = 1_763_460_000.0, 1, 1_763_463_600.0
+    after = calls_of_one_list()
+    found = by_id()
+    assert (found["services/web"]["exit"], found["services/nightly"]["next_run"]) == (
+        1, "2025-11-18T11:00:00Z")
+    assert after == before
+    assert [c[0] for c in after].count("status") == 1
 
 
 def test_since_and_pid_are_read_only_while_a_daemon_is_active(fake):
