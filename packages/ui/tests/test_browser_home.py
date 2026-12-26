@@ -1005,6 +1005,102 @@ def test_the_desks_sections_are_shown_from_the_top_down_as_each_reports_or_fails
     expect(inside("log")).to_be_visible()
 
 
+# The fixture serves all three scripts, but the first modules list only announces Tools.
+# Each later announcement goes through the client's usual push subscription.
+_TOOLS_FIRST = r"""(() => {
+  const fetched = window.fetch.bind(window);
+  const names = new Set(["tools"]);
+  const encoder = new TextEncoder();
+  let full, stream;
+  const list = () => ({...full, modules: full.modules.map((mod) => mod.name !== "fixture" ? mod : {
+    ...mod, components: mod.components.filter((comp) =>
+      !["agents", "log", "tools"].includes(comp.name) || names.has(comp.name)),
+  })});
+  const send = () => stream.enqueue(encoder.encode(`event: ui.modules\ndata: ${JSON.stringify(list())}\n\n`));
+  window.fetch = async (input, init) => {
+    const url = new URL(input, location.href);
+    if (url.pathname === "/m/ui/api/modules") {
+      full = await (await fetched(input, init)).json();
+      return Response.json(list());
+    }
+    if (url.pathname === "/m/ui/api/push") {
+      const body = new ReadableStream({start(controller) { stream = controller; send(); }});
+      return new Response(body, {headers: {"Content-Type": "text/event-stream"}});
+    }
+    return fetched(input, init);
+  };
+  window.announceSections = (sections) => {
+    for (const name of sections) names.add(name);
+    send();
+  };
+})()"""
+
+DESK_FILL_MS = 1000
+
+
+@pytest.fixture
+def tools_only_desk(desk_shell, ui_contexts):
+    page = ui_contexts(desk_shell).pages[0]
+    page.add_init_script(_TOOLS_FIRST)
+    page.clock.install()
+    page.clock.pause_at(datetime.now().astimezone() + timedelta(seconds=5))
+    page.reload()
+
+    def drawn() -> bool:
+        page.clock.run_for(1)
+        return _home(page).get_by_role("button", name="Act on tools").is_visible()
+
+    wait_for(drawn, WAIT_S, what="Tools on the first desk")
+    return page
+
+
+@pytest.mark.parametrize("ready_by", ["report", "limit"])
+def test_sections_that_join_during_the_first_fill_wait_in_order(tools_only_desk, ready_by):
+    page = tools_only_desk
+    home = _home(page)
+    expect(home.get_by_text("Inside agents")).to_have_count(0)
+    half_ms = DESK_FILL_MS // 2
+    page.clock.run_for(half_ms)
+    page.evaluate("window.announceSections", ["agents", "log"])
+    expect(home.get_by_text("Inside agents")).to_be_visible()
+    expect(home.get_by_text("Inside log")).to_be_attached()
+    expect(home.get_by_text("Inside tools")).to_be_hidden()
+    expect(home.get_by_text("Inside log")).to_be_hidden()
+    if ready_by == "report":
+        _say(page, "agents", None)
+        expect(home.get_by_role("button", name="Act on tools")).to_be_visible()
+        expect(home.get_by_text("Inside log")).to_be_hidden()
+        _say(page, "tools", None)
+    else:
+        page.clock.run_for(half_ms)
+    expect(home.get_by_text("Inside log")).to_be_visible()
+
+
+@pytest.mark.parametrize("ready_by", ["report", "limit"])
+def test_a_section_that_joins_a_filled_home_takes_no_room_until_ready(tools_only_desk, ready_by):
+    page = tools_only_desk
+    home = _home(page)
+    _say(page, "tools", None)
+    tools = home.get_by_role("button", name="Act on tools")
+    before = tools.bounding_box()
+    page.evaluate("window.announceSections", ["agents"])
+    agents = home.get_by_text("Inside agents")
+    expect(agents).to_be_attached()
+    expect(agents).to_be_hidden()
+    expect(tools).to_be_visible()
+    assert tools.bounding_box() == before
+
+    if ready_by == "report":
+        _say(page, "agents", None)
+    else:
+        page.clock.run_for(DESK_FILL_MS - 1)
+        expect(agents).to_be_hidden()
+        assert tools.bounding_box() == before
+        page.clock.run_for(1)
+    expect(agents).to_be_visible()
+    assert tools.bounding_box()["y"] > before["y"]
+
+
 def test_a_press_counts_when_the_page_moves_the_control_and_only_then(desk_shell, ui_contexts):
     page = _desk(desk_shell, ui_contexts)
     for name in ("agents", "tools", "log"):

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A section announced while Home fills in joins the same wait. Once Home is filled, a new
+  section takes its place when it reports, fails, or reaches the one-second limit.
 - Home's desk shows its sections from the top down as they fill in, each once those above it
   have reported, or after a second, so a late answer no longer pushes a row away from under
   the pointer; and a press counts though the page moved its link or button before the release.

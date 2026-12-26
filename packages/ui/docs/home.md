@@ -334,6 +334,11 @@ say, and not while its first read is out. One that never reports holds the rest 
 one second at most, from when Home placed its first section. A press on a link or a button
 of Home counts though the page moved it between press and release.
 
+The first fill ends when every section has reported or failed, or when the limit expires.
+Sections announced during the first fill share that limit. After the first fill, a new
+section takes its place once it has reported or failed, or one second after it was
+announced. The sections already on the desk stay visible while it waits.
+
 Rows draw no line on the desk. They are placed and kept hidden, and reach the page only
 through the count line: their counted items, their failing words, and their figures and
 items that name a harness.

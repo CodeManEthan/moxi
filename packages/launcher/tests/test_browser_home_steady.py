@@ -133,7 +133,8 @@ def test_no_launchs_row_moves_while_the_sections_above_it_fill_in(ui_shell, page
         if path == PROJECTS and page.locator("moxi-projects-home-projects").count() == 0:
             continue
         if path in drawn:
-            _until(page, lambda part=drawn[path]: part.bounding_box() is not None, f"what {path} brings, drawn")
+            _until(page, lambda part=drawn[path]: part.count() > 0 and part.bounding_box() is not None,
+                   f"what {path} brings, drawn")
         seen()
     _until(page, row.is_visible, "the launches, shown")
     for _ in range(20):

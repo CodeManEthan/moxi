@@ -50,6 +50,8 @@
 // not shown yet keeps its room, so what it measures is right. Something may still move a
 // control between press and release (a tool box that takes a plan meter, an answer later than
 // the limit): the press counts all the same (`press.ts`).
+// After the first fill, new section components take no room until they report, fail, or
+// reach the limit. Components already on the desk stay shown while the new ones wait.
 //
 // Each draw, in either layout, hands every row's and section's last report to the shell's
 // needs list (`SENDERS_EVENT`), which the right side panel reads too, and the count line
@@ -85,7 +87,7 @@ const SIDE_MARGIN = "--moxi-home-side-margin";
 /** Holds the desk column's width while a side panel stands beside it. */
 const SIDE_COLUMN = "--moxi-home-side-column";
 
-/** How long a section waits for what is above it, from when the first section is placed. */
+/** The wait from the first section placed, or from a section's arrival on a filled desk. */
 const FILL_MS = 1000;
 
 /** One row component on Home. */
@@ -223,9 +225,11 @@ export class UiHome extends LitElement {
   /** The piece in the spot whose side panel the column stands beside. */
   #sider: Node | null = null;
   #onFrame = (): void => { this.#margin(); };
-  /** Every section has been shown, or `FILL_MS` has passed: none waits from then on. */
+  /** The first desk has reported or reached its limit. */
   #filled = false;
   #fillTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The deadline for new components of each section on a filled desk. */
+  #arrivalTimers = new Map<Section, ReturnType<typeof setTimeout>>();
   /** The element inside the rows that held the focus when this update began. */
   #focused: HTMLElement | null = null;
 
@@ -303,20 +307,25 @@ export class UiHome extends LitElement {
       const key = `${item.module}.${item.name}`;
       const url = scriptOf(item);
       const old = kept.get(key);
-      if (old !== undefined && old.url === url) return Object.assign(old, item);
+      if (old !== undefined && old.url === url && old.as === item.as) return Object.assign(old, item);
       const host = document.createElement("div");
       host.className = item.as === "row" ? "seat" : "part";
-      host.hidden = item.as === "row";
+      const word = SECTIONS.find((section) => section === item.as);
+      host.hidden = item.as === "row" || (this.#filled && word !== undefined);
+      if (word !== undefined && this.#filled && !this.#arrivalTimers.has(word)) {
+        this.#arrivalTimers.set(word, setTimeout(() => this.#revealArrivals(word), FILL_MS));
+      }
       const row: Row = { ...item, key, url, host, report: null, clicked: false, failed: false, heard: false };
       host.addEventListener(REPORT, (event) => {
         event.stopPropagation();
         this.#heard(row, (event as CustomEvent).detail);
       });
       void seat(host, item, () => this.rows.includes(row)).then((placed) => {
+        if (!this.rows.includes(row)) return;
         if (placed) {
           this.#handTo(row);
-          if (row.as !== "row") this.#limitFill();
-        } else if (this.rows.includes(row)) {
+          if (row.as !== "row" && this.#isDesk()) this.#limitFill();
+        } else {
           row.failed = true;
           this.requestUpdate();
         }
@@ -507,10 +516,22 @@ export class UiHome extends LitElement {
   /** Lets the wait end `FILL_MS` after the first section is placed. A module's page server
    * starts on its first request, so by then a cold start is over and an answer is near. */
   #limitFill(): void {
+    if (this.#filled) return;
     this.#fillTimer ??= setTimeout(() => {
+      this.#fillTimer = undefined;
+      if (!this.#isDesk()) return;
       this.#filled = true;
       this.requestUpdate();
     }, FILL_MS);
+  }
+
+  /** Gives all the arriving components of `word` their space in one step. */
+  #revealArrivals(word: Section): void {
+    clearTimeout(this.#arrivalTimers.get(word));
+    this.#arrivalTimers.delete(word);
+    for (const row of this.rows) {
+      if (row.as === word) row.host.hidden = false;
+    }
   }
 
   /** The sections that wait for what is above them while the desk first fills in. */
@@ -523,7 +544,11 @@ export class UiHome extends LitElement {
       if (out && own.length > 0) waiting.add(word);
       out ||= own.some((row) => !row.heard && !row.failed);
     }
-    this.#filled = waiting.size === 0;
+    if (!out) {
+      this.#filled = true;
+      clearTimeout(this.#fillTimer);
+      this.#fillTimer = undefined;
+    }
     return waiting;
   }
 
@@ -539,8 +564,11 @@ export class UiHome extends LitElement {
       <section class="spot desk">${this.#spot}</section>
       ${SECTIONS.map((word) => {
         const own = this.rows.filter((row) => row.as === word);
+        if (this.#arrivalTimers.has(word) && own.every((row) => !row.host.hidden || row.heard || row.failed)) {
+          this.#revealArrivals(word);
+        }
         return own.length === 0 ? nothing : html`<section class=${waiting.has(word) ? "section waiting" : "section"}
-          data-section=${word}>${own.map((row) => row.host)}</section>`;
+          data-section=${word}>${repeat(own, (row) => row.key, (row) => row.host)}</section>`;
       })}
       <div class="held" hidden>${this.rows.filter((row) => row.as === "row" && row !== opened).map((row) => row.host)}</div>${
       this.#factsHost}`;
