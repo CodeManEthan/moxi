@@ -2062,6 +2062,31 @@ def test_a_level_set_while_the_check_waits_for_the_turn_moves_its_ticket(waits, 
     assert any("so its ticket moves there in the check line" in line for line in waits.said)
 
 
+def test_a_level_that_moves_leaves_a_ticket_taken_at_the_checks_number_in_the_turns_line(
+        waits, ahead, monkeypatch):
+    """The check's ticket is gone and another check has its number as its level is read."""
+    ahead()
+    real, theirs = checking._LevelWatch.read, []
+
+    def read(watch) -> None:
+        real(watch)
+        if watch.stands() != (0, 0) and not theirs:
+            [own] = [one.path for one in check_line.tickets(ahead.turn)
+                     if one.fields.get(write.ROUND) == ROUND]
+            check_line.remove(own)
+            assert ahead() == own
+            theirs.append((own, check_line.ticket_at(own).fields))
+
+    monkeypatch.setattr(checking._LevelWatch, "read", read)
+    ahead.polls(lambda n: set_level(waits.path, "priority", side="before", rank=5)
+                if n == 1 else None)
+    waits.on_sleep = at_sleep(1, waits.answer)
+
+    assert waits.run().state == "green"
+    [(path, fields)] = theirs
+    assert check_line.ticket_at(path).fields == fields
+
+
 def test_a_build_parked_while_its_check_waits_for_the_turn_leaves_the_line(
         waits, ahead, monkeypatch):
     other, out = ahead(), []

@@ -895,7 +895,9 @@ def test_sessions_storing_uploaded_sessions_starts_one_walk(monkeypatch):
     assert registered["memory"] == "moxi_memory.start:stored"
 
 
-def test_an_uploaded_session_is_indexed_as_uploaded(tmp_path):
+def test_an_uploaded_session_is_indexed_as_uploaded(tmp_path, monkeypatch):
+    # The walk the upload starts is not started: this test's own walk indexes the session.
+    monkeypatch.setattr(start, "spawn", lambda args: 1)
     export = tmp_path / "export"
     t = T.ClaudeTranscript(export, session_id="11111111-2222-4333-8444-555555555555")
     t.user("text from another machine")
@@ -903,7 +905,7 @@ def test_an_uploaded_session_is_indexed_as_uploaded(tmp_path):
     t.write()
     result = api.upload_files([str(export)])
     assert [s.outcome for s in result.sessions] == ["added"]
-    run()
+    assert not run().busy
     assert "text from another machine" in texts()
     with index.open_read() as r:
         held = r.conn.execute("SELECT DISTINCT held_in FROM rows").fetchall()

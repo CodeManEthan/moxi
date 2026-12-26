@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Commission retries put kind options before `--` and quote arguments for the
+  current platform. A missing kind still lists the choices when the round log is
+  unreadable, and the retry uses `KIND` when a suggestion needs the merge queue.
+- Scripts that run `moxi rounds commission` must pass `--kind`. Use `--kind work`
+  for the plain level with the shipped kinds. A missing flag lists the configured
+  kinds and gives a command to retry.
 - A stage that waits on purpose is called parked in every view: `next` prints `parked:
   own mark, record PTR` (a stage's own mark is `own mark`, the project's stays
   `project's mark`), and the list, `show`, the self-start's line, the driver and the
@@ -14,6 +20,10 @@
 - While a carry's check runs, the lander builds a waiting survivors group outside a hunt
   on the newest batch's place, as a stack, instead of building nothing until the check
   ends; a batch so built belongs to the tree of the batch it stands on.
+- A check that ends no longer removes the ticket another check took at its number in the
+  machine's check line once it had its place. Each ticket holds its wait's tag, and a wait
+  removes, rewrites or gives up only a ticket that holds it. A wait whose ticket is gone
+  takes a new one where it stood, at its level, rank and priority, and says so.
 - A lane no longer refuses every check of a project after its first one there was cut off
   while git made the lane's repository. The repository is now made beside its name and
   renamed once it is whole, and one left half made earlier is made anew at the next check.

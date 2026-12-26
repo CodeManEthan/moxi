@@ -580,6 +580,33 @@ The switch is one tab stop, the chosen segment, else the first. The arrow keys s
 choice, wrapping at the ends, and Home and End go to the first and the last; each moves
 the focus and sends `moxi-switch-change`, as a radio group's keys do. A setting with a few
 choices (a `choices` control on the Settings page) is drawn as one.
+The segmented switch picks one of a few; a thing that is only on or off is `<moxi-ui-toggle>`.
+
+`<moxi-ui-toggle>` is an on/off switch, defined by `/m/ui/client.js` like the others, so a
+page places it by its attributes and bundles nothing. Take it for one thing that is on or
+off, and `<moxi-ui-switch>` for one choice of a few, each with its own words. It draws
+what it carries and decides nothing: a press asks for the other state, and the page sets
+it.
+
+```html
+<moxi-ui-toggle label="Loud" data-control="loud" on></moxi-ui-toggle>
+```
+
+| `<moxi-ui-toggle>` | does |
+|---|---|
+| `on` | Present, it is on: its ground and edge `--moxi-text`, its knob in `--moxi-bg` at the right. Absent, it is off: `--moxi-bg-raised` edged in `--moxi-text-dim`, its knob at the left. |
+| `disabled` | It is no tab stop, carries `aria-disabled="true"`, is drawn at 0.6 opacity, and sends nothing. |
+| `label` | Its accessible name, as `aria-label`. Unset or blank, it sets none, and an `aria-label` or `aria-labelledby` the page gave it stands: an `aria-label` that gave way to `label` comes back. |
+| `tone="danger"` | While on, its ground and edge are `--moxi-danger`; off, it changes nothing. Any other tone draws as unset. |
+| `hidden` | Hides it. |
+| `moxi-toggle-change` | Sent with `{on}`, the state asked for, for a click, or Space or Enter pressed once with no modifier. It bubbles and crosses shadow roots. The page sets or takes away `on`; left as it is, the toggle stays as it is. |
+
+The element itself is the switch: `role="switch"`, `aria-checked`, its name and its one tab
+stop are on it, so a page's own attributes, such as `data-control`, stand beside the role,
+and the focus stays on it through a press and through the page's change. A key held down
+asks once, and Space does not scroll the page. It is 36 by 20 px, and the knob's place says
+the state as well as the colour, in forced colours too. A setting that is a `bool`, and each
+entry of a switch table, is drawn as one on the Settings page.
 
 ## The kind colours
 

@@ -404,6 +404,10 @@ def test_a_git_that_hangs_costs_its_bound_and_the_look_goes_on(place, tmp_path, 
     assert took >= 1.0
 
 
+#: The time the look's clock gives a git that hangs.
+HANG_S = 2.0
+
+
 def test_when_the_look_is_used_up_the_later_dirs_are_not_asked(place, tmp_path,
                                                                  monkeypatch):
     monkeypatch.setattr(cloudcheckout, "GIT_WAIT_S", 2.0)
@@ -421,7 +425,13 @@ def test_when_the_look_is_used_up_the_later_dirs_are_not_asked(place, tmp_path,
     late = repo_at(tmp_path / "late" / "service")
     for at, work_dir in ((now, first), (now - 60, second), (now - 120, late)):
         place.session(work_dir, at)
-    finder = cloudcheckout.Finder(git=str(git_path), env=cloudpull.pull_env())
+
+    def clock() -> float:
+        # The look's time: 2 s for each folder asked whose git hangs, and none for the
+        # calls that answer, however long they take on this machine.
+        return HANG_S * sum("hang" in Path(work_dir).name for work_dir, _ in finder.asked)
+
+    finder = cloudcheckout.Finder(git=str(git_path), env=cloudpull.pull_env(), clock=clock)
     caught = {}
 
     def look():

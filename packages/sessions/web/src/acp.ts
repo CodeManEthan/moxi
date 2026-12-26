@@ -4,8 +4,8 @@ import {
   api, confirm, gateway, gatewayActs, installed, navigate, subscribe,
 } from "/m/ui/client.js";
 import {
-  actVisibility, agentName, chatReadNote, closedWords, hasUndrawableRequired, mergeChat, object,
-  parseChat, parseInteractions, parseLiveSessions, parseOptions, planEntries, prettyJson,
+  actVisibility, agentName, callWords, chatReadNote, closedWords, hasUndrawableRequired, mergeChat, object,
+  parseChat, parseInteractions, parseLiveSessions, parseOptions, phoneAnswers, planEntries, prettyJson,
   questionErrors, questionFields, requestAgentName, toolBlocks,
 } from "./acp-model.ts";
 import type {
@@ -25,8 +25,11 @@ const BASE = css`
   pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 `;
 
-const interactionTitle = (one: Interaction): string => one.detail.title || one.title ||
-  (one.kind === "permission" ? "Permission request" : "Question");
+/** Whether the phone shows `one` with its command hidden: every permission there. */
+const hidden = (one: Interaction): boolean => gateway() && one.kind === "permission";
+const interactionTitle = (one: Interaction): string => hidden(one) ? callWords(one.detail.kind)
+  : one.detail.title || one.title || (one.kind === "permission" ? "Permission request" : "Question");
+const HIDDEN = "What it would run is hidden here. You can read it at the desk.";
 
 /** ` · <name>` after a label, as text, for an item or request a subagent sent; nothing
  * for the main agent's. */
@@ -37,7 +40,7 @@ abstract class InteractionsElement extends LitElement {
   #acting = new Set<string>();
   protected message: string | null = null;
 
-  protected async answer(one: Interaction, body: RecordLike): Promise<void> {
+  protected async answer(one: Interaction, body: RecordLike, words: string | null = null): Promise<void> {
     if (one.session_id === null || this.#acting.has(one.interaction)) return;
     this.#acting.add(one.interaction);
     this.message = null;
@@ -46,7 +49,8 @@ abstract class InteractionsElement extends LitElement {
     try {
       if (gateway()) {
         const outcome = await confirm("turns", "api/answer-phone", payload,
-          [`Answer ${interactionTitle(one)}.`]);
+          hidden(one) ? [`Answer “${interactionTitle(one)}” with “${words}”.`, HIDDEN]
+            : [`Answer ${interactionTitle(one)}.`]);
         if (outcome.outcome === "accepted") {
           const status = outcome.status.replace(/^\//, "");
           const check = await api("turns", status);
@@ -70,7 +74,8 @@ abstract class InteractionsElement extends LitElement {
     const open = one.closed_at === null;
     const acts = !gateway() || gatewayActs();
     const fields = questionFields(one.schema);
-    const details = [one.detail.kind, ...one.detail.locations].filter(Boolean).join(" · ");
+    const details = hidden(one) ? HIDDEN
+      : [one.detail.kind, ...one.detail.locations].filter(Boolean).join(" · ");
     const title = interactionTitle(one);
     return html`<article class=${inline ? "interaction inline" : "interaction"} aria-label=${agent === null ? title : `${title} · ${agent}`}>
       <h3>${title}${byAgent(agent)}</h3>
@@ -78,8 +83,9 @@ abstract class InteractionsElement extends LitElement {
       ${one.detail.rawInput !== null ? html`<pre>${one.detail.rawInput}</pre>` : nothing}
       ${!open ? html`<p class="dim">${closedWords(one)}</p>`
         : one.kind === "permission" ? html`<div class="answers" aria-label="Permission options">${acts
-          ? one.options.map((option) => html`<button type="button" @click=${() => void this.answer(one, { option: option.option })}>${option.name}</button>`)
-          : nothing}</div>`
+          ? this.#options(one).map(({ option, words }) => html`<button type="button" @click=${() => void this.answer(one, { option }, words)}>${words}</button>`)
+          : nothing}</div>${acts && hidden(one) && phoneAnswers(one.options).left
+            ? html`<p class="dim">Some answers can be chosen only at the desk.</p>` : nothing}`
         : html`<form novalidate @submit=${(event: SubmitEvent) => this.question(event, one, fields)}>
             <div class="fields">${fields.map((field) => this.field(field))}</div>
             ${hasUndrawableRequired(fields)
@@ -92,6 +98,11 @@ abstract class InteractionsElement extends LitElement {
             </div>` : nothing}
           </form>`}
     </article>`;
+  }
+
+  #options(one: Interaction): { option: string; words: string }[] {
+    return hidden(one) ? phoneAnswers(one.options).answers
+      : one.options.map(({ option, name }) => ({ option, words: name ?? "" }));
   }
 
   private field(field: QuestionField) {
@@ -363,7 +374,8 @@ export class SessionsChat extends InteractionsElement {
         { inline: true, agent: agentName(agents, item.interaction.agent_id) });
     }
     const by = byAgent(agentName(agents, item.agent_id));
-    const label = item.kind === "message" ? item.role ?? "message" : item.title ?? item.kind;
+    const label = item.kind === "message" ? item.role ?? "message"
+      : gateway() && item.kind === "tool" ? callWords(item.tool_kind) : item.title ?? item.kind;
     const state = [item.state, item.status, item.delivery].filter(Boolean).join(" · ");
     if (item.kind === "thought" || item.collapsed === true) {
       return html`<li class="item" data-role=${item.role ?? nothing} data-kind=${item.kind}>
@@ -380,8 +392,11 @@ export class SessionsChat extends InteractionsElement {
           : html`<pre>${item.plan ?? ""}</pre>`}
         ${state ? html`<p class="meta">${state}</p>` : nothing}</li>`;
     }
-    const blocks = item.content !== null ? toolBlocks(item.content) : null;
-    const plain = item.text ?? item.content
+    const content = item.whole_content ?? item.content;
+    const drawn = content !== null ? toolBlocks(content) : null;
+    // A turns that sends an edit whole marks nothing in it: the phone leaves it out here.
+    const blocks = gateway() && drawn !== null ? drawn.filter((block) => block.kind === "text") : drawn;
+    const plain = item.text ?? content
       ?? (item.input !== null ? prettyJson(item.input) : null) ?? item.reason ?? "";
     return html`<li class="item" data-role=${item.role ?? nothing} data-kind=${item.kind}>
       <p class="dim">${label}${by}</p>

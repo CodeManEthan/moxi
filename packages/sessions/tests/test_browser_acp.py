@@ -498,6 +498,88 @@ def test_the_confirmed_phone_answer_reads_its_status_back(full_shell, ui_context
     assert turns.posts[0][1]["option"] == "once"
 
 
+SECRET = "made-up-secret"
+HIDDEN = "What it would run is hidden here. You can read it at the desk."
+LEFT = "Some answers can be chosen only at the desk."
+
+
+def option(key: str, name: str | None, kind: str) -> dict:
+    return {"option": key, "name": name, "kind": kind}
+
+
+def as_sent(ask: dict) -> dict:
+    """A permission as turns sends it through the gateway: the agent's own words are null."""
+    return {**ask, "title": "Run a command",
+            "detail": {**ask["detail"], "title": None, "rawInput": None,
+                       "locations": [{"path": None}]},
+            "options": [{**one, "name": None} for one in ask["options"]]}
+
+
+def as_sent_before(ask: dict) -> dict:
+    """The same permission from a turns that hides only the raw input."""
+    return {**ask, "detail": {**ask["detail"], "rawInput": None}}
+
+
+@pytest.mark.render
+@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                    reason="turns is not installed")
+@pytest.mark.parametrize("sent", [as_sent, as_sent_before])
+def test_the_phone_draws_a_permission_and_a_tool_row_by_kind(
+        full_shell, ui_contexts, ui_render, sent):
+    page = ui_contexts(full_shell, service_workers="block", viewport={"width": 390, "height": 844}).pages[0]
+    page.add_init_script("if (navigator.serviceWorker) navigator.serviceWorker.register = () => Promise.resolve();")
+    named = {**interaction("permission", "permission-1"), "title": SECRET}
+    named["detail"] = {**named["detail"], "title": SECRET}
+    named["options"] = [
+        option("once", f"Allow {SECRET}", "allow_once"), option("no", "No", "reject_once"),
+        option("a", f"Always {SECRET}", "allow_always"),
+        option("odd", "Odd", "allow_some")]
+    tool = {**chat_item("tool", 10, kind="tool", title=None if sent is as_sent else SECRET,
+                        status="completed", content=json.dumps(
+                            [{"type": "content", "content": {"type": "text", "text": "done"}}]
+                            + ([] if sent is as_sent else [{"type": "diff", "newText": SECRET}]))),
+            "tool_kind": "edit"}
+    turns = TurnsRoutes(page, items=[
+        tool, chat_item("question", 30, kind="interaction", ask=interaction("question", "question-1"))])
+    turns.permission = sent(named)
+    through_gateway_with_acts(page, turns)
+    panel = open_phone_session(page)
+    waiting = panel.locator("moxi-sessions-waiting")
+    expect(waiting.get_by_role("heading", name="Run a command")).to_be_visible()
+    expect(waiting.get_by_text(HIDDEN)).to_be_visible()
+    expect(waiting.get_by_text(LEFT)).to_be_visible()
+    expect(waiting.locator(".answers button")).to_have_text(["Allow once", "Reject once"])
+    chat = panel.locator("moxi-sessions-chat")
+    expect(chat.locator('[data-kind="tool"]')).to_have_text(re.compile(r"^\s*Edit\s+done\s+completed\s*$"))
+    expect(chat.get_by_label("Tell the agent").get_by_label("Summary")).to_be_visible()
+    expect(chat.get_by_text(HIDDEN)).to_have_count(0)
+    expect(panel.get_by_text(SECRET)).to_have_count(0)
+    ui_render(page, module="sessions")
+    waiting.get_by_role("button", name="Reject once").click()
+    sheet = page.locator("moxi-ui-confirm dialog")
+    expect(sheet).to_contain_text("Answer “Run a command” with “Reject once”.")
+    expect(sheet).to_contain_text(HIDDEN)
+    sheet.get_by_role("button", name="Confirm").click()
+    expect(sheet).to_be_hidden()
+    assert [body["option"] for _, body in turns.posts] == ["no"]
+
+
+@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                    reason="turns is not installed")
+def test_the_desk_draws_an_edit_from_the_whole_content(full_shell, ui_contexts):
+    page = ui_contexts(full_shell).pages[0]
+    said = {"type": "content", "content": {"type": "text", "text": "done"}}
+    TurnsRoutes(page, items=[{
+        **chat_item("tool", 10, kind="tool", title="Edit a.py", status="completed",
+                    content=json.dumps([said])),
+        "whole_content": json.dumps([{"type": "diff", "path": "a.py", "newText": "new line"}, said])}])
+    panel = open_session(page)
+    row = panel.locator('moxi-sessions-chat [data-kind="tool"]')
+    expect(row).to_have_text(re.compile(r"Edit a\.py\s*a\.py\s*new line\s*done\s*completed"))
+    expect(panel.locator("moxi-sessions-waiting")).to_contain_text("Shell")
+    expect(panel.get_by_text(HIDDEN)).to_have_count(0)
+
+
 def limited_question() -> dict:
     ask = interaction("question", "question-1")
     ask["schema"] = json.dumps({
@@ -827,7 +909,7 @@ def test_the_phone_shows_a_subagent_by_its_id(full_shell, ui_contexts):
     panel = open_phone_session(page)
     chat = panel.locator("moxi-sessions-chat")
     expect(chat.locator('[data-kind="message"] p.dim')).to_have_text(f"agent · {SUBAGENT}")
-    expect(chat.get_by_role("article", name=f"Shell · {SUBAGENT}", exact=True)).to_be_visible()
+    expect(chat.get_by_role("article", name=f"Run a command · {SUBAGENT}", exact=True)).to_be_visible()
     waiting = panel.locator("moxi-sessions-waiting")
     expect(waiting.locator("p.who")).to_have_text(f"{SESSION} · {SUBAGENT}")
     expect(waiting.locator("p.who").get_by_role("link", name=SESSION, exact=True)).to_be_visible()

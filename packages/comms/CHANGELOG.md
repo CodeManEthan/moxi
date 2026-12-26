@@ -12,6 +12,23 @@
   the launch. The launch prints who may steer, and says where the tool takes no message
   mid-turn. A launch without the flags works as before. The README and `docs/adapters.md` now say that a
   headless Claude Code session reads `--interrupt` mail at its next turn.
+- `moxi comms whoami` says whether a send from here would go out and as whom: the name
+  this session holds and its session, or `operator` in your own terminal, or else what it
+  found and the reason the send would give, exiting with the send's code. `send`, `reply`
+  and `remove` reach their verdict through the same check.
+- No session inherits the operator's stamp: the comms wrappers and the launcher take
+  `MOXI_COMMS_OPERATOR` out of what they start. In a shell inside a session whose claim
+  holder answers for it, `moxi comms send`, `reply` and `remove` go out under that
+  session's name with the stamp ignored, and say so on one more line. Where the holder
+  can't prove it, the send is refused as before.
+- `moxi comms send NAME --posture none --message-file FILE` and `moxi comms reply ID
+  --message-file FILE` send the operator's exact words from a UTF-8 JSON file with a fixed
+  mark, `text`, `said` and `asked`; `--help` shows an example. A file whose mark was
+  changed, or that isn't exact, is refused and nothing is sent. After the post the
+  command prints the words as the record holds them. When the words won't count as the
+  operator's, the command, its `--check` and the session's tools say so in a NOTE.
+  Without the file a send prints what it did before.
+
 - A message the connector's `send` sends with your own words (its `words` input) goes into
   the recipient agent's running turn, between two of its tool calls, as `--interrupt`
   mail does, and carries `[interrupt]`. Everything else a chat sends, `send_and_wait`
