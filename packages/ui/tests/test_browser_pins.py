@@ -951,7 +951,7 @@ def test_the_finder_reads_only_when_opened_says_reading_and_shows_an_error(shell
     desk.keyboard.type("round 60")
     expect(desk.get_by_role("option")).to_have_count(1)
     expect(desk.locator("moxi-fixture-rounds[find]")).to_have_attribute("find", "round 60")
-    desk.wait_for_function("window.moxiFixtureFinds === 4")
+    desk.wait_for_function("() => window.moxiFixtureFinds === 4")
     press(desk.get_by_role("option", name=re.compile("^Round 60 ")))
     expect(_finder(desk)).to_have_count(0)
     expect(desk.locator("moxi-fixture-rounds[find]")).to_have_count(0)
