@@ -70,10 +70,16 @@ sessions' text. A message of several notices keeps the others, and one left with
 gives no row. Every other notice, a subagent's or a background command's, stays.
 
 **Old lines.** With `Policy.not_before` set, a line written before that time gives no row
-and no tail, and neither does one whose time isn't known. It is the last test before a
-text is redacted, so all else a line tells is still noted: a secret-path call keeps its
-result out though the call is old. `Converted.left_out` holds the keys left out by it, and
-`newest` then counts only the rows and tails made.
+and no tail. A line with no known time is as old as its session's start (`convert`'s
+`started`), and old when that isn't known either. An OpenCode part, a tool call or its
+result, is as old as the message it stands in when that is the older of the two, since a
+fork writes the parts it copies at the time of the copy and keeps the messages' own; one
+with no message before it in its batch is old. A reader who knows that a source's times
+say nothing, a Codex thread that holds another's lines, calls every line of it old
+(`all_old`). It is the last test before a text is redacted, so all else a line tells is
+still noted: a secret-path call keeps its result out though the call is old.
+`Converted.left_out` holds the keys left out by it, and `newest` then counts only the rows
+and tails made.
 
 **The key.** A row's key names one record: the harness, then the line's own id where the
 harness writes one (Claude Code's `uuid`, OpenCode's row id) or else the source and the
@@ -119,6 +125,8 @@ PAIRED_BY_PLACE = frozenset({"antigravity"})
 
 #: A row's kind for a tool call; a message's row takes its role.
 TOOL = "tool"
+#: The age of a line whose time can't be told: older than any time.
+NEVER = float("-inf")
 #: The placeholder secrets writes for a text it could not scan.
 UNSCANNED = "[REDACTED:unscanned]"
 
@@ -493,12 +501,32 @@ def kinds_read(harness: str) -> tuple[str, ...]:
     return (*KINDS, *RESPONSE_KINDS) if harness in PAIRED_BY_PLACE else KINDS
 
 
+class _Ages:
+    """When each record of one batch was written, for the module's "Old lines"."""
+
+    def __init__(self, started: float | None):
+        self.started = NEVER if started is None else started
+        #: When the newest OpenCode message of the batch was written.
+        self.message = NEVER
+
+    def written(self, record: Any, when: float | None) -> float:
+        """When `record`, of time `when`, counts as written; `NEVER` when that can't be
+        told. Asked of each record in turn, since a part goes by the message before it."""
+        if record.harness != "opencode":
+            return self.started if when is None else when
+        if isinstance(record.at, Mapping) and record.at.get("table") == "message":
+            self.message = self.started if when is None else when
+            return self.message
+        return self.message if when is None else min(when, self.message)
+
+
 def convert(records: Iterable[Any], *, source_key: str, main_id: str,
             agent_id: str | None, label: str | None, policy: Policy,
             writer: Callable[[Any], str | None],
             secret_calls: set[str] | frozenset[str] = frozenset(),
             recall_fork: Callable[[str, float | None], bool] | None = None,
-            placed: Placed | None = None) -> Converted:
+            placed: Placed | None = None, started: float | None = None,
+            all_old: bool = False) -> Converted:
     """The rows and tails one batch of records gives.
 
     `main_id` is the main session's id, which every row carries; `agent_id` is the
@@ -509,7 +537,10 @@ def convert(records: Iterable[Any], *, source_key: str, main_id: str,
     notice of that time (the record's, None when unknown); a `task` message's recall
     notices are left out (the module's "Recall answers"). `placed` is the read's own
     `Placed`, the same one for each of its batches, None when this batch is the whole
-    read. A subagent's records give tier 1 rows only."""
+    read. `started` is when the session these records belong to began, None when that
+    isn't known, and `all_old` says that every one counts as old; both matter only with
+    `policy.not_before` set (the module's "Old lines"). A subagent's records give tier 1
+    rows only."""
     from moxi_secrets import secret_path
 
     records = list(records)
@@ -517,6 +548,7 @@ def convert(records: Iterable[Any], *, source_key: str, main_id: str,
     known_secret = set(secret_calls)
     placed = Placed() if placed is None else placed
     in_rows = iter(keys([r for r in records if r.kind not in RESPONSE_KINDS], source_key))
+    ages = _Ages(started)
     for record in records:
         by_place = record.harness in PAIRED_BY_PLACE
         if by_place:
@@ -532,7 +564,7 @@ def convert(records: Iterable[Any], *, source_key: str, main_id: str,
                   else None, "turn_id": None if _known(record.turn_id) is None
                   else str(record.turn_id)}
         is_old = policy.not_before is not None and (
-            common["time"] is None or common["time"] < policy.not_before)
+            all_old or ages.written(record, common["time"]) < policy.not_before)
         if record.kind == "message":
             wrote = writer(record)
             if not tier_one_message(record, wrote):

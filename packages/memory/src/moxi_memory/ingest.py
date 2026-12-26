@@ -217,7 +217,9 @@ time memory was set up here (`not_before`), whatever its mode. `rows.convert`, w
 every row and tail read from a transcript, then leaves out each line from before it, and
 every folder is listed from it on (`Ingest._list_from`), which only saves work: a source
 opened for another reason goes through the same `convert`. What the index holds stays, in
-a file read whole too (`_put_exactly`). The generation is marked, and a child that finds
+a file read whole too (`_put_exactly`). A Codex thread that can hold another's lines gives
+them the time of the copy, so all of it is left out when a thread above it is old or can't
+be told (`Ingest.copies_old`), the turns said in it since included. The generation is marked, and a child that finds
 the mark with the switch on reads everything again (`moxi_memory.old_sessions`).
 
 A failure that stops a child (config memory can't use, a redaction set that can't run) is
@@ -478,6 +480,27 @@ def _text(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _time(value: Any) -> float | None:
+    """`value` as a time, or None for sessions' unknown sentinel and anything else that
+    is no number."""
+    return (float(value) if isinstance(value, (int, float)) and not isinstance(value, bool)
+            else None)
+
+
+def _holds_copies(header) -> bool:
+    """Whether a Codex thread's own file can hold lines copied from the thread above it,
+    by line 1. A fork's holds them unless it only points at its history (`history_base`),
+    and a spawned thread's when it says where its own begin
+    (`subagent_history_start_ordinal`). Codex writes each only when it has a value, and
+    sessions names the two among line 1's `unlisted_keys`."""
+    meta = getattr(header, "meta", None)
+    if not isinstance(meta, Mapping):
+        return False
+    names = meta.get("unlisted_keys") or ()
+    return ("subagent_history_start_ordinal" in names
+            or bool(meta.get("forked_from_id")) and "history_base" not in names)
+
+
 def imported(header) -> bool:
     """Whether a Codex thread's import marks say Codex imported it from another harness:
     the imports file lists it, or its turn ids carry the import prefix."""
@@ -588,6 +611,8 @@ class Ingest:
         self._launcher = launcher
         self.labels: dict[tuple[str, str], str | None] = {}
         self.mains: dict[tuple[str, str], str] = {}
+        #: Each Codex thread climbed past, to whether it is old (`_is_old_thread`).
+        self._old_threads: dict[str, bool] = {}
         self.seen: set[tuple[str, str]] = set()
         self.report = Report(mode)
         self._forks: frozenset[tuple[str, str]] | None = None
@@ -801,6 +826,41 @@ class Ingest:
         if src.harness == "grok":
             return self.grok_role(src, own)
         return Role(own, src.agent_id)
+
+    # -- which lines are old -----------------------------------------------------------
+
+    def copies_old(self, src, header) -> bool:
+        """Whether every line of a source counts as old while old sessions are left out:
+        a Codex thread that can hold copied lines (`_holds_copies`), which carry the time
+        of the copy, when a thread above it is old or can't be told (`_is_old_thread`)."""
+        if (self.policy.not_before is None or src.harness != "codex"
+                or not _holds_copies(header)):
+            return False
+        return self._is_old_thread(_text(header.parent))
+
+    def _is_old_thread(self, thread: str | None) -> bool:
+        """Whether a Codex thread, or any above it up to the top, began before the time
+        before which a line is old, or can't be told: not found, compressed, its first
+        lines unreadable or without a time, imported from another harness, or below more
+        than `MAX_DEPTH` others. Each answer is kept for the run."""
+        climbed, is_old = [], True
+        for _ in range(MAX_DEPTH):
+            if thread is None:
+                is_old = not climbed        # a copy whose parent isn't named, or the top
+                break
+            if thread in self._old_threads:
+                is_old = self._old_threads[thread]
+                break
+            climbed.append(thread)
+            hit = next((h for h in self.find_in("codex", thread) if not h.compressed), None)
+            header = None if hit is None else self.header_of(hit.source)
+            started = None if header is None else _time(header.started)
+            if (started is None or started < self.policy.not_before
+                    or imported(header)):
+                break
+            thread = _text(header.parent)
+        self._old_threads.update(dict.fromkeys(climbed, is_old))
+        return is_old
 
     # -- Grok helpers ------------------------------------------------------------------
 
@@ -1025,6 +1085,7 @@ class Ingest:
             (src.harness, skey))}
         cwd = getattr(header, "cwd", None)
         label = self.label_for(src.harness, role.main, cwd, held_in=held_in)
+        all_old = self.copies_old(src, header)
         newest = None
         read_any = False
         ok = True
@@ -1047,7 +1108,9 @@ class Ingest:
                                agent_id=role.agent, label=label, policy=self.policy,
                                writer=api.writer, secret_calls=secret,
                                recall_fork=lambda tid, when, h=src.harness:
-                               self.recall_notice(h, tid, when))
+                               self.recall_notice(h, tid, when),
+                               started=_time(getattr(header, "started", None)),
+                               all_old=all_old)
             secret |= got.secret_calls
             with store.transaction(self.conn):
                 self._write(src, skey, role, got, batch.cursor, reuse, held_in=held_in)
@@ -1105,14 +1168,19 @@ class Ingest:
         out, placed = rows.Converted(), rows.Placed()
         kinds = rows.kinds_read(getattr(item, "source", item).harness)
         cursor, given = None, set()
+        started, is_first = None, True
         while True:
             batch = api.records_since(item, cursor, kinds=kinds, max_bytes=MAX_BYTES)
             if batch.reset and cursor is not None:
                 raise OSError("the file was written again while it was read")
+            if is_first and batch.records:
+                # Only the first line's own time: a later one's would hide older lines
+                # with no time before it.
+                started, is_first = _time(batch.records[0].time), False
             got = rows.convert(batch.records, source_key=skey, main_id=role.main,
                                agent_id=role.agent, label=label, policy=self.policy,
                                writer=api.writer, secret_calls=out.secret_calls,
-                               placed=placed)
+                               placed=placed, started=started)
             out.rows += got.rows
             out.tails += got.tails
             out.secret_calls |= got.secret_calls

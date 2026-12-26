@@ -7,6 +7,7 @@ import ast
 import contextlib
 import inspect
 import io
+import json
 import os
 import re
 import sqlite3
@@ -333,11 +334,14 @@ def turn_switch(*, on):
     config.set_value("memory", old_sessions.KEY, on, by="test")
 
 
-def run(mode="walk", harness=None, sid=None, **over):
-    """One child under the switch as it is, or in a config with `over`."""
-    given = {**settings.read(), **over} if over else None
-    return ingest.run(mode, harness, sid, config=given, asked=mode == "walk",
+def run(mode="walk", harness=None, sid=None):
+    """One child under the config as it is."""
+    return ingest.run(mode, harness, sid, asked=mode == "walk",
                       launcher=links.Link(links.NONE), then=lambda args: None)
+
+
+def read_subagents():
+    config.set_value("memory", "index.include_subagents", value=True, by="test")
 
 
 class Chat:
@@ -608,6 +612,166 @@ def test_a_read_cut_off_after_the_switch_went_on_goes_on(moment_past, monkeypatc
     assert held_words("old0word", "old1word", "old2word") == {
         "old0word", "old1word", "old2word"}
     assert table_sessions() == {chat.sid for chat in chats} and first_read() == "1"
+
+
+# -- which lines are old --------------------------------------------------------------------
+
+def thread_id(serial):
+    return f"0190b000-0000-7000-8000-0000000c0de{serial}"
+
+
+def codex_thread(serial, at, word=None, **meta):
+    """A Codex thread begun at `at` that says `word`, line 1 holding `meta` too."""
+    t = T.CodexRollout(api.root("codex"), thread_id=thread_id(serial), start=at,
+                       meta_fields=meta)
+    t.turn()
+    if word is not None:
+        t.user(f"{word} question")
+        t.assistant(f"{word} answer")
+    t.write()
+    return t
+
+
+SPAWNED = {"subagent": {"thread_spawn": {"parent_thread_id": thread_id(1), "depth": 1}}}
+POINTS = {"history_base": {"thread_id": thread_id(1), "ordinal": 4}}
+
+
+@pytest.mark.parametrize("above, meta, is_in", [
+    ("old", {"forked_from_id": thread_id(1)}, False),
+    ("new", {"forked_from_id": thread_id(1)}, True),
+    ("missing", {"forked_from_id": thread_id(1)}, False),
+    ("with no time", {"forked_from_id": thread_id(1)}, False),
+    ("old", {"forked_from_id": thread_id(1), **POINTS}, True),
+    ("old", {"forked_from_id": thread_id(1), **POINTS,
+             "subagent_history_start_ordinal": 9}, False),
+    ("old", {"source": SPAWNED, "subagent_history_start_ordinal": 9}, False),
+    ("new", {"source": SPAWNED, "subagent_history_start_ordinal": 9}, True),
+    ("old", {"source": SPAWNED}, True),
+    ("new", {"subagent_history_start_ordinal": 9}, False),
+], ids=["a fork of an old one", "a fork of a new one", "a fork of one that is gone",
+        "a fork of one with no time", "a fork that points", "a fork that points and copies",
+        "a spawned copy of an old one", "a spawned copy of a new one",
+        "a spawned one with no copy", "a copy that names none"])
+def test_a_codex_thread_that_can_hold_copies_goes_by_the_threads_above(
+        above, meta, is_in, moment_past):
+    turn_switch(on=False)
+    if above != "missing":
+        codex_thread(1, moment_past + (-9000 if above == "old" else 10),
+                     **({"timestamp": None} if above == "with no time" else {}))
+    codex_thread(2, moment_past + 60, "forkedword", **meta)
+    read_subagents()
+    run()
+    assert held_words("forkedword") == ({"forkedword"} if is_in else set())
+
+
+@pytest.mark.parametrize("mode", ["walk", "turn"])
+@pytest.mark.parametrize("top_at, is_in", [(-9000, False), (10, True)])
+def test_a_fork_of_a_fork_goes_by_the_thread_at_the_top(top_at, is_in, mode, moment_past):
+    turn_switch(on=False)
+    codex_thread(1, moment_past + top_at)
+    codex_thread(2, moment_past + 20, "middleword", forked_from_id=thread_id(1))
+    codex_thread(3, moment_past + 30, "forkedword", forked_from_id=thread_id(2))
+    for serial in (3, 2):
+        run(mode, *(("codex", thread_id(serial)) if mode == "turn" else ()))
+    words = {"middleword", "forkedword"}
+    assert held_words(*words) == (words if is_in else set())
+
+
+def test_a_fork_of_an_imported_codex_thread_is_left_out(moment_past):
+    """Its lines are another harness's, copied when it was imported."""
+    turn_switch(on=False)
+    t = T.CodexRollout(api.root("codex"), thread_id=thread_id(1), start=moment_past + 10,
+                       imported=True)
+    t.turn()
+    t.write()
+    codex_thread(2, moment_past + 60, "forkedword", forked_from_id=thread_id(1))
+    run()
+    assert held_words("forkedword") == set()
+
+
+def test_codex_forks_that_name_each_other_are_left_out(moment_past):
+    turn_switch(on=False)
+    codex_thread(1, moment_past + 10, "firstword", forked_from_id=thread_id(2))
+    codex_thread(2, moment_past + 20, "secondword", forked_from_id=thread_id(1))
+    run()
+    assert held_words("firstword", "secondword") == set()
+
+
+def test_opening_the_gate_reads_a_fork_left_out_whole(moment_past):
+    turn_switch(on=False)
+    codex_thread(1, moment_past - 9000)
+    codex_thread(2, moment_past + 60, "forkedword", forked_from_id=thread_id(1))
+    run()
+    turn_switch(on=True)
+    run()
+    assert held_words("forkedword") == {"forkedword"}
+
+
+def test_an_opencode_call_is_as_old_as_the_message_it_stands_in(moment_past):
+    """A fork copies a message with its own time and gives its calls the time of the
+    copy."""
+    turn_switch(on=False)
+    db = T.OpenCodeDb(os.path.dirname(api.root("opencode")), start=moment_past + 60)
+    made = db.session()
+    for word, at in (("copied", moment_past - 9000), ("fresh", moment_past + 70)):
+        made.user(f"{word}prompt", at=at)
+        answer = made.assistant(at=at)
+        answer.tool("bash", {"command": f"{word}call"}, output=f"{word}output",
+                    at=moment_past + 80)
+        answer.complete()
+    made.update()
+    db.write()
+    run()
+    words = [f"{word}{part}" for word in ("copied", "fresh")
+             for part in ("prompt", "call", "output")]
+    assert held_words(*words) == {"freshprompt", "freshcall", "freshoutput"}
+    turn_switch(on=True)
+    run()
+    assert held_words(*words) == set(words)
+
+
+def test_an_opencode_call_with_no_message_before_it_is_left_out(moment_past):
+    turn_switch(on=False)
+    db = T.OpenCodeDb(os.path.dirname(api.root("opencode")), start=moment_past + 60)
+    made = db.session()
+    broken = made.assistant()
+    broken.tool("bash", {"command": "orphancall"}, output="orphanoutput")
+    broken.row["data"] = "no json"
+    db.put("message", broken.row)
+    made.user("freshprompt")
+    db.write()
+    run()
+    assert held_words("orphancall", "orphanoutput", "freshprompt") == {"freshprompt"}
+
+
+def without_time(line):
+    entry = json.loads(line)
+    return json.dumps({key: value for key, value in entry.items()
+                       if key not in ("created_at", "timestamp")})
+
+
+@pytest.mark.parametrize("harness", ["claude", "antigravity"])
+@pytest.mark.parametrize("begun, untimed, held", [
+    (60, "last", {"firstword", "lastword"}),
+    (-9000, "last", set()),
+    (60, "first", {"antigravity": {"lastword"}, "claude": {"firstword", "lastword"}}),
+])
+def test_a_line_with_no_time_goes_by_its_sessions_start(
+        harness, begun, untimed, held, moment_past):
+    """Claude Code's start is its first time wherever it stands among the first lines;
+    where a file is read whole only the very first line's time says when it began."""
+    turn_switch(on=False)
+    chat = Chat(harness, moment_past + begun).say("firstword")
+    count = len(chat.made.lines)
+    chat.say("lastword")
+    lines = chat.made.lines
+    chat.made.lines[:] = [
+        without_time(line) if (n < count) == (untimed == "first") else line
+        for n, line in enumerate(lines)]
+    chat.made.write()
+    run()
+    assert held_words("firstword", "lastword") == (
+        held if isinstance(held, set) else held[harness])
 
 
 @contextlib.contextmanager

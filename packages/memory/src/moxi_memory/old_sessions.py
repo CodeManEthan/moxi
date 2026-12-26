@@ -34,8 +34,9 @@ switch can't be written, which comes before the moment. `settle()` raises then, 
 call tries again.
 
 **With the switch off** the ingest child reads as ever but for this: a line written before
-the moment, or at no known time, gives no row (`rows.Policy.not_before`), and folders are
-listed from the moment on. What the index already holds stays.
+the moment gives no row (`rows.Policy.not_before`; the text of `moxi_memory.rows` says how
+a copied line and one with no time are judged), and folders are listed from the moment on.
+What the index already holds stays.
 
 **The index's mark.** `meta` key `LEFT_OUT_KEY` holds the moment of a generation from which
 a child left old lines out; a child with the switch off writes it before it reads anything
