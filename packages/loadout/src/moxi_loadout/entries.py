@@ -253,7 +253,8 @@ def wanted(manifest, loadout_dir, rows: dict, run: Run, records=(),
                     continue
                 how = takes.ROWS[h].kind(kind)
                 if how.form is None:
-                    run.rows.append(Row(USER, kind, name, h, "off", how.off))
+                    run.rows.append(Row(USER, kind, name, h, "off", how.off,
+                                        unsupported=True))
                     continue
                 try:
                     out += _build(kind, name, table, h, loadout_dir, run)

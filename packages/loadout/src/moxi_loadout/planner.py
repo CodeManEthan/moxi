@@ -145,6 +145,8 @@ class Want:
     #: (copy-back copied the edit into the source, or both were edited alike): `stale`,
     #: and install places it again.
     same_as_source: bool = False
+    #: The harness takes no item of this kind or form (`Row.unsupported`).
+    unsupported: bool = False
 
     @property
     def scope(self) -> str:
@@ -163,7 +165,10 @@ class Row:
     wanted (`kind` and `name` from its record, when it has one). `replaceable` says that
     `install --replace` places over what stands in its way: an occupant (one git tracks
     among them) or a file edited by hand. `mendable` says that the person can make a
-    `partly` row hold in full; it is false in every other state."""
+    `partly` row hold in full; it is false in every other state. `unsupported` marks an
+    `off` row whose harness takes no item of that kind or form, and no other `off` row: not
+    one switched off, or one whose module isn't installed or is broken. The page's view
+    has it (`moxi_loadout.view`), `status --json` doesn't."""
 
     scope: str | None
     kind: str
@@ -175,6 +180,7 @@ class Row:
     code: int = 0
     replaceable: bool = False
     mendable: bool = False
+    unsupported: bool = False
 
     @property
     def needs_you(self) -> bool:
@@ -480,6 +486,7 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
         return want
     if kind == "agent" and harness in takes.ROWS and takes.ROWS[harness].agent.form is None:
         want.state, want.reason = "off", takes.ROWS[harness].agent.off
+        want.unsupported = True
         return want
     refusal = plan.refused.get(section.name) if section.where == "key" else None
     if refusal is not None:
@@ -497,7 +504,7 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
     filename = name + (convert.SOURCE_SUFFIX if kind == "agent" else "")
     if kind == "agent" and convert.is_toml(source):
         if harness != takes.TOML_HARNESS:
-            want.state = "off"
+            want.state, want.unsupported = "off", True
             want.reason = (f"{source.name} is a Codex agent; {harness} doesn't read a "
                            f"{convert.TOML_SUFFIX} agent")
             return want
@@ -917,7 +924,7 @@ def row(want: Want, state: str | None = None, reason: str | None = None,
     s, r, c = state_of(want)
     return Row(want.scope, want.kind, want.name, want.harness, state or s,
                r if reason is None else reason, target_of(want), c if code is None else code,
-               state is None and replaceable(want))
+               state is None and replaceable(want), unsupported=want.unsupported)
 
 
 def removal_row(plan: Plan, step) -> Row:

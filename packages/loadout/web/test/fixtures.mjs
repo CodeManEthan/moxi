@@ -25,7 +25,7 @@ export const row = (over) => {
   const base = {
     scope: "user", kind: "skill", name: "tidy-notes", harness: "claude", state: "ok", reason: "",
     target: null, replaceable: false, mendable: false, form: "link", edited: false, covers: null, prior: false,
-    applies: "section", ignores: false, ...over,
+    applies: "section", ignores: false, unsupported: false, ...over,
   };
   if (!("target" in over) && base.harness in TARGETS && base.kind && base.name) {
     base.target = `${TARGETS[base.harness]}/${base.kind}s/${base.name}`;
@@ -69,7 +69,7 @@ export function fullView(over = {}) {
     row({ kind: "hook", name: "guard-rm", harness: "claude", form: "entry", target: `${HOME}/.claude/settings.json` }),
     row({ kind: "hook", name: "guard-rm", harness: "codex", form: "entry", target: `${HOME}/.codex/hooks.json` }),
     row({ kind: "hook", name: "guard-rm", harness: "opencode", state: "off", form: "entry", target: null,
-          reason: "OpenCode takes no hooks; it extends by plugins" }),
+          reason: "OpenCode takes no hooks; it extends by plugins", unsupported: true }),
     row({ kind: "permissions", name: "git-reads", harness: "claude", form: "entry",
           target: `${HOME}/.claude/settings.json` }),
     row({ kind: "permissions", name: "*", harness: "codex", form: "entry", covers: ["git-reads"],

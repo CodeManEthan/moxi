@@ -174,6 +174,10 @@ export const restsOff = (rows: readonly ViewRow[]): boolean =>
 /** Whether an item is off where `cell` is, whatever of it an install has yet to take out. */
 export const isOff = (cell: CellView): boolean => cell.word === "off" || restsOff(cell.rows);
 
+/** Whether an item is off where `cell` is because the harness takes none of its kind or form. */
+export const isUnsupported = (cell: CellView): boolean =>
+  restsOff(cell.rows) && cell.rows.some((row) => row.unsupported);
+
 /** The trust note's words for a hook on `harness`. */
 export function trustLine(harness: string): string {
   const word = harnessWord(harness);

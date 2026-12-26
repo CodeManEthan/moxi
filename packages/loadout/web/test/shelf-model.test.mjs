@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { placedView } from "../src/placed-model.ts";
 import { globalCells, keptView, rowCells, shelf, shelfTables, summaryOf } from "../src/shelf-model.ts";
-import { bothWays, fullView, OVERRULED, partlyView, ruleRows, withRow } from "./fixtures.mjs";
+import { bothWays, fullView, HARNESSES, item, OVERRULED, partlyView, row, rowsFor, ruleRows, withRow } from "./fixtures.mjs";
 
 test("the shelf groups yours, module, project and stray items", () => {
   const data = fullView();
@@ -176,6 +176,36 @@ test("a harness with no place for an item doesn't get it, and one it holds partl
   }
   assert.match(summaryOf(partlyView(true), 1, 0), /1 placement needs you/);
   assert.doesNotMatch(summaryOf(partlyView(false), 0, 0), /need/);
+});
+
+test("a skill whose module isn't there or is broken: the shelf never says it isn't for a harness", () => {
+  const listed = [[null, HARNESSES, null], [["claude", "codex"], ["claude", "codex"], "Claude Code and Codex only"],
+                  [["codex", "claude"], ["codex", "claude"], "Codex and Claude Code only"]];
+  for (const reason of ["memory is not installed", "memory is broken"]) {
+    for (const [harnesses, given, note] of listed) {
+      const view = fullView();
+      view.items.push(item({ name: "memory/recall", module: "memory", harnesses }));
+      view.rows.push(...given.map((harness) => row({ name: "memory/recall", harness, state: "off", reason })));
+      const find = (show) => shelf(view, null, { show }).rows.find((one) => one.name === "memory/recall");
+      assert.deepEqual([find("claude").gets, find("claude").note, find("claude").dimmed], [given, note, false]);
+      assert.equal(find("opencode").dimmed, harnesses !== null);
+      // Switched off as well: that is said, of that harness alone.
+      view.items.at(-1).disabled = ["codex"];
+      assert.equal(find("codex").note, [note, "Off for Codex"].filter((part) => part !== null).join(" · "));
+      assert.equal(find("codex").dimmed, true);
+    }
+  }
+});
+
+test("an agent of a form a harness doesn't read isn't for it, while an install has yet to take the old one out", () => {
+  const off = { state: "off", reason: "it doesn't read loadout agent files", unsupported: true };
+  const old = { kind: "agent", name: "code-reviewer", harness: "opencode", state: "stale" };
+  for (const beside of [[], [row(old)]]) {
+    const view = withRow(fullView(), { name: "code-reviewer", harness: "opencode" }, off);
+    view.rows.push(...beside);
+    const agent = shelf(view, null, { show: "opencode" }).rows.find((one) => one.name === "code-reviewer");
+    assert.deepEqual([agent.gets, agent.note, agent.dimmed], [["claude", "codex"], "Not for OpenCode", true]);
+  }
 });
 
 test("an allow in place beside a deny that holds partly: the shelf says so in either order", () => {

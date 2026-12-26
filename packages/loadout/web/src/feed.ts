@@ -150,6 +150,9 @@ export interface ViewRow extends Row {
   applies: string | null;
   /** A `would-commit` row that install covers by writing loadout's ignore file. */
   ignores: boolean;
+  /** An `off` row whose harness takes no item of that kind or form. An item switched off,
+   * or a skill whose module isn't installed or is broken, isn't that. */
+  unsupported: boolean;
 }
 
 /** Why a section can't be placed this run. */
@@ -473,7 +476,7 @@ const isStringsOrNull = (value: unknown): value is string[] | null =>
 function isViewRow(value: unknown): value is ViewRow {
   return isRow(value) && isObj(value) && isStrOrNull(value.form) && isBool(value.edited)
     && isStringsOrNull(value.covers) && isBool(value.prior) && isStrOrNull(value.applies)
-    && isBool(value.ignores);
+    && isBool(value.ignores) && isBool(value.unsupported);
 }
 
 function isRefusal(value: unknown): value is Refusal {

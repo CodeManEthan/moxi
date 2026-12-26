@@ -3,7 +3,7 @@
 // of a row and the page header's summary. No DOM.
 
 import type { ItemSummary, ItemsRead, KeptCopy, StraySummary, View, ViewItem } from "./feed.ts";
-import { cellsOf, harnessCounts, indexRows, isOff, itemsView } from "./items-model.ts";
+import { cellsOf, harnessCounts, indexRows, isUnsupported, itemsView } from "./items-model.ts";
 import type { CellView, RowIndex } from "./items-model.ts";
 import { keptLines, parseId } from "./job-model.ts";
 import { itemUseKey, strayUseKey } from "./use-model.ts";
@@ -73,11 +73,14 @@ function listedCells(item: ViewItem, view: View, index: RowIndex): CellView[] {
   return cellsOf(item, item.harnesses === null ? view.harnesses : item.harnesses, index, false);
 }
 
+/** The harnesses that take the item, as the note and the lens have it: not one it is
+ * switched off for, one that can't read it, or one that takes none of its kind or form. A
+ * skill whose module isn't installed or is broken has its reason in the opened item alone. */
 function gets(item: ViewItem, view: View, cells: readonly CellView[]): string[] {
   if (item.disabled.includes("*")) return [];
   const notRead = unread(item, view);
   return cells.filter((cell) => !item.disabled.includes(cell.harness) && !notRead.includes(cell.harness)
-    && !isOff(cell)).map((cell) => cell.harness);
+    && !isUnsupported(cell)).map((cell) => cell.harness);
 }
 
 /** The note on a row only where a shown harness doesn't get the item: `Claude Code only`

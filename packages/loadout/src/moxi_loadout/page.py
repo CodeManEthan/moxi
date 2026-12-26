@@ -126,8 +126,9 @@ ROW = lb.Out("table", items={
 #: placement of loadout's was edited where it stands (`edited`), the items the Codex
 #: rules file holds on its row (`covers`), whether the entry was the user's before
 #: loadout's (`prior`), the sections under which `install` applies the row (`applies`:
-#: `section`, `whole`, or null when no run does), and whether install covers a
-#: `would-commit` row with its ignore file (`ignores`).
+#: `section`, `whole`, or null when no run does), whether install covers a
+#: `would-commit` row with its ignore file (`ignores`), and whether the row is `off`
+#: because its harness takes no item of that kind or form (`unsupported`).
 VIEW_ROW = lb.Out("table", items={
     **ROW.items,
     "form": _MAYBE,
@@ -136,6 +137,7 @@ VIEW_ROW = lb.Out("table", items={
     "prior": lb.Out("bool"),
     "applies": _MAYBE,
     "ignores": lb.Out("bool"),
+    "unsupported": lb.Out("bool"),
 })
 
 #: How many rows are in each state; a state no row is in is left out.

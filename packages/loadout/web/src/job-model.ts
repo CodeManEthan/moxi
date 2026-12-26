@@ -187,7 +187,8 @@ function withFacts(row: Row, view: View): ViewRow {
                                        && r.harness === row.harness);
   const found = same.find((r) => r.state === row.state) ?? same[0];
   return { form: found?.form ?? null, edited: found?.edited ?? false, covers: found?.covers ?? null,
-           prior: found?.prior ?? false, applies: found?.applies ?? null, ignores: found?.ignores ?? false, ...row };
+           prior: found?.prior ?? false, applies: found?.applies ?? null, ignores: found?.ignores ?? false,
+           unsupported: found?.unsupported ?? false, ...row };
 }
 
 export function showView(job: Job, view: View): ShowView {
