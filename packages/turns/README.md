@@ -1867,13 +1867,17 @@ the panel.
   and when the session started (`parser · started today 08:20`); a session with no
   directory is `Claude Code session` or its harness's name. State is a mark and when the
   session came into its state: `working since 09:40`, `idle since 09:40`, `waiting since
-  09:40` (the amber diamond, its words heavier), with a day word when it isn't today, or
-  the word alone without a time. An idle session's time is when its last turn ended, as
+  09:40` (the amber diamond, its words heavier; the time its oldest open request opened),
+  with a day word when it isn't today, or the word alone without a time. An idle session's time is when its last turn ended, as
   its endpoint keeps it, so a session found already idle has one too. A problem row takes
   the failed mark and keeps its state (`idle since 09:40`, or `not known` when it can't be
   read), and its problems stand on a line under it, each lead with its reason (`Its link
   to Moxi has trouble · the host is loading the thread`, `Moxi can't read its live state ·
-  the session did not answer in time`). News is what is busy: `1 subagent busy`, `1
+  the session did not answer in time`). News leads with what a waiting session asks:
+  `asks: git push`, the first line of the agent's own title for its request, cut at 80
+  characters, or `has several requests`; the panel reads the requests (`/api/interactions`
+  and its topic) for it, and a read that fails leaves the word `waiting` alone. Then it is
+  what is busy: `1 subagent busy`, `1
   teammate busy`, `<n> shells running`, `draft not sent` for a Claude Code session with
   text in its prompt box. An agent's own description is not on the row; the opened row's
   `Agents` line has it. Harness is the harness's name (`Claude Code`).
@@ -1990,7 +1994,9 @@ keyed by the session's claim, `<harness>/<session id>`, with `mark` and `words` 
 state began: while working the open turn's start, while idle the end of the session's
 last turn, the `ended_at` its row on the panel carries. A fact turns has no such time for
 (an open turn still waiting for its tie, or no turn end seen at this session id) has no
-`since`; turns names no time it did not see.
+`since`; turns names no time it did not see. A session that holds a request open a
+second or more keeps its `mark`, says `waiting on you` in `words`, gives the oldest such
+request's time as `since`, and adds `yours: true`.
 
 ```json
 {"facts": [{"key": "claude/<session id>", "mark": "working", "words": "working",
@@ -1999,11 +2005,26 @@ last turn, the `ended_at` its row on the panel carries. A fact turns has no such
 
 Home hands these facts to the row components that draw sessions, such as launcher's
 running sessions, which show the mark and count the working ones. turns sends no count
-and no name. The component reads only turns' own `/api/sessions`, as `project-facts` does:
-when it is placed, on the `sessions` topic and every 30 seconds, and nothing while the
-page is hidden. A read that fails or is refused, or the list before its first scan, reports
-null, and the rows draw as they do without turns. On the phone it reads nothing and
-reports nothing, since turns' route is not the gateway's.
+and no name. The component reads only turns' own `/api/sessions` and `/api/interactions`:
+when it is placed, on the `sessions` and `interactions` topics and every 30 seconds, and
+nothing while the page is hidden. A read of the sessions that fails or is refused, or the
+list before its first scan, reports null, and the rows draw as they do without turns; a
+read of the requests that fails leaves `waiting on you` out. On the phone it reads nothing
+and reports nothing, since turns' route is not the gateway's.
+
+turns' `asks` row (`home_as: "row"`, `about: "session"`, `order` 90) counts the sessions
+that wait on you, from the same two reads. A session waits once a request of its own has
+been open a second, since a request opens before turns' guards judge it and one a guard
+answers would flash; however many it holds, it counts once. The row reports `needs` 20
+with one item per waiting session, the oldest request first: `key` its claim, `title` its
+name (the one typed in its harness, else the `name` Home's facts give under its claim,
+else its folder and start time, as on the panel), `words` what it asks (`asks: git
+push`, or `has several requests`), `detail` `since 14:02`, and `href` its page on
+Sessions, or its row on this panel where sessions is not installed. Its line is the name,
+heavy, then ` · asks: git push`, or for more than one `3 sessions wait on you`, heavy, then
+their names; its time is the oldest request's. With no session waiting it reports null. It
+has no `opens`, so its row links to this panel. A request's words are the desk's: on the
+phone the row reads nothing and reports nothing.
 
 ## The terminal host
 

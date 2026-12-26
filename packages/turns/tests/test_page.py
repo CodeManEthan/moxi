@@ -1721,13 +1721,13 @@ def test_the_page_states_its_group_and_order_among_the_pages():
 def test_the_project_facts_component_is_declared_inline_with_the_contracts_attributes():
     from moxi_turns import module
 
-    assert module.COMPONENTS.keys() == {"page", "project-facts", "session-facts"}
+    assert module.COMPONENTS.keys() == {"asks", "page", "project-facts", "session-facts"}
     facts = module.COMPONENTS["project-facts"]
     assert (facts["script"], facts["place"], facts["contract"]) == ("project-facts.js", "inline", 1)
     assert "home" not in facts and "band_unless" not in facts
     assert {name: attr["type"] for name, attr in facts["attributes"].items()} == {
         "projects": "string", "open": "string"}
-    assert loopback().export(page.PAGE)["assets"] == ["build-stamp.txt", "page.js",
+    assert loopback().export(page.PAGE)["assets"] == ["asks.js", "build-stamp.txt", "page.js",
                                                       "project-facts.js", "session-facts.js"]
 
 
@@ -1741,6 +1741,16 @@ def test_the_session_facts_component_is_homes_facts_about_sessions():
     assert "attributes" not in facts and "band_unless" not in facts
 
 
+def test_the_asks_component_is_a_home_row_about_sessions():
+    from moxi_turns import module
+
+    asks = module.COMPONENTS["asks"]
+    assert (asks["script"], asks["place"], asks["contract"]) == ("asks.js", "block", 1)
+    assert (asks["home"], asks["home_as"], asks["about"], asks["order"]) == (
+        True, "row", "session", 90)
+    assert "attributes" not in asks and "band_unless" not in asks
+
+
 def test_the_shells_component_check_places_every_component_turns_declares():
     from moxi_turns import module
 
@@ -1749,8 +1759,10 @@ def test_the_shells_component_check_places_every_component_turns_declares():
     placed, refused = snapshot.check_components("turns", module.COMPONENTS, has_page=True,
                                                 assets=assets)
     assert refused == []
-    seat = {item["name"]: item for item in placed}["session-facts"]
-    assert (seat["home_as"], seat["about"]) == ("facts", ["session"])
+    seats = {item["name"]: item for item in placed}
+    assert (seats["session-facts"]["home_as"], seats["session-facts"]["about"]) == (
+        "facts", ["session"])
+    assert (seats["asks"]["home_as"], seats["asks"]["about"]) == ("row", ["session"])
 
 
 def test_the_page_leaves_the_band_where_sessions_is_installed():

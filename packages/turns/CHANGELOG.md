@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A session that holds a request open says so on Home and on Live sessions. A new Home row,
+  `asks`, counts each waiting session once at `needs` 20, names it and says what it asks
+  (`asks: git push`, or `has several requests`) since when, a second after the request
+  opened. turns' Home facts say `waiting on you` with the request's time and `yours: true`.
+  On Live sessions a waiting row's time is its oldest request's, no longer its turn's
+  start, and its news leads with the request. The phone gets none of these words.
 - The start count: `start_parts(PreviewRequest(...))` asks each package's preview in the
   new group `moxi.turns.start_previews` what it would give an agent at its start
   (`StartPart`s of text, tools and skills), and `start_cost(parts, off=(), reached=True)`

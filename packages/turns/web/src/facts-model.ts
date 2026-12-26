@@ -17,8 +17,12 @@
 // keyed by its claim with `mark` and `words` both that word, `working` or `idle`, and
 // `since`, when that state began: while idle the end of the last turn (the session's
 // `ended_at`), while working the open turn's start (the facts' `turn_started_at`). With
-// neither known the fact has no `since`: turns names no time it did not see.
+// neither known the fact has no `since`: turns names no time it did not see. A session
+// with a request open `SHOW_AFTER_S` or more (`ask-words.ts`) keeps its mark, and its
+// fact says `waiting on you`, `since` the oldest such request opened, and `yours: true`.
 
+import { asksBySession, WAITING_ON_YOU } from "./ask-words.ts";
+import type { Interaction } from "./ask-words.ts";
 import type { Feed, Session, SessionList } from "./feed.ts";
 import { stateOf } from "./rows-model.ts";
 
@@ -108,15 +112,17 @@ export function factsReport(list: SessionList | null): Report | null {
 /** The event the `session-facts` component reports to Home with. */
 export const HOME_FACTS_EVENT = "moxi-home-facts";
 
-/** One fact Home reads: by claim, the session's mark, its word for it, and when that
- * state began. */
+/** One fact Home reads: by claim, the session's mark, its words, and when that state
+ * began; `yours` while the session waits on the person. */
 export interface HomeFact {
   key: string;
   mark: "working" | "idle";
   words: string;
-  /** An ISO time: the last turn's end while idle, the open turn's start while working;
-   * absent when turns doesn't know it. */
+  /** An ISO time: the oldest open request's while the session waits on the person, else
+   * the last turn's end while idle, the open turn's start while working; absent when
+   * turns doesn't know it. */
   since?: string;
+  yours?: true;
 }
 
 export interface HomeReport {
@@ -133,16 +139,22 @@ export function sinceOf(session: Session, inTurn: boolean): number | null {
 
 /** What the `session-facts` component reports to Home for the list: null when there is
  * none or its first scan hasn't finished, else a fact for each session in `liveOf`, in
- * its order. */
-export function homeFacts(list: SessionList | null): HomeReport | null {
+ * its order. `records` are the open requests, null when they were not read; `now` the
+ * server's time, by which a request has been open long enough to show. */
+export function homeFacts(list: SessionList | null, records: readonly Interaction[] | null = null,
+                          now: number | null = null): HomeReport | null {
   if (list === null || !list.listed) return null;
   const byClaim = new Map(list.sessions.map((session) => [claimOf(session), session]));
+  const asks = records === null || now === null ? new Map<string, Interaction[]>() : asksBySession(records, now);
+  const stamp = (at: number): string => new Date(at * 1000).toISOString(); // noqa: MX7 -- a machine stamp in Home's facts
   const facts = Object.entries(liveOf(list)).map(([key, live]): HomeFact => {
     const mark = live.in_turn ? "working" : "idle";
-    const fact: HomeFact = { key, mark, words: live.state };
     const session = byClaim.get(key);
+    const open = session?.session_id ? asks.get(session.session_id) : undefined;
+    if (open !== undefined) return { key, mark, words: WAITING_ON_YOU, since: stamp(open[0].opened_at), yours: true };
+    const fact: HomeFact = { key, mark, words: live.state };
     const at = session === undefined ? null : sinceOf(session, live.in_turn);
-    if (at !== null) fact.since = new Date(at * 1000).toISOString(); // noqa: MX7 -- a machine stamp in Home's facts
+    if (at !== null) fact.since = stamp(at);
     return fact;
   });
   return { facts };

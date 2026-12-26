@@ -30,8 +30,11 @@
 // at each change, and reads the route again when its tab is shown again. With launcher
 // installed, and not on the phone, it reads launcher's `/api/running` the same way, then
 // its topic `running`, and a launch paired one to one with a row by session id names it
-// (`launch-model.ts`); a read that fails names none, and nothing is said of it. It redraws
-// once a minute, for the day words across midnight.
+// (`launch-model.ts`); a read that fails names none, and nothing is said of it. Not on the
+// phone, it reads `/api/interactions` the same way, then its topic `interactions`: a
+// waiting row's State cell gives its oldest open request's time and its News cell leads
+// with the request (`asks: git push`); a read that fails shows the count's `waiting`
+// alone. It redraws once a minute, for the day words across midnight.
 
 import { css, html, LitElement, noChange, nothing } from "lit";
 import type { TemplateResult } from "lit";
@@ -42,6 +45,8 @@ import {
   api, gateway, installed, kitStyles, navigate, setAddress, subscribe, times, WaitClock,
 } from "/m/ui/client.js";
 
+import { asksBySession, Records } from "./ask-words.ts";
+import type { Interaction } from "./ask-words.ts";
 import { Feed, parseList } from "./feed.ts";
 import type { Session, SessionList } from "./feed.ts";
 import {
@@ -169,6 +174,9 @@ export class TurnsPage extends LitElement {
   #stopRunning: (() => void) | null = null;
   #runningOut = false;
   #runningAgain = false;
+  /** The open requests, read off the phone only. */
+  #records: Records | null = null;
+  #stopRecords: (() => void) | null = null;
   /** The address: the route as given, then each row opened or closed here. */
   #address: Address = { key: null, unknown: false };
   /** The first read's wait, for its `Reading…`. */
@@ -181,6 +189,7 @@ export class TurnsPage extends LitElement {
     if (document.visibilityState !== "visible") return;
     void this.#feed?.refresh();
     void this.#readRunning();
+    void this.#records?.refresh();
   };
 
   connectedCallback(): void {
@@ -202,6 +211,15 @@ export class TurnsPage extends LitElement {
         }
       });
     }
+    if (!gateway()) {
+      const records = new Records(() => api("turns", "api/interactions"), () => this.requestUpdate());
+      this.#records = records;
+      void records.refresh().then(() => {
+        if (this.#records === records) {
+          this.#stopRecords = subscribe("turns", "interactions", (data) => records.topic(data));
+        }
+      });
+    }
     document.addEventListener("visibilitychange", this.#shown);
     this.#redrawTimer = setInterval(() => this.requestUpdate(), REDRAW_MS);
   }
@@ -215,6 +233,10 @@ export class TurnsPage extends LitElement {
     this.#stopRunning?.();
     this.#stopRunning = null;
     this.#running = null;
+    this.#records?.close();
+    this.#records = null;
+    this.#stopRecords?.();
+    this.#stopRecords = null;
     document.removeEventListener("visibilitychange", this.#shown);
     this.#waited.stop();
     clearTimeout(this.#copyTimer);
@@ -321,11 +343,12 @@ export class TurnsPage extends LitElement {
     const now = Date.now() / 1000;
     const home = this.#feed?.value?.home ?? null;
     const launches = launchesOf(this.#readsLauncher() ? this.#running : null, this.#feed?.value?.sessions ?? []);
+    const asks = asksBySession(this.#records?.records ?? []);
     return html`<div class="moxi-page" data-state=${frame.state}>
       ${this.#header(frame)}
       ${reading !== null ? html`<p class="reading" data-line="reading" role="status">${reading}</p>` : nothing}
       ${frame.alert !== null ? this.#alert(frame.alert) : nothing}
-      ${frame.groups.length > 0 ? this.#table(frame, now, home, launches) : nothing}
+      ${frame.groups.length > 0 ? this.#table(frame, now, home, launches, asks) : nothing}
       ${frame.empty !== null ? html`<moxi-ui-empty icon="session" line=${frame.empty} data-line="empty"></moxi-ui-empty>` : nothing}
       ${frame.reach !== null ? html`<p class="foot" data-part="foot"><span data-line="reach">${
         this.#reach(frame.reach)}</span></p>` : nothing}
@@ -355,7 +378,8 @@ export class TurnsPage extends LitElement {
   }
 
   /** The one table: its column labels, then each group's heading row and rows. */
-  #table(frame: Frame, now: number, home: string | null, launches: Map<string, Launch>) {
+  #table(frame: Frame, now: number, home: string | null, launches: Map<string, Launch>,
+         asks: Map<string, Interaction[]>) {
     const failed = frame.state === "failed";
     return html`<section class="moxi-section" data-part="sessions">
       <div class="moxi-box">
@@ -364,21 +388,22 @@ export class TurnsPage extends LitElement {
             html`<div role="columnheader" class=${`c-${column.key}`}>${column.label}</div>`)}<div
             role="columnheader"><span class="moxi-visually-hidden">Open</span></div></div>
           ${repeat(frame.groups, (group) => group.group, (group) => this.#group(group, frame.open, !failed, now,
-                                                                                home, launches))}
+                                                                                home, launches, asks))}
         </div>
       </div>
     </section>`;
   }
 
   #group(group: GroupView, openKey: string | null, acts: boolean, now: number, home: string | null,
-         launches: Map<string, Launch>) {
+         launches: Map<string, Launch>, asks: Map<string, Interaction[]>) {
     return html`<div class="grp" role="rowgroup" data-group=${group.group}>
       <div class="moxi-group" role="row"><div role="cell"><moxi-ui-icon name=${GROUP_ICONS[group.group]}></moxi-ui-icon><span
         data-line="group">${GROUP_NAMES[group.group]}</span><span class="moxi-chip moxi-count"
         data-line="count">${group.sessions.length}</span></div></div>
       ${repeat(group.sessions, (session) => session.key,
                (session) => this.#row(session, group.group, openKey, acts, now, home,
-                                      launches.get(session.key) ?? null))}
+                                      launches.get(session.key) ?? null,
+                                      (session.session_id && asks.get(session.session_id)) || []))}
     </div>`;
   }
 
@@ -389,9 +414,9 @@ export class TurnsPage extends LitElement {
   }
 
   #row(session: Session, group: Group, openKey: string | null, acts: boolean, now: number, home: string | null,
-       launch: Launch | null) {
+       launch: Launch | null, asks: readonly Interaction[]) {
     const open = acts && session.key === openKey;
-    const cells = rowCells(session, group, now, times, launch);
+    const cells = rowCells(session, group, now, times, launch, asks);
     const toggle = (): void => this.#open(open ? null : session.key);
     return html`<moxi-ui-row layout="table" data-key=${session.key}
         ${attributes(rowAttributes(cells.name, cells.note, open, acts))} @moxi-row-toggle=${toggle}>
