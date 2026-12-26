@@ -183,7 +183,7 @@ def test_with_nothing_running_there_is_no_line_and_a_launch_brings_one_with_its_
     expect(_lines(ui_page)).to_have_count(1)
     box = _tools(ui_page).locator("section.box[data-tool='claude']")
     expect(box.locator("[data-line='sub']")).to_have_text("1 running")
-    expect(_session(ui_page, request_id).locator(".n")).to_have_text("planner")
+    expect(_session(ui_page, request_id).locator(".n > :first-child")).to_have_text("planner")
     expect(_session(ui_page, request_id).locator(".s")).to_have_text("running")
     expect(_session(ui_page, request_id).locator(".s.heavy")).to_have_count(0)
 
@@ -197,10 +197,12 @@ def test_five_sessions_draw_five_lines_newest_first_each_name_a_link_and_nothing
     expect(_lines(ui_page)).to_have_count(5)
     assert _order(ui_page) == ids[::-1]
     expect(tools.locator("section.box[data-tool='claude'] [data-line='sub']")).to_have_text("5 running")
-    # Each line's name is its one link; the lines themselves do not open.
+    # Each line's name is its one link and Rename its one button; the lines themselves do
+    # not open.
     expect(_lines(ui_page).locator(".n a")).to_have_count(5)
     expect(_lines(ui_page).get_by_role("link")).to_have_count(5)
-    expect(_lines(ui_page).get_by_role("button")).to_have_count(0)
+    expect(_lines(ui_page).get_by_role("button")).to_have_count(5)
+    expect(_lines(ui_page).get_by_role("button", name=re.compile(r"^Rename "))).to_have_count(5)
 
 
 def test_a_sessions_name_goes_to_its_transcript(ui_page, ui_shell, launches):
@@ -248,7 +250,7 @@ def test_each_box_is_led_by_its_harness_mark_and_a_line_by_its_name(
     expect(box.locator(".head moxi-ui-harness")).to_have_text("Cl")
     # The name loses the date and time it leads with; the tooltip keeps the whole launch.
     row = _session(ui_page, stamped)
-    expect(row.locator(".n")).to_have_text("hd-draft")
+    expect(row.locator(".n > :first-child")).to_have_text("hd-draft")
     expect(row.locator(".n a")).to_have_attribute("title", re.compile(r"20261201-1614-hd-draft"))
 
 
@@ -310,17 +312,17 @@ def test_facts_by_claim_name_and_mark_a_session_and_the_uncovered_one_keeps_its_
     claim = f"{plain['harness']}/{plain['session_id']}"
     # A fact keyed by the launch id is no fact: facts are by the session's claim.
     _facts(ui_page, [{"key": ordinary, "name": "not this"}])
-    expect(_session(ui_page, ordinary).locator(".n")).to_have_text("planner")
+    expect(_session(ui_page, ordinary).locator(".n > :first-child")).to_have_text("planner")
     _facts(ui_page, [{"key": claim, "name": "typed planner", "mark": "working", "words": "in a turn"},
                      {"key": f"{entry['harness']}/{entry['session_id']}", "name": "not the loud one",
                       "mark": "idle"}])
     row = _session(ui_page, ordinary)
-    expect(row.locator(".n")).to_have_text("typed planner")
+    expect(row.locator(".n > :first-child")).to_have_text("typed planner")
     expect(row.locator(".s")).to_have_text("in a turn")
     expect(row.locator(".t")).to_have_text("now")
     # The uncovered session takes the typed name but keeps its own state.
     loud_row = _session(ui_page, loud)
-    expect(loud_row.locator(".n")).to_have_text("not the loud one")
+    expect(loud_row.locator(".n > :first-child")).to_have_text("not the loud one")
     expect(loud_row.locator(".s.heavy")).to_have_text(re.compile(r"^goes cold"))
     # The one that goes cold stays above the one in a turn.
     wait_for(lambda: _order(ui_page) == [loud, ordinary], WAIT_S,
@@ -407,7 +409,7 @@ def test_without_sessions_cache_turns_or_comms_a_session_shows_when_it_was_launc
         expect(_tools(page).locator("section.box[data-tool='claude'] [data-line='sub']")).to_have_text(
             "1 running")
         row = _session(page, request_id)
-        expect(row.locator(".n")).to_have_text("planner")
+        expect(row.locator(".n > :first-child")).to_have_text("planner")
         expect(row.locator(".t")).to_have_text("—")
         expect(row.locator(".s")).to_have_text("running")
         expect(row.locator(".w")).to_have_count(0)

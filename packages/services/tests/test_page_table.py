@@ -136,7 +136,7 @@ def test_commands_are_redact_a_working_dir_path_and_every_sentence_redact():
                "/api/ends why", "/api/ends sessions[].label",
                "/api/status lines[]", "/api/status fix",
                "/api/row put_back.lines[].text", "/api/row put_back.notes[]",
-               "/api/row restarted.line"}
+               "/api/row restarted.line", "/api/row switch_label"}
     path = {f"{where} {row}.cwd"
             for where, row in (("/api/rows", "rows[]"), ("/api/events", "rows.rows[]"),
                                ("/api/row", "row"))} | {"/api/projects projects[].root",

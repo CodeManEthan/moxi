@@ -18,14 +18,14 @@
 //
 // Each launch has an address on Home, `#launch-<request id>`, which shows and opens its row
 // whatever its state (`launch-address.ts`). Each row is led by the mark of its harness, and
-// named as the tool boxes name a running session (`shownName`), its launch's full name and
+// named as the tool boxes name a running session (`titledName`), its launch's full name and
 // request id in its tooltip.
 //
 // Every string here goes into the page as text.
 
 import type { LaunchRow } from "./feed.ts";
 import type { LaunchItem, LaunchesView, Past } from "./panel.ts";
-import { folderOf, shownName } from "./running-model.ts";
+import { folderOf, titledName } from "./running-model.ts";
 import type { TimeAt, Times } from "/m/ui/client.js";
 
 /** How many launches the list shows before `All launches`. */
@@ -47,7 +47,7 @@ export interface HomeLaunch {
   request: string;
   /** The time of day for a launch made today, else its date. */
   time: string;
-  /** What it is called on Home (`shownName`), and the tooltip that names it in full. */
+  /** What it is called on Home (`titledName`), and the tooltip that names it in full. */
   name: string;
   title: string;
   /** Its harness, the name a person knows that by, and its model; null for none. */
@@ -131,8 +131,9 @@ export function homeLaunch(item: LaunchItem, times: Times, now: TimeAt,
   return {
     request: item.request,
     time: launchTime(item.at, times, now),
-    name: shownName({ name: item.name, identity: item.identity, folder: folderOf(item.cwd), started_at: item.at },
-                    times),
+    name: titledName(item.title, undefined,
+                     { name: item.name, identity: item.identity, folder: folderOf(item.cwd), started_at: item.at },
+                     times),
     title: `${item.name} · launch ${item.request}`,
     harness: item.harness,
     harnessName: item.harnessName,

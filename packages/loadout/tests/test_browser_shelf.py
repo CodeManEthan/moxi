@@ -77,6 +77,38 @@ def test_shelf_leads_with_needs_and_groups_every_source(world):
     expect(kit.shelf_row(panel, "write-changelog")).not_to_contain_text("Not read by")
 
 
+def test_an_item_that_holds_partly_says_so_and_what_mends_it(world):
+    manifest = world.dir / "loadout.toml"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace(
+        '["git-reads"]', '["git-reads", "no-push"]', 1)
+        + '\n[permissions.no-push]\nallow = [{ shell = ["git", "log"] }]\n'
+          'deny = [{ shell = ["git", "push"] }]\n'
+          'harnesses = ["opencode"]\n', encoding="utf-8")
+    # The user's own: a rule in `bash`, so loadout doesn't move it, and a laxer one after it.
+    path = kit.target_of(world.shell, "permissions", "git-reads", "opencode")
+    config = json.loads(path.read_text(encoding="utf-8"))
+    config["permission"]["bash"]["mine"] = "deny"
+    config["permission"]["b*"] = "allow"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    kit.moxi(world.shell, "loadout", "install", "--user", check=False)
+    panel = kit.open_page(world.page)
+    problem = panel.locator('[data-group="placed"] .prob[data-word="holds partly"]')
+    expect(problem.locator('[data-line="sentence"]')).to_have_text(
+        "The permission rule no-push is in place and holds only partly")
+    expect(problem.locator('[data-line="fix"]')).to_contain_text("move yours above it")
+    expect(problem.get_by_role("button")).to_have_count(0)
+    expect(kit.shelf_row(panel, "no-push")).to_contain_text("Holds only partly for OpenCode")
+    # A kind Pi doesn't take: the shelf says who doesn't get it, and no reason.
+    expect(kit.shelf_row(panel, "code-reviewer")).to_contain_text("Not for Pi")
+    press(kit.shelf_row(panel, "no-push"))
+    line = panel.locator('[data-part="opened"] [data-harness="opencode"]')
+    expect(line.locator('[data-line="word"]')).to_have_text("holds partly")
+    expect(line.locator('[data-line="why"]')).to_contain_text("doesn't hold in full")
+    # Its allow, in place there too, doesn't speak for it in the lane either.
+    expect(panel.locator('[data-lane="opencode"]')).to_contain_text("partly")
+    expect(panel.locator('[data-lane="opencode"]')).to_contain_text("doesn't hold in full")
+
+
 def test_lens_find_and_claude_only_shape_the_shelf(world):
     panel = kit.open_page(world.page)
     panel.get_by_label("Show").select_option("codex")

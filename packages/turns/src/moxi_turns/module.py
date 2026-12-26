@@ -29,6 +29,8 @@ read-only.
 #: Interface 16 adds the start count: `start_parts`, which asks the packages' start
 #: previews (`PreviewRequest`, `StartPart`, `StartParts`), `start_cost`, which counts them
 #: (`StartCost`, `StartCostRow`), and `rounded_tokens`.
+#: Interface 17 adds `StartCost.own_files`, the instruction files of the person's own a
+#: tool reads at each start (`OwnFiles`, an `OwnFile` each), outside the count's total.
 INTERFACES = frozenset({
     2,
     3,
@@ -45,6 +47,7 @@ INTERFACES = frozenset({
     14,
     15,
     16,
+    17,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"
@@ -161,6 +164,11 @@ PAGE = "moxi_turns.page:PAGE"
 #: `session-facts`, which draws nothing either, tells Home whether each session turns can
 #: read is working or idle, by session claim, for the rows that draw sessions.
 COMPONENTS = {
+    "asks": {"script": "asks.js", "title": "Live sessions",
+             "doc": "The sessions that wait on you, each with what it asks and since when, "
+                    "for Home",
+             "contract": 1, "place": "block", "home": True, "home_as": "row",
+             "about": "session", "order": 90},
     "page": {"script": "page.js", "title": "Live sessions", "contract": 1, "place": "page",
              "group": "daily", "order": 25, "band_unless": ["sessions"],
              "doc": "Every running session turns can reach: its turn, its agents and its "

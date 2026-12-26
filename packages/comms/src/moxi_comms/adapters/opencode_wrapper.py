@@ -79,13 +79,13 @@ from ..context import BARE_COMMS, comms_command, leaves_start_text_out, own_scri
 from ..mcp.additions import TOKEN_ENV
 from ..scoping import GLOBAL, NAME_RE, qualify
 from . import headless as headless_mod
-from . import hosted_wrapper, opencode_models, opencode_roster
+from . import hosted_wrapper, opencode_models, opencode_roster, roster_rows
 from .cmdline import batch_refusal
 from .harness import plan_comms, plan_head
 from .hosted_wrapper import _open_log
 from .opencode_hosted import config_env
-from .session import (add_steering_flags, lead_for, stamp_tools, tools_endpoint,
-                      tools_off)
+from .session import (add_steering_flags, harness_steers, lead_for, stamp_tools,
+                      tools_endpoint, tools_off)
 from .word import BOUND, FAILED, await_word, exit_of, teller, word_for
 
 PROG = "moxi-comms-opencode"
@@ -286,6 +286,7 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
             agent = roster.require(args.identity)
         except ConfigError as exc:
             raise Refused(str(exc)) from None
+        agent.lead = roster_rows.row_lead(agent)
         source, window, settings = roster.source, not args.no_window, []
         cwd = str(agent.cwd)
         wanted = list(agent.models)
@@ -365,7 +366,8 @@ def print_plan(launch: Launch, host_line: list, out=None) -> None:
         session = f"a fork of session {launch.flags[launch.flags.index('--fork') + 1]}"
     else:
         session = "a new session at this launch"
-    plan_head(agent, SimpleNamespace(source=launch.source), say, harness="opencode",
+    plan_head(agent, SimpleNamespace(source=launch.source), say,
+              steers=lambda: harness_steers("opencode"),
               record=f"  session    {agent.session_file} ({session})")
     if launch.wanted:
         say(f"  model      {', then '.join(launch.wanted)} (the first offered free, "

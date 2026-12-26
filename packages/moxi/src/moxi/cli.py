@@ -521,9 +521,12 @@ def users_of(name: str) -> list[str]:
 def describe() -> dict:
     """Everything `moxi modules --json` prints: one object for this environment.
 
-    It reads every module by the full scan, so a name two distributions claim, or a module
-    whose distribution is not named for it, shows as broken. Each module's object carries
-    every field of its `Found` but the imported API module, under the field's name;
+    At the top level, beside the core's version, the Python and its prefix, it gives the
+    core's own `short_summary` (`moxi.modules.CORE_SHORT_SUMMARY`), since the core is no
+    entry of `modules`. It reads every module by the full scan, so a name two distributions
+    claim, or a module whose distribution is not named for it, shows as broken. Each
+    module's object carries every field of its `Found` but the imported API module, under
+    the field's name (so `short_summary` and `shown_on` as declared, empty when not);
     `optional` is the richer list of its extras; `starts` names, for each daemon with a
     socket, what starts it now as the plan resolves it (`login` or `connection`, null
     when a switch-form `start` can't be read), beside the declared form in `daemons`.
@@ -560,6 +563,7 @@ def describe() -> dict:
         "moxi": _version_of("moxi"),
         "python": sys.executable,
         "prefix": sys.prefix,
+        "short_summary": modules.CORE_SHORT_SUMMARY,
         "modules": listed,
     }
 
@@ -634,7 +638,11 @@ def _modules(argv: list[str]) -> int:
 
 
 def _available(*, refresh: bool, as_json: bool) -> int:
-    """`moxi modules --available`: the catalogue, each row installed or not."""
+    """`moxi modules --available`: the catalogue, each row installed or not.
+
+    Each JSON row's `brings` is what installing its module would add beside it
+    (`moxi.catalogue.Catalogue.brings`), a module counting as installed in any state the
+    scan finds but absent; null when that is unknown."""
     from . import catalogue, modules
 
     try:
@@ -651,6 +659,7 @@ def _available(*, refresh: bool, as_json: bool) -> int:
         _error(f"the catalogue cannot be read: {exc}")
         return 1
     states = {found.name: found for found in modules.scan()}
+    installed = {name for name, found in states.items() if found.state != modules.ABSENT}
     rows = []
     for entry in listed.entries:
         found = states.get(entry.name)
@@ -658,7 +667,8 @@ def _available(*, refresh: bool, as_json: bool) -> int:
                      "summary": entry.summary,
                      "state": found.state if found is not None else modules.ABSENT,
                      "version": (found.version or "") if found is not None else "",
-                     "install": f"moxi install {entry.name}"})
+                     "install": f"moxi install {entry.name}",
+                     "brings": listed.brings(entry.name, installed)})
     if as_json:
         import json
 

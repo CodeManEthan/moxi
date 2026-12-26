@@ -68,7 +68,7 @@ import type { PropertyValues } from "lit";
 import { live } from "lit/directives/live.js";
 import { ref } from "lit/directives/ref.js";
 import { api, components, holdLeave, installed, kitStyles, setAddress, setTheme, times } from "/m/ui/client.js";
-import type { SwitchChange, ThemeMode } from "/m/ui/client.js";
+import type { SwitchChange, ThemeMode, ToggleChange } from "/m/ui/client.js";
 
 import { accessLine, PHONE_HEAD, REREAD_MS, stateFailed, stateOf } from "./phone-model.ts";
 import { REVIEW_EVENT } from "./review-model.ts";
@@ -251,12 +251,6 @@ const STYLES = css`
   .tri button { height: 32px; padding: 0 12px; border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius);
                 background: var(--moxi-bg-raised); color: var(--moxi-text-dim); cursor: pointer; }
   .tri button[aria-checked="true"] { color: var(--moxi-text); font-weight: 600; border-color: var(--moxi-text); }
-  .sw { display: inline-block; position: relative; flex: none; width: 36px; height: 20px; padding: 0; border-radius: 10px;
-        border: 1px solid var(--moxi-text-dim); background: var(--moxi-bg-raised); cursor: pointer; }
-  .sw::after { content: ""; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%;
-               background: var(--moxi-text-dim); }
-  .sw[aria-checked="true"] { background: var(--moxi-text); border-color: var(--moxi-text); }
-  .sw[aria-checked="true"]::after { left: 19px; background: var(--moxi-bg); }
   .toks { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; font-size: 13px; }
   .tok { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 4px 0 8px;
          border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius); background: var(--moxi-bg-raised);
@@ -318,7 +312,6 @@ const STYLES = css`
   .set.un .fld { border-color: var(--moxi-text-dim); }
   .set.dg .lb, .l2 .w { color: var(--moxi-danger); }
   .set.dg .lb .key { color: var(--moxi-text-dim); }
-  .set.dg .sw[aria-checked="true"] { background: var(--moxi-danger); border-color: var(--moxi-danger); }
   .l2 b { font-weight: 600; color: var(--moxi-text); }
   .l2 .w b { color: var(--moxi-danger); }
   .entry.un > span:first-child { font-weight: 600; }
@@ -1234,9 +1227,9 @@ export class UiSettings extends LitElement {
         ?data-changed=${changedEdge(key)}>
       <div class="l1">
         <span class="lb">${row.labelled ? html`<span data-line="label">${this.#marked(row.label, query)}</span><wbr>${name}` : name}${copied}</span>
-        <span class="ctl">${this.#control(module, key, row, locked)}</span>
+        <span class="ctl">${this.#control(module, key, row, locked, { danger: warned })}</span>
       </div>
-      ${row.control.kind === "switches" ? nothing : this.#under(module, key, row, locked)}
+      ${row.control.kind === "switches" ? nothing : this.#under(module, key, row, locked, { danger: warned })}
       ${said && lines ? html`<div class="l2">
         <span class="said">${note !== undefined ? this.#note(note.text, note.copy)
           : row.lines.map((line, i) => html`${i > 0 ? " " : ""}<span data-line="line">${this.#marked(line, query)}</span>`)}</span>
@@ -1253,7 +1246,7 @@ export class UiSettings extends LitElement {
       ${this.#access(module, key)}
       ${row.terminal !== null ? html`<div class="l2"><span class="said"><span data-line="terminal">${row.terminal.lead} <code>${
           row.terminal.command}</code></span> ${this.#copyButton(row.terminal.command)}</span></div>` : nothing}
-      ${row.control.kind === "switches" ? this.#under(module, key, row, locked) : nothing}
+      ${row.control.kind === "switches" ? this.#under(module, key, row, locked, { danger: warned }) : nothing}
     </div>`;
   }
 
@@ -1294,15 +1287,16 @@ export class UiSettings extends LitElement {
       : html`<button type="button" class="link" data-act="copy" @click=${() => this.#copy(text)}>Copy</button>`;
   }
 
-  /** The control at the right of a row's first line. */
-  #control(module: string, key: Setting, row: Row, locked: boolean) {
+  /** The control at the right of a row's first line; `danger` when the row's value can hurt. */
+  #control(module: string, key: Setting, row: Row, locked: boolean, { danger }: { danger: boolean }) {
     const control: Control = row.control;
     const name = row.name;
     const at = `${module}/${name}`;
     switch (control.kind) {
       case "switch":
-        return html`<button type="button" class="sw" role="switch" aria-checked=${String(control.on)} aria-label=${row.label}
-          data-control=${name} ?disabled=${locked} @click=${() => this.#edit(module, key, !control.on)}></button>`;
+        return html`<moxi-ui-toggle ?on=${control.on} label=${row.label} data-control=${name} ?disabled=${locked}
+          tone=${danger ? "danger" : nothing}
+          @moxi-toggle-change=${(event: CustomEvent<ToggleChange>) => this.#edit(module, key, event.detail.on)}></moxi-ui-toggle>`;
       case "choices":
         return html`<moxi-ui-switch label=${row.label} data-control=${name} value=${control.selected} ?disabled=${locked}
           @moxi-switch-change=${(event: CustomEvent<SwitchChange>) => this.#edit(module, key, event.detail.value)}>
@@ -1395,8 +1389,9 @@ export class UiSettings extends LitElement {
 
   /** What a row draws under its first line: a long text's first line (the whole text
    * while Edit is open), a list's first item (a field per item while open), a table's TOML
-   * while open, a table of rows, a switch table's entries. */
-  #under(module: string, key: Setting, row: Row, locked: boolean) {
+   * while open, a table of rows, a switch table's entries; `danger` when the row's value
+   * can hurt. */
+  #under(module: string, key: Setting, row: Row, locked: boolean, { danger }: { danger: boolean }) {
     const control = row.control;
     const open = this.#editing.has(`${module}/${row.name}`);
     switch (control.kind) {
@@ -1454,14 +1449,15 @@ export class UiSettings extends LitElement {
         </div>`;
       }
       case "switches":
-        return html`<div class="entries">${control.toggles.map((toggle) => this.#entry(module, key, row, toggle, locked))}</div>`;
+        return html`<div class="entries">${control.toggles.map((toggle) => this.#entry(module, key, row, toggle, locked, { danger }))}</div>`;
       default:
         return nothing;
     }
   }
 
-  /** One entry of a switch table: its switch, its lines, and what it holds not saved. */
-  #entry(module: string, key: Setting, row: Row, toggle: Toggle, locked: boolean) {
+  /** One entry of a switch table: its switch, its lines, and what it holds not saved;
+   * `danger` when its row's value can hurt. */
+  #entry(module: string, key: Setting, row: Row, toggle: Toggle, locked: boolean, { danger }: { danger: boolean }) {
     const pending = this.#held.pending;
     const section = this.#held.sections.get(module);
     const held = pending.heldLine(module, section?.keys ?? [key], toggle.key);
@@ -1470,10 +1466,11 @@ export class UiSettings extends LitElement {
     const lines = [toggle.line, toggle.locked ? LOCKED : null].filter((line): line is string => line !== null);
     return html`<div class=${held !== null ? "entry un" : "entry"} data-entry=${toggle.key}>
       <span>${toggle.label}</span>
-      <button type="button" class="sw" role="switch" aria-checked=${String(toggle.on)} aria-label=${`${row.label} ${toggle.label}`}
-        data-control=${toggle.key} ?disabled=${locked || toggle.locked}
-        @click=${() => { pending.editEntry(module, key, entry?.name ?? toggle.label, !toggle.on); this.#changed(module); }}
-      ></button>
+      <moxi-ui-toggle ?on=${toggle.on} label=${`${row.label} ${toggle.label}`}
+        data-control=${toggle.key} ?disabled=${locked || toggle.locked} tone=${danger ? "danger" : nothing}
+        @moxi-toggle-change=${(event: CustomEvent<ToggleChange>) => {
+          pending.editEntry(module, key, entry?.name ?? toggle.label, event.detail.on); this.#changed(module); }}
+      ></moxi-ui-toggle>
       ${lines.length > 0 || held !== null || note !== undefined ? html`<span class="l2">
         <span class="said">${note !== undefined ? this.#note(note.text, note.copy)
           : lines.map((line) => html`<span data-line="line">${line}</span> `)}</span>
