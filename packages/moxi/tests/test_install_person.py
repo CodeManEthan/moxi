@@ -147,7 +147,7 @@ def demo_python(tmp_path_factory) -> Path:
 
 @pytest.fixture(scope="module")
 def copied_python(tmp_path_factory) -> Path:
-    """The same, made with `--copies`: `python`, `python3` and `python3.x` are a file each."""
+    """The same, made without links: `python`, `python3` and `python3.x` are a file each."""
     return make_env(tmp_path_factory.mktemp("copied"), symlinks=False)
 
 

@@ -147,8 +147,8 @@ _MODULE = re.compile(r"moxi(\.\w+)*|moxi_([a-z0-9]+)(\.\w+)*")
 _ENTRY_MODULES = ("moxi", "moxi.__main__")
 _ENTRY_IMPORT = re.compile(r"^[ \t]*(from moxi\.cli import main|import moxi\.cli)\b", re.MULTILINE)
 _INTERPRETER = re.compile(r"python[0-9.]*[tw]?|pypy[0-9.]*")
-#: The name of a Python's program file, a debug build's (`python3.12d`, `python_d.exe`) and
-#: one for one processor (`python3.12-intel64`) among them.
+#: The name of a Python's program file, a debug build's (`python3.12d`, or an ending in `_d`
+#: on Windows) and one for one processor (`python3.12-intel64`) among them.
 _PYTHON_FILE = re.compile(r"(python|pypy)[0-9a-z._-]*")
 #: The interpreter a macOS framework build's `bin/python3.x` starts, giving it this path
 #: as its first argument in place of its own.
