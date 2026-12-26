@@ -21,7 +21,17 @@
    why. With no yes, or nobody at the keyboard, it writes nothing and prints the key to
    set. When auto memory is already off it says nothing, and so it does on a machine with
    no Claude Code, where neither its settings file nor the folder that holds it exists.
-4. **The first full ingest.** It offers to start it, detached, with the line to watch it.
+4. **When memory was set up here.** Setup settles it (`moxi_memory.old_sessions.settle`),
+   which says which sessions are old, and which turns old sessions off on an update where no
+   read of them had begun; step 5 then says that the update did. Where it can't be settled, because the config can't
+   be read or written or the index can't be read just now, setup says why, starts nothing
+   and returns 1.
+5. **The first full ingest.** It offers to start it, detached, with the line to watch it,
+   and says that a no turns old sessions off (config `ingest.old_sessions`), which it then
+   does; with nobody at the keyboard it prints the line that starts it and turns nothing
+   off. It asks nothing where there is nothing to ask: while the index comes from an export
+   (`import.from`), with old sessions off, once a read of them has begun, or where the
+   person's own config has them on. It says which of these holds, and what to run.
 
 Redaction speed: setup says nothing about secrets' engine. The first full ingest runs
 fast enough on secrets' fallback, and where no ready wheel of the fast engine fits, its
@@ -51,6 +61,12 @@ TIMER_LINE = "moxi config set memory ingest.timer.enabled true"
 #: The line that starts a full ingest by hand, and the one that watches it.
 INGEST_LINE = "moxi memory ingest --all"
 STATUS_LINE = "moxi memory status"
+#: The line that turns ingest back on after an import.
+UNSET_IMPORT_LINE = "moxi config unset memory import.from"
+#: The line that runs memory's setup again.
+SETUP_LINE = "moxi install memory --setup-only"
+#: How setup begins to say that settling when memory was set up turned old sessions off.
+TURNED_OFF = "This update turned old sessions off"
 
 
 def _say(out: TextIO, text: str) -> None:
@@ -300,18 +316,107 @@ def auto_memory(ask: Callable[[str], str] | None, out: TextIO, env) -> bool:
     return True
 
 
-# -- 4. the first full ingest -----------------------------------------------------------
+# -- 4. when memory was set up ----------------------------------------------------------
 
-def first_ingest(ask: Callable[[str], str] | None, out: TextIO) -> None:
-    """Step 4: offer the first full ingest, started detached."""
-    if ask is None:
+def settle(out: TextIO, env: Mapping[str, str] | None = None, *,
+           on_turned_off: Callable[[], object] | None = None) -> float | None:
+    """Step 4: the time memory was set up here, settled now if it wasn't; None when it
+    can't be, with why printed. Calls `on_turned_off` when settling it turned old sessions
+    off."""
+    from . import old_sessions
+
+    try:
+        return old_sessions.settle(env, from_setup=True, on_turned_off=on_turned_off)
+    except old_sessions.settle_errors() as exc:
+        _say(out, f"setup can't record when memory was set up here, so nothing is read: "
+                  f"{exc}. Run it again with: {SETUP_LINE}")
+        return None
+
+
+# -- 5. the first full ingest -----------------------------------------------------------
+
+def imported_lines(source: str, *, is_on: bool, moment: float | None,
+                   turned_off: bool = False) -> list[str]:
+    """Why memory reads no transcripts while the index comes from the export `source`,
+    and, with old sessions off, what it leaves out once it reads them again. `turned_off`
+    says that this run of setup turned them off."""
+    from . import old_sessions
+    from .clock import show
+
+    lines = [f"the index came from the export in {source}, so memory reads no transcripts "
+             f"here; unset config import.from ({UNSET_IMPORT_LINE}) to index them again"]
+    if not is_on:
+        since = "memory was set up here" if moment is None else show(moment)
+        off = (f"{TURNED_OFF}, so" if turned_off else "Old sessions are off too, so")
+        lines.append(f"{off} sessions from before {since} are left "  # noqa: MX7 -- since is clock.show
+                     f"out then. To read the old ones too: {old_sessions.ENABLE_LINE}")
+    return lines
+
+
+def first_ingest(ask: Callable[[str], str] | None, out: TextIO, moment: float,
+                 env: Mapping[str, str] | None = None, *, turned_off: bool = False) -> bool:
+    """Step 5: offer the first full ingest, started detached, where nothing says already
+    whether old sessions are read. `moment` is when memory was set up here, and
+    `turned_off` says that settling it in this run turned old sessions off. Returns False
+    only when the settings can't be read or written."""
+    from moxi import config
+    from moxi.config import ConfigError
+
+    from . import importer, index, old_sessions, settings
+    from .clock import show
+
+    try:
+        read = settings.read(env)
+    except ConfigError as exc:
+        _say(out, f"{exc}, so setup starts no read of your past sessions")
+        return False
+    is_on = old_sessions.is_on(read)
+    source = importer.imported_from(read)
+    if source is not None:
+        for line in imported_lines(source, is_on=is_on, moment=moment,
+                                   turned_off=turned_off):
+            _say(out, line)
+        return True
+    if not is_on:
+        said = (f"{TURNED_OFF}, since no read of them had begun: memory doesn't read "
+                f"sessions from before {show(moment)}." if turned_off else
+                "Old sessions are off: memory doesn't read sessions from before "
+                f"{show(moment)}, and this install doesn't change that.")
+        fault = index.pointer_fault(env)
+        if fault is not None:
+            _say(out, f"{said} The index can't be read now ({fault}).")
+            return True
+        _say(out, f"{said} New ones are read. To read the old ones too: "
+                  f"{old_sessions.ENABLE_LINE}")
+        return True
+    try:
+        has_begun = old_sessions.has_begun(env)
+    except old_sessions.settle_errors() as exc:
+        _say(out, f"setup can't tell whether your past sessions are read already ({exc}), "
+                  f"so it starts nothing; see: {STATUS_LINE}")
+        return True
+    if has_begun:
+        _say(out, f"memory reads your past sessions already; see how far it is: "
+                  f"{STATUS_LINE}. To keep old sessions out: {old_sessions.DISABLE_LINE}")
+        return True
+    if ask is None or read.source(old_sessions.KEY) != config.DEFAULT:
         _say(out, f"start the first full ingest with: {INGEST_LINE}; watch it with: "
                   f"{STATUS_LINE}")
-        return
-    if not _confirm(ask, "Start the first full ingest now, in the background? It reads "
-                         "every transcript once. [y/N] "):
-        _say(out, f"start it later with: {INGEST_LINE}")
-        return
+        return True
+    _say(out, "memory can read your past sessions, so you can search them. It reads every "
+              "transcript once, in the background. On a no it leaves out sessions from "
+              f"before {show(moment)} and reads only newer ones.")
+    if not _confirm(ask, "Start the first full ingest now? [y/N] "):
+        try:
+            config.set_value(settings.MODULE, old_sessions.KEY, value=False,
+                             by=old_sessions.BY)
+        except (ConfigError, OSError) as exc:
+            _say(out, f"old sessions couldn't be turned off, so they are still read: {exc}. "
+                      f"To turn them off: {old_sessions.DISABLE_LINE}")
+            return False
+        _say(out, f"Old sessions are off: memory reads only sessions from {show(moment)} "
+                  f"on. To read the old ones too: {old_sessions.ENABLE_LINE}")
+        return True
     from . import start
 
     try:
@@ -319,10 +424,11 @@ def first_ingest(ask: Callable[[str], str] | None, out: TextIO) -> None:
     except Exception as exc:  # noqa: BLE001 - a child that can't start is said
         _say(out, f"the first full ingest didn't start: {exc}; start it with: "
                   f"{INGEST_LINE}")
-        return
+        return True
     _say(out, f"asked for the first full ingest in the background (process {pid}); it "
               "runs now, or, if an ingest holds memory's writer lock, as soon as that "
               f"ingest ends; watch it with: {STATUS_LINE}")
+    return True
 
 
 # -- SETUP and TEARDOWN -----------------------------------------------------------------
@@ -341,7 +447,8 @@ def _timer_on(env) -> bool:
 def setup(*, ask: Callable[[str], str] | None = None, out: TextIO | None = None,
           env: Mapping[str, str] | None = None) -> int:
     """`SETUP`. `ask` stands in for the question at the keyboard and returns the answer
-    typed; with no terminal nothing is asked. Returns 0, or 1 when a write failed."""
+    typed; with no terminal nothing is asked. Returns 0, or 1 when a write failed, the
+    settings can't be read or the time of memory's setup can't be settled."""
     from . import status
 
     out = sys.stdout if out is None else out
@@ -357,7 +464,15 @@ def setup(*, ask: Callable[[str], str] | None = None, out: TextIO | None = None,
     ok = True
     if "claude" in harnesses:
         ok = auto_memory(ask, out, env)
-    first_ingest(ask, out)
+    turned = []
+    moment = settle(out, env, on_turned_off=lambda: turned.append(True))
+    if moment is None:
+        if turned:
+            from .old_sessions import ENABLE_LINE
+
+            _say(out, f"{TURNED_OFF} all the same. To read them too: {ENABLE_LINE}")
+        return 1
+    ok = first_ingest(ask, out, moment, env, turned_off=bool(turned)) and ok
     return 0 if ok else 1
 
 
@@ -375,7 +490,7 @@ def teardown(*, out: TextIO | None = None, env: Mapping[str, str] | None = None)
     return 0
 
 
-__all__ = ["AUTO_MEMORY_ENV", "AUTO_MEMORY_KEY", "INGEST_LINE", "STATUS_LINE",
-           "TIMER_LINE", "TURNS_CODEX_CLIENT", "Unreadable", "auto_memory",
-           "auto_memory_on", "first_ingest", "retention_lines", "roots",
-           "setup", "teardown", "timer_lines", "write_off"]
+__all__ = ["AUTO_MEMORY_ENV", "AUTO_MEMORY_KEY", "INGEST_LINE", "SETUP_LINE",
+           "STATUS_LINE", "TIMER_LINE", "TURNED_OFF", "TURNS_CODEX_CLIENT", "UNSET_IMPORT_LINE",
+           "Unreadable", "auto_memory", "auto_memory_on", "first_ingest",
+           "imported_lines", "retention_lines", "roots", "settle", "setup", "teardown", "timer_lines", "write_off"]

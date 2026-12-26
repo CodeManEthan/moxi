@@ -3,8 +3,8 @@ import test from "node:test";
 
 import {
   actVisibility, agentName, callWords, CHAT_UNREADABLE, chatReadNote, closedWords, hasUndrawableRequired,
-  mergeChat, parseChat, parseInteraction, parseLiveSessions, parseOptions, planEntries,
-  mayHaveOutput, questionErrors, questionFields, phoneAnswers, requestAgentName, toolBlocks,
+  mayHaveOutput, mergeChat, parseChat, parseInteraction, parseLiveSessions, parseOptions, planEntries,
+  questionErrors, questionFields, phoneAnswers, requestOrigin, toolBlocks,
 } from "../src/acp-model.ts";
 
 const PERMISSION = {
@@ -148,14 +148,25 @@ test("a waiting request's subagent is named from its own session's row, else fro
     live("s-4", [{ id: "child-2", title: "One" }]),
     live("s-5", [{ id: "child-2", title: "Two" }]),
   ];
-  assert.equal(requestAgentName(sessions, ask({})), "Check the links");
-  assert.equal(requestAgentName(sessions, ask({ agent_id: "agent-9" })), "agent-9");
-  assert.equal(requestAgentName(sessions, ask({ session_id: "child-1", agent_id: "child-1" })), "Read the logs");
-  assert.equal(requestAgentName(sessions, ask({ session_id: "child-2", agent_id: "child-2" })), "child-2");
-  assert.equal(requestAgentName(sessions, ask({ session_id: "child-9", agent_id: "child-9" })), "child-9");
-  assert.equal(requestAgentName(sessions, ask({ session_id: null, agent_id: "child-1" })), "Read the logs");
-  assert.equal(requestAgentName(sessions, ask({ agent_id: null })), null);
-  assert.equal(requestAgentName([], ask({})), "agent-1");
+  assert.deepEqual(requestOrigin(sessions, ask({})), { session: sessions[0], agent: "Check the links" });
+  assert.equal(requestOrigin(sessions, ask({ agent_id: "agent-9" })).agent, "agent-9");
+  assert.deepEqual(requestOrigin(sessions, ask({ session_id: "child-1", agent_id: "child-1" })),
+    { session: null, agent: "Read the logs" });
+  assert.equal(requestOrigin(sessions, ask({ session_id: "child-2", agent_id: "child-2" })).agent, "child-2");
+  assert.equal(requestOrigin(sessions, ask({ session_id: "child-9", agent_id: "child-9" })).agent, "child-9");
+  assert.equal(requestOrigin(sessions, ask({ session_id: null, agent_id: "child-1" })).agent, "Read the logs");
+  assert.equal(requestOrigin(sessions, ask({ agent_id: null })).agent, null);
+  assert.equal(requestOrigin([], ask({})).agent, "agent-1");
+});
+
+test("a waiting request with a shared session id shows the subagent id alone", () => {
+  const owner = { harness: "opencode", session_id: "s-1", capabilities: [], turn_open: true,
+    agents: [{ id: "agent-1", title: "OpenCode agent" }] };
+  const other = { ...owner, harness: "grok", agents: [{ id: "agent-1", title: "Grok agent" }] };
+  const ask = { ...PERMISSION, agent_id: "agent-1" };
+  const unlinked = { session: null, agent: "agent-1" };
+  assert.deepEqual(requestOrigin([other, owner], ask), unlinked);
+  assert.deepEqual(requestOrigin([other, { ...owner, agents: [] }], ask), unlinked);
 });
 
 test("mode, model and thought options parse both ACP option shapes", () => {
