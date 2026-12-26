@@ -274,7 +274,7 @@ def may_steer(author: dict, steered_by: str | None, *, directors=(), policy=(),
       * `from_helper` does: a granted sender's message, from a helper session the
         agent's own setup turned on;
       * `has_operator_words` does: the operator's exact words from one of the connector's
-        names (the test `api.operator_words` makes).
+        names (`words_rights.from_connector`).
 
     Past those, `anyone` lets every verified sender in and `nobody` none. `director` lets
     in what reads as a directive (`standing_of`, so one test decides both) and the

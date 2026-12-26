@@ -308,7 +308,6 @@ from types import SimpleNamespace
 
 from moxi import modules as _modules
 
-from .. import attribution as _attribution
 from .. import cache as _cache
 from .. import chat_address as _chat_address
 from .. import checks as _checks
@@ -330,6 +329,7 @@ from .. import sending as _sending
 from .. import teller as _teller
 from .. import wire as _wire
 from .. import words as _words
+from .. import words_rights as _words_rights
 from ..adapters.headless import HEADLESS, parse_exit
 from ..claimhold import ClaimServer
 from ..constants import (BACKEND_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, DIRECTORS_ENV,
@@ -993,15 +993,6 @@ class OperatorWords:
     why: str | None = None
 
 
-#: The tiers a session's name is bound at, which `operator_words` reads from the binding
-#: history. Every other author's tier stands as attributed.
-_SESSION_TIERS = frozenset({
-    _attribution.TIER_CHOSEN,
-    _attribution.TIER_EPHEMERAL,
-    _attribution.TIER_STANDING,
-})
-
-
 def operator_words(message_id, *, timeout_s: float = READ_DEADLINE) -> OperatorWords:
     """The operator's words message `message_id` carries on its words line, when its
     sender may carry them: one of the connector's names (`[connector] identity` and
@@ -1024,68 +1015,14 @@ def operator_words(message_id, *, timeout_s: float = READ_DEADLINE) -> OperatorW
             f"comms holds no message {message_id}: check the id. A message older than "
             "local.retain_days is gone."))
     author = message["author"]
-    name, tier, attribution = author["name"], author["tier"], author["attribution"]
-    if attribution == _attribution.VERIFIED and tier in _SESSION_TIERS:
-        tier = _tier_at(name, message["timestamp"])
+    name, attribution = author["name"], author["attribution"]
+    tier = _words_rights.sent_tier(author, message["timestamp"])
     words = _words.parse(message["text"])
-    why = _words_refusal(name, tier, attribution, message["text"], words, senders)
+    why = _words_rights.refusal(name, tier, attribution, message["text"], words, senders)
     return OperatorWords(
         found=True, senders=senders, author=name, tier=tier, attribution=attribution,
         timestamp=message["timestamp"], said=None if why else words.said,
         asked=None if why else words.asked, why=why)
-
-
-def _tier_at(qualified: str, at: str) -> str:
-    """The tier `qualified` was bound at when `at` was stamped (`attribution.tier_at`),
-    `unknown` when the history holds no binding then."""
-    from ..store.open import StoreRefused
-
-    try:
-        conn = _directory.connect(_paths.comms_db(), read_only=True)
-        try:
-            tier = _attribution.tier_at(conn, qualified, at)
-        finally:
-            conn.close()
-    except (sqlite3.Error, StoreRefused, OSError) as exc:
-        raise DaemonError("comms' binding history can't be read, so comms can't say what "
-                          f"{qualified} was when it sent the message ({exc})") from exc
-    return _attribution.TIER_UNKNOWN if tier is None else tier
-
-
-def _words_refusal(name: str, tier: str, attribution: str, text: str, words,
-                   senders: tuple) -> str | None:
-    """Why the message's words don't count as the operator's, with the cure; None when
-    they do. Who sent it comes before what it carries, so nobody whose words line
-    wouldn't count is told to write one."""
-    verified = attribution == _attribution.VERIFIED
-    if not (verified and tier == _attribution.TIER_OPERATOR):
-        if name not in senders:
-            return (f"{name} sent it, and only {' or '.join(senders)} may carry the "
-                    "operator's words. Point at a message of theirs.")
-        if not verified:
-            return f"comms can't verify that {name} sent it."
-        if tier == _attribution.TIER_UNKNOWN:
-            return (f"comms has no record of the session that held {name} when it was "
-                    f"sent, so it can't tell whether {name} was a standing identity "
-                    f"then. Have {name} send it again; if that reads the same, restart "
-                    "comms' daemon, relaunch that session and send it once more.")
-        if tier != _attribution.TIER_STANDING:
-            return (f"{name} was not bound as a standing identity when it was sent "
-                    f"(it was {tier}). Provision the name (moxi-comms-provision "
-                    f"--standing {name}), relaunch its session and have it send the "
-                    "message again.")
-    if words is not None:
-        return None
-    if verified and tier == _attribution.TIER_OPERATOR and _words.too_long(text):
-        return (f"it doesn't end in a {_words.SIGIL} line: the operator's message is "
-                f"longer than one carries ({_words.SAID_MAX} lines, "
-                f"{_words.WORDS_MAX_CHARS} characters), so a message of this length "
-                "carries none of their words. Have the operator say what they decided "
-                "in a shorter message from the page's send box; the command's messages "
-                "carry none at any length.")
-    if _words.last_line(text).startswith(_words.SIGIL):
-        return f"its last line starts as a {_words.SIGIL} line but isn't a valid one."
-    return f"it doesn't end in a {_words.SIGIL} line."
 
 
 @dataclass(frozen=True)
