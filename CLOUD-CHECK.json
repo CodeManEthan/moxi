@@ -1,0 +1,21 @@
+{
+  "tip": "eef83dc3cbcdcf3c50d071d4dafc4c9b22ab5685",
+  "base": "04c44d2536e11a38473d57e30d49f522670e3082",
+  "command": "uv run --locked moxi-dev check --base 04c44d2536e11a38473d57e30d49f522670e3082",
+  "exit": 1,
+  "packages": {
+    "launcher": "not run",
+    "ui": "not run"
+  },
+  "failed_ids": [
+    "static: web packages/comms/web/test/agents-model.test.mjs:106 launchRoute vs boxRoute encoding"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {},
+  "failure_text": {
+    "static: web packages/comms/web/test/agents-model.test.mjs:106 launchRoute vs boxRoute encoding": "not ok 9 - where Home's box opens, a name with mail and no session offers Launch first, on its name address\n  location: '/home/user/moxi/packages/comms/web/test/agents-model.test.mjs:100:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    + actual - expected\n\n    + 'box/name/a%2Fb%20c'\n    - 'box/name/a~2Fb~20c'\n                 ^\n\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 'box/name/a~2Fb~20c'\n  actual: 'box/name/a%2Fb%20c'"
+  },
+  "duration_s": 307,
+  "notes": "Web step failed: the build's new ui box-address.ts encodes box routes with ~ escapes, but comms' launchRoute (agents-model.ts:231) still uses encodeURIComponent, so comms' web test at line 106 fails; the check stopped before suites, so launcher and ui suites never ran. git 2.43.0 (PPA blocked); Chromium 1243 linked as 1248."
+}
