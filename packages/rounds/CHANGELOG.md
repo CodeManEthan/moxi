@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A survivors group outside a hunt is treated as an ordinary batch: it is built on the
+  newest running batch when that one takes a stack, else on the target's head as before,
+  and it ends without waiting for its CI once the target's change can't be carried past it.
 - A stage that waits on purpose is called parked in every view: `next` prints `parked:
   own mark, record PTR` (a stage's own mark is `own mark`, the project's stays
   `project's mark`), and the list, `show`, the self-start's line, the driver and the
