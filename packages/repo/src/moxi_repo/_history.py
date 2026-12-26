@@ -66,14 +66,23 @@ def other_owner(common_dir: str | os.PathLike) -> bool:
     return os.stat(common_dir).st_uid != os.geteuid()
 
 
+def _utf8_text(text: str | None) -> str | None:
+    if text is not None:
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError:
+            return None
+    return text
+
+
 def clean_line(text: object) -> str | None:
     """A handed-over line as it is kept: its first line, without control characters, cut
-    at `LINE_CHARS`; None when nothing is left."""
+    at `LINE_CHARS`. None when empty or outside UTF-8."""
     if not isinstance(text, str):
         return None
     first = (text.splitlines() or [""])[0]
-    first = _CONTROL.sub("", first).strip()
-    return first[:LINE_CHARS] or None
+    first = _utf8_text(_CONTROL.sub("", first).strip())
+    return first[:LINE_CHARS] if first else None
 
 
 def error_kept(name: object) -> str | None:
@@ -98,6 +107,7 @@ def record(*, at: float, event: str, piece: str, ended: str, reason: str | None 
     """One record, holding only the fields that are given and pass their checks."""
     out: dict = {"at": round(at, 3), "event": event, "piece": piece, "ended": ended}
     if ended == "refused":
+        reason = _utf8_text(reason)
         if reason is not None:
             out["reason"] = reason
         if file is not None:
@@ -120,7 +130,7 @@ def keep(common_dir: str | os.PathLike, records: list[dict], *,
     """Append `records` to today's file; the number kept. A day whose file holds
     `FULL_BYTES` takes none. The run that makes a day's file trims old ones. Raises
     `OtherOwner` before anything is made when the common git dir is another account's,
-    and whatever the write raises."""
+    or the first write failure after trying the other records."""
     from moxi import files
 
     if other_owner(common_dir):
@@ -129,13 +139,20 @@ def keep(common_dir: str | os.PathLike, records: list[dict], *,
     path = history_dir(common_dir) / f"{day_of(now)}.jsonl"
     made = not path.exists()
     kept = 0
+    failure = None
     for item in records:
-        if _size(path) >= FULL_BYTES:
-            break
-        files.append_record(path, item, max_bytes=None)
+        try:
+            if _size(path) >= FULL_BYTES:
+                break
+            files.append_record(path, item, max_bytes=None)
+        except Exception as exc:  # noqa: BLE001 - try the rest of this run's records
+            failure = failure or exc
+            continue
         kept += 1
     if made and kept:
         trim(common_dir, now=now)
+    if failure is not None:
+        raise failure
     return kept
 
 

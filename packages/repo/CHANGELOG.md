@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Git hook history omits optional text that cannot be written as UTF-8. If a piece's
+  record fails, the runner still tries to keep the other pieces' records.
 - A git hook piece that refuses or breaks leaves one record in the repo's git folder,
   `moxi-repo/hook-history/`, one file per UTC day, kept 30 days: its id, the event, the
   time, and only what it handed over. A declaration may name `reasons`, and

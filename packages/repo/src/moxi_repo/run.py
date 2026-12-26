@@ -352,10 +352,12 @@ def _keep_history(where: Where, event: str, committer: str | None, ended: list) 
     """One history record per piece that refused or broke, from what it handed over.
 
     In this order: git's common dir, the owner check (before anything is made), the file
-    names git confirms, then the core, for each declared reason and the append. Any
-    `Exception` is said in one line; the person's Ctrl-C passes."""
+    names git confirms, then the core, for each declared reason and the append. A piece's
+    record can fail while the others are kept. Failures are said in one line and the
+    person's Ctrl-C passes."""
     import time
 
+    failure = None
     try:
         at = time.time()
         common = where.load().common_dir
@@ -365,25 +367,38 @@ def _keep_history(where: Where, event: str, committer: str | None, ended: list) 
         if _other_owner(common):
             say(NOT_KEPT.format(why=OTHER_OWNER))
             return
-        files = {piece_id: _known_file(where, outcome.file)
-                 for piece_id, how, outcome in ended
-                 if how == "refused" and outcome.file is not None}
+        checked = []
+        for piece_id, how, detail in ended:
+            try:
+                file = (_known_file(where, detail.file)
+                        if how == "refused" and detail.file is not None else None)
+            except Exception as file_exc:  # noqa: BLE001 - keep the other pieces' records
+                failure = failure or file_exc
+                continue
+            checked.append((piece_id, how, detail, file))
         from moxi_repo import _history
 
         records = []
-        for piece_id, how, detail in ended:
-            if how == "broke":
-                records.append(_history.record(at=at, event=event, piece=piece_id,
-                                               ended="broke", error=detail,
-                                               committer=committer))
+        for piece_id, how, detail, file in checked:
+            try:
+                if how == "broke":
+                    item = _history.record(at=at, event=event, piece=piece_id, ended="broke",
+                                           error=detail, committer=committer)
+                else:
+                    item = _history.record(
+                        at=at, event=event, piece=piece_id, ended="refused",
+                        reason=_declared(piece_id, detail.reason), file=file,
+                        line=detail.history_line, committer=committer)
+            except Exception as record_exc:  # noqa: BLE001 - keep the other pieces' records
+                failure = failure or record_exc
                 continue
-            records.append(_history.record(
-                at=at, event=event, piece=piece_id, ended="refused",
-                reason=_declared(piece_id, detail.reason), file=files.get(piece_id),
-                line=detail.history_line, committer=committer))
+            records.append(item)
         _history.keep(common, records, now=at)
     except Exception as exc:  # noqa: BLE001 - the history never changes the answer
-        why = OTHER_OWNER if type(exc).__name__ == "OtherOwner" else type(exc).__name__
+        failure = failure or exc
+    if failure is not None:
+        name = type(failure).__name__
+        why = OTHER_OWNER if name == "OtherOwner" else name
         say(NOT_KEPT.format(why=why))
 
 

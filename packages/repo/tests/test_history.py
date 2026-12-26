@@ -9,6 +9,7 @@ import os
 import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -185,6 +186,65 @@ def test_a_refusal_holds_its_three_keywords_apart_from_its_lines():
 
 
 # -- the answer stays -----------------------------------------------------------------------
+
+@pytest.mark.parametrize("bad", ["line", "reason", "piece", "append", "prepare"])
+def test_bad_history_from_one_piece_does_not_stop_the_next(tmp_path, monkeypatch, bad):
+    from moxi import files, modules
+
+    middle_id = "demo/midd\udcffle" if bad == "piece" else "demo/middle"
+    bad_text = "bad\udcfftext"
+    reason = bad_text if bad == "reason" else "named"
+    middle = pieces.Outcome.refuse(
+        "middle", reason=reason, file=bad_text,
+        history_line=bad_text if bad == "line" else "café")
+    first = pieces.Outcome.refuse("first", history_line="first line")
+    last = pieces.Outcome.refuse("last", history_line="last line")
+    outcomes = {"first": first, "middle": middle, "last": last}
+    registrations = {
+        "demo/first": {"target": ["first"], "order": ["10"], "event": ["pre-commit"]},
+        middle_id: {"target": ["middle"], "order": ["20"], "event": ["pre-commit"]},
+        "demo/last": {"target": ["last"], "order": ["30"], "event": ["pre-commit"]},
+    }
+    where = SimpleNamespace(common_dir=tmp_path, root=tmp_path)
+    monkeypatch.setattr(run.Where, "load", lambda self: where)
+    monkeypatch.setattr(run, "read_registrations", lambda: registrations)
+    monkeypatch.setattr(run, "_call", lambda target, *_: (outcomes[target], None, None))
+    said = []
+    monkeypatch.setattr(run, "say", said.append)
+
+    def extensions(*args, **kwargs):
+        if bad == "prepare":
+            raise LookupError("declaration lookup failed")
+        return [SimpleNamespace(name=middle_id.replace("/", "."),
+                                load=lambda: {"reasons": {reason: "a file was named"}})]
+
+    append_record = files.append_record
+
+    def append(path, record, **kwargs):
+        if bad == "append" and record["piece"] == middle_id:
+            raise OSError("append failed")
+        append_record(path, record, **kwargs)
+
+    monkeypatch.setattr(modules, "extensions", extensions)
+    monkeypatch.setattr(files, "append_record", append)
+
+    assert run.main(["pre-commit"]) == run.REFUSED
+    assert said[:3] == ["pre-commit refused by demo/first: first",
+                        f"pre-commit refused by {middle_id}: middle",
+                        "pre-commit refused by demo/last: last"]
+    (day,) = _history.days(tmp_path)
+    records, _ = _history.read_day(tmp_path, day)
+    projected = [(item["piece"], item.get("reason"), item.get("line")) for item in records]
+    expected = [("demo/first", None, "first line"), ("demo/last", None, "last line")]
+    if bad == "line":
+        expected.insert(1, (middle_id, "named", None))
+    elif bad == "reason":
+        expected.insert(1, (middle_id, None, "café"))
+    assert projected == expected
+    assert all("file" not in item for item in records)
+    why = {"piece": "UnicodeEncodeError", "append": "OSError", "prepare": "LookupError"}
+    assert said[3:] == ([run.NOT_KEPT.format(why=why[bad])] if bad in why else [])
+
 
 @POSIX_ONLY
 @NOT_ROOT
