@@ -8,8 +8,9 @@
 // with its preset, any other name fills the box's comms name. An agent whose folder is gone
 // says `folder missing` and offers Edit, not Start. The state of a running agent is worded
 // as the tool boxes word its session's line: the words Home's facts hold under its name
-// (`@<name>`, such as `waiting on you`) first, with ui's amber diamond, then the word they
-// give its newest session (`about: "session"`), else `running`.
+// (`@<name>`, such as `waiting on you`) first, then those they give its newest session
+// (`about: "session"`) with `yours`, both with ui's amber diamond, then the word they give
+// that session otherwise, else `running`.
 //
 // All agents lists every agent with search, the filters All, Running, Own folder and In a
 // project, where each works, its state and when it last started, Start or Open, and Edit on
@@ -62,7 +63,7 @@ const GAP = 8;
 /** How many more names only the launch log knows `Show more` asks for. */
 const PAGE = 200;
 
-/** Home's facts as the row takes them: by claim, a mark and words. */
+/** Home's facts as the row takes them: by claim, a mark, words and `yours`. */
 function factsOf(value: unknown): Record<string, Fact> {
   const facts: Record<string, Fact> = Object.create(null) as Record<string, Fact>;
   if (typeof value !== "object" || value === null) return facts;
@@ -72,6 +73,7 @@ function factsOf(value: unknown): Record<string, Fact> {
     const fact: Fact = {};
     if (one.mark === "working" || one.mark === "idle") fact.mark = one.mark;
     if (typeof one.words === "string") fact.words = one.words;
+    if (one.yours === true) fact.yours = true;
     facts[key] = fact;
   }
   return facts;

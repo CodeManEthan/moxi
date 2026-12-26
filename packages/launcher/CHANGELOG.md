@@ -16,6 +16,10 @@
 - On Home, a launch's row stays where it is first shown while the agents, projects and tool
   boxes above it fill in: the Agents row reports to Home only once its first read is
   answered, and the address of a launch brings it into view when Home shows the section.
+- Home's tool boxes and Agents row draw a session whose fact marks its words `yours`
+  (turns' `waiting on you` for a session that asks you something) as they draw words under
+  `@<name>`: the amber diamond, heavy in the box, and ranked with them, after New and
+  before waiting and going cold. The Agents row keeps its order.
 - A launch or a fork whose caller gives `stamps` refuses `MOXI_COMMS_OPERATOR`, the
   operator's own stamp in comms: comms now lists it so that every launch removes it, and
   no session may hold it.
