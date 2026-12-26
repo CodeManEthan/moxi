@@ -7,6 +7,13 @@ check on one of them and cleans up after it. It reads machines' record and nothi
 
 With no test machine reached by ssh (role `test`) there is no line (None), and a record
 that can't be read gives none either: machines' own line says so.
+
+`preview(request)` answers turns' start count (the group `moxi.turns.start_previews`)
+with the line `answer` would give for the same environment, as one `StartPart`, or None
+where `answer` gives none. It reads machines' record and nothing else: it writes nothing,
+starts no program, logs nothing and asks no machine whether it answers. It takes
+`StartPart` from turns, loaded at the call through `moxi.modules` at interface
+`TURNS_INTERFACE`, and gives None where that turns isn't there.
 """
 
 from __future__ import annotations
@@ -15,6 +22,11 @@ from collections.abc import Mapping
 
 #: The most test machines the line names; past that, it counts the rest.
 MOST_NAMED = 8
+#: The interface of turns that carries `StartPart`, which `preview` answers in.
+TURNS_INTERFACE = 16
+#: The preview's note, and what the agent misses without the line.
+NOTE = "how to run a check on a test machine"
+IF_OFF = "it won't know that moxi remote run does a check on a test machine"
 LINE = ("For a live check on a test machine ({names}), use moxi remote run NAME -- "
         "<command> (or --line TEXT for one far-shell line). It ships this worktree's "
         "tracked and unignored files, runs the command in a work folder of its own on "
@@ -46,9 +58,31 @@ def start_line(env: Mapping[str, str] | None = None) -> str | None:
         return None
 
 
+def _session_env(env: Mapping[str, str] | None) -> Mapping[str, str] | None:
+    """The environment a session's record is read in: `env`, or this process's (None)
+    where it is missing or empty."""
+    return env or None
+
+
 def answer(event) -> str | None:
     """turns' `start` row: the start line, read in the session's environment."""
-    return start_line(getattr(event, "env", None) or None)
+    return start_line(_session_env(getattr(event, "env", None)))
 
 
-__all__ = ["LINE", "MOST_NAMED", "answer", "start_line", "text"]
+def preview(request) -> list | None:
+    """turns' start preview: the line `answer` gives for `request.env`, as one
+    `StartPart`, or None for no line or no turns at `TURNS_INTERFACE`. Reads machines'
+    record and changes nothing."""
+    from moxi import modules
+
+    turns = modules.load("turns", interface=TURNS_INTERFACE)
+    if not turns.ok:
+        return None
+    line = start_line(_session_env(request.env))
+    if line is None:
+        return None
+    return [turns.api.StartPart(kind="text", text=line, note=NOTE, if_off=IF_OFF)]
+
+
+__all__ = ["IF_OFF", "LINE", "MOST_NAMED", "NOTE", "TURNS_INTERFACE", "answer", "preview",
+           "start_line", "text"]
