@@ -107,7 +107,10 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   no git there, a preflight line, with where it ran (a tree holds none of the private
   files a check brings; `_ran_words`). A far side whose answer doesn't say where its
   lines ran reads as one that ran them all in a scratch folder. It never fails: a lane
-  that is down costs only its own checks.
+  that is down costs only its own checks. The lanes are asked side by side, from the
+  first rows on, and their rows stand here in the order the projects name them. One that
+  has not answered `LANES_WAIT_S` after they were asked gives its row after all the
+  others, so a lane that hangs holds back no row but its own.
 - bookkeeping: `warn` for each project that still sets the legacy `drift_ignore`, which
   is read as more globs of its `bookkeeping.paths` (`bookkeeping.legacy_notes`), with
   the fix, moving its globs there; no row where none does.
@@ -135,9 +138,11 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 
 from moxi import config, proc, store
@@ -155,6 +160,9 @@ GIT_FLOOR = (2, 17)
 GIT_TIMEOUT_S = 5.0
 #: The command that brings the index up to the logs.
 _REBUILD = "moxi rounds list"
+#: How long the rows after the lanes' wait for the lanes, from when they were asked. Well
+#: under the 10 seconds `moxi doctor` gives a module, which other rows need too.
+LANES_WAIT_S = 6.0
 #: How many logs one row names before it counts the rest.
 _NAMED = 10
 
@@ -170,6 +178,7 @@ def rows() -> Iterator[Row]:
                   f"the projects and their rounds folders can't be read: {exc}",
                   getattr(exc, "fix", None))
         return
+    asked, wait_until = _ask_lanes(), time.monotonic() + LANES_WAIT_S
     yield from _round_dirs(len(homes), unresolved)
     yield from _logs(homes)
     yield _index(homes)
@@ -178,11 +187,17 @@ def rows() -> Iterator[Row]:
     yield from _notice_timer()
     yield from _locks()
     yield _check_lock()
-    yield from _lanes()
+    late = []
+    for lane in asked:
+        if lane.answered(wait_until):
+            yield lane.row()
+        else:
+            late.append(lane)
     yield from _legacy()
     yield from _private_files()
     yield from _small_fixes()
     yield from _leftovers()
+    yield from _as_they_answer(late)
 
 
 # -- queues ------------------------------------------------------------------------------
@@ -730,28 +745,75 @@ def _ago(gone_s: float) -> str:
 
 # -- lanes ---------------------------------------------------------------------------------
 
-def _lanes() -> Iterator[Row]:
+class _Asked:
+    """One row being worked out in a thread of its own. A daemon thread: the doctor's end
+    doesn't wait for it."""
+
+    def __init__(self, name: str, work: Callable[[], Row]):
+        self._out: list[Row | Exception] = []
+
+        def run() -> None:
+            try:
+                self._out.append(work())
+            except Exception as exc:  # raised again where the row is read
+                self._out.append(exc)
+
+        self._thread = threading.Thread(target=run, daemon=True, name=f"rounds-doctor {name}")
+        self._thread.start()
+
+    def answered(self, until: float) -> bool:
+        """Whether the row is there by `until`, a `time.monotonic` time."""
+        self._thread.join(max(0.0, until - time.monotonic()))
+        return not self._thread.is_alive()
+
+    def row(self) -> Row:
+        """The row, waited for; raises what working it out raised."""
+        self._thread.join()
+        [found] = self._out
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+
+def _as_they_answer(asked: list[_Asked]) -> Iterator[Row]:
+    """The rows of `asked`, each as soon as it is there."""
+    left = list(asked)
+    while left:
+        done = [one for one in left if one.answered(time.monotonic())]
+        for one in done:
+            yield one.row()
+        left = [one for one in left if one not in done]
+        if left and not done:
+            left[0].answered(time.monotonic() + 0.1)
+
+
+def _ask_lanes() -> list[_Asked]:
+    """Every lane a project names, asked side by side, in the order they are named; one
+    `lanes` row in their place where machines isn't installed."""
     from . import settings as own
 
     try:
         settings = own.load()
     except config.ConfigError:
         # The settings' own row says what is wrong with them.
-        return
+        return []
     named = _named_lanes(settings)
-    if not named:
-        return
-    if own.machines_api() is None:
-        yield Row(MODULE, "lanes", "warn", "machines isn't installed, so no lane is used "
-                  f"(the projects name {', '.join(named)})", "moxi install machines")
-        return
-    for name in named:
-        lane = own.lane(settings, name)
-        if lane is None:
-            reason, fix = own.lane_absent(settings, name) or ("it can't be used", "")
-            yield Row(MODULE, f"lane {name}", "warn", reason, fix)
-            continue
-        yield _lane(name, lane, _preflights(settings, name))
+    if named and own.machines_api() is None:
+        absent = Row(MODULE, "lanes", "warn", "machines isn't installed, so no lane is used "
+                     f"(the projects name {', '.join(named)})", "moxi install machines")
+        return [_Asked("lanes", lambda: absent)]
+    return [_Asked(f"lane {name}", partial(_lane_row, settings, name)) for name in named]
+
+
+def _lane_row(settings, name: str) -> Row:
+    """The lane `name`'s row: why its machine can't be used, else what its probe found."""
+    from . import settings as own
+
+    lane = own.lane(settings, name)
+    if lane is None:
+        reason, fix = own.lane_absent(settings, name) or ("it can't be used", "")
+        return Row(MODULE, f"lane {name}", "warn", reason, fix)
+    return _lane(name, lane, _preflights(settings, name))
 
 
 def _named_lanes(settings) -> list[str]:

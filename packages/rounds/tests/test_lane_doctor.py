@@ -11,14 +11,18 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import subprocess
 import sys
 import textwrap
+import threading
 from pathlib import Path
 
 import pytest
+from moxi import proc
 from moxi.doctor import Row
+from moxi_dev.testing import PROC_WAIT_S, wait_for
 
-from moxi_rounds import check_line, checking, doctor, frames, paths, serving
+from moxi_rounds import check_line, checking, doctor, frames, paths, sending, serving
 
 from lane_record import MachinesRecord
 
@@ -129,8 +133,12 @@ def far(write_config, tmp_path, fenced):
     return Far(write_config, tmp_path)
 
 
+def lane_rows() -> list[Row]:
+    return [asked.row() for asked in doctor._ask_lanes()]
+
+
 def lane_row() -> Row:
-    [row] = list(doctor._lanes())
+    [row] = lane_rows()
     assert isinstance(row, Row) and (row.module, row.name) == ("rounds", "lane far")
     return row
 
@@ -161,7 +169,7 @@ def test_a_lane_that_answers_the_probe_is_ok_and_says_what_the_far_side_has(far)
 def test_no_lane_is_no_row(write_config, fenced):
     write_config("[projects.proj-a]\ncheck = { command = \"run the check\" }\n")
 
-    assert list(doctor._lanes()) == []
+    assert lane_rows() == []
 
 
 def test_the_lane_row_is_among_the_doctors_rows(far, add_project):
@@ -374,6 +382,110 @@ def test_an_answer_of_an_older_far_side_reads_as_before(far, monkeypatch, failed
                                      f"exited 3; {serving.host_name()}: version ")
 
 
+# -- several lanes --------------------------------------------------------------------------
+
+@pytest.fixture
+def two_lanes(write_config, add_project, fenced, monkeypatch):
+    """proj-a names the lanes `first` and `second`. A probe of either says it began, waits
+    for its lane's `go`, and then finds the lane down; the rows need no far side."""
+    add_project("proj-a")
+    for name in ("first", "second"):
+        MachinesRecord().add(name, host=f"{name}-test", ssh=[PY])
+    write_config("[projects.proj-a]\ncheck = { command = \"run the check\" }\n"
+                 "[projects.proj-a.lanes.first]\n[projects.proj-a.lanes.second]\n")
+    began = {name: threading.Event() for name in ("first", "second")}
+    go = {name: threading.Event() for name in began}
+
+    def probe(name, lane, preflight):
+        began[name].set()
+        go[name].wait(PROC_WAIT_S)
+        raise sending.Unreachable(name, f"lane {name} is down", "look at it")
+
+    monkeypatch.setattr(sending, "probe", probe)
+    yield began, go
+    for one in go.values():
+        one.set()
+
+
+def test_the_lanes_are_asked_side_by_side_and_their_rows_keep_the_named_order(two_lanes):
+    began, go = two_lanes
+    asked = doctor._ask_lanes()
+    # Both are under way with neither answered, and the second answers first.
+    assert began["first"].wait(PROC_WAIT_S) and began["second"].wait(PROC_WAIT_S)
+    go["second"].set()
+    assert asked[1].row().name == "lane second"
+    go["first"].set()
+
+    assert [(row.name, row.detail) for row in (one.row() for one in asked)] == [
+        ("lane first", "lane first is down"), ("lane second", "lane second is down")]
+
+
+def test_lanes_that_answer_stand_after_the_check_lock_in_the_named_order(two_lanes):
+    _, go = two_lanes
+    for one in go.values():
+        one.set()
+
+    names = [row.name for row in doctor.rows()]
+
+    at = names.index("check lock")
+    assert names[at + 1:at + 3] == ["lane first", "lane second"]
+
+
+def test_a_lane_that_hangs_holds_back_no_row_but_its_own(two_lanes, monkeypatch):
+    _, go = two_lanes
+    monkeypatch.setattr(doctor, "LANES_WAIT_S", 0.2)
+    go["second"].set()
+    rows, names = doctor.rows(), []
+    while "leftovers" not in names:
+        names.append(next(rows).name)
+
+    assert names[names.index("check lock") + 1] == "lane second"
+    assert "lane first" not in names
+    go["first"].set()
+    assert [row.name for row in rows][-1] == "lane first"
+
+
+def test_a_lane_whose_row_breaks_raises_where_its_row_stands(two_lanes, monkeypatch):
+    def broken(name, lane, preflight):
+        raise ZeroDivisionError(name)
+
+    monkeypatch.setattr(sending, "probe", broken)
+    asked = doctor._ask_lanes()
+
+    with pytest.raises(ZeroDivisionError, match="first"):
+        asked[0].row()
+
+
+#: Asks the lanes and ends once the stand-in for ssh has written its pid.
+LEAVES = textwrap.dedent("""
+    import pathlib, sys, time
+    from moxi_rounds import doctor
+    asked = doctor._ask_lanes()
+    until = time.monotonic() + 60
+    while not pathlib.Path(sys.argv[1]).exists() and time.monotonic() < until:
+        time.sleep(0.02)
+    print(len(asked), asked[0].answered(0))
+    """)
+
+
+def test_a_probe_still_waiting_ends_with_the_process_that_asked(far, tmp_path):
+    pid_file = tmp_path / "ssh.pid"
+    # It heeds neither its stdin nor the end of it, as an ssh that is still connecting.
+    far.configure(ssh=[PY, "-c", "import os, pathlib, sys, time\n"
+                       "part = pathlib.Path(sys.argv[1] + '.part')\n"
+                       "part.write_text(str(os.getpid()))\n"
+                       "part.rename(sys.argv[1])\n"
+                       "time.sleep(600)", str(pid_file)])
+
+    done = subprocess.run([PY, "-c", LEAVES, str(pid_file)], capture_output=True, text=True,
+                          timeout=PROC_WAIT_S * 2)
+
+    assert (done.returncode, done.stdout.split()) == (0, ["1", "False"]), done.stderr
+    pid = int(pid_file.read_text())
+    wait_for(lambda: (found := proc.identity(pid)) is None or not proc.alive(found), PROC_WAIT_S,
+             what="the stand-in for ssh, gone")
+
+
 # -- a lane whose machine can't be used ------------------------------------------------------
 
 def test_a_lane_whose_machine_the_record_lacks_is_a_warn_with_the_fix(far):
@@ -399,7 +511,7 @@ def test_a_lane_on_a_machine_not_reached_is_a_warn_with_the_fix(far):
 def test_with_machines_absent_one_lanes_row_warns(far, machines_absent):
     far.configure(recorded=False)
 
-    [row] = list(doctor._lanes())
+    [row] = lane_rows()
 
     assert (row.name, row.state, row.fix) == ("lanes", "warn", "moxi install machines")
     assert row.detail == "machines isn't installed, so no lane is used (the projects name far)"
@@ -409,7 +521,7 @@ def test_a_lane_on_a_machine_with_no_role_is_probed_and_no_row_reads_roles(far):
     far.configure()
     assert MachinesRecord().machine("far").roles == ()
 
-    rows = list(doctor._lanes())
+    rows = lane_rows()
 
     assert [row.state for row in rows] == ["ok"]
     assert not any("role" in f"{row.name} {row.detail} {row.fix}" for row in rows)

@@ -50,7 +50,8 @@ nothing ran.
 **The doctor's probe** (`probe`): the same session with the far word `<moxi> rounds
 serve --probe`; the request names each project's preflight lines for the lane, then a
 payload of every byte value, then stdin closes. The far side answers what it read and
-what it has (`serving.probe`); nothing is taken or kept there.
+what it has (`serving.probe`); nothing is taken or kept there. A probe still open when
+this process exits is ended with it (`_Probes`).
 
 Automatic selection uses `PollSession`, request version 2. It sends the request once,
 then one `TRY` at a time. A `BUSY` answer keeps no far ticket or lock; a later `TRY`
@@ -60,6 +61,7 @@ probes stay on version 1.
 
 from __future__ import annotations
 
+import atexit
 import collections
 import hashlib
 import json
@@ -856,6 +858,51 @@ class PollSession:
 
 # -- the doctor's probe ------------------------------------------------------------------
 
+class _Probes:
+    """The sessions of the probes under way. The doctor asks its lanes in threads its own
+    end doesn't wait for, so this process ends the ones still open as it exits."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._open: set[_Session] = set()
+        self._hooked = False
+        self._over = False
+
+    def start(self, argv: list[str]) -> _Session:
+        """A session for a probe; `RuntimeError` once this process is exiting."""
+        with self._lock:
+            if self._over:
+                raise RuntimeError("no probe starts while the process ends")
+            session = _Session(argv)
+            if not self._hooked:
+                atexit.register(self.end_all)
+                self._hooked = True
+            self._open.add(session)
+            return session
+
+    def ended(self, session: _Session) -> None:
+        with self._lock:
+            self._open.discard(session)
+
+    def end_all(self) -> None:
+        """Ask every open session's ssh to end at once, and kill each one still there
+        after `_end_grace_s` for them all together."""
+        with self._lock:
+            self._over = True
+            left = [session.popen for session in self._open]
+        for popen in left:
+            popen.terminate()
+        until = time.monotonic() + (_end_grace_s() if left else 0.0)
+        for popen in left:
+            try:
+                popen.wait(timeout=max(0.0, until - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                popen.kill()
+
+
+_probes = _Probes()
+
+
 def probe_argv(lane: Mapping) -> list[str]:
     """The words that open the doctor's probe of a lane: the session's (`session_argv`),
     with the far word `<moxi> rounds serve --probe`."""
@@ -876,7 +923,7 @@ def probe(lane_name: str, lane: Mapping, preflight: Mapping[str, Sequence[str]])
     wait_s = (float(lane["connect_timeout_s"]) + ANSWER_WAIT_S + serving.PROBE_EOF_WAIT_S
               + serving.PREFLIGHT_TIMEOUT_S * sum(len(one) for one in lines.values()))
     try:
-        session = _Session(probe_argv(lane))
+        session = _probes.start(probe_argv(lane))
     except OSError as exc:
         raise _no_client(lane_name, lane, exc) from None
     deadline = time.monotonic() + wait_s
@@ -913,6 +960,7 @@ def probe(lane_name: str, lane: Mapping, preflight: Mapping[str, Sequence[str]])
                                f"a {kind} frame came where the probe's answer was due")
     finally:
         session.end(END_WAIT_S)
+        _probes.ended(session)
 
 
 class _LateFor(Exception):

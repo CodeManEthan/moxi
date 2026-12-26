@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi doctor` asks the lanes of whole checks side by side, from the start of rounds'
+  rows on, in place of one after the other. The rows and their words are the same, in the
+  same order; a lane that takes more than 6 seconds gives its row after rounds' other rows,
+  so one that hangs no longer costs them. A probe still open when the doctor ends is ended
+  with it.
 - Put-off work can be delivered after a machine takes over a pending send. Batches fit
   in a Comms message and carry excess items to the next look. The all-project list
   includes items written on other machines, unreadable-log alerts retry until delivery,
