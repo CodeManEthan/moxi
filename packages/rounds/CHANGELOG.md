@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Build timing keeps readable landings and stretches when a passing check's time
+  cannot be read. The build clock starts at the first builder claim, or at commission
+  if there is no claim. Landing times with ISO offsets count by their UTC instant.
+  A question's spans split whenever the stages it blocks change.
+
 - `GET /api/rounds` carries each build's time. Each line has `times`: its stage's newest
   build's stretches, each with its step or a name for what the log can tell, and its two
   ends. The stretch going on now is the same one `doing` names. Each round has `spans`:

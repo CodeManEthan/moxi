@@ -187,15 +187,25 @@ class Records:
         return [key for key, waits in state.items() if waits]
 
 
+def is_passing_check(event: Mapping) -> bool:
+    """Whether the record is a passing run of the project's check at a commit."""
+    return (event.get("type") == "check.ran" and event.get("step") == "check"
+            and event.get("exit_code") == 0 and bool(event.get("commit")))
+
+
 def passing_checks(events: Iterable[Mapping], *,
                    into: dict[str, list[datetime]] | None = None) -> dict[str, list[datetime]]:
     """When each commit's check passed, by commit, from a round's `events`: each
-    `check.ran` of step `check` that exited 0 at a commit, added to `into` where given."""
+    readable time of a run that `is_passing_check` accepts, added to `into` where given."""
     found: dict[str, list[datetime]] = {} if into is None else into
     for event in events:
-        if (event.get("type") == "check.ran" and event.get("step") == "check"
-                and event.get("exit_code") == 0 and event.get("commit")):
-            found.setdefault(str(event["commit"]), []).append(_when(event["at"]))
+        if not is_passing_check(event):
+            continue
+        try:
+            at = _when(event.get("at")).astimezone(timezone.utc)
+        except (ValueError, OverflowError):
+            continue
+        found.setdefault(str(event["commit"]), []).append(at)
     return found
 
 

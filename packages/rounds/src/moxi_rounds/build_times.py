@@ -3,12 +3,13 @@
 build usually takes.
 
 **Kept** (`items`): each build of the round's log is an index item under the line of its
-commission, `{stage, parts, landed_at, checked_at}`: its stretches from the log alone
-(`owed_now` None), each `[part, from_at, to_at]`; when it landed, by the queue's landing
-or a finish, else None; and the newest passing check of the landed tip at or before
-the landing (`throughput.check_before`, from the round's own log), else None. A round
-that has ended also has the item `round`, when it opened (`opened_at`). So a closed round's times are read
-with no log folded. A build whose times do not read has no item.
+commission, `{stage, parts, started_at, landed_at, checked_at}`: its stretches from the log
+alone (`owed_now` None), each `[part, from_at, to_at]`; when its build clock started;
+when it landed, by the queue's landing or a finish, else None; and the newest passing
+check of the landed tip at or before the landing (`throughput.check_before`, from
+the round's own log), else None. A round that has ended also has the item `round`,
+when it opened (`opened_at`). So a closed round's times are read with no log folded.
+A build whose times do not read has no item.
 
 **Served** on a line of the board (`newest`, `served`): the stage's newest build's
 stretches, `[{part, from_at, to_at}]`, `to_at` null for the one going on. For the wait
@@ -19,8 +20,9 @@ what the log gives.
 **The round's spans** (`spans`): the design's, from the round's opening to its first
 passed design check or its first commission, whichever came first, `to_at` null while
 neither is on record; and each ask's, a question from when it was asked to when it was
-closed (ruled, withdrawn or moved), again from each time it opened anew, and a
-decision from when its report raised it to its ruling or settlement. Each is
+closed (ruled, withdrawn or moved), again from each time it opened anew and split
+where its blocking scope changed, and a decision from when its report raised it to
+its ruling or settlement. Each is
 `{part, id, from_at, to_at, blocks}`, `part` `design`, `question` or `decision`, `blocks`
 the stages an ask holds up, `["all"]` for every one, empty for none and for the design.
 
@@ -40,9 +42,10 @@ from __future__ import annotations
 import statistics
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
-from . import decisions, questions, report_block, stretches, usual_time
+from . import decisions, questions, report_block, stretches
 from . import state as states
 
 if TYPE_CHECKING:
@@ -74,23 +77,16 @@ _ASKING = (questions.OPEN, questions.PARKED)
 @dataclass(frozen=True)
 class Kept:
     """What the index keeps of one build: its `stage`, the line of its commission (`n`),
-    its stretches (`parts`), when it landed (`landed_at`) and when the landed tip's
-    newest passing check before that was (`checked_at`), each None where none is on
-    record."""
+    its stretches (`parts`), the first builder claim or commission (`started_at`),
+    when it landed (`landed_at`) and when the landed tip's newest passing check before
+    that was (`checked_at`), each None where none is on record."""
 
     stage: str
     n: int
     parts: tuple[stretches.Stretch, ...]
     landed_at: str | None = None
     checked_at: str | None = None
-
-    @property
-    def started_at(self) -> str | None:
-        """When its time starts: its builder's first claim, else its commission."""
-        if not self.parts:
-            return None
-        first = self.parts[0]
-        return first.to_at if first.part == stretches.TO_BUILD else first.from_at
+    started_at: str | None = None
 
     def took_s(self) -> int | None:
         """Its time from its start to its landing, in seconds; None for one that did
@@ -108,11 +104,28 @@ class Kept:
         return sum(known) if known else None
 
 
+def _when(text: object) -> datetime | None:
+    """An ISO timestamp as a UTC instant, or None if it cannot be read."""
+    from . import ci_times  # it imports the index
+
+    if not isinstance(text, str):
+        return None
+    try:
+        return ci_times.when(text).astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _stamp(at: datetime) -> str:
+    """An instant as a stored UTC timestamp, keeping any fractional seconds."""
+    return at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")  # noqa: MX7 -- a stored UTC stamp
+
+
 def _between(from_at: str | None, to_at: str | None) -> int | None:
-    start, end = usual_time.seconds(from_at), usual_time.seconds(to_at)
+    start, end = _when(from_at), _when(to_at)
     if start is None or end is None or end < start:
         return None
-    return end - start
+    return int((end - start).total_seconds())
 
 
 # -- kept --------------------------------------------------------------------------------
@@ -120,7 +133,7 @@ def _between(from_at: str | None, to_at: str | None) -> int | None:
 def items(round_state: states.State):
     """Each build's times as an index item, `(line of its commission, body)`, after
     when the round opened under `ROUND_ITEM` where it has ended."""
-    from . import ci_times, throughput  # they import the index
+    from . import throughput  # it imports the index
 
     history = round_state.history
     opened = next((one.get("at") for one in history if one.get("type") == "round.opened"),
@@ -130,21 +143,23 @@ def items(round_state: states.State):
     checks = None
     for n, build in stretches.by_build(history).items():
         try:
-            parts = stretches.of_build(build).parts
+            found = stretches.of_build(build)
         except ValueError:
             continue
+        parts = found.parts
+        started_at = found.first_claim_at or (parts[0].from_at if parts else None)
         last = build.events[-1]
         landed_at = checked_at = None
-        if last.get("type") in _LANDS and usual_time.seconds(last.get("at")) is not None:
-            landed_at = last["at"]
+        if last.get("type") in _LANDS and (landed := _when(last.get("at"))) is not None:
+            landed_at = _stamp(landed)
             if checks is None:
                 checks = throughput.passing_checks(history)
-            checked = throughput.check_before(checks, last.get("tip"),
-                                              ci_times.when(landed_at))
-            checked_at = None if checked is None else ci_times.iso(checked)
+            checked = throughput.check_before(checks, last.get("tip"), landed)
+            checked_at = None if checked is None else _stamp(checked)
         yield str(n), {"stage": build.events[0].get("stage"),
                        "parts": [[one.part, one.from_at, one.to_at] for one in parts],
-                       "landed_at": landed_at, "checked_at": checked_at}
+                       "started_at": started_at, "landed_at": landed_at,
+                       "checked_at": checked_at}
 
 
 def from_item(item_id: str, body: Mapping) -> Kept | None:
@@ -153,7 +168,7 @@ def from_item(item_id: str, body: Mapping) -> Kept | None:
         return None
     parts = tuple(stretches.Stretch(*one) for one in body.get("parts") or ())
     return Kept(str(body.get("stage")), int(item_id), parts, body.get("landed_at"),
-                body.get("checked_at"))
+                body.get("checked_at"), body.get("started_at"))
 
 
 def ends(found: Iterable[tuple[str, Mapping]], ended_at: str | None) -> dict:
@@ -163,9 +178,9 @@ def ends(found: Iterable[tuple[str, Mapping]], ended_at: str | None) -> dict:
     for item_id, body in found:
         if item_id == ROUND_ITEM:
             opened = body.get("opened_at")
-        elif isinstance(at := body.get("landed_at"), str):
+        elif (at := _when(body.get("landed_at"))) is not None:
             landed.append(at)
-    return {"from_at": opened, "to_at": max(landed) if landed else ended_at}
+    return {"from_at": opened, "to_at": _stamp(max(landed)) if landed else ended_at}
 
 
 # -- served ------------------------------------------------------------------------------
@@ -219,25 +234,22 @@ def spans(round_state: states.State) -> list[dict]:
                       or (one.get("type") == "verdict.recorded" and one.get("kind") == "design"
                           and one.get("verdict") == report_block.PUBLISHABLE)), None)
         made.append(_span(DESIGN, None, opened, ended, []))
-    asked = {one.get("id"): one.get("state") for one in history
-             if one.get("type") == "question.asked"}
     asks = []
     for question in round_state.questions:
         if question.id is None:
             continue
-        is_open = asked.get(question.id) in _ASKING
-        since = question.at if is_open else None
-        for change in question.changes:
-            if change.state is None:
-                continue
-            if is_open and change.state not in _ASKING:
-                asks.append(_span(QUESTION, question.id, since, change.at,
-                                  _blocks(question.blocks)))
-                is_open = False
-            elif not is_open and change.state in _ASKING:
-                is_open, since = True, change.at
-        if is_open:
-            asks.append(_span(QUESTION, question.id, since, None, _blocks(question.blocks)))
+        since = None
+        blocks: list[str] = []
+        for at, question_state, scope in question.scopes:
+            is_open = question_state in _ASKING
+            held = _blocks(scope)
+            if since is not None and (not is_open or set(held) != set(blocks)):
+                asks.append(_span(QUESTION, question.id, since, at, blocks))
+                since = None
+            if is_open and since is None:
+                since, blocks = at, held
+        if since is not None:
+            asks.append(_span(QUESTION, question.id, since, None, blocks))
     for decision in decisions.of_round(round_state):
         asks.append(_span(DECISION, decision.key, decision.at,
                           None if decision.state == decisions.OPEN else decision.ruled_at, []))
@@ -262,8 +274,8 @@ def usual(given: Iterable[tuple[str, Kept]]) -> dict:
     """How long a build usually takes and each of its `PARTS`, from the builds `given`,
     each with its project: `{all, by_project}`, each entry `{builds, needed, took_s,
     parts}`, `parts` a list of `{part, s, builds}` in the order of `PARTS`."""
-    landed = sorted(((one.landed_at, project, one.n, one) for project, one in given
-                     if one.landed_at is not None and one.took_s() is not None),
+    landed = sorted(((at, project, one.n, one) for project, one in given
+                     if (at := _when(one.landed_at)) is not None and one.took_s() is not None),
                     key=lambda entry: entry[:3], reverse=True)
     by_project: dict[str, list[Kept]] = {}
     for _at, project, _n, one in landed:

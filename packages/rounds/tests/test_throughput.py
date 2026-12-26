@@ -149,6 +149,8 @@ def test_a_passing_check_is_one_rule_that_the_records_and_any_reader_share():
                "at": ago(9)},
               {"type": "check.ran", "step": "check", "exit_code": 0, "commit": "a",
                "at": ago(1)},
+              {"type": "check.ran", "step": "check", "exit_code": 0, "commit": "a",
+               "at": "yesterday"},
               {"type": "check.ran", "step": "check", "exit_code": 1, "commit": "a",
                "at": ago(4)},
               {"type": "check.ran", "step": "render", "exit_code": 0, "commit": "a",
