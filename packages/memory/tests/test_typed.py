@@ -749,7 +749,9 @@ def test_a_search_of_typed_prompts_stays_inside_its_budget(prompts, budget_ms,
     from moxi_dev.testing import timed_slack
 
     big_index(prompts)
-    assert find("") == {}
+    # The first search that reads prompts also loads sessions' readers of Claude Code and
+    # Codex, once in a process (70 to 100 ms on Windows). The limit is for a search.
+    assert find("tests")
     took = []
     for query in ("widget", "deploy wire", "schema import branch"):
         started = time.perf_counter()
