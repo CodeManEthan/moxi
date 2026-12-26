@@ -1270,10 +1270,8 @@ class _Judge:
     def _read_stash_from(self) -> dict[str, dict[str, list[str]]]:
         """What each stash entry was made from. An entry takes the file as it is, so its text
         has in it what the file had when the entry was made, where the file shows that it took
-        it: git puts HEAD's text back then, and `git stash apply` the entry's. A pop that clashes
-        shows it too, as git begins one only over HEAD's text. An entry may hold a note's staged
-        part alone, or be another work tree's. Of two new ones that hold a note nothing tells
-        which took the file."""
+        it (`_shows_taken`). An entry may hold a note's staged part alone, or be another work
+        tree's. Of two new ones that hold a note nothing tells which took the file."""
         out = {entry: self.was.stash_from[entry] for entry in self.look.stash
                if entry in self.was.stash_from}
         clashing = self._find_clashing()
@@ -1284,10 +1282,9 @@ class _Judge:
             made_from = {}
             for note in sorted(texts.keys() | before.keys() | self.now.keys()):
                 holders = [new for new in self.added if self.clone.stash_holds(new, note)]
-                if holders != [entry] or entry != clashing and self.now.get(note) not in (
-                        self.head.get(note), self.clone.stash_text(entry, note)):
+                if holders != [entry] or self._is_committed_after(note, stood):
                     continue
-                if self._is_committed_after(note, stood):
+                if entry != clashing and not self._shows_taken(entry, note):
                     continue
                 had = [self._put_there(note, stood=stood),
                        *self._joined_by_pop(note, stood, stood)]
@@ -1297,6 +1294,17 @@ class _Judge:
             if made_from:
                 out[entry] = made_from
         return out
+
+    def _shows_taken(self, entry: str, note: str) -> bool:
+        """Whether the file shows that `entry` took `note` out of it: git puts HEAD's text back
+        then, and `git stash apply` the entry's. A merge, a pick or a rebase that has stopped
+        since the last look shows it too, as a pop that clashes does: git begins none of them
+        over an open edit, a merge and a pick where they change the note."""
+        if self.now.get(note) in (self.head.get(note), self.clone.stash_text(entry, note)):
+            return True
+        if self.look.in_rebase and self.was.command is None:
+            return note in self.head
+        return self._is_begun_over(note)
 
     def _is_committed_after(self, note: str, stood: str | None) -> bool:
         """Whether a `git commit` of this look changed `note` after HEAD stood on `stood`. It

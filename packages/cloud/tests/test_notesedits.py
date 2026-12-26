@@ -2442,6 +2442,32 @@ NEAR_MISSES = [
          [MINE, "write b.md minb", "look", "upstream a=ua", "upstream b=newb/top",
           "write a.md later", "write b.md B", "git pull -q --rebase --autostash", "look",
           "write a.md both", "git add -A"], {"a.md": "both", "b.md": "top/B"}),
+    *(case(f"an edit written on and put away in the look of {name} that clashes",
+           ["write a.md first", COMMIT, "look", MINE, "look", {"a.md": "mine"}, "upstream a=ua",
+            "write a.md later", *pull, "look", "write a.md settled", "git add -A", *steps, "look",
+            "write a.md both", "git add -A"], {"a.md": "both"})
+      for name, pull, steps in (
+          ("a pull with an autostash", ["git pull -q --no-rebase --autostash"], [COMMIT]),
+          ("a rebase with an autostash", ["git pull -q --rebase --autostash"],
+           ["git rebase --continue"]),
+          ("a pull after a stash", [STASH, "git pull -q --no-rebase"], [COMMIT, "look", POP]),
+          ("a rebase after a stash", [STASH, REBASE], ["git rebase --continue", "look", POP]))),
+    *(case(f"an edit written on and put away, {name} merges its note and clashes in another",
+           ["write a.md first", COMMIT, "look", "write b.md minb", "look", "upstream a=ua",
+            "upstream b=newb/top", "write b.md B", *pull, "look", "write a.md settled",
+            "git add -A", *steps], {"a.md": "settled", "b.md": "top/B"})
+      for name, pull, steps in (
+          ("a pull with an autostash", ["git pull -q --no-rebase --autostash"], [COMMIT]),
+          ("a pull after a stash", [STASH, "git pull -q --no-rebase"], [COMMIT, "look", POP]),
+          ("a rebase after a stash", [STASH, REBASE], ["git rebase --continue", "look", POP]))),
+    *(case(f"a helper's stash, home's edit committed on a branch and {name} that clashes, one look",
+           ["write a.md first", COMMIT, "look", MINE, "look", "git worktree add -q ../w -b helper",
+            "write ../w/notes/a.md H", "git -C ../w stash", "git checkout -q -b topic", COMMIT,
+            TO_MAIN, "upstream a=ua", pull, "look", "write a.md settled", "git add -A", done,
+            "look", POP, "look", "write a.md both", "git add -A"],
+           {"a.md": "mine", "a.copy-2.md": "both"})
+      for name, pull, done in (("a pull", "git pull -q --no-rebase", COMMIT),
+                               ("a rebase", REBASE, "git rebase --continue"))),
     case("a helper's stash popped into a clash, home's edit committed on a branch in that look",
          ["write a.md newa c", "look", "git worktree add -q ../w -b helper",
           "write ../w/notes/a.md H", "git -C ../w stash", "git checkout -q -b topic", COMMIT,
