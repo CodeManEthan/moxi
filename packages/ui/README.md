@@ -903,13 +903,14 @@ test opens something of that module; a test that reads Home opens `/m/ui/` itsel
 
 The clipped-text check reads the page at 1280, 1440, 1920 and 390 px, each with the
 shell's band of pages hidden, shown, hidden again and shown again, and fails on each text
-or control the layout cuts off: part or all of it outside a box that clips it (a box
-that scrolls sideways included, since what is past its shown edge is out of sight),
-past the page's edge, or under a layer placed `absolute` that paints over it. It tells a
-deliberate overlay apart by what it is, never by what it covers: a layer placed `fixed`,
+or control the layout cuts off past a clipping box or the page's edge, or under a layer
+placed `absolute` that paints over it. Text beyond the visible sideways edge of a scroll
+box counts as clipped. When a vertical scroll box can bring text or a control into
+view, the check measures the scroll box's visible area against its ancestors.
+A deliberate overlay may cover the page. The check recognises a layer placed `fixed`,
 a `dialog`, a `popover` element, or a dialog, menu, listbox, tooltip, status or alert
-role may cover the page. An ellipsis or line clamp that hides a quarter of its text or
-less passes (`ellipsis_share`).
+role as an overlay. An ellipsis or line clamp that hides a quarter of its text or less
+passes (`ellipsis_share`).
 
 A render test is a module's look at one of its pages over long, real-looking data, marked
 `render`, that calls `ui_render(page, module=..., route=...)` once the data is seeded. In

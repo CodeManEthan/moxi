@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The clipped-text check accounts for vertical scrolling inside a clipped container.
 - Side panel blocks load when you open Home and disconnect when you leave it.
 - Home's side panels stay off other modules' pages, giving those pages their full width.
 - On Home's desk layout the column narrows to the room beside a main piece's side panel, so
