@@ -769,7 +769,7 @@ def test_a_recorded_value_with_a_newline_or_tab_is_no_change(fake, relay, clock,
     (r"\x01", r"$'X=\001'"),
     ("`", r'"X=\`"'),
 ])
-def test_a_recorded_environment_value_shown_with_an_escape_is_unchanged(
+def test_a_recorded_env_value_shown_with_an_escape_is_unchanged(
         fake, relay, written, loaded):
     ref = _ref(fake)
     _record(fake, files=((Path(ref), f'[Service]\nEnvironment="X={written}"\n'),))
@@ -1086,7 +1086,7 @@ def test_a_press_after_an_install_says_when_the_approval_goes_on(
     assert standing(row.id).id == given.id and _state(row) == approvals.APPROVED
 
 
-def test_a_press_with_an_environment_file_beside_leaves_it_and_approves_nothing(
+def test_a_press_with_an_env_file_beside_leaves_it_and_approves_nothing(
         fake, relay, clock, teller, monkeypatch, tmp_path):
     row, _ = relay
     fake.with_differs()
