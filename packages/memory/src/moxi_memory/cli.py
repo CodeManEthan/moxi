@@ -34,8 +34,9 @@ isn't named on every search; `status` and the doctor name it. A missing or unrea
 index exits 1 with what to run; so does a state store that can't be read, naming the store.
 
 `list` prints the caller's own past sessions, newest first: each one's time, harness and
-id, from the session table alone (`moxi_memory.listing`). `--agent` lists another agent's
-and `--project` a project's, with the agent that ran each. A caller comms gives no name
+id, from the session table alone (`moxi_memory.listing`), and the line sessions keeps for
+it where there is one, waited for `listing.DESCRIPTIONS_WAIT_S` at most. `--agent` lists
+another agent's and `--project` a project's, with the agent that ran each. A caller comms gives no name
 gets its folder's project, and a first line says so. When there are more than it shows, a last line
 says how many. A list that was read exits 0, also an empty one; one exits 1 when the
 caller's name didn't come in time, or with no session table or one that can't be read; and
@@ -303,17 +304,22 @@ def _list(args, out, prog: str) -> int:
             print(json.dumps({"error": exc.kind, "message": str(exc)}), file=out)
         print(f"{prog} list: {exc}", file=sys.stderr)
         return codes.USAGE if isinstance(exc, listing.NobodyNamed) else codes.ERROR
+    descriptions = listing.read_descriptions(
+        [(row.harness, row.session_id) for row in found.rows],
+        timeout_s=listing.DESCRIPTIONS_WAIT_S)
     if args.json:
         print(json.dumps({
             "agent": found.agent, "project": found.project,
             "sessions": [{"harness": row.harness, "session_id": row.session_id,
                           "time": row.newest, "at": searching.stamp(row.newest),
-                          "agent": row.identity} for row in found.rows],
+                          "agent": row.identity,
+                          "description": descriptions.get((row.harness, row.session_id))}
+                         for row in found.rows],
             "total": found.total, "is_total_capped": found.is_total_capped,
             "notes": [found.note] if found.note else [],
         }), file=out)
         return codes.OK
-    for line in listing.lines(found):
+    for line in listing.lines(found, descriptions):
         print(line, file=out)
     return codes.OK
 
@@ -876,8 +882,9 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p = verbs.add_parser(
         "list", help="list your own past sessions, newest first",
         description="List the past sessions run under your agent name, from any project, "
-                    "newest first, without the one you are in. Where comms gives no name, "
-                    "those of the project this runs in. moxi sessions read opens one.")
+                    "newest first, without the one you are in, each with the line kept "
+                    "for it where there is one. Where comms gives no name, those of the "
+                    "project this runs in. moxi sessions read opens one.")
     whose = p.add_mutually_exclusive_group()
     whose.add_argument("--agent", type=_not_blank, metavar="NAME",
                        help="this agent's sessions instead: its whole name, with its "

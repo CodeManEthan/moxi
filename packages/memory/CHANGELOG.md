@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Wherever memory lists a session of the caller's own, the row ends with the one line
+  sessions keeps for that session (`descriptions`, through a sessions that offers
+  interface 22): in the start list (`your last sessions (<name>):`), in `moxi memory list`
+  and its `--json` (`description`), and in a chat's `yours:` rows of `Recent sessions`. A
+  line that is missing, late or can't be read leaves its row without one, within the
+  answer's bound of today. The start line names `moxi memory list` and says
+  `moxi sessions read <session>` shows part of one, and the project's list goes only to a
+  session with no name of its own; a session whose name comes too late counts the name
+  its row holds.
 - `moxi memory list` lists your own past sessions, newest first: every session run under
   your comms name, from any project and harness, without the one you are in. `--agent NAME`
   lists another agent's, `--project LABEL` a project's with the agent that ran each,
