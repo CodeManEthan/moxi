@@ -51,6 +51,7 @@ line of doc and, for a few, the one variable that overrides it for one process:
     ring_text      = true                   # a ring carries the mail's text
     claude         = ""                     # the claude command; empty: claude on PATH
     ring_alert_to  = []                     # also told when the chat can't be woken
+    steer_words    = true                   # the user's words go into a running turn
 
     [words]
     from = ["assistant"]                    # names, besides the connector's, whose
@@ -261,9 +262,11 @@ APP_NAMES = (
 class ConnectorConfig:
     """`[connector]`: what comms' tools in the Claude apps send and receive as, how long
     `send_and_wait` waits, how mail rings the chat (`ring_chat`, `ring_text`, the
-    `claude` command and the Claude `account` it runs as), and who besides the queue
-    owner is told when rings can't wake it (`ring_alert_to`, read at each alert). The
-    rest is read by comms' provider when the connector starts it."""
+    `claude` command and the Claude `account` it runs as), who besides the queue
+    owner is told when rings can't wake it (`ring_alert_to`, read at each alert), and
+    whether a `send` that carries the operator's words goes into the recipient's running
+    turn (`steer_words`, read at each send). The rest is read by comms' provider when
+    the connector starts it."""
 
     identity: str = _default("connector.identity")
     identities: tuple = ()
@@ -278,6 +281,7 @@ class ConnectorConfig:
     claude: str = _default("connector.claude")
     account: str = _default("connector.account")
     ring_alert_to: tuple = tuple(_default("connector.ring_alert_to"))
+    steer_words: bool = _default("connector.steer_words")
 
     @property
     def names(self) -> tuple:
@@ -624,7 +628,8 @@ def _connector(bad, v, operator: str) -> ConnectorConfig:
                            claude=str(v["connector.claude"] or "").strip(),
                            account=account,
                            ring_alert_to=_declared(bad, "connector.ring_alert_to",
-                                                   v["connector.ring_alert_to"]))
+                                                   v["connector.ring_alert_to"]),
+                           steer_words=bool(v["connector.steer_words"]))
 
 
 def _identities(bad, value, identity: str, operator: str) -> tuple:

@@ -99,7 +99,9 @@ The parser change landed; the suite is green.
 - `[interrupt]`: the sender asks that the message go into a running turn where the
   recipient's harness can take it there, rather than wait for the turn's end. It doesn't
   get past the cache hold: a held recipient gets it at a release point like any other
-  mail. `--interrupt` writes it; with `--held` it is a usage error.
+  mail. `--interrupt` writes it; with `--held` it is a usage error. A message the
+  connector's `send` sends with the operator's words carries it too, while `[connector]
+  steer_words` is on and the call doesn't pass `steer: false`.
 - `[expires:<t>]`: a Unix second after which the message is never handed to a model. A
   row still waiting then is dropped, and the sender is told nothing; `moxi comms explain`
   says `expired`. A line without it never expires. The verb writes it from `--expires`
