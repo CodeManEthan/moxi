@@ -10,6 +10,7 @@
 
 import { hierarchy, treemap, treemapSquarify } from "d3-hierarchy";
 
+import { COST_SERIES } from "./chart-model.ts";
 import { costWords, countWords, sumRows, whyNotWhole } from "./cost-model.ts";
 import type { Sum } from "./cost-model.ts";
 import { spanShort, whenWord } from "./days.ts";
@@ -150,6 +151,13 @@ export interface WentTo {
   harness: string | null;
 }
 
+/** A class's shade in Overview's daily chart, so a class reads in the same colour on both;
+ * a session's fresh input is that chart's `input`. */
+function seriesShade(key: string): number {
+  const series = key === "fresh_input" ? "input" : key;
+  return COST_SERIES.find((one) => one.key === series)?.shade ?? 0;
+}
+
 /**
  * What the session's cost went to: the four classes with a cost or unpriced tokens, the
  * dearest first and an unpriced one last; each with its share of the priced dollars for
@@ -158,12 +166,12 @@ export interface WentTo {
 export function wentTo(report: Report<TermsRow, TermsTotal>): WentTo | null {
   if (report.rows.length === 0) return null;
   const total = report.total;
-  const found = KINDS.flatMap((kind, i) => {
+  const found = KINDS.flatMap((kind) => {
     const tokens = total[kind.tokens];
     const sum = kindSum(report, kind.terms, Number.isFinite(tokens) ? tokens : 0);
     if (sum.cost === 0 && sum.unpriced_tokens === 0) return [];
     const tiers = [...sum.tiers].map(([tier, cost]) => `${fmtCost(cost)} at ${tierPrice(tier)}`);
-    return [{ key: kind.key, name: kind.name, dollars: sum.cost, cost: costWords(sum), shade: i + 1,
+    return [{ key: kind.key, name: kind.name, dollars: sum.cost, cost: costWords(sum), shade: seriesShade(kind.key),
               tiers: tiers.length ? tiers.join(", ") : null }];
   });
   if (found.length === 0) return null;

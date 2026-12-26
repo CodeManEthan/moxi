@@ -158,6 +158,7 @@ def test_the_calls_hold_what_the_rounds_hold(rounds):
         "held_jobs": [],
         "ready_stages": [],
         "on_hold": [],
+        "parked_running": [],
         "levels": [],
         "kinds_ruled": [],
         "ended": None, "broken": None}

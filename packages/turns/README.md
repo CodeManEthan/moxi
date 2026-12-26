@@ -2082,8 +2082,11 @@ Limits:
 - Claude Code sessions need Claude Code with the two plugins loaded. The plugins are
   TypeScript hook modules (`hooks/register.ts`) that Claude Code loads itself. They have
   been run against Claude Code 2.1.296; `moxi doctor turns` says `ok` for that version
-  and warns on any other. On Windows, turns works in Claude Code sessions. Its guards run
-  there too, but haven't been proved yet, so don't rely on them to stop a call.
+  and warns on any other. On Windows, turns works in Claude Code sessions, its guards
+  included. In Claude Code the removal guard reads the `Bash` tool alone, on every
+  system, so on Windows without Git for Windows, where Claude Code has only its
+  `PowerShell` tool, that guard judges nothing. The kill guard reads `Bash`, `Monitor`
+  and `PowerShell`.
 - Codex sessions need Codex 0.153.0 or later, the first with `thread/inject_items`; an
   older Codex is refused with one line naming that version.
 - Pi sessions need Pi (`@earendil-works/pi-coding-agent`), written against 1.9.0's

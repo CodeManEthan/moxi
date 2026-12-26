@@ -11,10 +11,12 @@ parenthesis about `--project` out when it doesn't.
 No answer tells a session to run a command its launch refuses it (turns'
 `refused_command`, asked only when an answer is built; without turns nothing is refused):
 the start line drops its sentences about `moxi memory search` when that command is
-refused, its sentence about `moxi sessions read` when that one is, and is None with both
-refused; `lists` is None when `moxi sessions read` is refused; `prompt` is None when
+refused, its sentence about `moxi sessions read` when that one is, its sentence about
+`moxi memory list` when that one or `moxi sessions read` is, and is None with search and
+read refused; `lists` is None when `moxi sessions read` is refused; `prompt` is None when
 `moxi memory search` is refused, and its note leaves out the closest sessions' read
-commands when only `moxi sessions read` is.
+commands when only `moxi sessions read` is. The sentence about `moxi sessions read` says
+"part of one" after a sentence about search or list, and "part of a past session" alone.
 
 `prompt(event)` answers a main-loop prompt with the weighed prompt note when its switches
 cover the session, otherwise with the reminder (or None when config `reminder.enabled`
@@ -29,10 +31,14 @@ beside the snapshots (`record_seat`), once per session id, so every later snapsh
 it out, and `fire` starts no ingest: the seat's index is the snapshot's, frozen. The start
 line, the lists and the prompt note answer as anywhere, from the seat's own copies.
 
-`lists(event)` answers a `start` with two lists of recent sessions, read from memory's
-session table and nothing else: this agent's own recent sessions from any project, then
-the project's, each leaving out this session, subagents, scratch and fork launches and
-sessions whose launch kind isn't settled. It works to one deadline, `DEADLINE` seconds after its
+`lists(event)` answers a `start` with one list of recent sessions, read from memory's
+session table and sessions' kept lines and nothing else: a session with a name of its own
+gets its agent's last sessions from any project, each with the line sessions keeps for it
+where there is one; a session with no name gets its project's, each naming the agent or
+harness that ran it. Both leave out this session, subagents, scratch and fork launches and
+sessions whose launch kind isn't settled. A session whose name comes too late counts the
+name its row already holds, and gets no list when the row holds none; an agent with no
+past session gets no list either. It works to one deadline, `DEADLINE` seconds after its
 first line runs, and every wait in it has its own cap and is cut to the time left:
 
 1. It writes this session's row (the harness, the id, and the label when the row has
@@ -42,11 +48,17 @@ first line runs, and every wait in it has its own cap and is cut to the time lef
    most `IDENTITY_WRITE_WAIT`. One that comes later is written by that thread when it
    comes, only to this session's row, only if the row is there and still holds no
    identity, and never as an empty value; the next start uses it.
-3. It runs the two list queries, each at most `QUERY_WAIT`. A query cut off leaves its
-   list out. A session refused `moxi sessions read` skips them: steps 1 and 2 still run.
+3. With a name that came too late, or with no time left to ask, it reads the name this
+   session's row holds, at most `QUERY_WAIT`.
+4. It runs the list's query, at most `QUERY_WAIT`. A query cut off leaves its list out. A
+   session refused `moxi sessions read` skips steps 3 to 5: steps 1 and 2 still run.
+5. For the agent's list, it reads the sessions' lines (`listing.read_descriptions`), at
+   most `DESCRIPTIONS_WAIT`. A line that is missing, late or unreadable is left out of its
+   row, and nothing says so.
 
-A step that has no time left is skipped. No answer opens the index, and none of these
-ever raises: a store that is busy or broken costs the lists, never the start line.
+A step that has no time left is skipped. No answer opens the index or a transcript, and
+none of these ever raises: a store that is busy or broken costs the lists, never the start
+line. In a snapshot seat sessions gives no line while its cut list is set.
 """
 
 from __future__ import annotations
@@ -61,18 +73,24 @@ import time
 #: `PROJECT` or by nothing.
 START_SEARCH = ("`moxi memory search \"<words>\"` searches past sessions in every "
                 "project{project}.")
-#: The start line's sentence about `moxi sessions read`.
-START_READ = "`moxi sessions read <session>` shows part of one of the sessions listed below."
+#: The start line's sentence about `moxi memory list`.
+START_LIST = "`moxi memory list` lists your own, newest first."
+#: The start line's sentence about `moxi sessions read`, after `START_SEARCH` or
+#: `START_LIST`.
+START_READ = "`moxi sessions read <session>` shows part of one."
+#: The sentence about `moxi sessions read` when it stands first.
+START_READ_ALONE = "`moxi sessions read <session>` shows part of a past session."
 #: The start line's last sentence, which goes with `START_SEARCH`.
 START_WHEN = "Search when the task needs something from an earlier session."
 #: The whole start line, with `{project}` filled in by `PROJECT` or by nothing.
-START_LINE = f"memory: {START_SEARCH} {START_READ} {START_WHEN}"
+START_LINE = f"memory: {START_SEARCH} {START_LIST} {START_READ} {START_WHEN}"
 #: The start line's parenthesis, with the session's label.
 PROJECT = " (`--project {label}` for this one)"
 #: The reminder at each prompt.
 REMINDER = "memory: search past sessions if this turn needs them."
-#: The two commands memory's texts tell a session to run, as words.
+#: The commands memory's texts tell a session to run, as words.
 SEARCH_COMMAND = ("moxi", "memory", "search")
+LIST_COMMAND = ("moxi", "memory", "list")
 READ_COMMAND = ("moxi", "sessions", "read")
 
 #: The whole `lists` answer's deadline, in seconds from its first line.
@@ -85,6 +103,8 @@ IDENTITY_WAIT = 0.5
 IDENTITY_WRITE_WAIT = 0.25
 #: The most each list query runs.
 QUERY_WAIT = 0.25
+#: The most `lists` waits for the lines of the agent's sessions.
+DESCRIPTIONS_WAIT = 0.25
 #: The most a prompt waits to read its session's identity from the state store.
 PROMPT_IDENTITY_WAIT = 0.1
 #: The most a prompt waits to write its prompt-note record.
@@ -94,7 +114,7 @@ PROMPT_MARGIN_MS = 500
 #: How many sessions each list shows.
 SHOWN = 5
 #: The lists' headings.
-AGENT_HEADING = "your recent sessions ({identity}):"
+AGENT_HEADING = "your last sessions ({identity}):"
 PROJECT_HEADING = "recent sessions in {label}:"
 
 
@@ -139,13 +159,17 @@ def refused(event, words: tuple[str, ...]) -> bool:
 
 # -- start, prompt, fire ----------------------------------------------------------------
 
-def start_line(label: str | None, *, search: bool = True, read: bool = True) -> str | None:
+def start_line(label: str | None, *, search: bool = True, read: bool = True,
+               listed: bool = True) -> str | None:
     """The start line for a session whose project label is `label` (None: no label),
     with the sentences about `moxi memory search` only when `search`, the one about
-    `moxi sessions read` only when `read`; None with neither."""
+    `moxi sessions read` only when `read`, and the one about `moxi memory list` only
+    when `listed` and `read`; None with neither search nor read."""
     parts = [START_SEARCH] if search else []
+    if listed and read:
+        parts.append(START_LIST)
     if read:
-        parts.append(START_READ)
+        parts.append(START_READ if parts else START_READ_ALONE)
     if search:
         parts.append(START_WHEN)
     if not parts:
@@ -162,7 +186,8 @@ def start(event) -> str | None:
     read = not refused(event, READ_COMMAND)
     if not (search or read):
         return None
-    return start_line(_label(event), search=search, read=read)
+    return start_line(_label(event), search=search, read=read,
+                      listed=not refused(event, LIST_COMMAND))
 
 
 _PROMPT_IDENTITIES: dict[tuple[str, str], str] = {}
@@ -443,8 +468,8 @@ class _Identity:
             write_late_identity(self.me, answer)
 
     def wait(self, seconds: float) -> str | None:
-        """The answer if it comes within `seconds`; else None, and the thread writes it
-        when it comes."""
+        """The answer if it comes within `seconds`; else None with `late` set, and the
+        thread writes it when it comes."""
         self.done.wait(max(0.0, seconds))
         with self.lock:
             if self.done.is_set():
@@ -476,13 +501,17 @@ def _when(newest: float) -> str:
 
 
 def format_lists(identity: str | None, agent_rows, label: str | None,
-                 project_rows) -> str | None:
-    """The two lists as text; a list with no rows is left out with its heading, and None
-    when both are empty."""
+                 project_rows, descriptions=None) -> str | None:
+    """The lists as text; a list with no rows is left out with its heading, and None when
+    both are empty. `descriptions` holds a line per (harness, session id), put at the end
+    of that session's row in the agent's list."""
     lines: list[str] = []
     if identity and agent_rows:
         lines.append(AGENT_HEADING.format(identity=identity))
-        lines += [f"- {r.session_id}  {_when(r.newest)}" for r in agent_rows]
+        for r in agent_rows:
+            line = (descriptions or {}).get((r.harness, r.session_id))
+            row = f"- {r.session_id}  {_when(r.newest)}"
+            lines.append(f"{row}  {line}" if line else row)
     if label and project_rows:
         lines.append(PROJECT_HEADING.format(label=label))
         lines += [f"- {r.session_id}  {_when(r.newest)}  {r.identity or r.harness}"
@@ -491,7 +520,7 @@ def format_lists(identity: str | None, agent_rows, label: str | None,
 
 
 def lists(event) -> str | None:
-    """The two start lists for `event`'s session, or None. See the module's docstring."""
+    """The start list for `event`'s session, or None. See the module's docstring."""
     clock = _Clock(DEADLINE)
     harness = getattr(event, "harness", None)
     session_id = getattr(event, "session_id", None)
@@ -515,11 +544,13 @@ def lists(event) -> str | None:
 
         # 2. the identity
         identity = None
+        late = True
         cap = clock.cap(IDENTITY_WAIT)
         if cap > 0:
             asker = _Identity(getattr(event, "env", None), me)
             asker.start()
             identity = asker.wait(cap)
+            late = asker.late
         if identity is not None:
             cap = clock.cap(IDENTITY_WRITE_WAIT)
             if cap > 0:
@@ -529,19 +560,45 @@ def lists(event) -> str | None:
                 _step(conn, ends - time.monotonic(), table.write_identity, harness,
                       session_id, identity)
 
-        # 3. the two lists, only for a session that may open what they list
+        # 3 to 5, only for a session that may open what they list
         if not shown_lists:
             return None
-        agent_rows: list = []
+
+        # 3. a late name: the one the row holds counts
+        if late:
+            cap = clock.cap(QUERY_WAIT)
+            if cap <= 0:
+                return None
+            ends = time.monotonic() + cap
+            if conn is None:
+                conn = _open(cap)
+            ok, found = _step(conn, ends - time.monotonic(), table.row, harness,
+                              session_id)
+            identity = found.identity if ok and found is not None else None
+            if not identity:
+                return None
+
+        # 4 and 5. the agent's list with its lines, or, with no name, the project's
         if identity is not None:
             cap = clock.cap(QUERY_WAIT)
+            if cap <= 0:
+                return None
+            ends = time.monotonic() + cap
+            if conn is None:
+                conn = _open(cap)
+            ok, found = _step(conn, ends - time.monotonic(), table.agent_sessions,
+                              identity, me, limit=SHOWN)
+            agent_rows = list(found or ())[:SHOWN] if ok else []
+            if not agent_rows:
+                return None
+            descriptions = {}
+            cap = clock.cap(DESCRIPTIONS_WAIT)
             if cap > 0:
-                ends = time.monotonic() + cap
-                if conn is None:
-                    conn = _open(cap)
-                ok, found = _step(conn, ends - time.monotonic(), table.agent_sessions,
-                                  identity, me, limit=SHOWN)
-                agent_rows = list(found or ())[:SHOWN] if ok else []
+                from . import listing
+
+                descriptions = listing.read_descriptions(
+                    [(r.harness, r.session_id) for r in agent_rows], timeout_s=cap)
+            return format_lists(identity, agent_rows, None, (), descriptions)
         project_rows: list = []
         if label:
             cap = clock.cap(QUERY_WAIT)
@@ -549,19 +606,19 @@ def lists(event) -> str | None:
                 ends = time.monotonic() + cap
                 if conn is None:
                     conn = _open(cap)
-                shown = [(r.harness, r.session_id) for r in agent_rows]
                 ok, found = _step(conn, ends - time.monotonic(), table.project_sessions,
-                                  label, me, leave_out=shown, limit=SHOWN)
+                                  label, me, limit=SHOWN)
                 project_rows = list(found or ())[:SHOWN] if ok else []
-        return format_lists(identity, agent_rows, label, project_rows)
+        return format_lists(None, (), label, project_rows)
     finally:
         if conn is not None:
             conn.close()
 
 
-__all__ = ["START_LINE", "START_SEARCH", "START_READ", "START_WHEN", "PROJECT",
-           "REMINDER", "SEARCH_COMMAND", "READ_COMMAND", "DEADLINE", "ROW_WAIT",
-           "IDENTITY_WAIT", "IDENTITY_WRITE_WAIT", "QUERY_WAIT", "PROMPT_IDENTITY_WAIT",
+__all__ = ["START_LINE", "START_SEARCH", "START_LIST", "START_READ", "START_READ_ALONE",
+           "START_WHEN", "PROJECT", "REMINDER", "SEARCH_COMMAND", "LIST_COMMAND",
+           "READ_COMMAND", "DEADLINE", "ROW_WAIT", "IDENTITY_WAIT", "IDENTITY_WRITE_WAIT",
+           "QUERY_WAIT", "DESCRIPTIONS_WAIT", "PROMPT_IDENTITY_WAIT",
            "PROMPT_RECORD_WAIT", "PROMPT_MARGIN_MS", "SHOWN", "session_path", "refused",
            "start_line", "start", "prompt", "fire", "lists", "format_lists",
            "write_late_identity"]

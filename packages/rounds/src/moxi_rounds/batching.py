@@ -26,11 +26,14 @@ or build has ended, or whose branch moved off `T`, is recorded `left`. A member 
 conflicts is ejected with the member before it whose change it conflicts with (or the
 target, when none is); its merge is aborted and the rest go on.
 
-**A merge that fails** with no conflict is aborted and the worktree cleaned (`reset
---hard`, `clean -fd`), every member tried first. A member is blamed only once another
+**A merge that fails** with no conflict is aborted and the worktree put back on its
+branch at the commit that merge began from (`checkout --force -B`, `clean -fd`), so
+nothing a command committed in it stays under the next merge, every member tried first. A member is blamed only once another
 build's merge went through at the same head in the same pass: one that failed on top of
 another member is tried once more at the base `B` (not one past its time limit), and one
-that goes through there waits for the next batch, uncounted. With members failed and none
+that goes through there waits for the next batch, uncounted. Every retry and trial is
+made at `B` and dropped, the worktree detached at `B` again after it, whether it went
+through or not. With members failed and none
 merged, the merges of up to `MERGE_TRIALS_MAX` other waiting members are tried at `B`,
 those not tried in this streak of failed passes first, each dropped, until one goes
 through; a trial counts against nobody. A merge past its time limit, with none through,
@@ -71,6 +74,20 @@ member ejected for the conflict, the reason naming the failure and the record ho
 failing step's output. Before the worktree is reset for a batch, every process a killed
 lander's rebuild left there is ended (`rebuilding.end_leftovers`); one that can't be
 ended holds the build until a later pass, which says so.
+
+In a repo with `settled_files`, a merge whose two sides both changed a path of them is
+stopped before its commit, conflict or none, the project's own commands settle those files
+there, and the merge is committed with what they wrote (`rebuilding.to_settle`,
+`rebuilding.rebuild`), every such path named in `rebuilt` too. The candidate's build, the
+carry and their trials all merge so (`merge_at`). A command that fails there is a failed
+merge, judged apart from the others under **A merge that fails**: it counts against its
+build only where the same commands went through for another merge at that head in that
+pass and changed a file. A merge with nothing to settle, and a run that changed nothing,
+show nothing about them. Without that, up to `MERGE_TRIALS_MAX` waiting builds whose merge
+has files to settle are tried, until the commands change one's file; with none, nothing
+is counted, the builds stay in the line, and the pass fails at `SETTLE_STEP`, told to
+their leads too, while the builds that merged go on into their batch. A carry then leaves
+its batch and green run as they are.
 
 **Check**: push the candidate to the ref the repo's `ci.ref` gives the branch (the
 branch's own name with no `ref`), so each batch has a ref of its own and the ref carries
@@ -480,6 +497,7 @@ from .gitreads import GitError
 LANDER = "rounds"
 #: The steps of a pass its record of failed passes (`pass_record`) names: reading
 #: rounds' config, a build's merges with no merge of any build through (`MERGE_STEP`),
+#: the commands of `settled_files` failing with no run that shows they work (`SETTLE_STEP`),
 #: the pass as a whole, the queue's rounds with none of them read (`ROUND_STEP`), and the
 #: work that starts in one of the lander's own worktrees (git's leftover `index.lock`,
 #: the install, a check's start).
@@ -487,6 +505,7 @@ CONFIG_STEP = "config"
 MERGE_STEP = "merge"
 PASS_STEP = "pass"
 ROUND_STEP = "round"
+SETTLE_STEP = "settle"
 WORKTREE_STEP = "worktree"
 #: The lander's worktree's folder name in `<worktree_dir>/<repo>`.
 QUEUE_PLACE = ".queue"
@@ -1033,8 +1052,10 @@ def _outcome(work: _Pass | None, *, failed: tuple[str, str] | None = None,
     """The pass's outcome: the first step it failed at, and the steps it got through."""
     failed = (work.failed if work is not None else None) or failed
     done = {CONFIG_STEP, *through, *(work.through if work is not None else ())}
+    if work is not None and work.unsettled:
+        done.discard(SETTLE_STEP)
     merge_failed = (work is not None and failed is not None
-                    and failed[0] == MERGE_STEP)
+                    and failed[0] in (MERGE_STEP, SETTLE_STEP))
     return Outcome(failed=failed, through=frozenset(done),
                    counts=failed is not None or not waited,
                    also=tuple(work.also) if merge_failed else (),
@@ -1093,10 +1114,12 @@ GIT_WORDS_MAX = 600
 
 @dataclasses.dataclass(frozen=True)
 class _Merge:
-    """One merge of a build at a head: `merged`, with the paths a rebuild staged
-    (`staged`); a conflict (`conflicts`), with the rebuild of generated files that failed
-    short of its commit (`rebuild_failed`); else a failed merge, with git's `code` and
-    `output` and whether `MERGE_HEAD` was there after it (`merging`)."""
+    """One merge of a build at a head: `merged`, with the paths a rebuild or the commands
+    of `settled_files` staged (`staged`); a conflict (`conflicts`), with the rebuild of
+    generated files that failed short of its commit (`rebuild_failed`); else a failed
+    merge, with git's `code` and `output` and whether `MERGE_HEAD` was there after it
+    (`merging`). `settled` holds the paths the commands of `settled_files` changed, None
+    where none ran to its end; `unsettled` says that they are what failed."""
 
     merged: bool = False
     staged: tuple[str, ...] = ()
@@ -1105,6 +1128,8 @@ class _Merge:
     code: int = 0
     output: str = ""
     merging: bool = False
+    settled: tuple[str, ...] | None = None
+    unsettled: bool = False
 
     @property
     def failed(self) -> bool:
@@ -1119,6 +1144,30 @@ class _Merge:
     def refused(self) -> bool:
         """Whether a hook refused it: exit 1 with the merge still under way."""
         return self.failed and self.code == 1 and self.merging
+
+
+@dataclasses.dataclass
+class _AtBase:
+    """What the failed merges of a batch came to at its base (`_Pass.merges_at_base`):
+    whether any merge went through there (`proved`), and whether the commands of
+    `settled_files` went through for one and changed a file (`settles`); the merges to
+    judge, `kept`, apart from those the commands failed in, `unsettled`; those that
+    failed on top and then merged alone (`alone`), and those whose retry conflicted."""
+
+    proved: bool
+    settles: bool
+    kept: list[tuple[queue_file.Member, _Merge]] = dataclasses.field(default_factory=list)
+    unsettled: list[tuple[queue_file.Member, _Merge]] = dataclasses.field(
+        default_factory=list)
+    alone: list[tuple[queue_file.Member, _Merge]] = dataclasses.field(default_factory=list)
+    conflicted: list[tuple[queue_file.Member, _Merge]] = dataclasses.field(
+        default_factory=list)
+
+    @property
+    def blamed_on_none(self) -> list[tuple[queue_file.Member, _Merge]]:
+        """The merges the commands failed in with nothing that shows they work."""
+        return [] if self.settles else [
+            *self.unsettled, *(one for one in self.alone if one[1].unsettled)]
 
 
 def _trial_key(member: queue_file.Member) -> str:
@@ -1207,8 +1256,10 @@ class _Pass:
         #: steps it got through (`Outcome`).
         self.failed: tuple[str, str] | None = None
         self.through: set[str] = set()
-        #: The leads its stop at `MERGE_STEP` is told to beside the lander's names,
-        #: whether it is told now, and the waiting builds it tried a merge of.
+        #: Whether it stopped at `SETTLE_STEP`, whatever step it failed at first.
+        self.unsettled = False
+        #: The leads its stop at `MERGE_STEP` or `SETTLE_STEP` is told to beside the
+        #: lander's names, whether it is told now, and the waiting builds it tried a merge of.
         self.also: list[str] = []
         self.at_once = False
         self.tried: list[str] = []
@@ -2859,13 +2910,16 @@ class _Pass:
         generated_files = own.generated_files(self.settings, self.repo)
         merged: list[tuple[queue_file.Member, builds.Build]] = []
         rebuilt: dict[str, tuple[str, ...]] = {}
+        settles = False
         failed: list[tuple[queue_file.Member, builds.Build, _Merge, bool]] = []
         for member, build in ready:
             at_base = not merged
+            began = there.head() or main
             tried = self.merge_at(there, member.tip, _branch_message(build.branch),
                                   generated_files)
             if tried.merged:
                 merged.append((member, build))
+                settles = settles or bool(tried.settled)
                 if tried.staged:
                     rebuilt[member.line] = tried.staged
                 continue
@@ -2874,7 +2928,7 @@ class _Pass:
                 # Written down before the cleanup, which the killed git's index.lock
                 # may stop.
                 self.merge_held(member, tried, main)
-            if not self.clean_merge(there):
+            if not self.clean_merge(there, began, branch=branch):
                 if tried.timed_out and not merged:
                     self.merge_stop(main, [(member, tried)], first=True)
                 return
@@ -2893,7 +2947,7 @@ class _Pass:
         if failed:
             candidate_before = there.head()
             done = self.merges_at_base(there, main, branch, failed, generated_files,
-                                       proved=bool(merged),
+                                       proved=bool(merged), settles=settles,
                                        skip={one.key for one, _build in ready})
             if done is None:
                 return
@@ -2902,12 +2956,16 @@ class _Pass:
                          "merges; it is built at the next pass")
                 self.fail_at(MERGE_STEP, "the batch's candidate moved in its trial merges")
                 return
-            proved, kept, _alone, _conflicted = done
-            if proved:
-                for member, tried in kept:
+            if done.proved:
+                for member, tried in done.kept:
                     self.judge_merge(member, tried, main)
-            elif kept:
-                self.merge_stop(main, kept)
+            elif done.kept:
+                self.merge_stop(main, done.kept)
+            if done.settles:
+                for member, tried in done.unsettled:
+                    self.judge_merge(member, tried, main)
+            elif done.blamed_on_none:
+                self.settle_stop(main, done.blamed_on_none)
         if merged:
             self.through.add(MERGE_STEP)
         if not merged:
@@ -2946,36 +3004,75 @@ class _Pass:
     def merge_at(self, there: QueueGit, tip: str, message: str, generated_files, *,
                  rebuild: bool = True) -> _Merge:
         """Merge `tip` at the worktree's head with `message`, as the finish does, with the
-        rebuild of generated files when `rebuild`; what came of it, the worktree left as
-        git left it (`clean_merge` cleans it)."""
-        code, output = there.merge(tip, message)
-        if code == 0:
+        rebuild of generated files when `rebuild`, and with the project's own commands
+        over its `settled_files` where the merge owes them (`rebuilding.to_settle`); what
+        came of it, the worktree left as git left it (`clean_merge` puts it back)."""
+        settled_files = own.settled_files(self.settings, self.repo)
+        head = there.head() if settled_files is not None else None
+        settles = None if head is None else rebuilding.to_settle(
+            there, settled_files, target=head, tip=tip)
+        if settles is None:
+            code, output = there.merge(tip, message)
+        else:
+            code, output = there.start_merge(tip)
+        if code == 0 and settles is None:
             return _Merge(merged=True)
+        if code == 0:
+            done = rebuilding.rebuild(self.place, None, message, settled_files=settles)
+            if done.ok:
+                return self.made_merge(done)
+            return self.failed_merge(done)
         conflicts = there.conflict_paths()
         failed = None
         if conflicts and rebuild and generated_files is not None and there.merging():
-            done = rebuilding.rebuild(self.place, generated_files, message)
+            done = rebuilding.rebuild(self.place, generated_files, message,
+                                      settled_files=settles)
             if done.ok:
-                return _Merge(merged=True, staged=done.staged)
+                return self.made_merge(done)
             if done.state == rebuilding.FAILED:
                 failed = done
-        if conflicts and not (failed is not None and failed.refused):
+        if conflicts and not (failed is not None and (failed.refused or failed.unsettled)):
             return _Merge(conflicts=conflicts, rebuild_failed=failed)
         if failed is not None:
-            return _Merge(code=failed.code if failed.code is not None else 1,
-                          output=failed.output, merging=True)
+            return self.failed_merge(failed)
         return _Merge(code=code, output=output, merging=there.merging())
 
-    def clean_merge(self, there: QueueGit) -> bool:
-        """Abort a merge left in the lander's worktree and clean it (`reset --hard`,
-        `clean -fd`, since a hook may have written files); False, with the pass failed,
-        when git's leftover `index.lock` stays (`free_place`) or git can't do it."""
+    def made_merge(self, done: rebuilding.Rebuilt) -> _Merge:
+        """The merge a rebuild committed, with what the commands of `settled_files`
+        changed in it."""
+        if done.settled is not None:
+            self.through.add(SETTLE_STEP)
+        return _Merge(merged=True, staged=done.staged, settled=done.settled)
+
+    @staticmethod
+    def failed_merge(failed: rebuilding.Rebuilt) -> _Merge:
+        """The failed merge a rebuild that ended short of a conflict's outcome gives: its
+        commit's, with the commit's code; else, `merging` left False so it reads as no
+        hook's refusal, that of the commands of `settled_files`, their failure first in
+        `output`."""
+        if failed.refused:
+            return _Merge(code=failed.code if failed.code is not None else 1,
+                          output=failed.output, merging=True)
+        said = f"the commands of settled_files failed: {failed.failure}"
+        return _Merge(code=1, unsettled=True,
+                      output="\n".join(one for one in (said, failed.output) if one))
+
+    def clean_merge(self, there: QueueGit, commit: str, *, branch: str | None = None
+                    ) -> bool:
+        """Drop a merge made or left in the lander's worktree and put the worktree back
+        at `commit`, the commit that merge began from: on `branch` (`checkout --force
+        -B`), detached where it is None (`checkout --force --detach`), then `clean -fd`,
+        since a hook or a command may have written files. Never a reset to `commit`: a
+        command that switched branches would have it move a branch not the lander's.
+        False, with the pass failed, when git's leftover `index.lock` stays
+        (`free_place`) or git can't do it."""
         if not self.free_place(self.place):
             return False
         try:
-            if there.merging():
-                there.abort()
-            there.run_git("reset", "--quiet", "--hard")
+            if branch is None:
+                there.run_git("checkout", "--quiet", "--force", "--detach", commit)
+            else:
+                there.run_git("checkout", "--quiet", "--force", "-B", branch, commit)
             there.run_git("clean", "-fdq")
         except GitError as exc:
             words = f"the worktree {self.place} can't be cleaned after a merge: {exc}"
@@ -2986,78 +3083,81 @@ class _Pass:
 
     def merges_at_base(self, there: QueueGit, main: str, branch: str,
                        failed: list[tuple[queue_file.Member, str, _Merge, bool]],
-                       generated_files, *, proved: bool, skip: set
-                       ) -> tuple[
-                           bool,
-                           list[tuple[queue_file.Member, _Merge]],
-                           list[tuple[queue_file.Member, _Merge]],
-                           list[tuple[queue_file.Member, _Merge]]] | None:
-        """Whether a merge went through at the batch's base `main`, the failed merges
-        to judge, those that failed on top and then merged alone, and those whose retry
-        conflicted. `failed` holds each member, its merge message, its merge and whether
+                       generated_files, *, proved: bool, settles: bool, skip: set
+                       ) -> _AtBase | None:
+        """What the merges in `failed` come to at the batch's base `main`; `proved` and
+        `settles` say what the batch's own merges showed (`_AtBase`). `failed` holds
+        each member, its merge message, its merge and whether
         it was tried at that base. One that failed on top of another member is tried
         once more there (not one past its time limit). One that goes through or conflicts
         there is not judged: a build leaves it for the next batch, and a carry counts a
         merge that goes through (`alone`) or ends on a conflict (`conflicted`). With no
-        merge through, other waiting members are tried there (`trial_merges`), except
-        after a merge past its time limit, which makes no trials. Every result is
-        dropped and the worktree is back on `branch`. None when the worktree can't be
-        used."""
-        kept: list[tuple[queue_file.Member, _Merge]] = []
-        alone: list[tuple[queue_file.Member, _Merge]] = []
-        conflicted: list[tuple[queue_file.Member, _Merge]] = []
+        merge through, other waiting members are tried there (`trial_merges`), and with
+        the commands of `settled_files` failed and no run that shows they work, those
+        waiting members whose merge has files to settle; except after a merge past its
+        time limit, which makes no trials. Every retry and trial is made at `main`, and
+        every result is dropped, the worktree detached at `main` again after each; then
+        it is back on `branch`. None when the worktree can't be used."""
+        found = _AtBase(proved, settles)
         moved = False
         for member, message, tried, at_base in failed:
             if at_base or tried.timed_out:
-                kept.append((member, tried))
+                (found.unsettled if tried.unsettled else found.kept).append((member, tried))
                 continue
             if not moved:
                 there.run_git("checkout", "--quiet", "--force", "--detach", main)
                 moved = True
             again = self.merge_at(there, member.tip, message, generated_files)
-            if not self.clean_merge(there):
+            if not self.clean_merge(there, main):
                 return None
             if again.merged:
-                proved = True
-                alone.append((member, tried))
+                found.proved = True
+                found.settles = found.settles or bool(again.settled)
+                found.alone.append((member, tried))
                 self.say(f"lander of {self.repo}: {member.name} {member.stage} merges at "
                          f"the base {main[:12]}; it waits for the next batch")
             elif again.failed:
-                kept.append((member, again))
+                (found.unsettled if again.unsettled else found.kept).append((member, again))
             else:
-                conflicted.append((member, again))
+                found.conflicted.append((member, again))
                 self.say(f"lander of {self.repo}: {member.name} {member.stage} conflicts "
                          f"at the base {main[:12]}; it waits for the next batch")
-        if (not proved and kept
-                and not any(one.timed_out for _member, one in kept)):
+        for settling in (False, True):
+            if (not (found.blamed_on_none if settling else found.kept and not found.proved)
+                    or any(one.timed_out for _member, one in found.kept)):
+                continue
             if not moved:
                 there.run_git("checkout", "--quiet", "--force", "--detach", main)
                 moved = True
-            proved_now = self.trial_merges(there, skip)
-            if proved_now is None:
+            if not self.trial_merges(there, main, skip, found, settling=settling):
                 return None
-            proved = proved_now
         if moved:
             there.run_git("checkout", "--quiet", "--force", branch)
             there.run_git("clean", "-fdq")
-        return proved, kept, alone, conflicted
+        return found
 
-    def trial_merges(self, there: QueueGit, skip: set) -> bool | None:
-        """Try the merges of other waiting members at the worktree's head, one by one,
-        dropping each, until one goes through: at most `MERGE_TRIALS_MAX`, those not
-        tried in this streak of failed passes first. A trial that fails or conflicts
-        counts against nobody and is told to nobody. Whether one went through; None when
-        the worktree can't be used."""
+    def trial_merges(self, there: QueueGit, main: str, skip: set, found: _AtBase, *,
+                     settling: bool = False) -> bool:
+        """Try the merges of other waiting members at `main`, the worktree's head, one by
+        one, dropping each and going back to `main` after it, until one goes through: at most `MERGE_TRIALS_MAX`, those not
+        tried in this streak of failed passes first. With `settling`, only those whose
+        merge has files to settle, until the commands change one's file. A trial that
+        fails or conflicts counts against nobody and is told to nobody. What one shows is
+        written into `found`; False when the worktree can't be used."""
         from . import pass_record
 
         before = set(pass_record.read(pass_record.lander_loop(self.repo), self.env).tried)
         waiting = [one for one in queue_file.read(self.repo, self.env).waiting()
                    if one.key not in skip]
         waiting.sort(key=lambda one: _trial_key(one) in before)
+        settled_files = own.settled_files(self.settings, self.repo)
         count = 0
         for member in waiting:
             if count >= MERGE_TRIALS_MAX:
                 break
+            if settling and not rebuilding.paths_to_settle(
+                    there, settled_files, target=main, tip=member.tip):
+                continue
             branch = self.trial_branch(member)
             if branch is None:
                 continue
@@ -3065,14 +3165,22 @@ class _Pass:
             self.tried.append(_trial_key(member))
             tried = self.merge_at(there, member.tip, _branch_message(branch), None,
                                   rebuild=False)
-            if not self.clean_merge(there):
-                return None
+            if not self.clean_merge(there, main):
+                return False
             if tried.merged:
-                self.say(f"lander of {self.repo}: a trial merge of {member.name} "
-                         f"{member.stage} went through, so merging works here")
+                found.proved = True
+                found.settles = found.settles or bool(tried.settled)
                 self.through.add(MERGE_STEP)
-                return True
-        return False
+                if not settling:
+                    self.say(f"lander of {self.repo}: a trial merge of {member.name} "
+                             f"{member.stage} went through, so merging works here")
+                    break
+                if found.settles:
+                    self.say(f"lander of {self.repo}: a trial merge of {member.name} "
+                             f"{member.stage} was settled, so the commands of "
+                             "settled_files work here")
+                    break
+        return True
 
     def trial_branch(self, member: queue_file.Member) -> str | None:
         """The branch of a waiting member's open build at its joined tip, for a trial
@@ -3118,6 +3226,8 @@ class _Pass:
         git's words and the ways back."""
         reason = (f"its merge gave no answer in {finishing.MERGE_TIMEOUT_S:g} seconds "
                   "while another build's merge went through" if tried.timed_out
+                  else f"the commands of settled_files failed in its merge {count} times "
+                  "in a row while they went through for other builds" if tried.unsettled
                   else f"its merge failed {count} times in a row while other builds' "
                   "merges went through")
         queue_file.append(self.repo, {
@@ -3128,7 +3238,8 @@ class _Pass:
                     {"tip": member.tip, "batch": None, "reason": reason})
         self.say(f"lander of {self.repo}: {member.name} {member.stage} held: {reason}")
         text = (f"{member.name} {member.stage} is held aside in {self.repo}'s queue: "
-                f"{reason}. git said: {_git_words(tried.output)}. Other builds keep "
+                f"{reason}. {'They' if tried.unsettled else 'git'} said: "
+                f"{_git_words(tried.output)}. Other builds keep "
                 f"landing. Retry it with moxi rounds finish {member.name} {member.stage}, "
                 f"or leave with moxi rounds finish {member.name} {member.stage} --leave.")
         self.tell_member(member, "held", f"held:merge:{head[:12]}:{member.line}", text)
@@ -3147,9 +3258,28 @@ class _Pass:
                  "ROUND STAGE --leave takes a build out")
         if first and self.failed is not None and self.failed[0] == WORKTREE_STEP:
             self.failed = None
-        self.fail_at(MERGE_STEP, words)
         self.at_once = self.at_once or any(tried.timed_out for _member, tried in kept)
-        for member, _tried in kept:
+        self.stop_with(MERGE_STEP, words, kept)
+
+    def settle_stop(self, head: str, failed: list[tuple[queue_file.Member, _Merge]]) -> None:
+        """Fail the pass at `SETTLE_STEP`: the commands of `settled_files` failed at
+        `head` in the merges `failed` and changed a file in no other, so no build is
+        blamed. Its stop goes to those builds' leads too."""
+        said = "; ".join(f"{member.name} {member.stage}: {_git_words(tried.output)}"
+                         for member, tried in failed)
+        self.unsettled = True
+        self.stop_with(SETTLE_STEP, (
+            f"a merge could not be settled at {head[:12]}: {said}. No build is blamed "
+            "yet, since the commands settled no other build's files in this pass: mend "
+            "the project's settled_files command, or take the build out with moxi rounds "
+            "finish ROUND STAGE --leave. Builds with nothing to settle go on"), failed)
+
+    def stop_with(self, step: str, words: str,
+                  failed: list[tuple[queue_file.Member, _Merge]]) -> None:
+        """Fail the pass at `step` with `words`, told to the leads of the builds in
+        `failed` too."""
+        self.fail_at(step, words)
+        for member, _tried in failed:
             _builder, lead = self.people(member.name, member.stage)
             if lead and lead not in self.also:
                 self.also.append(lead)
@@ -3171,8 +3301,7 @@ class _Pass:
         if not self.free_place(self.place):
             return False
         there = QueueGit(self.place)
-        if there.merging():
-            there.abort()
+        there.drop_merge()
         there.run_git("checkout", "--quiet", "--force", "-B", branch, main)
         there.run_git("clean", "-fdq")
         self.through.add(WORKTREE_STEP)
@@ -3185,9 +3314,9 @@ class _Pass:
 
     def merge_line(self, target: str) -> str:
         """How a builder is told to merge `target` into the branch."""
-        has_generated_files = own.generated_files(self.settings, self.repo) is not None
-        way = rebuilding.merge_way(target, has_generated_files=has_generated_files)
-        return (f"merge {target} into the branch ({way})" if has_generated_files
+        has_merge_target = own.has_merge_target(self.settings, self.repo)
+        way = rebuilding.merge_way(target, has_merge_target=has_merge_target)
+        return (f"merge {target} into the branch ({way})" if has_merge_target
                 else f"merge {target} into the branch")
 
     def blocker(self, conflicts: frozenset[str], merged, main: str, target: str, *,
@@ -5754,7 +5883,9 @@ class _Pass:
         and ending the carry at the `MERGE_FAILS_MAX`th at that head. One that fails
         only on top of the others and then merges alone is counted apart (`only_on_top`):
         the batch stays until the third, which ends the carry and holds nobody. A
-        conflict on the retry at the head ends the carry. With none through,
+        conflict on the retry at the head ends the carry. A failure of the commands of
+        `settled_files` counts only where they settled another merge at `head`; else the
+        pass fails at `settle` and the batch stays as it is. With none through,
         the pass fails at `merge` and the batch stays as it is. The merge, or None and
         why the carry ends; two Nones when the batch stays for the next pass; and the
         paths each rebuild staged, by member (`<round> <stage>`)."""
@@ -5772,25 +5903,27 @@ class _Pass:
         there = QueueGit(self.place)
         generated_files = own.generated_files(self.settings, self.repo)
         queue = queue_file.read(self.repo, self.env)
-        merged = False
+        merged = settles = False
         failed: list[tuple[queue_file.Member, str, _Merge, bool]] = []
         for (name, stage, tip), message in zip(batch.members, messages, strict=True):
+            began = there.head() or head
             tried = self.merge_at(there, tip, message, generated_files)
             if tried.merged:
                 merged = True
+                settles = settles or bool(tried.settled)
                 if tried.staged:
                     rebuilt[f"{name} {stage}"] = list(tried.staged)
                 continue
             member = queue.member(name, stage)
             if member is None:
-                self.clean_merge(there)
+                self.clean_merge(there, began, branch=branch)
                 return None, None, rebuilt
             held = tried.timed_out and merged
             if held:
                 # Written down before the cleanup, which the killed git's index.lock
                 # may stop.
                 self.merge_held(member, tried, head)
-            if not self.clean_merge(there):
+            if not self.clean_merge(there, began, branch=branch):
                 if tried.timed_out and not merged:
                     self.merge_stop(head, [(member, tried)], first=True)
                 return None, None, rebuilt
@@ -5810,27 +5943,31 @@ class _Pass:
                 return None, "the merge of the batch left no commit", rebuilt
             return commit, None, rebuilt
         done = self.merges_at_base(there, head, branch, failed, generated_files,
-                                   proved=merged,
+                                   proved=merged, settles=settles,
                                    skip={(name, stage)
                                          for name, stage, _tip in batch.members})
         if done is None:
             return None, None, rebuilt
-        proved, kept, alone, conflicted = done
-        if conflicted:
-            member, tried = conflicted[0]
+        if done.conflicted:
+            member, tried = done.conflicted[0]
             return None, (f"merging {member.name} {member.stage} conflicted on "
                           + ", ".join(sorted(tried.conflicts))
                           + _rebuild_said(tried.rebuild_failed)), rebuilt
         why = None
-        for member, tried in alone:
+        stopped = done.blamed_on_none
+        if stopped:
+            self.settle_stop(head, stopped)
+        for member, tried in done.alone:
+            if tried.unsettled and not done.settles:
+                continue
             why = self.judge_carry_merge(
                 batch, member, tried, head, only_on_top=True) or why
         if why is not None:
             return None, why, rebuilt
-        if not proved:
-            self.merge_stop(head, kept)
+        if done.kept and not done.proved:
+            self.merge_stop(head, done.kept)
             return None, None, rebuilt
-        for member, tried in kept:
+        for member, tried in (*done.kept, *(done.unsettled if done.settles else ())):
             why = self.judge_carry_merge(batch, member, tried, head) or why
         return None, why, rebuilt
 
@@ -5974,8 +6111,7 @@ class _Pass:
             raise GitError(["git", "-C", str(self.place)],
                            "git's index.lock stays in the lander's worktree")
         git = QueueGit(self.place)
-        if git.merging():
-            git.abort()
+        git.drop_merge()
         if git.head() != commit:
             git.run_git("checkout", "--quiet", "--force", "--detach", commit)
 
@@ -6664,8 +6800,7 @@ class _Pass:
             if (places.worktree_git_dir(self.place) is not None
                     and self.free_place(self.place)):
                 there = QueueGit(self.place)
-                if there.merging():
-                    there.abort()
+                there.drop_merge()
                 there.run_git("checkout", "--quiet", "--detach")
             QueueGit(self.root).run_git("branch", "-D", "--quiet", branch, ok=(0, 1))
         except GitError as exc:
@@ -6930,6 +7065,13 @@ class QueueGit(finishing.MergeGit):
 
     def run_git(self, *args: str, ok: tuple[int, ...] = (0,)) -> tuple[int, str]:
         return self._run(*args, ok=ok)
+
+    def drop_merge(self) -> None:
+        """Drop a merge under way in the lander's own worktree, with whatever a command
+        run in it wrote to a tracked file: `git merge --abort` refuses over such a file,
+        and nothing there is anyone's work."""
+        if self.merging():
+            self._run("reset", "--quiet", "--hard")
 
     def conflict_paths(self) -> frozenset[str]:
         """The paths a stopped merge left unmerged, read with `-z`, so a path is named

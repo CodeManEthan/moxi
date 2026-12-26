@@ -25,9 +25,17 @@ entries as they stand, and only a dropped or disabled item plans a remove. Per e
 - **Unrecorded**: absent: added. Equal to what loadout would write: `ok`, recorded as
   `prior`, the user's first, so loadout drops its record later and never removes it.
   Different: `blocked`; `--replace <kind>:<name>@<harness>` takes it over.
+- **One real file is one file**, whatever path leads to it. A record whose path leads to a
+  file its harness has in use now is that file's, and goes on under the path in use: two
+  account folders with links to one `CLAUDE.md` or `settings.json` share its records. An
+  entry the person had first in a file of theirs stays theirs when the folder of an account
+  loadout wrote the same entry for comes to link to that file. Theirs with another value is
+  another entry, and what loadout wrote stays loadout's. What loadout wrote for an
+  account no longer in use is taken out of that account's file, unless another account's
+  folder reaches the file too: while the item is wanted, its entry and record there stand.
 - **Shared**: two items that write one entry each keep a record, and the entry goes with
-  its last record. Two items wanting different values under one key: the second is
-  `blocked`, naming the first.
+  its last record, in a file of an account no longer in use too. Two items wanting
+  different values under one key: the second is `blocked`, naming the first.
 
 An OpenCode shell rule for the command `curl` is written as `curl *`. An older loadout
 wrote `curl*`, which matches `curlish` too: a record of that form is the same entry, reads
@@ -59,8 +67,9 @@ the group found; `--replace` rewrites it only while the group still holds the re
 command, else drops the record and adds loadout's group beside it.
 
 Writes: the CLI-backed MCP servers first (`claude mcp add-json --scope user`, `codex mcp
-add`), each read back from the file the CLI wrote; then each harness file is read once,
-every kind's entries planned together, and written once (`moxi_loadout.harness.write`).
+add`), each run for the account whose file it is and read back from the file the CLI
+wrote; then each harness file is read once, every kind's entries planned together, and
+written once (`moxi_loadout.harness.write`).
 
 Not yet confirmed by a run: that Codex reads `hooks.json` and `rules/loadout.rules` as
 written here, how Codex asks for a new hook's trust, and OpenCode's `opencode.json` shapes
@@ -708,6 +717,12 @@ def _plain(value):
     return {k: v for k, v in value.items() if k != "type" and v not in ([], {}, None)}
 
 
+def _equal(kind: str, found, value) -> bool:
+    """Whether what a file holds is what loadout would write there: an MCP server as
+    `_plain` compares it, any other entry as `_holds` does."""
+    return _plain(found) == _plain(value) if kind == "mcp" else _holds(kind, found, value)
+
+
 # -- planning ------------------------------------------------------------------------------
 
 def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None) -> Run:
@@ -725,8 +740,9 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None) -> Run:
     table.setdefault("pi", None)
     records = [r for r in data.get("entries", []) if isinstance(r, dict)
                and r.get("kind") not in KEPT_ELSEWHERE]
-    records = opencode_rules.by_pattern(records)
+    records = _in_use(opencode_rules.by_pattern(records))
     want, carried = wanted(manifest, loadout_dir, table, run, records)
+    records, left = _apart(records, want)
     want = opencode_rules.strictest_first(want, records)
     _open_bash(run, want, records)
     claims = {} if claims is None else claims
@@ -777,6 +793,9 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None) -> Run:
                               claimed=_claimed(claims, e.ident(), e.harness))
         by_location[e.location()] = action
         run.actions.append(action)
+    # The records that go on holding their entry: a planned one's, and each that stands.
+    held = left + [r for i, r in enumerate(records)
+                   if i in used or (r.get("item"), r.get("harness")) in carried]
     for i, r in enumerate(records):
         if i in used:
             continue
@@ -794,12 +813,119 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None) -> Run:
         kind, _, name = str(r.get("item")).partition(":")
         run.actions.append(
             _gone(
-                r, doc, records, used,
+                r, doc, records + left, held,
                 claimed=_claimed(claims, (kind, name), r.get("harness")), want=want,
             )
         )
+    run.actions += [Action(None, r, "stand") for r in left]
     _check_order(run, Scope() if scope is None else scope)
     return run
+
+
+def _in_use(records: list) -> list:
+    """`records` with one path for each real file: the one the harness has in use now, else
+    the first record's. Where one path's record says loadout wrote an entry and another's
+    says the person had the same one first (`prior`), with the same value (`_same_value`),
+    one of them holds (`_persons`); with another value loadout's record stays loadout's. Of
+    two records that become one, loadout's stays when it holds, else the one that needed no
+    change."""
+    from moxi.accounts import path_key
+
+    paths: dict[tuple, str] = {}
+    for harness in {r.get("harness") for r in records} & set(hz.HARNESSES):
+        for file in hz.entry_files(harness):
+            paths[harness, path_key(file)] = str(file)
+    spelled = []   # each record under its file's one path, and the path it had
+    for r in records:
+        file = r.get("file") or ""
+        path = paths.setdefault((r.get("harness"), path_key(file)), file) if file else file
+        spelled.append((r if path == file else {**r, "file": path}, file))
+    where = ("harness", "file", "kind", "key")
+    firsts = [(r, file) for r, file in spelled if r.get("prior")]
+    out, moved, lost = [], [], []
+    for r, file in spelled:
+        if not r.get("prior") and any(
+                at != file and all(x.get(k) == r.get(k) for k in where)
+                and _same_value(x, r, at) and _persons(at, file) for x, at in firsts):
+            lost.append({**r, "prior": True})
+        else:
+            (out if r.get("file") == file else moved).append(r)
+    for r in moved + lost:
+        twin = next((i for i, x in enumerate(out) if all(
+            x.get(k) == r.get(k) for k in ("item", *where))), None)
+        if twin is None:
+            out.append(r)
+        elif out[twin].get("prior") and not r.get("prior"):
+            out[twin] = r
+    return out
+
+
+def _same_value(first: dict, wrote: dict, at: str) -> bool:
+    """Whether `first`, the record of what the person had in the file `at`, and loadout's
+    record `wrote` of the same place hold the same value, by what each file held
+    (`written`). An MCP server the person spelled otherwise than its CLI does is still the
+    same (`_equal`) where `at` is the file itself. Where `at` is a link, the file may hold
+    either spelling, so there only the very same one counts."""
+    kind, theirs, ours = wrote.get("kind"), first.get("written"), wrote.get("written")
+    return _holds(kind, theirs, ours) or (
+        kind == "mcp" and _equal(kind, theirs, ours) and _in_place(at))
+
+
+def _persons(first: str, wrote: str) -> bool:
+    """Whether an entry of one real file is the person's, when the record of the path
+    `first` says they had it first and that of the path `wrote` says loadout wrote it. It is
+    loadout's only when `wrote` is the file itself and `first` a link to it."""
+    return _in_place(first) or not _in_place(wrote)
+
+
+def _in_place(file: str) -> bool:
+    """Whether `file` is the file itself: neither it nor a folder on the way to it, its
+    account's folder the topmost, is a link or a junction. One further up, such as a home
+    that lies behind a link, is no part of the account."""
+    path = Path(file)
+    way = [path, *path.parents]
+    return not any(os.path.islink(p) or os.path.isjunction(p)
+                   for p in way[:way.index(_account_dir(file)) + 1])
+
+
+def _apart(records: list, want: list[Entry]) -> tuple[list, list]:
+    """`records`, and apart from them those of an account no longer in use whose item is
+    still wanted and whose file another account's folder reaches: cleaning up after the one
+    would take the entry from the other."""
+    wants = {(e.item, e.harness) for e in want}
+    out, left = [], []
+    for r in records:
+        apart = (r.get("item"), r.get("harness")) in wants and _reached(r)
+        (left if apart else out).append(r)
+    return out, left
+
+
+def _reached(record: dict) -> bool:
+    """Whether the file `record` names, not one in use now, is also a file of an account
+    other than the one it was written for: one the core lists (`moxi.accounts`), or the
+    harness's own folder. True when the accounts can't be read, so the file is left."""
+    from moxi import accounts, harnesses
+    from moxi.config import ConfigError
+
+    harness, file = record["harness"], record.get("file") or ""
+    if not file or file in map(str, hz.entry_files(harness)):
+        return False
+    own_dir_env = harnesses.built_in()[harness].own_dir_env
+    try:
+        moves = [{own_dir_env: None}, *map(accounts.env_for, accounts.listed(harness))]
+        files = [f for move in moves for f in hz.entry_files(harness, {
+            k: v for k, v in {**os.environ, **move}.items() if v is not None})]
+    except (ConfigError, LookupError, OSError):
+        return True
+    return any(accounts.path_key(f) == accounts.path_key(file)
+               and accounts.path_key(_account_dir(f)) != accounts.path_key(_account_dir(file))
+               for f in files)
+
+
+def _account_dir(file: str | os.PathLike) -> Path:
+    """The folder of the account `file` is in: Codex's rules file is one folder down."""
+    path = Path(file)
+    return path.parents[1] if path.name == hz.rules_file().name else path.parent
 
 
 def _check_shape(run: Run, where: Entry | dict) -> None:
@@ -949,8 +1075,7 @@ def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
                       "rewrites it")
     if found is _MISSING:
         return Action(e, rec, "add")
-    equal = _plain(found) == _plain(value) if e.kind == "mcp" else _holds(e.kind, found, value)
-    if equal:
+    if _equal(e.kind, found, value):
         return Action(e, rec, "ok", prior=_shared_prior(records, e))
     if claimed:
         return Action(e, rec, "update", over=True)
@@ -961,19 +1086,21 @@ def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
     return Action(e, rec, "blocked", "something else is there; --replace takes it over")
 
 
-def _gone(r: dict, doc, records: list, used: set, *, claimed: bool, want=()) -> Action:
+def _gone(r: dict, doc, records: list, held: list, *, claimed: bool, want=()) -> Action:
     """A record no wanted entry names: its item was dropped or disabled. While another
     item still wants the same entry, the entry stays and only this record goes; when
-    that item holds no record of it yet, this one is kept until it does."""
+    that item holds no record of it yet, this one is kept until it does. An item wants its
+    entry in the file in use, and in one that another account reaches. `records` are all
+    the ledger's, `held` the ones among them whose entry stays."""
     kind, key, written = r.get("kind"), r.get("key") or [], r.get("written")
     if r.get("prior"):
         return Action(None, r, "end")
-    others = [x for x in records if x is not r and (x.get("file"), x.get("kind"),
-              x.get("key"), x.get("written")) == (r.get("file"), kind, key, written)]
-    if any(records.index(x) in used for x in others):
+    if any((x.get("file"), x.get("kind"), x.get("key"), x.get("written"))
+           == (r.get("file"), kind, key, written) for x in held):
         return Action(None, r, "end")
-    if any(e.file == r.get("file") and e.kind == kind and key in (e.key, e.was)
+    if any(e.kind == kind and key in (e.key, e.was)
            and (e.sent == r.get("sent") if kind == "mcp" else e.value == written)
+           and (e.file == r.get("file") or e.harness == r.get("harness") and _reached(r))
            for e in want):
         return Action(None, r, "end", shared=True)
     if kind in MEMBERS:
@@ -1383,7 +1510,8 @@ def _cli(a: Action, run: Run, keep: int, say, keeper) -> None:
         if a.op in ("add", "update"):
             steps.append(_add_argv(exe, harness, name, e.sent))
         for argv in steps:
-            done = proc.run(argv, timeout_s=CLI_SECONDS, stdin_data=None)
+            done = proc.run(argv, timeout_s=CLI_SECONDS, stdin_data=None,
+                            env=_cli_env(harness, file))
             if done.returncode != 0 and argv[2] in ("add", "add-json"):
                 text = (done.stderr or b"").decode("utf-8", "replace").strip()
                 raise RuntimeError(text.splitlines()[-1] if text else
@@ -1408,6 +1536,19 @@ def _cli(a: Action, run: Run, keep: int, say, keeper) -> None:
             return
     a.done = True
     say(_said(a))
+
+
+def _cli_env(harness: str, file: Path) -> dict | None:
+    """The environment in which `harness`'s CLI works on `file`, which may be of an account
+    no longer in use; None, this process's, for the one in use now."""
+    from moxi import harnesses
+
+    if file in hz.entry_files(harness):
+        return None
+    own_dir_env = harnesses.built_in()[harness].own_dir_env
+    bare = {k: v for k, v in os.environ.items() if k != own_dir_env}
+    return bare if file in hz.entry_files(harness, bare) \
+        else {**bare, own_dir_env: str(file.parent)}
 
 
 def mcp_there(record: dict) -> bool | None:

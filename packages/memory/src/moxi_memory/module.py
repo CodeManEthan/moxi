@@ -2,9 +2,10 @@
 
 memory keeps a stemmed keyword index of every harness's session transcripts, read where
 each harness keeps them. Its verb is `moxi memory` and its library is
-`moxi_memory.api`. Through turns it gives every session one start line, two lists of
-recent sessions and a short reminder at each prompt, and starts its ingest child as
-sessions run. comms, the launcher, notes and repo are optional links.
+`moxi_memory.api`. Through turns it gives every session one start line, a list of its
+agent's last sessions with the line sessions keeps for each (or, with no name, its
+project's), and a short reminder at each prompt, and starts its ingest child as sessions
+run. comms, the launcher, notes and repo are optional links.
 """
 
 ANNOUNCES = 1

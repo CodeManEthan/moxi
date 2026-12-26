@@ -12,7 +12,7 @@ import design_kit
 import pytest
 
 from moxi_rounds import (commissioning, finishing, freezing, log, marking, needs,
-                         notice_timer, on_hold, opening, ruling, starting, step_workers,
+                         notice_timer, opening, parked, ruling, starting, step_workers,
                          steps)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
@@ -290,7 +290,7 @@ def test_a_stage_that_waits_is_not_touched_and_nothing_is_told(planned, comms, h
     assert [key for key in comms.told if "B2" in key] == []
 
 
-def test_a_stage_on_hold_is_not_started_or_told(planned, comms):
+def test_a_parked_stage_is_not_started_or_told(planned, comms):
     own_dir = planned()
     starting.set_start(ROUND, "B2", builder="coder-9", by=LEAD)
     finished(own_dir)
@@ -300,8 +300,8 @@ def test_a_stage_on_hold_is_not_started_or_told(planned, comms):
 
     [done] = starting.start_ready(by="timer", comms=comms, say=said.append)
 
-    assert done.outcome == on_hold.WORDS
-    assert done.line == f"{ROUND} B2 is on hold: stage's mark, record {PTR}"
+    assert done.outcome == starting.PASSED_OVER
+    assert done.line == f"{ROUND} B2 is parked: own mark, record {PTR}"
     assert said == [done.line]
     assert log.round_log(own_dir).read_bytes() == before
     assert not events(own_dir, "build.commissioned")
@@ -316,7 +316,7 @@ def test_a_stage_under_its_projects_hold_is_not_started(planned, comms):
 
     [done] = starting.start_ready(by="timer", comms=comms)
 
-    assert done.line == f"{ROUND} B2 is on hold: project's mark, record {PTR}"
+    assert done.line == f"{ROUND} B2 is parked: project's mark, record {PTR}"
     assert not events(own_dir, "build.commissioned")
     assert comms.told == {}
 
@@ -335,8 +335,8 @@ def test_a_hold_marked_after_the_pass_read_is_refused_by_commission(
 
     [done] = starting.start_ready(by="timer", comms=comms)
 
-    assert done.outcome == on_hold.WORDS
-    assert done.line == f"{ROUND} B2 is on hold: stage's mark, record {PTR}"
+    assert done.outcome == starting.PASSED_OVER
+    assert done.line == f"{ROUND} B2 is parked: own mark, record {PTR}"
     assert not events(own_dir, "build.commissioned")
     assert comms.told == {}
 
@@ -411,7 +411,7 @@ def test_a_held_stage_is_started_by_the_pass_after_its_release(planned, comms):
 
     [started] = starting.start_ready(by="timer", comms=comms)
 
-    assert held.outcome == on_hold.WORDS and started.outcome == starting.READY
+    assert held.outcome == starting.PASSED_OVER and started.outcome == starting.READY
     assert events(own_dir, "build.commissioned")[0]["builder"] == "coder-9"
 
 
@@ -425,7 +425,7 @@ def test_a_hand_commission_still_releases_a_held_stage_with_a_self_start_set(
     made = commissioning.commission(ROUND, "B2", builder="by-hand", by=LEAD)
 
     assert made.event["builder"] == "by-hand" and "self_start" not in made.event
-    assert on_hold.of(folded(own_dir), states.State(), "B2") is None
+    assert parked.of(folded(own_dir), states.State(), "B2") is None
     assert starting.start_ready(by="timer", comms=comms) == []
 
 
@@ -485,7 +485,7 @@ def test_a_start_cut_off_after_its_commission_is_told_by_the_next_pass(
     assert len(comms.calls) == 1
 
 
-def test_a_start_cut_off_before_its_brief_stays_cut_off_while_on_hold(
+def test_a_start_cut_off_before_its_brief_stays_cut_off_while_parked(
         planned, comms, monkeypatch):
     own_dir = planned()
     finished(own_dir)
@@ -498,7 +498,7 @@ def test_a_start_cut_off_before_its_brief_stays_cut_off_while_on_hold(
 
     [held] = starting.start_ready(by="timer", comms=comms)
 
-    assert held.outcome == on_hold.WORDS
+    assert held.outcome == starting.PASSED_OVER
     assert log.round_log(own_dir).read_bytes() == before
     assert not (Path(places_expand(made["scratch"])) / starting.BLOCK_FILE).exists()
     assert comms.told == {}
@@ -531,7 +531,7 @@ def test_a_hold_marked_after_the_pass_read_stops_a_start_taken_up_again(
 
     [held] = starting.start_ready(by="timer", comms=comms)
 
-    assert held.outcome == on_hold.WORDS
+    assert held.outcome == starting.PASSED_OVER
     assert not (scratch / starting.BLOCK_FILE).exists()
     assert not (scratch / starting.DONE_FILE).exists()
     assert not events(own_dir, step_workers.EVENT)
@@ -633,8 +633,8 @@ def test_a_hold_marked_inside_the_queued_mark_waits_for_a_release(
     scratch = Path(places_expand(made["scratch"]))
     register = (states.fold(log.read(log.project_log(tmp_path / "notes" / "rounds")))
                 if stage is None else states.State())
-    assert held.outcome == on_hold.WORDS
-    assert on_hold.of(folded(own_dir), register, "B2") is not None
+    assert held.outcome == starting.PASSED_OVER
+    assert parked.of(folded(own_dir), register, "B2") is not None
     assert not events(own_dir, step_workers.EVENT)
     assert not (scratch / starting.DONE_FILE).exists()
     assert comms.told == {}

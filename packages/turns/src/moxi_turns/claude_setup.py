@@ -108,10 +108,6 @@ PLACED_ROW = "claude placed copy"
 ENDPOINT_ROW = "claude endpoint.json"
 #: The doctor row, on Windows alone, that says why the endpoint can't listen there.
 SOCKET_ROW = "claude session socket"
-#: The doctor row, on Windows alone, that says the guards there aren't proved yet.
-GUARDS_ROW = "claude guards"
-#: What the guards row says.
-GUARDS_UNPROVED = "they run on Windows but haven't been proved there yet"
 #: How each doctor row that speaks of Claude's plugin, its endpoint or its runner says
 #: Claude Code isn't here (`installed`).
 NOT_INSTALLED = "Claude Code is not installed here"
@@ -616,8 +612,8 @@ def rows() -> list:
     would use, the placed copy against the package, whether the placed `endpoint.json`
     names the command the config and the environment give now, the leg of the runner
     Claude Code runs at user scope (its cached copy) against the endpoint's, and the
-    Claude Code version against the ones the probes passed. On Windows two rows follow
-    (`_windows_rows`): why the endpoint can't listen, when it can't, and the guards.
+    Claude Code version against the ones the probes passed. On Windows a row follows
+    (`_windows_rows`): why the endpoint can't listen, when it can't.
 
     A missing or stale `endpoint.json` fails when the runner is installed at user scope,
     since every such session then runs without turns and nothing but SETUP rewrites the
@@ -672,15 +668,10 @@ def rows() -> list:
 
 
 def _windows_rows(row_type, module) -> list:
-    """The two rows Windows alone shows: `claude session socket` fails with the reason a
-    trial listen gave (`socket_problem`), and is left out when it listened; `claude
-    guards` warns that the guards there aren't proved yet."""
-    out = []
+    """The row Windows alone shows: `claude session socket` fails with the reason a trial
+    listen gave (`socket_problem`), and is left out when it listened."""
     problem = socket_problem()
-    if problem is not None:
-        out.append(row_type(module, SOCKET_ROW, "fail", problem))
-    out.append(row_type(module, GUARDS_ROW, "warn", GUARDS_UNPROVED))
-    return out
+    return [] if problem is None else [row_type(module, SOCKET_ROW, "fail", problem)]
 
 
 def socket_problem() -> str | None:

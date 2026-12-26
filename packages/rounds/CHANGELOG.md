@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A stage that waits on purpose is called parked in every view: `next` prints `parked:
+  own mark, record PTR` (a stage's own mark is `own mark`, the project's stays
+  `project's mark`), and the list, `show`, the self-start's line, the driver and the
+  Rounds page say the same. The module is `parked` now; `on_hold` gives the same names.
+  A self-start that passes over a parked stage gives the outcome `passed over`. The list
+  names each parked stage whose open build still stands at a level that runs, with the
+  mark that parks its build too (`parked, but its build still runs: B1 (moxi rounds mark
+  ROUND B1 --park --reason TEXT)`), and its JSON row has `parked_running`. The JSON field
+  `on_hold` of `list`, `show`, `next` and the page's feed keeps its name.
 - A lane no longer refuses every check of a project after its first one there was cut off
   while git made the lane's repository. The repository is now made beside its name and
   renamed once it is whole, and one left half made earlier is made anew at the next check.
@@ -42,6 +51,13 @@
   (`at_once.Beside`, `at_once.each`'s `after`). The page draws those rows under the count,
   and a press there opens once the board is whole; Home's questions row reports from
   `so_far`'s `counted`.
+- After a merge that didn't go through, the lander puts its worktree back on its branch at
+  the commit that merge began from, and makes each retry and trial at the base afresh,
+  even after one that went through, so nothing a hook or command committed stays under
+  the next merge. A command of `generated_files` or `settled_files` that commits, ends the
+  merge, or stages a path outside `paths` fails, and a path of `paths` it staged itself
+  counts as one it wrote. `merge-target` leaves the worktree of such a commit as the
+  command left it and names `git reset --hard` to the old commit as the way back.
 - Every git call of rounds that reaches a remote goes through one function,
   `gitreads.remote`: the pushes of a finish, a check, a cloud request and the queue, the
   reads and fetches of a cloud result, and the listing and removal of CI's refs. The
@@ -70,6 +86,16 @@
   `startup` are gone from the chat app and `moxi connector status` shows a failed `rounds`
   row. Such a connector may give its version as 0.1.2 too. The cure is to install
   connector 0.1.2 or later from its release.
+- A project can name files its own commands settle in a merge: `settled_files`, with
+  `paths`, `commands` (`{target}` and `{tip}` filled in with the two commits merged) and
+  `timeout_s`. Where both sides changed one, the lander's merges (a batch's candidate and
+  the carry of a green batch onto a target that moved) and `moxi rounds merge-target` stop
+  before the commit, run the commands and commit what they wrote. A command that fails
+  counts against a build only where the same commands changed a file in another build's
+  merge in that pass; else the pass fails at the new step `settle` and blames none, while
+  builds with nothing to settle go on landing. `merge-target` also works in a repo that
+  names `settled_files` alone, and `finish` prints a line when its own merge, which settles
+  nothing, had such a file. Without the setting every merge is as before.
 - The Rounds page's first board, and each later one, take less work: inside one gather
   each round's log, each project's own log and each index summary is read once while
   unchanged and let go when the gather ends; what a reader asks of every stage of a round

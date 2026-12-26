@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- A handoff can say what its session was about, in one line under its title: `About this
+  session: <a sentence>`. With turns and sessions (interface 22), the launcher reads it
+  when the turn that wrote the handoff ends, and sessions keeps it as that session's
+  description. The `moxi-handoff` skill asks for the line. A handoff without one changes
+  nothing, and no agent is told of a missing line or a fault. The README names the
+  sessions that give none ("Handoffs").
+- An opened project on the Projects page now includes an `Agents here` row from
+  launcher's `project-facts` component: each agent that works in that project with its
+  state from All agents (at most six lines, with `<n> more` past six), read once from
+  `/api/agents` when a project opens, and a link to `/m/ui/#agents?project=<key>` (`All
+  agents`, or `Older ones are in All agents` when `/api/agents` left older log-only names
+  out; with none in the answer, `no agents work here` with no link when `more` is 0, or
+  `no running or saved agents here` with the `All agents` link when `more` is above 0).
+  Home's All agents view takes `#agents?project=<key>` to filter to one project (showing
+  an empty list for an unknown project).
+- A long name in All agents' rows wraps, breaking inside a word where it must, so it no
+  longer runs out of the view on a phone; a tile in the Agents row keeps its one line, cut
+  with an ellipsis.
 - More names nothing called are gone from the Python modules:
   `catalog.PASSTHROUGH_CLASSES` and `native_windows`, `store.set_run_job` and
   `entries_log`, and `fork_base_for` of a rotation entry, whose `fork_bases_for` gives

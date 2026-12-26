@@ -265,6 +265,50 @@ class ProtectedLookupError(RuntimeError):
     """A protected-process lookup did not produce a trustworthy answer."""
 
 
+class _WindowsPidView(ProcessView):
+    """Read an explicit PID check's targets and ancestry without a full process scan."""
+
+    def __init__(self, pids: Iterable[int], current_pid: int):
+        self.pids = frozenset(pids)
+        self.current_pid = current_pid
+        self._stats: dict[int, tuple[int, float] | None] = {}
+
+    def stat(self, pid: int) -> tuple[int, float] | None:
+        # Windows does not reparent. Keep one parent and start-time read per PID for
+        # this decision, so walking shared ancestors does not repeat those reads.
+        if pid not in self._stats:
+            self._stats[pid] = super().stat(pid)
+        return self._stats[pid]
+
+    def all(self) -> tuple[Process, ...]:
+        import psutil
+
+        wanted = set(self.pids)
+        for pid in (*self.pids, self.current_pid):
+            for ancestor in _ancestry(pid, self):
+                wanted.add(ancestor)
+                stat = self.stat(ancestor)
+                # The login boundary compares the account of each ancestor with its parent.
+                if stat is not None and stat[0] > 0:
+                    wanted.add(stat[0])
+        out: list[Process] = []
+        for pid in sorted(wanted):
+            try:
+                found = psutil.Process(pid)
+                info = found.as_dict(attrs=("name", "username"))
+                started = found.create_time()
+            except (OSError, psutil.Error, ValueError):
+                continue
+            stat = self.stat(pid)
+            if stat is not None and stat[1] != started:
+                raise ProcessLookupError(f"process {pid} changed during the lookup")
+            out.append(Process(
+                pid, stat[0] if stat is not None else None, started,
+                info["name"] or "", user=info["username"],
+            ))
+        return tuple(out)
+
+
 class ProcessChecker:
     """Resolve classifier targets and apply the rule for one turns session."""
 
@@ -284,7 +328,7 @@ class ProcessChecker:
         self.system = system or sys.platform
         self.current_pid = os.getpid() if current_pid is None else current_pid
         self.env = dict(os.environ if env is None else env)
-        self.current_user = current_user or getpass.getuser()
+        self.current_user = current_user or _current_user()
         self.current_uid = _current_uid() if current_uid is None else current_uid
         self.sessions = tuple(sessions)
         self.processes = self.view.all()
@@ -316,8 +360,13 @@ class ProcessChecker:
         )
 
     @classmethod
-    def live(cls, **values) -> "ProcessChecker":
+    def live(cls, *, pids: Iterable[int] | None = None, **values) -> "ProcessChecker":
         """Build a checker from the live endpoint list. Endpoint connections are closed."""
+        if sys.platform == "win32" and pids is not None:
+            current_pid = values.get("current_pid")
+            values["view"] = _WindowsPidView(
+                pids, os.getpid() if current_pid is None else current_pid,
+            )
         return cls(sessions=_live_sessions(), **values)
 
     def resolve(self, target: KillTarget) -> tuple[int, ...]:
@@ -682,7 +731,7 @@ def _login_boundary(
     current_pid: int,
     by_pid: Mapping[int, Process],
     view: ProcessView,
-    current_user: str,
+    current_user: str | None,
 ) -> int | None:
     for pid in _ancestry(current_pid, view):
         proc = by_pid.get(pid)
@@ -1026,6 +1075,22 @@ def _positive_int(value: str | None) -> int | None:
     except ValueError:
         return None
     return parsed if parsed > 0 else None
+
+
+def _current_user() -> str | None:
+    """This process's account name: the login name the environment gives, else the
+    account the process runs as (on Windows, where the user database `getpass` falls
+    back to doesn't exist), or None when neither can be read."""
+    try:
+        return getpass.getuser()
+    except (ImportError, KeyError, OSError):
+        pass
+    import psutil
+
+    try:
+        return psutil.Process().username()
+    except (OSError, psutil.Error):
+        return None
 
 
 def _current_uid() -> int | None:

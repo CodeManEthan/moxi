@@ -343,14 +343,19 @@ LEVEL_READ_S = 30.0
 
 # -- what a gate compares ----------------------------------------------------------------
 
-def fill(words: Sequence[str], values: Mapping[str, str]) -> list[str]:
-    """`words` with each placeholder of `PLACEHOLDERS` replaced by its value in
-    `values`. Text in braces that is no placeholder, or one `values` lacks, is kept."""
+def fill(words: Sequence[str], values: Mapping[str, str], *,
+         also: Sequence[str] = ()) -> list[str]:
+    """`words` with each placeholder of `PLACEHOLDERS`, and of the names `also` adds for
+    one kind of command, replaced by its value in `values`. Text in braces that is no
+    placeholder, or one `values` lacks, is kept."""
+    pattern = _PLACEHOLDER if not also else re.compile(
+        r"\{(" + "|".join((*PLACEHOLDERS, *also)) + r")\}")
+
     def one(match: re.Match) -> str:
         value = values.get(match.group(1))
         return match.group(0) if value is None else str(value)
 
-    return [_PLACEHOLDER.sub(one, str(word)) for word in words]
+    return [pattern.sub(one, str(word)) for word in words]
 
 
 def declared(settings, repo: str, lane: str | None = None) -> list[str] | None:
@@ -876,7 +881,7 @@ def seen_of(state: states.State, name: str, *, settings,
             target_before=before, holds_target=holds, tree=tree,
             check_on=own.build_setting(settings, build.repo, "check_on"),
             land=own.build_setting(settings, build.repo, "land"),
-            has_generated_files=own.generated_files(settings, build.repo) is not None,
+            has_merge_target=own.has_merge_target(settings, build.repo),
             actions=tuple(own.build_setting(settings, build.repo, "finish")),
             shares=tuple(now.shares), ratify=ratify, private=private,
             first_commit_at=first_at, head_at=head_at, check_from_at=check_at,

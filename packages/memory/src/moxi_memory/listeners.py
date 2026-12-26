@@ -8,8 +8,9 @@ Four rows, in this order:
 
 - `start` answers each session start, resume, clear and compaction with the start line,
   which says the search exists and names this session's project.
-- `lists` answers the same events with the two lists of recent sessions. turns joins a
-  module's start answers in the order its rows are declared, so the lists follow the
+- `lists` answers the same events with the agent's last sessions and the line kept for
+  each, or, for a session with no name, the project's recent sessions. turns joins a
+  module's start answers in the order its rows are declared, so the list follows the
   line.
 - `prompt` answers each main-loop prompt with the prompt note when its switch covers the
   session, otherwise the short reminder (or nothing when config `reminder.enabled` is

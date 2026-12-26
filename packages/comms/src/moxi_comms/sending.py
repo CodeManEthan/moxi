@@ -1524,7 +1524,8 @@ class SendPlan:
     #: had none (seconds, None when the daemon did not say), and the Claude apps' chat
     #: while it can't be woken (`CHAT_ASLEEP`).
     waiting: dict = field(default_factory=dict)
-    #: Line zero carries `[interrupt]` (`--interrupt`, to a non-operator).
+    #: Line zero carries `[interrupt]` (`--interrupt`, or the connector's `steer`, to a
+    #: non-operator).
     interrupt: bool = False
     #: The recipients delivered with no clock to read their cache by, each with its read
     #: (`DELIVERY_UNCHECKED`).
@@ -1839,8 +1840,11 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
     flagged = held_typed and any(q != OPERATOR for q in resolved)
     if held_typed and OPERATOR in resolved:
         notes.append(HELD_IGNORED_OPERATOR)
-    # `[interrupt]` likewise: the operator has no session to steer.
-    interrupt = interrupt_typed and any(q != OPERATOR for q in resolved)
+    # `[interrupt]` likewise: the operator has no session to steer. The connector's
+    # `steer` asks for it too, and its sender typed no interrupt, so only the typed flag
+    # is noted.
+    steer = bool(getattr(args, "steer", False))
+    interrupt = (interrupt_typed or steer) and any(q != OPERATOR for q in resolved)
     if interrupt_typed and OPERATOR in resolved:
         notes.append(INTERRUPT_IGNORED_OPERATOR_TOOL if _tool(ctx)
                      else INTERRUPT_IGNORED_OPERATOR)
@@ -3117,7 +3121,9 @@ def run(ctx: Context, args, *, tags=None, sender=None) -> SendResult:
     `reply_to` (with `tags`, the names) or `message_id` (the reply verb: the names come
     from the message it answers). `person`, read only on the operator's lane, is
     `PERSON_TEST` or a mark of True (`_person_mark`); without it the send has no mark. The sender is the one `ctx.env` describes, or
-    `sender`, a `Sender.bound` (comms' tools, inside the daemon)."""
+    `sender`, a `Sender.bound` (comms' tools, inside the daemon). `steer`, which only the
+    connector's `send` passes, asks for `[interrupt]` as `interrupt` does, apart from it:
+    no note and no cure names it."""
     bound = _bound(sender)
     capture, outer = _Capture(), ctx.capture
     ctx.capture = capture

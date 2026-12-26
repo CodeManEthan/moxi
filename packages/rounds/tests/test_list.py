@@ -127,6 +127,7 @@ def test_the_rounds_as_data_are_the_rounds_as_lines(rounds, capsys):
              "held_jobs": [],
              "ready_stages": [],
              "on_hold": [],
+             "parked_running": [],
              "broken": None,
              "levels": [],
              "kinds_ruled": [],
@@ -139,6 +140,7 @@ def test_the_rounds_as_data_are_the_rounds_as_lines(rounds, capsys):
              "held_jobs": [],
              "ready_stages": [],
              "on_hold": [],
+             "parked_running": [],
              "broken": None,
              "levels": [],
              "kinds_ruled": [],
@@ -152,6 +154,7 @@ def test_the_rounds_as_data_are_the_rounds_as_lines(rounds, capsys):
              "held_jobs": [],
              "ready_stages": [],
              "on_hold": [],
+             "parked_running": [],
              "broken": None,
              "levels": [],
              "kinds_ruled": [],
@@ -250,7 +253,7 @@ def test_a_stage_ready_past_its_days_is_listed_beside_a_held_job_and_a_hold(roun
         f"B3 job held since {shown(held)}   "
         f"B2 ready since {shown(b2)} (9 days), not started, "
         f"B1 ready since {shown(b1)} (8 days), not started   "
-        "on hold: B3 (stage's mark, record comms:40)   open questions: 0   parked questions: 0")
+        "parked: B3 (own mark, record comms:40)   open questions: 0   parked questions: 0")
     assert "ready since" not in lines[1]
 
 
@@ -1081,7 +1084,7 @@ def listed_line(**given) -> str:
 
 
 LEVELS_PART = ("   levels: B2 critical (kind red-main, rank 2), B3 urgent (marked before "
-               "levels), B5 low   on hold: B4 (level parked, kind backlog, record comms:50)   ")
+               "levels), B5 low   parked: B4 (level parked, kind backlog, record comms:50)   ")
 
 
 def test_the_list_says_each_build_that_is_not_plain_from_the_index_with_no_log_read(
@@ -1166,7 +1169,7 @@ def test_levels_of_other_names_and_one_no_longer_configured_read_by_their_names(
     set_level(round_dir, "B5", "usual")
     line = listed_line(read_git=False)
     assert "   levels: B1 now (kind red-main), B2 usual (rank 2), B3 hotfix   " in line
-    assert "   on hold: B4 (level shelved)   " in line
+    assert "   parked: B4 (level shelved)   " in line
 
 
 def test_a_stage_parked_by_its_projects_mark_keeps_its_level_in_the_list(leveled, capsys):
@@ -1178,7 +1181,7 @@ def test_a_stage_parked_by_its_projects_mark_keeps_its_level_in_the_list(leveled
                  "planner"]) == 0
     capsys.readouterr()
     line = listed_line(read_git=False)
-    assert "   levels: B1 priority (kind ruled)   on hold: B1, B2, B3, B4, B5, B6 " in line
+    assert "   levels: B1 priority (kind ruled)   parked: B1, B2, B3, B4, B5, B6 " in line
 
 
 def test_an_ended_round_has_neither_part(leveled):

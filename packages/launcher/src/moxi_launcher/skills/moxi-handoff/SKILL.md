@@ -17,6 +17,13 @@ every start of your seat shows the same handoff again.
 
 ## What goes in it
 
+- Right under the title, one line that says what your session was about, in this form:
+
+      About this session: Moved the checkout form to the new layout; tests pass, copy is still open.
+
+  Keep it to about 120 characters and leave private things out. It is kept as the
+  description of your session, so a later session can tell your past sessions apart and
+  find the one it needs.
 - Where the work is, in two or three lines.
 - Pointers by path to everything else: designs, notes, reports, branches, worktrees.
 - What the next session does first.

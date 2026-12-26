@@ -1103,6 +1103,10 @@ The settings, in `[connector]`:
   does: the ring row and `moxi doctor`'s `ring account` row say why.
 - `ring_alert_to` (default empty): comms names told, besides `policy.queue_owner`, when
   mail can no longer wake the chat.
+- `steer_words` (default `true`): a `send` that carries your words goes into the agent's
+  running turn ("The operator's words in a message"). Read at each send. Turn it off with
+  `moxi config set comms connector.steer_words false`; such a message then waits until
+  the turn ends.
 
 Another Moxi module can ring the chat with one line of its own fixed words through
 comms' API, `moxi_comms.api.ring_chat(by=..., what=...)`. It shares the address, the
@@ -1258,6 +1262,15 @@ Only structured inputs write the line, never a message's text:
   goes as ordinary text with no words line, and `operator_words` says why it carries
   none.
 - `moxi_comms.api.send` and `check` take `words` and `asked` as keywords.
+
+A message the connector's `send` sends with `words` goes into each recipient agent's
+running turn, between two of its tool calls, where the agent's harness can take one
+there, as `--interrupt` mail does: its first line carries `[interrupt]`, the chat's own
+text with it, whole. Everything else a chat writes, `send_and_wait` included, waits until
+the turn ends. `[connector] steer_words` (on by default, read at each send) turns this
+off, and `send`'s optional `steer: false` makes one message wait; `steer: true` changes
+nothing. A message to you alone goes as an ordinary one, and nothing the chat is told
+about the send speaks of steering.
 
 `moxi comms send` and `moxi comms reply` never write it: a shell can change quotes and
 characters on the way, without a mark. Every send refuses a message whose own text ends

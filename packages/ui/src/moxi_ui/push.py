@@ -26,8 +26,9 @@ loses nothing.
   upstream is tried again after 1, 2, 5, 10 and then every 30 s; the steps start over
   only once an upstream has stayed up for 30 s.
 - **The shell's own topics** are `ui.servers` (the page servers' rows, published from the
-  starter set while a stream asks for it) and `ui.modules` (published by the shell's
-  snapshot through `publish`).
+  starter set while a stream asks for it), `ui.modules` (published by the shell's
+  snapshot through `publish`), `ui.checks` (the kept doctor run) and `ui.pins` (the pins,
+  published by the shell's `Pins` at each read and change).
 - **The gateway's form** (`gateway_app`): a stream from the phone gets only topics of
   stream routes their module declares `gateway=True`, and the shell's own, so upstream is
   asked for no other topic on its behalf; and each event it gets is redacted at fan-out
@@ -94,7 +95,7 @@ BUSY_RETRY = 5
 STATE_EVENT = "moxi.state"
 #: The shell's own topics, under the module name `ui`.
 OWN_MODULE = "ui"
-OWN_TOPICS = frozenset({"servers", "modules", "checks"})
+OWN_TOPICS = frozenset({"servers", "modules", "checks", "pins"})
 #: Fields of a `/servers` row left out of `ui.servers`, since they change every second.
 _VOLATILE = frozenset({"uptime_s", "failed_for_s", "sample", "open"})
 
@@ -181,18 +182,19 @@ def gateway_topics(mounts: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[st
 
 def own_shapes() -> dict[str, dict[str, Any]]:
     """The shapes of the shell's own topics (export data): `ui.servers`, its rows without
-    the volatile fields, `ui.modules`, the Modules page's value, and `ui.checks`, the kept doctor
-    run."""
+    the volatile fields, `ui.modules`, the Modules page's value, `ui.checks`, the kept doctor
+    run, and `ui.pins`, the pins."""
     from moxi_ui.loopback.api import Out
 
-    from .page import CHECKS_SHAPE, MODULES_SHAPE, SERVER_ROW
+    from .page import CHECKS_SHAPE, MODULES_SHAPE, PINS_SHAPE, SERVER_ROW
 
     assert isinstance(SERVER_ROW.items, Mapping)
     row = Out("table", items={key: value for key, value in SERVER_ROW.items.items()
                               if key not in _VOLATILE})
     return {"servers": out_data(Out("table", items={"servers": Out("list", items=row)})),
             "modules": out_data(Out("table", items=dict(MODULES_SHAPE))),
-            "checks": out_data(Out("table", items=dict(CHECKS_SHAPE)))}
+            "checks": out_data(Out("table", items=dict(CHECKS_SHAPE))),
+            "pins": out_data(Out("table", items=dict(PINS_SHAPE)))}
 
 
 def _frame(name: str, data: bytes) -> bytes:

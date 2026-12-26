@@ -66,14 +66,14 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
   obligation the lead owes and each mark of an install question answered off, its
   step `switch N<n>`, its switch details and the mark command in `then`; the
   stall-notice clock reads it as any other group.
-- `on_hold`: in the group of a stage on hold (`on_hold.of`), whose mark holds it, the
+- `on_hold`: in the group of a parked stage (`parked.of`), whose mark parks it, the
   mark's pointer, who made it and when. Nothing in the group waits for it. `release`
   beside it is the mark that releases the stage: `--level LEVEL --reason TEXT` where its
-  build's level holds it, `--release --record PTR` where a mark does.
+  build's level parks it, `--release --record PTR` where a mark does.
 - `level`: in each group of a stage whose open build is not plain (`levels.is_plain`),
   its `level`, `kind`, `rank`, `old_urgent` and the words `levels.words` gives (`said`),
-  printed below the group's head; left out where the build's level holds the stage,
-  since the `on hold:` line names it.
+  printed below the group's head; left out where the build's level parks the stage,
+  since the `parked:` line names it.
 - `jobs`: in each group of a stage with an open build, when the launcher's queue was
   read (`queue_read`, one read from the commission of the round's oldest open build),
   the open queue jobs tied to the stage that carry the group's step, and those that
@@ -137,7 +137,7 @@ from moxi import times
 
 from . import (answer_block, brake, builds, checking, checklist, ci, closing,
                commission_block, decisions, drift, exists, finish_gates, fix_step, flows, hand_in, holds,
-               leads, levels, log, model_tiers, notices, on_hold, places, questions, queue_file, queue_read,
+               leads, levels, log, model_tiers, notices, parked, places, questions, queue_file, queue_read,
                queue_view, render_step, rendering, report_block, showing, sizing, skips,
                stages, steps, switches, tracing, versions, waits as waiting_items)
 from . import numbers as counted
@@ -898,9 +898,9 @@ def _groups(found: showing.Shown, models, seen, settings=None) -> list[dict]:
     _recheck_groups(found, every, found_groups, models, seen)
     for one in found_groups:
         hold = (None if one["stage"] is None
-                else on_hold.of(found.state, found.register, one["stage"]))
+                else parked.of(found.state, found.register, one["stage"]))
         facts = None if one["stage"] is None else levels.of_build(found.state, one["stage"])
-        by_level = hold is not None and hold.whose == on_hold.LEVEL
+        by_level = hold is not None and hold.whose == parked.LEVEL
         if not levels.plain_facts(facts) and not by_level:
             one["level"] = {key: facts[key] for key in ("level", "kind", "rank",
                                                          "old_urgent")}
@@ -1398,7 +1398,7 @@ def _group_lines(said: dict, group: dict) -> list[str]:
     if group.get("level") is not None:
         lines.append(f"level: {group['level']['said']}")
     if group.get("on_hold") is not None:
-        lines.append(f"{on_hold.WORDS}: {on_hold.said(group['on_hold'])}")
+        lines.append(f"{parked.WORDS}: {parked.said(group['on_hold'])}")
     if group.get("release") is not None:
         lines.append(f"release: {group['release']}")
     if group.get("stepped") is not None:

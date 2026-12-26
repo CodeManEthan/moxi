@@ -11,11 +11,13 @@ at and its counts; or, when the ended ones are asked for, the
 rounds that are open no longer, each with how it ended and when, and for a dropped
 one by whom and on what pointer. An open round also has the stages that have read
 ready with nobody on them for its project's `ready_notice_days`, from the record of
-the notice pass's last pass, less any its index summary knows to be on hold or to
+the notice pass's last pass, less any its index summary knows to be parked or to
 have a build open or finished; each open build that is not plain, with its level in
 `levels.words` (one at the level that never runs is in the data and left out of the
-line, which says it on hold); and each kind a standing ruling of the round opens.
-Both are read from the index (`index.LEVEL`), so no log is read for them. A round whose
+line, which says it parked); each parked stage, and among them each one a mark parks
+whose open build stands at a level that runs, with the mark that parks its build too;
+and each kind a standing ruling of the round opens. They are read from the index
+(`index.HOLD`, `index.BUILD`, `index.LEVEL`), so no log is read for them. A round whose
 log can't be read is listed as unreadable, in either listing,
 since nothing says which it belongs in.
 
@@ -68,7 +70,7 @@ from datetime import datetime
 from moxi import store, times
 
 from . import (builds, checking, decisions, export, flows, folders, index, leads, levels,
-               log, notices, on_hold, open_builds, questions, small_fixes, steps,
+               log, notices, open_builds, parked, questions, small_fixes, steps,
                switches, waits)
 from . import numbers as counted
 from . import settings as own
@@ -194,9 +196,13 @@ class Round:
     #: Stages that have read ready with nobody on them for the set days, each
     #: `{"name", "scope", "since"}`.
     ready_stages: tuple[Mapping, ...] = ()
-    #: Each stage of it on hold whose build has not finished, as `on_hold.listed` gives
+    #: Each parked stage of it whose build has not finished, as `parked.listed` gives
     #: them.
     on_hold: tuple[Mapping, ...] = ()
+    #: Each of those a mark parks whose open build stands at a level that runs, so the
+    #: lander and the launcher still take it, as `{"stage", "command"}`: the mark that
+    #: parks the build too.
+    parked_running: tuple[Mapping, ...] = ()
     #: What its opening said is broken now, `{"broken", "proof"}`, for a round opened
     #: past the small fixes' list; None for any other.
     broken: Mapping | None = None
@@ -221,6 +227,7 @@ class Round:
                 "held_jobs": [dict(one) for one in self.held_jobs],
                 "ready_stages": [dict(one) for one in self.ready_stages],
                 "on_hold": [dict(one) for one in self.on_hold],
+                "parked_running": [dict(one) for one in self.parked_running],
                 "broken": None if self.broken is None else dict(self.broken),
                 "levels": [{key: one[key] for key in
                             ("stage", "level", "kind", "rank", "old_urgent")}
@@ -320,7 +327,8 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                         summary, own_log, notices.ready_stage_rows(
                             summary.name, now=now, settings=one.settings,
                             folded=stall_record() if stalls_on else None)),
-                    on_hold=() if ended else on_hold.listed(summary, own_log),
+                    on_hold=() if ended else parked.listed(summary, own_log),
+                    parked_running=() if ended else _parked_running(summary, own_log),
                     levels=() if ended else _levels(summary),
                     kinds_ruled=() if ended else _kinds_ruled(summary),
                     broken=next((dict(item.body)
@@ -362,7 +370,7 @@ def levels_said(one: Round) -> str:
     neither."""
     named = [f"{row['stage']} " + levels.words(row["level"], row["kind"], row["rank"],
                                                old_urgent=row["old_urgent"])
-             for row in one.levels if row.get("runs") != on_hold.NEVER]
+             for row in one.levels if row.get("runs") != parked.NEVER]
     said = "" if not named else f"   levels: {', '.join(named)}"
     if one.kinds_ruled:
         said += f"   kind ruled: {', '.join(one.kinds_ruled)}"
@@ -379,16 +387,33 @@ def led_by(listed: Rounds, lead: str) -> Rounds:
         and one.lead["name"].split("@", 1)[0] == key))
 
 
+def _parked_running(summary: index.Summary, project) -> tuple[dict, ...]:
+    """Each stage of the round whose index summary is `summary` that a mark parks, its
+    own or its project's (`project` the summary of its project's log), while its open
+    build stands at a level that runs, plain or one whose `runs` is not the level that
+    never runs: as `{"stage", "command"}`, the command the mark that parks its build
+    too. From the index alone, in the plan's order."""
+    building = {item.id for item in summary.of(index.BUILD)}
+    runs = {item.id: item.body.get("runs") for item in summary.of(index.LEVEL)
+            if not item.id.startswith(levels.KIND_RULED)}
+    return tuple(
+        {"stage": one["stage"],
+         "command": f"moxi rounds mark {summary.name} {one['stage']} --park --reason TEXT"}
+        for one in parked.listed(summary, project)
+        if one.get("whose") != parked.LEVEL and one["stage"] in building
+        and runs.get(one["stage"]) != parked.NEVER)
+
+
 def _not_started(summary, project, rows: list[dict]) -> tuple[dict, ...]:
     """`rows`, the ready rows of the round whose index summary is `summary`, less each
-    stage the summary does not hold in its plan, or knows to be on hold (`project` the
+    stage the summary does not hold in its plan, or knows to be parked (`project` the
     summary of its project's log) or to have a build open or finished, so that one
     commissioned since the last pass is not shown."""
     if not rows:
         return ()
     planned = {item.id: item.body for item in summary.of(index.STAGE)}
     building = {item.id for item in summary.of(index.BUILD)}
-    held = {one["stage"] for one in on_hold.listed(summary, project)}
+    held = {one["stage"] for one in parked.listed(summary, project)}
     return tuple(row for row in rows if row["scope"] in planned
                  and not planned[row["scope"]].get("finished")
                  and row["scope"] not in building and row["scope"] not in held)
@@ -432,7 +457,10 @@ def rounds_as_text(listing: Rounds) -> str:
                                       for row in one.ready_stages)
         held += levels_said(one)
         waits = ("" if not one.on_hold
-                 else f"   {on_hold.WORDS}: {on_hold.listed_said(one.on_hold)}")
+                 else f"   {parked.WORDS}: {parked.listed_said(one.on_hold)}")
+        if one.parked_running:
+            waits += f"   {parked.WORDS}, but its build still runs: " + ", ".join(
+                f"{row['stage']} ({row['command']})" for row in one.parked_running)
         broken = small_fixes.broken_line(one.broken)
         waits += "" if broken is None else f"   {broken}"
         lines.append(f"{one.name}   {how}   flow {one.flow}{step}{design}{stalled}{held}"

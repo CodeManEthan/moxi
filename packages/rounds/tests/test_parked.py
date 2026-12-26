@@ -1,5 +1,5 @@
-"""On hold: the mark that a stage, or every stage of a project, waits on purpose; whose
-mark wins, what ends a hold, and the pointer every one of them carries."""
+"""Parked: the mark that a stage, or every stage of a project, waits on purpose; whose
+mark wins, what ends a park, and the pointer every one of them carries."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import design_kit
 import pytest
 
 from moxi_rounds import (commissioning, freezing, index, log, marking, notices, on_hold,
-                         opening, ruling, state)
+                         opening, parked, ruling, state)
 from moxi_rounds.cli import main
 
 ROUND = "proj-a/a-round"
@@ -59,10 +59,10 @@ def folded(path):
 def held(rounds_dir, stage, slug="a-round"):
     """The hold `stage` is under as `(whose, record)`, or None, read from the two logs;
     the index has to say the same."""
-    found = on_hold.of(folded(log.round_log(rounds_dir / slug)),
+    found = parked.of(folded(log.round_log(rounds_dir / slug)),
                        folded(log.project_log(rounds_dir)), stage)
     project = rounds_dir.parent.name.replace("notes-b", "proj-b").replace("notes", "proj-a")
-    listed = {one["stage"]: one for one in on_hold.listed(
+    listed = {one["stage"]: one for one in parked.listed(
         index.read(project, rounds_dir, slug), index.read(project, rounds_dir))}
     if found is None:
         assert stage not in listed
@@ -73,7 +73,7 @@ def held(rounds_dir, stage, slug="a-round"):
 
 # -- whose mark wins ---------------------------------------------------------------------
 
-def test_a_stage_is_put_on_hold_and_released_with_the_pointer_each_names(rounds, capsys):
+def test_a_stage_is_parked_and_released_with_the_pointer_each_names(rounds, capsys):
     mark(ROUND, "B1", "--park")
 
     assert held(rounds, "B1") == ("stage", PTR)
@@ -192,7 +192,7 @@ def commission(stage, **more):
     return commissioning.commission(ROUND, stage, builder="coder", by="planner", **more)
 
 
-def test_a_stage_on_hold_is_commissioned_as_any_other_and_that_releases_it(built):
+def test_a_parked_stage_is_commissioned_as_any_other_and_that_releases_it(built):
     mark(ROUND, "B1", "--park")
 
     made = commission("B1")
@@ -271,8 +271,8 @@ def test_a_log_with_no_hold_reads_as_it_did(rounds):
     found = folded(log.round_log(rounds / "a-round"))
 
     assert found.hold_marks == {}
-    assert on_hold.of(found, state.State(), "B1") is None
-    assert on_hold.of_project(state.State()) is None and on_hold.of_project(None) is None
+    assert parked.of(found, state.State(), "B1") is None
+    assert parked.of_project(state.State()) is None and parked.of_project(None) is None
     assert index.read("proj-a", rounds, "a-round").of(index.HOLD) == ()
 
 
@@ -281,9 +281,9 @@ def test_a_project_log_that_cannot_be_read_leaves_the_stages_own_mark(rounds):
     marking.set_hold("proj-a", held=True, record=PROJECT_PTR, by="planner")
     found = folded(log.round_log(rounds / "a-round"))
 
-    assert on_hold.of(found, None, "B1").record == PTR
-    assert on_hold.of(found, None, "B2") is None
-    assert on_hold.of_project(folded(log.project_log(rounds))).record == PROJECT_PTR
+    assert parked.of(found, None, "B1").record == PTR
+    assert parked.of(found, None, "B2") is None
+    assert parked.of_project(folded(log.project_log(rounds))).record == PROJECT_PTR
 
 
 def test_a_state_of_a_later_version_changes_nothing(rounds):
@@ -328,9 +328,9 @@ def test_next_shows_whose_mark_holds_each_stage_and_its_pointer(built, capsys):
 
     said = shown(capsys, "next", ROUND).splitlines()
 
-    assert [line for line in said if "on hold" in line] == [
-        f"on hold: stage's mark, record {PTR}",
-        f"on hold: project's mark, record {PROJECT_PTR}"]
+    assert [line for line in said if line.startswith("parked:")] == [
+        f"parked: own mark, record {PTR}",
+        f"parked: project's mark, record {PROJECT_PTR}"]
     groups = json.loads(shown(capsys, "next", ROUND, "--json"))["groups"]
     assert {one["stage"]: (one["on_hold"]["whose"], one["on_hold"]["record"])
             for one in groups if "on_hold" in one} == {
@@ -341,7 +341,7 @@ def test_next_shows_whose_mark_holds_each_stage_and_its_pointer(built, capsys):
     mark("proj-a", "--release", record=NEXT)
     mark(ROUND, "B1", "--release", record=NEXT)
     capsys.readouterr()
-    assert "on hold" not in shown(capsys, "next", ROUND)
+    assert "parked:" not in shown(capsys, "next", ROUND)
 
 
 def test_the_list_shows_a_held_job_and_a_hold_side_by_side(built, capsys):
@@ -351,7 +351,7 @@ def test_the_list_shows_a_held_job_and_a_hold_side_by_side(built, capsys):
     capsys.readouterr()
 
     said = shown(capsys, "list")
-    assert re.search(r"   B1 job held since [^,;]+   on hold: B1 \(stage's mark, record "
+    assert re.search(r"   B1 job held since [^,;]+   parked: B1 \(own mark, record "
                      + re.escape(PTR) + r"\)   ", said), said
     [one] = json.loads(shown(capsys, "list", "--json"))["rounds"]
     assert [row["scope"] for row in one["held_jobs"]] == ["B1"]
@@ -363,13 +363,13 @@ def test_the_list_shows_each_mark_once_with_the_stages_it_holds(built, capsys):
     queued_aside(built)
     mark("proj-a", "--park", record=PROJECT_PTR)
     capsys.readouterr()
-    assert (f"   on hold: B1, B2 (project's mark, record {PROJECT_PTR})   "
+    assert (f"   parked: B1, B2 (project's mark, record {PROJECT_PTR})   "
             in shown(capsys, "list"))
 
     mark(ROUND, "B1", "--park")
     capsys.readouterr()
 
-    assert (f"   on hold: B1 (stage's mark, record {PTR}); "
+    assert (f"   parked: B1 (own mark, record {PTR}); "
             f"B2 (project's mark, record {PROJECT_PTR})   " in shown(capsys, "list"))
     [one] = json.loads(shown(capsys, "list", "--json"))["rounds"]
     assert [(held["stage"], held["whose"], held["record"]) for held in one["on_hold"]] == [
@@ -392,13 +392,13 @@ def test_the_page_shows_the_hold_beside_a_member_the_queue_holds(built, capsys):
     [one] = value["rounds"]
     assert [(held["stage"], held["whose"], held["record"], held["said"])
             for held in one["on_hold"]] == [
-        ("B1", "stage", PTR, f"stage's mark, record {PTR}"),
+        ("B1", "stage", PTR, f"own mark, record {PTR}"),
         ("B2", "project", PROJECT_PTR, f"project's mark, record {PROJECT_PTR}")]
     assert value["recent"][0]["act"] == "held aside by the queue"
 
 
 def test_show_says_each_hold_whose_mark_it_is_and_its_pointer(built, capsys):
-    assert "on hold" not in shown(capsys, "show", ROUND)
+    assert "parked:" not in shown(capsys, "show", ROUND)
     assert json.loads(shown(capsys, "show", ROUND, "--json"))["on_hold"] == []
     commission("B2")
     mark("proj-a", "--park", record=PROJECT_PTR)
@@ -407,7 +407,7 @@ def test_show_says_each_hold_whose_mark_it_is_and_its_pointer(built, capsys):
 
     said = shown(capsys, "show", ROUND).splitlines()
 
-    assert (f"on hold: B1 (stage's mark, record {PTR}); "
+    assert (f"parked: B1 (own mark, record {PTR}); "
             f"B2 (project's mark, record {PROJECT_PTR})") in said
     # The round's own mark stays in its history as well.
     assert any(f"stage.parked  B1: parked, record {PTR}" in line for line in said)
@@ -420,12 +420,12 @@ def test_show_says_each_hold_whose_mark_it_is_and_its_pointer(built, capsys):
     # A stage released by name is out while its project is held.
     mark(ROUND, "B1", "--release", record=NEXT)
     capsys.readouterr()
-    assert (f"on hold: B2 (project's mark, record {PROJECT_PTR})"
+    assert (f"parked: B2 (project's mark, record {PROJECT_PTR})"
             in shown(capsys, "show", ROUND).splitlines())
     # A stage whose build finished waits for nothing.
     log.append(log.round_log(built), "finish.done", {"stage": "B2", "tip": "0" * 40},
                by="coder")
-    assert "on hold" not in shown(capsys, "show", ROUND)
+    assert "parked:" not in shown(capsys, "show", ROUND)
 
 
 def test_show_with_the_projects_log_unreadable_says_only_the_stages_own_mark(
@@ -438,7 +438,7 @@ def test_show_with_the_projects_log_unreadable_says_only_the_stages_own_mark(
 
     said = shown(capsys, "show", ROUND)
 
-    assert f"on hold: B1 (stage's mark, record {PTR})\n" in said
+    assert f"parked: B1 (own mark, record {PTR})\n" in said
     assert "the project's log cannot be read" in said
     assert [one["stage"] for one in json.loads(
         shown(capsys, "show", ROUND, "--json"))["on_hold"]] == ["B1"]
@@ -452,7 +452,7 @@ def test_show_says_no_hold_of_a_round_that_ended(rounds, capsys):
                by="planner")
     capsys.readouterr()
 
-    assert "on hold:" not in shown(capsys, "show", ROUND)
+    assert "parked:" not in shown(capsys, "show", ROUND)
     assert json.loads(shown(capsys, "show", ROUND, "--json"))["on_hold"] == []
 
 
@@ -462,9 +462,9 @@ def test_a_park_with_a_reason_alone_says_the_reason_and_never_record_none(rounds
     assert main(["mark", ROUND, "B1", "--park", "--reason", "backlog for now", "--as",
                  "planner"]) == 0
     assert capsys.readouterr().out == f"{ROUND} B1   parked   reason: backlog for now\n"
-    found = on_hold.of(folded(log.round_log(rounds / "a-round")), None, "B1")
+    found = parked.of(folded(log.round_log(rounds / "a-round")), None, "B1")
     assert (found.whose, found.record, found.reason) == ("stage", None, "backlog for now")
-    assert on_hold.said(found.data()) == "stage's mark, reason backlog for now"
+    assert parked.said(found.data()) == "own mark, reason backlog for now"
     assert held(rounds, "B1") == ("stage", None)
     said = shown(capsys, "show", ROUND)
     assert "record None" not in said
@@ -512,9 +512,9 @@ def test_a_stage_parked_by_its_level_reads_so_in_next_the_list_and_show(built, c
 
     assert held(built.parent, "B1") == ("level", PTR)
     words = f"level parked, record {PTR}"
-    assert f"on hold: {words}" in shown(capsys, "next", ROUND).splitlines()
-    assert f"   on hold: B1 ({words})   " in shown(capsys, "list")
-    assert f"on hold: B1 ({words})" in shown(capsys, "show", ROUND).splitlines()
+    assert f"parked: {words}" in shown(capsys, "next", ROUND).splitlines()
+    assert f"   parked: B1 ({words})   " in shown(capsys, "list")
+    assert f"parked: B1 ({words})" in shown(capsys, "show", ROUND).splitlines()
     found = json.loads(shown(capsys, "show", ROUND, "--json"))["on_hold"]
     assert [(one["stage"], one["whose"], one["level"]) for one in found] == [
         ("B1", "level", "parked")]
@@ -523,4 +523,76 @@ def test_a_stage_parked_by_its_level_reads_so_in_next_the_list_and_show(built, c
     mark(ROUND, "B1", "--release", record=NEXT)
     capsys.readouterr()
     assert held(built.parent, "B1") is None
-    assert "on hold" not in shown(capsys, "show", ROUND)
+    assert "parked:" not in shown(capsys, "show", ROUND)
+
+
+# -- the module's older name ---------------------------------------------------------------
+
+def test_the_older_module_name_gives_the_same_objects():
+    assert on_hold.__all__ == parked.__all__
+    for name in parked.__all__:
+        assert getattr(on_hold, name) is getattr(parked, name), name
+
+
+# -- a parked stage whose build still runs -------------------------------------------------
+
+def listed_round(capsys):
+    """The round's line of the list and its JSON row."""
+    line = next(one for one in shown(capsys, "list").splitlines()
+                if one.startswith(ROUND + " "))
+    return line, json.loads(shown(capsys, "list", "--json"))["rounds"][0]
+
+
+def still_runs(stage):
+    command = f"moxi rounds mark {ROUND} {stage} --park --reason TEXT"
+    return command, {"stage": stage, "command": command}
+
+
+def run_printed(command):
+    argv = command.split()[2:]
+    argv[argv.index("TEXT")] = "parked with the rest"
+    assert main([*argv, "--as", "planner"]) == 0
+
+
+def test_a_projects_mark_over_an_open_build_names_the_mark_that_parks_it(built, capsys):
+    commission("B1")
+    mark("proj-a", "--park", record=PROJECT_PTR)
+    command, row = still_runs("B1")
+
+    line, data = listed_round(capsys)
+
+    assert f"   parked, but its build still runs: B1 ({command})   " in line
+    assert data["parked_running"] == [row]
+    assert [one["stage"] for one in data["on_hold"]] == ["B1", "B2"]
+
+    run_printed(command)
+
+    line, data = listed_round(capsys)
+    assert "still runs" not in line and data["parked_running"] == []
+
+
+def test_an_old_stage_mark_over_an_open_build_names_the_mark_that_parks_it(built, capsys):
+    commission("B1")
+    log.append(log.round_log(built), "hold.marked",
+               {"stage": "B1", "state": "held", "record": PTR}, by="planner")
+    command, row = still_runs("B1")
+
+    line, data = listed_round(capsys)
+    assert f"   parked: B1 (own mark, record {PTR})   " in line
+    assert f"   parked, but its build still runs: B1 ({command})   " in line
+    assert data["parked_running"] == [row]
+
+    run_printed(command)
+
+    line, data = listed_round(capsys)
+    assert "still runs" not in line and data["parked_running"] == []
+
+
+def test_a_stage_parked_by_its_level_or_with_no_build_is_not_named_running(built, capsys):
+    commission("B1")
+    mark(ROUND, "B1", "--park")
+    mark(ROUND, "B2", "--park")
+
+    line, data = listed_round(capsys)
+
+    assert "still runs" not in line and data["parked_running"] == []

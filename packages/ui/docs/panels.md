@@ -131,3 +131,106 @@ started from the panel.
 
 `panels.open` puts the focus on the filter it opened, inside the side's scroller, so Page
 Down and the arrow keys scroll it.
+
+## Pins
+
+A person can pin a thing, such as a work session, from any page. The shell keeps the
+pins; a page that shows a kind of thing places the control that pins it. No shipped module
+announces a kind yet, and no shipped page places the control, so nothing shows one today.
+
+### The file
+
+The pins are kept in `pins/pins.json` in the shell's state directory, which ui declares
+as its store `pins`. The file is `{"version": 1, "pins": [{"kind", "key", "label",
+"at"}]}`, in the order the pins were made or moved. `kind` is lower-case words joined by
+hyphens, at most 32 characters. `key` is one line, not blank, at most 300: an id of the
+thing within its kind, never a path on disk. `label` is one line, not blank, at most 200:
+the words a page shows for it. Keys and labels must be valid UTF-8. `at` is when it was
+pinned, in UTC. A pin is identified by its kind and key together. Any kind is kept,
+announced or not, so a page may keep pins of a kind of its own. There is no limit on how
+many are kept.
+
+Every change locks the file, reads it and replaces it in one step. A file that is not
+JSON, not this form, or of another version is set aside, as it is, beside it as
+`pins.unreadable.json` (`pins.unreadable-2.json` and on when that name holds other
+bytes), and the change starts from an empty list. One bad entry among good ones is left
+out alone. When the file can't be read or written, nothing is overwritten and the change
+is refused. A change made to the file by hand shows at the shell's next read or change.
+
+### The routes and the topic
+
+`GET /m/ui/api/pins` reads the file and answers `{pins, state, aside}`. `state` is `ok`;
+`unreadable`, while the file is unreadable and no change has been made since; `aside`,
+once an unreadable file was set aside since the shell started, with the copy's file name
+in `aside` (else null); or `unavailable`, when the last read or change failed. No page
+asks for it when it loads.
+
+`POST /m/ui/api/pin` takes `act` (`add`, `remove` or `move`), `kind` and `key`, with
+`label` for `add` and, for `move`, optional `before_kind` and `before_key` together. It
+answers the whole new value. `add` puts a new pin at the end; one already there keeps its
+place and its time and takes the new label. `remove` of a pin that isn't there changes
+nothing. `move` puts the pin before the one `before_kind` and `before_key` name, or at the
+end for none; when either is gone nothing changes. A bad key is a 400 that names it; a
+file that can't be read or written is a 422: `The pins file can't be read or written.
+Nothing was changed.` The act takes the session's cookie and key and a JSON body, as every
+act of the shell's page does.
+
+The topic `ui.pins` carries the same value, at once on joining and at each change, so
+another tab, another browser and the phone hear a change with no reload.
+
+### Declaring a kind
+
+A module announces a kind of thing a person can pin with a block component that declares
+`pin_kind`, and may give an `icon`, one of `<moxi-ui-icon>`'s names. The block takes no
+`home`, `home_as` or `panel`, no attribute of it is required, and it declares the string
+attributes `key` and `find`:
+
+```python
+COMPONENTS["session-pin"] = {
+    "script": "session-pin.js", "title": "Work sessions", "doc": "A pinned work session",
+    "contract": 1, "place": "block", "pin_kind": "work-session", "icon": "start",
+    "attributes": {"key": {"type": "string", "doc": "the pin's key"},
+                   "find": {"type": "string", "doc": "the text to find sessions by"}},
+}
+```
+
+With `key` set, the component draws the row of that one pin. With `find` set, and no
+`key`, it is asked what can be pinned that fits the text in `find`. A block that breaks
+these rules is refused, with the reason on the Modules page. When two modules announce one
+kind, the first by module name stands.
+
+### The calls and the control
+
+`/m/ui/client.js` exports three calls. `pins(fn)` calls `fn` with the list of pins now and
+at every change, and gives the function that ends it. `pin(kind, key, label)` and
+`unpin(kind, key)` resolve with `{ok, text}`. A refusal gives its words in `text`. If the
+shell gives no answer, `text` says `No answer from the shell. Look whether it is pinned
+before you try again.` A server error also asks you to check the pin before trying again.
+All callers of a tab share one subscription to `ui.pins`. They also hear an act's answer
+if no push arrived while the request was out. The calls show nothing themselves.
+
+`pin()` and the control shorten stored labels over 200 characters to the first 199
+characters followed by an ellipsis. The control uses the full label in its accessible
+name. A key over 300 characters leaves the control empty.
+
+`<moxi-ui-pin kind key label>` is one quiet button in a row: `Pin`, or `Pinned` while the
+thing is pinned, named `Pin <label>` or `Unpin <label>`, and the same width in both
+states. `Pinned` always shows. `Pin` shows while the control is hovered or has keyboard
+focus, on a device without hover, and where the page asks, as its opacity is
+`var(--moxi-pin-shown, 0)`:
+
+```css
+.row:hover { --moxi-pin-shown: 1; }
+```
+
+After pinning, a toast says `Pinned <label>.` with `Undo`. Unpinning shows none, and a
+refusal shows its words. A press on the control does not reach the row around it, and
+`toggle()` does what a press does. It draws nothing, and asks for nothing, while no
+installed module announces its kind, unless it carries `own`: then the page that placed it
+shows that kind's pins itself.
+
+### On the phone
+
+The phone reads the pins, through `GET /m/ui/api/pins` and the topic, and changes none:
+the act is not on the gateway, and the control draws nothing there. Each label reaches the
+phone with every path in it cut to its last folder name; a key goes as it is.

@@ -491,13 +491,14 @@ def test_the_codex_host_times_a_ping_from_its_stamp(monkeypatch, tmp_path):
     assert 250 <= got[0].ms < 5000
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_the_claude_leg_takes_hook_times_beside_its_handler(tmp_path):
     from claude_runner import post
+    from moxi_dev.testing import short_root
 
     rec = hooktimes.Recorder("claude", path=tmp_path / "h.jsonl")
     seen = []
-    server = claude_leg.LegServer(str(tmp_path / "mod.sock"),
+    # The test's short directory: a socket path under pytest's temp may pass 107 bytes.
+    server = claude_leg.LegServer(os.path.join(short_root(), "mod.sock"),
                                   lambda path, body: seen.append(path) or {},
                                   times=rec).start()
     try:
@@ -859,8 +860,6 @@ def test_opencodes_pre_point_is_the_placed_plugin_and_its_after_the_classs_read(
     assert doctor._tool_points()["opencode"] == {"pre": True, "after": True}
 
 
-@pytest.mark.skipif(sys.platform == "win32",
-                    reason="moxi.ipc's named pipe client comes later")
 def test_the_doctor_lists_old_held_copies_whose_parent_has_no_live_endpoint(make_endpoint):
     make_endpoint(session_id="p-live")
     now = time.time()

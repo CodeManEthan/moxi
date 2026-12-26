@@ -826,19 +826,12 @@ def _v2_children(turns_env) -> list[str]:
     return sorted(p.name for p in root.iterdir()) if root.is_dir() else []
 
 
-def test_the_windows_rows_are_the_guards_alone_where_the_endpoint_listens(
-        turns_env, placed, fake_claude):
-    """On Windows the doctor shows `claude guards` as a warning, and no socket row when a
-    trial listen works; on Linux and macOS it shows neither. The trial leaves nothing in
-    version 2's root."""
+def test_no_windows_row_where_the_endpoint_listens(turns_env, placed, fake_claude):
+    """Where a trial listen works the doctor shows no socket row and no guards row, on
+    every system. The trial leaves nothing in version 2's root."""
     rows = _rows()
-    if sys.platform == "win32":
-        row = rows[claude_setup.GUARDS_ROW]
-        assert (row.state, row.detail) == (
-            "warn", "they run on Windows but haven't been proved there yet")
-    else:
-        assert claude_setup.GUARDS_ROW not in rows
     assert claude_setup.SOCKET_ROW not in rows
+    assert "claude guards" not in rows
     assert _v2_children(turns_env) == []
 
 
@@ -873,8 +866,7 @@ def test_a_trial_listen_that_fails_gives_the_reason_and_leaves_nothing(
     from moxi.doctor import Row
 
     rows = claude_setup._windows_rows(Row, "turns")
-    assert [(r.name, r.state) for r in rows] == [
-        (claude_setup.SOCKET_ROW, "fail"), (claude_setup.GUARDS_ROW, "warn")]
+    assert [(r.name, r.state) for r in rows] == [(claude_setup.SOCKET_ROW, "fail")]
     assert want in rows[0].detail
 
 

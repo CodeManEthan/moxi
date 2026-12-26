@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- On narrow screens, an opened project's row link moves below the text when it would
+  leave less than 180 px for the text.
+- An opened project's labels sit in a 96 px column that keeps 8 px clear of the row's
+  words, so a label such as `Agents here` no longer touches them; a longer label wraps.
+  The foot and the remove step line up with the wider column. Under 720 px nothing
+  changes.
 - An agent's own folder: the setting `agents_dir` (`Agents folder`, no default) names
   where a new agent's folder goes, and interface 4 of the API adds `agents_dir()`,
   `make_agent_project(key, *, from_page=False)`, which makes the folder under the agents
