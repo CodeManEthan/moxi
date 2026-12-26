@@ -2223,6 +2223,15 @@ NEAR_MISSES = [
             "git checkout -q -b x HEAD~1", POP, *steps],
            {"a.md": "mine", "a.copy-2.md": "later"})
       for name, steps in (("left open", []), ("committed", [COMMIT]))),
+    *(case(f"a pull of a note, then an edit, a commit and an amend in one look, {name}",
+           ["upstream a=newa/top", REBASE, "look", "write a.md mine top", COMMIT, *steps],
+           {"a.md": f"top/{last}"})
+      for name, steps, last in (
+          ("the note as it was", ["git commit -q --amend -m again"], "mine"),
+          ("more of the edit", ["write a.md later top", AMEND], "later"),
+          ("twice", ["write a.md later top", AMEND, "write a.md last top", AMEND], "last"),
+          ("and edited on", ["git commit -q --amend -m again", "write a.md later top"], "later"),
+          ("stashed and popped before it", ["write a.md later top", STASH, POP, AMEND], "later"))),
     case("a stash popped and stashed again, then another edit committed",
          [MINE, "look", STASH, "look", POP, STASH, "write a.md later", COMMIT],
          {"a.md": "mine", "a.copy-2.md": "later"}),

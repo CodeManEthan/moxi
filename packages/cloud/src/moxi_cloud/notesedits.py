@@ -1377,7 +1377,7 @@ class _Judge:
 
     def _send_commits(self, brought: list[_Brought]) -> None:
         """Send home the last of the new texts made from one another; it was made from what
-        each of them was made from."""
+        each of them was made from, and on the commit they were made on."""
         for position, one in enumerate(brought):
             if not one.is_new or self._was_sent(one.note, one.text):
                 continue
@@ -1397,6 +1397,7 @@ class _Judge:
                             text not in done):
                         done.add(text)
                         made_from += other.made_from
+                        made_on = made_on or other.made_on
                         todo += other.before
                         parents.update(other.before)
             left_out = {self.home.holder(one.note, text)
