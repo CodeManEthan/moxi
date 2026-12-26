@@ -188,6 +188,18 @@ grant is the receiving side's: the session's launch (`--director`, a roster row'
 claim. That calibrates how a model weighs a message. It doesn't stop a model from
 obeying a stranger or ignoring its director, and it isn't access control.
 
+**Who may steer.** `--steered-by` and `--lead` limit interruptions: which senders' mail goes
+into an agent's running turn instead of waiting for its end. They are no wall between
+programs of one user. Any of them can still send the agent mail, which it reads at the
+turn's end, and one that can write that user's files or run its commands can reach the
+session in other ways. Within that limit, a sender can't talk its way in: the adapter
+decides by the author the daemon verified, by the grant's record for a helper session's
+report, and by the connector's own standing names for the operator's words, never by
+anything the text says. The lead of a launch that names none is proven the way a send is:
+the claim socket of the session that ran the launch answers only a process inside that
+session, so a name set in the environment makes nobody the lead. A lead has the same limit
+as a declared director: once its session has ended, another session can bind the name.
+
 **Policy directors and the provisioning guard.** `[policy] directors` (by default the
 plain name `fleet-lead`) directs every comms session on the box that doesn't opt out
 (`--no-policy-directors`, `takes_policy_directors = false`). comms lets any session bind

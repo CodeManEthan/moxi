@@ -56,6 +56,30 @@ box's own comms config names for every session, `[policy] directors` (by default
 opts out with `--no-policy-directors`). Its verified messages are shown to that session
 as directives, and every other message as information from a peer.
 
+**Who may steer an agent.** A message sent with `--interrupt` goes into the recipient's
+running turn, between two tool calls, and every sender can send one. A launch can limit
+that: `--steered-by anyone|director|nobody` on `moxi comms claude`, `codex`, `opencode` and
+`pi`.
+
+| whose message goes into the running turn | `anyone` | `director` | `nobody` |
+|---|---|---|---|
+| the operator | yes | yes | yes |
+| the Claude app, when the message carries your exact words | yes | yes | yes |
+| a helper session the agent's own setup turned on | yes | yes | yes |
+| the launch's directors and the box's | yes | yes | no |
+| its lead, where the launch declares no director | yes | yes | no |
+| any other sender comms verified | yes | no | no |
+| a sender comms can't verify | no | no | no |
+
+Any other message isn't refused: it waits for the turn's end, like mail sent without
+`--interrupt`. The **lead** is the name `--lead NAME` gives, written as `--director` names
+are. Without `--lead`, it is the agent whose session ran the launch command, which that
+session's adapter proves; a launch from your own terminal has none, and `--lead ""` says
+there is none. A lead's messages stay information. The launch prints a `steered by` line
+with the value and the names it comes to. The setting holds for the session, `/clear`
+included; a later launch, a resume too, says it again. A launch without `--steered-by` lets
+every sender steer.
+
 ## Install
 
 Linux or macOS, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/). On Windows a
@@ -482,7 +506,8 @@ the detail.
 
 - **Codex**: `moxi comms codex --name <name>` launches one identity's thread through Moxi
   turns' Codex host, which runs the `codex app-server` and its hooks. comms mail goes
-  into the thread at turn boundaries, and `--interrupt` mail into the running turn; a
+  into the thread at turn boundaries, and `--interrupt` mail into the running turn, unless
+  the launch's `--steered-by` keeps its sender out; a
   digest settles when its turn ends. `--resume THREAD_ID` continues an earlier
   thread instead of starting a new one. Mail goes to the thread this launch
   started or resumed: /clear, /new, /fork and /resume in the window start or open another thread,
@@ -551,7 +576,8 @@ A headless Claude Code session runs through Moxi turns' Claude host
 one `claude -p` run on the same session, so you can open the session later with `claude
 --resume <id>`. A background subagent or monitor a turn started runs on after the turn's
 answer and reports in a turn of its own, and mail that arrives meanwhile joins the same
-run; `--interrupt` mail goes into the running turn. `-- --resume <id>` continues an
+run. `--interrupt` mail is handed to the running turn too, but `claude -p` finishes that
+turn before it acts on it, so it is read at the next turn. `-- --resume <id>` continues an
 earlier session, and `-- --resume <id> --fork-session` forks one; a resume that names no
 id (`--continue`) is refused. The host refuses `-p`, `--bare`, `--worktree`, a
 `--session-id` after `--` (the wrapper names the session itself), a `--settings` that

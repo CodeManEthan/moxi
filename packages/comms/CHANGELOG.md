@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- A launch can say who may steer the agent, that is, whose `--interrupt` mail goes into its
+  running turn: `--steered-by anyone|director|nobody` on `moxi comms claude`, `codex`,
+  `opencode` and `pi`. The operator always may, and so may the Claude app when its message
+  carries the operator's exact words, and the agent's own helper sessions. Past those,
+  `anyone` lets in every sender comms verified, `director` the agent's directors, or its lead
+  when the launch declares none, and `nobody` no one. A message that may not steer waits for
+  the turn's end like other mail. The lead is `--lead NAME`, else the agent whose session ran
+  the launch. The launch prints who may steer, and says where the tool takes no message
+  mid-turn. A launch without the flags works as before. The README and `docs/adapters.md` now say that a
+  headless Claude Code session reads `--interrupt` mail at its next turn.
 - comms offers memory the caller's own name and the session behind a name in a small module
   of their own, `moxi_comms.session_names`, through the extension group
   `moxi.memory.session_names`, so memory can ask for them without loading the rest of
