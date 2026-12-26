@@ -17,7 +17,8 @@ uninstall` of the first module instead (`Uninstaller._run`, under the same hold)
 teardown in a child; the environment is a fake plain one whose package step only logs.
 
 The child runs steps 4 to 6 only when `MOXITEST_LATER` is set; otherwise it logs that it
-reached them.
+reached them. With `MOXITEST_KILLED` set it is killed as it reaches the settings it was
+given.
 
 The child is `python -m moxi._settle` with the fake backend put in place first: its unit
 files under the box's `units` directory, its supervisor's state in a JSON file, so the
@@ -292,6 +293,8 @@ def child(argv: list[str]) -> int:
     _backend._override.append(backend())
     if not os.environ.get("MOXITEST_LATER"):
         _settle._later_steps = lambda step: note("child", later=step.module) or 0
+    if os.environ.get("MOXITEST_KILLED"):
+        _settle._set_values = lambda step: os.kill(os.getpid(), signal.SIGKILL)
     real = _settle._on_signal
 
     def logged(signum, frame):

@@ -63,7 +63,7 @@ DRIVER = textwrap.dedent("""\
 
     class Child:
         def wait(self):
-            return 0
+            return cfg["settle_code"]
 
         def send_signal(self, signum):
             pass
@@ -145,7 +145,7 @@ def _receipt(prefix: Path) -> None:
 
 
 def _drive(tmp_path: Path, kind: str, argv: list[str], *, installed: bool,
-           terminal: bool = False) -> dict:
+           terminal: bool = False, settle_code: int = 0) -> dict:
     site = tmp_path / "site"
     site.mkdir()
     if installed:
@@ -160,7 +160,7 @@ def _drive(tmp_path: Path, kind: str, argv: list[str], *, installed: bool,
     cfg = tmp_path / "cfg.json"
     cfg.write_text(json.dumps({"site": str(site), "kind": kind, "prefix": str(prefix),
                                "uv": str(tmp_path / "uv"), "argv": argv, "out": str(out),
-                               "terminal": terminal}),
+                               "terminal": terminal, "settle_code": settle_code}),
                    encoding="utf-8")
     # PATH holds this interpreter's folder alone, so the stray check that opens a command
     # finds no other moxi on this machine.
@@ -197,8 +197,18 @@ def test_install_with_settings_imports_no_moxi_module_after_its_uv_call(tmp_path
     argv = ["install", "probe", "--from", SOURCE, "--set", "a=1", "--set", "other:b=2"]
     found = _drive(tmp_path, "tool", argv, installed=False)
     assert found["code"] == 1, found["output"]
-    assert "Run: moxi config set other b 2" in found["output"]
+    assert "Run: moxi install other --from " in found["output"]
+    assert "--set b=2\n" in found["output"]
     assert found["calls"] == 1, found["output"]
+    assert found["late"] == [], f"imported after the uv call: {found['late']}"
+
+
+def test_a_stopped_install_with_settings_imports_no_moxi_module_after_its_uv_call(tmp_path):
+    """The settle step fails, so the line that goes on is built after the uv call."""
+    argv = ["install", "probe", "--from", SOURCE, "--set", "a=1"]
+    found = _drive(tmp_path, "tool", argv, installed=False, settle_code=1)
+    assert found["code"] == 1, found["output"]
+    assert "run: moxi install probe --set a=1\n" in found["output"]
     assert found["late"] == [], f"imported after the uv call: {found['late']}"
 
 

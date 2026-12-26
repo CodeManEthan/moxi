@@ -365,6 +365,51 @@ def test_a_set_value_reaches_the_settle_child_which_writes_it_before_setup(box):
     assert box.calls("enable") == [("enable", "--now", SERVICE)]
 
 
+def followed(done) -> list[str]:
+    """What the parent is started with to run the `moxi install demo` that a failed
+    install printed last."""
+    line = [line for line in done.stderr.splitlines() if "run: moxi install " in line][-1]
+    words = line.partition("run: moxi install ")[2].split()
+    assert words[0] == "demo"
+    pairs = [word for word in words[1:] if word not in ("--set", "--none")]
+    return ["demo", *(f"--set={pair}" for pair in pairs)]
+
+
+def test_the_way_on_after_a_refused_timer_s_switch_keeps_the_value_behind_it(box):
+    box.module(DAEMONS=ONE, TIMERS=TIMER)
+    box.env["MOXITEST_SETUP"] = "read"
+    done = parent_run(box, "demo", "--set=snapshot.enabled=false", "--set=relay.enabled=true")
+    assert done.returncode == 1 and box.events("setup") == []
+    assert ("Not set: relay.enabled. Once the cause is fixed, run: moxi install demo --set "
+            "relay.enabled=true\n") in done.stderr
+    done = parent_run(box, *followed(done))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert box.value("setup", "enabled") is True
+
+
+def test_the_way_on_after_a_refused_key_runs_no_setup_until_it_is_put_right(box):
+    box.module(DAEMONS=ONE)
+    box.env["MOXITEST_SETUP"] = "read"
+    done = parent_run(box, "demo", "--set=relay.enabeld=true")
+    assert done.returncode == 1 and box.events("setup") == []
+    assert followed(done) == ["demo", "--set=relay.enabeld"]
+    again = parent_run(box, *followed(done))
+    assert again.returncode == 2 and "is not [MODULE:]KEY=VALUE" in again.stderr
+    assert box.events("setup") == []
+
+
+def test_a_settle_child_killed_before_its_values_leaves_them_in_the_way_on(box):
+    box.module(DAEMONS=ONE)
+    box.env["MOXITEST_SETUP"] = "read"
+    box.env["MOXITEST_KILLED"] = "1"
+    done = parent_run(box, "demo", "--set=relay.enabled=true")
+    assert done.returncode == 1 and box.events("setup") == []
+    del box.env["MOXITEST_KILLED"]
+    done = parent_run(box, *followed(done))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert box.value("setup", "enabled") is True
+
+
 def test_an_install_listener_s_core_call_yields_in_the_settle_child(box):
     box.module(DAEMONS=ONE, listener=True)
     box.env["MOXITEST_LATER"] = "1"

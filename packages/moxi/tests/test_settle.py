@@ -2498,6 +2498,88 @@ TABLE = _Rows()
     assert "demo: rows.one set (by moxi install)\nwarning: a row nothing reads yet\n" in out
 
 
+@pytest.mark.parametrize("values, told", [
+    ([("count", "7"), ("guard.push", "yes")], ["set", "set"]),
+    ([("count", "7"), ("guard.push", "maybe"), ("guard.ask", "yes")], ["set", "refused"]),
+    ([("cuont", "7"), ("count", "7")], ["refused"]),
+    ([("snapshot.enabled", "false"), ("count", "7")], ["named"])])
+def test_the_step_tells_the_install_what_became_of_each_value(w, capsys, values, told):
+    """In states alone: the file holds no key and no value."""
+    qmodule(w, {}, TIMERS=TIMER)
+    set_values(capsys, *values)
+    assert json.loads(_settle.values_path().read_text()) == told
+    assert _settle.take_told() == told
+    assert _settle.take_told() == [] and not _settle.values_path().exists()
+
+
+def test_a_step_with_no_values_tells_nothing(w, capsys):
+    qmodule(w, {})
+    assert set_values(capsys)[0] == 0
+    assert not _settle.values_path().exists()
+
+
+def test_a_value_the_file_could_not_take_is_not_told_as_refused(w, capsys, monkeypatch):
+    """Nothing is wrong with the value, so the way on gives it again as it was."""
+    qmodule(w, {})
+    path = moxi.paths.Layout("demo").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("count = = 1\n")
+    code, out = set_values(capsys, ("count", "7"))
+    assert code == 1 and "is not valid TOML" in out
+    assert _settle.take_told() == ["left"]
+    path.unlink()
+
+    def change(*args, **kwargs):
+        raise PermissionError("no writing here")
+    monkeypatch.setattr(config, "_change", change)
+    code, out = set_values(capsys, ("count", "7"))
+    assert code == 1 and "the settle step failed: PermissionError: no writing here" in out
+    assert _settle.take_told() == []
+
+
+def test_a_step_stopped_between_two_values_tells_the_first(w, capsys, monkeypatch):
+    qmodule(w, {})
+    real = config._change
+
+    def change(module, key, *args, **kwargs):
+        if key == "count":
+            signal.raise_signal(TERM)
+        return real(module, key, *args, **kwargs)
+    monkeypatch.setattr(config, "_change", change)
+    _settle.install_handlers()
+    code, out = set_values(capsys, ("count", "7"), ("guard.push", "true"))
+    assert code == _settle.INTERRUPTED
+    assert value("count") == (7, "file") and value("guard.push")[1] == "default"
+    assert _settle.take_told() == ["set"]
+
+
+def test_a_move_that_refuses_names_the_values_in_the_command_it_gives(w, capsys):
+    """All but a timer's switch, which no install takes."""
+    qmodule(w, {}, DAEMONS=ONE, TIMERS=TIMER)
+    (w.root / SERVICE).write_text("[Service]\nExecStart=/bin/true\n")
+    w.sup.reload()
+    w.legacy()
+    code, out = set_values(capsys, ("snapshot.enabled", "false"), ("count", "7"))
+    assert code == 1
+    assert ("was not written by moxi; `moxi install demo --replace --set count=7` moves it "
+            "to DATA/moxi/displaced/\n") in out
+    assert _settle.take_told() == []
+    code, out = set_values(capsys)
+    assert "`moxi install demo --replace` moves it" in out
+
+
+@pytest.mark.parametrize("values, again", [
+    ([], ""), ([("count", "7")], ""),
+    ([("count", "7"), ("guard.push", "maybe"), ("guard.ask", "yes")],
+     " --set guard.push --set guard.ask=yes")])
+def test_a_move_left_undone_names_only_the_values_not_written(w, capsys, values, again):
+    linked_legacy(w, relative=True)
+    qmodule(w, {})
+    code, out = set_values(capsys, *values)
+    assert code == 1
+    assert f"by hand, then run `moxi install demo{again}` again\n" in out
+
+
 # -- the skills question and its flags --------------------------------------------------------
 
 def test_the_skills_answer_is_passed_to_the_child_and_parsed_there():
