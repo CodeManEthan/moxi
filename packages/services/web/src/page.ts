@@ -44,9 +44,12 @@
 //   a written row again), a run of a row whose runs launch a session, and a Stop or Restart
 //   of slots' server while its slots hold something or can't be read, read from `/api/ends`
 //   on the press and sent with what it showed; the server's guard refuses one whose count
-//   has grown, and the page reads the slots again and asks anew. ui's shell offers no Stop
-//   (its opened row gives the command), and after its Restart the page reloads once the
-//   shell answers again.
+//   has grown, and the page reads the slots again and asks anew. Beside `/api/ends`, with
+//   launcher installed, its warning reads launcher's running launches and, with turns
+//   installed too, turns' sessions. It waits briefly for the reads that can add names
+//   or facts to the warning (`slots-model.ts`). `/api/ends` supplies the consent count.
+//   UI's shell offers no Stop (its opened row gives the command). After its Restart the
+//   page reloads once the shell answers again.
 // - The phone, where the shell runs its acts, offers the desk's row acts but Remove, each
 //   through the shell's sheet and the act's kept confirmed route: the sheet says the
 //   desk's confirm without its redacted words, and slots' server's Stop and Restart give
@@ -80,7 +83,9 @@ import { NO_SUCH_ADDRESS, NOTHING_OPEN, parseRoute, pathToWrite, resolve } from 
 import type { Address } from "./address.ts";
 
 import {
-  actsOf, APPROVED_OFF, approvalActs, jobSaid, phoneActs, phoneRoute, phoneSheet, putBackActs, removeConfirm, runningFact, SHELL,
+  actsOf, APPROVED_OFF, approvalActs,
+  inUse,
+  jobSaid, phoneActs, phoneRoute, phoneSheet, putBackActs, removeConfirm, runningFact, SHELL,
   SHELL_RESTART, slotsConfirm,
   STOP_LASTS, transportSaid, usageConfirm, warned,
 } from "./acts-model.ts";
@@ -100,6 +105,7 @@ import { outcomeSaid, statusLost, statusSaid } from "./views.ts";
 import type { Said } from "./views.ts";
 import { PANEL_WIDTH_PX } from "./panel.ts";
 import { keepPresses } from "./press.ts";
+import { NAMES_WAIT_MS, parseInSlots, parseTurns, RUNNING_PATH, SESSIONS_PATH, slotNames } from "./slots-model.ts";
 import { addRefused } from "./panel-model.ts";
 import type { addBody, Way } from "./panel-model.ts";
 
@@ -682,23 +688,54 @@ export class ServicesPage extends LitElement {
     this.#ended = null;
     this.requestUpdate();
     let ends: Ends | null = null;
+    let named: ReadonlyMap<number, string> | null = null;
     try {
-      const answer = await api("services", `api/ends?id=${encodeURIComponent(row.id)}`);
-      ends = answer.status === 200 ? parseEnds(answer.data) : null;
+      const answer = api("services", `api/ends?id=${encodeURIComponent(row.id)}`);
+      const reading = answer.then(({ status, data }) => (status === 200 ? parseEnds(data) : null));
+      const names = this.#phone ? null : this.#slotNames(reading);
+      ends = await reading;
       if (ends === null) {
-        const said = transportSaid(answer.status, saidOf(answer.data));
+        const { status, data } = await answer;
+        const said = transportSaid(status, saidOf(data));
         this.#told = { where: row.id, said: { tone: "error", lines: [said.text] } };
         return;
       }
       this.#ends = { id: row.id, ends };
+      named = names === null ? null : await names;
     } finally {
       this.#sending = false;
       this.requestUpdate();
     }
-    const confirm = slotsConfirm(a, ends, this.#phone);
+    const confirm = slotsConfirm(a, ends, this.#phone, named);
     if (confirm !== null) this.#ask(row, a, confirm);
     else if (refused !== null) this.#told = { where: row.id, said: { tone: "error", lines: [refused] } };
     else await this.#send(row, a, {});
+  }
+
+  /** Reads launcher and turns beside `/api/ends`, with `NAMES_WAIT_MS` for each read.
+   * The warning waits for launcher when slots lists sessions and for turns when a
+   * named launch in one of those slots has a session to look up. */
+  async #slotNames(reading: Promise<Ends | null>): Promise<ReadonlyMap<number, string> | null> {
+    if (!installed("launcher")) return null;
+    const within = <V>(read: Promise<V | null>): Promise<V | null> => Promise.race([
+      read.catch(() => null),
+      new Promise<null>((done) => setTimeout(() => done(null), NAMES_WAIT_MS)),
+    ]);
+    const running = within(api("launcher", RUNNING_PATH)
+      .then((answer) => (answer.status === 200 ? parseInSlots(answer.data) : null)));
+    const sessions = installed("turns")
+      ? within(api("turns", SESSIONS_PATH).then((answer) => (answer.status === 200 ? parseTurns(answer.data) : null)))
+      : Promise.resolve(null);
+    const ends = await reading.catch(() => null);
+    if (ends === null || !ends.sessions?.length || inUse(ends) === null) return null;
+    const inSlots = await running;
+    if (inSlots === null) return null;
+    const hasSessionClaim = ends.sessions.some(({ slot }) => {
+      const launch = inSlots.get(slot);
+      return launch !== undefined && launch.harness !== null && launch.session !== null;
+    });
+    const turns = hasSessionClaim ? await sessions : null;
+    return slotNames(inSlots, turns, this.#when());
   }
 
   /** Sends the act `a` as a plain `/api/act` with a new job key and what its confirm
