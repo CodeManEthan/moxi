@@ -1913,6 +1913,27 @@ def test_a_check_cut_off_after_good_rows_keeps_them_and_still_fails(d, cut_off):
     assert rows == before
 
 
+def test_a_row_given_after_the_overrun_is_not_seen_or_counted(d, cut_off, monkeypatch):
+    checks = cut_off("one_by_one", 1)
+    call = _run._call
+
+    def release_after_overrun(*args, **kwargs):
+        result = call(*args, **kwargs)
+        assert result == ("overran", None)
+        checks.go_on.set()
+        assert checks.ended.wait(30)
+        return result
+
+    monkeypatch.setattr(_run, "_call", release_after_overrun)
+    rows = d.run("demo")
+    assert all(row.name != "late" for row in rows)
+    assert rows[-3:] == [
+        Row("demo", "first", "ok", "fine"),
+        Row("demo", "second", "ok", "fine too"),
+        Row("demo", "DOCTOR", "fail", "moxi_demo.checks:one_by_one did not finish in 1 s; 2 rows "
+            "came in that time, and the rest was not looked at")]
+
+
 def test_a_check_cut_off_after_good_rows_makes_the_command_fail(cut_off, capsys):
     cut_off("one_by_one", 1)
     assert _run.main(["demo", "--json"]) == 1
