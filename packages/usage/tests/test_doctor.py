@@ -7,7 +7,9 @@ import calendar
 import datetime as dt
 import json
 import shutil
+import sqlite3
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -129,6 +131,19 @@ def test_the_points_row_counts_each_request_an_account_holds_the_claim_of_once()
         conn.close()
 
 
+def test_the_points_row_stops_counting_at_its_limit_and_says_over(monkeypatch):
+    conn = store.open_index()
+    try:
+        write_requests(conn, "/own.jsonl", [1, 2, 3], first_ts=1.0,
+                       usage_account_id="work")
+    finally:
+        conn.close()
+    monkeypatch.setattr(doctor, "ATTRIBUTED_MAX", 3)
+    assert "; 3 attributed requests" in row("points").detail
+    monkeypatch.setattr(doctor, "ATTRIBUTED_MAX", 2)
+    assert "; over 2 attributed requests" in row("points").detail
+
+
 def test_the_points_row_reads_neither_the_claimed_view_nor_the_won_index(monkeypatch):
     store.open_index().close()
     opened, statements = doctor.open_index, []
@@ -147,8 +162,9 @@ def test_the_points_row_reads_neither_the_claimed_view_nor_the_won_index(monkeyp
         steps = [found[3] for found in conn.execute(f"EXPLAIN QUERY PLAN {counted}")]
     finally:
         conn.close()
-    assert steps == ["SEARCH f USING COVERING INDEX files_usage_account "
-                     "(usage_account_id>?)", "SEARCH r USING PRIMARY KEY (file_id=?)"]
+    assert [step for step in steps if step.startswith("SEARCH")] == [
+        "SEARCH f USING COVERING INDEX files_usage_account (usage_account_id>?)",
+        "SEARCH r USING PRIMARY KEY (file_id=?)"]
 
 
 def test_the_rows_write_nothing():
@@ -548,6 +564,19 @@ def test_one_model_with_a_fresh_snapshot_is_told_the_row_for_it(own_table):
     assert found.fix == "moxi config usage"
 
 
+
+def test_with_more_requests_than_it_looks_at_the_row_says_since_when(monkeypatch):
+    put_requests(request("r1", "older-1", ts=NOW - 3 * DAY),
+                 request("r2", "mystery-1", ts=NOW - 2 * DAY),
+                 request("r3", "mystery-2", ts=NOW - DAY))
+    monkeypatch.setattr(doctor, "SEEN_MAX", 3)
+    assert "3 of the models seen in the last 30 days lack" in row("models.unpriced").detail
+    monkeypatch.setattr(doctor, "SEEN_MAX", 2)
+    found = row("models.unpriced")
+    assert "2 of the models seen in the newest 2 requests since 2026-10-" in found.detail
+    assert "older-1" not in found.detail and "mystery-1" in found.detail
+
+
 # --- index -------------------------------------------------------------------------------
 
 def test_no_index_yet_is_ok_and_says_how_it_is_built():
@@ -806,6 +835,101 @@ def test_the_cores_doctor_runs_usages_rows_and_its_stores(capsys):
     assert names["store index"] == names["store readings"] == "ok"
 
 
+def test_the_brief_status_says_what_the_whole_one_does_without_the_requests():
+    from moxi_usage import reports
+
+    transcript(sessions.root("claude"))
+    run_pass()
+    conn = store.open_index()
+    try:
+        write_requests(conn, "/one.jsonl", [1, 2, 3], first_ts=1.0)
+        write_requests(conn, "/copy.jsonl", [2, 3], first_ts=9.0)
+        conn.execute("UPDATE files SET held = 'why' WHERE path = '/copy.jsonl'")
+        conn.commit()
+        whole = reports.status(conn)
+        statements: list = []
+        conn.set_trace_callback(statements.append)
+        brief = reports.status(conn, brief=True)
+        conn.set_trace_callback(None)
+    finally:
+        conn.close()
+    walked = {"requests", "duplicates", "duplicate_files", "duplicate_rows"}
+    assert walked <= set(whole.total)
+    assert brief.total == {name: value for name, value in whole.total.items()
+                           if name not in walked}
+    assert brief.total["held"] == 1 and brief.total["held_rows"][0]["reason"] == "why"
+    assert brief.rows == [{name: value for name, value in lane.items() if name not in walked}
+                          for lane in whole.rows]
+    assert not [one for one in statements if "FROM requests" in one]
+
+
+def test_the_requests_are_counted_from_small_indexes_as_the_whole_status_does():
+    from moxi_usage import reports
+
+    conn = store.open_index()
+    try:
+        write_requests(conn, "/one.jsonl", [1, 2, 3], first_ts=1.0)
+        write_requests(conn, "/copy.jsonl", [2, 3], first_ts=9.0)
+        total = reports.status(conn).total
+        statements: list = []
+        conn.set_trace_callback(statements.append)
+        assert doctor._requests_counted(conn, 60) == (total["requests"], total["duplicates"]) \
+            == (5, 2)
+        conn.set_trace_callback(None)
+        steps = [found[3] for found in
+                 conn.execute(f"EXPLAIN QUERY PLAN {statements[0]}")]
+        assert all("COVERING INDEX" in step for step in steps if "requests" in step), steps
+    finally:
+        conn.close()
+
+
+def test_a_count_that_takes_too_long_is_stopped():
+    class Slow:
+        """A connection whose query ends only when it is interrupted."""
+
+        def __init__(self):
+            self.interrupted = threading.Event()
+
+        def interrupt(self):
+            self.interrupted.set()
+
+        def execute(self, _sql):
+            assert self.interrupted.wait(20)
+            raise sqlite3.OperationalError("interrupted")
+
+    assert doctor._requests_counted(Slow(), 0.01) is None
+
+
+@pytest.mark.parametrize(("status_s", "left"), [(0.5, 1.5), (9.0, 0.25)])
+def test_the_request_count_gets_the_time_the_index_row_has_left(monkeypatch, status_s, left):
+    transcript(sessions.root("claude"))
+    run_pass()
+    clock, limits = [100.0], []
+    real = doctor._status
+
+    def slow(found):
+        clock[0] += status_s
+        return real(found)
+
+    monkeypatch.setattr(doctor, "_status", slow)
+    monkeypatch.setattr(doctor, "time", SimpleNamespace(
+        monotonic=lambda: clock[0], time=lambda: NOW))
+    monkeypatch.setattr(doctor, "_requests_counted",
+                        lambda _conn, limit_s: limits.append(limit_s) or (1, 0))
+    row("index", now=NOW)
+    assert limits == [pytest.approx(left)]
+
+
+def test_the_index_row_says_the_rest_when_the_requests_were_not_counted(monkeypatch):
+    transcript(sessions.root("claude"))
+    run_pass()
+    monkeypatch.setattr(doctor, "_requests_counted", lambda _conn, _limit_s: None)
+    found = row("index", now=NOW + 3 * 3600)
+    assert found.state == "ok" and found.detail.startswith("last pass ")
+    assert "1 file over 8 lanes" in found.detail
+    assert "its requests were not counted" in found.detail
+
+
 def test_the_index_status_is_worked_out_once_per_doctor_run(monkeypatch):
     from moxi_usage import reports
 
@@ -813,7 +937,7 @@ def test_the_index_status_is_worked_out_once_per_doctor_run(monkeypatch):
     run_pass()
     calls = []
     real = reports.status
-    monkeypatch.setattr(reports, "status", lambda conn: calls.append(1) or real(conn))
+    monkeypatch.setattr(reports, "status", lambda conn, **kw: calls.append(1) or real(conn, **kw))
     names = [r.name for r in doctor.rows(now=NOW)]
     assert "index" in names and "codex.imports" in names
     assert len(calls) == 1

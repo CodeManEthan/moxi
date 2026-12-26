@@ -14,21 +14,25 @@ at what usage's answers rest on:
 * `models.snapshot`: `warn` when the model table in effect (the snapshot `moxi usage
   prices update` wrote, else the shipped table) is older than `prices.max_age_days`, or
   when a snapshot is on disk but cannot be read, so the shipped table rules.
-* `models.unpriced`: `warn` naming each model the token index saw in the last 30 days
+* `models.unpriced`: `warn` naming each model the token index saw in the last 30 days,
+  or among the newest `SEEN_MAX` requests when there are more, which the row then says,
   that the table gives no price, no cache-read price of its row's own or no window for,
   each with what its marks would be estimated from where they would be estimates
   (`moxi_usage.estimates`), what that does to its cost, and once for the row how the real
   numbers get in (`moxi_usage.estimates.remedy`). A model with an input price of 0 is
   priced, and left out.
-* `index`: `ok` with the last pass and the index's counts; `warn` when an archive lane was
-  offline on the last pass, when rows are held (naming each lane's reasons), or when the
-  last pass is older than 7 days. No index yet is `ok`: the first pass builds it.
+* `index`: `ok` with the last pass and the index's counts, without the requests' and
+  copies' when `INDEX_READ_S` is over before they are counted, which it then says;
+  `warn` when an archive lane was offline on the last pass, when rows are held (naming
+  each lane's reasons), or when the last pass is older than 7 days. No index yet is
+  `ok`: the first pass builds it.
 * `codex.imports`: `ok` when Codex's imports file is missing (nothing was imported);
   `warn` when the last pass could not read it, so a rollout imported from elsewhere may
   be counted twice, or when rollouts carrying only the desktop app's `originator` mark
   were counted, naming how many.
 * `points`: how many accounts have complete plans and a usage reader, and how much
-  account-attributed token and window evidence there is for each window's rate. Missing
+  account-attributed token and window evidence there is for each window's rate, the
+  requests counted up to `ATTRIBUTED_MAX`, past which it says `over`. Missing
   evidence is collecting, not a fault.
 * `marks`: deletes the warn-at mark's fired-mark files and the stop's latches older than
   `marks.max_age_days` and the worker ceiling's agent markers older than `ceiling.max_age_days`, and says how
@@ -74,6 +78,17 @@ INDEX_STALE_DAYS = 7
 REASONS_SHOWN = 3
 #: The most models `models.unpriced` names.
 MODELS_SHOWN = 12
+#: The most requests `models.unpriced` looks at, the newest first. Each one is read from
+#: the table itself, so with the index not in memory a month of a busy machine's would
+#: outlast the doctor.
+SEEN_MAX = 100_000
+#: How long the `index` row reads the index, in seconds. Its count of the requests comes
+#: last and gets what is left, or `COUNT_MIN_S`, which is enough with the index in memory;
+#: past that the row goes on without their number.
+INDEX_READ_S = 2.0
+COUNT_MIN_S = 0.25
+#: Where the `points` row stops counting the attributed requests, for the same reason.
+ATTRIBUTED_MAX = 100_000
 
 _PRICES_UPDATE = "moxi usage prices update"
 _INDEX = "moxi usage index"
@@ -233,7 +248,8 @@ def snapshot_row(table: Any, max_age_days: int, *, now: float) -> Row:
 
 def unpriced_row(table: Any, found: IndexOpen, *, now: float,
                  env: Mapping[str, str] | None = None) -> Row:
-    """`warn` naming each model seen in the last `SEEN_DAYS` days that has no price, no
+    """`warn` naming each model seen in the last `SEEN_DAYS` days, or among the newest
+    `SEEN_MAX` requests when those days hold more (`_seen_words`), that has no price, no
     cache-read price of its row's own (`thresholds.unpriced` of a priced answer) or no
     window, each looked up with its request's provider at the time it was last seen. A
     model whose marks would be estimates says what they would go by
@@ -256,10 +272,12 @@ def unpriced_row(table: Any, found: IndexOpen, *, now: float,
     try:
         seen = found.conn.execute(
             "SELECT COALESCE(model, response_model) AS name, provider, max(ts) AS last"
-            " FROM requests WHERE won = 1 AND synthetic = 0 AND ts >= ?"
-            " AND COALESCE(model, response_model) IS NOT NULL"
+            " FROM (SELECT model, response_model, provider, synthetic, ts FROM requests"
+            " WHERE won = 1 AND ts >= ? ORDER BY ts DESC LIMIT ?)"
+            " WHERE synthetic = 0 AND COALESCE(model, response_model) IS NOT NULL"
             " GROUP BY name, provider ORDER BY name, provider",
-            (now - SEEN_DAYS * _DAY,)).fetchall()
+            (now - SEEN_DAYS * _DAY, SEEN_MAX)).fetchall()
+        span = _seen_words(found.conn, now=now)
     except sqlite3.Error as exc:
         return Row(MODULE, "models.unpriced", "warn",
                    f"the models in use cannot be read from the token index: {exc}", _INDEX)
@@ -282,7 +300,7 @@ def unpriced_row(table: Any, found: IndexOpen, *, now: float,
             lacking[name] = (missing, facts, (provider, last))
     if not lacking:
         return Row(MODULE, "models.unpriced", "ok",
-                   f"every model seen in the last {SEEN_DAYS} days ({len(names)}) has a "
+                   f"every model seen in {span} ({len(names)}) has a "
                    "price, a cache-read price and a window")
     from . import estimates
 
@@ -304,9 +322,20 @@ def unpriced_row(table: Any, found: IndexOpen, *, now: float,
     remedy = estimates.remedy(table, env=env, now=now, count=len(lacking))
     fix = _CONFIG if estimates.names_config(remedy) else _PRICES_UPDATE
     return Row(MODULE, "models.unpriced", "warn",
-               f"{len(lacking)} of the models seen in the last {SEEN_DAYS} days lack a "
+               f"{len(lacking)} of the models seen in {span} lack a "
                f"fact: {text}." + "".join(f" {said}." for said in costs)
                + f" {remedy[:1].upper()}{remedy[1:]}.", fix)
+
+
+def _seen_words(conn: sqlite3.Connection, *, now: float) -> str:
+    """What `unpriced_row` looked at: the last `SEEN_DAYS` days, or the newest `SEEN_MAX`
+    requests and since when, where those days hold more. Read from the time index."""
+    past = conn.execute(
+        "SELECT ts FROM requests WHERE won = 1 AND ts >= ? ORDER BY ts DESC"
+        " LIMIT 1 OFFSET ?", (now - SEEN_DAYS * _DAY, SEEN_MAX)).fetchone()
+    if past is None:
+        return f"the last {SEEN_DAYS} days"
+    return f"the newest {SEEN_MAX:,} requests since {_moment(past[0])}"
 
 
 #: What `unpriced_row` finds a model lacks: a price; a cache-read price of its row's own,
@@ -377,7 +406,7 @@ def open_index(env: Mapping[str, str] | None = None) -> IndexOpen:
 
 
 def _status(found: IndexOpen) -> tuple[Any, str | None]:
-    """The index's `status` report, or None and why it could not be read. Worked out
+    """The index's brief `status` report, or None and why it could not be read. Worked out
     once per open index, so the rows that read it share one."""
     import sqlite3
 
@@ -385,10 +414,41 @@ def _status(found: IndexOpen) -> tuple[Any, str | None]:
 
     if found.status is None:
         try:
-            found.status = (reports.status(found.conn), None)
+            found.status = (reports.status(found.conn, brief=True), None)
         except sqlite3.Error as exc:
             found.status = (None, f"the token index cannot be read: {exc}")
     return found.status
+
+
+def _requests_counted(conn: sqlite3.Connection, limit_s: float) -> tuple[int, int] | None:
+    """How many requests the index holds, and how many of them are copies, each counted
+    from a small index of the table; None when that takes longer than `limit_s`, as it
+    may with the index not in memory."""
+    import sqlite3
+    import threading
+
+    # SQLite counts an index in one step, which only an interrupt stops.
+    stopped = threading.Event()
+
+    def stop() -> None:
+        stopped.set()
+        conn.interrupt()
+
+    limit = threading.Timer(limit_s, stop)
+    limit.daemon = True
+    limit.start()
+    try:
+        requests, copies = conn.execute(
+            "SELECT (SELECT count(*) FROM requests),"
+            " (SELECT count(*) FROM requests WHERE won = 0)").fetchone()
+    except sqlite3.OperationalError:
+        if stopped.is_set():
+            return None
+        raise
+    finally:
+        limit.cancel()
+        limit.join()
+    return requests, copies
 
 
 def index_row(found: IndexOpen, *, now: float) -> Row:
@@ -398,9 +458,11 @@ def index_row(found: IndexOpen, *, now: float) -> Row:
         if found.problem is not None:
             return Row(MODULE, "index", "warn", found.problem, found.fix)
         return Row(MODULE, "index", "ok", _NO_INDEX)
+    begun = time.monotonic()
     status, problem = _status(found)
     if status is None:
         return Row(MODULE, "index", "warn", problem, _INDEX)
+    left_s = max(INDEX_READ_S - (time.monotonic() - begun), COUNT_MIN_S)
     total = status.total
     problems = []
     for lane in status.rows:
@@ -427,9 +489,16 @@ def index_row(found: IndexOpen, *, now: float) -> Row:
         when = f"last pass {_moment(last)} ({_ago(age)})"
         if age > INDEX_STALE_DAYS * _DAY:
             problems.append(f"the last pass is {_ago(age)}, past {INDEX_STALE_DAYS} days")
-    counts = (f"{_n(total['requests'], 'request')} in {_n(total['files'], 'file')} over "
-              f"{_n(total['lanes'], 'lane')}, {_n(total['duplicates'], 'copy', 'copies')} "
-              f"counted once, {_n(total['excluded'], 'rollout')} left out as imported")
+    held = f"{_n(total['files'], 'file')} over {_n(total['lanes'], 'lane')}"
+    left_out = f"{_n(total['excluded'], 'rollout')} left out as imported"
+    counted = _requests_counted(found.conn, left_s)
+    if counted is None:
+        counts = (f"{held}, {left_out}; its requests were not counted, since reading the "
+                  "index took too long this time")
+    else:
+        requests, copies = counted
+        counts = (f"{_n(requests, 'request')} in {held}, {_n(copies, 'copy', 'copies')} "
+                  f"counted once, {left_out}")
     if problems:
         return Row(MODULE, "index", "warn", "; ".join(problems) + f". {when}: {counts}",
                    _INDEX)
@@ -493,8 +562,10 @@ def points_row(found: IndexOpen, *, env: Mapping[str, str] | None = None) -> Row
             # The stored claims, not the `claimed` view, which numbers every request of
             # the index first. `+won` keeps SQLite on each file's primary key.
             requests = found.conn.execute(
-                "SELECT count(*) FROM files f CROSS JOIN requests r ON r.file_id = f.id "
-                "WHERE f.usage_account_id IS NOT NULL AND +r.won = 1").fetchone()[0]
+                "SELECT count(*) FROM (SELECT 1 "
+                "FROM files f CROSS JOIN requests r ON r.file_id = f.id "
+                "WHERE f.usage_account_id IS NOT NULL AND +r.won = 1 LIMIT ?)",
+                (ATTRIBUTED_MAX + 1,)).fetchone()[0]
         except sqlite3.Error as exc:
             return Row(MODULE, "points", "warn",
                        f"the account-attributed token evidence cannot be read: {exc}",
@@ -519,10 +590,11 @@ def points_row(found: IndexOpen, *, env: Mapping[str, str] | None = None) -> Row
         except (moxi.store.StoreError, sqlite3.Error, OSError) as exc:
             return Row(MODULE, "points", "warn",
                        f"the passive calibration evidence cannot be read: {exc}")
+    counted = f"over {ATTRIBUTED_MAX:,}" if requests > ATTRIBUTED_MAX else requests
     return Row(
         MODULE, "points", "ok",
         f"{complete} of {len(configured)} accounts have complete plans, {no_reader} "
-        f"{'has' if no_reader == 1 else 'have'} no usage reader; {requests} attributed "
+        f"{'has' if no_reader == 1 else 'have'} no usage reader; {counted} attributed "
         f"requests and {windows} attributed window readings (a window's rate collects "
         f"until {points.MIN_INTERVALS} complete intervals and {points.MIN_QUANTA:g} "
         "percentage points of movement)")
