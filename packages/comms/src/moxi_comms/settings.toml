@@ -238,6 +238,14 @@ read = "use"
 label = "Also told when the chat can't be woken"
 line = "Comms names, beside the queue notice owner."
 
+[connector.steer_words]
+type = "bool"
+default = true
+doc = "A message the connector's send carries the operator's own words in (its words input) goes into the recipient agent's running turn, between two of its tool calls, as --interrupt mail does. Off, it waits until that turn ends, as every other message from the chat does. Read at each send."
+read = "use"
+label = "Your words from the Claude app reach an agent while it works"
+line = "Between two tool calls. Off, they wait until its turn ends. What the app writes by itself always waits."
+
 [words.from]  # noqa: MX4 -- the names whose messages may carry the operator's words; memory's import.from is an export folder's path
 type = "list"
 default = []
