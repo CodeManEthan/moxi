@@ -138,14 +138,39 @@ export function setWindowItem(item: string | null): void {
 }
 
 /**
- * Whether `route` is Home, including an address that opens Home's box in one state
- * (`box/resume/<id>`, `box/name/<id>`, `box/project/<id>`). The launcher owns that
- * address and what the box does with it. The shell only has to treat the path as Home,
- * and does not import the launcher. One segment after the state, as the address is cut.
+ * The states of Home's box that take one segment after them: `box/<state>/<id>`. Sorted.
+ */
+const BOX_STATES: readonly string[] = [
+  "again",
+  "edit-helper",
+  "edit-preset",
+  "edit-seat",
+  "name",
+  "preset",
+  "project",
+  "resume",
+  "seat",
+];
+
+/**
+ * Whether `route` is Home, including an address that opens Home's box in one state:
+ * `box/<state>/<id>` for each state `BOX_STATES` lists (`resume`, `name`, `project`,
+ * `seat`, `preset`, `again`, `edit-seat`, `edit-preset`, `edit-helper`), and the empty
+ * sheets `box/new/project-preset`, `box/new/helper` and `box/new/helper/<id>`. The
+ * launcher owns these addresses and what the box does with them. The shell only has to
+ * treat the path as Home, and does not import the launcher. Any other path under `box`
+ * is not Home.
  */
 export function isHomeRoute(route: string): boolean {
   const bare = route.replace(/\/+$/, "");
-  return bare === "" || /^box\/(resume|name|project)\/[^/]+$/.test(bare);
+  if (bare === "") return true;
+  const parts = bare.split("/");
+  if (parts[0] !== "box" || parts.some((part) => part === "")) return false;
+  if (parts[1] === "new") {
+    if (parts.length === 3) return parts[2] === "project-preset" || parts[2] === "helper";
+    return parts.length === 4 && parts[2] === "helper";
+  }
+  return parts.length === 3 && BOX_STATES.includes(parts[1]);
 }
 
 /** Whether `route`, ui's own after `/m/ui/`, is the Modules page's: `modules` or a route

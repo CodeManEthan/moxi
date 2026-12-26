@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- More addresses open Home: `/m/ui/box/<state>/<id>` for the states `seat`, `preset`,
+  `again`, `edit-seat`, `edit-preset` and `edit-helper`, and `/m/ui/box/new/project-preset`,
+  `/m/ui/box/new/helper` and `/m/ui/box/new/helper/<id>`, beside `resume`, `name` and
+  `project`. The shell names them Home and the launcher's box reads them; any other path
+  under `box` is still not Home.
 - `/m/ui/client.js` defines `<moxi-ui-toggle>`, an on/off switch: the element is the
   switch, with its state, its name from `label` and one tab stop; `disabled` and
   `tone="danger"` as the Settings page drew them; a click, or Space or Enter once a press,

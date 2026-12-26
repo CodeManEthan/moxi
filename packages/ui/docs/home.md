@@ -1,8 +1,10 @@
 # A module on Home
 
-Home is the shell's first page, at `/m/ui/`. `/m/ui/box/resume/<id>`,
-`/m/ui/box/name/<id>` and `/m/ui/box/project/<id>` open the same page, and the main piece
-reads which one. Home has one main spot and, under it, a list of
+Home is the shell's first page, at `/m/ui/`. `/m/ui/box/<state>/<id>` opens the same
+page, for the states `resume`, `name`, `project`, `seat`, `preset`, `again`, `edit-seat`,
+`edit-preset` and `edit-helper`, and so do `/m/ui/box/new/project-preset`,
+`/m/ui/box/new/helper` and `/m/ui/box/new/helper/<id>`; the main piece reads which one.
+Any other path under `box` is not Home. Home has one main spot and, under it, a list of
 rows: one line per module that has something to say right now. A module gets onto Home by
 announcing a component for it; the shell names no module.
 

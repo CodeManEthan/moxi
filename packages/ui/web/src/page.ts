@@ -1,7 +1,9 @@
 // <moxi-ui-page>: the shell's own panel. With `route` "" it is Home, drawn by
-// <moxi-ui-home>, and so is an address that opens Home's box (`box/resume/<id>`,
-// `box/name/<id>`, `box/project/<id>`): the shell names that path Home, and the box,
-// which is the launcher's, reads the address itself. With `route` "modules" or under it,
+// <moxi-ui-home>, and so is an address that opens Home's box (`box/<state>/<id>` for a
+// past session, a name, a project, a seat or project preset, an earlier launch to run
+// again or a preset's or helper's side sheet, and the empty sheets under `box/new`; see
+// `isHomeRoute`): the shell names that path Home, and the box, which is the launcher's,
+// reads the address itself. With `route` "modules" or under it,
 // it is the Modules page, drawn by <moxi-ui-modules>, which reads the rest of the address.
 // With `route` "settings" or under it, it is the Settings page, drawn by
 // <moxi-ui-settings>, where ui's Phone group pairs a phone; the phone gets one line

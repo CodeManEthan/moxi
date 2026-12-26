@@ -122,6 +122,24 @@ test("the page's name on every route, and none where the shell shows a message",
   assert.equal(name("/elsewhere"), null);
 });
 
+test("each address of Home's box is Home, with or without a slash at its end, and no other under box", () => {
+  const home = ["box/seat/planner", "box/preset/crew", "box/preset/crew:planner%3A2", "box/again/req-1",
+                "box/edit-seat/planner", "box/edit-preset/crew", "box/edit-helper/tidy",
+                "box/new/project-preset", "box/new/helper", "box/new/helper/tidy",
+                "box/resume/sess-1", "box/name/planner", "box/project/billing-export"];
+  for (const route of home) {
+    assert.equal(isHomeRoute(route), true, route);
+    assert.equal(isHomeRoute(`${route}/`), true, `${route}/`);
+  }
+  const refused = ["box/nope/x", "box/seat", "box/seat/a/b", "box/new/seat", "box/new/project-preset/x",
+                   "box", "box/new", "box/new/helper/a/b", "box//planner", "box/again", "box/edit-helper",
+                   "seat/planner", "box/new/helper//x"];
+  for (const route of refused) {
+    assert.equal(isHomeRoute(route), false, route);
+    assert.equal(isHomeRoute(`${route}/`), false, `${route}/`);
+  }
+});
+
 test("on the phone the top line names Home on a settings route, and every other page as the desk does", () => {
   const mods = [mod("ui", "Modules", "setup", 500), mod("alpha", "Alpha", "daily", 1)];
   const top = (path, gateway) => topName(gateway, where(path), mods);
