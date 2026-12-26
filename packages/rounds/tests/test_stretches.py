@@ -373,12 +373,12 @@ def test_a_skip_updates_the_reason_for_fixing_without_ending_the_stretch():
 
 
 def test_an_empty_set_while_a_render_finding_is_open_does_not_settle_the_wait():
-    bad = {**judged("fold-first"), "findings": [{"id": "L1", "state": "open"}]}
+    bad = {**judged("fold-first"), "findings": [{"id": "F1", "state": "open"}]}
     given = (*PASSED, bad, CLAIM, handed(), ran(), shot(0))
     assert replay(*given).now.part == TO_CHECK
     found = replay(*given, JOIN, DONE)
     assert [one.part for one in found.parts][-2:] == [TO_CHECK, MERGING]
-    marked = {"type": "finding.marked", "stage": None, "id": "B1.L1", "state": "fixed"}
+    marked = {"type": "finding.marked", "stage": None, "id": "B1.F1", "state": "fixed"}
     found = replay(*PASSED, bad, CLAIM, handed(), ran(), marked, shot(0))
     assert found.now.part == MERGING
 
