@@ -865,6 +865,41 @@ def test_a_subagent_s_request_shows_its_name_in_the_chat_and_beside_the_link(
 
 @pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
                     reason="turns is not installed")
+def test_a_waiting_request_stays_answerable_when_two_harnesses_share_its_session_id(full_shell, ui_contexts):
+    page = ui_contexts(full_shell).pages[0]
+    ask = sub_permission()
+    entries = [agent_entry(SUBAGENT, TITLE)]
+    turns = AgentRoutes(page, entries=entries, asks=[ask],
+                        items=[chat_item("permission", 20, kind="interaction", ask=ask)])
+    page.add_init_script(f"({_SEND_SESSIONS})(null)")
+    panel = open_session(page)
+    who = panel.locator("moxi-sessions-waiting p.who")
+    link = who.get_by_role("link", name=SESSION, exact=True)
+    expect(link).to_have_attribute("href", f"/m/sessions/claude/{SESSION}")
+    expect(who).to_have_text(f"{SESSION} · {TITLE}")
+    chat = panel.locator("moxi-sessions-chat")
+    expect(chat.get_by_role("article", name=f"Fetch · {TITLE}")).to_be_visible()
+
+    value = sessions_value(entries)
+    owner = value["sessions"][0]
+    other = {**owner, "key": "grok-live", "harness": "grok",
+             "facts": {**owner["facts"], "interactions": 0},
+             "agents": {"entries": [agent_entry(SUBAGENT, "Grok agent")], "complete": True}}
+    value["sessions"].insert(0, other)
+    page.evaluate("value => window.sendTurnsSessions(value)", value)
+
+    expect(link).to_have_count(0, timeout=5000)
+    expect(who).to_have_text(f"{SESSION} · {SUBAGENT}")
+    expect(chat.get_by_role("article", name=f"Fetch · {SUBAGENT}")).to_be_visible()
+    card = panel.locator("moxi-sessions-waiting").get_by_role("article", name="Fetch")
+    with page.expect_response("**/m/turns/api/answer"):
+        card.get_by_role("button", name="Allow once").click()
+    assert turns.posts == [("answer", {"session": SESSION, "interaction": ask["interaction"],
+                                       "option": "once"})]
+
+
+@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                    reason="turns is not installed")
 def test_a_request_from_a_subagent_s_own_session_is_named_from_the_row_that_holds_it(
         full_shell, ui_contexts):
     page = ui_contexts(full_shell).pages[0]

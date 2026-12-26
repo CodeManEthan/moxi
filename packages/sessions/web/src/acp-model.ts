@@ -1,3 +1,5 @@
+import { uniqueLiveById } from "./live.ts";
+
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type RecordLike = Record<string, unknown>;
 
@@ -214,16 +216,20 @@ export function agentName(agents: readonly AgentTitle[], agentId: string | null)
   return title !== null && title.trim() !== "" ? title : agentId;
 }
 
-/** The name of the subagent that opened a request in the waiting list: looked up in the
- * live row whose session id is the request's, else in the one live row whose agents hold
- * the subagent's id; with no such row, or more than one, its id. Null for the main agent. */
-export function requestAgentName(sessions: readonly LiveSession[], one: Interaction): string | null {
-  if (one.agent_id === null) return null;
+/** A waiting request links to its sole live session and takes its agent title from that
+ * row. Without any session match, a child can take its title from its sole roster holder. */
+export function requestOrigin(sessions: readonly LiveSession[], one: Interaction): {
+  session: LiveSession | null; agent: string | null;
+} {
   const agentId = one.agent_id;
-  const own = sessions.find((row) => row.session_id === one.session_id);
-  if (own !== undefined) return agentName(own.agents, agentId);
+  const matches = sessions.filter((row) => row.session_id === one.session_id);
+  const owner = uniqueLiveById(matches).get(one.session_id ?? "");
+  if (matches.length > 0 || agentId === null) {
+    const session = owner?.harness ? owner : null;
+    return { session, agent: agentName(session?.agents ?? [], agentId) };
+  }
   const holders = sessions.filter((row) => row.agents.some((agent) => agent.id === agentId));
-  return agentName(holders.length === 1 ? holders[0].agents : [], agentId);
+  return { session: null, agent: agentName(holders.length === 1 ? holders[0].agents : [], agentId) };
 }
 
 export function parseLiveSessions(value: unknown): LiveSession[] | null {
