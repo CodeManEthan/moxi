@@ -1,0 +1,202 @@
+"""The title in Home's launch box in a browser, through a real shell that starts the
+launcher's real page server: the name a press gives, shown with Options closed and equal
+to the name the launch takes; its popup, where the template's editor opens and a save
+changes the title; a name typed there, the launch's for that one launch and kept after a
+refused one; a title that follows the place, the model and, through a page clock, the time.
+
+The shell's clock is real, so a name holding the date is matched by the minutes about now.
+The shell runs the fake slots in slots' place and a fake `claude` first on its `PATH`, so a
+launch from Home starts no real session.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+from playwright.sync_api import expect
+
+import launcher_page_kit as kit
+
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
+              pytest.mark.skipif(not sys.platform.startswith("linux"),
+                                 reason="projects' picker is checked in a browser on Linux")]
+
+PREVIEW = "/m/launcher/api/preview"
+LAUNCH = "/m/launcher/api/launch"
+SAVE = "/m/ui/api/settings/set"
+UNSET = "/m/ui/api/settings/unset"
+NAME = re.compile(r"/m/launcher/api/name\?")
+
+
+@pytest.fixture(scope="module")
+def harness(tmp_path_factory):
+    return kit.Harness(tmp_path_factory.mktemp("fake-harness"))
+
+
+@pytest.fixture(scope="module")
+def on_path(harness):
+    with kit.first_on_path(harness.bin):
+        yield
+
+
+@pytest.fixture(scope="module")
+def module_fake(tmp_path_factory):
+    return kit.FakeSlots(tmp_path_factory.mktemp("fake-slots"))
+
+
+@pytest.fixture
+def shell(ui_shells, module_fake, on_path):
+    """A shell with the project `proj-a` among the places."""
+    module_fake.script(placed=2, slots=kit.free(2, 3))
+    with kit.for_the_test(ui_shells(**module_fake.options())) as shell:
+        root = Path(shell.env["HOME"]) / "work" / "proj-a"
+        root.mkdir(parents=True, exist_ok=True)
+        done = shell.moxi("projects", "add", "proj-a", "--root", str(root))
+        assert done.returncode == 0, done.stdout + done.stderr
+        kit.place(shell, "place-project", cwd=str(root), project_key="proj-a",
+                  at="2001-01-01T09:00:00.000000Z")
+        yield shell
+
+
+@pytest.fixture
+def fake(module_fake):
+    module_fake.script(placed=2, slots=kit.free(2, 3))
+    return module_fake
+
+
+@pytest.fixture(name="work_dir")
+def work_dir_fixture(shell):
+    return kit.fresh_place(shell)
+
+
+@pytest.fixture
+def page(request, shell, fake, work_dir, ui_contexts):
+    return kit.context_for(request, shell, ui_contexts).pages[0]
+
+
+@pytest.fixture
+def unsaved(shell):
+    """Both template settings back at their shipped values after the test."""
+    yield
+    for key in ("name.template", "name.templates"):
+        status, answer = kit.session(shell).post(UNSET, {"module": "launcher", "key": key})
+        assert status == 200, (status, answer)
+
+
+def title(piece):
+    return piece.get_by_role("button", name=re.compile(r"^Title: "))
+
+
+def popup(piece):
+    return piece.locator('[data-menu="title"]')
+
+
+def save_template(shell, template: str) -> None:
+    status, answer = kit.session(shell).post(SAVE, {"module": "launcher", "key": "name.template", "value": template})
+    assert status == 200, (status, answer)
+
+
+def launch(page, piece, brief: str) -> dict:
+    """A headless launch of `brief`, followed until it starts; returns the previewed body."""
+    piece.locator(".more").click()
+    piece.locator('[data-menu="run"] button[data-run="Headless"]').click()
+    piece.locator("textarea").fill(brief)
+    expect(piece.locator(".go")).to_be_enabled()
+    with page.expect_request(lambda request: request.url.endswith(PREVIEW)) as sent:
+        piece.locator(".go").click()
+    expect(piece.locator('.said [data-line="started"]')).to_be_visible()
+    return json.loads(sent.value.post_data)
+
+
+def test_the_title_is_the_name_a_press_gives_and_its_popup_holds_the_editor(page, shell, work_dir, unsaved, ui_times):
+    stamps = kit.name_stamps(ui_times)
+    piece = kit.open_home(page)
+    # Shown with Options closed, first in the box.
+    face = title(piece)
+    expect(face).to_have_accessible_name(re.compile(rf"^Title: {stamps}-{work_dir.name}$"))
+    expect(face).to_have_attribute("aria-expanded", "false")
+    expect(piece.locator(".box > [data-title] > .k")).to_have_text("Title")
+    kit.assert_colour(piece.locator(".box > [data-title] > .k"), "text-dim")
+    expect(piece.get_by_role("complementary", name="Options")).to_have_count(0)
+    shown = face.inner_text().removesuffix("▾")
+    launch(page, piece, "a launch named as its title says")
+    assert kit.newest_launch(shell).values["name"] == shown
+    ui_times.check(piece)
+    # A press opens the editor in a popup under the title.
+    face.click()
+    expect(face).to_have_attribute("aria-expanded", "true")
+    found = popup(piece)
+    expect(found.get_by_role("textbox", name="This launch")).to_have_attribute(
+        "placeholder", re.compile(rf"^{stamps}-{work_dir.name}$"))
+    expect(found.locator("[data-editor] .tok")).to_have_text(["date", "time", "project", "agent"])
+    # Escape closes it and gives the focus back to the title.
+    page.keyboard.press("Escape")
+    expect(found).to_have_count(0)
+    expect(face).to_be_focused()
+    # A saved template changes the title.
+    face.click()
+    found.get_by_role("textbox", name="The template as written").fill("<project>-kept")
+    with page.expect_request(lambda request: request.url.endswith(SAVE)):
+        found.get_by_role("button", name="Save template").click()
+    expect(found).to_have_count(0)
+    expect(title(piece)).to_have_accessible_name(f"Title: {work_dir.name}-kept")
+    # A second press on the title closes the popup.
+    title(piece).click()
+    expect(popup(piece).locator("[data-editor]")).to_be_visible()
+    title(piece).click()
+    expect(popup(piece)).to_have_count(0)
+
+
+def test_a_name_typed_in_the_title_is_for_one_launch_and_kept_after_a_refused_one(page, shell, work_dir, unsaved):
+    save_template(shell, "<project>-tpl")
+    piece = kit.open_home(page)
+    expect(title(piece)).to_have_accessible_name(f"Title: {work_dir.name}-tpl")
+    title(piece).click()
+    popup(piece).get_by_role("textbox", name="This launch").fill("orders-skeleton")
+    expect(title(piece)).to_have_accessible_name("Title: orders-skeleton")
+    expect(piece.locator("[data-title] [data-for]")).to_have_text("for this launch")
+    kit.assert_colour(piece.locator("[data-title] [data-for]"), "text-dim")
+    page.keyboard.press("Escape")
+    # A refused launch keeps it.
+    page.route(re.compile(re.escape(LAUNCH) + "$"), lambda route: route.fulfill(
+        status=409, content_type="application/json",
+        body=json.dumps({"refused": [{"code": "held", "problem": "Held for the test", "hint": ""}]})))
+    piece.locator(".more").click()
+    piece.locator('[data-menu="run"] button[data-run="Headless"]').click()
+    piece.locator("textarea").fill("refused, so the name stays")
+    with page.expect_response(lambda answer: answer.url.endswith(LAUNCH)):
+        piece.locator(".go").click()
+    expect(piece.locator(".go")).to_be_enabled()
+    expect(title(piece)).to_have_accessible_name("Title: orders-skeleton")
+    page.unroute(re.compile(re.escape(LAUNCH) + "$"))
+    # The launch takes it, and the next one has the template's again.
+    body = launch(page, piece, "named as typed")
+    assert body["values"]["name"] == "orders-skeleton", body
+    assert kit.newest_launch(shell).values["name"] == "orders-skeleton"
+    expect(title(piece)).to_have_accessible_name(f"Title: {work_dir.name}-tpl")
+    expect(piece.locator("[data-title] [data-for]")).to_have_count(0)
+    body = launch(page, piece, "named by the template")
+    assert "name" not in body["values"], body
+    assert kit.newest_launch(shell).values["name"] == f"{work_dir.name}-tpl"
+
+
+def test_the_title_follows_the_place_the_model_and_the_clock(page, shell, work_dir, unsaved):
+    save_template(shell, "<project>-<model>-<time>")
+    page.clock.install()
+    piece = kit.open_home(page)
+    expect(title(piece)).to_have_accessible_name(re.compile(rf"^Title: {work_dir.name}-"))
+    piece.locator(".where .face").click()
+    piece.locator('[data-menu="where"] [data-tab="project"]').click()
+    piece.locator('[data-menu="where"] .prow[data-place="key:proj-a"]').click()
+    expect(title(piece)).to_have_accessible_name(re.compile(r"^Title: proj-a-"))
+    piece.locator(".chip").click()
+    piece.locator('[data-menu="chip"] [data-list="model"] .row', has_text=re.compile(r"^\W*opus$")).click()
+    page.keyboard.press("Escape")
+    expect(title(piece)).to_have_accessible_name(re.compile(r"^Title: proj-a-opus-\d{4}$"))
+    # The name is read again each minute, with no waiting.
+    with page.expect_request(NAME):
+        page.clock.fast_forward("01:01")

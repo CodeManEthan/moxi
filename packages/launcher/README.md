@@ -4993,6 +4993,16 @@ the theme's warning colour wherever it shows, and picked by hand it is set only 
 name, with an editor for its template that saves `name.template` or `name.templates`
 through the shell's own settings, where a locked key is refused.
 
+The box's first line is its title: `Title`, then the name the session gets if you press now,
+as its template renders it for the place, the seat, the model and the comms name, or the
+name a preset or your defaults set. A template with a date or a time is rendered again each
+minute while the page is shown. Pressing the title opens a popup: `This launch`, where a name
+you type counts for this one launch (the title then says `for this launch`), then the same
+template editor the panel has. Once that launch starts, or its command is copied, the box has
+the template's name again; a launch that fails or is refused keeps what you typed. Emptying
+the field saves no template. The title is not drawn while the box resumes a past session or
+`Cloud` is picked, since neither sends a name.
+
 Rows the form leaves at their shipped defaults are filled from the last launch of the
 seat, else the project, else the folder on the line; `From last launch` on the line
 names them, each with `Clear`. The comms identity filled is the one the newest launch

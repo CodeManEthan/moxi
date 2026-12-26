@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Home's launch box shows the session's title as its first line, the name a press now
+  gives, read with Options closed and again each minute for a template with a date or a
+  time. A press on it opens the template's editor there, under a `This launch` field. A
+  name typed for a launch now counts for that launch alone: once it starts, or its command
+  is copied, the box has the template's name again. The box's height is now a minimum.
 - More names nothing called are gone from the Python modules:
   `catalog.PASSTHROUGH_CLASSES` and `native_windows`, `store.set_run_job` and
   `entries_log`, and `fork_base_for` of a rotation entry, whose `fork_bases_for` gives

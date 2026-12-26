@@ -247,13 +247,23 @@
 // under five seconds old and the default is the same, else reads it again, and does nothing
 // for a launch that can't run again. It leaves the box, the panel and the fill as they are.
 //
-// Seat > Name & notes > Session name, while the panel is open, shows the name `/api/name`
-// renders for the seat, the place, the model and the comms name the piece holds, read again
-// whenever one of them changes, with a dim sentence naming its template. A name typed over it
-// is a changed row; `Use the template` lets go of it. Its caret opens the template's editor,
-// each edit rendered unsaved by `/api/name`; `Save template` writes through the shell's own
-// settings route, never the launcher's, so a key the shell was started with locked is refused
-// in the shell's words, and the name is read again after a save.
+// The title, the first line in the box (`title.ts`), shows the name a press now gives: the
+// one `/api/name` renders for the seat, the place, the model and the comms name the piece
+// holds, read once the form is read and again whenever one of them changes, only the latest
+// answer kept; while its template holds a date or a time, again once a minute while the page
+// is shown, and when it is shown again. It is not drawn while the box is on a past session or
+// Cloud is picked, since neither sends a name. Its button opens a popup under it: `This
+// launch`, a field for a name typed for this launch alone, then the template's editor. Escape
+// closes it and gives the focus back to the title. A typed name is a changed row, shown on the
+// title with `for this launch`; once a launch with it starts, or its command is copied, it is
+// let go of unless it was changed since the press, and a launch that fails or is refused keeps it.
+//
+// Seat > Name & notes > Session name in the panel shows the same name, with a dim sentence
+// naming its template. A name typed over it is the same changed row; `Use the template` lets go
+// of it. Its caret opens the same editor, drawn once: in the title's popup while that is open,
+// else here. Each edit is rendered unsaved by `/api/name`; `Save template` writes through the
+// shell's own settings route, never the launcher's, so a key the shell was started with locked is
+// refused in the shell's words, and the name is read again after a save.
 //
 // A dim `+` at the left of the chip opens a menu drawn like the chip's. `Brief from a file`
 // opens a field for a path: while one is set the box is off, a dim line under the box names
@@ -718,13 +728,16 @@ import {
   dateFormat,
   dateSample,
   draftOf,
+  followsClock,
   keepShown,
   nameNote,
   nameQuery,
   parseName,
   saveBody,
   saveSaid,
+  titleFace,
   tokens,
+  typedName,
   withDate,
   withPiece,
   withoutPiece,
@@ -738,6 +751,12 @@ import type {
   Piece,
   // keep-sorted end
 } from "./name-model.ts";
+import {
+  // keep-sorted start
+  TITLE_STYLES,
+  titleLine,
+  // keep-sorted end
+} from "./title.ts";
 import {
   // keep-sorted start
   PREVIEW_STYLES,
@@ -895,6 +914,8 @@ interface Card {
 }
 /** The least room an open menu leaves between itself and each edge of the page. */
 const MENU_EDGE_PX = 16;
+/** How often the title's name is read again while its template follows the clock. */
+const CLOCK_MS = 60_000;
 
 const STYLES = css`
   :host { display: block; position: relative; min-width: 0; color: var(--moxi-text); font-family: var(--moxi-font-sans); }
@@ -1018,9 +1039,9 @@ const STYLES = css`
   .hd { padding: 0 10px 0 34px; color: var(--moxi-text-dim); font-size: 13px; line-height: 24px; }
   .model .row { grid-template-columns: 20px 1fr; padding: 6px 10px 6px 14px; }
   .model .find { margin-top: 4px; border-top: 1px solid var(--moxi-border); border-bottom: 0; }
-  .box { display: flex; flex-direction: column; justify-content: space-between; height: 150px;
+  .box { display: flex; flex-direction: column; justify-content: space-between; min-height: 150px;
          padding: 16px 16px 12px; border: 1px solid var(--moxi-border); border-radius: 12px; }
-  textarea { flex: 1 1 auto; width: 100%; min-height: 0; margin: 0 0 8px; padding: 0; border: 0; outline: 0;
+  textarea { flex: 1 1 auto; width: 100%; min-height: 80px; margin: 0 0 8px; padding: 0; border: 0; outline: 0;
              resize: none; background: none; color: var(--moxi-text); font: inherit; font-size: 16px;
              line-height: 1.5; }
   textarea::placeholder { color: var(--moxi-text-dim); opacity: 1; }
@@ -1322,7 +1343,7 @@ interface Shown {
 }
 
 export class LauncherPrompt extends LitElement {
-  static styles = [STYLES, PREVIEW_STYLES];
+  static styles = [STYLES, TITLE_STYLES, PREVIEW_STYLES];
 
   static properties = {
     brief: { state: true },
@@ -1357,6 +1378,7 @@ export class LauncherPrompt extends LitElement {
     named: { state: true },
     signins: { state: true },
     draft: { state: true },
+    titleOpen: { state: true },
     nameSaid: { state: true },
     saving: { state: true },
     briefFile: { state: true },
@@ -1451,6 +1473,8 @@ export class LauncherPrompt extends LitElement {
   signins: Record<string, string> = {};
   /** The template being edited in the name's editor; null while it is closed. */
   draft: Draft | null = null;
+  /** The title's popup is open, and the name's editor with it is drawn there, not in the panel. */
+  titleOpen = false;
   /** Why the last save of a template did not write, in the shell's words; "" for none. */
   nameSaid = "";
   /** A template is being saved. */
@@ -1553,6 +1577,10 @@ export class LauncherPrompt extends LitElement {
   #sent: string | null = "";
   /** The values that can do harm turned on when the button was pressed, by row. */
   #sentOn: Record<string, string> = {};
+  /** The name typed for the launch the button was pressed for, by row; empty for none. */
+  #sentName: Record<string, string> = {};
+  /** Reads the name again each minute while its template follows the clock and the page is shown. */
+  #clockTimer: ReturnType<typeof setInterval> | undefined;
   #followTimer: ReturnType<typeof setInterval> | undefined;
   #followSince = 0;
   #stops: (() => void)[] = [];
@@ -1609,26 +1637,34 @@ export class LauncherPrompt extends LitElement {
   #childAsked = 0;
 
   #shown = (): void => {
+    // The name's clock stops while the page is hidden and reads the name again once it is shown.
+    this.#nameKey = null;
+    this.requestUpdate();
     if (document.visibilityState !== "visible") return;
     void this.#readTargets();
     this.#readUnread();
   };
 
-  /** Moves the open menu inside the page's edges, by `MENU_EDGE_PX`. */
+  /** Moves each open menu inside the page's edges, by `MENU_EDGE_PX`: the title's popup and
+   * a menu open inside it, outer first. */
   #clampMenu = (): void => {
-    const menu = this.renderRoot.querySelector<HTMLElement>(".anchor.open > .menu");
-    // A palette that fills a narrow page has no edge to keep.
-    if (menu === null || getComputedStyle(menu).position === "fixed") return;
-    menu.style.transform = "";
-    const box = menu.getBoundingClientRect();
-    let shift = Math.min(0, innerWidth - MENU_EDGE_PX - box.right);
-    if (box.left + shift < MENU_EDGE_PX) shift = MENU_EDGE_PX - box.left;
-    if (shift !== 0) menu.style.transform = `translateX(${shift}px)`;
+    for (const menu of this.renderRoot.querySelectorAll<HTMLElement>(".anchor.open > .menu")) {
+      // A palette that fills a narrow page has no edge to keep.
+      if (getComputedStyle(menu).position === "fixed") continue;
+      menu.style.transform = "";
+      const box = menu.getBoundingClientRect();
+      let shift = Math.min(0, innerWidth - MENU_EDGE_PX - box.right);
+      if (box.left + shift < MENU_EDGE_PX) shift = MENU_EDGE_PX - box.left;
+      if (shift !== 0) menu.style.transform = `translateX(${shift}px)`;
+    }
   };
 
   #outside = (event: Event): void => {
+    const path = event.composedPath();
     const open = this.renderRoot.querySelector(".anchor.open");
-    if (open !== null && !event.composedPath().includes(open)) this.menu = "";
+    if (open !== null && !path.includes(open)) this.menu = "";
+    const title = this.renderRoot.querySelector("[data-title] > .anchor");
+    if (this.titleOpen && title !== null && !path.includes(title)) this.#closeTitle(false);
   };
 
   connectedCallback(): void {
@@ -1680,6 +1716,7 @@ export class LauncherPrompt extends LitElement {
     this.#sheetNamesPath = null;
     this.#launchOnce = null;
     this.#nameKey = null;
+    this.#stopClock();
     this.#pressed += 1;
     this.#stopFollow();
     if (this.panel || this.sheet !== null || this.childSheet !== null) {
@@ -1719,7 +1756,7 @@ export class LauncherPrompt extends LitElement {
   }
 
   protected updated(changed: Map<string, unknown>): void {
-    if (this.menu !== "") this.#clampMenu();
+    if (this.menu !== "" || this.titleOpen) this.#clampMenu();
     this.#launchPicked();
     this.#holdName();
     const side = ["panel", "sheet", "childSheet"].some((name) => changed.has(name) && changed.get(name) !== undefined);
@@ -1728,14 +1765,15 @@ export class LauncherPrompt extends LitElement {
     if (this.#form !== null && this.fields.length > 0 && this.#identity !== this.#identityAsked) {
       void this.#readForm(this.harness);
     }
-    // The name follows what it is rendered for, while the panel that shows it is open.
-    if (this.panel && this.fields.length > 0) {
+    // The name follows what it is rendered for, while the title or the panel shows it.
+    if ((this.#titled || this.panel) && this.fields.length > 0) {
       const query = nameQuery(this.#nameContext, this.draft);
       if (query !== this.#nameKey) this.#readName(query);
     } else {
       this.#nameKey = null;
       this.#draftWaits = false;
     }
+    this.#keepClock();
     // The names line follows the project and the name the sheet holds now, saved or not.
     const namesAt = this.sheet !== null && this.#withProjects ? namesPath(this.sheet) : null;
     if (namesAt !== this.#sheetNamesPath) {
@@ -2454,7 +2492,8 @@ export class LauncherPrompt extends LitElement {
   }
 
   #keys(event: KeyboardEvent): void {
-    if (event.key !== "Escape" || (this.menu === "" && !this.panel && this.sheet === null && this.childSheet === null)) return;
+    if (event.key !== "Escape" || (this.menu === "" && !this.titleOpen && !this.panel && this.sheet === null
+                                   && this.childSheet === null)) return;
     event.stopPropagation();
     if (this.childSheet !== null) {
       this.#closeChildSheet();
@@ -2462,6 +2501,10 @@ export class LauncherPrompt extends LitElement {
     }
     if (this.sheet !== null) {
       this.#closeSheet();
+      return;
+    }
+    if (this.menu === "" && this.titleOpen) {
+      this.#closeTitle(true);
       return;
     }
     if (this.menu === "") {
@@ -2478,6 +2521,7 @@ export class LauncherPrompt extends LitElement {
       ${this.pick === null ? nothing : this.#where(this.pick)}
       <div class="box">
         ${this.#pastLine()}
+        ${this.#title()}
         <textarea aria-label="What should the agent do?" placeholder="What should the agent do?"
           .value=${this.brief} ?disabled=${this.briefFile !== ""}
           @input=${(event: Event) => this.#edit((event.target as HTMLTextAreaElement).value)}></textarea>
@@ -3098,6 +3142,7 @@ export class LauncherPrompt extends LitElement {
     this.#sentFile = this.briefFile === "" ? null : this.briefFile;
     this.#sent = this.#sentFile === null ? this.brief : null;
     this.#sentOn = {};
+    this.#sentName = {};
     this.#sentHandoff = null;
     this.menu = "";
     this.flight = PRESSED;
@@ -4080,10 +4125,15 @@ export class LauncherPrompt extends LitElement {
   }
 
   /** Opens the editor on the template the name is rendered from, kept for the project the answer
-   * names, else the line's; or closes it. Pressed before the name is read, it opens once the
-   * read answers, so the editor never starts from an empty template. */
+   * names, else the line's; or closes it, and the title's popup with it while it is drawn there.
+   * Pressed before the name is read, it opens once the read answers, so the editor never starts
+   * from an empty template. */
   #toggleEditor(): void {
     this.nameSaid = "";
+    if (this.titleOpen) {
+      this.#closeTitle(true);
+      return;
+    }
     if (this.draft !== null || this.#draftWaits) {
       this.draft = null;
       this.#draftWaits = false;
@@ -4127,6 +4177,99 @@ export class LauncherPrompt extends LitElement {
     this.draft = null;
     this.nameSaid = "";
     this.#nameKey = null;
+    if (this.titleOpen) this.#closeTitle(true);
+  }
+
+  // --- the title -------------------------------------------------------------------------------
+
+  /** Whether the title is drawn: on a launch of the box's own, since neither a past session's
+   * resume nor a cloud start sends a name, and on a form that has the name row once it is read. */
+  get #titled(): boolean {
+    if (this.#onPast || this.#cloud || this.unread !== "") return false;
+    return this.fields.length === 0 || this.fields.some((field) => field.name === NAME_ROW);
+  }
+
+  /** The name row's value now, typed here or set by a preset or the user's defaults; "" for none. */
+  get #typedNow(): string {
+    if (!this.fields.some((field) => field.name === NAME_ROW)) return "";
+    const value = valueNow(this.#nameField, this.#values);
+    return typeof value === "string" ? value : "";
+  }
+
+  /** The title line, first in the box, and its popup while it is open. */
+  #title() {
+    if (!this.#titled) return nothing;
+    const typed = this.#typedNow;
+    const named = this.named;
+    return titleLine({
+      face: titleFace(typed, Object.keys(typedName(this.options)).length > 0, named),
+      open: this.titleOpen,
+      typed,
+      placeholder: named?.name ?? "",
+      body: this.titleOpen ? this.#titleBody(typed, named) : nothing,
+      onToggle: () => this.#toggleTitle(),
+      onType: (value) => this.#typeName(this.#nameField, value),
+    });
+  }
+
+  /** What the title's popup holds under its field: the note, then the template's editor once
+   * the name is read. A read that failed has no editor, only why. */
+  #titleBody(typed: string, named: Named | null) {
+    const editor = this.draft !== null ? this.#editor(this.draft) : nothing;
+    if (typed !== "") return html`${this.#nameNote(typed, named)}${editor}`;
+    if (named !== null && named.failed !== "") return this.#nameNote(typed, named);
+    return editor;
+  }
+
+  /** Opens the title's popup with the editor in it, or closes both. */
+  #toggleTitle(): void {
+    if (this.titleOpen) {
+      this.#closeTitle(false);
+      return;
+    }
+    this.nameSaid = "";
+    this.titleOpen = true;
+    if (this.draft !== null || this.#draftWaits) return;
+    if (this.named === null) {
+      this.#draftWaits = true;
+      this.requestUpdate();
+    } else if (this.named.failed === "") {
+      this.draft = draftOf(this.named, this.#nameContext.project);
+    }
+  }
+
+  /** Closes the title's popup and the editor in it, unsaved; `focus` gives the focus back to
+   * the title. */
+  #closeTitle(focus: boolean): void {
+    this.titleOpen = false;
+    this.draft = null;
+    this.#draftWaits = false;
+    this.nameSaid = "";
+    if (this.menu === "name-add" || this.menu === "name-date") this.menu = "";
+    if (focus) {
+      void this.updateComplete.then(() => this.renderRoot.querySelector<HTMLElement>("[data-title] .tface")?.focus());
+    }
+  }
+
+  /** Reads the name again each minute while the title shows it, its template holds a date or
+   * a time, and the page is shown; no timer otherwise. */
+  #keepClock(): void {
+    const ticking = this.isConnected && this.#titled && document.visibilityState === "visible"
+      && this.named !== null && followsClock(this.named.template);
+    if (!ticking) {
+      this.#stopClock();
+      return;
+    }
+    if (this.#clockTimer !== undefined) return;
+    this.#clockTimer = setInterval(() => {
+      this.#nameKey = null;
+      this.requestUpdate();
+    }, CLOCK_MS);
+  }
+
+  #stopClock(): void {
+    clearInterval(this.#clockTimer);
+    this.#clockTimer = undefined;
   }
 
   /** The session name: the name the launch takes, typed over or from its template, its caret
@@ -4136,8 +4279,9 @@ export class LauncherPrompt extends LitElement {
     const value = valueNow(field, this.#values);
     const typed = typeof value === "string" ? value : "";
     const named = this.named;
-    const open = this.draft !== null;
-    const expanded = open || this.#draftWaits;
+    // One editor is drawn at a time: in the title's popup while it is open, else here.
+    const open = this.draft !== null && !this.titleOpen;
+    const expanded = open || (this.#draftWaits && !this.titleOpen);
     return html`<div class="prow" data-row=${row.name}>
       ${where === "" ? nothing : html`<div class="at"><span>${where}</span></div>`}
       <div class="lab" aria-hidden="true">${row.label}</div>
@@ -4324,6 +4468,7 @@ export class LauncherPrompt extends LitElement {
     this.#stopFollow();
     this.#sent = null;
     this.#sentOn = {};
+    this.#sentName = {};
     this.#sentFile = null;
     this.#sentHandoff = null;
     this.menu = "";
@@ -4492,6 +4637,7 @@ export class LauncherPrompt extends LitElement {
     this.#sent = this.#sentFile === null && !empty ? this.brief : null;
     this.#sentHandoff = this.handoff;
     this.#sentOn = turnedOn(this.fields as PanelField[], this.options);
+    this.#sentName = typedName(this.options);
     this.menu = "";
     this.flight = PRESSED;
     let said = shown;
@@ -4561,9 +4707,9 @@ export class LauncherPrompt extends LitElement {
   }
 
   /** Copies a terminal launch's command, or shows it to copy by hand. Either way the
-   * command is the launch: each value that can do harm it was built with is let go of, as
-   * a launch that started lets go of it, and so is a Clear of the handoff made for it, so
-   * the form's handoff shows again. */
+   * command is the launch: each value that can do harm it was built with, and a name typed
+   * for it, is let go of, as a launch that started lets go of it, and so is a Clear of the
+   * handoff made for it, so the form's handoff shows again. */
   async #copy(mine: number, command: string, notes: Line[]): Promise<void> {
     let done = true;
     try {
@@ -4573,8 +4719,9 @@ export class LauncherPrompt extends LitElement {
     }
     if (mine !== this.#pressed) return;
     this.flight = copied(command, done, notes);
-    this.options = afterLaunch(this.options, this.#sentOn);
+    this.options = afterLaunch(this.options, { ...this.#sentOn, ...this.#sentName });
     this.#sentOn = {};
+    this.#sentName = {};
     this.handoff = handoffAtCopy(this.handoff, this.#sentHandoff);
     this.#sentHandoff = null;
   }
@@ -4599,8 +4746,8 @@ export class LauncherPrompt extends LitElement {
   /** Takes the followed launch's or resume's next state. One that started empties the box,
    * unless its text was changed since the press, lets go of the brief file and of the handoff
    * set or cleared it was launched with, unless one was changed since, so the form's handoff
-   * shows again, and lets go of each value that can do harm it was launched with, unless its
-   * row was changed since the press. */
+   * shows again, and lets go of each value that can do harm it was launched with and of a name
+   * typed for it, unless its row was changed since the press. */
   #landed(next: Flight): void {
     if (next === this.flight) return;
     this.flight = next;
@@ -4615,8 +4762,9 @@ export class LauncherPrompt extends LitElement {
     this.#sentFile = null;
     this.handoff = handoffAtLaunch(this.handoff, this.#sentHandoff);
     this.#sentHandoff = null;
-    this.options = afterLaunch(this.options, this.#sentOn);
+    this.options = afterLaunch(this.options, { ...this.#sentOn, ...this.#sentName });
     this.#sentOn = {};
+    this.#sentName = {};
     void this.#readAgentNames();
   }
 
@@ -4775,6 +4923,7 @@ export class LauncherPrompt extends LitElement {
     this.#sent = this.#sentFile === null ? this.brief : null;
     this.#sentHandoff = this.handoff;
     this.#sentOn = turnedOn(this.fields as PanelField[], this.options);
+    this.#sentName = typedName(this.options);
     this.flight = PRESSED;
     const notes = notesOf(shown.preview);
     const sent = launched(
