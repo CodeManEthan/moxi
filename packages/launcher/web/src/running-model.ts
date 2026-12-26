@@ -15,13 +15,15 @@
 // a count per harness.
 //
 // Home may hand the row facts about sessions, by each session's claim
-// (`<harness>/<session id>`): a name typed in the harness, which wins over the launcher's
-// own, and whether the session is in a turn, `working` or `idle`, drawn as a mark on a
-// session with no state of the launcher's own and counted on the line.
+// (`<harness>/<session id>`): a name, and whether the session is in a turn, `working`
+// or `idle`. A saved title comes first, then the name typed in the harness, then the
+// launcher's own. The turn state marks a session with no state of the launcher's own
+// and contributes to the working count.
 //
 // Every string here goes into the page as text.
 
 import { addressOf, LIST_ADDRESS } from "./launch-address.ts";
+import { hasReportedLaunchName } from "./reported-launch-names.ts";
 
 /** Where a running launch runs. `folder` is its directory's last segment, never a path. */
 import type { Times } from "/m/ui/client.js";
@@ -76,6 +78,8 @@ export interface RunningEntry {
   harness_name: string;
   session_id: string | null;
   name: string;
+  /** Whether the launch log records a name for this launch. */
+  has_recorded_name: boolean;
   identity: string | null;
   /** The seat preset the launch was made from; null for none. */
   seat: string | null;
@@ -112,7 +116,7 @@ export type Case = "ordinary" | "covered" | "uncovered";
 
 /** What Home hands the row about one session, from other modules' facts. */
 export interface SessionFact {
-  /** A name typed for the session in its harness. */
+  /** A name typed for the session in its harness, else the launcher's own. */
   name?: string;
   mark?: "working" | "idle";
   /** The state's word. */
@@ -230,6 +234,7 @@ function parseEntry(value: unknown): RunningEntry | null {
     harness_name: text(value.harness_name) || harness,
     session_id: text(value.session_id),
     name: value.name,
+    has_recorded_name: value.has_recorded_name === true,
     identity: text(value.identity),
     seat: text(value.seat),
     where: { target: text(where.target) ?? "", slot: text(where.slot), project_key: text(where.project_key),
@@ -277,6 +282,11 @@ export function readHanded(value: unknown): Facts {
   return facts;
 }
 
+/** Whether the launcher has learned `entry`'s session, so that its claim names one. */
+export function knowsSession(entry: RunningEntry): boolean {
+  return entry.session_id !== null && entry.session_id !== "" && entry.harness !== "";
+}
+
 /**
  * The session a running launch names, as the contract spells a claim: `<harness>/<session
  * id>`, the harness as Moxi names it and the id the harness wrote. A launch whose session
@@ -284,15 +294,13 @@ export function readHanded(value: unknown): Facts {
  * module's claim.
  */
 export function claimOf(entry: RunningEntry): string {
-  return entry.session_id !== null && entry.session_id !== "" && entry.harness !== ""
-    ? `${entry.harness}/${entry.session_id}` : `request/${entry.request_id}`;
+  return knowsSession(entry) ? `${entry.harness}/${entry.session_id}` : `request/${entry.request_id}`;
 }
 
 /** The fact Home handed for `entry`'s session, by its claim; none for a launch whose
  * session the launcher hasn't learned. */
 export function factFor(entry: RunningEntry, facts: Facts): SessionFact | undefined {
-  if (entry.session_id === null || entry.session_id === "" || entry.harness === "") return undefined;
-  return facts[claimOf(entry)];
+  return knowsSession(entry) ? facts[claimOf(entry)] : undefined;
 }
 
 /** `at` as the time of day in the shown zone and clock; "" when it is no time. */
@@ -399,15 +407,24 @@ function isFolderAndTime(naming: Naming): boolean {
   return /^\d{2}:\d{2}$/.test(name.slice(folder.length + 1));
 }
 
-/** What a launch is called on Home: its comms identity; else its launch name without the
- * date and time it leads with; else, when that leaves nothing or the launch has no name of
- * its own, its folder and the time it started in the shown zone and clock
- * (`moxi · 04:13 PM`). */
-export function shownName(naming: Naming, times: Times): string {
+/** The name a launch has of its own: its comms identity; else its launch name without the
+ * date and time it leads with; "" when that leaves nothing or it was given no name. */
+export function ownName(naming: Naming): string {
   if (naming.identity) return naming.identity;
-  const named = isFolderAndTime(naming) ? "" : withoutStamp(naming.name);
+  return isFolderAndTime(naming) ? "" : withoutStamp(naming.name);
+}
+
+/** What a launch is called on Home: its `ownName`; else its folder and the time it started
+ * in the shown zone and clock (`moxi · 04:13 PM`). */
+export function shownName(naming: Naming, times: Times): string {
+  const named = ownName(naming);
   if (named !== "") return named;
   return [naming.folder, clock(naming.started_at, times)].filter(Boolean).join(" · ") || naming.name;
+}
+
+/** What names a running launch. */
+export function namingOf(entry: RunningEntry): Naming {
+  return { name: entry.name, identity: entry.identity, folder: entry.where.folder, started_at: entry.started_at };
 }
 
 /** The longest title a session is given on its row, in characters: the page server's
@@ -424,11 +441,12 @@ export function titledName(title: string | null, typed: string | undefined, nami
   return shownName(naming, times);
 }
 
-/** What a running session is called on its row (`titledName`), with the name typed for it
- * in its harness when a fact gives one. */
+/** What a running session is called on its row (`titledName`). A handed name counts
+ * as typed unless the launcher reported it for this claim, possibly for an earlier launch. */
 export function sessionName(entry: RunningEntry, times: Times, fact?: SessionFact): string {
-  return titledName(entry.title, fact?.name, { name: entry.name, identity: entry.identity,
-                    folder: entry.where.folder, started_at: entry.started_at }, times);
+  const name = fact?.name;
+  const typed = name !== undefined && !hasReportedLaunchName(claimOf(entry), name) ? name : undefined;
+  return titledName(entry.title, typed, namingOf(entry), times);
 }
 
 /** The last segment of a folder's path, either separator; "" for none. */
@@ -537,7 +555,7 @@ export function markOf(entry: RunningEntry, fact?: SessionFact): { mark: "workin
   return { mark: fact.mark, words: fact.words ?? fact.mark };
 }
 
-/** One session's row. At the desk: its name (`sessionName`, `handed`'s name first), its
+/** One session's row. At the desk: its name (`sessionName`), its
  * model and where it runs, the case's fact and lead (or, for a session `markOf` marks, the
  * mark's words, dim), the time of its latest message (else of its launch) and
  * that message, or `launched`. On the phone (`desk` false): its name, the fact cut short,

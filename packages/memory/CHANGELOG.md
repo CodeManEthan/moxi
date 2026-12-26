@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- memory no longer removes its index when `index.current`, the small file naming the index
+  in use, is lost: missing, cut off, or naming a file that is gone. It began an empty index
+  then, and the sessions whose transcripts are gone couldn't be read again. With one index
+  file there it goes on with that one and names it again. With more than one it stops,
+  removes nothing and names them, and you write the one to keep into the file.
+- Old sessions, those from before memory was set up on the machine, have a switch.
+  `moxi memory old-sessions disable` leaves them out from then on, whatever starts a read;
+  new sessions are still read. A read of old sessions that is running stops, as a rule
+  within seconds, and what was read stays searchable, through a rebuild too: one that can't
+  read the index in use, or finds that a newer memory wrote it, stops and leaves it as it is.
+  `moxi memory old-sessions enable` reads everything left out, in the background. The
+  switch is config `ingest.old_sessions`, on by default. While it is off, new turns in a
+  Codex fork of an old thread are missing, as are those of a fork whose first thread can't
+  be found.
+- An update starts no read of old sessions that you hadn't started: where none had begun,
+  it turns `ingest.old_sessions` off, and setup says so and names the command that turns it
+  on. Where one had begun it stays on.
+- Setup's question about the first full read says what a no does: it turns old sessions
+  off. Setup asks it only while old sessions are on, none have been read yet and your
+  config doesn't set the switch, so an update no longer asks again.
+- `moxi memory ingest` and `reindex` say from when on sessions are read while old sessions
+  are off. Before memory's setup has run nothing is read, and both say so and exit 1.
+- A read or rebuild that can't open the small file naming the index in use stops and
+  leaves the index as it is. It took that for no index and began an empty one in its place.
+  `ingest`, `reindex`, `import`, a search, `status` and `moxi doctor memory` name the file.
+- A transcript of more than 8 MiB whose read was cut off is read on at the next walk. It
+  counted as read to its end until it grew.
+
 - The maximum text size in an agent's start preview includes the separator even when
   its session list exceeds the estimate.
 

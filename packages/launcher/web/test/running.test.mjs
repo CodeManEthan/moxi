@@ -14,7 +14,8 @@ const TIMES = timesFor({ zone: "UTC", clock: "24-hour" });
 
 /** One entry as `/api/running` sends it, with nothing joined unless `more` says. */
 const entry = (request, more = {}) => ({
-  request_id: request, harness: "claude", session_id: SID, name: `${request}-name`, identity: null,
+  request_id: request, harness: "claude", session_id: SID, name: `${request}-name`,
+  has_recorded_name: false, identity: null, title: null,
   where: { target: "slot", slot: "3", project_key: "proj-a", folder: "proj-a" },
   started_at: "2026-03-01T10:00:00.000000Z", cache: null, waits: null, covered: false, activity: null,
   ...more,

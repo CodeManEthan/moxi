@@ -756,7 +756,9 @@ class _Log:
                 if size >= LOG_CAP:
                     self.close()
                     try:
-                        os.replace(self.path, self.path.with_name(self.path.name + ".1"))
+                        # On Windows a reader of the `.1` holds it open for one read;
+                        # `files.replace` waits that out rather than lose the output.
+                        files.replace(self.path, self.path.with_name(self.path.name + ".1"))
                     except OSError as exc:
                         _say(f"cannot roll {self.path}: {exc}")
                         return
