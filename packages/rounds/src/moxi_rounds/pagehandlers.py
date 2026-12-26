@@ -11,8 +11,8 @@ listing, with no git; works out what each session and lead works on (`work`,
 `session_work.work`) from each open round's work, kept beside its part, the workers of
 every round read and the queue of each queue repo with an open build, each read once
 (see The queues, below); works out from the same rounds' work what each started build and
-unfinished design is doing and where it stands (`doing`, `right_now.doing`); makes what of what waits the summary counts (`counted`,
-`listing.counted_rows`); and works out each project's usual building time (`usual`, by
+unfinished design is doing and where it stands (`doing`, `right_now.doing`); makes what
+of what waits the summary counts (`counted`, `listing.counted_rows`); and works out each project's usual building time (`usual`, by
 repo, `usual_time.usual`) from the span items of every round the listing gives, open,
 closed or dropped, so no log is folded for it, and a round whose log can't be read
 gives none. A repo with too few build times and an open build still with its builder

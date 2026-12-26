@@ -19,8 +19,8 @@ held job nor a held member of a merge queue, and each keeps its own words.
 or by its level, and under which pointer. It reads two folded logs, the round's and its
 project's, and no file. `of_project(register)` says the same of a project, and
 `listed(summary, project)` gives every parked stage of a round from the index, and
-`is_project_parked(project)` whether its project is, with no log read. A stage whose build finished (`finished`) waits for nothing: what lists parked
-stages leaves it out.
+`is_project_parked(project)` whether its project is, with no log read. A stage whose build
+finished (`finished`) waits for nothing: what lists parked stages leaves it out.
 
 The module `on_hold` gives the same names, under the module's older name.
 """

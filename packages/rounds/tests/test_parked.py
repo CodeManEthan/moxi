@@ -9,8 +9,8 @@ import re
 import design_kit
 import pytest
 
-from moxi_rounds import (commissioning, freezing, index, log, marking, notices, on_hold,
-                         opening, parked, ruling, state)
+from moxi_rounds import (commissioning, freezing, index, listing, log, marking, notices,
+                         on_hold, opening, parked, ruling, state)
 from moxi_rounds.cli import main
 
 ROUND = "proj-a/a-round"
@@ -139,6 +139,32 @@ def test_a_stages_own_mark_wins_over_its_projects_whichever_came_first(
     assert held(rounds, "B1") == expected
     assert held(rounds, "B2") == (("project", PROJECT_PTR) if project == "--park"
                                   else None)
+
+
+def test_a_project_is_parked_by_its_own_mark_alone_also_with_no_stage_to_cover(
+        rounds, tmp_path, capsys):
+    def said():
+        listed = {one.name: one.is_project_parked for one in listing.rounds().rounds}
+        for name, project, rounds_dir in (
+                (ROUND, "proj-a", rounds),
+                (OTHER, "proj-b", tmp_path / "notes-b" / "rounds")):
+            assert parked.is_project_parked(index.read(project, rounds_dir)) == listed[name]
+        return listed
+
+    assert said() == {ROUND: False, OTHER: False}
+    mark(ROUND, "B1", "--park")
+    mark(ROUND, "B2", "--park")
+    assert said() == {ROUND: False, OTHER: False}
+
+    mark("proj-a", "--park", record=PROJECT_PTR)
+    opened(LATER)
+    assert said() == {ROUND: True, LATER: True, OTHER: False}
+    # The round with no stage has nothing listed as parked, and no field says it.
+    [later] = [one for one in listing.rounds().rounds if one.name == LATER]
+    assert later.on_hold == () and "is_project_parked" not in later.data()
+
+    mark("proj-a", "--release", record=NEXT)
+    assert said() == {ROUND: False, LATER: False, OTHER: False}
 
 
 def test_a_release_of_the_project_ends_its_hold(rounds):

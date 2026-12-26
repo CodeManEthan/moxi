@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import types
 import weakref
 from collections import Counter
@@ -22,9 +23,9 @@ import pytest
 from page_kit import append, design, stage
 from test_switch_landing import core
 
-from moxi_rounds import (at_once, board, builds, decisions, findings, finish_actions,
-                         folders, freezing, gitreads, index, listing, log, needs, opening,
-                         stages, switches, timing)
+from moxi_rounds import (at_once, board, build_count, builds, decisions, findings,
+                         finish_actions, folders, freezing, gitreads, index, listing, log,
+                         needs, opening, right_now, stages, switches, timing)
 from moxi_rounds import state as states
 from moxi_rounds.errors import UnfencedTest
 
@@ -345,6 +346,33 @@ def test_the_board_is_the_one_the_walks_make_first_after_a_log_grew_and_at_a_git
     clock.now_s += ph.GIT_PASS_S
     both()
     assert kept.gathers == walked.gathers == 3
+
+
+def test_a_build_and_a_design_turn_quiet_with_no_new_event(rich, monkeypatch):
+    clock = Clock()
+    board_ = ph.Board(clock=clock)
+    first = _value(board_)["doing"]
+    assert {one["stage"] for one in first} >= {None, "B1", "B2"}
+    assert {one["place"] for one in first} == {right_now.RUNNING}
+    made: list[str] = []
+    real = ph._make
+    monkeypatch.setattr(ph, "_make", lambda name, *args, **kwargs: (
+        made.append(name), real(name, *args, **kwargs))[1])
+
+    def places_after(hours: float) -> set[str]:
+        at_s = time.time() + hours * 3600
+        monkeypatch.setattr(ph.log, "stamp", lambda *_args: stamp(at_s))
+        clock.now_s += ph.GIT_PASS_S
+        found = _value(board_)["doing"]
+        # Only the place moved: what each is doing, and since when, is as it was.
+        assert [{**one, "place": None} for one in found] == [
+            {**one, "place": None} for one in first]
+        return {one["place"] for one in found}
+
+    stamp = log.stamp
+    assert places_after(build_count.QUIET_HOURS - 1) == {right_now.RUNNING}
+    assert places_after(build_count.QUIET_HOURS) == {right_now.STUCK}
+    assert made == []
 
 
 # -- each read once a gather ---------------------------------------------------------------

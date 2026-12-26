@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `GET /api/rounds` says what each started build and each unfinished design of an open
+  round is doing (`doing`): one entry each, with its step (`to-build`, `building`,
+  `to-check`, `checking`, `to-fix`, `fixing` or `merging`) and since when, when something
+  last happened to it, whether its check or the merge queue sent it back, the operator's
+  questions that stop its step, and the one place it stands in (`running`, `parked`,
+  `ask` or `stuck`). The new module `stretches` works out from a round's log what a build
+  was doing at every moment from its commission to its end, and `right_now` the places.
+  The page looks the same.
 - A stage that waits on purpose is called parked in every view: `next` prints `parked:
   own mark, record PTR` (a stage's own mark is `own mark`, the project's stays
   `project's mark`), and the list, `show`, the self-start's line, the driver and the

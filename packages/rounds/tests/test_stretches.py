@@ -73,6 +73,12 @@ def now(*given, **more):
     return found(*given, **more).now.part
 
 
+def ended_by(record, *given):
+    """What the stretch is called that `record`, the one after `given`, ended."""
+    ended_at = log.stamp(START_S + (len(given) + 1) * HOUR_S)
+    return next(one.part for one in found(*given, record).parts if one.to_at == ended_at)
+
+
 BAD = report("fold-first")
 #: Handed in, run green and reported on: nothing is left but the merge.
 PASSED = (CLAIM, handed(), ran(), report(), shot(0))
@@ -234,40 +240,36 @@ NEXT = (JOIN, LANDED)
 def test_what_the_log_says_is_owed_names_the_wait_live_and_over(given, live, over):
     for owed in ((), (REPORT, PICTURES)):
         assert now(*given, owed=owed) == live
-    assert parts(*given, *NEXT)[-2:] == ([over, MERGING] if over != MERGING
-                                         else parts(*given)[-2:-1] + [MERGING])
+    assert parts(*given, *NEXT) == [*parts(*given)[:-1], *dict.fromkeys((over, MERGING))]
 
 
 #: Passed, claimed again, handed in and run green: whether anyone looks again is open.
 REWORKED = (*PASSED, CLAIM, handed("b"), ran("b"))
 
 
-@pytest.mark.parametrize(("given", "kind", "record"), [
-    (REWORKED, REPORT, READS),
-    (REWORKED, REPORT, report(head="b")),
-    (REWORKED, PICTURES, JUDGES),
-    (REWORKED, PICTURES, judged(head="b")),
-    (REWORKED, PICTURES, shot(0)),
+@pytest.mark.parametrize(("given", "kind", "record", "called"), [
+    (REWORKED, REPORT, READS, TO_CHECK),
+    (REWORKED, REPORT, report(head="b"), WAITED_AND_CHECKED),
+    (REWORKED, PICTURES, JUDGES, TO_CHECK),
+    (REWORKED, PICTURES, judged(head="b"), WAITED_AND_CHECKED),
+    (REWORKED, PICTURES, shot(0), TO_CHECK),
     # Pictures that were never taken.
-    ((CLAIM, handed(), ran(), report()), PICTURES, shot(0)),
-    ((CLAIM, handed(), ran(), report()), PICTURES, JUDGES),
+    ((CLAIM, handed(), ran(), report()), PICTURES, shot(0), TO_CHECK),
+    ((CLAIM, handed(), ran(), report()), PICTURES, JUDGES, TO_CHECK),
 ])
 def test_what_the_log_leaves_open_is_said_by_the_steps_live_and_by_the_end_after(
-        given, kind, record):
-    at = len(found(*given).parts)
+        given, kind, record, called):
     assert now(*given) == MERGING
     assert now(*given, owed=(kind,)) == TO_CHECK
-    ended = found(*given, record, *NEXT)
-    wait = next(one for one in ended.parts
-                if one.to_at == log.stamp(START_S + (len(given) + 1) * HOUR_S))
-    assert wait.part in (TO_CHECK, WAITED_AND_CHECKED)
+    assert ended_by(record, *given) == called
     # Anything else that ended it shows that nobody had to look again.
-    assert parts(*given, *NEXT)[at - 1:] in ([MERGING], [TO_CHECK, MERGING])
-    assert found(*given, *NEXT).parts[-1].part == MERGING
+    for other in (CLAIM, DROPPED, DONE):
+        assert ended_by(other, *given) == MERGING
+    assert found(*given, JOIN).parts == found(*given).parts
 
 
 def test_a_claim_in_a_role_of_the_round_s_own_shows_no_second_look_was_owed():
-    assert MERGING in parts(*REWORKED, OTHER, JOIN)[4:]
+    assert ended_by(OTHER, *REWORKED) == MERGING
 
 
 def test_a_set_that_failed_or_was_shot_at_the_base_says_nothing():
@@ -291,7 +293,8 @@ def test_a_step_the_flow_has_not_is_never_owed():
 def test_the_flow_gives_the_steps_and_the_roles():
     def of(steps, *more):
         opened = {"v": 1, "n": 0, "type": "round.opened", "at": log.stamp(START_S),
-                  "actor": "lead", "flow": "own", "steps": steps}
+                  "actor": "lead", "description": "a placeholder round",
+                  "flow": "own", "steps": steps}
         return state.fold([opened, *more])
 
     built = {"step": "build", "by": "coder"}
