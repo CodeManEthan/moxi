@@ -1745,11 +1745,11 @@ def newer_without_file(moment):
     ask_removal()
 
 
-def finds_the_lock_held(mode="--waiting"):
+def finds_the_lock_held(*args):
     """Whether a child in a process of its own finds the writer lock held."""
     child = subprocess.run([sys.executable, "-c",
                             "import sys\nfrom moxi_memory import ingest\n"
-                            f"sys.exit(ingest.main([{mode!r}]))"],
+                            f"sys.exit(ingest.main({list(args) or ['--waiting']!r}))"],
                            capture_output=True, text=True, timeout=60)
     return child.returncode == 0 and "another ingest is running" in child.stdout
 
@@ -1826,6 +1826,149 @@ def test_a_removal_asked_for_again_while_it_runs_loses_no_newer_session(moment_p
     follow.run("waiting")
     follow.run("walk")
     assert is_removed()
+
+
+class Children:
+    """The children that commands and each other start, run one after another by `run`
+    until none is left. One started while another runs finds the lock held."""
+
+    def __init__(self, monkeypatch):
+        self.left, self.reports, self.is_running = [], [], False
+        monkeypatch.setattr(start, "spawn", self.spawn)
+
+    def spawn(self, args):
+        if self.is_running:
+            assert finds_the_lock_held(*args)
+        else:
+            self.left.append(args)
+        return 4242
+
+    def run(self):
+        while self.left:
+            args = self.left.pop(0)
+            self.is_running = True
+            try:
+                with contextlib.suppress(old_sessions.IndexStays):
+                    self.reports.append(ingest.run(
+                        args[0].strip("-"), asked="--asked" in args,
+                        launcher=links.Link(links.NONE), then=self.left.append))
+            finally:
+                self.is_running = False
+
+    def run_meanwhile(self, step, monkeypatch):
+        """`run`, with `step` done once the first child has begun to read."""
+        real, todo = ingest.Ingest.walk, [step]
+
+        def begun(job, **kw):
+            if todo:
+                todo.pop()()
+            return real(job, **kw)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ingest.Ingest, "walk", begun)
+            self.run()
+
+
+REMOVE_NOW = ["old-sessions", "remove", "--yes"]
+REINDEXES = [["reindex"], ["reindex", "--relabel"]]
+
+
+@pytest.mark.parametrize("when", ["before it starts", "while it runs", "after a failed try"])
+@pytest.mark.parametrize("argv", REINDEXES, ids=" ".join)
+def test_reindex_typed_while_a_removal_is_to_be_done_is_that_removal(
+        argv, when, moment_past, monkeypatch, capsys):
+    """What it says holds once every child has run: old sessions go and newer ones stay."""
+    newer_without_file(moment_past)
+    forget_removal()
+    children, said = Children(monkeypatch), []
+
+    def reindex():
+        said.append(memory(capsys, *argv))
+
+    assert memory(capsys, *REMOVE_NOW)[0] == 0
+    if when == "while it runs":
+        children.run_meanwhile(reindex, monkeypatch)
+    else:
+        if when == "after a failed try":
+            with lock_held():
+                children.run()
+            assert removal() is not None and children.reports == []
+        reindex()
+        assert waiting() is None
+        children.run()
+    (code, out, _), = said
+    assert code == 0 and "goes, since you asked for that; newer sessions stay." in out
+    assert "queued behind" not in out
+    which = "does it, or, if that one can't, the next one does as soon as it ends"
+    assert (which in out) is (when == "while it runs")
+    assert is_removed() and children.reports[-1].mode == "walk"
+    done = [report.mode for report in children.reports if report.removed_old]
+    if "--relabel" not in argv:
+        assert done == ["rebuild"]
+    else:
+        assert done == (["rebuild", "relabel"] if when == "while it runs" else ["relabel"])
+
+
+@pytest.mark.parametrize("when", ["it waits", "its child comes late"])
+@pytest.mark.parametrize("argv", REINDEXES, ids=" ".join)
+def test_a_removal_typed_after_reindex_answers_it(argv, when, moment_past, monkeypatch,
+                                                  capsys):
+    """The rebuild asked for first doesn't run after the removal and drop a newer session,
+    also where the child that is to record it finds the removal at work."""
+    newer_without_file(moment_past)
+    forget_removal()
+    children = Children(monkeypatch)
+    if when == "it waits":
+        def both():
+            memory(capsys, *argv)
+            memory(capsys, *REMOVE_NOW)
+
+        children.left.append(["--walk"])
+        children.run_meanwhile(both, monkeypatch)
+    else:
+        memory(capsys, *argv)
+        late = children.left.pop()
+        memory(capsys, *REMOVE_NOW)
+        children.run_meanwhile(lambda: children.spawn(late), monkeypatch)
+    assert is_removed()
+    assert ("relabel" in [r.mode for r in children.reports]) is ("--relabel" in argv)
+
+
+@pytest.mark.parametrize("kind", ["rebuild", "relabel"])
+def test_a_rebuild_that_stops_leaves_its_request_to_a_removal_asked_for_meanwhile(
+        kind, moment_past, monkeypatch):
+    newer_without_file(moment_past)
+    forget_removal()
+    follow, real = Followed(), old_sessions.why_it_stays
+
+    def asked_meanwhile(*args):
+        ask_removal()
+        return real(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(old_sessions, "why_it_stays", asked_meanwhile)
+        with lock_held(), pytest.raises(old_sessions.IndexStays):
+            follow.run(kind)
+    assert waiting() is None and follow.started == [["--waiting"]]
+    report = follow.run("waiting")
+    assert report.removed_old and report.mode == kind and is_removed()
+
+
+def test_a_removal_that_stops_or_is_killed_still_derives_labels_again(moment_past,
+                                                                      monkeypatch):
+    newer_without_file(moment_past)
+    sc = state.connect()
+    state.ask(sc, "relabel")
+    sc.close()
+    with lock_held(), pytest.raises(old_sessions.IndexStays):
+        Followed().run("waiting")
+    assert waiting() is None and removal() is not None
+    with monkeypatch.context() as patch:
+        patch.setattr(ingest.Ingest, "walk", killed)
+        with pytest.raises(KeyboardInterrupt):
+            Followed().run("waiting")
+    report = Followed().run("waiting")
+    assert report.removed_old and report.mode == "relabel" and is_removed()
 
 
 @pytest.mark.parametrize("kind", state.KINDS)

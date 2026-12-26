@@ -405,18 +405,22 @@ def _weigh(args, out, prog: str) -> int:
     return codes.OK
 
 
-def _asked(what: str, go, out) -> None:
+def _asked(what: str, go, out, *, joins_removal: bool = False) -> None:
     """Start the child that asks for `what` (`go()`, which returns its process id), and
     say what can be known without touching the writer lock: a running rebuild it is
     queued behind, or else a line true whether the child runs it now or waits for the
     ingest holding the lock. The rebuild is looked for before the child starts, so a
-    rebuild the child itself starts is never taken for one it waits behind."""
+    rebuild the child itself starts is never taken for one it waits behind. With
+    `joins_removal` the rebuild that takes old sessions out does it, which the running one
+    may be."""
     running = searching.rebuilding()
     pid = go()
     print(f"asked for {what} in the background (process {pid})", file=out)
     if running is not None:
         at = f"at {show(running)}" if running else "a moment ago"
-        print(f"it is queued behind the rebuild that started {at}, and runs when that "  # noqa: MX7 -- at is clock.show
+        print(f"the rebuild that started {at} does it, or, if that one can't, the next one "  # noqa: MX7 -- at is clock.show
+              "does as soon as it ends" if joins_removal else
+              f"it is queued behind the rebuild that started {at}, and runs when that "  # noqa: MX7 -- at is clock.show
               "rebuild ends", file=out)
     else:
         print("it runs now, or, if an ingest holds memory's writer lock, as soon as that "
@@ -535,11 +539,12 @@ def _reindex(args, out, prog: str) -> int:
         before = _left_out_before()
         _check_pointer()
         is_lost = before is not None and _is_index_lost()
+        joins = before is not None and _join_removal(relabel=args.relabel)
     except _CantRead as exc:
         print(f"{prog} reindex: {exc}", file=sys.stderr)
         return codes.ERROR
     behind = _redact_behind()
-    goes = before is not None and not is_lost and _is_removal_asked()
+    goes = joins and not is_lost
     if before is not None:
         _say_off(before, out)
         print(("The index in use is damaged or holds no index, so what memory held from "
@@ -575,8 +580,30 @@ def _reindex(args, out, prog: str) -> int:
         print("--relabel derives each session's project label again where its folder "
               "still exists; a session whose folder is gone keeps its label.", file=out)
     _asked("a relabel" if args.relabel else "a rebuild",
-           lambda: start.start_rebuild(relabel=args.relabel), out)
+           start.start_waiting if joins else
+           lambda: start.start_rebuild(relabel=args.relabel), out, joins_removal=joins)
     return codes.OK
+
+
+def _join_removal(*, relabel: bool) -> bool:
+    """Let the removal of old sessions, where one is still to be done, be the rebuild asked
+    for now (`state.join_removal`). Returns whether it is. Raises `_CantRead` when the state
+    store can't tell."""
+    import sqlite3
+
+    from moxi.store import StoreError
+
+    from . import state
+
+    try:
+        sc = state.connect()
+        try:
+            return state.join_removal(sc, relabel=relabel)
+        finally:
+            sc.close()
+    except (OSError, StoreError, sqlite3.Error, state.Late) as exc:
+        raise _CantRead(f"nothing was started. Memory's state store can't be written: "
+                        f"{exc}") from None
 
 
 #: Who the config's history names when a command turns the switch for old sessions.

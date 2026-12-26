@@ -346,7 +346,9 @@ person is at a terminal it needs `--yes`.
 It builds a new index in the background from your newer sessions and switches to it. Until
 then a search still finds the old ones, and `moxi memory status` shows how far it is. If the
 work is cut off, it is done again after the next session ends. `enable` before it is done
-calls it off, and so does an import.
+calls it off, and so does an import. Until it is done, `moxi memory reindex` builds no index
+of its own, which would drop the newer sessions whose files are gone: this one answers it, and
+derives the labels again where you gave `--relabel`.
 
 - **A newer session stays,** also when its file is gone. A session that crosses the date
   keeps its lines from the date on.
