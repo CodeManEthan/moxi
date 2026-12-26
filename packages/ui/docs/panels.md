@@ -90,8 +90,8 @@ beside `place: "block"`. It may give an `order`, 0 to 999, lower first (500 when
 none), and an `icon`, one of `<moxi-ui-icon>`'s names, for its heading and its strip item;
 any other name reads as none.
 A block with `panel` takes no `home_as` and no required attribute; one that breaks this
-is refused, with the reason on the Modules page. The shell places each panel block once,
-while its module is installed.
+is refused, with the reason on the Modules page. The shell places each panel block once
+per visit to Home. It removes the block when you leave Home or the module goes.
 
 A left section draws its rows in its own shadow root, under the heading the shell draws.
 It sends `moxi-panel-section` with `{count, needs}` for its strip item: the count shows on

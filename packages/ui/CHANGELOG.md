@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Side panel blocks load when you open Home and disconnect when you leave it.
 - Home's side panels stay off other modules' pages, giving those pages their full width.
 - On Home's desk layout the column narrows to the room beside a main piece's side panel, so
   the panel covers none of it, and on the phone a `log` section's component is a row.
