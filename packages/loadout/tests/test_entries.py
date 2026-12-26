@@ -657,6 +657,65 @@ def test_a_hook_that_changes_or_moves_up_is_no_longer_trusted(lo):
     assert "loadout can't tell whether you have (" in reason
 
 
+def with_own_hooks(*commands: str) -> Path:
+    """Codex's `hooks.json`, with hooks of the person's own below loadout's."""
+    path = harness.home("codex") / "hooks.json"
+    held = json.loads(path.read_text(encoding="utf-8"))
+    held["hooks"]["PreToolUse"] += [{"hooks": [{"type": "command", "command": command}]}
+                                    for command in commands]
+    path.write_text(json.dumps(held), encoding="utf-8")
+    return path
+
+
+def moved(outcome) -> list[str]:
+    return [line for line in outcome.lines if "moved up" in line]
+
+
+def test_taking_a_hook_out_says_how_many_others_lose_their_trust(lo):
+    pytest.importorskip("moxi_turns")
+    write(lo, '[user]\nhooks = ["a", "b"]\n' + mcp_hook("a") + mcp_hook("b", "false"))
+    assert moved(install.install()) == []
+    path = with_own_hooks("one", "two", "three")
+    trust(*(("PreToolUse", n) for n in range(4)))   # not the last one, which nobody trusted
+    assert moved(install.install()) == []
+    write(lo, '[user]\nhooks = ["b"]\n' + mcp_hook("b", "false"))
+    assert moved(install.install(dry_run=True)) == []
+    assert moved(install.install()) == [
+        f"2 hooks in {path} that aren't loadout's moved up as loadout's went, and codex keeps "
+        "trust by a hook's place: it skips them until you trust them there again (start codex "
+        "in a terminal, type /hooks)"]
+    assert moved(install.install()) == []
+
+
+def test_a_hook_taken_out_below_the_others_moves_none(lo):
+    pytest.importorskip("moxi_turns")
+    path = harness.home("codex") / "hooks.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"hooks": {"PreToolUse": []}}')
+    with_own_hooks("one")
+    write(lo, '[user]\nhooks = ["a"]\n' + mcp_hook("a"))
+    install.install()
+    trust(("PreToolUse", 0), ("PreToolUse", 1))
+    write(lo, "[user]\n")
+    assert moved(install.install()) == []
+    assert len(json.loads(path.read_text())["hooks"]["PreToolUse"]) == 1
+
+
+def test_without_turns_a_hook_taken_out_says_what_may_have_lost_its_trust(lo, monkeypatch):
+    from moxi import modules
+
+    write(lo, '[user]\nhooks = ["a"]\n' + mcp_hook("a"))
+    install.install()
+    with_own_hooks("one")
+    load = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, *a, **k: SimpleNamespace(
+        ok=False, api=None) if name == "turns" else load(name, *a, **k))
+    write(lo, "[user]\n")
+    line, = moved(install.install())
+    assert line.startswith("1 hook in ") and "that isn't loadout's moved up" in line
+    assert "it skips it, if you had trusted it, until you trust it there again" in line
+
+
 @pytest.mark.parametrize("found, needs", [
     (SimpleNamespace(ok=False, api=None), "without Moxi's turns module"),
     (SimpleNamespace(ok=True, api=SimpleNamespace()),

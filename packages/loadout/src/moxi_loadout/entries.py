@@ -75,7 +75,8 @@ written once (`moxi_loadout.harness.write`).
 
 Codex skips a hook the person hasn't trusted there, and keeps that trust by the hook's
 place in `hooks.json`. The hook's row says so (`_mark_hooks`), from what turns reads in
-Codex's files; loadout writes no trust.
+Codex's files. Taking a hook out moves those below it up, so the run that does it says how
+many that aren't loadout's lose their trust (`_moved_line`). loadout writes no trust.
 """
 
 from __future__ import annotations
@@ -1365,26 +1366,73 @@ _TRUST_UNKNOWN = ("{0} skips it until you trust it (start {0} in a terminal, typ
 def _untrusted(e: Entry, index: int) -> tuple[str, bool]:
     """Why `e.harness` skips the hook `e`, group number `index` of its event, and whether
     the person can mend that; `("", False)` when it is trusted. Where loadout can't tell,
-    nothing they do there would clear the row, so it isn't theirs to mend. The rule is
-    turns', an optional dependency loaded only here. Nothing is started for it, and what
-    can't be read is said and never raised."""
+    nothing they do there would clear the row, so it isn't theirs to mend."""
+    state, unknown = _trust_state(e.file, e.key[0], index)
+    if state == "trusted":
+        return "", False
+    if said := _UNTRUSTED.get(state):
+        return said.format(e.harness), True
+    return _TRUST_UNKNOWN.format(e.harness, unknown), False
+
+
+def _trust_state(file: str, event: str, index: int, handler: int = 0) -> tuple[str, str]:
+    """What turns says of one hook of `file` (`moxi_turns.codex_hook_trust`), and `""`; or
+    `""` and why nothing can be said, as `_TRUST_UNKNOWN` ends. The rule is turns', an
+    optional dependency loaded only here. Nothing is started for it, and what can't be read
+    is said and never raised."""
     from moxi import modules
 
     found = modules.load("turns")
     ask = getattr(found.api, "codex_hook_trust", None) if found.ok else None
     if ask is None:
-        needs = "a newer version of Moxi's turns module" if found.ok else \
-            "Moxi's turns module"
-        return _TRUST_UNKNOWN.format(e.harness, f" without {needs}"), False
+        return "", " without " + ("a newer version of Moxi's turns module" if found.ok
+                                  else "Moxi's turns module")
     try:
-        state = ask(e.file, e.key[0], index)
+        return ask(file, event, index, handler), ""
     except (LookupError, OSError, RuntimeError, TypeError, ValueError) as exc:
-        return _TRUST_UNKNOWN.format(e.harness, f" ({exc})"), False
-    if state == "trusted":
-        return "", False
-    said = _UNTRUSTED.get(state)
-    return (said.format(e.harness), True) if said else \
-        (_TRUST_UNKNOWN.format(e.harness, ""), False)
+        return "", f" ({exc})"
+
+
+def _others(run: Run, doc, file: str) -> list[tuple[str, int, dict, list[str]]]:
+    """The hook groups in `doc` that aren't loadout's: each one's event, place and value,
+    and what `_trust_state` says of each of its hooks as `file` stands."""
+    ours = [a.entry.value for a in run.actions
+            if a.entry is not None and (a.entry.kind, a.entry.file) == ("hook", file)]
+    ours += [a.record.get("written") for a in run.actions if a.record is not None
+             and (a.record.get("kind"), a.record.get("file")) == ("hook", file)]
+    if not ours:
+        return []
+    hooks = doc.data.get("hooks") if isinstance(doc.data, dict) else None
+    return [(event, at, group, [_trust_state(file, event, at, n)[0]
+                                for n in range(len(group["hooks"]))])
+            for event in (hooks if isinstance(hooks, dict) else ())
+            for at, group in enumerate(_groups(doc, [event]))
+            if group not in ours and isinstance(group, dict)
+            and isinstance(group.get("hooks"), list)]
+
+
+def _moved_line(harness: str, doc, file: str, others: list) -> str:
+    """How many hooks of `others` (`_others`, before `file` was written) stand in another
+    place now and lost their trust by it; empty for none. Where trust can't be told, how
+    many moved."""
+    lost = maybe = 0
+    for event, was, group, states in others:
+        at = next((i for i, g in enumerate(_groups(doc, [event])) if g is group), was)
+        for n, state in enumerate(states if at != was else ()):
+            if not state:
+                maybe += 1
+            elif state == "trusted" and _trust_state(file, event, at, n)[0] != state:
+                lost += 1
+    count = lost or maybe
+    if not count:
+        return ""
+    one = count == 1
+    them = ("it" if one else "them") if lost else \
+        "it, if you had trusted it," if one else "any of them you had trusted"
+    return (f"{count} hook{'' if one else 's'} in {file} that {'is' if one else 'are'}n't "
+            f"loadout's moved up as loadout's went, and {harness} keeps trust by a hook's "
+            f"place: it skips {them} until you trust {'it' if one or not lost else 'them'} there again "
+            f"(start {harness} in a terminal, type /hooks)")
 
 
 def shortfall_notes(run: Run, scope) -> list[str]:
@@ -1498,13 +1546,14 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
     done = {id(a) for a in todo} | {id(a) for a, _ in followers}
     for file, actions in by_file.items():
         doc = run.docs[file]
+        first = actions[0].where if actions else None
+        harness = "opencode" if first is None else first.harness \
+            if isinstance(first, Entry) else first.get("harness")
+        others = _others(run, doc, file) if takes.ROWS[harness].hook_trust else []
         _edit_all(doc, actions)
         moved = _put_in_order(run, doc, file, done) if file in rule_files else set()
         if not actions and not moved:
             continue
-        first = actions[0].where if actions else None
-        harness = "opencode" if first is None else first.harness \
-            if isinstance(first, Entry) else first.get("harness")
         empty = doc.kind == "text" and any(
             (a.entry.kind if a.entry else a.record.get("kind")) in ("global-block", "rules",
                                                                     "global-line")
@@ -1524,6 +1573,8 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
         for a in actions:
             a.done = True
             say(_said(a))
+        if line := _moved_line(harness, doc, file, others):
+            say(line)
         if moved - {tuple(a.entry.key) for a in actions if a.entry is not None}:
             say(f"put loadout's permission rules for opencode in order ({file})")
     for a, lead in followers:
