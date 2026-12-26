@@ -24,6 +24,7 @@ placeholders.
 from __future__ import annotations
 
 import contextlib
+import importlib
 import io
 import json
 import math
@@ -1238,3 +1239,30 @@ def record_rows(record, qualified: str | None = None) -> set:
     if qualified is None:
         return rows
     return {mid for mid, q in rows if q == qualified}
+
+
+@pytest.fixture(autouse=True)
+def _saved_settings_in_tmp(tmp_path, monkeypatch):
+    """The launcher's reading of a harness's saved settings (`saved_asking`, which comms'
+    wrappers ask whether an agent's shell sends) looks for the administrator's files in
+    tmp, so no test reads the machine's. Nothing without the launcher."""
+    try:
+        saved_asking = importlib.import_module("moxi_launcher.saved_asking")
+        claude_sandbox = importlib.import_module("moxi_launcher.compose.claude_sandbox")
+    except ImportError:
+        return
+    managed = tmp_path / "administrator"
+    monkeypatch.setattr(claude_sandbox, "MANAGED_DIRS",
+                        {system: str(managed / "claude")
+                         for system in claude_sandbox.MANAGED_DIRS})
+    monkeypatch.setattr(claude_sandbox, "MANAGED_PREFERENCES",
+                        str(managed / "claude-preferences"))
+    dirs = saved_asking._opencode_dirs
+    monkeypatch.setattr(saved_asking, "_opencode_dirs",
+                        lambda env: {**dirs(env), "managed": managed / "opencode"})
+    monkeypatch.setattr(saved_asking, "_codex_managed", lambda env: managed / "codex")
+
+    def no_registry_value(place: str) -> str:
+        raise FileNotFoundError(place)
+
+    monkeypatch.setattr(saved_asking, "_registry_text", no_registry_value)

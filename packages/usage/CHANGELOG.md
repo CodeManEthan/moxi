@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A stopped session may run comms' message verbs as the exact comms command comms
+  stamped for it (`MOXI_COMMS_COMMAND`, from the guard's own environment, compared as
+  text in the shell's own form, POSIX or PowerShell), besides the bare `moxi comms`; a
+  `moxi` by any other path, a second command and any other verb are refused. It may
+  write a `.json` words file for `moxi comms send --message-file` with `Write` under its
+  handoff or round folder, and on Codex add one with `apply_patch`; no other file type,
+  no `Edit` of one, nothing in the project folders. The refusal of another file type
+  there names the words file. `hand_in` counts these steps by the same list.
+
 - The doctor's `points` row counts the requests with an account from the stored claims, in
   under a second on an index of millions of requests, where it took longer than the doctor
   waits and usage showed no rows. Its number and words are the same.

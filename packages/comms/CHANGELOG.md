@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- comms' tools go only to a launch whose agent needs them. With the daemon serving them,
+  `moxi comms claude`, `codex`, `opencode`, `pi` and `acp` give them to a launch that
+  passes `--comms-tools`, whose agent's shell can't send under the settings it runs with,
+  or about which that can't be told; every other launch mints no token, adds no server
+  and no `mcp__comms__` rule, and its agent sends from its shell with the command line
+  form of the start text. The test (`moxi_comms.adapters.shell_send`) reads the launch's
+  own words and the harness's saved settings through the launcher (interface 18), and
+  where it can't tell the tools are on. The launch print's `tools` line says
+  ` (asked for)` or why, or that the agent sends from its shell and how to give it the
+  tools; `--dry-run` says what the launch would do. To keep the tools for one launch,
+  pass `--comms-tools`; a roster launch refuses it, and comms' API lists the wrappers
+  that take it as `COMMS_TOOLS_WRAPPERS`. A Claude Code launch in `acceptEdits` without
+  the tools gets allow rules for the comms verbs, `Bash(<command> send:*)` and the rest,
+  naming the command its start text names. Codex's network default goes by whether the
+  daemon serves the tools. A served Codex or OpenCode launch stamps
+  `MOXI_COMMS_COMMAND`, which usage's stop reads. A launch the daemon serves no tools to
+  gets none, whatever it asks. turns' start count gives the tools part by the same
+  test, from the rows of its request, and the session's own row carries its steering as
+  a bind tells it.
+
 - The start count uses the running daemon's tool descriptions and honors Codex's
   network overrides. It leaves short socket directories alone and reports a busy
   daemon as unknown after one connection attempt.

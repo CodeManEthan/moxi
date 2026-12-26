@@ -1,0 +1,540 @@
+"""Whether an agent can send from its shell: `answer(harness, ...)`.
+
+A launch gives an agent comms' six message tools only where it needs them. An agent
+needs none when its shell can send any text with `moxi comms send` or `reply`, and can
+make a words file in its working folder and send that with `--message-file`, with nobody
+approving either. `answer` says, for one launch, whether that holds: yes (`sends` True),
+no (False) or can't tell (None), with the reason in a few words. Only yes leaves the
+tools off; no and can't tell turn them on (`Answer.needs_tools`).
+
+The launch's own flags and settings come first, as in the harness. The harness's saved
+settings are read by the launcher (`moxi_launcher.api.saved_asking`, its interface 18,
+loaded with `moxi.modules.load`), for the launch's working folder and with the
+environment the harness gets. That reading judges nothing; this module does.
+
+For every harness the tools are on when the reading isn't there (no launcher, an older
+one, or one that fails), when it has anything in `unread`, and when the launch stamps a
+tool limit (turns' `MOXI_TURNS_TOOLS`), whatever its list holds. No `moxi` script of
+this install at all is can't tell; a `moxi` the agent's shell doesn't find turns nothing
+on by itself, since the start text then names the full path.
+
+* **Codex.** Off with `danger-full-access`, or `workspace-write` with its network opened.
+  On with `read-only`, `workspace-write` with the network off, and a permission profile.
+  comms' wrapper always passes a sandbox and its network, so saved values of these never
+  count. On with an `ask` or `deny` rule of the tool `shell` whose pattern can be the
+  start of the comms command (under the name the start text gives, or the base name of
+  its path, or of a shell that calls it), under full access too and whatever `allow`
+  stands beside it; a rule that plainly names another command doesn't count. On when the
+  administrator's `requirements.toml` is there.
+* **Claude Code.** The mode is the last the launch passes (`--permission-mode`, or
+  `--dangerously-skip-permissions` as `bypassPermissions`), else `permissions.defaultMode`
+  of its `--settings`, else the first saved `mode`, else `default`. Off only in
+  `acceptEdits` and `bypassPermissions`, and on with any other mode, one this doesn't
+  know, or a value that is no text; with a sandbox switched on in a saved file or the
+  launch's settings; with an `ask` or `deny` rule, saved or the launch's
+  (`--disallowedTools`, `--disallowed-tools`, `--settings`), that covers the shell tool
+  (`Bash`, `PowerShell`) or `Write` or `Edit` (a shell rule that plainly names another
+  command doesn't); with a `--tools` list that leaves out the shell or `Write`; with any
+  managed settings file that is there; with `--settings` that can't be read; on Windows
+  unless the mode is `bypassPermissions`; and in `acceptEdits` when the command the start
+  text names needs quotes.
+* **OpenCode.** Off with nothing that asks or denies. On with an `ask` or `deny` rule for
+  `*`, `bash`, `edit` or `write`, saved or in the launch's options, of no agent or of the
+  agent the launch runs. That agent is the one the launch names, else the first `agent`
+  value of the reading, else `build`; one that no rule names, but `build`, is can't
+  tell (an agent described in a Markdown file isn't in the reading), and so is a value
+  that is no text. `OPENCODE_PERMISSION`, `OPENCODE_CONFIG_CONTENT` or
+  `OPENCODE_DISABLE_PROJECT_CONFIG` in the environment is can't tell.
+* **Pi** has no setting that asks before a command or a write: off. The reading doesn't
+  know Pi, and that alone isn't can't tell.
+* **A launch on the ACP host**, any harness: on (`on_acp_host`). Its modes can change in
+  the session, and its host may put each call to a person.
+
+`answer` sends nothing, starts nothing, writes nothing and never raises: whatever goes
+wrong in it is can't tell.
+"""
+
+from __future__ import annotations
+
+import json
+import ntpath
+import os
+import posixpath
+import re
+import shlex
+import sys
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+#: The launcher's interface that offers `saved_asking`.
+LAUNCHER_INTERFACE = 18
+
+#: Claude Code's modes in which a shell command or a write in the working folder can run
+#: without asking (`acceptEdits` with comms' allow rules for the command).
+CLAUDE_SENDING_MODES = ("acceptEdits", "bypassPermissions")
+ACCEPT_EDITS = "acceptEdits"
+BYPASS = "bypassPermissions"
+#: Claude Code's shell tools, and its file tools a words file needs.
+CLAUDE_SHELL_TOOLS = ("Bash", "PowerShell")
+CLAUDE_FILE_TOOLS = ("Edit", "Write")
+#: The comms verbs comms' allow rules name, in Claude Code's `acceptEdits`.
+ALLOWED_VERBS = ("send", "reply", "agents", "whoami", "history", "remove", "help")
+
+#: OpenCode's tools whose rules decide a send from the shell, `*` for every tool.
+OPENCODE_TOOLS = ("*", "bash", "edit", "write")
+#: OpenCode's own agent, the one a session runs when nothing names another.
+OPENCODE_BUILD = "build"
+#: The variables that hold OpenCode settings the reading doesn't see.
+OPENCODE_UNSEEN_ENV = ("OPENCODE_PERMISSION", "OPENCODE_CONFIG_CONTENT",
+                       "OPENCODE_DISABLE_PROJECT_CONFIG")
+
+#: The shells a Codex command rule can name for a command run through one.
+SHELLS = frozenset({"bash", "cmd", "dash", "fish", "ksh", "nu", "powershell", "pwsh",
+                    "sh", "zsh"})
+#: Codex's sandbox modes.
+FULL_ACCESS, WORKSPACE_WRITE, READ_ONLY = "danger-full-access", "workspace-write", "read-only"
+
+
+@dataclass(frozen=True)
+class Answer:
+    """Whether the agent's shell can send: `sends` True (yes), False (no) or None (can't
+    tell), and `why`, a few words. `mode` is Claude Code's permission mode as the launch
+    runs it, where the answer read one."""
+
+    sends: bool | None
+    why: str
+    mode: str | None = None
+
+    @property
+    def needs_tools(self) -> bool:
+        """Whether the agent gets comms' tools: everywhere but where its shell sends."""
+        return self.sends is not True
+
+
+def _yes(why: str, mode: str | None = None) -> Answer:
+    return Answer(sends=True, why=why, mode=mode)
+
+
+def _no(why: str, mode: str | None = None) -> Answer:
+    return Answer(sends=False, why=why, mode=mode)
+
+
+def _unsure(why: str, mode: str | None = None) -> Answer:
+    return Answer(sends=None, why=why, mode=mode)
+
+
+#: The answer for a launch on turns' ACP host.
+ON_ACP_HOST = Answer(sends=None, why="a session on the ACP host can change its mode, and "
+                                     "its host may ask a person at each call")
+
+
+def on_acp_host() -> Answer:
+    """The answer for every launch on turns' ACP host: on."""
+    return ON_ACP_HOST
+
+
+def answer(harness: str, *, cwd, env: Mapping[str, str], command: str | None,
+           flags=(), options: Mapping | None = None, platform: str | None = None,
+           read=None) -> Answer:
+    """Whether an agent of `harness` launched in `cwd` with the environment `env` can send
+    from its shell (see the module's text). `command` is the comms command its start text
+    names (None: this install has no `moxi` script). `flags` are a Claude Code launch's
+    own words; `options` a Codex launch's thread parameters, as the wrapper will pass
+    them, or an OpenCode launch's options (its agent as `default_agent`). `platform`
+    stands in for `sys.platform`, `read` for the launcher's `saved_asking`. Never
+    raises."""
+    try:
+        return _answer(harness, cwd=cwd, env=dict(env or {}), command=command,
+                       flags=list(flags or ()), options=dict(options or {}),
+                       platform=platform or sys.platform, read=read)
+    except Exception as exc:                                     # noqa: BLE001
+        return _unsure(f"the check of its settings failed ({type(exc).__name__})")
+
+
+def _answer(harness, *, cwd, env, command, flags, options, platform, read) -> Answer:
+    tools_env = _turns_tools_env()
+    if (env.get(tools_env) or "").strip():
+        return _unsure(f"its launch limits its tools ({tools_env})")
+    if command is None:
+        return _unsure("this install has no `moxi` script for its shell to run")
+    reading, why = _reading(harness, cwd, env, read)
+    if reading is None:
+        return _unsure(why)
+    if harness != "pi" and not getattr(reading, "known", False):
+        return _unsure(f"the launcher doesn't know {harness}'s saved settings")
+    unread = tuple(getattr(reading, "unread", ()) or ())
+    if unread:
+        return _unsure(f"a settings file can't be read ({_unread_text(unread[0])})")
+    if harness == "claude":
+        return _claude(reading, cwd=cwd, command=command, flags=flags, platform=platform)
+    if harness == "codex":
+        return _codex(reading, command=command, options=options)
+    if harness == "opencode":
+        return _opencode(reading, env=env, options=options)
+    if harness == "pi":
+        return _yes("Pi asks before no command or write")
+    return _unsure(f"comms can't tell how {harness} asks")
+
+
+def _turns_tools_env() -> str:
+    """turns' tool limit stamp (`moxi_turns.TOOLS_ENV`), read where it is asked."""
+    from moxi_turns import TOOLS_ENV
+
+    return TOOLS_ENV
+
+
+def _reading(harness, cwd, env, read):
+    """(the launcher's reading, None) or (None, why it isn't there)."""
+    if read is None:
+        from moxi import modules
+
+        found = modules.load("launcher", interface=LAUNCHER_INTERFACE)
+        api = found.api if found.ok else None
+        read = getattr(api, "saved_asking", None) if api is not None else None
+        if not callable(read):
+            return None, ("the launcher can't read its saved settings "
+                          f"({found.reason or 'no saved_asking'})")
+    try:
+        return read(harness, None if cwd is None else str(cwd), env), ""
+    except Exception as exc:                                     # noqa: BLE001
+        return None, f"reading its saved settings failed ({type(exc).__name__})"
+
+
+def _unread_text(entry) -> str:
+    return f"{getattr(entry, 'file', '?')}: {getattr(entry, 'reason', '?')}"
+
+
+# ---------------------------------------------------------------------------- the command
+
+def command_names(command: str | None) -> set[str]:
+    """The names a shell rule can give the comms command `command`: its program as the
+    start text writes it, and that program's base name with and without `.exe`."""
+    if not command:
+        return {"moxi"}
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = command.split()
+    if words and words[0] == "&" and len(words) > 1:
+        words = words[1:]
+    names = {"moxi"}
+    if words:
+        program = words[0].strip("'\"")
+        names.add(program)
+        names.add(_base(program))
+    return {n for n in names if n}
+
+
+def _base(word: str) -> str:
+    """`word`'s base name on either system's separators, `.exe` taken off."""
+    name = ntpath.basename(posixpath.basename(word))
+    return name[:-4] if name.lower().endswith(".exe") else name
+
+
+def needs_quotes(command: str | None) -> bool:
+    """Whether the comms command the start text names carries quotes."""
+    return bool(command) and any(c in command for c in "'\"&")
+
+
+# ---------------------------------------------------------------------------- Claude Code
+
+def _claude(reading, *, cwd, command, flags, platform) -> Answer:
+    launch = _claude_flags(flags)
+    settings: Mapping = {}
+    if launch["settings"] is not None:
+        settings = _claude_settings(launch["settings"], cwd)
+        if settings is None:
+            return _unsure("its --settings can't be read")
+    mode = launch["mode"]
+    if mode is None:
+        permissions = settings.get("permissions")
+        if isinstance(permissions, Mapping) and "defaultMode" in permissions:
+            mode = permissions["defaultMode"]
+    if mode is None:
+        mode = next((v.value for v in reading.values if v.kind == "mode"), "default")
+    shown = mode if isinstance(mode, str) else None
+    for file in reading.files:
+        if file.source == "managed" and file.is_there:
+            return _unsure("a managed settings file is there, which can forbid a mode or "
+                           "a launch's rules", shown)
+    if not isinstance(mode, str):
+        return _unsure("its permission mode is no text", None)
+    if mode not in CLAUDE_SENDING_MODES:
+        return _no(f"Claude Code's mode {mode} asks before a shell command", mode)
+    sandbox = settings.get("sandbox")
+    launch_sandbox = (sandbox.get("enabled") if isinstance(sandbox, Mapping) else None)
+    for value in [launch_sandbox, *(v.value for v in reading.values
+                                   if v.kind == "sandbox")]:
+        if value is not None and value is not False:
+            return _no("a sandbox is switched on in its settings", mode)
+    names = command_names(command)
+    rules = [(r.action, r.tool, r.pattern) for r in reading.rules]
+    rules += [("deny", *_claude_rule(rule)) for rule in launch["disallowed"]]
+    permissions = settings.get("permissions")
+    if isinstance(permissions, Mapping):
+        for action in ("ask", "deny"):
+            listed = permissions.get(action)
+            if listed is None:
+                continue
+            if not isinstance(listed, list):
+                return _unsure(f"its --settings hold no list at permissions.{action}", mode)
+            for rule in listed:
+                if not isinstance(rule, str):
+                    return _unsure("its --settings hold a rule that is no text", mode)
+                rules.append((action, *_claude_rule(rule)))
+    for action, tool, pattern in rules:
+        if action in ("ask", "deny") and _claude_covers(tool, pattern, names):
+            shown_rule = tool if pattern is None else f"{tool}({pattern})"
+            return _no(f"a rule {action}s {shown_rule}", mode)
+    if launch["tools"] is not None:
+        listed = set(launch["tools"])
+        if "default" not in listed and (not listed & set(CLAUDE_SHELL_TOOLS)
+                                        or "Write" not in listed):
+            return _no("its --tools leave out the shell or Write", mode)
+    if platform == "win32" and mode != BYPASS:
+        return _unsure("on Windows an allow rule for Claude Code's PowerShell tool is "
+                       "not shown to fit", mode)
+    if mode == ACCEPT_EDITS and needs_quotes(command):
+        return _unsure("the comms command its start text names needs quotes, which an "
+                       "allow rule isn't shown to fit", mode)
+    return _yes(f"Claude Code's mode {mode} runs it", mode)
+
+
+def _claude_flags(flags) -> dict:
+    """The words of a Claude Code launch that bear on asking: its last mode, its
+    `--settings`, its `--disallowedTools` rules and its `--tools` list (None: none)."""
+    words = list(flags)
+    if "--" in words:
+        words = words[:words.index("--")]
+    found = {"mode": None, "settings": None, "disallowed": [], "tools": None}
+
+    def values(at: int, inline: str | None) -> list[str]:
+        if inline is not None:
+            return [inline]
+        out = []
+        for word in words[at + 1:]:
+            if word.startswith("-"):
+                break
+            out.append(word)
+        return out
+
+    for at, word in enumerate(words):
+        name, _, inline = word.partition("=")
+        inline = inline if "=" in word else None
+        if name == "--dangerously-skip-permissions":
+            found["mode"] = BYPASS
+        elif name == "--permission-mode":
+            given = values(at, inline)
+            found["mode"] = given[0] if given else found["mode"]
+        elif name == "--settings":
+            given = values(at, inline)
+            found["settings"] = given[0] if given else ""
+        elif name in ("--disallowedTools", "--disallowed-tools"):
+            for value in values(at, inline):
+                found["disallowed"] += split_rules(value)
+        elif name == "--tools":
+            listed = []
+            for value in values(at, inline):
+                listed += split_rules(value)
+            found["tools"] = [*(found["tools"] or []), *listed]
+    return found
+
+
+def split_rules(text: str) -> list[str]:
+    """Claude Code rules written in one word, parted by commas or spaces outside
+    parentheses."""
+    out, current, depth = [], "", 0
+    for c in text:
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth = max(0, depth - 1)
+        if depth == 0 and (c == "," or c.isspace()):
+            if current:
+                out.append(current)
+            current = ""
+            continue
+        current += c
+    if current:
+        out.append(current)
+    return out
+
+
+def _claude_rule(rule: str) -> tuple[str, str | None]:
+    shaped = re.fullmatch(r"([^()]+)\((.*)\)", rule, re.DOTALL)
+    if shaped is not None:
+        return shaped.group(1), shaped.group(2)
+    return rule, None
+
+
+def _claude_settings(value: str, cwd):
+    """The table `--settings` gives (JSON text or a file), or None when it can't be
+    read."""
+    text = value.strip()
+    if not text.startswith("{"):
+        path = text if os.path.isabs(text) or cwd is None else os.path.join(str(cwd), text)
+        try:
+            with open(path, encoding="utf-8-sig") as fh:
+                text = fh.read()
+        except (OSError, UnicodeDecodeError, ValueError):
+            return None
+    try:
+        found = json.loads(text)
+    except ValueError:
+        return None
+    return found if isinstance(found, dict) else None
+
+
+def _claude_covers(tool, pattern, names) -> bool:
+    """Whether a Claude Code rule on `tool` with `pattern` can hold a send or the words
+    file: any rule on `Write` or `Edit`, and one on the shell tool but where its pattern
+    plainly names another command."""
+    if tool in CLAUDE_FILE_TOOLS:
+        return True
+    if tool not in CLAUDE_SHELL_TOOLS:
+        return False
+    return not _plainly_other(pattern, names)
+
+
+def _plainly_other(pattern, names) -> bool:
+    """Whether a shell rule's `pattern` plainly names a command other than comms'."""
+    if not isinstance(pattern, str) or not pattern.strip():
+        return False
+    first = re.split(r"[\s:]", pattern.strip(), maxsplit=1)[0]
+    if not first or any(c in first for c in "*?[{=&$'\"\\`"):
+        return False
+    return first not in names and _base(first) not in {_base(n) for n in names}
+
+
+def allow_rules(command: str) -> list[str]:
+    """Claude Code's allow rules for the comms verbs a shell sends with, naming `command`
+    as the start text does: one `--allowedTools=Bash(<command> <verb>:*)` word each."""
+    return [f"--allowedTools=Bash({command} {verb}:*)" for verb in ALLOWED_VERBS]
+
+
+# ---------------------------------------------------------------------------- Codex
+
+def _codex(reading, *, command, options) -> Answer:
+    for file in reading.files:
+        if str(file.file).endswith("requirements.toml") and file.is_there:
+            return _unsure("the administrator's requirements.toml is there, which can "
+                           "forbid a sandbox or an approval setting")
+    names = command_names(command)
+    for rule in reading.rules:
+        if (rule.tool == "shell" and rule.action in ("ask", "deny")
+                and _codex_rule_counts(rule.pattern, names)):
+            return _no(f"a command rule {'forbids' if rule.action == 'deny' else 'asks before'} "
+                       f"{rule.pattern}")
+    if options.get("permissions"):
+        return _unsure(f"its permission profile {options['permissions']} isn't read")
+    sandbox = options.get("sandbox")
+    if sandbox == FULL_ACCESS:
+        return _yes("its sandbox is danger-full-access")
+    if sandbox == WORKSPACE_WRITE:
+        settings = (options.get("config") or {}).get("sandbox_workspace_write")
+        settings = settings if isinstance(settings, dict) else {}
+        if settings.get("network_access") is True:
+            return _yes("its workspace-write sandbox has the network on")
+        return _no("its sandbox has the network off")
+    if sandbox == READ_ONLY:
+        return _no("its sandbox is read-only")
+    return _unsure(f"its sandbox {sandbox} isn't one comms reads")
+
+
+def _codex_rule_counts(pattern, names) -> bool:
+    """Whether a Codex command rule's `pattern` (a JSON list of the words a command
+    starts with, a list standing for any one of its words) can be the start of the comms
+    command, named by one of `names` or run through a shell."""
+    try:
+        words = json.loads(pattern) if isinstance(pattern, str) else pattern
+    except ValueError:
+        return True
+    if not isinstance(words, list) or not words:
+        return True
+    first = _alternatives(words[0])
+    if first is None:
+        return True
+    bases = {_base(n) for n in names}
+    if any(_base(w).lower() in SHELLS for w in first):
+        return True
+    if not any(w in names or _base(w) in bases for w in first):
+        return False
+    if len(words) > 1:
+        second = _alternatives(words[1])
+        if second is not None and "comms" not in second:
+            return False
+    return True
+
+
+def _alternatives(word) -> list[str] | None:
+    if isinstance(word, str):
+        return [word]
+    if isinstance(word, list) and all(isinstance(w, str) for w in word):
+        return list(word)
+    return None
+
+
+# ---------------------------------------------------------------------------- OpenCode
+
+def _opencode(reading, *, env, options) -> Answer:
+    for name in OPENCODE_UNSEEN_ENV:
+        if env.get(name):
+            return _unsure(f"{name} holds settings the reading doesn't")
+    launch_rules = list(_opencode_option_rules(options))
+    if "default_agent" in options:
+        agent = options["default_agent"]
+    else:
+        agent = next((v.value for v in reading.values if v.kind == "agent"),
+                     OPENCODE_BUILD)
+    if not isinstance(agent, str):
+        return _unsure("the agent it runs is no text")
+    rules = [(r.action, r.tool, r.agent) for r in reading.rules] + launch_rules
+    if agent != OPENCODE_BUILD and agent not in {who for _a, _t, who in rules if who}:
+        return _unsure(f"its agent {agent} isn't in the reading (it may be described in "
+                       "a Markdown file)")
+    for action, tool, who in rules:
+        if action in ("ask", "deny") and tool in OPENCODE_TOOLS and who in (None, agent):
+            return _no(f"a rule {action}s {tool}"
+                       + (f" for the agent {who}" if who else ""))
+    return _yes("nothing in its settings asks or denies")
+
+
+def _opencode_option_rules(options):
+    """The rules a launch's own OpenCode options hold: (action, tool, agent)."""
+    yield from _opencode_permission(options.get("permission"), None)
+    yield from _opencode_tools(options.get("tools"), None)
+    for table in ("agent", "mode"):
+        agents = options.get(table)
+        if not isinstance(agents, Mapping):
+            continue
+        for name, profile in agents.items():
+            if isinstance(profile, Mapping):
+                yield from _opencode_permission(profile.get("permission"), str(name))
+                yield from _opencode_tools(profile.get("tools"), str(name))
+
+
+def _opencode_permission(found, agent):
+    if isinstance(found, str):
+        yield found, "*", agent
+    elif isinstance(found, Mapping):
+        for tool, entry in found.items():
+            if isinstance(entry, str):
+                yield entry, str(tool), agent
+            elif isinstance(entry, Mapping):
+                for word in entry.values():
+                    yield (word if isinstance(word, str) else "ask"), str(tool), agent
+            else:
+                yield "ask", str(tool), agent
+    elif found is not None:
+        yield "ask", "*", agent
+
+
+def _opencode_tools(found, agent):
+    if isinstance(found, Mapping):
+        for tool, on in found.items():
+            if on is False:
+                yield "deny", str(tool), agent
+
+
+__all__ = ["ALLOWED_VERBS", "Answer", "LAUNCHER_INTERFACE", "ON_ACP_HOST", "allow_rules",
+           "answer", "command_names", "needs_quotes", "on_acp_host", "split_rules"]

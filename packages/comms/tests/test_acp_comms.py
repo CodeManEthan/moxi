@@ -485,6 +485,7 @@ def test_acp_wrapper_skips_layer_one_file_for_claude_harness(tmp_path):
 #: Options of `moxi comms acp` the wrapper reads itself: comms' own, and the three every
 #: such wrapper takes.
 NOT_HANDED_ON = frozenset({
+    "--comms-tools",
     "--cwd",
     "--director",
     "--dry-run",

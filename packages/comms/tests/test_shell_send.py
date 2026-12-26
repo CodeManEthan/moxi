@@ -1,0 +1,604 @@
+"""`shell_send.answer`: whether an agent's shell can send, for each harness, from the
+launch's own words and the harness's saved settings as the launcher reads them, in a
+made-up home and project. Yes leaves comms' tools off; no and can't tell give them."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+from types import SimpleNamespace
+
+import pytest
+
+from moxi import modules
+from moxi_comms.adapters import shell_send
+
+BARE = "moxi comms"
+FULL = "/opt/tools/bin/moxi comms"
+SPACED = "'/opt/my tools/bin/moxi' comms"
+
+
+@pytest.fixture
+def home(tmp_path) -> Path:
+    found = tmp_path / "home"
+    found.mkdir(exist_ok=True)
+    return found
+
+
+@pytest.fixture
+def project(tmp_path) -> Path:
+    found = tmp_path / "project"
+    (found / ".git").mkdir(parents=True)
+    return found
+
+
+@pytest.fixture
+def env(home) -> dict[str, str]:
+    return {"HOME": str(home), "USERPROFILE": str(home)}
+
+
+def write_json(path: Path, value) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value), encoding="utf-8")
+    return path
+
+
+def claude(env, cwd, *flags, command=BARE, platform="linux"):
+    return shell_send.answer("claude", cwd=cwd, env=env, command=command, flags=flags,
+                             platform=platform)
+
+
+def codex(env, cwd, options, command=BARE):
+    return shell_send.answer("codex", cwd=cwd, env=env, command=command, options=options)
+
+
+def opencode(env, cwd, options=None, command=BARE):
+    return shell_send.answer("opencode", cwd=cwd, env=env, command=command,
+                             options=options or {})
+
+
+def full_access():
+    return {"sandbox": "danger-full-access"}
+
+
+def open_network():
+    return {"sandbox": "workspace-write",
+            "config": {"sandbox_workspace_write": {"network_access": True}}}
+
+
+def saved_reading(harness, *, known, values=(), rules=(), unread=(), files=()):
+    """A stand-in for the launcher's `SavedReading`, field for field."""
+    return SimpleNamespace(harness=harness, known=known, values=values, rules=rules,
+                           unread=unread, files=files)
+
+
+def saved_rule(action, tool, pattern, file, source, key, agent=None):
+    return SimpleNamespace(action=action, tool=tool, pattern=pattern, file=file,
+                           source=source, key=key, agent=agent)
+
+
+def saved_value(kind, file, source, key, value):
+    return SimpleNamespace(kind=kind, file=file, source=source, key=key, value=value)
+
+
+def saved_unread(file, reason, key=None):
+    return SimpleNamespace(file=file, reason=reason, key=key)
+
+
+def saved_file(file, source, *, is_there, harness, rules_only=False):
+    return SimpleNamespace(file=file, source=source, is_there=is_there, harness=harness,
+                           rules_only=rules_only)
+
+
+def administrator(tmp_path, harness) -> Path:
+    """Where the suite's conftest puts the administrator's folder for `harness`."""
+    return tmp_path / "administrator" / harness
+
+
+def reading(harness="claude", **kw):
+    return lambda *_args: saved_reading(harness, known=True, **kw)
+
+
+# ======================================================================== every harness
+
+@pytest.mark.parametrize("harness, extra", [
+    ("claude", {"flags": ["--permission-mode", "bypassPermissions"]}),
+    ("codex", {"options": full_access()}),
+    ("opencode", {}),
+    ("pi", {}),
+])
+def test_a_tool_limit_gives_the_tools_whatever_its_list_holds(env, project, harness, extra):
+    plain = shell_send.answer(harness, cwd=project, env=env, command=BARE, **extra)
+    assert plain.sends is True and not plain.needs_tools
+    limited = shell_send.answer(harness, cwd=project,
+                                env={**env, "MOXI_TURNS_TOOLS": "Bash,Write"},
+                                command=BARE, **extra)
+    assert limited.needs_tools and "limits its tools" in limited.why
+
+
+@pytest.mark.parametrize("harness, extra", [
+    ("claude", {"flags": ["--permission-mode", "bypassPermissions"]}),
+    ("codex", {"options": full_access()}),
+    ("opencode", {}),
+    ("pi", {}),
+])
+def test_no_launcher_an_older_one_and_one_that_fails_give_the_tools(
+        env, project, monkeypatch, harness, extra):
+    real = modules.load
+
+    def absent(name, *, interface=None):
+        if name == "launcher":
+            return modules.Found(name=name, state=modules.ABSENT, reason="moxi-launcher isn't installed")
+        return real(name, interface=interface)
+
+    monkeypatch.setattr(modules, "load", absent)
+    got = shell_send.answer(harness, cwd=project, env=env, command=BARE, **extra)
+    assert got.sends is None and "launcher" in got.why
+    monkeypatch.setattr(modules, "load", real)
+
+    found = real("launcher", interface=18)
+    assert found.ok
+    older = real("launcher", interface=17)
+
+    def below(name, *, interface=None):
+        if name == "launcher" and interface == 18:
+            return modules.Found(name=name, state=modules.BROKEN, reason="it offers no interface 18")
+        return real(name, interface=interface)
+
+    assert older.ok
+    monkeypatch.setattr(modules, "load", below)
+    got = shell_send.answer(harness, cwd=project, env=env, command=BARE, **extra)
+    assert got.needs_tools and "interface 18" in got.why
+    monkeypatch.setattr(modules, "load", real)
+
+    def raises(*_args):
+        raise RuntimeError("the reading broke")
+
+    got = shell_send.answer(harness, cwd=project, env=env, command=BARE, read=raises,
+                            **extra)
+    assert got.sends is None and "failed" in got.why
+
+
+@pytest.mark.parametrize("harness, extra", [
+    ("claude", {"flags": ["--permission-mode", "bypassPermissions"]}),
+    ("codex", {"options": full_access()}),
+    ("opencode", {}),
+])
+def test_a_reading_that_does_not_know_the_harness_gives_the_tools(env, project, harness,
+                                                                   extra):
+    got = shell_send.answer(harness, cwd=project, env=env, command=BARE,
+                            read=lambda *_a: saved_reading(harness, known=False), **extra)
+    assert got.sends is None and "doesn't know" in got.why
+
+
+def test_pi_is_no_harness_the_reading_knows_and_sends(env, project):
+    got = shell_send.answer("pi", cwd=project, env=env, command=BARE,
+                            read=lambda *_a: saved_reading("pi", known=False))
+    assert got.sends is True
+
+
+@pytest.mark.parametrize("harness, extra, place", [
+    ("claude", {"flags": ["--permission-mode", "bypassPermissions"]},
+     ".claude/settings.json"),
+    ("codex", {"options": full_access()}, ".codex/config.toml"),
+    ("opencode", {}, ".config/opencode/opencode.json"),
+])
+def test_a_settings_file_that_cannot_be_read_gives_the_tools(env, home, project, harness,
+                                                              extra, place):
+    path = home / place
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{ this does not parse", encoding="utf-8")
+    got = shell_send.answer(harness, cwd=project, env=env, command=BARE, **extra)
+    assert got.sends is None and "can't be read" in got.why and str(path) in got.why
+
+
+def test_no_moxi_script_of_this_install_is_cant_tell(env, project):
+    got = shell_send.answer("pi", cwd=project, env=env, command=None)
+    assert got.sends is None and "no `moxi` script" in got.why
+
+
+def test_the_answer_never_raises(env, project):
+    got = shell_send.answer("claude", cwd=project, env=env, command=BARE,
+                            flags=[object()])
+    assert got.sends is None and got.needs_tools
+
+
+def test_a_harness_comms_does_not_judge_is_cant_tell(env, project):
+    got = shell_send.answer("grok", cwd=project, env=env, command=BARE,
+                            read=reading("grok"))
+    assert got.sends is None
+
+
+def test_the_acp_host_always_gives_the_tools():
+    assert shell_send.on_acp_host().needs_tools
+    assert "ACP host" in shell_send.on_acp_host().why
+
+
+# ======================================================================== Claude Code
+
+@pytest.mark.parametrize("flags, mode", [
+    (("--permission-mode", "acceptEdits"), "acceptEdits"),
+    (("--permission-mode=bypassPermissions",), "bypassPermissions"),
+    (("--dangerously-skip-permissions",), "bypassPermissions"),
+    (("--permission-mode", "default", "--dangerously-skip-permissions"),
+     "bypassPermissions"),
+])
+def test_claude_sends_in_accept_edits_and_bypass(env, project, flags, mode):
+    got = claude(env, project, *flags)
+    assert (got.sends, got.mode) == (True, mode)
+
+
+@pytest.mark.parametrize("flags", [
+    (), ("--permission-mode", "default"), ("--permission-mode", "plan"),
+    ("--permission-mode", "dontAsk"), ("--permission-mode", "auto"),
+    ("--permission-mode", "someNewMode"),
+    ("--dangerously-skip-permissions", "--permission-mode", "plan"),
+])
+def test_claude_gets_the_tools_in_any_other_mode(env, project, flags):
+    got = claude(env, project, *flags)
+    assert got.needs_tools and "mode" in got.why
+
+
+def test_the_last_mode_the_launch_passes_counts(env, project):
+    assert claude(env, project, "--permission-mode", "plan", "--permission-mode",
+                  "acceptEdits").sends is True
+
+
+def test_the_launch_settings_mode_comes_before_the_saved_one(env, home, project):
+    write_json(home / ".claude" / "settings.json",
+               {"permissions": {"defaultMode": "plan"}})
+    assert claude(env, project).needs_tools
+    launch = json.dumps({"permissions": {"defaultMode": "acceptEdits"}})
+    assert claude(env, project, "--settings", launch).sends is True
+    assert claude(env, project, "--settings", launch, "--permission-mode",
+                  "default").needs_tools
+
+
+def test_the_first_saved_mode_counts(env, home, project):
+    write_json(home / ".claude" / "settings.json",
+               {"permissions": {"defaultMode": "plan"}})
+    write_json(project / ".claude" / "settings.local.json",
+               {"permissions": {"defaultMode": "bypassPermissions"}})
+    assert claude(env, project).sends is True
+
+
+def test_a_mode_that_is_no_text_gives_the_tools(env, home, project):
+    write_json(home / ".claude" / "settings.json", {"permissions": {"defaultMode": 3}})
+    got = claude(env, project)
+    assert got.sends is None and "no text" in got.why
+
+
+@pytest.mark.parametrize("where", ["saved", "launch"])
+def test_a_sandbox_switched_on_gives_the_tools(env, home, project, where):
+    settings = {"permissions": {"defaultMode": "bypassPermissions"},
+                "sandbox": {"enabled": True}}
+    if where == "saved":
+        write_json(home / ".claude" / "settings.json", settings)
+        got = claude(env, project)
+    else:
+        got = claude(env, project, "--settings", json.dumps(settings))
+    assert got.needs_tools and "sandbox" in got.why
+
+
+@pytest.mark.parametrize("rule, covers", [
+    ("Bash", True), ("Bash(*)", True), ("Bash(moxi comms send:*)", True),
+    ("Bash(moxi:*)", True), ("PowerShell", True), ("Write", True), ("Edit(*.json)", True),
+    ("Write(/elsewhere/**)", True), ("Bash(*git push*)", True), ("Bash(FOO=1 git:*)", True),
+    ("Bash(git push:*)", False), ("Bash(npm run test)", False), ("Read", False),
+    ("WebFetch", False),
+])
+@pytest.mark.parametrize("action", ["ask", "deny"])
+def test_an_ask_or_deny_rule_on_the_shell_or_a_write_gives_the_tools(
+        env, home, project, rule, covers, action):
+    write_json(home / ".claude" / "settings.json",
+               {"permissions": {"defaultMode": "acceptEdits", action: [rule]}})
+    got = claude(env, project)
+    assert got.needs_tools is covers
+    if covers:
+        assert action in got.why
+
+
+def test_an_allow_rule_does_not_undo_an_ask(env, home, project):
+    write_json(home / ".claude" / "settings.json",
+               {"permissions": {"ask": ["Bash"], "allow": ["Bash(moxi comms send:*)"]}})
+    assert claude(env, project, "--permission-mode", "bypassPermissions").needs_tools
+
+
+def test_a_rule_naming_the_full_path_covers_it(env, home, project):
+    write_json(home / ".claude" / "settings.json",
+               {"permissions": {"deny": ["Bash(/opt/tools/bin/moxi comms:*)"]}})
+    assert claude(env, project, "--permission-mode", "acceptEdits",
+                  command=FULL).needs_tools
+
+
+@pytest.mark.parametrize("flag", ["--disallowedTools", "--disallowed-tools"])
+def test_the_launchs_own_disallowed_rules_count(env, project, flag):
+    assert claude(env, project, "--permission-mode", "acceptEdits", flag,
+                  "Bash(git push:*),Edit").needs_tools
+    assert claude(env, project, "--permission-mode", "acceptEdits", flag,
+                  "Bash(git push:*)", "WebFetch").sends is True
+
+
+def test_the_launchs_settings_rules_count(env, project):
+    settings = json.dumps({"permissions": {"defaultMode": "bypassPermissions",
+                                           "ask": ["Bash(moxi comms:*)"]}})
+    assert claude(env, project, "--settings", settings).needs_tools
+
+
+def test_settings_from_a_file_count_and_one_that_cannot_be_read_gives_the_tools(
+        env, project):
+    write_json(project / "launch.json", {"permissions": {"defaultMode": "acceptEdits"}})
+    assert claude(env, project, "--settings", "launch.json").sends is True
+    got = claude(env, project, "--permission-mode", "acceptEdits", "--settings",
+                 "missing.json")
+    assert got.sends is None and "--settings" in got.why
+
+
+@pytest.mark.parametrize("listed, sends", [
+    ("Bash,Write,Read", True), ("Bash Write", True), ("default", True),
+    ("Write,Read", False), ("Bash,Read", False), ("", False),
+])
+def test_a_tools_list_without_the_shell_or_write_gives_the_tools(env, project, listed,
+                                                                  sends):
+    got = claude(env, project, "--permission-mode", "bypassPermissions", "--tools", listed)
+    assert got.sends is sends or (not sends and got.needs_tools)
+
+
+def test_a_managed_settings_file_that_is_there_gives_the_tools(env, project, tmp_path):
+    managed = administrator(tmp_path, "claude")
+    write_json(managed / "managed-settings.json", {})
+    got = claude(env, project, "--permission-mode", "bypassPermissions")
+    assert got.sends is None and "managed" in got.why
+
+
+@pytest.mark.parametrize("mode, sends", [("acceptEdits", None), ("default", False),
+                                         ("bypassPermissions", True)])
+def test_on_windows_only_bypass_sends(env, project, mode, sends):
+    got = claude(env, project, "--permission-mode", mode, platform="win32")
+    assert got.sends is sends
+
+
+@pytest.mark.parametrize("command, sends", [(BARE, True), (FULL, True), (SPACED, None)])
+def test_accept_edits_with_a_command_that_needs_quotes_gives_the_tools(env, project,
+                                                                       command, sends):
+    got = claude(env, project, "--permission-mode", "acceptEdits", command=command)
+    assert got.sends is sends
+    assert claude(env, project, "--permission-mode", "bypassPermissions",
+                  command=command).sends is True
+
+
+def test_accept_edits_with_a_saved_ask_on_the_shell_gives_the_tools(env, project):
+    write_json(project / ".claude" / "settings.json", {"permissions": {"ask": ["Bash"]}})
+    assert claude(env, project, "--permission-mode", "acceptEdits").needs_tools
+
+
+def test_bypass_with_a_saved_sandbox_gives_the_tools(env, home, project):
+    write_json(home / ".claude" / "settings.json", {"sandbox": {"enabled": True}})
+    assert claude(env, project, "--dangerously-skip-permissions").needs_tools
+
+
+def test_a_projects_own_file_that_asks_turns_them_on_there_only(env, project, tmp_path):
+    other = tmp_path / "other"
+    (other / ".git").mkdir(parents=True)
+    write_json(project / ".claude" / "settings.json", {"permissions": {"deny": ["Write"]}})
+    assert claude(env, project, "--permission-mode", "acceptEdits").needs_tools
+    assert claude(env, other, "--permission-mode", "acceptEdits").sends is True
+
+
+def test_the_allow_rules_name_the_command_as_the_start_text_does():
+    assert shell_send.allow_rules(BARE) == [
+        f"--allowedTools=Bash(moxi comms {verb}:*)" for verb in
+        ("send", "reply", "agents", "whoami", "history", "remove", "help")]
+    assert shell_send.allow_rules(FULL)[0] == \
+        "--allowedTools=Bash(/opt/tools/bin/moxi comms send:*)"
+
+
+# ======================================================================== Codex
+
+@pytest.mark.parametrize("options, sends", [
+    (full_access(), True),
+    (open_network(), True),
+    ({"sandbox": "workspace-write"}, False),
+    ({"sandbox": "workspace-write",
+      "config": {"sandbox_workspace_write": {"network_access": False}}}, False),
+    ({"sandbox": "read-only"}, False),
+    ({"permissions": "mine"}, None),
+    ({"sandbox": "something-new"}, None),
+])
+def test_codex_sends_with_full_access_or_an_open_network(env, project, options, sends):
+    assert codex(env, project, options).sends is sends
+
+
+def test_codexs_saved_sandbox_and_network_never_count(env, home, project):
+    (home / ".codex").mkdir()
+    (home / ".codex" / "config.toml").write_text(
+        'sandbox_mode = "read-only"\n[sandbox_workspace_write]\nnetwork_access = false\n',
+        encoding="utf-8")
+    assert codex(env, project, full_access()).sends is True
+
+
+def write_rules(home: Path, text: str) -> Path:
+    rules = home / ".codex" / "rules" / "mine.rules"
+    rules.parent.mkdir(parents=True, exist_ok=True)
+    rules.write_text(text, encoding="utf-8")
+    return rules
+
+
+@pytest.mark.parametrize("pattern, counts", [
+    ('["moxi"]', True), ('["moxi", "comms"]', True), ('["moxi", "comms", "send"]', True),
+    ('[["moxi", "git"]]', True), ('["bash", "-lc"]', True), ('["pwsh"]', True),
+    ('["/opt/tools/bin/moxi", "comms"]', True), ('["moxi", "launcher"]', False),
+    ('["git", "push"]', False), ('["npm"]', False),
+])
+@pytest.mark.parametrize("decision", ["forbidden", "prompt"])
+def test_a_codex_rule_on_the_comms_command_holds_under_full_access(env, home, project,
+                                                                   pattern, counts,
+                                                                   decision):
+    write_rules(home, f'prefix_rule(pattern={pattern}, decision="{decision}")\n')
+    got = codex(env, project, full_access())
+    assert got.needs_tools is counts
+    if counts:
+        assert pattern.strip("[]").split(",")[0].strip('"[ ') in got.why
+
+
+def test_a_codex_rule_on_the_full_path_by_its_base_name_counts(env, home, project):
+    write_rules(home, 'prefix_rule(pattern=["moxi"], decision="forbidden")\n')
+    assert codex(env, project, full_access(), command=FULL).needs_tools
+
+
+def test_an_allow_beside_a_forbidden_rule_does_not_undo_it(env, home, project):
+    write_rules(home, 'prefix_rule(pattern=["moxi"], decision="allow")\n'
+                      'prefix_rule(pattern=["moxi", "comms"], decision="forbidden")\n')
+    assert codex(env, project, open_network()).needs_tools
+
+
+def test_a_codex_rule_file_that_cannot_be_read_gives_the_tools(env, home, project):
+    write_rules(home, "load('elsewhere.star')\n")
+    got = codex(env, project, full_access())
+    assert got.sends is None and "can't be read" in got.why
+
+
+def test_a_requirements_file_that_is_there_gives_the_tools(env, project, tmp_path):
+    managed = administrator(tmp_path, "codex")
+    managed.mkdir(parents=True)
+    (managed / "requirements.toml").write_text("", encoding="utf-8")
+    got = codex(env, project, full_access())
+    assert got.sends is None and "requirements.toml" in got.why
+
+
+def test_full_access_with_a_tool_limit_gives_the_tools(env, project):
+    got = shell_send.answer("codex", cwd=project, env={**env, "MOXI_TURNS_TOOLS": ""},
+                            command=BARE, options=full_access())
+    assert got.sends is True
+    got = shell_send.answer("codex", cwd=project,
+                            env={**env, "MOXI_TURNS_TOOLS": "shell"},
+                            command=BARE, options=full_access())
+    assert got.needs_tools
+
+
+# ======================================================================== OpenCode
+
+def opencode_file(home: Path, value) -> Path:
+    return write_json(home / ".config" / "opencode" / "opencode.json", value)
+
+
+def test_opencode_with_no_file_at_all_sends(env, project):
+    assert opencode(env, project).sends is True
+
+
+def test_a_file_with_no_agent_named_and_no_rule_sends(env, home, project):
+    opencode_file(home, {"model": "x/y"})
+    assert opencode(env, project).sends is True
+
+
+@pytest.mark.parametrize("permission, sends", [
+    ("ask", False), ({"bash": "ask"}, False), ({"edit": "deny"}, False),
+    ({"write": {"*.json": "ask"}}, False), ({"bash": {"git push": "deny"}}, False),
+    ({"webfetch": "deny"}, True), ({"bash": "allow"}, True),
+])
+def test_an_ask_or_deny_on_the_shell_or_a_write_gives_the_tools(env, home, project,
+                                                                permission, sends):
+    opencode_file(home, {"permission": permission})
+    assert opencode(env, project).sends is sends
+
+
+def test_a_later_allow_does_not_undo_an_ask(env, home, project):
+    opencode_file(home, {"permission": {"bash": "ask"}})
+    write_json(project / "opencode.json", {"permission": {"bash": "allow"}})
+    assert opencode(env, project).needs_tools
+
+
+def test_an_agent_with_rules_of_its_own(env, home, project):
+    opencode_file(home, {"agent": {"careful": {"permission": {"bash": "ask"}},
+                                   "free": {"permission": {"webfetch": "deny"}}}})
+    assert opencode(env, project, {"default_agent": "careful"}).needs_tools
+    assert opencode(env, project, {"default_agent": "free"}).sends is True
+    assert opencode(env, project, {"default_agent": "build"}).sends is True
+
+
+def test_an_agent_the_reading_does_not_name_is_cant_tell_but_build(env, home, project):
+    opencode_file(home, {"agent": {"free": {"permission": {"webfetch": "deny"}}}})
+    got = opencode(env, project, {"default_agent": "described-in-markdown"})
+    assert got.sends is None and "described-in-markdown" in got.why
+    assert opencode(env, project, {"default_agent": "build"}).sends is True
+
+
+def test_the_default_agent_with_rules_of_its_own(env, home, project):
+    opencode_file(home, {"default_agent": "careful",
+                         "agent": {"careful": {"permission": {"edit": "deny"}}}})
+    assert opencode(env, project).needs_tools
+    assert opencode(env, project, {"default_agent": "build"}).sends is True
+
+
+def test_a_default_agent_that_is_no_text_is_cant_tell(env, home, project):
+    opencode_file(home, {"default_agent": 7})
+    assert opencode(env, project).sends is None
+
+
+def test_the_launchs_own_options_count(env, project):
+    assert opencode(env, project, {"permission": {"bash": "ask"}}).needs_tools
+    assert opencode(env, project, {"default_agent": "careful",
+                                   "agent": {"careful": {"tools": {"write": False}}}}
+                    ).needs_tools
+    assert opencode(env, project, {"default_agent": "free",
+                                   "agent": {"free": {"permission": {"read": "ask"}}}}
+                    ).sends is True
+
+
+@pytest.mark.parametrize("name", ["OPENCODE_PERMISSION", "OPENCODE_CONFIG_CONTENT",
+                                  "OPENCODE_DISABLE_PROJECT_CONFIG"])
+def test_opencode_settings_in_its_env_are_cant_tell(env, project, name):
+    got = opencode({**env, name: "1"}, project)
+    assert got.sends is None and name in got.why
+
+
+def test_an_opencode_projects_file_turns_them_on_there_only(env, project, tmp_path):
+    other = tmp_path / "other"
+    (other / ".git").mkdir(parents=True)
+    write_json(project / "opencode.json", {"permission": {"bash": "ask"}})
+    assert opencode(env, project).needs_tools
+    assert opencode(env, other).sends is True
+
+
+# ======================================================================== the pieces
+
+@pytest.mark.parametrize("command, names", [
+    (BARE, {"moxi"}),
+    (FULL, {"moxi", "/opt/tools/bin/moxi"}),
+    (SPACED, {"moxi", "/opt/my tools/bin/moxi"}),
+    ("& 'C:\\Tools\\moxi.exe' comms", {"moxi", "C:\\Tools\\moxi.exe"}),
+])
+def test_the_names_a_rule_can_give_the_command(command, names):
+    assert shell_send.command_names(command) == names
+
+
+def test_rules_in_one_word_split_outside_parentheses():
+    assert shell_send.split_rules("Bash(git push:*),Edit Write") == [
+        "Bash(git push:*)", "Edit", "Write"]
+
+
+def test_a_fake_reading_is_judged_as_the_real_one(project):
+    rules = (saved_rule("ask", "Bash", None, "f", "user", "permissions.ask"),)
+    got = shell_send.answer("claude", cwd=project, env={}, command=BARE,
+                            flags=["--permission-mode", "acceptEdits"],
+                            read=reading(rules=rules), platform="linux")
+    assert got.needs_tools
+    got = shell_send.answer("claude", cwd=project, env={}, command=BARE,
+                            read=reading(values=(saved_value("mode", "f", "user",
+                                                            "permissions.defaultMode",
+                                                            "acceptEdits"),)),
+                            platform="linux")
+    assert got.sends is True
+    got = shell_send.answer("claude", cwd=project, env={}, command=BARE,
+                            flags=["--permission-mode", "acceptEdits"],
+                            read=reading(unread=(saved_unread("f", "does not parse"),)),
+                            platform="linux")
+    assert got.sends is None
+    got = shell_send.answer("claude", cwd=project, env={}, command=BARE,
+                            flags=["--permission-mode", "acceptEdits"],
+                            read=reading(files=(saved_file("m", "managed", is_there=True, harness="claude"),)),
+                            platform="linux")
+    assert got.sends is None
+    assert os.path.isdir(project)
