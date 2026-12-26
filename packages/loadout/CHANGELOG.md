@@ -4,12 +4,16 @@
 
 - **Some agents and hooks that read `ok` will read `partly` after this update.** Nothing got
   worse: loadout now says what a harness doesn't hold, where it only left a note before or
-  said nothing. In Codex that is every agent whose `tools` or `disallowedTools` keeps
-  a tool from it, since Codex takes none away, whatever an agent's file says. In both Codex and OpenCode
-  it is an agent with `isolation`, `hooks`, or `permissionMode` `plan` or `dontAsk`. You can't
+  said nothing. In Codex that is every agent with a `tools` list, and each
+  whose `disallowedTools` names something Codex has, skills included, since Codex takes
+  none away, whatever an agent's file says. In both Codex and OpenCode
+  it is an agent with `isolation`, `hooks`, or `permissionMode` `plan` or `dontAsk`, or one
+  that denies a tool loadout doesn't know. In OpenCode it is also an agent with a `tools`
+  list where a plugin of your own may add tools. You can't
   mend those, so they don't count among what needs you: if a limit has to hold, use that
   agent in Claude Code, or switch it off for the other harness. The README's new part, "What
-  holds in each harness", has the whole list.
+  holds in each harness", lists them, and the ones you can mend, such as an OpenCode config
+  that can't be read.
 - An agent's `tools` and `disallowedTools` now hold in OpenCode. Before, the agent got every
   tool. Its file denies each tool the source doesn't allow, your MCP servers' tools and your
   own tool files included, and never allows anything, so it lifts no limit of yours. The next
@@ -22,6 +26,9 @@
   reaches it. Codex skips one it doesn't trust without a word. The row says how to trust it,
   and it needs turns to tell whether you have. A hook on `Bash`, `Edit` or `Write` reads
   `partly` even then, and one on `Read`, `Grep` or `Glob` alone reads `off`.
+- A hook whose matcher works in Claude Code and misses calls in Codex says so and gives the
+  matcher that finds them in both: a list with commas or spaces (`Edit, Write`), and an MCP
+  server or tool with a `-` in its name, which Codex spells with `_`.
 - Taking a hook out of Codex's `hooks.json` moves the ones below it up, and Codex then no
   longer trusts them. The run now says how many hooks that aren't loadout's that concerns.
 - `moxi loadout take` and the page refuse an agent file from another harness's folder, such as

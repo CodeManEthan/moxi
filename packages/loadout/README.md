@@ -180,7 +180,9 @@ follows is from runs of OpenCode 1.19.5 and Codex 0.172.0.
 
 | The source has | OpenCode | Codex |
 |---|---|---|
-| `tools` or `disallowedTools` | holds: each tool the agent may not have is denied by its name | `partly`: no key of an agent file takes a tool away, edits and the shell included |
+| `tools`, or `disallowedTools` with a tool the harness has | each tool the agent may not have is denied by its name; `partly` for what the next list names | `partly`: no key of an agent file takes a tool away, edits and the shell included |
+| `disallowedTools` with only tools the harness has nothing like, such as `Grep`, `Glob` or `TodoWrite` in Codex | `ok` | `ok` |
+| a denied name loadout doesn't know | `partly` | `partly` |
 | a list that leaves out MCP servers | each server you have is denied; `partly` for an agent of every project, whose projects may add servers | `partly` |
 | `isolation`, `hooks`, or `permissionMode` `plan` or `dontAsk` | `partly` | `partly` |
 | a `tools` list with nothing in it that the harness has | `off`, not placed | `off`, not placed |
@@ -188,6 +190,14 @@ follows is from runs of OpenCode 1.19.5 and Codex 0.172.0.
 - Loadout writes only denies for OpenCode, never an allow, so an agent file lifts no limit of
   yours. An entry such as `Bash(git:*)` can't be said there: in `tools` it is left out, and
   in `disallowedTools` it takes the whole shell away. A note says so.
+- In OpenCode an agent also reads `partly` when it is denied `NotebookEdit`, `SendMessage` or
+  `ListSkills` and keeps `edit`, `task` or `skill`, which do that work too; when it has a
+  `tools` list and OpenCode a plugin that isn't Moxi's, which may add tools loadout can't
+  see; and when one of OpenCode's config files can't be read, and it shouldn't have every
+  MCP tool or its own keys allow something. Its own OpenCode keys can close each of these:
+  the row then says nothing of it.
+- In Codex `Skill` counts as a tool the agent has: Codex gives every agent the list of
+  skills. `PowerShell` is the shell in both harnesses.
 - An agent of every project that shouldn't have MCP tools reads `partly`, since loadout can't
   see which servers a project adds. `"*_*" = "deny"` in `[agent.<name>.opencode.permission]`
   closes that. It takes every MCP tool away, and OpenCode then refuses its file tools
@@ -213,11 +223,19 @@ you have trusted it and every call it means reaches it:
 | `Edit` or `Write` | `partly`: an edit arrives as one patch in `command`, with no `file_path` |
 | `Agent` | `partly`: it arrives as `spawn_agent`, with `agent_type` for `subagent_type` |
 | `Read`, `Grep` or `Glob` alone | `off`, not placed: Codex reads and searches files through its shell |
-| an MCP server's tools | holds |
+| an MCP server's tools | holds, but for a name with a `-` (below) |
+| `WebSearch`, `WebFetch`, `Skill`, `AskUserQuestion` or `SendMessage` alone | `off`, not placed: no call of theirs reaches a hook |
 | everything, or no matcher | `partly`, for the reasons above |
 
 - Codex starts no hook on `Notification` or `PostToolUseFailure`, so such a hook reads `off`.
-- It stops a `SessionEnd` hook after 3 seconds.
+- Claude Code takes a matcher of names with commas or spaces, such as `Edit, Write`, for a
+  list. Codex takes it for a pattern that finds none of them. Write `Edit|Write`.
+- Codex has `_` for each `-` in an MCP server's or tool's name. For a server `brave-search`
+  write `mcp__brave[-_]search__.*`, which finds its tools in both. A hook that misses calls
+  for either reason reads `partly`, or `off` when it would get none; the reason gives the
+  matcher to write, and the row counts among what needs you.
+- It stops a `SessionEnd` hook after the seconds its `timeout` gives, 3 at most, and after 1
+  when it names none.
 - A `SubagentStart` or `SubagentStop` matcher that names an agent only Claude Code has, such
   as `Explore`, reads `ok` once trusted, though no agent of that name ever starts in Codex.
 
