@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -145,6 +146,8 @@ def test_a_codex_launch_never_passes_the_hosts_fork_on():
 def test_a_fork_of_a_live_session_records_fork_of_and_reads_as_a_fork(work, harness,
                                                                      no_exec):
     parent(work)
+    with closing(store.connect(create=False)) as conn:
+        store.set_title(conn, "r1", "Fix the login page")
     got = fork.fork(SID, request_id="r2")
     assert got.exit_code == 0 and got.data["outcome"] == "forked"
     new_id = got.data["session_id"]
@@ -159,6 +162,7 @@ def test_a_fork_of_a_live_session_records_fork_of_and_reads_as_a_fork(work, harn
     new = row("r2")
     assert (new.fork_of, new.resume_of, new.relaunch_of, new.kind) == (SID, None, None,
                                                                       "fork")
+    assert new.title is None
     assert (new.target, new.posture, new.brief, new.preset_kind) == ("terminal", "", None,
                                                                       None)
     assert (new.values["name"], new.values["model"], new.values["add_dir"]) == (
@@ -571,6 +575,7 @@ def test_the_api_forks_with_stamps(work, harness, no_exec, memory_lists):
     ("MOXI_TURNS_COMMANDS", "the launch stamps itself"),
     ("OTHER_NAME", "no module's variable"),
     ("MOXI_MEMORY_SOMETHING_ELSE", "not in memory's SESSION_ENV"),
+    ("MOXI_COMMS_OPERATOR", "the operator's own stamp"),
 ])
 def test_a_stamp_no_module_lists_is_refused_with_nothing_written(
         work, harness, no_exec, memory_lists, name, said):

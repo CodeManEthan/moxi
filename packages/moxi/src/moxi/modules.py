@@ -61,6 +61,19 @@ A "target" is "package.module:function". An inner key of a `DAEMONS`, `TIMERS` o
 `STORES` entry that this moxi does not know makes the module broken: a new inner key comes
 with a raised `ANNOUNCES`, so a typo is never read as "not set".
 
+A `DAEMONS` or `TIMERS` entry may carry the words a person reads about the unit, each one
+line of text and each optional (schema 6):
+
+    title           the unit's name for a person, such as "Slots server"; at most 40
+                    characters
+    purpose         one sentence: what the unit is for; at most 160 characters
+    needed_by       a daemon's only, one sentence: what stops working while it is not
+                    running; at most 160 characters
+
+They are read for a page and written nowhere else: no unit file and no declaration digest
+holds them, so adding or changing one rewrites no unit and ends no approval. `doc` is the
+unit's own line, which its unit file carries.
+
 `installed`, `present` and `scan` read every distribution's entry-point metadata through
 `importlib.metadata`. `load` reads only the distribution `moxi-<name>`, imports the
 announcement and the `API` module, and returns a frozen `Found` whose state is `present`,
@@ -115,8 +128,9 @@ BROKEN = "broken"
 
 #: The newest announcement schema this moxi reads. Schema 2 adds the switch form of a
 #: socket daemon's `start`; schema 3 adds a timer's `stop`; schema 4 adds a daemon's
-#: `slice`; schema 5 adds a daemon's Windows `stop_command`.
-ANNOUNCES = 5
+#: `slice`; schema 5 adds a daemon's Windows `stop_command`; schema 6 adds a unit's
+#: `title` and `purpose` and a daemon's `needed_by`.
+ANNOUNCES = 6
 
 _EMPTY: Mapping = MappingProxyType({})
 
@@ -200,16 +214,30 @@ _DAEMON_KEYS = frozenset({
     "doc",
     "memory_high",
     "memory_swap_max",
+    "needed_by",
     "platforms",
+    "purpose",
     "slice",
     "socket",
     "stop",
     "stop_command",
     "switch",
+    "title",
     "upgrade",
 })
-_TIMER_KEYS = frozenset({"command", "args", "doc", "every", "at", "days", "switch",
-                         "platforms", "stop"})
+_TIMER_KEYS = frozenset({
+    "args",
+    "at",
+    "command",
+    "days",
+    "doc",
+    "every",
+    "platforms",
+    "purpose",
+    "stop",
+    "switch",
+    "title",
+})
 #: A daemon's `socket` keys, and what may start such a daemon: its sockets at the first
 #: connection (the default), or a login as for any daemon, with the sockets still held.
 #: `start` may also be `{"login": "<key>"}`, naming a bool setting of the module: `login`
@@ -224,6 +252,11 @@ _TIMER_STOP_SCHEMA = 3
 _DAEMON_SLICE_SCHEMA = 4
 #: The schema that brought a daemon's Windows `stop_command`.
 _DAEMON_STOP_COMMAND_SCHEMA = 5
+#: The schema that brought a unit's words for a person: `title`, `purpose`, `needed_by`.
+_WORDS_SCHEMA = 6
+#: Each of those words' keys, in the order they are checked, and the most characters it
+#: holds. `needed_by` is a daemon's only.
+_WORDS_CHARS = (("title", 40), ("purpose", 160), ("needed_by", 160))
 #: Keys a run-time declaration (from `UNITS_FROM`) may carry beside the others.
 _RUNTIME_KEYS = frozenset({"argv", "cwd", "enabled"})
 _STORE_KEYS = frozenset({"root", "path", "kind", "private", "retention", "rebuildable",
@@ -1087,11 +1120,14 @@ def _across(values: Mapping[str, object], fields: dict, module: str | None) -> l
         problem = (start_schema_problem(f"DAEMONS[{name!r}]", entry, announces)
                    or daemon_slice_schema_problem(f"DAEMONS[{name!r}]", entry, announces)
                    or daemon_stop_command_schema_problem(
-                       f"DAEMONS[{name!r}]", entry, announces))
+                       f"DAEMONS[{name!r}]", entry, announces)
+                   or words_schema_problem(f"DAEMONS[{name!r}]", "daemon", entry,
+                                           announces))
         if problem:
             problems.append(problem)
     for name, entry in timers.items():
-        problem = timer_stop_schema_problem(f"TIMERS[{name!r}]", entry, announces)
+        problem = (timer_stop_schema_problem(f"TIMERS[{name!r}]", entry, announces)
+                   or words_schema_problem(f"TIMERS[{name!r}]", "timer", entry, announces))
         if problem:
             problems.append(problem)
     # With UNITS_FROM, a HEALTH key may name a daemon declared only at run time; those
@@ -1261,6 +1297,8 @@ def _unit(kind: str, name: object, entry: object, *, is_runtime: bool = False,
     if is_runtime:
         known = known | _RUNTIME_KEYS
     for key in entry:
+        if key == "needed_by" and kind == "timer":
+            raise _Bad(f"has {where} key 'needed_by', a daemon's key; a timer has none")
         if key not in known:
             raise _Bad(f"has {where} key {key!r}, which this moxi does not know; a new key "
                        "comes with a raised ANNOUNCES")
@@ -1283,6 +1321,11 @@ def _unit(kind: str, name: object, entry: object, *, is_runtime: bool = False,
         raise _Bad(f"has {where} args = {get('args')!r}; it must be a list of strings")
     if "doc" in entry and not _one_line(get("doc")):
         raise _Bad(f"has {where} doc = {get('doc')!r}; it must be one non-empty line")
+    for key, chars in _WORDS_CHARS:
+        if key in entry:
+            problem = _words_problem(get(key), chars)
+            if problem:
+                raise _Bad(f"has {where} {key} = {get(key)!r}; {problem}")
     if "platforms" in entry and not (_str_list(get("platforms"))
                                      and set(get("platforms")) <= set(_PLATFORMS)):
         raise _Bad(f"has {where} platforms = {get('platforms')!r}; it must be a list drawn "
@@ -1294,6 +1337,19 @@ def _unit(kind: str, name: object, entry: object, *, is_runtime: bool = False,
         _daemon(where, entry)
     else:
         _timer(where, entry, is_runtime=is_runtime)
+
+
+def _words_problem(value: object, chars: int) -> str | None:
+    """Why `value` is not a unit's words of at most `chars` characters, or None."""
+    if not isinstance(value, str):
+        return f"it must be text, one line of at most {chars} characters"
+    if not value.strip():
+        return "it must not be empty"
+    if value.splitlines() != [value]:
+        return "it must be one line"
+    if len(value) > chars:
+        return f"it has {len(value)} characters; it must have at most {chars}"
+    return None
 
 
 def _daemon(where: str, entry: Mapping) -> None:
@@ -1414,6 +1470,24 @@ def daemon_stop_command_schema_problem(where: str, entry: object,
     return (f"has {where} stop_command = {entry['stop_command']!r}, a daemon key that "
             f"comes with ANNOUNCES = {_DAEMON_STOP_COMMAND_SCHEMA}; the module announces "
             f"{announces!r}")
+
+
+def words_schema_problem(where: str, kind: str, entry: object,
+                         announces: object) -> str | None:
+    """Why a unit entry's words for a person (`title`, `purpose`, `needed_by`) are refused
+    under schema `announces`: they came with schema 6, so a module that announces less
+    can't mean them. `kind` is "daemon" or "timer". None when the entry has none of them
+    or the schema reads them; else the first of them, in `_WORDS_CHARS` order."""
+    if not isinstance(entry, Mapping):
+        return None
+    key = next((key for key, _ in _WORDS_CHARS if key in entry), None)
+    if key is None:
+        return None
+    if isinstance(announces, int) and not isinstance(announces, bool) \
+            and announces >= _WORDS_SCHEMA:
+        return None
+    return (f"has {where} {key} = {entry[key]!r}, a {kind} key that comes with "
+            f"ANNOUNCES = {_WORDS_SCHEMA}; the module announces {announces!r}")
 
 
 def stem_clashes(daemons: Mapping, timers: Mapping) -> list[tuple[str, str, str]]:

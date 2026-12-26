@@ -271,11 +271,12 @@ TYPES = _types(
     # `<round>:` before it), why in words (`reason`), the pointer to where that was said
     # (`record`), the ruling that agreed to a level that asks (`agreed`), the question
     # put to the operator for a level that asks while the answer is out (`asked`, `Q<n>`)
-    # and who set it (`by`). The newest after the build's commission is what stands; a
-    # later edit of the config changes nothing of it.
+    # and who set it (`by`). A project's park sets `parked_by` to `project`, which a
+    # rank-only mark keeps. The newest after the build's commission is what stands;
+    # a later edit of the config changes nothing of it.
     EventType("build.level",
               ("stage", "build", "kind", "level", "as_set", "rank", "unblocks", "reason",
-               "record", "agreed", "asked", "by"),
+               "record", "agreed", "asked", "by", "parked_by"),
               required=("stage", "level", "as_set", "rank", "by")),
     # A build or fix pass handed in: the `stage`, the queued `job` and its `run` when one
     # was named, the `state` as the block wrote it (`done`, `left`, `blocked: <why>`), what

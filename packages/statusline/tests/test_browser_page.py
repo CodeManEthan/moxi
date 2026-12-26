@@ -12,6 +12,8 @@ import sys
 import pytest
 from playwright.sync_api import expect
 
+press = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").press
+
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
                                  reason="the status line runs on Linux only here")]
@@ -236,7 +238,10 @@ def test_items_on_both_rows_and_a_changed_draft_cut_off_no_text_at_any_width(bus
     panel = open_page(page)
     expect(panel.locator('ul[data-list="row2"] > li')).to_have_count(2)
     expect(panel.locator('ul[data-list="off"] > li').first).to_be_visible()
-    panel.get_by_role("button", name="Move Model up").click()
+    # The preview line stands above the lists: once it is drawn, nothing moves the button
+    # between the press and its release.
+    expect(panel.locator("pre.line")).to_contain_text("a-separator-long-enough")
+    press(panel.get_by_role("button", name="Move Model up"))
     expect(panel.locator('[data-part="header"] [data-count]')).to_have_text("1 setting changed")
     expect(panel.locator('[data-line="summary"]')).to_have_text(re.compile(r"^6 items on the line · \d+ off$"))
     ui_render(page, module="statusline")

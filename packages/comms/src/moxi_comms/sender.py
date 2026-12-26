@@ -20,8 +20,10 @@ from .scoping import GLOBAL, qualify
 
 log = logging.getLogger("comms.send")
 
-#: The operator lane's trigger. A stamp the wrapper never passes to a
-#: session: it is typed in the operator's own terminal and nowhere else.
+#: The operator lane's trigger. A stamp no session inherits: the wrappers and the
+#: launcher scrub it (`adapters.session.INHERITED_COMMS_ENV`, the module's `SESSION_ENV`).
+#: Inside a session whose claim holder answers for the process, the stamp is ignored and
+#: the send goes out as that session (`claimhold.sender_verdict`).
 #: The stamps that say a session is CLAIMED. Either one beside the trigger is a refusal.
 CLAIM_VARS = (NAME_ENV,)
 
@@ -118,7 +120,7 @@ def operator_credential(db, room: str = NAMES, *, store=None, env=None):
 
 def sender_from_env(env, project: str | None) -> SenderIdentity | None:
     """The identity a launch stamp claims. **Nothing is sent as it.** A send reads its
-    identity from the session's claim socket (`cli._claim_sender`); with no socket the
+    identity from the session's claim socket (`claimhold.sender_verdict`); with no socket the
     send verb reads this only to name, in its refusal, the identity the stamp claims,
     because only a live session holding a name sends under it. `moxi comms cache` reads it to
     gate its caller when there is no claim socket.

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A launch or a fork whose caller gives `stamps` refuses `MOXI_COMMS_OPERATOR`, the
+  operator's own stamp in comms: comms now lists it so that every launch removes it, and
+  no session may hold it.
 - A handoff can say what its session was about, in one line under its title: `About this
   session: <a sentence>`. With turns and sessions (interface 22), the launcher reads it
   when the turn that wrote the handoff ends, and sessions keeps it as that session's
@@ -29,6 +32,23 @@
   `asking.<harness>` rows read through it, and the Claude Code row counts a
   `permissions.defaultMode` in the managed settings before the user's and names the
   managed file.
+- Home's launch box refreshes the title when the page becomes visible again.
+- Home's launch box shows the session's title as its first line, the name a press now
+  gives, read with Options closed and again each minute for a template with a date or a
+  time. A press on it opens the template's editor there, under a `This launch` field. A
+  name typed for a launch now counts for that launch alone: once it starts, or its command
+  is copied, the box has the template's name again. The box's height is now a minimum.
+  Beside the harness and model, a `Permissions` chip says whether the agent asks before
+  acting and a `Tools` chip which tools it may use (Claude Code and Pi), each with a menu
+  that sets them. The Options panel's group summaries wrap where they were cut.
+- Session titles accept one-line emoji sequences. `moxi launcher log --json` includes
+  `title` on each launch, with `null` when no title is set.
+- A running session can be given a title on its line in Home's tool boxes: `Rename` opens a
+  field, Enter keeps the title and Escape leaves it. The title names the session on its
+  line, on the phone's Sessions row and in Launches, for every tool, and carries over to a
+  resume or a relaunch. `POST /api/title` keeps it, and `/api/running` and
+  `/api/launches` carry `title`. The launch log gains a `title` column; an older launcher
+  refuses the newer log as it refuses any newer one.
 - More names nothing called are gone from the Python modules:
   `catalog.PASSTHROUGH_CLASSES` and `native_windows`, `store.set_run_job` and
   `entries_log`, and `fork_base_for` of a rotation entry, whose `fork_bases_for` gives

@@ -93,6 +93,11 @@ its `request_id` link, and adds four columns, null on every row made before vers
 `allow_question`, the module's words the user is asked; and `allow_command`, the act's
 command as a JSON list of arguments.
 
+Schema version 18 adds `launches.title`, the title the user gave a launch's session on its
+row (`set_title`), shown over the name its tool knows it by; null on every other row and
+on every row made before version 18. A resume or a relaunch that goes on with the same
+session takes its predecessor's title (`insert`).
+
 Each later version adds through `migrate`; no row of an earlier one is lost.
 
 **A later step never moves a row's state back.** The states go forward in one order,
@@ -777,10 +782,17 @@ SCHEMA_17 = """
 ALTER TABLE declarations ADD COLUMN allow_parts TEXT;
 """
 
+# Version 18: the title the user gave a launch's session (`title`). NULL on every other
+# row, and on every row made before.
+SCHEMA_18 = """
+ALTER TABLE launches ADD COLUMN title TEXT;
+"""
+
 #: The schema's steps, one per version; `PRAGMA user_version` counts those run.
 STEPS: tuple[str, ...] = (SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6,
                           SCHEMA_7, SCHEMA_8, SCHEMA_9, SCHEMA_10, SCHEMA_11, SCHEMA_12,
-                          SCHEMA_13, SCHEMA_14, SCHEMA_15, SCHEMA_16, SCHEMA_17)
+                          SCHEMA_13, SCHEMA_14, SCHEMA_15, SCHEMA_16, SCHEMA_17,
+                          SCHEMA_18)
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -886,7 +898,8 @@ class LaunchRow:
     session id a fork launch copied, null on any other launch. `declaration` is the id of
     the declaration the launch used (`run --declaration`), null on any other launch.
     `child_of`, `child` and `lifetime` mark a child launch: its parent's session id, the
-    name it runs under and when it ends; null on any other launch.
+    name it runs under and when it ends; null on any other launch. `title` is the title
+    the user gave the launch's session (`set_title`), null when none was given.
     """
 
     request_id: str
@@ -923,6 +936,7 @@ class LaunchRow:
     child_of: str | None = None
     child: str | None = None
     lifetime: str | None = None
+    title: str | None = None
     newest_session_id: str | None = None
 
     @property
@@ -1157,6 +1171,11 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
 
     `child_of`, `child` and `lifetime` mark a child launch (`LaunchRow`).
 
+    A resume or a relaunch takes the title of the launch it goes on from (`resume_of`,
+    else `relaunch_of`) when it is the same session going on: its fork mark and its child
+    mark are the predecessor's, or unset. A fresh child that reuses its parent's session
+    is another session, and keeps no title of the parent's.
+
     `declaration` is the id of the declaration the launch uses (`run --declaration`). The
     same transaction reads it and hands it, or None when there is none, to
     `declaration_check`, which returns the refusal to raise, or None; then it writes the
@@ -1200,7 +1219,7 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
         "updated_at": at,
         "base_env_json": None if base_env is None else _encode(dict(base_env)),
         "fork_of": fork_of, "declaration": declaration,
-        "child_of": child_of, "child": child, "lifetime": lifetime,
+        "child_of": child_of, "child": child, "lifetime": lifetime, "title": None,
     }
     conn.execute("PRAGMA synchronous = FULL")
     try:
@@ -1219,6 +1238,8 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
                         how = _running(held, parse_time(at), starting_s or 0.0)
                         if how is not None:
                             raise SessionLive(session_id, held, how)
+            if (before := resume_of or relaunch_of) is not None:
+                row["title"] = _carried_title(get(conn, before), row)
             if declaration is not None and declaration_check is not None:
                 refused = declaration_check(get_declaration(conn, declaration))
                 if refused is not None:
@@ -1244,6 +1265,18 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
     finally:
         conn.execute("PRAGMA synchronous = NORMAL")
     return Inserted(LaunchRow(**row), new=True)
+
+
+def _carried_title(before: LaunchRow | None, row: Mapping[str, Any]) -> str | None:
+    """The title a resume or relaunch `row` takes from the launch `before` it, or None
+    when it is another session: a fork or child mark set and not `before`'s."""
+    if before is None or before.title is None:
+        return None
+    if row["fork_of"] is not None and row["fork_of"] != before.fork_of:
+        return None
+    if (row["child_of"], row["child"]) not in ((None, None), (before.child_of, before.child)):
+        return None
+    return before.title
 
 
 def _running(row: LaunchRow, at: datetime, starting_s: float) -> str | None:
@@ -1311,6 +1344,19 @@ def set_facts(conn: sqlite3.Connection, request_id: str, *, at: str | None = Non
     the row exists."""
     with _writing(conn):
         return _write_facts(conn, request_id, facts, at or now())
+
+
+def set_title(conn: sqlite3.Connection, request_id: str,
+              title: str | None) -> LaunchRow | None:
+    """Keep `title` as the title of a launch's session, or clear it with None or an empty
+    title, and return the row as it now is; None when no launch has `request_id`. Only
+    the title is written: the launch's name, identity, state and `updated_at` stay."""
+    with _writing(conn):
+        cursor = conn.execute("UPDATE launches SET title = ? WHERE request_id = ?",
+                              (title or None, request_id))
+        if cursor.rowcount != 1:
+            return None
+        return get(conn, request_id)
 
 
 def add_values(conn: sqlite3.Connection, request_id: str, *, at: str | None = None,

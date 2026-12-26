@@ -577,8 +577,8 @@ def count_today(lines: list[dict], *, limit: int = TODAY_LINES) -> dict[str, Any
 
 def row(call: Any) -> dict[str, Any]:
     """`GET /api/row?id=ID`: one row, with a timer's newest runs, the count of its runs
-    today, the units the supervisor knows it by and its log hint; 422 for an id that
-    names no row."""
+    today, the units the supervisor knows it by, its log hint and its switch's label
+    (`switch_label`); 422 for an id that names no row."""
     marked = page_person()
     try:
         def read() -> tuple[Any, verdict.Reading, store.Ledger]:
@@ -601,6 +601,7 @@ def row(call: Any) -> dict[str, Any]:
             "approve": to_approve,
             "put_back": put_back_value(found, held, ledger, marked=marked),
             "restarted": restarted_value(found),
+            "switch_label": switch_label(found),
             "runs": [{"at": r.get("at"), "result": r.get("result"), "exit": r.get("exit"),
                       "seconds": r.get("seconds")} for r in runs],
             "log": None if view.st is None else view.st.log,
@@ -707,6 +708,26 @@ def put_back_value(found, held: approvals.State | None, ledger: store.Ledger, *,
             notes.append(f"{ident}: {daemons.LOAD_AGAIN}")
     return {"digest": approvals.read_digest(found).value, "lines": lines, "notes": notes,
             "why": None}
+
+
+def switch_label(found) -> str | None:
+    """The plain words `found`'s switch carries as its page `label` in its module's
+    settings schema (`moxi.config`); None for a row with no switch, for a key with no
+    label (a switch table's entry among them: the label is the table's), and for a
+    schema that can't be read."""
+    key = _switch(found)
+    if key is None:
+        return None
+    import moxi.config
+
+    try:
+        loaded = modules.load(found.module)
+        schema = moxi.config.schema_for(loaded) if loaded.ok else None
+    except Exception as exc:  # noqa: BLE001 - an unreadable schema gives no label
+        _log_once(exc, f"{found.module}'s settings schema couldn't be read")
+        return None
+    spec = None if schema is None else schema.keys.get(key)
+    return None if spec is None else spec.label
 
 
 def restarted_value(found) -> dict[str, Any] | None:
@@ -1207,4 +1228,5 @@ __all__ = ["BY", "DAEMON_STARTS", "ENDS_NEGATIVE", "ENDS_ONE_CONFIRM", "ENDS_SLO
            "TODAY_LINES", "UNKNOWN", "act", "add", "count_streak", "count_today", "disable", "enable",
            "ends", "ends_slots", "events", "every_row", "gather", "guard_slots", "in_use",
            "listing", "not_a_full_path", "projects", "put_back", "put_back_value", "read_ends", "restart",
-           "restarted_value", "row", "row_value", "run", "start", "status", "stop", "unit", "with_settings"]
+           "restarted_value", "row", "row_value", "run", "start", "status", "stop", "switch_label", "unit",
+           "with_settings"]

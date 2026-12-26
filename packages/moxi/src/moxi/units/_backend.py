@@ -300,6 +300,11 @@ class Spec:
     it has none). `entry` is the declaration as read. `env` is the variables the
     unit runs with (`moxi.units.unit_env`), as `(name, value)` pairs: `MOXI_HOME` for a
     tagged home and `PATH` where `plan` writes one, sorted by name.
+
+    `title`, `purpose` and `needed_by` are the entry's words for a person, each None when
+    it gives none (`needed_by` is always None for a timer). They are for a page to show:
+    no backend writes them into a unit's text, and they are left out of equality, so a
+    change to them changes no unit.
     """
 
     module: str
@@ -319,6 +324,9 @@ class Spec:
     schedule: Schedule | None = None
     socket: Socket | None = None
     env: tuple[tuple[str, str], ...] = ()
+    title: str | None = field(default=None, compare=False)
+    purpose: str | None = field(default=None, compare=False)
+    needed_by: str | None = field(default=None, compare=False)
 
     @property
     def unit(self) -> str:

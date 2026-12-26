@@ -28,6 +28,11 @@ check refuses (`refusal`: a piece outside the list above, or a `<` or `>` that b
 no piece) is never rendered: `chosen` gives the shipped template in its place, with a
 warning line that names the key.
 
+**A title** is what the user calls a launch's session on its row, kept on the launch's
+row and shown over its name (`title`). It holds one line of Unicode text with its ends
+trimmed, at most `TITLE_MAX_CHARS` characters. `title` checks the text and clears an
+empty or invisible title. The name stays the launch's own.
+
 This module imports `live`, `store` and `catalog` of the launcher and nothing of the UI
 shell, so a launch on an install without it is named too.
 """
@@ -36,6 +41,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import unicodedata
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -65,6 +71,8 @@ LIMIT = 63
 EMPTY = "launch"
 #: The most numbers `<instance>` tries before it takes the last.
 INSTANCES = 1000
+#: The longest title of a launch's session, in characters, once its ends are trimmed.
+TITLE_MAX_CHARS = 80
 
 _PIECE = re.compile(r"<(agent|project|model|identity|scope|instance"
                     r"|date(?::[^<>]*)?|time(?::[^<>]*)?)>")
@@ -73,6 +81,13 @@ _FORMAT_TOKEN = re.compile(r"(?i)yyyy|yy|mmm|mm|dd|hh|ss")
 _FORMATS = {"yyyy": "%Y", "yy": "%y", "mmm": "%b", "dd": "%d", "hh": "%H", "ss": "%S"}
 _HINT = ("use <project>, <agent>, <model>, <identity>, <scope>, <instance>, "
          "<date[:format]> and <time[:format]>, and no other '<' or '>'")
+_TITLE_DIRECTION_CONTROLS = re.compile(r"[\u202a-\u202e\u2066-\u2069]")
+# Whitespace and Unicode Default_Ignorable_Code_Point count as empty together.
+_TITLE_INVISIBLE = re.compile(
+    r"[\s\u00ad\u034f\u061c\u115f-\u1160\u17b4-\u17b5\u180b-\u180f"
+    r"\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0"
+    r"\ufff0-\ufff8\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]+"
+)
 
 
 class BadTemplate(catalog.Refused):
@@ -232,6 +247,27 @@ def shown(row: store.LaunchRow) -> str:
     return f"{dir_name(row.cwd)} {times.clock(started.timestamp())}"
 
 
+def title(text: str) -> str | None:
+    """`text` as the title of a launch's session, with its ends trimmed. Empty or
+    invisible text gives None. Raises `ValueError` for controls, line or paragraph
+    separators, unpaired surrogates, directional embeddings, overrides or isolates
+    and their terminators, or more than `TITLE_MAX_CHARS` characters."""
+    kept = text.strip()
+    if not kept:
+        return None
+    categories = {unicodedata.category(char) for char in kept}
+    if categories.intersection(("Cc", "Zl", "Zp")):
+        raise ValueError("Use one line of text without control characters.")
+    if "Cs" in categories:
+        raise ValueError("A title must use valid Unicode text.")
+    if _TITLE_DIRECTION_CONTROLS.search(kept):
+        raise ValueError("Remove directional formatting characters from the title.")
+    if len(kept) > TITLE_MAX_CHARS:
+        raise ValueError(f"A title is at most {TITLE_MAX_CHARS} characters.")
+    return None if _TITLE_INVISIBLE.fullmatch(kept) else kept
+
+
 __all__ = ["DEFAULT", "EMPTY", "GLOBAL", "INSTANCES", "LIMIT", "PIECES", "PROJECT",
-           "TEMPLATE", "TEMPLATES", "BadTemplate", "Chosen", "Pieces", "chosen", "clean",
-           "date_format", "dir_name", "now", "number", "render", "refusal", "shown", "taken"]
+           "TEMPLATE", "TEMPLATES", "TITLE_MAX_CHARS", "BadTemplate", "Chosen", "Pieces",
+           "chosen", "clean", "date_format", "dir_name", "now", "number", "render",
+           "refusal", "shown", "taken", "title"]
