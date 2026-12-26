@@ -5,7 +5,7 @@ draws its line's words heavy with the amber diamond, ranked with the words under
 `@<name>` and before a session that waits on a subagent, and its agent's tile takes the
 same words and mark; once the request is answered both read as before. The render test
 draws a box and the Agents row with one session that asks, one under `@<name>`, one
-waiting and one working, at 1440, 1280 and 390 px, light and dark.
+waiting and one working, at each width and theme the render kit takes.
 
 The shell runs the fake turns in turns' place, which lists the waiting session as waiting
 on a subagent, and holds `peer`, a module of the tests' own whose facts component about
@@ -16,24 +16,22 @@ until none runs.
 
 from __future__ import annotations
 
+import json
 import sys
 import uuid
 
 import pytest
-from playwright.sync_api import expect
+from playwright.sync_api import Page, expect
 
 import launcher_page_kit as kit
 
-WAIT_S = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").WAIT_S
 pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(240, method="thread"),
               pytest.mark.skipif(sys.platform == "win32",
                                  reason="a launch's process is read through the process table")]
 
-#: The desk's widths and a phone-wide window's.
-WIDE, DESK, PHONE = ({"width": 1440, "height": 900}, {"width": 1280, "height": 800},
-                     {"width": 390, "height": 844})
+DESK = {"width": 1280, "height": 800}
 #: The words turns gives a session with an open request.
 ASKS = "waiting on you"
 
@@ -58,12 +56,12 @@ class Launches:
         self.ids: list[str] = []
         self.waiting: dict[str, dict] = {}
 
-    def seed(self, identity: str, *, waits: bool = False) -> str:
+    def seed(self, identity: str, *, waits: bool = False, session_id: str | None = None) -> str:
         """A live launch started by the name `identity`, waiting on a subagent when
         `waits`; returns its session id."""
         request_id = f"{identity}-{uuid.uuid4().hex[:8]}"
         sid = kit.seed(self.shell, request_id, live=True, claimed=True, identity=identity,
-                       values={"name": identity})
+                       session_id=session_id, values={"name": identity})
         if waits:
             self.waiting[sid] = kit.waiting()
             self.turns.script(sessions=self.waiting)
@@ -154,33 +152,63 @@ def test_an_ask_shows_in_its_box_and_on_its_agent_and_leaves_both_when_answered(
     expect(tile.locator("moxi-ui-mark")).to_have_attribute("state", "owed")
 
 
+@pytest.fixture(scope="module")
+def render_shell(ui_shells, tmp_path_factory):
+    """Serve the peer component with initial facts for every capture page."""
+    turns = kit.FakeTurns(tmp_path_factory.mktemp("render-turns"))
+    peer_dir = kit.install_peer(tmp_path_factory.mktemp("render-peer"))
+    asker = str(uuid.uuid4())
+    worker = str(uuid.uuid4())
+    facts = [_asked(asker), {"key": "@lead", "words": ASKS},
+             {"key": f"claude/{worker}", "mark": "working", "words": "working"}]
+    script = peer_dir / "moxi_peer" / "web" / "facts.js"
+    source = script.read_text(encoding="utf-8")
+    initial_report = f"this.#report({json.dumps({'facts': facts})});"
+    script.write_text(source.replace("this.#report(null);", initial_report), encoding="utf-8")
+    options = turns.options()
+    shell = ui_shells(**{**options, "site": [*options["site"], str(peer_dir)]})
+    seeded = Launches(shell, turns)
+    try:
+        seeded.seed("lead")
+        seeded.seed("helper", waits=True)
+        seeded.seed("worker", session_id=worker)
+        # The newest launch puts its tile first in the row at every width.
+        seeded.seed("asker", session_id=asker)
+        kit.published(shell, "running", lambda data: data["count"] == 4)
+        yield shell
+    finally:
+        seeded.close()
+
+
+def _assert_rendered_home(page) -> None:
+    line = _state(page, "asker")
+    expect(line).to_be_visible()
+    expect(line).to_have_text(ASKS)
+    expect(line).to_have_class("s heavy")
+    expect(line.locator("moxi-ui-mark")).to_have_attribute("state", "yours")
+    tile = _tile(page, "asker").locator("[data-state]")
+    expect(tile).to_be_visible()
+    expect(tile).to_have_text(ASKS)
+    expect(tile.locator("moxi-ui-mark")).to_have_attribute("state", "yours")
+    expect(_state(page, "lead")).to_have_text(ASKS)
+    expect(_state(page, "helper")).to_have_text("waiting")
+    expect(_state(page, "worker")).to_have_text("working")
+    assert _order(page)[2:] == ["helper", "worker"]
+
+
 @pytest.mark.render
 def test_a_box_and_the_agents_row_with_an_ask_a_name_a_wait_and_work_render_whole(
-        ui_shell, ui_contexts, ui_render, launches, tmp_path):
-    launches.seed("lead")
-    launches.seed("helper", waits=True)
-    worker = launches.seed("worker")
-    # The newest, so its tile is first in the row at every width.
-    asker = launches.seed("asker")
-    kit.published(ui_shell, "running", lambda data: data["count"] == 4)
-    shots: list[str] = []
-    for scheme in ("light", "dark"):
-        for size in (WIDE, DESK, PHONE):
-            page = ui_contexts(ui_shell, viewport=size, color_scheme=scheme).pages[0]
-            _open(page)
-            _facts(page, [_asked(asker), {"key": "@lead", "words": ASKS},
-                          {"key": f"claude/{worker}", "mark": "working", "words": "working"}])
-            expect(_state(page, "asker")).to_have_text(ASKS)
-            expect(_state(page, "lead")).to_have_text(ASKS)
-            expect(_state(page, "helper")).to_have_text("waiting")
-            expect(_state(page, "worker")).to_have_text("working")
-            expect(_tile(page, "asker").locator("moxi-ui-mark")).to_have_attribute("state", "yours")
-            assert _order(page)[2:] == ["helper", "worker"]
-            page.wait_for_timeout(300)
-            shot = tmp_path / f"asks-{size['width']}-{scheme}.png"
-            page.screenshot(path=str(shot), full_page=True)
-            shots.append(str(shot))
-            if scheme == "light" and size is WIDE:
-                ui_render(page, module="ui")
-            page.close()
-    assert len(shots) == 6
+        render_shell, ui_contexts, ui_render, monkeypatch):
+    page = ui_contexts(render_shell, viewport=DESK).pages[0]
+    _open(page)
+    _assert_rendered_home(page)
+
+    screenshot = Page.screenshot
+
+    def shoot_home(page: Page, **kwargs):
+        assert kwargs.get("animations") == "disabled", "Home screenshots disable animations"
+        _assert_rendered_home(page)
+        return screenshot(page, **kwargs)
+
+    monkeypatch.setattr(Page, "screenshot", shoot_home)
+    ui_render(page, module="ui")
