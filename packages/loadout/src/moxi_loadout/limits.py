@@ -89,6 +89,32 @@ def refused(tool: takes.Tool, limits: Limits) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def lacks(limits: Limits, name: str) -> bool:
+    """Whether an agent with `limits` may not have the whole of Claude's tool `name`."""
+    return bool(refused(takes.Tool((name,), (name,)), limits))
+
+
+def server_and_tool(entry: str) -> tuple[str, str]:
+    """The server and the tool an `mcp__` entry names; no tool for the whole server's."""
+    server, _, tool = tool_of(entry)[0].removeprefix("mcp__").partition("__")
+    return server, "" if tool == "*" else tool
+
+
+def servers_allowed(limits: Limits) -> list[str]:
+    """The MCP servers whose every tool the list allows; none when every server's is denied."""
+    if any("*" in server_and_tool(entry)[0] for entry in limits.denied if is_mcp(entry)):
+        return []
+    return [server for entry in limits.allowed or () if is_mcp(entry)
+            for server, tool in [server_and_tool(entry)] if not tool and "*" not in server]
+
+
+def anything_left(harness: str, limits: Limits) -> bool:
+    """Whether the list of allowed tools names one that `harness` has something for, and
+    that isn't denied: a whole tool, or a whole MCP server."""
+    named = {name for tool in takes.ROWS[harness].tools for name in tool.claude}
+    return bool(servers_allowed(limits)) or any(not lacks(limits, name) for name in named)
+
+
 def unknown(limits: Limits) -> list[str]:
     """The denied entries that name no tool loadout knows: nothing says that they hold in
     another harness."""
@@ -134,4 +160,5 @@ def _listed(words: Collection[str]) -> str:
 
 
 __all__ = ["MCP_TOOLS", "Limits", "read", "entries", "tool_of", "is_mcp", "refused",
-           "unknown", "is_unknown", "beyond", "shortfall"]
+           "lacks", "server_and_tool", "servers_allowed",
+           "anything_left", "unknown", "is_unknown", "beyond", "shortfall"]

@@ -207,7 +207,7 @@ def keep(name: str, source: Limits, extra: Mapping, there: Added) -> Kept:
     person has added what `there` says, with the item's own OpenCode keys `extra`."""
     item = {**_from_tools(extra), **_permission(extra)}
     own = opencode_rules.rules(item)
-    if source.allowed and not _anything_left(source) and all(r.rank == _DENY for r in own):
+    if source.allowed and not limits_mod.anything_left("opencode", source) and all(r.rank == _DENY for r in own):
         listed = ", ".join(source.allowed)
         return Kept(off=f"nothing of its tools list ({listed}) can be allowed in OpenCode, "
                         "so there is nothing it could do there")
@@ -225,12 +225,6 @@ def keep(name: str, source: Limits, extra: Mapping, there: Added) -> Kept:
                 mendable=mendable)
 
 
-def _anything_left(source: Limits) -> bool:
-    """Whether the list of allowed tools leaves the agent one in OpenCode."""
-    return bool(_servers_allowed(source)) or any(
-        not limits_mod.refused(tool, source) for tool in takes.OPENCODE_TOOLS)
-
-
 def _denies(source: Limits, there: Added) -> tuple[list[str], list[str]]:
     """The keys to deny, and a note for each entry of the source's that this narrows."""
     keys, notes = [], []
@@ -242,7 +236,7 @@ def _denies(source: Limits, there: Added) -> tuple[list[str], list[str]]:
         keys += [f"{server}_*" for server in map(_spelled, there.servers)
                  if server not in allowed]
     for entry in filter(limits_mod.is_mcp, source.denied):
-        server, tool = _server_and_tool(entry)
+        server, tool = limits_mod.server_and_tool(entry)
         if "*" not in server:   # one with a star denies every server's
             keys.append(f"{_spelled(server)}_{_spelled(tool) or '*'}")
     if source.allowed is not None:
@@ -252,7 +246,7 @@ def _denies(source: Limits, there: Added) -> tuple[list[str], list[str]]:
         _, is_whole = limits_mod.tool_of(entry)
         if limits_mod.is_mcp(entry):
             if entry != takes.MCP and _spelled(
-                    _server_and_tool(entry)[0]) not in _servers_allowed(source):
+                    limits_mod.server_and_tool(entry)[0]) not in _servers_allowed(source):
                 notes.append(f"left out {entry}")
         elif not is_whole or limits_mod.is_unknown(entry):
             notes.append(f"left out {entry}")
@@ -270,22 +264,12 @@ def _denies(source: Limits, there: Added) -> tuple[list[str], list[str]]:
 def _refuses_servers(source: Limits) -> bool:
     """Whether the agent may have no MCP server's tools but those its list names."""
     return bool(limits_mod.refused(_MCP_TOOL, Limits(source.allowed))) or any(
-        "*" in _server_and_tool(entry)[0] for entry in filter(limits_mod.is_mcp, source.denied))
+        "*" in limits_mod.server_and_tool(entry)[0] for entry in filter(limits_mod.is_mcp, source.denied))
 
 
 def _servers_allowed(source: Limits) -> set[str]:
-    """The MCP servers whose every tool the source's list allows, as OpenCode spells them;
-    none when it denies every server's."""
-    if any("*" in _server_and_tool(e)[0] for e in source.denied if limits_mod.is_mcp(e)):
-        return set()
-    return {_spelled(server) for entry in source.allowed or () if limits_mod.is_mcp(entry)
-            for server, tool in [_server_and_tool(entry)] if not tool and "*" not in server}
-
-
-def _server_and_tool(entry: str) -> tuple[str, str]:
-    """The server and the tool an `mcp__` entry names; no tool for the whole server's."""
-    server, _, tool = limits_mod.tool_of(entry)[0].removeprefix("mcp__").partition("__")
-    return server, "" if tool == "*" else tool
+    """`limits.servers_allowed`, as OpenCode spells them."""
+    return set(map(_spelled, limits_mod.servers_allowed(source)))
 
 
 def _spelled(name: str) -> str:

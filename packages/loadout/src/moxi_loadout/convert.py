@@ -138,30 +138,27 @@ class Made(NamedTuple):
 def codex(name: str, fields: Mapping, body: str, extra: Mapping | None,
           there: object = None) -> Made:
     """The Codex agent TOML for agent `name`, its frontmatter `fields` and `body`, with the
-    manifest's extra Codex keys `extra`; and what the conversion lost or derived."""
+    manifest's extra Codex keys `extra`; and what the conversion lost or derived. No key of
+    the file takes a tool away from the agent, `sandbox_mode` included (`takes.CODEX_TOOLS`),
+    so each limit of the source is one that doesn't hold."""
     fields, extra = dict(fields), dict(extra or {})
     notes = []
-    denied = set(_tools(fields.pop("disallowedTools", None)))
-    if "tools" in fields:
-        allowed = set(_tools(fields.pop("tools")))
-        denied |= {t for t in (*_WRITES, "Bash") if t not in allowed}
-        notes.append("dropped tools")
-    covered: set[str] = set()
-    if all(t in denied for t in _WRITES) and "sandbox_mode" not in extra:
+    source = limits.read(fields)
+    if all(limits.lacks(source, tool) for tool in _WRITES) and "sandbox_mode" not in extra:
         extra["sandbox_mode"] = "read-only"
         notes.append("derived sandbox_mode = read-only")
-    if extra.get("sandbox_mode") == "read-only":
-        covered = set(_WRITES)
-    notes += [f"widened tool {t}" for t in sorted(denied - covered)]
-    if "isolation" in fields:
-        notes.append(f"widened isolation: {fields.pop('isolation')}")
     description = fields.pop("description", "")
     fields.pop("name", None)
-    notes += [f"dropped {k}" for k in fields]
+    notes += _dropped(fields, source)
+    if source.allowed and not limits.anything_left("codex", source):
+        off = (f"codex has no tool for its tools list ({', '.join(source.allowed)}), and "
+               "would give it every other one instead")
+        return Made("", notes, off=off)
+    partly = limits.shortfall("codex", limits.beyond("codex", source), source.others)
     lines = [f"name = {_toml(name)}", f"description = {_toml(description)}"]
     lines += [f"{json.dumps(k)} = {_toml(v)}" for k, v in extra.items()]
     lines.append(f"developer_instructions = {_body(body)}")
-    return Made("\n".join(lines) + "\n", notes)
+    return Made("\n".join(lines) + "\n", notes, partly)
 
 
 def opencode(name: str, fields: Mapping, body: str, extra: Mapping | None,
@@ -180,8 +177,7 @@ def opencode(name: str, fields: Mapping, body: str, extra: Mapping | None,
     source = limits.read(fields)
     kept = opencode_agents.keep(name, source, extra, there)
     notes += kept.notes
-    held = {"tools", "disallowedTools", *(other.partition(":")[0] for other in source.others)}
-    notes += [f"dropped {k}" for k in fields if k not in held]
+    notes += _dropped(fields, source)
     out["mode"] = "subagent"
     out.update(extra)
     if kept.permission is not None:
@@ -252,10 +248,11 @@ def state_of(data: bytes) -> str:
 
 # -- helpers -------------------------------------------------------------------------------
 
-def _tools(value) -> list[str]:
-    if isinstance(value, str):
-        return [t.strip() for t in value.split(",") if t.strip()]
-    return [str(t) for t in value or []]
+def _dropped(fields: Mapping, source: limits.Limits) -> list[str]:
+    """A note for each of a source's `fields` the made file leaves out. Its limits, `source`,
+    get none: whether they hold is the row's state."""
+    held = {"tools", "disallowedTools", *(other.partition(":")[0] for other in source.others)}
+    return [f"dropped {key}" for key in fields if key not in held]
 
 
 def _toml(v) -> str:
