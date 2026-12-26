@@ -1031,8 +1031,7 @@ def test_a_new_switched_timer_is_off_whoever_runs_the_install(w, capsys, monkeyp
     monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
     code, out = settle(w, capsys, monkeypatch)
     assert code == 0, out
-    assert ("demo/snapshot is off; turn it on with: moxi config set demo "
-            "snapshot.enabled true") in out
+    assert "turn it on with" not in out
     assert value("snapshot.enabled") == (False, "file")
     assert _state.recorded("demo", "snapshot") is not None
     assert (w.root / "moxi-demo-snapshot.timer").exists()
@@ -1305,8 +1304,7 @@ def test_a_full_install_without_the_person_writes_a_new_timer_off(w, capsys, mon
     monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
     code, out = settle(w, capsys, monkeypatch)
     assert code == 0, out
-    assert ("demo/snapshot is off; turn it on with: moxi config set demo "
-            "snapshot.enabled true") in out
+    assert "turn it on with" not in out
     assert value("snapshot.enabled")[0] is False
 
 
@@ -1615,7 +1613,36 @@ def test_a_teardown_that_cant_be_loaded_never_runs(w, capsys, target):
     assert f"teardown demo: {target} can't be loaded (" in err and "ran" not in err
 
 
-# -- steps 4 to 6: skills, install questions, listeners ---------------------------------------
+# -- what the step leaves for the list the install ends with ----------------------------------
+
+@pytest.mark.parametrize("was_on", [True, False])
+def test_a_changed_timer_is_noted_for_the_list_only_where_it_was_on(w, capsys, monkeypatch,
+                                                                    was_on):
+    from moxi import _choice_list
+
+    w.module(TIMERS=TIMER)
+    assert settle(w, capsys, monkeypatch)[0] == 0
+    config.set_value("demo", "snapshot.enabled", value=was_on, by="test")
+    _choice_list._begin()
+    w.module(TIMERS=TIMER.replace("5m", "30m"), version="0.2.0")
+    code, out = settle(w, capsys, monkeypatch)
+    assert code == 0 and "changed (its schedule or command), so it is off again" in out
+    assert value("snapshot.enabled")[0] is False
+    assert _choice_list._notes()["set_off"] == (
+        {"demo": ["snapshot.enabled"]} if was_on else {})
+
+
+def test_what_failed_is_noted_in_a_few_words(w, capsys, monkeypatch):
+    from moxi import _choice_list
+
+    _choice_list._begin()
+    w.module(QUESTIONS="{'relay.nowhere': 'No such key'}")
+    assert settle(w, capsys, monkeypatch, setup="fail")[0] == 1
+    assert _choice_list._notes()["failed"] == {
+        "demo": ["its setup failed", "an install choice was not settled"]}
+
+
+# -- steps 4 to 6: skills, install choices, listeners -----------------------------------------
 
 QSETTINGS = SETTINGS + """
 [guard.push]
@@ -2475,8 +2502,7 @@ def test_only_the_skills_flag_places_a_module_s_first_skills(capsys, monkeypatch
     assert _settle.skills_wanted(_step(skills=False)) is False
     assert capsys.readouterr().out == ""
     assert _settle.skills_wanted(_step()) is False
-    assert (capsys.readouterr().out
-            == "comms: skills not placed; place them with: moxi install comms --skills\n")
+    assert capsys.readouterr().out == ""
 
 
 # -- step 4: the skills, placed ------------------------------------------------------------------
@@ -2544,7 +2570,6 @@ def test_skills_are_not_placed_without_the_flag(sk, capsys, monkeypatch, there):
     for _ in range(2):
         code, out = place_settle(sk, capsys)
         assert code == 0, out
-        assert "demo: skills not placed; place them with: moxi install demo --skills" in out
         assert not os.path.lexists(sk.claude("moxi-demo-send"))
         assert sk.place.status("demo") == []
 
@@ -2669,7 +2694,6 @@ def test_with_only_seeded_hand_overs_nobody_there_places_nothing(sk, capsys, mon
     for _ in range(2):
         code, out = place_settle(sk, capsys)
         assert code == 0, out
-        assert "demo: skills not placed; place them with: moxi install demo --skills" in out
         assert sk.place.status("demo") == [] and owned(sk)["handed"] == handed
     code, out = place_settle(sk, capsys, skills=False)
     assert code == 0 and sk.place.status("demo") == []
@@ -2724,7 +2748,6 @@ def test_a_lapsed_seeded_hand_over_waits_for_the_flag(sk, capsys,
     monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
     code, out = place_settle(sk, capsys)
     assert code == 0, out
-    assert "demo: skills not placed; place them with: moxi install demo --skills" in out
     assert not os.path.lexists(sk.claude("moxi-demo-send"))
     code, out = place_settle(sk, capsys, skills=True)
     assert code == 0, out
@@ -2790,7 +2813,7 @@ def test_a_name_taken_out_of_skills_harnesses_removes_its_placements(sk, capsys,
     # Its only placements on a broken row still count as its own: no question.
     config.set_value("moxi", "harnesses", [{"name": "codex", "skills": "relative"}], by="test")
     code, out = place_settle(sk, capsys)
-    assert code == 0 and "skills not placed; place them with" not in out
+    assert code == 0, out
     assert [p.harness for p in sk.place.status("demo")] == ["codex"]
 
 

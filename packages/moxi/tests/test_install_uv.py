@@ -116,9 +116,9 @@ def test_install_in_a_uv_tool_env(tool):
     assert "path" in receipt["requirements"][1]
     assert receipt["options"]["find-links"]          # passed back, not dropped
     assert tool.setups() == ["turns", "comms"]       # required before requiring
-    assert "comms [cache] not installed: Holds a cold send." in out
-    assert "add it later with: moxi install comms --with cache" in out
-    assert "turns offers codex too: moxi install turns" in out
+    assert "Installed comms 0.1.0, with turns 0.1.0." in out
+    assert "\n  cache     Holds a cold send\n" in out
+    assert "This list again: moxi modules --choices" in out
 
     # cache beside comms goes in as comms' extra, so comms' range applies.
     tool.moxi("install", "cache", "--from", tool.frm("cache"))
@@ -204,7 +204,7 @@ def test_install_in_a_plain_env(tool, tmp_path, offline_uv_env):
     assert comms.as_uri() in done.stdout and turns.as_uri() in done.stdout
     # uv by its found path, which on Windows ends `uv.exe` in any case and is quoted.
     assert re.search(r"\buv(\.exe)?'? pip install --python", done.stdout, re.IGNORECASE)
-    assert "installed comms" in done.stdout and "installed turns" in done.stdout
+    assert "Installed comms 0.1.0, with turns 0.1.0." in done.stdout
 
 
 # -- which uv sources the uv call follows ---------------------------------------------------
@@ -464,7 +464,7 @@ RELEASED = ("0.1.0", None)
 def test_a_from_of_a_moxi_checkout_keeps_the_installed_moxi(moxi_env, checkouts, how):
     spec = checkouts.alpha_dir() if how == "path" else checkouts.alpha_git()
     out = moxi_env.moxi("install", "alpha", "--from", spec)
-    assert "installed alpha (moxi-alpha 0.1.0)" in out
+    assert "Installed alpha 0.1.0." in out
     assert moxi_env.core() == RELEASED
     assert "moxi-dev" not in moxi_env.installed()
     if moxi_env.kind == "tool":

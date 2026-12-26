@@ -148,7 +148,7 @@ def _switches(found) -> list[Choice]:
         switch = entry.get("switch")
         if (switch and switch not in found.questions
                 and _state.recorded(found.name, name) is not None):
-            keys.setdefault(switch, entry.get("title") or opening(entry.get("doc") or name))
+            keys.setdefault(switch, _unit_words(name, entry))
     if not keys:
         return []
     schema = config.schema_for(found)
@@ -181,7 +181,7 @@ def _services(found) -> list[Choice]:
                                           for entry in found.timers.values())}
     plain, switched = [], {}
     for name, entry in found.daemons.items():
-        words = entry.get("title") or opening(entry.get("doc") or name)
+        words = _unit_words(name, entry)
         switch = entry.get("switch")
         if switch is None:
             if units.written(found.name, name) is not None:
@@ -197,6 +197,11 @@ def _services(found) -> list[Choice]:
     if plain:
         lines.append(Choice(found.name, ON, _capital(_and(plain)), None))
     return lines
+
+
+def _unit_words(name: str, entry: Mapping) -> str:
+    """What a service or timer is, in its own words: its title, or how its `doc` begins."""
+    return entry.get("title") or opening(entry.get("doc") or name).partition(" (")[0]
 
 
 def _skills(found) -> list[Choice]:

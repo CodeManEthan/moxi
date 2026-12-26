@@ -77,11 +77,11 @@ exits interrupted, the parent runs nothing more and exits 1.
 
 `moxi install MODULE --setup-only` runs the third form: step 2 of the settle step alone
 (`SETUP` called, then its `setup.json` record) on the module as it is installed here, with
-no home move, units, skills, questions or listeners (`setup_only`). It takes the same
+no home move, units, skills, install choices or listeners (`setup_only`). It takes the same
 signals, the same lock claim and the same exit codes.
 
 `moxi install MODULE --units-only` runs the fourth form: step 3 alone (`units_only`), with
-no home move, `SETUP`, `setup.json` write, skills, questions or listeners. It restarts no
+no home move, `SETUP`, `setup.json` write, skills, install choices or listeners. It restarts no
 daemon for a version change (a daemon restarts only when its own unit text changes), so a
 second run with nothing changed writes and restarts nothing, and says its units are
 current. Its timers are decided by `_decide`, not `_switches`: a timer is written only
@@ -621,6 +621,9 @@ def settle(module: str, *, replace: bool = False, accept_diff: bool = False,
         say(f"{module}: interrupted; started again {started} of the {len(step.stopped)} "  # noqa: MX7 -- started is a count
             f"units the move stopped", err=True)
         return INTERRUPTED
+    _noted(step, "a service did not start again", ok=not problems)
+    _noted(step, "its old folder was left in place", ok=step.moved or step.failed)
+    _noted(step, "an install choice was not settled", ok=step.chosen)
     code = 1 if step.failed or problems or not (step.moved and step.chosen) else 0
     if step.later:
         later = _later_steps(step)
@@ -636,15 +639,25 @@ def _steps(step: Settle) -> bool:
     """Steps 1 to 3; True when each went through. Sets the steps flag first and clears
     it as its last act."""
     _state.raising = True
-    ok = _move(step) and _set_values(step)
+    ok = (_noted(step, "its files were not moved", ok=_move(step))
+          and _noted(step, "a setting was not set", ok=_set_values(step)))
     if ok:
         settle_choices(step)
-        ok = _setup(step)
+        ok = _noted(step, "its setup failed", ok=_setup(step))
     if not ok:
         step.later = False
-    ok = ok and _units(step)
+    ok = ok and _noted(step, "a service or timer was not set up", ok=_units(step))
     _state.raising = False
     _after_steps()
+    return ok
+
+
+def _noted(step: Settle, what: str, *, ok: bool) -> bool:
+    """`ok`, with `what` failed noted for the list the install ends with where it isn't."""
+    from ._choice_list import note
+
+    if not ok:
+        note("failed", step.module, what)
     return ok
 
 
@@ -900,8 +913,12 @@ def _units(step: Settle) -> bool:
     else:
         ok = _switches(step, changes)
         cleared = None
+    # A service whose switch is off is in the list a full install ends with.
+    listed = {change.reason for change in changes if not step.units_only
+              and change.action == "skip" and change.cause == "switch"}
     with held():
-        applied = units.apply(changes, replace=step.replace, restart=step.restart, say=say,
+        applied = units.apply(changes, replace=step.replace, restart=step.restart,
+                              say=lambda line: None if line in listed else say(line),
                               cleared=cleared)
         _take_out(step.stopped, applied)
     step.gone = _gone_ids(module, applied)
@@ -924,8 +941,12 @@ def _switches(step: Settle, changes) -> bool:
     writing it would turn that unit on or off too. The key is left as the file has it.
     While it reads off, the timer's entry is written and the timer installed, off; while
     it reads on, no entry is written, so `apply` holds the timer and says how it gets
-    installed. One line names the key either way."""
+    installed. One line names the key either way.
+
+    A new timer set off is left for the list the install ends with. A changed one is said
+    here too, and noted for the list where it was on."""
     from . import config
+    from ._choice_list import note
     from .units import _apply
     from .units import _state as recorded
 
@@ -942,13 +963,9 @@ def _switches(step: Settle, changes) -> bool:
         if others:
             ok = _shared(step, change, others) and ok
             continue
-        turn_on = f"moxi config set {module} {switch} true"
-        if before is None:
-            line = f"{change.unit} is off; turn it on with: {turn_on}"
-        else:
-            line = (f"{change.unit} changed (its schedule or command), so it is off "
-                    f"again: {turn_on}")
         try:
+            was_on = before is not None and bool(
+                config.load(module, config.schema_for(step.found))[switch])
             with held():
                 config.set_value(module, switch, value=False, by="moxi install")
                 recorded.record(module, change.name, change.digest)
@@ -956,7 +973,11 @@ def _switches(step: Settle, changes) -> bool:
             say(f"{change.unit}: its switch {switch} was not written: {exc}", err=True)
             ok = False
             continue
-        say(line)
+        if before is not None:
+            say(f"{change.unit} changed (its schedule or command), so it is off again: "
+                f"moxi config set {module} {switch} true")
+        if was_on:
+            note("set_off", module, switch)
     return ok
 
 
@@ -1388,8 +1409,9 @@ def _later_steps(step: Settle) -> int:
     try:
         try:
             _state.raising = True
-            ok = _skills(step)
-            ok = _listeners(step) and ok
+            ok = _noted(step, "a skill was not placed", ok=_skills(step))
+            ok = _noted(step, "a module that listens for installs failed",
+                        ok=_listeners(step)) and ok
         finally:
             _state.raising = False
     except Interrupted:
@@ -1571,11 +1593,8 @@ def _skills_report(module: str, steps, done, *, replace: bool) -> bool:
 
 def skills_wanted(step: Settle) -> bool:
     """Whether to place the module's skills when the ledger holds none of its placements:
-    only when the install was given `--skills`. Without either flag one line says how to
+    only when the install was given `--skills`. The list the install ends with says how to
     place them later."""
-    if step.skills is None:
-        say(f"{step.module}: skills not placed; place them with: moxi install "
-            f"{step.module} --skills")
     return bool(step.skills)
 
 

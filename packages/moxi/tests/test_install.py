@@ -305,6 +305,9 @@ class Fake:
         self.broken: set[str] = set()
         self.raises: BaseException | None = None
         self.fail_run = False
+        #: Each request for the list of choices, and whether none is answered.
+        self.asked_for: list[dict] = []
+        self.no_list = False
         self.installed: set[str] = set()
         self.receipt = list(receipt)
         if kind == install.TOOL:
@@ -313,6 +316,7 @@ class Fake:
         monkeypatch.setattr(install, "run", self.run)
         monkeypatch.setattr(install, "snapshot", self.snapshot)
         monkeypatch.setattr(install, "run_settle", self.run_settle)
+        monkeypatch.setattr(install, "choice_list", self.choice_list)
         monkeypatch.setattr(install, "run_setup", self.run_setup)
         monkeypatch.setattr(install, "run_units", self.run_units)
         real_which = shutil.which
@@ -337,6 +341,21 @@ class Fake:
             if item["name"] in self.broken:
                 item.update(state="broken", reason="it is bent")
         return found
+
+    def choice_list(self, python, request):
+        """The fresh process's answer, from this one, which sees the same site."""
+        import json
+
+        from moxi import _choice_list
+
+        assert python == "/fake/python"
+        if self.no_list:
+            raise InstallError("it is bent")
+        modules.reset()
+        request = json.loads(json.dumps(request))
+        self.asked_for.append(request)
+        return (_choice_list._begin() if request["do"] == "begin"
+                else {"text": _choice_list._end(request)})
 
     def run_settle(self, python, module, *, replace=False, install_skills=None,
                    accept_diff=False, values=()):
@@ -491,13 +510,11 @@ def test_install_a_module_with_its_required_modules_only(fake, capsys):
     assert fake.installed == {"moxi-comms", "moxi-turns"}
     # Each new module is settled, required before requiring.
     assert fake.setups == ["turns", "comms"]
-    # Standard input is not a terminal: every extra is no, with the line that adds it.
-    assert "comms [cache] not installed: Holds a cold send." in out
-    assert "add it later with: moxi install comms --with cache" in out
-    assert "installed comms (moxi-comms 0.1.0)" in out
-    assert "installed turns (moxi-turns 0.1.0)" in out
-    # A required module's own extras are named, not asked for.
-    assert "turns offers codex too: moxi install turns" in out
+    # The list names each package the module offers, and no extra of one it requires.
+    assert "\nInstalled comms 0.1.0, with turns 0.1.0.\n" in out
+    assert ("Not installed. Add one: moxi install NAME\n"
+            "  cache     Holds a cold send\n  Also: ") in out
+    assert "codex" not in out
 
 
 def test_install_beside_a_depending_module_goes_through_its_extra(fake, capsys):
@@ -508,7 +525,7 @@ def test_install_beside_a_depending_module_goes_through_its_extra(fake, capsys):
     assert "comms declares the extra cache (moxi-cache>=0.1,<0.2)" in out
     assert fake.runs[0][3:6] == ["moxi", "--with", "moxi-comms[cache]"]
     assert fake.setups[-1] == "cache"
-    assert "installed cache" in out
+    assert "\nInstalled cache 0.1.0.\n" in out
 
 
 def test_install_a_module_named_like_a_feature_extra_goes_to_its_own_distribution(
@@ -523,7 +540,7 @@ def test_install_a_module_named_like_a_feature_extra_goes_to_its_own_distributio
     assert "declares the extra codex" not in out
     assert fake.runs[0][3:] == ["moxi", "--with", "moxi-comms", "--with", "moxi-codex",
                                 "--find-links", "file:///w"]
-    assert "installed codex" in out
+    assert "\nInstalled codex 0.1.0.\n" in out
 
 
 def test_install_extras_keep_what_the_receipt_holds(fake, capsys):
@@ -576,7 +593,7 @@ def test_install_asks_about_no_extra_at_a_terminal(fake, capsys, monkeypatch):
     monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
     code, out, _ = moxi_install(capsys, "comms")
     assert code == 0 and "[y/N]" not in out
-    assert "add it later with: moxi install comms --with cache" in out
+    assert "  cache     Holds a cold send\n" in out
     assert fake.runs[-1][3:6] == ["moxi", "--with", "moxi-comms"]
 
 
@@ -670,7 +687,9 @@ def test_install_a_failed_setup_keeps_the_install(fake, capsys):
     code, out, err = moxi_install(capsys, "comms", "--none")
     assert code == 1
     assert "setup turns: failed (exit 1). The install stays" in err
-    assert "installed comms" in out
+    assert ("Installed comms 0.1.0, with turns 0.1.0.\n\nNeeds a look\n"
+            "  turns     its setup didn't finish; see above\n"
+            "            run again: moxi install turns\n") in out
 
 
 def test_install_a_distribution_that_is_no_module(fake, capsys):
@@ -813,7 +832,7 @@ def test_a_value_for_a_module_the_install_did_not_set_up_ends_it_with_1(fake, ca
     code, out, err = moxi_install(capsys, "comms", "--none", "--set", "turns:c=a b",
                                   "--set", "cache:d=1", "--set", "e=2")
     assert code == 1
-    assert "installed comms" in out
+    assert "Installed comms 0.1.0." in out
     assert fake.values == {"comms": [("e", "2")]}
     from moxi.terminal import pasted_line
 
@@ -1052,13 +1071,11 @@ def test_an_extra_whose_install_failed_keeps_its_value(fake, capsys, monkeypatch
     assert fake.read["cache"] == {"c": "3"}
 
 
-def test_the_lines_that_name_an_extra_keep_its_value(fake, capsys):
+def test_the_line_after_the_list_keeps_an_extras_value(fake, capsys):
     code, out, err = moxi_install(capsys, "comms", "--none", "--set", "cache:c=3",
                                   "--set", "codex:x=1")
     assert code == 1
-    values = "--set cache:c=3 --set codex:x=1"
-    assert f"add it later with: moxi install comms --with cache {values}\n" in out
-    assert f"turns offers codex too: moxi install turns {values}\n" in out
+    assert "  cache     Holds a cold send\n" in out
     assert ("cache: c, codex: x not set: this install did not set cache, codex up. Run: moxi "
             "install cache --set c=3 --set codex:x=1\n") in err
 
@@ -1114,13 +1131,12 @@ def test_without_set_no_line_of_a_stopped_install_changes(fake, capsys):
     fake.fail_setup.add("comms")
     _, out, err = moxi_install(capsys, "comms", "--none")
     assert err == ("setup comms: failed (exit 1). The install stays; run `moxi install comms` "
-                   "again once the cause is fixed.\nsetup failed for comms; see above\n")
-    assert "add it later with: moxi install comms --with cache\n" in out
-    assert "turns offers codex too: moxi install turns\n" in out
+                   "again once the cause is fixed.\n")
+    assert "            run again: moxi install comms\n" in out
     fake.interrupt.add("comms")
     assert moxi_install(capsys, "comms", "--none")[2] == (
         "moxi install: interrupted in comms's settle step; no later step ran. Run `moxi "
-        "install comms` again to finish.\n")
+        "install comms` again to finish.\nWhat is on so far: moxi modules --choices\n")
 
 
 def test_an_interrupted_settle_step_ends_the_install(fake, capsys):
@@ -1129,7 +1145,81 @@ def test_an_interrupted_settle_step_ends_the_install(fake, capsys):
     assert code == 1
     assert fake.setups == ["turns"]            # comms' settle step never ran
     assert "interrupted in turns's settle step; no later step ran" in err
-    assert "installed comms" not in out        # nor the report
+    assert "Installed comms" not in out        # nor the list
+    assert err.endswith("\nWhat is on so far: moxi modules --choices\n")
+
+
+def test_ctrl_c_in_the_install_itself_says_how_to_go_on(fake, capsys):
+    from moxi import install as installing
+
+    real = installing.choice_list
+
+    def stopped(python, request):
+        if request["do"] == "end":
+            raise KeyboardInterrupt
+        return real(python, request)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(install, "choice_list", stopped)
+        code, _, err = moxi_install(capsys, "comms")
+    assert code == 130
+    assert err == ("moxi install: interrupted. Run `moxi install comms` again to finish.\n"
+                   "What is on so far: moxi modules --choices\nmoxi: interrupted\n")
+
+
+def test_a_run_again_prints_only_what_is_new(fake, capsys):
+    moxi_install(capsys, "comms")
+    code, out, err = moxi_install(capsys, "comms")
+    assert (code, err) == (0, "")
+    assert out.endswith("running its setup again.\n\n"
+                        "Nothing changed. All of it: moxi modules --choices comms\n")
+    code, out, _ = moxi_install(capsys, "comms", "--with", "cache")
+    assert code == 0
+    assert ("now on: comms[cache]: Holds a cold send.\n"
+            "comms was already installed; its setup ran again. Installed cache 0.1.0.\n"
+            "Nothing else changed. All of it: moxi modules --choices comms\n") in out
+
+
+def test_a_run_after_one_cut_off_prints_the_whole_list(fake, capsys):
+    fake.interrupt.add("turns")
+    moxi_install(capsys, "comms")
+    fake.interrupt.clear()
+    code, out, _ = moxi_install(capsys, "comms")
+    assert code == 0 and fake.asked_for[-1]["whole"] is True
+    assert "This list again: moxi modules --choices" in out
+    fake.asked_for.clear()
+    moxi_install(capsys, "comms")
+    assert [request["do"] for request in fake.asked_for] == ["begin", "end"]
+    assert fake.asked_for[-1]["whole"] is False
+
+
+def test_a_list_that_cant_be_read_leaves_the_exit_code(fake, capsys):
+    fake.no_list = True
+    code, _, err = moxi_install(capsys, "comms")
+    assert (code, err) == (0, "The list of what is on and off can't be read (it is bent). "
+                              "To see it: moxi modules --choices\n")
+    fake.fail_setup.add("comms")
+    code, _, err = moxi_install(capsys, "comms", "--set", "e=2")
+    assert code == 1
+    assert "setup failed for comms; see above. Run again: moxi install comms --set e=2\n" in err
+
+
+def test_a_failed_modules_commands_keep_the_value_not_written(fake, capsys):
+    fake.site.write("moxi_comms/skills/moxi-comms/SKILL.md", "---\nname: moxi-comms\n---\n")
+    fake.fail_setup.add("comms")
+    moxi_install(capsys, "comms", "--set", "e=2")
+    failed = fake.asked_for[-1]["failed"]
+    assert failed == [{"module": "comms", "words": None,
+                       "command": "moxi install comms --set e=2",
+                       "skills": "moxi install comms --skills --set e=2"}]
+
+
+def test_the_list_is_read_in_a_fresh_process(monkeypatch, tmp_path):
+    answer = install.choice_list(sys.executable, {"do": "begin"})
+    assert isinstance(answer["lines"], list)
+    with pytest.raises(InstallError):
+        install.choice_list(sys.executable, {"do": "end"})      # it names no module
+    with pytest.raises(InstallError):
+        install.choice_list(str(tmp_path / "no-python"), {"do": "begin"})
 
 
 def test_a_second_install_waits_for_the_first(fake, capsys):
