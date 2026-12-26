@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { boxRoute } from "../../../launcher/web/src/address-model.ts";
+import { boxAddress, boxRoute } from "../../../launcher/web/src/address-model.ts";
 import { timesFor } from "../../../ui/web/src/times.ts";
 import { inTurn, turnWord } from "../src/claims.ts";
 import { readReport } from "../src/facts.ts";
@@ -498,9 +498,11 @@ test("a folder row's Add fills the folder in its ~ form and the name from its la
 });
 
 test("Start a session opens Home's box on the project", () => {
-  assert.equal(sessionRoute("billing-export"), "box/project/billing-export");
-  assert.equal(sessionRoute("a/b c"), boxRoute("project", "a/b c"));
-  assert.equal(sessionRoute("a/b c"), "box/project/a%2Fb%20c");
+  assert.equal(sessionRoute("billing-export"), boxRoute("project", "billing-export"));
+  const key = "a/b c";
+  const route = sessionRoute(key);
+  assert.deepEqual(boxAddress(`/m/ui/${route}`), { state: "project", id: key });
+  assert.equal(route, "box/project/a%2Fb%20c");
 });
 
 // -- the GitHub row ---------------------------------------------------------------------------

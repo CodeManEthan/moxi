@@ -6,7 +6,7 @@ import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 import { openedStatus, OPENED_WAITING } from "../src/opened.ts";
 import { setHarnessNames } from "../src/harness-names.ts";
 import { notLaunched, statePath } from "../src/running.ts";
-import { boxRoute } from "../../../launcher/web/src/address-model.ts";
+import { boxAddress, boxRoute } from "../../../launcher/web/src/address-model.ts";
 import { boxResumeRoute } from "../src/opened.ts";
 import { BACK, DETAILS, detailFields, headPath, headView, REFRESH, startedLine } from "../src/transcript.ts";
 
@@ -104,9 +104,9 @@ test("where launcher can resume it a session's transcript links Home's box, and 
   const view = headView(TARGET, read(answer(row())), { times: UTC, resumable: true });
   assert.deepEqual(view.box, { text: "Resume", route: boxRoute("resume", ID) });
   assert.equal(view.box.route, boxResumeRoute(ID));
-  const slash = headView({ ...TARGET, session: "a/b c" }, read(answer(row({ session: "a/b c" }))),
-                         { times: UTC, resumable: true });
-  assert.equal(slash.box.route, boxRoute("resume", "a/b c"));
+  const session = "a/b c";
+  const encoded = headView({ ...TARGET, session }, read(answer(row({ session }))), { times: UTC, resumable: true });
+  assert.deepEqual(boxAddress(`/m/ui/${encoded.box.route}`), { state: "resume", id: session });
   assert.equal(head(answer(row())).box, null);
   assert.equal(headView({ ...TARGET, agent: "a1" }, read(answer(row())), { times: UTC, resumable: true }).box, null);
   assert.equal(headView(TARGET, null, { times: UTC, resumable: true }).box.route, boxRoute("resume", ID));

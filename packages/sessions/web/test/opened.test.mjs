@@ -5,7 +5,7 @@ import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 
 import { setHarnessNames } from "../src/harness-names.ts";
 import { GONE, rowView } from "../src/list.ts";
-import { boxRoute } from "../../../launcher/web/src/address-model.ts";
+import { boxAddress, boxRoute } from "../../../launcher/web/src/address-model.ts";
 import {
   boxResumeRoute, COPY, COPY_ID, OPEN_IN_CLAUDE, OPENED_MAX, OPENED_WAITING, openedStatus, openedView, OPEN_PAGE, readAgain,
   RESUME, RESUME_COMMAND, saidText, sessionLine, spanWords, subagentView,
@@ -98,7 +98,7 @@ test("where launcher can resume it an opened row links Home's box to this sessio
   const slash = "a/b c";
   const encoded = openedView(row({ session: slash }), read(answer({ session: slash })),
                              { today: TODAY, times: UTC, resumable: true });
-  assert.equal(encoded.box.route, boxRoute("resume", slash));
+  assert.deepEqual(boxAddress(`/m/ui/${encoded.box.route}`), { state: "resume", id: slash });
   const waiting = openedView(row(), { ...read(null), loading: true }, { today: TODAY, times: UTC, resumable: true });
   assert.equal(waiting.box.route, boxRoute("resume", ID));
   assert.equal(draw(answer()).box, null);
