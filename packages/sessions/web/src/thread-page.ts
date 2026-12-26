@@ -93,6 +93,8 @@ import { boxResumeRoute, COPIED, COPY, COPY_ID, openedStatus, RESUME } from "./o
 import { canResume, notLaunched, pastPath, RUNNING_PATH, RUNNING_TOPIC, statePath } from "./running.ts";
 import { BASE, VIEW } from "./styles.ts";
 import "./acp.ts";
+import { waitingAsks } from "./asks.ts";
+import type { AskRows } from "./asks.ts";
 import { LIVE_PATH, LIVE_TOPIC, parseLive } from "./live.ts";
 import type { Live, LiveSession } from "./live.ts";
 import {
@@ -143,11 +145,22 @@ const STYLES = [BASE, VIEW, css`
   .switch .nm { min-width: 0; overflow-wrap: anywhere; font-size: 14px; font-weight: 600; }
   .switch .sl { font-size: 13px; font-weight: normal; color: var(--moxi-text-dim); }
   .switch .st, .switch .past { color: var(--moxi-text-dim); }
+  .ask { min-width: 0; overflow-wrap: anywhere; }
+  .ask .moxi-state { display: inline-flex; align-items: center; gap: 6px; }
+  .ask .moxi-need { color: var(--moxi-text); font-weight: 600; }
+  .ask .detail { display: block; color: var(--moxi-text-dim); }
   .switch .q { font-weight: 600; }
   .switch .past { margin: 12px 0 0; padding: 0 8px; }
   .switch .past a { color: var(--moxi-text); }
   .pick { display: none; margin: 0 0 8px; padding: 0 2px; color: var(--moxi-text-dim); font-size: 13px; }
-  .pick select { max-width: calc(100% - 64px); margin-left: 6px; font: inherit; color: var(--moxi-text); }
+  .pick summary { cursor: pointer; color: var(--moxi-text); padding: 4px 0; overflow-wrap: anywhere; }
+  .pick ul { list-style: none; margin: 4px 0 0; padding: 4px; max-height: 40vh; overflow: auto;
+             border: 1px solid var(--moxi-border); border-radius: var(--moxi-radius); background: var(--moxi-bg); }
+  .pick .choice { display: block; padding: 5px 8px; border-radius: var(--moxi-radius); overflow-wrap: anywhere; }
+  .pick a.choice { text-decoration: none; }
+  .pick a.choice:hover { text-decoration: underline; }
+  .pick .choice[aria-current="page"] { background: var(--moxi-bg-sunken); }
+  .pick .ask { display: block; margin-top: 4px; }
   .crumb { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; min-width: 0; padding: 0 2px;
            color: var(--moxi-text-dim); }
   .crumb .c { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
@@ -345,9 +358,12 @@ export class SessionThread extends SessionView {
   static styles = STYLES;
 
   static properties = {
+    askRows: { attribute: false },
     route: { type: String },
   };
 
+  askRows: AskRows | null = null;
+  refreshAsks?: () => void;
   route = "";
 
   /** The route last given, and the session's own route it opened (a Claude Code
@@ -531,6 +547,7 @@ export class SessionThread extends SessionView {
   protected willUpdate(): void {
     if (this.route === this.#routeSeen) return;
     this.#routeSeen = this.route;
+    this.renderRoot.querySelector<HTMLDetailsElement>(".pick details")?.removeAttribute("open");
     const route = parseRoute(this.route);
     const shown = route.view === "session" ? route.target : null;
     // A Claude Code subagent's route opens its parent session's page with the pane on it.
@@ -623,6 +640,7 @@ export class SessionThread extends SessionView {
       });
     }
     if (readsTurns()) {
+      if (installed("launcher")) this.refreshAsks?.();
       void api("turns", LIVE_PATH).then((answer) => {
         if (still()) this.#takeLive(answer.status === 200 ? parseLive(answer.data) : null, false);
       });
@@ -1597,6 +1615,7 @@ export class SessionThread extends SessionView {
     const working = this.#threading && name !== null ? workingWords(this.#live, name) : null;
     const rows = target.agent === null ? switchRows({
       launches: this.#running, harness: target.harness, session: target.session, live: this.#liveAll,
+      asks: this.askRows === null ? undefined : waitingAsks(this.askRows.interactions, this.#liveAll, this.askRows.now),
       roster: this.#roster, questions: this.#asked !== null ? questionCounts(this.#asked) : null,
     }, (at) => times.clock(at)) : [];
     const pane = this.#pane;
@@ -1650,6 +1669,7 @@ export class SessionThread extends SessionView {
       <h2>${RUNNING_LABEL}</h2>
       <ul>${repeat(rows, (row) => row.key, (row) => {
         const body = html`<span class="nm">${row.name}${row.where !== null ? html` <span class="sl">${row.where}</span>` : nothing}</span>${
+          this.#waiting(row.waiting)}${
           row.busy !== null || row.held !== null ? html`<span class="st" data-line="busy">${row.busy ?? ""}${
             row.busy !== null && row.held !== null ? " · " : ""}${row.held !== null ? html`<span data-line="held">${row.held}</span>`
             : nothing}</span>` : nothing}${row.questions !== null ? html`<span class="q" data-line="questions">${row.questions}</span>`
@@ -1668,18 +1688,40 @@ export class SessionThread extends SessionView {
     </nav>`;
   }
 
+  #waiting(waiting: SwitchRow["waiting"]) {
+    if (waiting === null) return nothing;
+    return html`<span class="ask" data-line="ask"><span class="moxi-state"><moxi-ui-mark plain state="yours"></moxi-ui-mark>
+      <span class="moxi-need">${waiting.state}</span></span>${waiting.detail !== null
+        ? html`<span class="detail">${waiting.detail}</span>` : nothing}</span>`;
+  }
+
   /** The `Session` picker, in the column's place on a narrow screen. A session no running
    * launch holds stays picked under its own name. */
   #picker(rows: readonly SwitchRow[], name: string | null) {
     const current = rows.find((row) => row.current) ?? null;
-    return html`<label class="pick" data-part="picker">${PICK_LABEL}<select @change=${(event: Event) => {
-        const route = (event.target as HTMLSelectElement).value;
-        if (route !== "") navigate("sessions", route + location.search);
-      }}>
-      ${current === null ? html`<option value="" selected>${name ?? ""}</option>` : nothing}
-      ${rows.map((row) => html`<option value=${row.route ?? ""} ?disabled=${row.route === null} ?selected=${row.current}>${
-        pickWords(row)}</option>`)}
-    </select></label>`;
+    return html`<div class="pick" data-part="picker"><details @keydown=${(event: KeyboardEvent) => {
+      const details = event.currentTarget as HTMLDetailsElement;
+      if (event.key !== "Escape" || !details.open) return;
+      event.stopPropagation();
+      details.open = false;
+      details.querySelector("summary")?.focus();
+    }}>
+      <summary>${PICK_LABEL}${current !== null ? `: ${pickWords(current)}` : name !== null ? `: ${name}` : ""}</summary>
+      <ul aria-label="Running sessions">${repeat(rows, (row) => row.key, (row) => {
+        const route = row.route;
+        const body = html`${pickWords(row)}${this.#waiting(row.waiting)}`;
+        return html`<li>${route !== null ? html`<a class="choice" href=${`/m/sessions/${route}${location.search}`}
+          aria-current=${row.current ? "page" : nothing} @click=${(event: MouseEvent) => {
+            this.#go(event, route);
+            if (!event.defaultPrevented) return;
+            const details = (event.currentTarget as HTMLAnchorElement).closest("details");
+            if (details === null) return;
+            details.open = false;
+            details.querySelector("summary")?.focus();
+          }}>${body}</a>`
+          : html`<span class="choice">${body}</span>`}</li>`;
+      })}</ul>
+    </details>${this.#waiting(current?.waiting ?? null)}</div>`;
   }
 }
 

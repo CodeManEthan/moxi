@@ -268,7 +268,17 @@ class IndexMissing(Exception):
 
 class IndexUnreadable(Exception):
     """The index is there but can't be read: a damaged file, one written by a newer
-    version of memory, or a generation lock that stayed held."""
+    version of memory, a generation lock that stayed held, or a pointer that can't be
+    read now."""
+
+
+class PointerUnreadable(IndexUnreadable):
+    """The pointer is there but can't be read now, so nobody can tell which generation is in
+    use: none is read, written or removed, and no rebuild starts until it can be read."""
+
+    def __init__(self, path: Path, why: object):
+        super().__init__(f"{path}: {why}. This file names the index in use, so memory "
+                         "reads and builds nothing until it can be read")
 
 
 class StateUnreadable(IndexUnreadable):
@@ -339,13 +349,27 @@ def rebuild_lock_path(env: Mapping[str, str] | None = None) -> Path:
 
 def current(env: Mapping[str, str] | None = None) -> int | None:
     """The generation the pointer names, or None when there is no pointer or it names
-    nothing this module wrote."""
+    nothing this module wrote. Raises `PointerUnreadable` for a pointer that is there and
+    can't be read now: taken for none, it would have a writer remove every generation."""
+    path = pointer_path(env)
     try:
-        text = pointer_path(env).read_text(encoding="utf-8", errors="replace").strip()
-    except OSError:
+        text = path.read_text(encoding="utf-8", errors="replace").strip()
+    except (FileNotFoundError, NotADirectoryError):
         return None
+    except OSError as exc:
+        raise PointerUnreadable(path, exc.strerror or exc) from None
     match = _POINTER_TEXT.fullmatch(text)
     return int(match.group(1)) if match else None
+
+
+def pointer_fault(env: Mapping[str, str] | None = None) -> str | None:
+    """Why no read or rebuild can start, when the pointer is there and can't be read now;
+    None when it can, or there is none."""
+    try:
+        current(env)
+    except PointerUnreadable as exc:
+        return str(exc)
+    return None
 
 
 def generations(env: Mapping[str, str] | None = None) -> list[int]:
@@ -476,8 +500,8 @@ def open_read(env: Mapping[str, str] | None = None, *,
     to what was left when the open ended.
 
     Raises `IndexMissing` when there is no pointer, or when the generation it names is
-    gone at the second reading too, and `IndexUnreadable` when the file can't be read as
-    an index or its lock stayed held past the wait.
+    gone at the second reading too, and `IndexUnreadable` when the pointer can't be read,
+    the file can't be read as an index or its lock stayed held past the wait.
     """
     import sqlite3
 
@@ -783,6 +807,7 @@ def writer(env: Mapping[str, str] | None = None, *, wait: float = 0) -> Iterator
     """Hold the writer lock for the block and yield a `Writer`, after the tidy.
 
     `wait=0` tries once: a held lock raises `WriterBusy` at once, and the child exits.
+    Raises `PointerUnreadable`, with nothing removed, when the pointer can't be read now.
     """
     from moxi import files
 
@@ -803,7 +828,8 @@ def _remove(n: int, env) -> bool:
     """Remove generation `n`'s files if its lock can be taken exclusively at once, the
     lock file last, after its lock is let go: Windows removes no file a process has open.
     One a reader has open there at that moment is left, and `generations` lists the
-    number by it until a later child's removal takes it."""
+    number by it until a later child's removal takes it. So is a generation whose files a
+    program that takes no lock of memory's has open there."""
     from moxi import files
 
     lock = lock_path(n, env)
@@ -813,6 +839,10 @@ def _remove(n: int, env) -> bool:
             for suffix in _DB_SUFFIXES:
                 Path(f"{db}{suffix}").unlink(missing_ok=True)
     except files.LockTimeout:
+        return False
+    except PermissionError:
+        if os.name != "nt":
+            raise
         return False
     try:
         lock.unlink(missing_ok=True)
@@ -842,7 +872,8 @@ def _has_table(conn, name: str) -> bool:
 
 __all__ = ["INDEX_DIR", "POINTER", "WRITER_LOCK", "REBUILD_LOCK", "TOKENIZER", "SCHEMA",
            "IndexMissing",
-           "IndexUnreadable", "StateUnreadable", "WriterBusy", "SnapshotIndex",
+           "IndexUnreadable", "PointerUnreadable", "StateUnreadable", "WriterBusy",
+           "SnapshotIndex", "pointer_fault",
            "SNAPSHOT_AT_KEY", "Rebuilding", "Reader", "hold_shared",
            "Writer", "index_dir",
            "db_path", "lock_path", "pointer_path", "writer_lock_path", "rebuild_lock_path",

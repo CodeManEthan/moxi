@@ -636,7 +636,8 @@ def test_commands_max_holds_the_next_command(tmp_path, monkeypatch):
         assert find("second").reason == "commands-full"
         conn = store.connect()
         try:
-            assert all(row.harness != "command" for row in store.running(conn))
+            assert all(store.get(conn, one.request_id).harness != "command"
+                       for one in store.candidates(conn))
         finally:
             conn.close()
     finally:

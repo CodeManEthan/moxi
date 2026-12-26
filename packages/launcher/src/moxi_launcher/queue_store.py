@@ -85,6 +85,8 @@ STATES = ("waiting", "held", "launching", "running", "continuing", "done", "fail
           "removed")
 #: A job's end states.
 ENDED = ("done", "failed", "removed")
+#: The states of a job not ended.
+OPEN = tuple(state for state in STATES if state not in ENDED)
 #: The states of a job that holds its folder: from its launch until it ends.
 HOLDING = ("launching", "running", "continuing")
 #: The states of a job the pick walks.
@@ -453,6 +455,15 @@ def jobs(conn: sqlite3.Connection, states: Iterable[str] | None = None) -> list[
     marks = ", ".join("?" * len(states))
     return [_job(v) for v in conn.execute(
         _SELECT + f" WHERE state IN ({marks}) ORDER BY seq", states)]
+
+
+def last_ended(conn: sqlite3.Connection, limit: int) -> list[Job]:
+    """The `limit` jobs that ended last: by `ended_at`, the newest first, one with none
+    last, and those that ended at one moment in the order added."""
+    marks = ", ".join("?" * len(ENDED))
+    return [_job(v) for v in conn.execute(
+        _SELECT + f" WHERE state IN ({marks}) ORDER BY COALESCE(ended_at, '') DESC, seq "
+        "LIMIT ?", (*ENDED, int(limit)))]
 
 
 def stage_jobs(conn: sqlite3.Connection, ended_since: str) -> list[dict[str, Any]]:
@@ -1610,6 +1621,7 @@ __all__ = [
     "NEEDS_VALUES",
     "NewEvent",
     "NewJob",
+    "OPEN",
     "PICKABLE",
     "PUT_ASIDE",
     "QueueEvent",
@@ -1646,6 +1658,7 @@ __all__ = [
     "held_notices",
     "ids_like",
     "jobs",
+    "last_ended",
     "last_event",
     "levels_unread",
     "mark_last_run",
