@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The Projects table gives short names and their pins room on one line in wider fonts.
 - The Projects table keeps short project names on one line beside the pin, including
   when the pin appears on hover or keyboard focus.
 - Home's Projects row puts the pinned projects first, in the order they were pinned, then

@@ -194,9 +194,10 @@ var kt=globalThis,wt=kt.ShadowRoot&&(kt.ShadyCSS===void 0||kt.ShadyCSS.nativeSha
   .grps .moxi-section-head moxi-ui-icon { color: var(--moxi-text-dim); flex: none; }
 
   /* The Project column gives short names and the pin room side by side in every state.
+     Root font units keep headers and rows aligned as the font gets wider.
      Under 960 px of box Kind goes first, then Folder under 800 px. */
   .projects-table {
-    --project-column-min: 180px;
+    --project-column-min: max(180px, 21rch);
     --moxi-row-columns: minmax(var(--project-column-min), 1.05fr)
       minmax(0, 1.2fr) 116px minmax(0, 1.85fr) 162px 114px;
   }
