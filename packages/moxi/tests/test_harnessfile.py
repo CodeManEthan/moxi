@@ -7,6 +7,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -279,6 +280,59 @@ def test_backups_are_pruned_to_the_newest_keep_of_that_name(harness_dir, backups
 def test_backup_returns_the_file_it_kept(harness_dir, backups):
     out = harnessfile.backup(harness_dir / "settings.json", backups, b"bytes", 5)
     assert out.parent == backups and out.read_bytes() == b"bytes"
+
+
+class _Clock:
+    """A stand-in for `harnessfile`'s `time`: each reading of the clock, by `time_ns` or
+    by `gmtime` with no argument, gives the next nanosecond from `start`."""
+
+    def __init__(self, start: int):
+        self.next = start
+        self.readings: list[int] = []
+
+    def time_ns(self) -> int:
+        now = self.next
+        self.next += 1
+        self.readings.append(now)
+        return now
+
+    def gmtime(self, secs=None):
+        if secs is None:
+            secs = self.time_ns() // 10**9
+        return time.gmtime(secs)
+
+    strftime = staticmethod(time.strftime)
+
+
+def _stamp_of(ns: int) -> str:
+    seconds, nanos = divmod(ns, 10**9)
+    return time.strftime("%Y%m%dT%H%M%S", time.gmtime(seconds)) + f"{nanos:09d}"
+
+
+# The last nanosecond of a second, so the reading after it is in the next second.
+_LAST_NS = 1_798_761_599 * 10**9 + 999_999_999
+
+
+def test_a_backup_at_the_turn_of_a_second_is_named_for_one_moment_and_kept(
+        harness_dir, backups, monkeypatch):
+    path = harness_dir / "settings.json"
+    monkeypatch.setattr(harnessfile, "time", _Clock(_LAST_NS - 500_000_000))
+    earlier = harnessfile.backup(path, backups, b"earlier", 1)
+    clock = _Clock(_LAST_NS)
+    monkeypatch.setattr(harnessfile, "time", clock)
+    out = harnessfile.backup(path, backups, b"latest", 1)
+    assert out.name in {f"{_stamp_of(ns)}-settings.json" for ns in clock.readings}
+    assert list(backups.iterdir()) == [out] and out.read_bytes() == b"latest"
+    assert not earlier.exists()
+
+
+def test_backups_made_across_the_turn_of_a_second_sort_in_the_order_made(
+        harness_dir, backups, monkeypatch):
+    path = harness_dir / "settings.json"
+    monkeypatch.setattr(harnessfile, "time", _Clock(_LAST_NS - 2))
+    made = [harnessfile.backup(path, backups, str(n).encode(), 10) for n in range(4)]
+    assert made[0].name[:15] != made[-1].name[:15]   # the second turned between them
+    assert sorted(backups.iterdir()) == made
 
 
 # -- remove_empty -------------------------------------------------------------------------
