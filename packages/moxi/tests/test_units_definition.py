@@ -833,3 +833,28 @@ def test_a_systemd_socket_daemon_is_recorded_whole_and_put_back_whole(tmp_path):
 
     io.delete(sockets)  # the daemon no longer listens: its socket files leave the record
     assert units.written("demo", "relay").files == ((service, service_text),)
+
+
+# -- moxi.units.schedule ---------------------------------------------------------------------
+
+def test_schedule_reads_the_timer_once_through_the_backend_here(tmp_path):
+    manager = Manager(schedule="OnCalendar=Mon,Tue *-*-* 03:15:00")
+    with _backend.use(SystemdBackend(tmp_path)):
+        read = units.schedule("backup.timer", runner=manager)
+    assert (read.ref, read.backend, read.at, read.days, read.every, read.text) == (
+        "backup.timer", "systemd", ("03:15",), ("mon", "tue"), None, None)
+    assert len(manager.calls) == 1 and manager.calls[0][-1] == "backup.timer"
+
+
+def test_schedule_gives_the_failed_read_and_the_fences_refusal_as_a_problem(tmp_path):
+    with _backend.use(SystemdBackend(tmp_path)):
+        failed = units.schedule("backup.timer", runner=Manager(fail="Access denied"))
+        refused = units.schedule("-x.timer", runner=Manager())
+    assert "Access denied" in failed.problem and failed.at == ()
+    assert refused.problem.startswith("-x.timer: ") and refused.problem.endswith("; not read")
+
+
+@pytest.mark.parametrize("ref", ["", " a.timer", 3])
+def test_schedule_refuses_a_ref_that_is_no_name(ref):
+    with pytest.raises(ValueError):
+        units.schedule(ref)

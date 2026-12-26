@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `moxi.units.status` gives three more facts, each None where the system doesn't say it.
+  A daemon that is not running has `ended`, when it last stopped, and `exit`, what its
+  last process exited with (128 + the signal for one a signal ended). `exit` is never a
+  supervisor's own code: systemd's own codes from 200 up, launchd's 78 for a program it
+  could not start, and Task Scheduler's own results all give None. A timer that will
+  fire has `next_run`. On Windows, Moxi's daemon reads both from its newest run line only
+  when that line is its last run's, so a gate that was killed gives neither.
+- `moxi.units.schedule(ref)`, new: when a timer runs, as its supervisor holds it, with
+  what is switched off left out, as a `TimerSchedule`. It gives `every`, `at` and `days`
+  in a declaration's form only when the triggers that are on say exactly that; else, on
+  systemd only, the manager's own words in `text`; else neither.
+- On systemd, a unit's `since` is read from the wall time systemd kept, not worked out
+  from the monotonic clock, so a unit that started before the machine slept no longer
+  shows a start that is too late.
 - Announcement schema 6 adds a `DAEMONS` or `TIMERS` entry's words for a person, each
   optional and one line: `title` (at most 40 characters), `purpose` (at most 160) and,
   for a daemon only, `needed_by` (at most 160). A module that gives one without
