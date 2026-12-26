@@ -247,8 +247,8 @@ class StartCost:
     of it the start-list text uses, separators included. `later_chars` and
     `later_tokens` are what comes after the start, in sum. `unlisted` names the modules
     with start-list text that are not on the start list: they have no row and are off for
-    every agent. `reached` is false for a launch no start text reaches: its text rows
-    count nothing."""
+    every agent. `reached` is false for a launch no start text reaches: its start-list
+    rows count nothing."""
 
     harness: str
     rows: tuple[StartCostRow, ...]
@@ -463,8 +463,9 @@ def start_cost(parts: StartParts, *, off: Iterable[str] = (),
     launch goes without, as its caller gives them (the stamp in the environment is never
     read): for a package it takes away the text of both routes, never its tools or skills,
     and its row stays, with what the agent misses. `reached=False` is a launch no start
-    text reaches: its text rows count nothing, whatever their route, the unknown ones too.
-    Asks no package again; changes nothing."""
+    text reaches: its start-list rows count nothing, the unknown ones too. What a package
+    puts in another way (`launch`) still counts: whether the launch gets it is that
+    package's preview to say. Asks no package again; changes nothing."""
     from . import listeners
 
     text_off = frozenset(off)
@@ -496,7 +497,7 @@ def start_cost(parts: StartParts, *, off: Iterable[str] = (),
                          and (p.text or p.later_text)]
                 if group:
                     rows.append(_part_row(parts, name, kind, route, group,
-                                          is_off=name in text_off, reached=reached))
+                                          is_off=name in text_off))
     known = [row.chars for row in rows if row.chars is not None
              and not (row.kind == "text" and row.route == START_LIST)]
     total = used + sum(known)
@@ -602,13 +603,13 @@ def _listed_row(one: _Listing, piece, whole_piece, *, is_off: bool,
 
 
 def _part_row(parts: StartParts, name: str, kind: str, route: str,
-              group: list[StartPart], *, is_off: bool, reached: bool) -> StartCostRow:
+              group: list[StartPart], *, is_off: bool) -> StartCostRow:
     note, if_off, most = _about(tuple(group))
     about = {"most": most, "note": note, "if_off": if_off}
     text_chars = sum(len(p.text) for p in group)
     later_chars = sum(len(p.later_text) for p in group)
     if kind == "text":
-        return _row(name, kind, route, chars=0 if is_off or not reached else text_chars,
+        return _row(name, kind, route, chars=0 if is_off else text_chars,
                     uncut_chars=text_chars, is_off=is_off, **about)
     if kind == "skill":
         return _row(name, kind, route, chars=text_chars, uncut_chars=text_chars, **about)

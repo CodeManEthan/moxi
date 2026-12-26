@@ -1692,7 +1692,8 @@ nearest 5 under 100 and the nearest 10 from there; `rounded_tokens`), the room a
 much of it the start-list text uses, and what comes later. `off` names entries whose text
 the launch goes without, as `start_plan`'s does: their rows stay, with what the agent
 misses, and the rest share their room. `reached=False` counts a launch no start text
-reaches: no text row counts then. Tools count by the agent's tool: on Codex the names count and the definitions
+reaches: the start list's text counts nothing then, what a package puts in another way
+still does. Tools count by the agent's tool: on Codex the names count and the definitions
 come later; on OpenCode and Pi the definitions count; on Claude Code as on Codex while its
 tool search is on and as on OpenCode while it is off. turns reads that from the launch's
 environment, the `env` part of Claude Code's settings files and the model, and calls it
