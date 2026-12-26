@@ -141,6 +141,37 @@ def test_the_fixtures_sections_join_the_opened_project_ranked_first_with_their_l
         "project/atlas-api")
 
 
+@pytest.mark.parametrize(("link_text", "wraps"), [
+    ("Older ones are in All agents", True),
+    ("All agents", False),
+])
+def test_an_opened_project_link_wraps_when_the_words_need_room(fixture_shell, fixture_page,
+                                                              link_text, wraps):
+    fixture_page.set_viewport_size({"width": 390, "height": 800})
+    section = {
+        "label": "Agents here",
+        "lines": [{"parts": [{"text": "reviewer"}, {"text": "not running"}]}],
+        "link": {"module": "fixture", "text": link_text, "route": "project/atlas-api"},
+    }
+    kit.say(fixture_shell, {"version": 1, "projects": {"atlas-api": {"sections": [section]}}})
+    item = opened(fixture_page, "atlas-api")
+    agents = words(item, "Agents here")
+    link = item.get_by_role("link", name=link_text, exact=True)
+    expect(agents).to_have_text("reviewer · not running")
+    expect(link).to_be_visible()
+    words_box = agents.bounding_box()
+    link_box = link.bounding_box()
+    assert words_box is not None and link_box is not None
+    assert words_box["width"] >= 180, words_box
+    if wraps:
+        assert link_box["y"] >= words_box["y"] + words_box["height"], (words_box, link_box)
+        assert link_box["x"] == words_box["x"], (words_box, link_box)
+    else:
+        assert link_box["y"] == words_box["y"], (words_box, link_box)
+        assert link_box["x"] >= words_box["x"] + words_box["width"], (words_box, link_box)
+    assert fixture_page.evaluate("() => document.documentElement.scrollWidth <= innerWidth")
+
+
 #: For each labelled row of the opened project: the left of its label and of its words, its
 #: words' colour, the label's (dim), each dim phrase's text, and its words' height and line
 #: height; and the foot's acts, each with its left and colour.

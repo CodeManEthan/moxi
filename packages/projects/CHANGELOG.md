@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On narrow screens, an opened project's row link moves below the text when it would
+  leave less than 180 px for the text.
 - An opened project's labels sit in a 96 px column that keeps 8 px clear of the row's
   words, so a label such as `Agents here` no longer touches them; a longer label wraps.
   The foot and the remove step line up with the wider column. Under 720 px nothing

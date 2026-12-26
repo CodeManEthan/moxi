@@ -283,11 +283,14 @@ var kt=globalThis,wt=kt.ShadowRoot&&(kt.ShadyCSS===void 0||kt.ShadyCSS.nativeSha
   .step button.lnk { padding: 0; border: 0; background: none; color: var(--moxi-text-dim); font: inherit; font-size: 14px;
                      line-height: 20px; cursor: pointer; }
   @media (max-width: 720px) {
-    .orow { grid-template-columns: minmax(0, 1fr) auto; }
-    .orow .ok { grid-column: 1 / -1; }
+    .opened .orow { display: flex; flex-wrap: wrap; column-gap: 18px; }
+    .opened .ok { flex: 0 0 100%; box-sizing: border-box; }
+    .opened .ol { flex: 1 1 180px; }
+    .opened .orow .oa { padding-left: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
     .foot { padding-left: 0; }
     .step { margin-left: 0; }
     .step .orow { grid-template-columns: minmax(0, 1fr) auto; }
+    .step .ok { grid-column: 1 / -1; }
     .step .then { padding-left: 0; }
   }
 `,He=class extends C{constructor(){super();this.route="";this.#t=null;this.#e=null;this.#n=null;this.#s="open";this.#i=null;this.#d=null;this.#r=null;this.#u=null;this.#v=new $i(le);this.#l=null;this.#p=0;this.#o=null;this.#c=null;this.#k=null;this.#E=0;this.#w="";this.#x=null;this.#A=!1;this.#P=!1;this.#_=[];this.#j=!0;this.#m=void 0;this.#a=new Map;this.#S=new Set;this.#b=[];this.#F=new Map;this.#U=[];this.#R="[]";this.#C=new mt(Date.now());this.#L=null;this.#O=null;this.#M=null;this.#y=()=>{this.#N()};this.#H=()=>{document.visibilityState==="visible"&&this.#N()};this.#g=document.createElement("div"),this.#g.hidden=!0,this.#g.dataset.part="facts",this.#g.addEventListener(gn,e=>{e.stopPropagation();let s=this.#F.get(e.target.localName);s!==void 0&&this.#b.includes(s)&&this.#h.heard(s,e.detail,this.#U,this.#n)}),this.#h=new Kt(e=>{requestAnimationFrame(()=>e())},()=>this.requestUpdate(),(e,s)=>console.warn(`moxi: ${e}'s project facts refused in part:

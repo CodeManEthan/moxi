@@ -293,11 +293,14 @@ const STYLES = css`
   .step button.lnk { padding: 0; border: 0; background: none; color: var(--moxi-text-dim); font: inherit; font-size: 14px;
                      line-height: 20px; cursor: pointer; }
   @media (max-width: 720px) {
-    .orow { grid-template-columns: minmax(0, 1fr) auto; }
-    .orow .ok { grid-column: 1 / -1; }
+    .opened .orow { display: flex; flex-wrap: wrap; column-gap: 18px; }
+    .opened .ok { flex: 0 0 100%; box-sizing: border-box; }
+    .opened .ol { flex: 1 1 180px; }
+    .opened .orow .oa { padding-left: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
     .foot { padding-left: 0; }
     .step { margin-left: 0; }
     .step .orow { grid-template-columns: minmax(0, 1fr) auto; }
+    .step .ok { grid-column: 1 / -1; }
     .step .then { padding-left: 0; }
   }
 `;
