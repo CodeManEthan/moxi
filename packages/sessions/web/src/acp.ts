@@ -6,12 +6,15 @@ import {
 import {
   actVisibility, agentName, callWords, chatReadNote, closedWords, hasUndrawableRequired,
   mayHaveOutput, mergeChat, object, parseChat, parseLiveSessions, parseOptions, phoneAnswers,
-  planEntries, prettyJson, questionErrors, questionFields, requestOrigin, toolBlocks,
+  planEntries, prettyJson, questionErrors, questionFields, toolBlocks,
 } from "./acp-model.ts";
 import type {
   AgentTitle, Chat, ChatItem, Interaction, Json, LiveSession, Picker, QuestionField, RecordLike,
 } from "./acp-model.ts";
+import { askKey, inWindow, windowPlace } from "./asks.ts";
+import type { AskCard } from "./asks.ts";
 import { uniqueLiveById } from "./live.ts";
+import type { RunningEntry } from "./running.ts";
 
 const BASE = css`
   :host { display: block; color: var(--moxi-text); }
@@ -72,7 +75,7 @@ abstract class InteractionsElement extends LitElement {
     }
   }
 
-  protected interaction(one: Interaction, { inline = false, agent = null as string | null } = {}) {
+  protected interaction(one: Interaction, { inline = false, agent = null as string | null, place = "" } = {}) {
     const open = one.closed_at === null;
     const acts = !gateway() || gatewayActs();
     const fields = questionFields(one.schema);
@@ -84,6 +87,7 @@ abstract class InteractionsElement extends LitElement {
       ${details ? html`<p class="dim">${details}</p>` : nothing}
       ${one.detail.rawInput !== null ? html`<pre>${one.detail.rawInput}</pre>` : nothing}
       ${!open ? html`<p class="dim">${closedWords(one)}</p>`
+        : !gateway() && inWindow(one) ? html`<p class="dim">Answer it in its window${place ? ` · ${place}` : ""}</p>`
         : one.kind === "permission" ? html`<div class="answers" aria-label="Permission options">${acts
           ? this.#options(one).map(({ option, words }) => html`<button type="button" @click=${() => void this.answer(one, { option }, words)}>${words}</button>`)
           : nothing}</div>${acts && hidden(one) && phoneAnswers(one.options).left
@@ -162,7 +166,7 @@ abstract class InteractionsElement extends LitElement {
 const INTERACTION_STYLES = [BASE, css`
   .interaction { border: 1px solid var(--moxi-border); border-radius: var(--moxi-radius); padding: 10px; background: var(--moxi-bg); }
   .interaction h3, .interaction p, .interaction pre { margin: 0 0 6px; }
-  .agent { overflow-wrap: anywhere; }
+  .interaction, .agent { overflow-wrap: anywhere; }
   .interaction h3 .agent { color: var(--moxi-text-dim); font-weight: normal; }
   .answers { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; }
   .fields { display: grid; gap: 8px; }
@@ -176,51 +180,28 @@ export class SessionsWaiting extends InteractionsElement {
     :host { margin: 0 0 14px; }
     section { border-bottom: 1px solid var(--moxi-border); padding: 0 0 14px; }
     h2 { margin: 0 0 8px; font-size: 16px; }
-    ol { list-style: none; display: grid; gap: 8px; margin: 0; padding: 0; }
-    .who { margin: 0 0 5px; font-size: 13px; }
+    ol { list-style: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 0; padding: 0; }
+    .who { margin: 0 0 5px; font-size: 13px; overflow-wrap: anywhere; }
   `];
 
-  static properties = { interactions: { attribute: false } };
-
-  interactions: readonly Interaction[] | null = null;
-  #sessions: LiveSession[] = [];
-  #stop: (() => void) | null = null;
-
-  connectedCallback(): void {
-    super.connectedCallback();
-    if (!installed("turns")) return;
-    const stop = subscribe("turns", "sessions", (data) => {
-      const parsed = parseLiveSessions(data);
-      if (parsed !== null) { this.#sessions = parsed; this.requestUpdate(); }
-    });
-    this.#stop = stop;
-    if (gateway()) return;
-    void api("turns", "api/sessions").then((answer) => {
-      if (this.#stop !== stop || answer.status !== 200) return;
-      const live = parseLiveSessions(answer.data);
-      if (live !== null) { this.#sessions = live; this.requestUpdate(); }
-    });
-  }
-
-  disconnectedCallback(): void {
-    super.disconnectedCallback();
-    this.#stop?.();
-    this.#stop = null;
-  }
+  static properties = { cards: { attribute: false }, launches: { attribute: false } };
+  cards: readonly AskCard[] = [];
+  launches: readonly RunningEntry[] = [];
 
   render() {
-    if (this.interactions === null || this.interactions.length === 0) return nothing;
+    if (this.cards.length === 0) return nothing;
     const noPhoneActs = gateway() && !gatewayActs();
     return html`<section aria-labelledby="waiting-on-you"><h2 id="waiting-on-you">Waiting on you</h2>
       ${noPhoneActs ? html`<p class="dim">Requests can be shown here, but you can answer them only at the desk.</p>` : nothing}
-      <ol>${repeat(this.interactions, (one) => one.interaction, (one) => {
-        const { session, agent } = requestOrigin(this.#sessions, one);
+      <ol>${repeat(this.cards, ({ request, session }) =>
+        askKey(request.session_key ?? session?.key ?? request.session_id, request.interaction), ({ request, session, agent }) => {
         const route = session === null ? null : `${session.harness}/${session.session_id}`;
+        const place = inWindow(request) ? windowPlace(session, this.launches) : "";
         return html`<li><p class="who">${route !== null
           ? html`<a href=${`/m/sessions/${route}`} @click=${(event: MouseEvent) => {
               if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
               event.preventDefault(); navigate("sessions", route);
-            }}>${one.session_id}</a>` : one.session_id ?? "Unknown session"}${byAgent(agent)}</p>${this.interaction(one)}</li>`;
+            }}>${session?.session_id}</a>` : request.session_id ?? "Unknown session"}${byAgent(agent)}</p>${this.interaction(request, { place })}</li>`;
       })}</ol>${this.message ? html`<p class="status" role="status">${this.message}</p>` : nothing}</section>`;
   }
 }

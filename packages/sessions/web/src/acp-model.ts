@@ -8,6 +8,7 @@ export type InteractionOption = { option: string; name: string | null; kind: str
 export type Interaction = {
   interaction: string;
   session_id: string | null;
+  session_key: string | null;
   agent_id: string | null;
   kind: string;
   title: string;
@@ -58,8 +59,11 @@ export type Chat = {
 /** One entry of a session's list of agents: its id and its title, null when it has none. */
 export type AgentTitle = { id: string; title: string | null };
 export type LiveSession = {
+  key: string | null;
   harness: string;
   session_id: string;
+  asks: string[] | null;
+  interactions: number | null;
   capabilities: string[];
   turn_open: boolean;
   /** The session's list of agents; empty when the list is null, absent or unreadable. */
@@ -175,6 +179,7 @@ export function parseInteraction(value: unknown): Interaction | null {
   return {
     interaction: row.interaction,
     session_id: string(row.session_id),
+    session_key: string(row.session_key),
     agent_id: string(row.agent_id),
     kind: row.kind,
     title: row.title,
@@ -192,8 +197,8 @@ export function parseInteraction(value: unknown): Interaction | null {
   };
 }
 
-export function parseInteractions(value: unknown): Interaction[] | null {
-  const source = Array.isArray(value) ? value : object(value)?.interactions;
+export function parseInteractions(value: unknown, field: "interactions" | "asks" = "interactions"): Interaction[] | null {
+  const source = Array.isArray(value) ? value : object(value)?.[field];
   if (!Array.isArray(source)) return null;
   const parsed = source.map(parseInteraction);
   return parsed.every((one) => one !== null) ? parsed as Interaction[] : null;
@@ -248,7 +253,8 @@ export function parseLiveSessions(value: unknown): LiveSession[] | null {
     const capabilities = strings(row?.capabilities);
     if (row === null || typeof row.harness !== "string" || typeof row.session_id !== "string"
         || capabilities === null) continue;
-    out.push({ harness: row.harness, session_id: row.session_id, capabilities,
+    out.push({ key: string(row.key), harness: row.harness, session_id: row.session_id, capabilities,
+               asks: strings(row.asks), interactions: number(facts?.interactions),
                turn_open: facts?.turn_open === true, agents: parseAgentTitles(row.agents) });
   }
   return out;

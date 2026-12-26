@@ -93,8 +93,7 @@ import { boxResumeRoute, COPIED, COPY, COPY_ID, openedStatus, RESUME } from "./o
 import { canResume, notLaunched, pastPath, RUNNING_PATH, RUNNING_TOPIC, statePath } from "./running.ts";
 import { BASE, VIEW } from "./styles.ts";
 import "./acp.ts";
-import { waitingAsks } from "./asks.ts";
-import type { AskRows } from "./asks.ts";
+import type { WaitingAsk } from "./asks.ts";
 import { LIVE_PATH, LIVE_TOPIC, parseLive } from "./live.ts";
 import type { Live, LiveSession } from "./live.ts";
 import {
@@ -362,8 +361,9 @@ export class SessionThread extends SessionView {
     route: { type: String },
   };
 
-  askRows: AskRows | null = null;
+  askRows: ReadonlyMap<string, WaitingAsk> | null = null;
   refreshAsks?: () => void;
+  reportLaunches?: (launches: readonly Launch[]) => void;
   route = "";
 
   /** The route last given, and the session's own route it opened (a Claude Code
@@ -640,7 +640,7 @@ export class SessionThread extends SessionView {
       });
     }
     if (readsTurns()) {
-      if (installed("launcher")) this.refreshAsks?.();
+      this.refreshAsks?.();
       void api("turns", LIVE_PATH).then((answer) => {
         if (still()) this.#takeLive(answer.status === 200 ? parseLive(answer.data) : null, false);
       });
@@ -882,6 +882,7 @@ export class SessionThread extends SessionView {
    * says so (every read of the page) or the sessions running changed. */
   #setRunning(sessions: Launch[] | null, again = false): void {
     this.#running = sessions;
+    this.reportLaunches?.(sessions ?? []);
     this.requestUpdate();
     if (again || this.#idsOf(sessions) !== this.#questionsFor) void this.#readQuestions();
   }
@@ -1615,7 +1616,7 @@ export class SessionThread extends SessionView {
     const working = this.#threading && name !== null ? workingWords(this.#live, name) : null;
     const rows = target.agent === null ? switchRows({
       launches: this.#running, harness: target.harness, session: target.session, live: this.#liveAll,
-      asks: this.askRows === null ? undefined : waitingAsks(this.askRows.interactions, this.#liveAll, this.askRows.now),
+      asks: this.askRows ?? undefined,
       roster: this.#roster, questions: this.#asked !== null ? questionCounts(this.#asked) : null,
     }, (at) => times.clock(at)) : [];
     const pane = this.#pane;

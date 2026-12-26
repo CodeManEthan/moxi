@@ -1,4 +1,4 @@
-"""Open ACP requests on the Sessions list, running column and picker."""
+"""Open requests on the Sessions list, running column and picker."""
 
 import re
 import time
@@ -8,7 +8,14 @@ from zoneinfo import ZoneInfo
 import pytest
 from playwright.sync_api import expect
 
-from test_browser_acp import _DROP_TURNS, _SEND_SESSIONS, interaction
+from test_browser_acp import (
+    _DROP_TURNS,
+    _SEND_SESSIONS,
+    TurnsRoutes,
+    interaction,
+    open_phone_session,
+    through_gateway_without_acts,
+)
 from test_browser_list import sid
 from test_browser_switcher import Switch, full_shell, has, open_session, switcher, two_running  # noqa: F401
 from test_browser_thread import DESK, PANEL
@@ -23,6 +30,10 @@ _SEND_INTERACTIONS = _SEND_SESSIONS.replace("turns.sessions", "turns.interaction
     "sendTurnsSessions", "sendTurnsInteractions")
 _LONG = "p" * 80
 _PHONE = {"width": 390, "height": 844}
+_COMMAND = 'echo "<img src=x>"\n' + "x" * 7950 + "\nprintf done"
+_RENDER_COMMAND = ("git diff --stat -- packages/server/src/routes.ts packages/server/src/queries.ts "
+                   "packages/server/src/streams.ts packages/server/tests/routes.test.ts "
+                   "packages/server/tests/queries.test.ts packages/server/tests/streams.test.ts")
 
 
 def request_for(key, title, at, session=sid(2)):
@@ -58,6 +69,38 @@ class Requests(Switch):
 
     def publish(self):
         self.page.evaluate("value => window.sendTurnsInteractions(value)", self.requests)
+
+
+def window_request(key, title, at, *, command):
+    ask = request_for(key, title, at)
+    return {**ask, "session_key": "claude-b", "options": [],
+            "detail": {**ask["detail"], "rawInput": command}}
+
+
+class WindowRequests(Requests):
+    def __init__(self, page, request):
+        acp = {**request_for("acp", "Run the tests", request["opened_at"] + 1, session=sid(1)),
+               "session_key": "claude-a"}
+        super().__init__(page, [acp])
+        self.live[0]["asks"] = ["acp"]
+        self.live[1]["asks"] = [request["interaction"]]
+        self.window = request
+        self.hold_asks = False
+        self.held_asks = []
+        page.add_init_script(f"({_SEND_SESSIONS})(null);")
+        page.route("**/m/turns/api/asks", self._asks)
+
+    def _asks(self, route):
+        snapshot = {"asks": [*self.requests, *([self.window] if self.window else [])]}
+        if self.hold_asks:
+            self.held_asks.append((route, snapshot))
+        else:
+            route.fulfill(json=snapshot)
+
+    def publish_window(self, request):
+        self.window = request
+        self.live[1]["asks"] = [] if request is None else [request["interaction"]]
+        self.page.evaluate("value => window.sendTurnsSessions({listed: true, sessions: value})", self.live)
 
 
 def running(page):
@@ -132,6 +175,10 @@ def test_an_open_request_leads_the_list_column_and_picker_until_answered(full_sh
     opened = int(time.time()) - 61
     ask = request_for("p1", "Verify the release", opened)
     stubs = Requests(page, [])
+    asks_reads = []
+    page.on("request", lambda request: asks_reads.append(request.url)
+            if request.url.endswith("/m/turns/api/asks") else None)
+    page.route("**/m/turns/api/asks", lambda route: route.fulfill(status=404))
     page.goto("/m/sessions/")
     rows = running(page)
     expect(rows.first).to_have_attribute("name", "builder-1")
@@ -172,6 +219,79 @@ def test_an_open_request_leads_the_list_column_and_picker_until_answered(full_sh
     page.goto("/m/sessions/")
     expect(rows.first).to_have_attribute("name", "builder-1")
     expect(rows.locator('moxi-ui-mark[state="yours"]')).to_have_count(0)
+    assert not asks_reads
+
+
+def test_a_window_request_is_replaced_and_then_cleared_across_sessions_views(full_shell, ui_contexts, ui_width_check):
+    page = ui_contexts(full_shell, viewport=DESK).pages[0]
+    opened = int(time.time()) - 61
+    first = window_request("first", "Inspect the release", opened, command=_COMMAND)
+    second = window_request("second", "Publish the notes", opened + 5, command="git status")
+    stubs = WindowRequests(page, first)
+    page.goto("/m/sessions/")
+    waiting = page.get_by_role("region", name="Waiting on you")
+    card = waiting.get_by_role("article", name="Inspect the release")
+    expect(running(page).first.get_by_text(re.compile("^asks: Inspect the release"))).to_be_visible()
+    expect(card.locator("pre")).to_have_js_property("textContent", _COMMAND)
+    expect(card.locator("img")).to_have_count(0)
+    expect(card.get_by_text("Answer it in its window · slot 3 · atlas", exact=True)).to_be_visible()
+    expect(card.get_by_role("button")).to_have_count(0)
+    expect(waiting.get_by_role("article", name="Run the tests").get_by_role("button", name="Allow once")).to_be_visible()
+    ui_width_check(page, width=_PHONE["width"])
+
+    open_session(page, sid(2))
+    column = switcher(page).get_by_role("listitem")
+    expect(column.first.get_by_text(re.compile("^asks: Inspect the release"))).to_be_visible()
+    expect(card.locator("pre")).to_have_js_property("textContent", _COMMAND)
+    expect(page.locator("#moxi-panel[data-reading]")).to_have_count(0)
+
+    stubs.hold_asks = True
+    with page.expect_request("**/m/turns/api/asks"):
+        stubs.publish_window(second)
+    kestrel = column.filter(has_text="kestrel")
+    expect(kestrel.locator('[data-line="ask"]')).to_have_text("waiting on you")
+    expect(card).to_have_count(0)
+    replacement = waiting.get_by_role("article", name="Publish the notes")
+    expect(replacement).to_have_count(0)
+    route, snapshot = stubs.held_asks.pop()
+    route.fulfill(json=snapshot)
+    expect(replacement.locator("pre")).to_have_text("git status")
+    expect(kestrel.get_by_text(re.compile("^asks: Publish the notes"))).to_be_visible()
+
+    stubs.hold_asks = False
+    page.get_by_role("link", name="Sessions", exact=True).last.click()
+    expect(running(page).get_by_text(re.compile("^asks: Publish the notes"))).to_be_visible()
+    third = window_request("third", "Check the status", opened + 10, command="git diff")
+    stubs.hold_asks = True
+    with page.expect_request("**/m/turns/api/asks"):
+        stubs.publish_window(third)
+    expect(replacement).to_have_count(0)
+    stubs.publish_window(None)
+    expect(running(page).filter(has_text="kestrel").get_by_text("waiting on you")).to_have_count(0)
+    route, snapshot = stubs.held_asks.pop()
+    stubs.hold_asks = False
+    route.fulfill(json=snapshot)
+    expect(page.locator("#moxi-panel[data-reading]")).to_have_count(0)
+    expect(waiting.get_by_role("article", name="Check the status")).to_have_count(0)
+    expect(waiting.get_by_role("article", name="Run the tests").get_by_role("button", name="Allow once")).to_be_visible()
+
+
+def test_the_phone_never_reads_window_requests(full_shell, ui_contexts):
+    page = ui_contexts(full_shell, service_workers="block", viewport=_PHONE).pages[0]
+    page.add_init_script("if (navigator.serviceWorker) navigator.serviceWorker.register = () => Promise.resolve();")
+    through_gateway_without_acts(page)
+    TurnsRoutes(page)
+    asks_reads = []
+    page.on("request", lambda request: asks_reads.append(request.url)
+            if request.url.endswith("/m/turns/api/asks") else None)
+    page.add_init_script(f'({_SEND_SESSIONS})({{listed: true, sessions: [{{'
+                         f'key: "claude-a", harness: "claude", session_id: "{sid(1)}", capabilities: [], '
+                         'asks: ["window-1"]}]});')
+    panel = open_phone_session(page)
+    expect(panel.get_by_role("region", name="Waiting on you").get_by_role("article", name="Run a command")).to_be_visible()
+    expect(page.locator("#moxi-panel[data-reading]")).to_have_count(0)
+    expect(panel.get_by_text("Answer it in its window")).to_have_count(0)
+    assert not asks_reads
 
 
 def test_the_section_shows_young_requests_at_once_and_the_row_waits(full_shell, ui_contexts, ui_times):
@@ -217,10 +337,16 @@ def ui_contexts(ui_contexts, request):
     ask_case = None if ask_case is None else ask_case.params.get("ask_case")
     if ask_case is None:
         return ui_contexts
+    at = int(time.time()) - 61
 
     def seeded(*args, **kwargs):
         context = ui_contexts(*args, **kwargs)
-        at = int(time.time()) - 61
+        if ask_case in {"window", "window-no-launch"}:
+            command = _RENDER_COMMAND if ask_case == "window" else "git status"
+            stubs = WindowRequests(context.pages[0], window_request("p1", "Inspect the release", at, command=command))
+            if ask_case == "window-no-launch":
+                stubs.sessions = [one for one in stubs.sessions if one["session_id"] != sid(2)]
+            return context
         asks = [request_for("p1", _LONG if ask_case == "long" else "Verify the release", at)]
         if ask_case == "several":
             asks += [request_for("p2", "Publish the notes", at + 3)]
@@ -245,4 +371,21 @@ def test_waiting_rows_fit_the_list_column_and_picker(full_shell, ui_contexts, ui
     pick = picker(page)
     pick.get_by_text(re.compile(r"^Session.*kestrel")).click()
     expect(pick.get_by_role("link", name=re.compile("^kestrel")).get_by_text(re.compile(re.escape(words)))).to_be_visible()
+    ui_width_check(page, width=_PHONE["width"])
+
+
+@pytest.mark.render
+@pytest.mark.parametrize("ask_case", ["window", "window-no-launch"])
+def test_window_requests_fit_the_list_and_session_page(full_shell, ui_contexts, ui_render, ui_width_check, ask_case):
+    page = ui_contexts(full_shell, viewport=DESK).pages[0]
+    page.goto("/m/sessions/")
+    waiting = page.get_by_role("region", name="Waiting on you")
+    card = waiting.get_by_role("article", name="Inspect the release")
+    place = " · slot 3 · atlas" if ask_case == "window" else ""
+    expect(card.get_by_text(f"Answer it in its window{place}", exact=True)).to_be_visible()
+    expect(waiting.get_by_role("button", name="Allow once")).to_be_visible()
+    ui_render(page, module="sessions", route=f"#{ask_case}")
+    open_session(page, sid(2))
+    expect(card.get_by_text(f"Answer it in its window{place}", exact=True)).to_be_visible()
+    ui_render(page, module="sessions", route=f"claude/{sid(2)}#{ask_case}")
     ui_width_check(page, width=_PHONE["width"])

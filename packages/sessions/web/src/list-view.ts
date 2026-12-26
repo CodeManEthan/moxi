@@ -66,8 +66,8 @@
 // turns says of its session (`live.ts`): its state word and what is busy, its trouble,
 // and, opened, turns' `Now`, `Agents` and `Prompt box` lines; the summary counts the rows
 // working. In every state of the list the header also links turns' page, worded with its
-// title (`Live sessions`). The page's open-interactions snapshot lets a session with an
-// open request lead its group with the request.
+// title (`Live sessions`). The page's ask summaries let a waiting session lead its
+// group with the request.
 // The phone draws no live State details or link.
 //
 // With cache installed, at the desk, the list also reads cache's `/api/clocks` when it
@@ -92,8 +92,7 @@ import {
 } from "/m/ui/client.js";
 
 import { addressLine, LIST_PATH, memoryOf, readAddress, withMemory } from "./address.ts";
-import { waitingAsks } from "./asks.ts";
-import type { AskRows } from "./asks.ts";
+import type { WaitingAsk } from "./asks.ts";
 import { Feed } from "./feed.ts";
 import "./upload.ts";
 import { UPLOAD } from "./upload-model.ts";
@@ -111,7 +110,7 @@ import type {
 import { ListReader, mayWrite, SavedScroll, unreadOpened } from "./restore.ts";
 import type { Act, Change } from "./restore.ts";
 import { canResume, parseRunning, pastPath, RUNNING_PATH, RUNNING_TOPIC, runningKey, runningRead } from "./running.ts";
-import type { RunningRead } from "./running.ts";
+import type { RunningEntry, RunningRead } from "./running.ts";
 import { LABELS as LIVE_LABELS, LIVE_PATH, LIVE_TOPIC, liveRead, parseLive } from "./live.ts";
 import type { LiveOpened, LiveRead } from "./live.ts";
 import { CLOCKS_PATH, CLOCKS_TOPIC, clocksRead, clocksTopic, nextCold, serverNow } from "./clocks.ts";
@@ -273,8 +272,9 @@ export class SessionsList extends LitElement {
     line: { type: String },
   };
 
-  askRows: AskRows | null = null;
+  askRows: ReadonlyMap<string, WaitingAsk> | null = null;
   refreshAsks?: () => void;
+  reportLaunches?: (launches: readonly RunningEntry[]) => void;
 
   /** A line shown above the list: why the address that led here shows the list. */
   line: string | null = null;
@@ -638,6 +638,7 @@ export class SessionsList extends LitElement {
   /** After a value of the running launches: when the sessions launcher runs are not those
    * it ran before, asks again whether it can resume each opened row's session. */
   #runningChanged(): void {
+    this.reportLaunches?.(this.#running?.value?.sessions ?? []);
     const key = runningKey(this.#running);
     if (key === this.#runningKey) return;
     this.#runningKey = key;
@@ -962,11 +963,9 @@ export class SessionsList extends LitElement {
     const now = clocks !== null ? serverNow(clocks, Date.now() / 1000) : null;
     this.#waitForCold(now);
     const roster = this.#roster;
-    const asks = this.askRows === null ? null
-      : waitingAsks(this.askRows.interactions, this.#turnsRead?.value ?? null, this.askRows.now);
     const view = listView(state, { times, launcher: installed("launcher"), running: this.#running,
                                    readsTurns: this.#readsTurns(), turnsRead: this.#turnsRead,
-                                   asks,
+                                   asks: this.askRows,
                                    cache: clocks !== null && now !== null ? { clocks, now } : null,
                                    held: roster !== null ? (session) => heldOf(roster, session) : null });
     const filters = filterLine(state, this.#filters(), { times, projects: this.#projects() });

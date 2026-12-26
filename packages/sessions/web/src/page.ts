@@ -20,6 +20,7 @@ import { css, html, LitElement, nothing } from "lit";
 import { gateway, installed } from "/m/ui/client.js";
 
 import { AsksFeed } from "./asks-feed.ts";
+import type { RunningEntry } from "./running.ts";
 import { BASE } from "./styles.ts";
 import { parseRoute } from "./views.ts";
 import "./acp.ts";
@@ -41,12 +42,17 @@ export class SessionsPage extends LitElement {
 
   route = "";
   #asks: AsksFeed | null = null;
-  #refreshAsks = (): void => { void this.#asks?.refresh(); };
+  #launches: readonly RunningEntry[] = [];
+  #refreshAsks = (): void => this.#asks?.refresh();
+  #reportLaunches = (launches: readonly RunningEntry[]): void => {
+    this.#launches = launches;
+    this.requestUpdate();
+  };
 
   connectedCallback(): void {
     super.connectedCallback();
     if (!installed("turns")) return;
-    this.#asks = new AsksFeed({ changed: () => this.requestUpdate(), trackRows: !gateway() });
+    this.#asks = new AsksFeed({ changed: () => this.requestUpdate(), desk: !gateway() });
     this.#refreshAsks();
   }
 
@@ -54,6 +60,7 @@ export class SessionsPage extends LitElement {
     super.disconnectedCallback();
     this.#asks?.close();
     this.#asks = null;
+    this.#launches = [];
   }
 
   protected willUpdate(): void {
@@ -64,7 +71,7 @@ export class SessionsPage extends LitElement {
   render() {
     const route = parseRoute(this.route);
     const waiting = installed("turns")
-      ? html`<moxi-sessions-waiting .interactions=${this.#asks?.interactions ?? null}></moxi-sessions-waiting>`
+      ? html`<moxi-sessions-waiting .cards=${this.#asks?.cards ?? []} .launches=${this.#launches}></moxi-sessions-waiting>`
       : nothing;
     if (gateway()) {
       // On a phone only turns' waiting list and live chat are drawn; every sessions
@@ -77,10 +84,10 @@ export class SessionsPage extends LitElement {
     const asks = this.#asks?.rows ?? null;
     if (route.view !== "session") {
       return html`${waiting}<moxi-sessions-list .line=${route.view === "unknown" ? route.line : null}
-        .askRows=${asks} .refreshAsks=${this.#refreshAsks}></moxi-sessions-list>`;
+        .askRows=${asks} .refreshAsks=${this.#refreshAsks} .reportLaunches=${this.#reportLaunches}></moxi-sessions-list>`;
     }
     return html`${waiting}<moxi-sessions-thread .route=${this.route}
-      .askRows=${asks} .refreshAsks=${this.#refreshAsks}></moxi-sessions-thread>`;
+      .askRows=${asks} .refreshAsks=${this.#refreshAsks} .reportLaunches=${this.#reportLaunches}></moxi-sessions-thread>`;
   }
 }
 
