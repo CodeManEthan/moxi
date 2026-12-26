@@ -373,6 +373,7 @@ class Row:
     work: Any
     seen: Mapping
     facts: Any = None
+    day: tuple = ()
 
     def handed(self, columns: Sequence[Mapping], known: Any, *, counts: Mapping = _NONE,
                stalls: Sequence[Mapping] = (), on_hold: Sequence[Mapping] = ()) -> Row:
@@ -395,10 +396,10 @@ def make(name: str, part: Callable[[Callable[[str], bool]], Any], *,
     its part once made: its part as `part(on_closed)` makes it, with `read` the gather's
     reading of its open builds (`BUILDS`) and `items` its operator's items (`ITEMS`); its
     value under the columns of its own steps, with no workers and nothing of the listing
-    until `Row.handed`; its work, its strip entries and its facts for the name read
-    (`by_name.facts`). Each question whether another round is closed is recorded
-    (`CLOSED`), and the config file at the stat its settings were read at. Raises what
-    making the part raises."""
+    until `Row.handed`; its work, its strip entries, its facts for the name read
+    (`by_name.facts`) and its build events of the last day (`board.day_acts`). Each
+    question whether another round is closed is recorded (`CLOSED`), and the config file
+    at the stat its settings were read at. Raises what making the part raises."""
     from . import board, by_name, session_work, workers
 
     def asked(other: str) -> bool:
@@ -417,10 +418,11 @@ def make(name: str, part: Callable[[Callable[[str], bool]], Any], *,
         work = session_work.of_part(found)
         acts = tuple(board.strip_entries(found))
         facts = by_name.facts(found)
+        day = board.day_acts(found, board.day_since())
     return Row(name, made.answers(), value, columns, board.line_builds(found, value),
                tuple(found.state.steps),
                tuple(one for one in found.state.history if one.get("type") in workers.READS),
-               acts, work, found.seen, facts)
+               acts, work, found.seen, facts, day)
 
 
 __all__ = [

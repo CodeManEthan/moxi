@@ -6225,7 +6225,8 @@ command. Its routes, none open to the phone gateway:
 
 | Route | Gives |
 |---|---|
-| `GET /api/rounds` | the whole board, with what of the operator's is counted (`counted`) and what each session and lead works on (`work`), with the server's clock and the board's `mark`; within 3 seconds, as the next paragraph says |
+| `GET /api/rounds` | the whole board, with what of the operator's is counted (`counted`), the build events of the last day (`acts`) and what each session and lead works on (`work`), with the server's clock and the board's `mark`; within 3 seconds, as the next paragraph says |
+| `GET /api/feed` | what Home's right side reads of the same board: the build events of the last day (`acts`), the counted questions and decisions with their text and time, and how many lines have an open build (`live`); before the first whole board, the mark alone |
 | `GET /api/record` | one marker's record, a waiting item's or a round's card; `{"gone": true}` for a round no longer open, and `{"reading": true}` before the server's first whole board. A question answers in every state, with the ruling that put it there; a ruling (`what=ruling`) answers with the newest ruling that replaces it |
 | `GET /api/events` | the stream, topic `rounds`: not the board, but that it changed: its `mark`, when its files were read (`read_at`) and how far the first reading is (`reading`) |
 | `GET /api/name` | `?name=&since=&until=`: the rounds one agent's name leads or builds in, with the step each is at, their events from `since` to `until` (left out: to now), and the operator's open questions asked in that span that the name asked or that its rounds hold (below) |
@@ -6379,6 +6380,26 @@ A route that answers 404 reports nothing. The row's own `href` is absent, so it 
 this page. It reads `/api/rounds` and follows the topic `rounds`. It sends only item
 texts, round names and counts. On the phone, which reaches no route of rounds', it
 reports nothing.
+
+### Home's right side
+
+rounds' `panel-feed` component (`panel: "right"`, `order` 100) fills its part of Home's
+right side by ui's contract (ui's `docs/panels.md`) and draws nothing itself:
+
+- its tile, **Live**: how many of the board's lines have an open build, `builds` under it,
+  opening the feed's Live filter;
+- its feed items: each counted open question and each decision put to the operator, at
+  the time it was asked or raised, linked to its address on this page; and each build
+  event of the last day, at most 100: commissioned, handed in, a check, a verdict (a
+  fold-first one reads `sent back`), landed and dropped (kind `build`), and the merge
+  queue's joined, batched, landed and ejected (kind `landing`), titled `<round> <stage>`,
+  linked to the round, which this page opens also once it has closed. A build the queue
+  landed reads as one landing, the queue's own; its `finish` is left out.
+
+It reads `GET /api/feed`, which answers from the board the server already holds, and
+follows the topic `rounds`, so a build that moves gives the feed its line with no reload.
+A board rounds couldn't read, or a read that fails, sends nothing; a 404 takes the tile
+away. On the phone it reads and sends nothing.
 
 ### The session facts on Home
 

@@ -155,8 +155,9 @@ PAGE = "moxi_rounds.page:PAGE"
 #: What rounds offers the browser UI shell: its page; the round block, one round as the
 #: page draws it; the answers block, open questions answered into the page's tray, each
 #: block placed by attributes; the Questions row on Home, the open questions and the
-#: decisions put to the operator, one item each; and the session facts on Home, which
-#: build a session works on and which rounds a lead leads.
+#: decisions put to the operator, one item each; rounds' part of Home's right side, its
+#: Live tile and its feed items; and the session facts on Home, which build a session
+#: works on and which rounds a lead leads.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Rounds", "contract": 1, "place": "page",
              "group": "daily", "order": 45,
@@ -188,6 +189,11 @@ COMPONENTS = {
                     "question": {"type": "string",
                                  "doc": "one question, as <round>/<id>"},
                 }},
+    "panel-feed": {"script": "panel-feed.js", "title": "Rounds", "contract": 1,
+                   "place": "block", "panel": "right", "order": 100, "icon": "round",
+                   "doc": "Rounds' part of Home's right side: the Live tile, the lines "
+                          "with an open build, and the feed's questions and decisions "
+                          "and the builds' events of the last day"},
     "questions": {"script": "questions.js", "title": "Questions", "contract": 1,
                   "place": "block", "home": True, "home_as": "row", "order": 150,
                   "doc": "The questions and decisions that wait on the operator, one item "

@@ -53,13 +53,14 @@ test("each counted question is an item, then each counted decision, keyed and li
                    decision("kestrel/ledger", "B2.M1", "Not put.", "stage B2 is not finished")] }), DESK);
   assert.deepEqual(report.items, [
     { key: "question/kestrel/ledger/Q1", title: "Which name does the export keep?", words: QUESTION_WORDS,
-      detail: "ledger", href: "/m/rounds/question/kestrel/ledger/Q1" },
+      detail: "ledger", href: "/m/rounds/question/kestrel/ledger/Q1", noun: { one: "question", many: "questions" } },
     { key: "question/kestrel/billing-export/Q3", title: "Should the ledger read archived rows too?",
-      words: QUESTION_WORDS, detail: "billing-export", href: "/m/rounds/question/kestrel/billing-export/Q3" },
+      words: QUESTION_WORDS, detail: "billing-export", href: "/m/rounds/question/kestrel/billing-export/Q3",
+      noun: { one: "question", many: "questions" } },
     { key: "question/kestrel/-/P1", title: "Which repo keeps the ledgers?", words: QUESTION_WORDS,
-      detail: "kestrel", href: "/m/rounds/question/kestrel/-/P1" },
+      detail: "kestrel", href: "/m/rounds/question/kestrel/-/P1", noun: { one: "question", many: "questions" } },
     { key: "decision/kestrel/billing-export/B1.M1", title: "Exports drop the old format.", words: DECISION_WORDS,
-      detail: "billing-export", href: "/m/rounds/decision/kestrel/billing-export/B1.M1" },
+      detail: "billing-export", href: "/m/rounds/decision/kestrel/billing-export/B1.M1", noun: { one: "decision", many: "decisions" } },
   ]);
   assert.equal(QUESTION_WORDS, "waits for your answer");
   assert.equal(DECISION_WORDS, "waits for your ruling");
@@ -81,7 +82,8 @@ test("the items follow counted, in its order, and leave out what waiting doesn't
 test("one question waits, and its item is that question alone", () => {
   const report = questionsReport(board([question("kestrel/ledger", "Q1", "Which name?")]));
   assert.deepEqual(report.items, [{ key: "question/kestrel/ledger/Q1", title: "Which name?", words: QUESTION_WORDS,
-                                    detail: "ledger", href: "/m/rounds/question/kestrel/ledger/Q1" }]);
+                                    detail: "ledger", href: "/m/rounds/question/kestrel/ledger/Q1",
+                                    noun: { one: "question", many: "questions" } }]);
   assert.deepEqual(report.parts, [{ text: "1 question", heavy: true }, { text: " waits on you · ledger" }]);
 });
 
