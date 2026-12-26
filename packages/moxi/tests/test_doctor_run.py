@@ -3,6 +3,7 @@ modules, the fake backend and its simulated supervisor."""
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import shutil
@@ -1857,6 +1858,98 @@ def test_a_doctor_target_that_fails_is_one_fail_row(d, monkeypatch, target, word
              files_={"checks.py": CHECKS})
     row = d.rows("demo")[("demo", "DOCTOR")]
     assert row.state == "fail" and words in row.detail
+
+
+CUT_OFF = """\
+import threading
+import time
+from moxi.doctor import Row
+go_on, ended = threading.Event(), threading.Event()
+def wait():
+    go_on.wait(60)
+def one_by_one():
+    yield Row("demo", "first", "ok", "fine")
+    yield Row("demo", "second", "ok", "fine too")
+    wait()
+    yield Row("demo", "late", "ok", "too late")
+    ended.set()
+def at_the_end():
+    out = [Row("demo", "first", "ok", "fine")]
+    wait()
+    return out
+"""
+
+
+@pytest.fixture
+def cut_off(d, monkeypatch):
+    """Install a module whose `DOCTOR` waits past a bound of `seconds`, and give the target's
+    own module, whose `go_on` lets it run to its end."""
+    held = []
+
+    def install(target: str, seconds: float):
+        monkeypatch.setattr(_run, "DOCTOR_SECONDS", seconds)
+        d.module(settings=None, DOCTOR=f"'moxi_demo.checks:{target}'",
+                 files_={"checks.py": CUT_OFF})
+        # Imported here, so that the bound times the check and not a slow machine's import.
+        held.append(importlib.import_module("moxi_demo.checks"))
+        return held[-1]
+
+    yield install
+    for checks in held:
+        checks.go_on.set()
+
+
+def test_a_check_cut_off_after_good_rows_keeps_them_and_still_fails(d, cut_off):
+    checks = cut_off("one_by_one", 1)
+    rows = d.run("demo")
+    assert rows[-3:] == [
+        Row("demo", "first", "ok", "fine"),
+        Row("demo", "second", "ok", "fine too"),
+        Row("demo", "DOCTOR", "fail", "moxi_demo.checks:one_by_one did not finish in 1 s; 2 rows "
+            "came in that time, and the rest was not looked at")]
+    before = list(rows)
+    checks.go_on.set()
+    assert checks.ended.wait(30)
+    assert rows == before
+
+
+def test_a_row_given_after_the_overrun_is_not_seen_or_counted(d, cut_off, monkeypatch):
+    checks = cut_off("one_by_one", 1)
+    call = _run._call
+
+    def release_after_overrun(*args, **kwargs):
+        result = call(*args, **kwargs)
+        assert result == ("overran", None)
+        checks.go_on.set()
+        assert checks.ended.wait(30)
+        return result
+
+    monkeypatch.setattr(_run, "_call", release_after_overrun)
+    rows = d.run("demo")
+    assert all(row.name != "late" for row in rows)
+    assert rows[-3:] == [
+        Row("demo", "first", "ok", "fine"),
+        Row("demo", "second", "ok", "fine too"),
+        Row("demo", "DOCTOR", "fail", "moxi_demo.checks:one_by_one did not finish in 1 s; 2 rows "
+            "came in that time, and the rest was not looked at")]
+
+
+def test_a_check_cut_off_after_good_rows_makes_the_command_fail(cut_off, capsys):
+    cut_off("one_by_one", 1)
+    assert _run.main(["demo", "--json"]) == 1
+    states = {row["name"]: row["state"] for row in json.loads(capsys.readouterr().out)}
+    assert (states["first"], states["second"], states["DOCTOR"]) == ("ok", "ok", "fail")
+
+
+def test_a_check_that_gives_its_rows_only_at_the_end_is_one_fail_row_when_cut_off(d, cut_off):
+    cut_off("at_the_end", 0.2)
+    assert [r for r in d.run("demo") if r.name in ("first", "DOCTOR")] == [
+        Row("demo", "DOCTOR", "fail", "moxi_demo.checks:at_the_end did not finish in 0.2 s; no "
+            "row came in that time, so nothing it checks is shown")]
+
+
+def test_the_row_of_a_check_cut_off_counts_one_row_in_the_singular():
+    assert _run._came(1) == "; 1 row came in that time, and the rest was not looked at"
 
 
 def test_doctor_rows_and_entries_keep_their_own_modules(d):
