@@ -256,30 +256,44 @@ export function itemsView(view: View): ItemsView {
   return { harnesses: [...view.harnesses], groups };
 }
 
-/** One harness's counts: items listed for it and not off (the global file as one), and of
- * those the ones in place with nothing for the user to do. */
+/** Whether a cell's item needs the user there: one that is off when a change of theirs would
+ * bring it calls, any other when it isn't in place. */
+const isShort = (cell: CellView): boolean =>
+  cell.word === "off" ? cell.rows.some(needsYou) : cell.word !== null && !inPlace(cell);
+
+/** One harness's counts: items listed for it and not off (the global file as one), of those
+ * the ones in place with nothing for the user to do, and every item that needs the user
+ * there, one that is off too. */
 export interface HarnessCount {
   harness: string;
   listed: number;
   placed: number;
+  short: number;
 }
 
+/** How many placements need the user, over every harness: what each count the page shows
+ * of them says. */
+export const shortOf = (counts: readonly HarnessCount[]): number =>
+  counts.reduce((sum, count) => sum + count.short, 0);
+
 /** The counts per harness, in the table's order, over every group's items and the global
- * file. A harness nothing is listed for is left out. */
+ * file. A harness nothing is listed for, or only what is off for good, is left out. */
 export function harnessCounts(items: ItemsView): HarnessCount[] {
   const out: HarnessCount[] = [];
   items.harnesses.forEach((harness, at) => {
     let listed = 0;
     let placed = 0;
+    let short = 0;
     for (const g of items.groups) {
       const cells = [...g.rows.map((row) => row.cells[at]), ...(g.global === null ? [] : [g.global.cells[at]])];
       for (const cell of cells) {
+        if (isShort(cell)) short += 1;
         if (cell.word === null || cell.word === "off") continue;
         listed += 1;
         if (inPlace(cell)) placed += 1;
       }
     }
-    if (listed > 0) out.push({ harness, listed, placed });
+    if (listed + short > 0) out.push({ harness, listed, placed, short });
   });
   return out;
 }

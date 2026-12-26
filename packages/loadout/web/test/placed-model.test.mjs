@@ -352,6 +352,29 @@ test("a hook whose matcher finds nothing in one harness needs you, and its reaso
                    [`The hook ${hook.name} gets none of its calls in Codex`, "off", reason, null]);
 });
 
+test("hooks that are off and need you count in the headline beside one that holds partly", () => {
+  const hooks = (...states) => {
+    const view = fullView();
+    const like = view.items.find((i) => i.kind === "hook");
+    states.forEach(([state, mendable], at) => {
+      view.items.push({ ...like, name: `extra-${at}`, harnesses: ["codex"] });
+      view.rows.push(row({ kind: "hook", name: `extra-${at}`, harness: "codex", form: "entry", state, mendable,
+                           reason: "Why", unsupported: state === "off" }));
+    });
+    const placed = placedView(view);
+    const item = view.items.length;
+    return [placed.problems.length, placed.verdict, placed.others,
+            summaryOf(view, placed.problems.length, 0).replace(`${item} items`, "")];
+  };
+  assert.deepEqual(hooks(["off", true], ["off", true], ["partly", true]),
+                   [3, "3 placements need you", "The other 27 are placed as you chose", " · 3 placements need you"]);
+  assert.deepEqual(hooks(["off", true]),
+                   [1, "1 placement needs you", "The other 27 are placed as you chose", " · 1 placement needs you"]);
+  assert.deepEqual(hooks(["off", false], ["partly", true]),
+                   [1, "1 placement needs you", "The other 27 are placed as you chose", " · 1 placement needs you"]);
+  assert.deepEqual(hooks(["off", false]), [0, "Everything is placed and unchanged", null, ""]);
+});
+
 test("two rules that hold partly for two reasons are one problem that gives both", () => {
   const partly = (reason) => ({ state: "partly", mendable: true, reason });
   const problem = one(ruleRows(fullView(), partly("One"), partly("Two")));

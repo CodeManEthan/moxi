@@ -3,7 +3,7 @@
 // of a row and the page header's summary. No DOM.
 
 import type { ItemSummary, ItemsRead, KeptCopy, StraySummary, View, ViewItem } from "./feed.ts";
-import { cellsOf, harnessCounts, indexRows, isUnsupported, itemsView } from "./items-model.ts";
+import { cellsOf, harnessCounts, indexRows, isUnsupported, itemsView, shortOf } from "./items-model.ts";
 import type { CellView, RowIndex } from "./items-model.ts";
 import { keptLines, parseId } from "./job-model.ts";
 import { itemUseKey, strayUseKey } from "./use-model.ts";
@@ -306,8 +306,7 @@ export const GLOBAL = "Global instructions";
  * need the user (left out with none, or while no problem stands), and how many items are
  * for Claude Code alone (left out with none). `problems` counts what needs the user. */
 export function summaryOf(view: View, problems: number, claudeOnly: number): string {
-  const short = problems === 0 ? 0
-    : harnessCounts(itemsView(view)).reduce((sum, count) => sum + count.listed - count.placed, 0);
+  const short = problems === 0 ? 0 : shortOf(harnessCounts(itemsView(view)));
   const parts = [counted(view.items.length, "item")];
   if (short > 0) parts.push(`${counted(short, "placement")} ${short === 1 ? "needs" : "need"} you`);
   if (claudeOnly > 0) parts.push(`${claudeOnly} for ${harnessWord("claude")} alone`);

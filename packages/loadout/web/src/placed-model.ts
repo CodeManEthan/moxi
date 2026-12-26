@@ -12,7 +12,7 @@
 import type { View, ViewRow, ViewSection } from "./feed.ts";
 import { needsYou } from "./feed.ts";
 import {
-  harnessCounts, isRulesRow, itemKey, itemsView, refusedNames, restsOff, scopeOf,
+  harnessCounts, isRulesRow, itemKey, itemsView, refusedNames, restsOff, scopeOf, shortOf,
 } from "./items-model.ts";
 import type { HarnessCount, ItemsView } from "./items-model.ts";
 import {
@@ -338,11 +338,11 @@ export function verdictLine(problems: readonly Problem[]): string {
 }
 
 /** The line over the problems: `N placements need you`, a placement being one item for one
- * harness, listed and not turned off, that isn't placed or holds partly where they can
- * mend it; the verdict's words when none is
- * short and something else needs the user (a removal, an edited ignore file). */
+ * harness, listed and not turned off, that isn't placed, or that holds partly or gets no
+ * call where they can mend it; the verdict's words when none is short and something else
+ * needs the user (a removal, an edited ignore file). */
 export function needsLine(problems: readonly Problem[], counts: readonly HarnessCount[]): string {
-  const short = counts.reduce((sum, count) => sum + count.listed - count.placed, 0);
+  const short = shortOf(counts);
   if (problems.length === 0 || short === 0) return verdictLine(problems);
   return `${counted(short, "placement")} ${short === 1 ? "needs" : "need"} you`;
 }
