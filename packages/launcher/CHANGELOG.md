@@ -11,6 +11,12 @@
 - The launcher's new `launch-names` component gives Home the name of each running launch by
   its session: its comms identity, else its launch name without its date and time. Home
   ranks saved session titles first, names typed in the harness second, and launch names third.
+- Home's Agents row puts the pinned agents first, in the order they were pinned, then the
+  rest as before; the pins are ui's (kind `agent`, the name as key and label), heard on
+  `ui.pins` with no request of their own. All agents has `<moxi-ui-pin>` beside each
+  agent's name, and New agent's `Pin it to Home`, ticked as it opens, pins the agent it
+  saves. A pinned name past the names one read gives is read once more with a wider
+  `limit`, no wider than the route takes, one such read at a time.
 - A queued job whose rounds line or round step names the role `judge` is counted among
   those that never commit: it ends `done` with no commit and no notice, and a commit it
   made is told "where none is expected".

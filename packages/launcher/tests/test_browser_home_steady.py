@@ -11,6 +11,7 @@ reaches the limit by itself.
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 import uuid
@@ -29,6 +30,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 WAIT_S = 30
 #: How long Home holds a section back for the ones above it (`FILL_MS` in ui's home.ts).
 LIMIT_MS = 1000
+#: How long Agents waits for pins after the first read (`PINS_WAIT_MS` in agents.ts).
+PINS_WAIT_MS = 500
 #: What the sections above the launches read, top first. A module that isn't installed
 #: draws no section and reads nothing.
 AGENTS, PROJECTS = "/m/launcher/api/agents?", "/m/projects/api/projects"
@@ -100,11 +103,13 @@ def _hold_clock(page) -> None:
     page.clock.pause_at(now + timedelta(seconds=1))
 
 
-def _until(page, done, what: str) -> None:
-    """Wait until `done()`, moving the page's clock 1 ms a look: enough for its timers of no
-    delay, and far from Home's limit."""
+def _until(page, done, what: str, *, advance_ms: int | None = None) -> None:
+    """Run the page's timers 1 ms at a time while waiting, up to `advance_ms` if set."""
     def look() -> bool:
-        page.clock.run_for(1)
+        nonlocal advance_ms
+        page.clock.run_for(0 if advance_ms == 0 else 1)
+        if advance_ms:
+            advance_ms -= 1
         return done()
     wait_for(look, WAIT_S, what=what)
 
@@ -142,6 +147,54 @@ def test_no_launchs_row_moves_while_the_sections_above_it_fill_in(ui_shell, page
         page.clock.run_for(1)
         seen()
     assert len(set(tops)) == 1, tops
+
+
+@pytest.mark.parametrize("wider_answers", [True, False], ids=["answer", "held"])
+def test_launches_wait_for_the_agent_tiles_with_a_pinned_name(ui_shell, page, row, wider_answers):
+    """The first read misses a pin. Launches waits for the tiles while the wider read is out."""
+    pinned = f"pinned-{uuid.uuid4().hex[:8]}"
+    kit.seed(ui_shell, f"steady-{pinned}", identity=pinned)
+    session = kit.session(ui_shell)
+    pin = {"kind": "agent", "key": pinned, "label": pinned}
+    status, answer = session.post("/m/ui/api/pin", {"act": "add", **pin})
+    assert status == 200, answer
+
+    def first_read(route) -> None:
+        answer = route.fetch()
+        value = answer.json()
+        value["agents"] = [agent for agent in value["agents"] if agent["name"] != pinned]
+        value["more"] = 1
+        route.fulfill(response=answer, body=json.dumps(value))
+
+    wider = f"{AGENTS}limit=201"
+    held = Held(page, wider)
+    try:
+        page.route(f"**{AGENTS}limit=200", first_read)
+        _hold_clock(page)
+        page.goto("/m/ui/")
+        _until(
+            page,
+            lambda: held.waiting[wider] and _box_drawn(page) and row.count() == 1,
+            "the pinned agent's wider read, the box and the launches",
+            advance_ms=LIMIT_MS - PINS_WAIT_MS - 1,
+        )
+        expect(row).to_be_hidden(timeout=1_000)
+
+        tile = page.locator(f"moxi-launcher-agents .tile[data-agent='{pinned}']")
+        if wider_answers:
+            held.let_in(wider)
+            _until(page, tile.is_visible, "the pinned tile, shown")
+            expect(page.locator("moxi-launcher-agents .tile").first).to_have_attribute("data-agent", pinned)
+            _until(page, row.is_visible, "the launches, shown")
+        else:
+            # The first read has answered. Let Agents draw with the wider read still held
+            # and Home's own limit still ahead.
+            page.clock.run_for(PINS_WAIT_MS)
+            expect(row).to_be_visible()
+            expect(tile).to_have_count(0)
+    finally:
+        held.let_in(wider)
+        session.post("/m/ui/api/pin", {"act": "remove", **pin})
 
 
 def test_a_section_that_never_answers_holds_the_launches_back_no_longer_than_the_limit(page, row):

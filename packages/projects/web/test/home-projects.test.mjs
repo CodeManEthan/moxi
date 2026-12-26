@@ -4,7 +4,8 @@ import test from "node:test";
 import { timesFor } from "../../../../packages/ui/web/src/times.ts";
 import {
   allProjectsLabel, DEFAULT_TILES, homeProjectsView, LAUNCHES_PATH, MAX_TILES, newestActivity,
-  parseLauncherLaunches, parseLauncherRunning, projectTiles, RUNNING_PATH, tilesThatFit, withLauncherActivity,
+  parseLauncherLaunches, parseLauncherRunning, PIN_KIND, pinnedFirst, projectTiles, RUNNING_PATH, tilesThatFit,
+  withLauncherActivity,
 } from "../src/home-projects-model.ts";
 import { addNameLine, emptyForm, folderFilled, folderHint, keyTyped, rootTyped } from "../src/views.ts";
 
@@ -224,4 +225,44 @@ test("homeProjectsView caps tiles to what fits and formats All label", () => {
   assert.equal(view.columns, 3);
   assert.equal(view.allLabel, "All 5 projects");
   assert.deepEqual(view.tiles.map((t) => t.key), ["p5", "p4", "p3"]);
+});
+
+// -- pins ------------------------------------------------------------------------------------
+
+/** A pin of `kind` and `key`, as the shell gives it. */
+function pinOf(key, kind = "project") {
+  return { kind, key, label: key, at: "2026-12-24T10:00:00Z" };
+}
+
+/** Five projects whose order today is p5, p4, p3, p2, p1. */
+const FIVE = ["p1", "p2", "p3", "p4", "p5"].map((key, index) => ({ key, created: `2026-12-1${index}T12:00:00Z` }));
+
+function rowKeys(pins, width = 1400) {
+  return homeProjectsView(FIVE, width, { now: NOW, times: TIMES }, pins).tiles.map((t) => t.key);
+}
+
+test("with no pin the row's order is today's", () => {
+  assert.equal(PIN_KIND, "project");
+  assert.deepEqual(rowKeys([]), ["p5", "p4", "p3", "p2", "p1"]);
+  assert.deepEqual(rowKeys([]), homeProjectsView(FIVE, 1400, { now: NOW, times: TIMES }).tiles.map((t) => t.key));
+});
+
+test("a pinned project stands first, then the rest as projectTiles orders them", () => {
+  assert.deepEqual(rowKeys([pinOf("p2")]), ["p2", "p5", "p4", "p3", "p1"]);
+});
+
+test("several pinned projects stand first in the pins' order, not today's", () => {
+  assert.deepEqual(rowKeys([pinOf("p1"), pinOf("p4"), pinOf("p2")]), ["p1", "p4", "p2", "p5", "p3"]);
+});
+
+test("a pin of a project that isn't there, of another kind, or written otherwise, is passed over", () => {
+  assert.deepEqual(rowKeys([pinOf("removed"), pinOf("p1", "agent"), pinOf("P2"), pinOf("p3")]),
+                   ["p3", "p5", "p4", "p2", "p1"]);
+  const tiles = projectTiles(FIVE, { now: NOW, times: TIMES });
+  assert.deepEqual(pinnedFirst(tiles, [pinOf("removed")]), tiles);
+});
+
+test("more pins than fit: the row shows the first pinned as far as it fits", () => {
+  const pins = [pinOf("p1"), pinOf("p2"), pinOf("p3"), pinOf("p4")];
+  assert.deepEqual(rowKeys(pins, 800), ["p1", "p2", "p3"]);
 });

@@ -18,17 +18,23 @@ tests verify:
   a good read arrives;
 - without a `tools` component, Home keeps its rows frame unchanged;
 - no text is clipped at 390, 1280, 1440 or 1920 px;
-- a `@pytest.mark.render` test shoots the Projects page with data.
+- render tests shoot the Projects page and Home with a pinned project;
+- a project pinned in the list stands first on the row, after a reload and from another
+  tab, a pin of a removed project draws nothing, Home asks for no pin route, a change of
+  the pins with Home open asks none of the row's routes, the list with
+  a long name clips no text, and the phone shows no control.
 """
 
 from __future__ import annotations
 
+import collections
 import json
 import re
 import sys
 import textwrap
 import time
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from playwright.sync_api import expect
@@ -754,13 +760,336 @@ def test_home_projects_row_clips_no_text_at_any_width(desk_page, ui_clip_check):
     ui_clip_check(desk_page)
 
 
-# --- render test of the Projects page with data -------------------------------------------
+# --- pins ---------------------------------------------------------------------------------
+
+PINS = "/m/ui/api/pins"
+PIN_ACT = "/m/ui/api/pin"
+#: Today's order of the seeded projects on the row, newest first.
+TODAY = ["delta.web", "Beta_1.2", "zebra-mid", "long-project-name-that-wraps-cleanly-across-narrow-widths",
+         "alpha-old"]
+
+
+def _unpin_all(shell) -> None:
+    session = shell.session()
+    status, value = session.get(PINS)
+    assert status == 200, value
+    for item in value["pins"]:
+        session.post(PIN_ACT, {"act": "remove", "kind": item["kind"], "key": item["key"]})
+
+
+def _pin(shell, *keys: str, kind: str = "project") -> None:
+    for key in keys:
+        status, value = shell.session().post(PIN_ACT, {"act": "add", "kind": kind, "key": key, "label": key})
+        assert status == 200, value
+
+
+def _kept(shell) -> list[tuple[str, str]]:
+    status, value = shell.session().get(PINS)
+    assert status == 200, value
+    return [(item["kind"], item["key"]) for item in value["pins"]]
+
+
+def _tile_keys(page) -> list[str]:
+    return _row_section(page).locator("a.pj").evaluate_all("els => els.map((el) => el.dataset.project)")
+
+
+def _expect_tiles(page, keys: list[str]) -> None:
+    tiles = _row_section(page).locator("a.pj")
+    expect(tiles).to_have_count(len(keys))
+    for at, key in enumerate(keys):
+        expect(tiles.nth(at)).to_have_attribute("data-project", key)
+
+
+@pytest.fixture
+def pins_page(desk_shell, ui_contexts):
+    """Home's desk on `desk_shell` at 1440 px, with no pin kept, before the test and after."""
+    _seed_timed(desk_shell)
+    _unpin_all(desk_shell)
+    page = ui_contexts(desk_shell, viewport={"width": 1440, "height": 900}).pages[0]
+    yield page
+    _unpin_all(desk_shell)
+    _seed_timed(desk_shell)
+
+
+def tab(page) -> None:
+    """Moves the focus on by the key ui's test kit presses for the page's engine and system."""
+    pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").tab(page)
+
+
+def _list_row(page, key: str):
+    return page.locator(f'#moxi-panel > moxi-projects-page moxi-ui-row[data-key="{key}"]')
+
+
+def test_a_project_pinned_in_the_list_stands_first_on_home_after_a_reload(desk_shell, pins_page):
+    page = pins_page
+    page.goto("/m/ui/")
+    _expect_tiles(page, TODAY[:4])
+    page.goto("/m/projects/")
+    # By mouse: the row doesn't open.
+    alpha = _list_row(page, "alpha-old")
+    alpha.locator('[data-line="folder"]').hover()
+    alpha.get_by_role("button", name="Pin alpha-old", exact=True).click()
+    expect(alpha.get_by_role("button", name="Unpin alpha-old", exact=True)).to_be_focused()
+    expect(alpha).not_to_have_attribute("open", "")
+    # By keyboard, from the row before: the row doesn't open either.
+    zebra = _list_row(page, "zebra-mid")
+    _list_row(page, "long-project-name-that-wraps-cleanly-across-narrow-widths").get_by_role(
+        "button", name=re.compile("^Open long-project")).focus()
+    tab(page)
+    expect(zebra.get_by_role("button", name="Pin zebra-mid", exact=True)).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(zebra.get_by_role("button", name="Unpin zebra-mid", exact=True)).to_be_focused()
+    expect(zebra).not_to_have_attribute("open", "")
+    assert _kept(desk_shell) == [("project", "alpha-old"), ("project", "zebra-mid")]
+    page.goto("/m/ui/")
+    _expect_tiles(page, ["alpha-old", "zebra-mid", "delta.web", "Beta_1.2"])
+    expect(_row_section(page)).not_to_contain_text("Pinned")
+    page.reload()
+    _expect_tiles(page, ["alpha-old", "zebra-mid", "delta.web", "Beta_1.2"])
+    # Unpinned, the row goes back.
+    page.goto("/m/projects/")
+    _list_row(page, "alpha-old").get_by_role("button", name="Unpin alpha-old", exact=True).click()
+    expect(_list_row(page, "alpha-old").get_by_role("button", name="Pin alpha-old", exact=True)).to_be_focused()
+    _list_row(page, "zebra-mid").get_by_role("button", name="Unpin zebra-mid", exact=True).click()
+    page.goto("/m/ui/")
+    _expect_tiles(page, TODAY[:4])
+
+
+def test_a_pin_from_another_tab_moves_the_tile_at_once_and_its_focus_stays(desk_shell, pins_page):
+    page = pins_page
+    page.goto("/m/ui/")
+    _expect_tiles(page, TODAY[:4])
+    tile = _row_section(page).locator('a.pj[data-project="zebra-mid"]')
+    tile.focus()
+    other = page.context.new_page()
+    other.goto("/m/projects/")
+    _list_row(other, "zebra-mid").get_by_role("button", name="Pin zebra-mid", exact=True).click()
+    expect(_list_row(other, "zebra-mid").get_by_role("button", name="Unpin zebra-mid", exact=True)).to_be_attached()
+    _expect_tiles(page, ["zebra-mid", "delta.web", "Beta_1.2", "long-project-name-that-wraps-cleanly-across-narrow-widths"])
+    assert _row_section(page).evaluate("(row) => row.shadowRoot.activeElement?.dataset.project ?? null") == "zebra-mid"
+    other.close()
+
+
+def test_a_pin_of_a_removed_project_draws_nothing_and_stays(desk_shell, pins_page):
+    _pin(desk_shell, "zebra-mid", "alpha-old")
+    store.write(lambda conn: store.delete(conn, "zebra-mid"), where=store.path(desk_shell.env))
+    page = pins_page
+    page.goto("/m/ui/")
+    _expect_tiles(page, ["alpha-old", "delta.web", "Beta_1.2",
+                         "long-project-name-that-wraps-cleanly-across-narrow-widths"])
+    assert _kept(desk_shell) == [("project", "zebra-mid"), ("project", "alpha-old")]
+
+
+def test_more_pins_than_fit_show_the_first_pinned_and_another_kind_none(desk_shell, pins_page):
+    _pin(desk_shell, "Beta_1.2")
+    _pin(desk_shell, "delta.web", kind="agent")
+    _pin(desk_shell, "alpha-old", "zebra-mid")
+    page = pins_page
+    page.set_viewport_size({"width": 600, "height": 900})
+    page.goto("/m/ui/")
+    _expect_tiles(page, ["Beta_1.2", "alpha-old"])
+
+
+def _requests(page) -> list[str]:
+    seen: list[str] = []
+    page.on("request", lambda request: seen.append(f"{request.method} {request.url}"))
+    return seen
+
+
+def _topics(line: str) -> list[str]:
+    """The topics a request to the push stream asks for, sorted."""
+    query = parse_qs(urlsplit(line.split(" ", 1)[1]).query)
+    return sorted(",".join(query.get("topics", [])).split(","))
+
+
+#: The row's own routes: its read of the projects, and its two optional reads of launcher.
+ROW_ROUTES = re.compile(r"^GET \S*/m/(projects/api/projects|launcher/api/running|launcher/api/launches)(?:\?|$)")
+
+
+def _row_calls(lines: list[str]) -> collections.Counter:
+    """How often each of the row's routes was asked, by route."""
+    return collections.Counter(found.group(1) for found in map(ROW_ROUTES.match, lines) if found)
+
+
+def test_home_opened_with_five_pins_asks_no_pin_route_and_calls_the_row_as_often(
+        desk_shell, pins_page, ui_contexts):
+    """Home opened with no pin and with five: no request to ui's pin routes; the same set of
+    request paths; each of the row's routes asked as often; and the last push stream asks
+    for the same topics, `ui.pins` once. Home's other rows and the push stream itself open
+    again on their own timing, so their counts aren't compared here; a change of the pins
+    with Home open is counted whole below, with launcher's routes too."""
+    made, rows, streams = [], [], []
+    for keys in ((), tuple(TODAY[::-1])):
+        _pin(desk_shell, *keys)
+        page = ui_contexts(desk_shell, viewport={"width": 1440, "height": 900}).pages[0]
+        seen = _requests(page)
+        page.goto("/m/ui/")
+        _expect_tiles(page, list(keys[:4]) or TODAY[:4])
+        page.wait_for_timeout(1500)
+        assert not [line for line in seen if "/m/ui/api/pin" in line], seen
+        pushed = [line for line in seen if "/m/ui/api/push" in line]
+        assert pushed and _topics(pushed[-1]).count("ui.pins") == 1, pushed
+        streams.append(_topics(pushed[-1]))
+        made.append({line.split("?")[0] for line in seen if line not in pushed})
+        rows.append(_row_calls(seen))
+        page.close()
+    assert made[0] == made[1], made
+    assert rows[0]["projects/api/projects"] >= 1 and rows[0] == rows[1], rows
+    assert streams[0] == streams[1], streams
+
+
+def test_a_change_of_the_pins_with_home_open_calls_none_of_the_rows_routes(launcher_desk_shell, ui_contexts):
+    """With launcher installed, five pins made while Home is open and quiet move the tiles,
+    and in that time the page asks none of the row's routes, no pin route, and opens no
+    push stream."""
+    shell = launcher_desk_shell
+    _seed_timed(shell)
+    _unpin_all(shell)
+    try:
+        page = ui_contexts(shell, viewport={"width": 1440, "height": 900}).pages[0]
+        seen = _requests(page)
+        page.goto("/m/ui/")
+        expect(_row_section(page).locator("a.pj").first).to_be_visible()
+        settled = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").settled
+        settled(page)
+        page.wait_for_timeout(1500)
+        before = len(seen)
+        assert _row_calls(seen)["projects/api/projects"] >= 1, seen
+        assert _row_calls(seen)["launcher/api/running"] >= 1, seen
+        keys = tuple(TODAY[::-1])
+        _pin(shell, *keys)
+        _expect_tiles(page, list(keys[:4]))
+        page.wait_for_timeout(1500)
+        after = seen[before:]
+        assert not _row_calls(after), after
+        assert not [line for line in after if "/m/ui/api/pin" in line or "/m/ui/api/push" in line], after
+    finally:
+        _unpin_all(shell)
+
+
+#: A new gateway server's first page reads every module's scripts: as ui's own phone tests
+#: give it, up to a minute.
+PHONE_FIRST_PAGE_MS = 60_000
+
+
+@pytest.fixture(scope="module")
+def phone_desk(tmp_path_factory):
+    """A gateway-mode shell of the desk install with the seeded projects, and the bridge to
+    it."""
+    phone = pytest.importorskip("moxi_ui.testing.phone", reason="ui's gateway kit is not installed")
+    site = _desk_options(tmp_path_factory.mktemp("desk-phone-site"))["site"]
+    shell = phone.gateway_shell(tmp_path_factory.mktemp("desk-phone"), site)
+    bridge = phone.PhoneBridge(shell.home, shell.gateway_port).start()
+    try:
+        kit.record_terminal(shell)
+        _seed_timed(shell)
+        yield shell, bridge, phone
+    finally:
+        bridge.stop()
+        shell.stop()
+
+
+def test_through_the_gateway_home_draws_no_pin_control_and_the_pins_stay(phone_desk, ui_browser):
+    """The phone's Home seats no Projects row and the phone reaches no Projects page, so it
+    shows no project and no control; the pin kept at the desk stays."""
+    shell, bridge, phone = phone_desk
+    wait_ms = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").WAIT_MS
+    settled = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").settled
+    _unpin_all(shell)
+    _pin(shell, "alpha-old")
+    browser = bridge.launch(ui_browser.browser_type)
+    try:
+        context = browser.new_context(**phone.PhoneBridge.context_args(ui_browser.browser_type.name))
+        context.set_default_timeout(wait_ms)
+        page = phone.pair_page(context, shell)
+        page.goto(f"{phone.ORIGIN}/m/ui/")
+        expect(page.locator("moxi-ui-home")).to_be_attached()
+        settled(page, wait_ms=PHONE_FIRST_PAGE_MS)
+        expect(page.get_by_role("button", name=re.compile(r"^(Un)?[Pp]in "))).to_have_count(0)
+        assert _kept(shell) == [("project", "alpha-old")]
+    finally:
+        browser.close()
+        _unpin_all(shell)
+
+
+#: A long key, and the list's rows with it among the seeded ones.
+LONG_KEY = "a-project-name-that-runs-on-and-on-without-a-break-" * 2
+LONG_ROWS = (*SEED_ROWS, (LONG_KEY, "code/long-key", "2026-12-14T12:00:00Z"))
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_the_list_with_a_long_name_and_a_pin_cuts_off_no_text(desk_shell, pins_page, ui_clip_check, scheme):
+    _seed_timed(desk_shell, rows=LONG_ROWS)
+    _pin(desk_shell, LONG_KEY)
+    page = pins_page
+    page.emulate_media(color_scheme=scheme)
+    page.goto("/m/projects/")
+    expect(page.get_by_role("button", name=f"Unpin {LONG_KEY}", exact=True)).to_be_attached()
+    expect(page.get_by_role("button", name="Pin delta.web", exact=True)).to_be_attached()
+    _list_row(page, "delta.web").locator('[data-line="folder"]').hover()
+    ui_clip_check(page, widths=(390, 1280, 1920))
+
+
+def _name_layout(item, control) -> tuple[list[float], float, float]:
+    """The name's text lines, the space before the button, and the row's height."""
+    rects = item.locator('[data-line="name"]').evaluate("""name => {
+        const range = document.createRange();
+        range.selectNodeContents(name);
+        return Array.from(range.getClientRects(), ({top, right}) => ({top, right}));
+    }""")
+    button_box = control.bounding_box()
+    row_box = item.bounding_box()
+    assert button_box is not None and row_box is not None
+    lines = sorted({rect["top"] - row_box["y"] for rect in rects})
+    gap = button_box["x"] - max(rect["right"] for rect in rects)
+    return lines, gap, row_box["height"]
+
+
+@pytest.mark.parametrize("width", [1280, 1440, 1920])
+def test_short_project_names_stay_on_one_line_as_the_pin_shows(desk_shell, pins_page, width):
+    _seed_timed(desk_shell, rows=(*SEED_ROWS, ("empty-proj", "code/empty", "2026-12-20T12:00:00Z")))
+    _pin(desk_shell, "zebra-mid")
+    page = pins_page
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto("/m/projects/open/Beta_1.2")
+    for key, word in (("delta.web", "Pin"), ("empty-proj", "Pin"), ("zebra-mid", "Unpin")):
+        item = _list_row(page, key)
+        control = item.get_by_role("button", name=f"{word} {key}", exact=True)
+        expect(control).to_be_attached()
+        page.mouse.move(1, 1)
+        expect(control).to_have_css("opacity", "0" if word == "Pin" else "1")
+        idle = _name_layout(item, control)
+        item.locator('[data-line="name"]').hover()
+        expect(control).to_have_css("opacity", "1")
+        hovered = _name_layout(item, control)
+        page.mouse.move(1, 1)
+        control.focus()
+        expect(control).to_be_focused()
+        expect(control).to_have_css("opacity", "1")
+        focused = _name_layout(item, control)
+        assert len(idle[0]) == 1, (key, width, idle)
+        assert idle == hovered == focused, (key, width, idle, hovered, focused)
+        assert focused[1] >= 3, (key, width, focused)
+
+
+def test_project_pin_shows_without_hover_and_clears_the_name(desk_shell, ui_contexts):
+    page = ui_contexts(desk_shell, has_touch=True, viewport={"width": 390, "height": 844}).pages[0]
+    page.goto("/m/projects/")
+    item = _list_row(page, "delta.web")
+    control = item.get_by_role("button", name="Pin delta.web", exact=True)
+    assert page.evaluate('matchMedia("(hover: none)").matches')
+    expect(control).to_have_css("opacity", "1")
+    lines, gap, _ = _name_layout(item, control)
+    assert len(lines) == 1 and gap >= 3, (lines, gap)
+
+
+# --- render tests with data ---------------------------------------------------------------
 
 RENDER_ROWS = (
     kit.Row("atlas", "code/atlas", "project", "builder-1", ("planner", "reviewer"),
             "notes/atlas"),
     kit.Row("kestrel", "code/kestrel", "project", "builder-2", ("reviewer",), "notes/kestrel"),
-    kit.Row("orbit", "code/orbit", "project", "planner", (), "notes/orbit"),
+    kit.Row("empty-proj", "code/empty-proj", "project", "planner", (), "notes/empty-proj"),
     kit.Row("quill", "code/quill", "project", "builder-2", (), "notes/quill"),
 )
 
@@ -772,9 +1101,21 @@ def test_the_projects_page_with_data_cuts_off_no_text(ui_shells, ui_contexts, ui
                                     with_fixture=False))
     kit.record_terminal(shell)
     kit.seed(shell, rows=RENDER_ROWS, with_notes=False, missing=("quill",))
+    _pin(shell, "kestrel")
     page = ui_contexts(shell, viewport={"width": 1280, "height": 900}).pages[0]
     page.goto("/m/projects/")
     panel = page.locator("#moxi-panel > moxi-projects-page")
     expect(panel.locator('section[data-part="list"]')).to_have_attribute("data-state", "up")
     expect(panel.locator("moxi-ui-row")).to_have_count(len(RENDER_ROWS))
+    expect(panel.get_by_role("button", name="Unpin kestrel", exact=True)).to_be_attached()
     ui_render(page, module="projects")
+
+
+@pytest.mark.render
+def test_home_with_a_pinned_project_cuts_off_no_text(desk_shell, pins_page, ui_render):
+    long_key = TODAY[3]
+    _pin(desk_shell, long_key)
+    page = pins_page
+    page.goto("/m/ui/#projects")
+    _expect_tiles(page, [long_key, *TODAY[:3]])
+    ui_render(page, module="ui", route="#projects")

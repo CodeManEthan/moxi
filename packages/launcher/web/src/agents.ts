@@ -1,10 +1,18 @@
 // <moxi-launcher-agents>: the Agents row of Home's desk, and All agents in place under it.
 //
-// The row is one line of tiles from `/api/agents`: running agents first, newest start
-// first, then the rest by last start, as many as fit the row at the column's width
-// (measured), then `All N agents` and New agent. A tile shows its tool's mark, the name,
-// where it works, its state and Open (a running agent, to its newest launch on Home's
-// Launches list) or Start. Start opens Home's box on the name: a seat's name opens the seat
+// The row is one line of tiles from `/api/agents`: the pinned agents first, in the pins'
+// order, then running agents, newest start first, then the rest by last start, as many as
+// fit the row at the column's width (measured), then `All N agents` and New agent. The pins
+// are ui's, of the kind `agent` with the name as key and label, heard through `pins` while
+// the row is connected; a pin whose agent the answer doesn't hold is passed over. The first
+// tiles wait for the pins, at most `PINS_WAIT_MS` after the row's own read; after that a
+// change of the pins moves the tiles at once, and the focus stays where it was. A pinned
+// name the answer left out while `more` is above 0 makes one more read with a `limit` that
+// takes in the rest, as far as the server's most, kept for later reads unless the server
+// refuses it, once for each set of pins and one at a time; an answer to a read sent before
+// the one shown is dropped. A tile has no pin.
+// A tile shows its tool's mark, the name, where it works, its state and Open (a running
+// agent, to its newest launch on Home's Launches list) or Start. Start opens Home's box on the name: a seat's name opens the seat
 // with its preset, any other name fills the box's comms name. An agent whose folder is gone
 // says `folder missing` and offers Edit, not Start. The state of a running agent is worded
 // as the tool boxes word its session's line: the words Home's facts hold under its name
@@ -14,8 +22,10 @@
 //
 // All agents lists every agent with search, the filters All, Running, Own folder and In a
 // project, where each works, its state and when it last started, Start or Open, and Edit on
-// a seat; a row with a twin says where its settings come from. The 200 names only the
-// launch log knows that were last started come first, then `Show more`. The helpers (child
+// a seat; a row with a twin says where its settings come from. Each agent's row has
+// `<moxi-ui-pin own>` beside its name, shown while the row is hovered or holds the focus;
+// the table keeps its own order. The 200 names only the launch log knows that were last
+// started come first, then `Show more`. The helpers (child
 // presets) are listed at its foot. `#agents` opens it, and `#agents?project=<key>` opens
 // it filtered to one project.
 //
@@ -30,24 +40,29 @@
 // be used and `Open Settings`. Every other choice saves a seat preset under the name
 // (`POST /api/preset`). A save has no time limit, since one the page gave up on may still
 // be made: while it is out the form says so, and its name and choices can't be changed.
+// `Pin it to Home`, ticked as the form opens and fixed while a save is out, pins the agent
+// once its save is answered as saved, whatever became of the form; a refused pin adds its
+// words to the status line after the save's.
 // Cancel always closes the form, and New agent always opens a fresh one; a save under way
 // goes on, and when the form that sent it is gone its outcome, with the agent's name,
 // comes on the status line, never in a form opened after it.
 //
 // It reads `/api/agents` on connect, when the document is shown again and on the topic
-// `launches`, at most once in `READ_MS`. It reports to Home only that a read failed; on the
-// phone it reads nothing and reports null.
+// `launches`, at most once in `READ_MS`. It reports to Home after the tiles are drawn or
+// the read fails. On the phone it reads nothing and reports null.
 
 import { css, html, LitElement, nothing } from "lit";
 import type { PropertyValues } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { api, gateway, navigate, setAddress, subscribe, times } from "/m/ui/client.js";
+import { api, gateway, navigate, pin, pins, setAddress, subscribe, times } from "/m/ui/client.js";
+import type { Pin } from "/m/ui/client.js";
 
 import { parseAgentsAddress, worksInProject } from "./agents-address.ts";
 import {
   actOf, allLabel, bounded, editable, editOf, FILTERS, filtered, firstWhere, fitting, folderProblem, helpersOf, lateWords,
-  markOf, nameProblem, newAgentOutcome, newAgentPost, ordered, parseAgents, parseAgentsDir, placeWords, presetOutcome,
-  projectChoices, rowReport, savingWords, stateWord, twinLines, WHERE_LABELS, whereChoices, whereLine,
+  markOf, nameProblem, newAgentOutcome, newAgentPost, ordered, parseAgents, parseAgentsDir, PIN_IT, PIN_KIND,
+  pinFailedWords, placeWords, presetOutcome, projectChoices, rowOrder, rowReport, savingWords, stateWord, twinLines,
+  WHERE_LABELS, whereChoices, whereLine, widerRead,
 } from "./agents-model.ts";
 import type { Act, Agent, Agents, AgentsDir, Fact, Filter, Helper, ProjectChoice, Where } from "./agents-model.ts";
 import { go } from "./go.ts";
@@ -62,6 +77,8 @@ const TILE = 176;
 const GAP = 8;
 /** How many more names only the launch log knows `Show more` asks for. */
 const PAGE = 200;
+/** How long after the row's own read its first tiles wait for the pins, at most. */
+const PINS_WAIT_MS = 500;
 
 /** Home's facts as the row takes them: by claim, a mark, words and `yours`. */
 function factsOf(value: unknown): Record<string, Fact> {
@@ -83,6 +100,8 @@ interface NewForm {
   name: string;
   where: Where;
   project: string | null;
+  /** `Pin it to Home`: the agent is pinned once it is saved. */
+  pin: boolean;
   saving: boolean;
   problem: string | null;
 }
@@ -119,7 +138,8 @@ export class LauncherAgents extends LitElement {
     form h3, .all h3:first-child { margin-top: 0; }
     label { display: flex; align-items: center; gap: 8px; font-size: 13px; margin: 8px 0; }
     label.field { flex-direction: column; align-items: stretch; gap: 4px; max-width: 320px; }
-    input[type="radio"] { flex: none; margin: 0; accent-color: var(--moxi-accent); }
+    input[type="radio"], input[type="checkbox"] { flex: none; margin: 0; accent-color: var(--moxi-accent); }
+    label.pin-it { margin: 12px 0 0; }
     .bar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
     input[type="text"], input[type="search"], select { font: inherit; font-size: 13px; padding: 4px 6px;
       border: 1px solid var(--moxi-border); border-radius: 4px; background: var(--moxi-bg); color: var(--moxi-text); }
@@ -138,6 +158,10 @@ export class LauncherAgents extends LitElement {
     /* A long name wraps in its row, breaking inside a word where it must; a tile keeps one line. */
     td .name { white-space: normal; overflow-wrap: anywhere; }
     td .acts { margin: 0; white-space: nowrap; }
+    /* A row's Pin shows while the row is hovered or holds the focus. */
+    .agents tr:hover, .agents tr:focus-within { --moxi-pin-shown: 1; }
+    /* Room for the pin's focus ring clear of the name. */
+    td.who moxi-ui-pin { margin-left: 4px; }
     /* On a phone an agent is a block: its name and settings, then each fact with its column's name. */
     @media (max-width: 720px) {
       .agents thead { display: none; }
@@ -166,6 +190,8 @@ export class LauncherAgents extends LitElement {
     placesRead: { state: true },
     helpers: { state: true },
     said: { state: true },
+    pinned: { state: true },
+    drawn: { state: true },
   };
 
   /** Other modules' facts about sessions, as Home hands them. */
@@ -186,9 +212,27 @@ export class LauncherAgents extends LitElement {
   placesRead = false;
   helpers: Helper[] = [];
   said = "";
+  /** The agents' pins as the shell last gave them, or null until it has. */
+  pinned: Pin[] | null = null;
+  /** Whether the row draws its tiles: once the pins are heard, or `PINS_WAIT_MS` after the
+   * row's own read, so tiles don't change places as the page opens. */
+  drawn = false;
   /** How long New agent waits for each of its two reads, in ms. */
   readLimitMs = READ_LIMIT_MS;
   #limit = PAGE;
+  /** How many reads of `/api/agents` were sent, and which of them `value` or `failed` is
+   * the answer of: an answer older than that one is dropped. */
+  #sent = 0;
+  #heard = 0;
+  /** The `limit` the read `value` answers was sent with. */
+  #heardLimit = PAGE;
+  /** The mark of the pins a wider read was asked for, so it is asked for once. */
+  #widened: string | null = null;
+  /** Which read was the last wider one, and the `limit` it widened from. */
+  #wide = 0;
+  #wideFrom = PAGE;
+  #drawLater: ReturnType<typeof setTimeout> | undefined;
+  #stopPins: (() => void) | null = null;
   /** Which opening of New agent the reads under way belong to. */
   #opened = 0;
   #last = 0;
@@ -212,6 +256,11 @@ export class LauncherAgents extends LitElement {
       return;
     }
     this.#stop = subscribe("launcher", "launches", () => this.#soon());
+    this.#stopPins = pins((list) => {
+      this.pinned = list.filter((one) => one.kind === PIN_KIND);
+      this.#widen();
+      this.#mayDraw();
+    });
     document.addEventListener("visibilitychange", this.#shown);
     addEventListener("hashchange", this.#addressed);
     this.#sized = new ResizeObserver((entries) => {
@@ -227,16 +276,28 @@ export class LauncherAgents extends LitElement {
     super.disconnectedCallback();
     this.#stop?.();
     this.#stop = null;
+    this.#stopPins?.();
+    this.#stopPins = null;
     clearTimeout(this.#later);
     this.#later = undefined;
+    clearTimeout(this.#drawLater);
+    this.#drawLater = undefined;
     this.#sized?.disconnect();
     this.#sized = null;
     document.removeEventListener("visibilitychange", this.#shown);
     removeEventListener("hashchange", this.#addressed);
   }
 
+  /** Draws, keeping the focus on the element that held it while the tiles move. */
+  protected update(changed: PropertyValues<this>): void {
+    const root = this.renderRoot as ShadowRoot | undefined;
+    const focused = root?.activeElement instanceof HTMLElement ? root.activeElement : null;
+    super.update(changed);
+    if (focused !== null && focused.isConnected && root?.activeElement !== focused) focused.focus({ preventScroll: true });
+  }
+
   protected updated(changed: PropertyValues<this>): void {
-    if (changed.has("value") || changed.has("failed")) this.#report();
+    if (changed.has("drawn") || changed.has("value") || changed.has("failed")) this.#report();
     const tail = (this.renderRoot as ShadowRoot).querySelector<HTMLElement>(".tail");
     const width = tail === null ? 0 : Math.ceil(tail.getBoundingClientRect().width) + GAP;
     if (width !== this.tail) this.tail = width;
@@ -252,23 +313,65 @@ export class LauncherAgents extends LitElement {
     }, wait);
   }
 
+  /** Whether the last wider read is out, with no answer to it or to a read after it. */
+  get #widening(): boolean {
+    return this.#wide > this.#heard;
+  }
+
   async #read(): Promise<void> {
     this.#last = Date.now();
-    const answer = await api("launcher", `api/agents?limit=${this.#limit}`);
-    if (!this.isConnected) return;
+    const sent = ++this.#sent;
+    const limit = this.#limit;
+    const answer = await api("launcher", `api/agents?limit=${limit}`);
+    if (!this.isConnected || sent < this.#heard) return;
+    this.#heard = sent;
     const value = answer.status === 200 ? parseAgents(answer.data) : null;
     if (value === null) {
+      // A wider read the server refused leaves the reads after it the limit it widened from.
+      if (sent === this.#wide && answer.status >= 400 && answer.status < 500 && this.#limit === limit) {
+        this.#limit = this.#wideFrom;
+      }
       this.failed = true;
       return;
     }
     this.failed = false;
     this.value = value;
+    this.#heardLimit = limit;
+    this.#widen();
+    if (this.#drawLater === undefined && !this.drawn) {
+      this.#drawLater = setTimeout(() => {
+        this.drawn = true;
+      }, PINS_WAIT_MS);
+    }
+    this.#mayDraw();
   }
 
-  /** Tells Home the row's line, from the first answer on: Home shows what is under this row
-   * once it has reported. */
+  /** Reads once more with a wider limit when a pinned agent isn't in the answer while names
+   * were left out, at most once for a set of pins; the limit is kept for later reads. One
+   * wider read is out at a time, and it widens only an answer read with today's limit: while
+   * a read with a newer limit is out, its answer decides. */
+  #widen(): void {
+    if (this.value === null || this.pinned === null || this.#widening || this.#heardLimit !== this.#limit) return;
+    const wider = widerRead(this.value, this.pinned, this.#limit, this.#widened);
+    if (wider === null) return;
+    this.#widened = wider.pins;
+    this.#wideFrom = this.#limit;
+    this.#limit = wider.limit;
+    this.#last = 0;
+    void this.#read();
+    // `#read` counts its read before it waits for the answer.
+    this.#wide = this.#sent;
+  }
+
+  /** Draws the tiles once both the agents and the pins are heard and no wider read is out. */
+  #mayDraw(): void {
+    if (!this.drawn && this.value !== null && this.pinned !== null && !this.#widening) this.drawn = true;
+  }
+
+  /** Tells Home the row's line once the tiles are drawn or the read fails. Home then shows
+   * the sections below it. */
   #report(): void {
-    if (!gateway() && this.value === null && !this.failed) return;
+    if (!gateway() && !this.drawn && !this.failed) return;
     this.dispatchEvent(new CustomEvent("moxi-home-row", {
       detail: gateway() ? null : rowReport(this.failed ? "failed" : this.value === null ? "pending" : "up", this.value),
       bubbles: true, composed: true,
@@ -307,7 +410,7 @@ export class LauncherAgents extends LitElement {
     this.choices = null;
     this.folder = null;
     this.placesRead = false;
-    this.form = { name: "", where: "none", project: null, saving: false, problem: null };
+    this.form = { name: "", where: "none", project: null, pin: true, saving: false, problem: null };
     const current = (): boolean => this.isConnected && opened === this.#opened;
     void bounded(api("launcher", "api/places"), this.readLimitMs).then((answer) => {
       if (!current()) return;
@@ -339,6 +442,7 @@ export class LauncherAgents extends LitElement {
     }
     const name = form.name.trim();
     const opened = this.#opened;
+    const pinIt = form.pin;
     this.form = { ...form, saving: true, problem: null };
     const post = newAgentPost(name, form.where, form.project);
     const answer = await api("launcher", post.route, post.body);
@@ -358,6 +462,10 @@ export class LauncherAgents extends LitElement {
     if (outcome.kind === "saved" || outcome.kind === "unknown") {
       this.#last = 0;
       void this.#read();
+    }
+    if (outcome.kind === "saved" && pinIt) {
+      const pinned = await pin(PIN_KIND, name, name);
+      if (!pinned.ok && this.isConnected) this.said = pinFailedWords(outcome.words, pinned.text);
     }
   }
 
@@ -401,13 +509,14 @@ export class LauncherAgents extends LitElement {
     const value = this.value;
     const facts = factsOf(this.facts);
     const agents = value === null ? [] : ordered(value.agents);
-    const shown = agents.slice(0, fitting(this.width, TILE, GAP, this.tail || 200));
+    const row = value === null || !this.drawn ? [] : rowOrder(value.agents, this.pinned ?? []);
+    const shown = row.slice(0, fitting(this.width, TILE, GAP, this.tail || 200));
     return html`
       <h2>Agents</h2>
       ${value === null && this.failed ? html`<p class="quiet">The agents could not be read.</p>` : nothing}
       <div class="row">
         ${repeat(shown, (agent) => agent.name, (agent) => this.#tile(agent, facts))}
-        ${value !== null && agents.length === 0 ? html`<p class="quiet">No agents yet.</p>` : nothing}
+        ${value !== null && this.drawn && agents.length === 0 ? html`<p class="quiet">No agents yet.</p>` : nothing}
         <div class="tail">
           ${value !== null && value.total > 0 ? html`<button type="button" class="linky" data-all
             aria-expanded=${this.all ? "true" : "false"} @click=${() => this.#toggleAll()}>${allLabel(value.total)}</button>`
@@ -454,6 +563,8 @@ export class LauncherAgents extends LitElement {
         @click=${(event: MouseEvent) => this.#openSettings(event)}>Open Settings</a></p>`}
       ${form.problem === null ? nothing : html`<p class="problem" role="alert">${form.problem}</p>`}
       ${form.saving ? html`<p class="quiet" data-saving>${savingWords(form.name.trim())}</p>` : nothing}
+      <label class="pin-it"><input type="checkbox" name="pin" .checked=${form.pin} ?disabled=${form.saving}
+        @change=${(event: Event) => set({ pin: (event.target as HTMLInputElement).checked })}> ${PIN_IT}</label>
       <div class="bar"><button type="submit" class="bt go" ?disabled=${form.saving || !ready}>Save agent</button>
         <button type="button" class="bt" @click=${() => { this.form = null; }}>Cancel</button></div>
     </form>`;
@@ -478,7 +589,8 @@ export class LauncherAgents extends LitElement {
       ${rows.length === 0 ? html`<p class="quiet">No agent matches.</p>` : html`<table class="agents" role="table">
         <thead><tr><th>Name</th><th>Works in</th><th>Now</th><th>Last started</th><th></th></tr></thead>
         <tbody>${repeat(rows, (agent) => agent.name, (agent) => html`<tr role="row" data-agent=${agent.name}>
-          <td role="cell" class="who"><span class="name">${agent.name}</span>${twinLines(agent).map((line) => html`<div class="dim"
+          <td role="cell" class="who"><span class="name">${agent.name}</span> <moxi-ui-pin own kind=${PIN_KIND}
+            key=${agent.name} label=${agent.name}></moxi-ui-pin>${twinLines(agent).map((line) => html`<div class="dim"
             data-twin>${line}</div>`)}</td>
           <td role="cell" data-label="Works in" title=${agent.cwd ?? ""}>${placeWords(agent)}</td>
           <td role="cell" data-label="Now">${stateWord(agent, facts)}</td>
