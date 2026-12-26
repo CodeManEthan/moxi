@@ -10,7 +10,8 @@ The closed sets:
 
 - systemd: `systemctl --user` (always `--user`) with `daemon-reload`; `enable` and
   `disable`, each with or without `--now`; `start`, `stop`, `restart`; and `show` with
-  `--property=<names>` (with no unit, only `--property=Version`: the manager's version).
+  `--property=<names>` (with no unit, only `--property=Version`: the manager's version),
+  run with `TZ=UTC` so its times print in one zone.
   `show-environment` takes no argument and is read only. `timers` is the fixed, read-only
   list of active timer units.
   The units always follow `--`, and a unit name never starts with `-`, so no name is ever
@@ -50,6 +51,8 @@ from .._guard import REAL_SUPERVISOR_ENV
 
 #: Seconds one supervisor call may take.
 TIMEOUT = 30.0
+#: What a systemd `show` adds to its environment: its times printed in UTC.
+SHOW_ENV = {"TZ": "UTC"}
 #: The variable that carries task refs to the PowerShell read.
 TASK_REFS_ENV = "MOXI_TASK_REFS"
 #: The most characters one environment variable holds on Windows; a longer ref list is
@@ -68,7 +71,8 @@ POWERSHELL = "powershell.exe"
 #: ref's (`-eq`, never a wildcard or a parsed string) and prints one JSON array, in UTF-8
 #: without a byte-order mark whatever the console's code page. Each item is the task's
 #: folder and name, its `State`, its own `Enabled` setting (which a running task keeps
-#: whatever `State` says), and its `LastRunTime` and `LastTaskResult`. The refs are parsed with
+#: whatever `State` says), its `LastRunTime` and `LastTaskResult`, and its `NextRunTime`
+#: (null when it has none). The refs are parsed with
 #: `-InputObject` and enumerated by `foreach`: Windows PowerShell 5.1 emits a parsed JSON
 #: array as one object, so wrapping it in `@(...)` would give a list of one list.
 TASKS_SCRIPT = (
@@ -84,7 +88,8 @@ TASKS_SCRIPT = (
     "state = [string]$t.State; "
     "enabled = [bool]$t.Settings.Enabled; "
     "last_run = $(if ($i.LastRunTime) { $i.LastRunTime.ToString('o') } else { $null }); "
-    "last_result = $i.LastTaskResult } } } }; "
+    "last_result = $i.LastTaskResult; "
+    "next_run = $(if ($i.NextRunTime) { $i.NextRunTime.ToString('o') } else { $null }) } } } }; "
     "ConvertTo-Json -InputObject @($out) -Compress -Depth 3")
 
 BACKENDS = ("systemd", "launchd", "schtasks")
@@ -170,10 +175,13 @@ class Fence:
         """Run one fenced call; never raises for the call's own failure (see `Ran`).
 
         `env` adds variables to the call's environment; only the PowerShell read takes
-        it (its `MOXI_TASK_REFS`)."""
+        it (its `MOXI_TASK_REFS`). A systemd `show` always runs with `TZ=UTC`, so the
+        times it prints carry one zone whatever the machine's is."""
         cmd = argv(self.backend, verb, *args)
         if env is not None and verb != "tasks":
             raise FenceError(f"{verb}: only the task read takes variables of its own")
+        if self.backend == "systemd" and verb == "show":
+            env = SHOW_ENV
         runner = self.runner or default_runner()
         try:
             proc = runner(cmd, env=dict(env) if env else None, timeout=TIMEOUT)

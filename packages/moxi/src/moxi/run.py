@@ -89,7 +89,9 @@ command: systemd runs the service's own `ExecStart` between them.
 
 A run line's `exit` is what the first form would exit with for that outcome (0 for `off`
 and `paused`, 3 for `unreadable`, 127 for `not-started`), in the wrap forms too, so a reader of
-`runs.jsonl` reads every line one way.
+`runs.jsonl` reads every line one way. A `--runtime` run line also carries `started`, its
+wall-clock start in seconds since the epoch, so Task Scheduler status can distinguish
+starts within the same second.
 
 `runs.jsonl` (with its `.1`) and `logs/` in a module's state directory are the core's
 stores, as `doctor.json` is: no module declares them in `STORES`. The pause records are the
@@ -434,6 +436,8 @@ def _line(args: Args, *, at: float | str, seconds: float, result: str, code: int
     record = {"unit": args.unit, "at": at if isinstance(at, str) else _utc(at),
               "seconds": round(max(seconds, 0.0), 3), "result": result, "exit": code,
               **more}
+    if args.runtime and isinstance(at, float):
+        record["started"] = at
     path = runs_path(args.module)
     try:
         files.append_record(path, record, max_bytes=RUNS_CAP)
