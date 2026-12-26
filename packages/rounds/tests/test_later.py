@@ -335,3 +335,236 @@ def test_inside_a_reading_block_an_unchanged_log_is_read_once(waited, monkeypatc
         reaching.read("proj-a/x:B2")
         reaching.read("round:proj-a/x")
     assert reads == [waited]
+
+
+# -- the writes --------------------------------------------------------------------------
+
+@pytest.fixture
+def lists(waited, monkeypatch):
+    """`proj-a/x` as `waited` makes it, with the stages B1 to B3, comms' queue owner read
+    as nobody; gives the round's log."""
+    monkeypatch.setattr(later, "_queue_owner", lambda: None)
+    return waited
+
+
+def put(text="tidy the cache reader", until=("proj-a/x:B3",), target=f"{PROJ}/x", **more):
+    return later.add(target, text, until=list(until), by="scout", machine=HERE, **more)
+
+
+def test_add_puts_the_item_on_its_projects_list_with_its_round(lists):
+    done = put(owner="kestrel", record="comms:9")
+    assert (done.project, done.item.id, done.item.round) == (PROJ, "D1", f"{PROJ}/x")
+    assert done.event["type"] == later.ADDED
+    _, listing = later.read(PROJ)
+    assert listing.find("D1").until == ("proj-a/x:B3",)
+    assert put("another", until=("B2",)).item.until == ("proj-a/x:B2",)
+    assert later.read(PROJ)[1].next_id() == "D3"
+
+
+def test_add_with_a_project_has_no_round(lists):
+    assert put(target=PROJ, until=("round:proj-a/x",)).item.round is None
+
+
+def test_words_that_only_name_a_stage_are_refused_with_what_to_write(lists):
+    for text in ("B7", "proj-a/x:B3"):
+        with pytest.raises(BadArgument) as raised:
+            put(text)
+        assert "--until" in raised.value.fix
+        assert "later stage" not in f"{raised.value.reason} {raised.value.fix}"
+
+
+def test_add_needs_a_wait_code_can_read(lists):
+    with pytest.raises(BadArgument) as raised:
+        put(until=())
+    assert "--until" in raised.value.fix
+    with pytest.raises(BadArgument):
+        put(until=("once the Mac test passes",))
+
+
+def test_a_wait_that_came_or_can_never_come_is_refused(lists):
+    from moxi_rounds.errors import Refused
+
+    log.append(lists, "finish.done", {"stage": "B1"}, by="lander")
+    with pytest.raises(Refused) as raised:
+        put(until=("proj-a/x:B1",))
+    assert "has come" in str(raised.value) and "do it now" in str(raised.value)
+    with pytest.raises(Refused) as raised:
+        put(until=("proj-a/x:B9",))
+    assert "B9 is not a stage of proj-a/x" in str(raised.value)
+    assert "moxi rounds show proj-a/x" in str(raised.value)
+    with pytest.raises(RoundsError):
+        put(until=("proj-a/nope:B1",))
+    assert later.read(PROJ)[1].items == ()
+
+
+def test_the_same_words_from_the_same_round_are_refused_naming_the_first(lists):
+    from moxi_rounds.errors import Refused
+
+    put()
+    with pytest.raises(Refused) as raised:
+        put(until=("B2",))
+    assert "D1" in str(raised.value) and "later wait proj-a D1" in str(raised.value)
+    assert put(target=PROJ).item.id == "D2"
+
+
+def test_wait_sets_a_new_wait_and_moves_the_item_to_that_machine(lists):
+    put()
+    done = later.wait(PROJ, "D1", until=["B2"], by="scout", machine=THERE)
+    assert done.item.until == ("proj-a/x:B2",)
+    assert done.item.machine == THERE and done.item.state == later.WAITING
+
+
+def test_done_takes_a_pointer_a_commit_or_a_stage_in_a_plan(lists):
+    from moxi_rounds.errors import Refused
+
+    put()
+    put("two", until=("B2",))
+    with pytest.raises(Refused) as raised:
+        later.done(PROJ, "D1", record="it went fine", by="scout")
+    assert "shows nothing" in str(raised.value)
+    with pytest.raises(Refused):
+        later.done(PROJ, "D1", record="proj-a/x:B9", by="scout")
+    assert later.done(PROJ, "D1", record="proj-a/x:B2", by="scout").item.ended.how == \
+        later.DONE
+    assert later.done(PROJ, "D2", record="0123abcd", by="scout").item.ended.record == \
+        "0123abcd"
+
+
+def test_anything_on_an_ended_item_says_how_and_when_it_ended(lists):
+    from moxi_rounds.errors import Refused
+
+    put()
+    later.remove(PROJ, "D1", reason="the cache went away", by="scout")
+    for act in (lambda: later.wait(PROJ, "D1", until=["B2"], by="scout"),
+                lambda: later.done(PROJ, "D1", record="comms:3", by="scout"),
+                lambda: later.remove(PROJ, "D1", reason="again", by="scout")):
+        with pytest.raises(Refused) as raised:
+            act()
+        assert "D1 of proj-a ended: removed by scout" in str(raised.value)
+    with pytest.raises(Refused) as raised:
+        later.done(PROJ, "D7", record="comms:3", by="scout")
+    assert "holds no item D7" in str(raised.value)
+
+
+def test_an_item_the_user_asked_for_is_removed_only_with_a_pointer(lists):
+    from moxi_rounds.errors import Refused
+
+    put(record="comms:9")
+    with pytest.raises(Refused) as raised:
+        later.remove(PROJ, "D1", reason="not wanted", by="scout")
+    assert "comms:9" in str(raised.value) and "--record PTR" in str(raised.value)
+    done = later.remove(PROJ, "D1", reason="not wanted", record="comms:12", by="scout")
+    assert (done.item.ended.how, done.item.ended.record) == (later.REMOVED, "comms:12")
+
+
+# -- who hears of it ---------------------------------------------------------------------
+
+def test_the_names_go_owner_round_lead_project_lead_queue_owner(lists, monkeypatch):
+    from moxi_rounds import folders, leads
+
+    item = put(owner="kestrel").item
+    assert later.names(item, PROJ, queue_owner=lambda: "keeper") == [
+        ("kestrel", later.OWNER), ("keeper", later.QUEUE_OWNER)]
+    leads.mark(f"{PROJ}/x", "lead-x", by="planner")
+    real = folders.home
+    monkeypatch.setattr(folders, "home", lambda project, settings=None: __import__(
+        "dataclasses").replace(real(project, settings), lead="lead-p"))
+    assert later.names(item, PROJ, queue_owner=lambda: "lead-p") == [
+        ("kestrel", later.OWNER), ("lead-x", later.ROUND_LEAD),
+        ("lead-p", later.PROJECT_LEAD)]
+    assert later.hears(item, PROJ, queue_owner=lambda: None) == "kestrel (its owner)"
+
+
+def test_with_no_name_at_all_it_says_where_it_reads_due(lists):
+    item = put(target=PROJ, until=("round:proj-a/x",)).item
+    said = later.hears(item, PROJ, queue_owner=lambda: None)
+    assert said.startswith("nobody yet") and "moxi rounds later list proj-a" in said
+
+
+# -- the command and what is seen --------------------------------------------------------
+
+def run(capsys, *argv):
+    from moxi_rounds import cli
+
+    code = cli.main(list(argv))
+    found = capsys.readouterr()
+    return code, found.out, found.err
+
+
+def test_both_helps_say_a_small_fault_goes_on_the_small_fix_list(capsys):
+    for argv in (["later", "--help"], ["later", "add", "--help"]):
+        code, out, _ = run(capsys, *argv)
+        flat = " ".join(out.split())
+        assert code == 0
+        assert "A small fault never goes here, also when it has to wait for a build" in flat
+        assert "moxi rounds fix add PROJECT NAME" in flat and "--after ROUND:B<n>" in flat
+        assert "If it keeps no such list, mend the fault now." in flat
+
+
+def test_add_prints_the_id_what_it_waits_for_and_who_hears(lists, capsys):
+    code, out, _ = run(capsys, "later", "add", f"{PROJ}/x", "tidy it", "--until", "B3",
+                       "--owner", "kestrel", "--as", "scout")
+    assert code == 0
+    assert out.splitlines()[:2] == ["added: proj-a D1, waiting for proj-a/x:B3",
+                                    "  hears of it when due: kestrel (its owner)"]
+
+
+def test_add_says_when_installed_means_no_more_than_finished(lists, capsys):
+    code, out, _ = run(capsys, "later", "add", PROJ, "tidy it", "--until",
+                       "installed:proj-a/x:B3", "--as", "scout")
+    assert code == 0
+    assert "installed: here means no more than finished" in out
+
+
+def test_the_refusals_exit_as_the_rest_of_rounds_does(lists, capsys):
+    assert run(capsys, "later", "add", PROJ, "tidy it", "--as", "s")[0] == 2
+    assert run(capsys, "later", "add", PROJ, "B7", "--until", "3d", "--as", "s")[0] == 2
+    assert run(capsys, "later", "add", PROJ, "x", "--until", "proj-a/x:B9",
+               "--as", "s")[0] == 3
+    assert run(capsys, "later", "done", PROJ, "D1", "--as", "s")[0] == 2
+    assert run(capsys, "later", "remove", PROJ, "D1", "--as", "s")[0] == 2
+
+
+def test_list_shows_the_due_first_then_the_waiting_and_json_keeps_them(lists, capsys):
+    put()
+    put("two", until=("B2",))
+    from moxi_rounds import write
+
+    write.record(write.Where(PROJ, lists.parent.parent), by="look", gates=[],
+                 event=lambda view, result: write.Entry(
+                     later.DUE, {"id": "D2", "why": later.COME, "reason": "B2 finished"},
+                     log=write.PROJECT))
+    code, out, _ = run(capsys, "later", "list", PROJ)
+    lines = out.splitlines()
+    assert code == 0
+    assert lines[0].startswith("D2   due") and "B2 finished" in lines[0]
+    assert lines[1].startswith("D1   waiting") and "proj-a/x:B3" in lines[1]
+    code, out, _ = run(capsys, "later", "list", PROJ, "--due")
+    assert len(out.splitlines()) == 1
+    import json
+
+    code, out, _ = run(capsys, "later", "list", "--json")
+    found = json.loads(out)
+    assert [(one["project"], one["id"], one["state"]) for one in found["items"]] == [
+        (PROJ, "D2", later.DUE_STATE), (PROJ, "D1", later.WAITING)]
+    later.remove(PROJ, "D1", reason="r", by="scout")
+    code, out, _ = run(capsys, "later", "list", f"{PROJ}/x", "--ended")
+    assert [line.split()[0] for line in out.splitlines()] == ["D2", "D1"]
+
+
+def test_next_ends_with_a_line_for_each_due_item(lists, capsys):
+    from moxi_rounds import next_step, write
+
+    put()
+    put("of the project", target=PROJ, until=("round:proj-a/x",))
+    put("waits still", until=("B2",))
+    for item_id in ("D1", "D2"):
+        write.record(write.Where(PROJ, lists.parent.parent), by="look", gates=[],
+                     event=lambda view, result, item_id=item_id: write.Entry(
+                         later.DUE, {"id": item_id, "why": later.NEVER,
+                                     "reason": "it can never come"}, log=write.PROJECT))
+    said = next_step.read(f"{PROJ}/x")
+    assert [one["id"] for one in said["later"]] == ["D1", "D2"]
+    text = next_step.as_text(said)
+    assert "later: proj-a D1 due 0 min: it can never come; tidy the cache reader" in text
+    assert "later: proj-a D2 due" in text and "D3" not in text

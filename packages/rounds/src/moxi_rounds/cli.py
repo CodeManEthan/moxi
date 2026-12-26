@@ -8,6 +8,12 @@
     moxi rounds fix group PROJECT [--open] [--as NAME]
     moxi rounds fix back PROJECT NAME --reason TEXT [--as NAME]
     moxi rounds fix off PROJECT NAME --reason TEXT [--as NAME]
+    moxi rounds later add PROJECT|ROUND TEXT --until WAIT... [--owner NAME] [--record PTR]
+                          [--as NAME]
+    moxi rounds later wait PROJECT ID --until WAIT... [--as NAME]
+    moxi rounds later done PROJECT ID --record PTR [--as NAME]
+    moxi rounds later remove PROJECT ID --reason TEXT [--record PTR] [--as NAME]
+    moxi rounds later list [PROJECT|ROUND] [--due] [--ended] [--json]
     moxi rounds fold ROUND [--records-only --record PTR] [--as NAME]
     moxi rounds verdict ROUND REPORT.md [--as NAME]
     moxi rounds commission ROUND STAGE --builder NAME [--record PTR] [--existing]
@@ -164,6 +170,15 @@ opened and commissioned only by a group, or opened with `--broken use|data|landi
 --proof PTR` for something broken now; a commission goes by the project the build is in.
 The notice timer's pass makes the due groups; while `notices.timer` is off, `list` ends
 with a line for each project that has one due.
+`later add` puts work off until what it waits for has come: an item with its words, one
+`--until` or more (a build, `installed:` a build, `round:` a round, or a date), and an
+owner to hear of it first. It goes on its project's list, never a round's, so a round's
+close neither waits for it nor takes it away. When what it waits for comes, can never
+come or can't be read for a day, the item is due and its owner is told, or else its
+round's lead, the project's lead or comms' queue owner. `later wait` sets a new wait,
+`later done` ends it with what shows it, `later remove` takes it off with the reason, and
+`later list` shows the due ones first, then those waiting. A small fault never goes on
+this list: it goes on the small-fix list (`fix add`, with `--after` for a build).
 `fold` freezes the round's design: it copies `design.md` in the round's folder to
 `versions/design-v<N>.md` and records that version with what the design's data block
 declares. A question, a stage, a stage another waits for and a wider hold are added to
@@ -1349,6 +1364,162 @@ def _small_fixes_note(name: str) -> list[str]:
     project, slug = folders.split(name)
     found = folders.home(project).round_dir(slug) / small_fixes.NOTE_FILE
     return [f"small fixes: {found}"] if found.exists() else []
+
+
+# -- later -------------------------------------------------------------------------------
+
+#: Which list takes a small fault, said in the help of `later` and of `later add`.
+LATER_WHICH_LIST = (
+    "A small fault never goes here, also when it has to wait for a build: put it on the "
+    "project's small-fix list (moxi rounds fix add PROJECT NAME ..., with --after "
+    "ROUND:B<n> for the build), or where the project keeps its small faults. If it keeps "
+    "no such list, mend the fault now.")
+
+
+def _declare_later(verbs) -> None:
+    said = ("For work that has to wait for something: put it on its project's list with "
+            "what it waits for, and when that has come, can never come or can't be read "
+            "for a day, its owner is told, or else its round's lead, the project's lead "
+            "or comms' queue owner. " + LATER_WHICH_LIST + " A later said only in a chat "
+            "or a report is not caught: write the item.")
+    parser = verbs.add_parser("later", help=said, description=said)
+    forms = parser.add_subparsers(dest="form", metavar="FORM")
+
+    said = ("Put work off until what it waits for has come. It prints the item's id, what "
+            "it waits for and who will hear. " + LATER_WHICH_LIST)
+    add = forms.add_parser("add", help=said, description=said)
+    add.add_argument("target", metavar="PROJECT|ROUND",
+                     help="the project, or a round <project>/<slug>, which becomes the "
+                          "item's round")
+    add.add_argument("text", metavar="TEXT", help="what is put off, in words")
+    _until(add)
+    add.add_argument("--owner", metavar="NAME",
+                     help="the comms name that hears of it first (default: its round's "
+                          "lead while the round is open, else the project's lead, else "
+                          "comms' queue owner)")
+    add.add_argument("--record", metavar="PTR",
+                     help="where the user asked for the work; it is then removed only "
+                          "with a pointer to where they said it can go")
+    _writes(add)
+
+    said = ("Set what an item waits for again: it waits anew, it is told anew when that "
+            "comes, and it belongs to the machine this runs on.")
+    wait = forms.add_parser("wait", help=said, description=said)
+    _item(wait)
+    _until(wait)
+    _writes(wait)
+
+    said = "End an item as done, with what shows it."
+    done = forms.add_parser("done", help=said, description=said)
+    _item(done)
+    done.add_argument("--record", metavar="PTR", required=True,
+                      help="what shows it is done: a pointer, a commit, or the stage the "
+                           "work became, <project>/<slug>:B<n>, which must be in a plan")
+    _writes(done)
+
+    said = ("Take an item off the list, with the reason. One the user asked for goes only "
+            "with a pointer to where they said it can.")
+    remove = forms.add_parser("remove", help=said, description=said)
+    _item(remove)
+    remove.add_argument("--reason", metavar="TEXT", required=True, help="why it goes")
+    remove.add_argument("--record", metavar="PTR",
+                        help="where the user said it can go, for an item they asked for")
+    _writes(remove)
+
+    said = ("Show the items: the due ones first, with why, then the waiting ones with what "
+            "they wait for and their age; of one project, of one round's items, or of "
+            "every project.")
+    listed = forms.add_parser("list", help=said, description=said)
+    listed.add_argument("target", metavar="PROJECT|ROUND", nargs="?",
+                        help="the project, or a round of it (default: every project)")
+    listed.add_argument("--due", action="store_true", help="show only the due ones")
+    listed.add_argument("--ended", action="store_true",
+                        help="show the ended ones too, after the rest")
+    listed.add_argument("--json", dest="as_json", action="store_true",
+                        help="print one object, with every item shown")
+    parser.set_defaults(later_parser=parser)
+
+
+def _until(parser) -> None:
+    parser.add_argument("--until", metavar="WAIT", action="append", default=[],
+                        required=True,
+                        help="what it waits for; given again, it waits for all: a build "
+                             "<project>/<slug>:B<n> (B<n> alone in the item's round), "
+                             "installed:<project>/<slug>:B<n> for a build installed here, "
+                             "round:<project>/<slug> for a round's close, or a date "
+                             "(2027-01-15, 2027-01-15T09:00 in local time, 3d, 12h). What "
+                             "code can't read goes in the words, with the date to ask "
+                             "again")
+
+
+def _item(parser) -> None:
+    parser.add_argument("target", metavar="PROJECT", help="the item's project")
+    parser.add_argument("item_id", metavar="ID", help="the item's id, D<n>")
+
+
+def _later(args, out) -> int:
+    from . import later
+
+    if args.form is None:
+        args.later_parser.print_usage(sys.stderr)
+        print(f"{args.prog} later: name a form: add, wait, done, remove or list",
+              file=sys.stderr)
+        return codes.USAGE
+    if args.form == "list":
+        return _later_list(args, out)
+    if args.form == "add":
+        done = later.add(args.target, args.text, until=args.until, owner=args.owner,
+                         record=args.record, by=_actor(args))
+        item = done.item
+        print(f"added: {done.project} {item.id}, waiting for {later.waits_said(item)}",
+              file=out)
+        print(f"  hears of it when due: {later.hears(item, done.project)}", file=out)
+        if any(one.startswith("installed:") for one in item.until) \
+                and not later.installs_seen(done.project):
+            print(f"  installed: here means no more than finished, since no install of "
+                  f"{done.project} is recorded in this environment's source record",
+                  file=out)
+    else:
+        if args.form == "wait":
+            done = later.wait(args.target, args.item_id, until=args.until, by=_actor(args))
+            said = f"waiting for {later.waits_said(done.item)}"
+        elif args.form == "done":
+            done = later.done(args.target, args.item_id, record=args.record,
+                              by=_actor(args))
+            said = f"done ({args.record})"
+        else:
+            done = later.remove(args.target, args.item_id, reason=args.reason,
+                                record=args.record, by=_actor(args))
+            said = "removed"
+        print(f"{done.project} {done.item.id}: {said}", file=out)
+    _warn_of(done.failed, args.prog, f"{args.verb} {args.form}")
+    return codes.OK
+
+
+def _later_list(args, out) -> int:
+    import json
+    import time
+
+    from . import later
+
+    rows, unread = later.gather(args.target, ended=args.ended)
+    if args.due:
+        rows = [row for row in rows if row[1].state == later.DUE_STATE]
+    now_s = time.time()
+    if args.as_json:
+        out.write(json.dumps({"items": [later.data(item, project, now_s)
+                                        for project, item in rows],
+                              "unread": unread}, indent=2, ensure_ascii=False) + "\n")
+        return codes.OK
+    if not rows:
+        print("no item is put off" if args.target is None
+              else f"no item of {args.target} is put off", file=out)
+    many = len({project for project, _ in rows}) > 1 or args.target is None
+    for project, item in rows:
+        print(f"{project} " * many + later.line(item, now_s), file=out)
+    for one in unread:
+        print(f"not read: {one}", file=out)
+    return codes.OK
 
 
 # -- installed ---------------------------------------------------------------------------
@@ -4527,6 +4698,7 @@ _DECLARE: tuple[Callable, ...] = (
     _declare_rule,
     _declare_switch,
     _declare_fix,
+    _declare_later,
     _declare_installed,
     _declare_mark,
     _declare_drop,
@@ -4559,6 +4731,7 @@ _VERBS: dict[str, Callable] = {
     "hand-in": _hand_in,
     "installed": _installed,
     "land": _land,
+    "later": _later,
     "line": _line,
     "list": _list,
     "mark": _mark,

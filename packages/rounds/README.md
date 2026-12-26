@@ -76,6 +76,11 @@ lower-case letters, digits and `-`.
 | `moxi rounds fix group PROJECT [--open]` | the groups the list would make, and each waiting fix left out with why; with `--open`, make them: one round each in the flow `fix`, its note of the fixes, and its one stage commissioned |
 | `moxi rounds fix back PROJECT NAME --reason TEXT` | send a fix of a group back to wait, before the group's build has finished |
 | `moxi rounds fix off PROJECT NAME --reason TEXT` | take a waiting fix off the list |
+| `moxi rounds later add PROJECT\|ROUND TEXT --until WAIT... [--owner NAME] [--record PTR]` | put work off until what it waits for has come: on the project's list, with the round as its own when one is named; prints its id, what it waits for and who will hear (see Put-off work) |
+| `moxi rounds later wait PROJECT ID --until WAIT...` | set what an item waits for again; it belongs to this machine from then |
+| `moxi rounds later done PROJECT ID --record PTR` | end an item as done, with a pointer, a commit or the stage the work became |
+| `moxi rounds later remove PROJECT ID --reason TEXT [--record PTR]` | take an item off the list; one the user asked for goes only with a pointer to where they said it can |
+| `moxi rounds later list [PROJECT\|ROUND] [--due] [--ended] [--json]` | the items: the due ones first, then the waiting ones with what they wait for and their age |
 | `moxi rounds next [ROUND] [--json]` | what is done next: the step the round is at, then the first step not done of each other stage (and a stage's re-check that is ready while its check waits) and each other step of the round's own that is ready, each with who does it, what they read, the command that completes it and what it waits for, and for a stage with an open build the launcher's queue jobs of its step, its level where it is not plain and, for a parked stage, the command that releases it (see In the views, under Urgency levels and kinds); with no round, in a build's worktree, the round of the open build on the branch checked out there |
 | `moxi rounds queue [--repo KEY] [--resume \| --drop-undelivered] [--since WHEN] [--json]` | show each queue project's queue, its lander, a pause, the lander's failed passes in a row (see A pass that fails), the running batch, members and unresolved notice sources; start a lander where a member waits and none runs; with `--resume`, lift a pause; with `--drop-undelivered`, explicitly resolve every listed notice by appending dropped records without deleting the log; under each queue, how many of the repo's builds aren't completed, started or not, and in how many rounds, the started ones by step, and how many are new, landed and dropped since `--since` (6 hours back by default); each member says its level, kind and rank where it is not plain, and the builds out of the queue that keep a level ahead of the plain one are listed; `--json` prints those figures and the queue's levels, as data (see Builds not completed) |
 | `moxi rounds line --first ROUND STAGE [--as NAME]` | raise a waiting check ticket's priority above its peers, the tickets of its own level and rank, and record who set it; while a part of that build's pre-check holds a place, its run's next ticket takes the priority, and where none follows the raise is refused |
@@ -601,6 +606,58 @@ goes on the list, and a group comes out of it. While `notices.timer` is off noth
 a group by itself: `moxi rounds list` then ends with a line for each `"grouped"` project
 that has one due, and the doctor has a `small fixes` row for it, each with the command
 that makes it, `moxi rounds fix group PROJECT --open`.
+
+## Put-off work
+
+When work has to wait for something, write it down: `moxi rounds later add PROJECT|ROUND
+TEXT --until WAIT`. The item goes on its project's list, kept in the project's own log
+beside the small fixes', never in a round's: a round's close neither waits for it nor
+takes it away. Its id is `D<n>`, one count per project.
+
+**Which list.** A small fault never goes here, also when it has to wait for a build: put
+it on the project's small-fix list (`moxi rounds fix add PROJECT NAME ...`, with `--after
+ROUND:B<n>` for the build), or where the project keeps its small faults. If it keeps no
+such list, mend the fault now. `later add` can't tell a small fault from other work and
+refuses none for it: these are words for whoever picks the list.
+
+**What it can wait for** is something a record already says, or a date. A wait is read
+from a log, never from a sentence:
+
+| `--until` | Has come when | Can never come when |
+|---|---|---|
+| `proj/x:B3` (`B3` alone in the item's own round) | the stage is finished | it left the plan, or its round ended without it |
+| `installed:proj/x:B3` | finished, and each install step its landing left is done, or this environment's source record carries the landing | as above |
+| `round:proj/x` | the round closed | the round was dropped |
+| `2027-01-15`, `2027-01-15T09:00`, `3d`, `12h` | that time has passed (local time, kept in UTC) | never |
+
+Several `--until` mean all of them. A stage whose build was dropped while it stays in the
+plan still waits, since it can be commissioned again. What code can't read ("once the Mac
+test passes") goes in the item's words, with a date in `--until`: the day its owner is
+asked whether it has come; `later wait PROJECT D4 --until 3d` says not yet. Where the
+project's landings leave no install step in this environment, `add` says that
+`installed:` means no more than finished. `add` refuses words that only name a stage, a
+wait code can't read, a stage or round that isn't there, a wait that has come or can
+never come, and the same words open already from the same round.
+
+**Who hears of it.** One name at a time, the first of: the owner named with `--owner`;
+its round's lead, while the round is open; the project's lead; comms' queue owner. Leads
+are read when the message goes, so a changed lead is followed. `add` prints who would
+hear now. An item comes due when what it waits for has come, when one wait can never come,
+or after a day in which a wait couldn't be read.
+
+**How it ends.** `later done` with what shows it: a pointer, a commit, or the stage the
+work became, which must be in a plan. `later remove` with the reason; an item the user
+asked for (`add --record PTR`) goes only with a pointer to where they said it can.
+`later wait` is no end: the item waits anew, and its messages count from there.
+
+**Where it is seen.** `moxi rounds later list` shows the due items first, then the
+waiting ones with what they wait for and their age, of one project, one round or every
+project (`--json` as data). `moxi rounds next ROUND` ends with a line for each due item of
+the round, and of its project where the item has no round or nobody to tell.
+
+**What is not caught.** Only what is written down is an item. A "later" said in a chat or
+written in a sentence of a report is not caught: write the item before you say it, and
+quote its id.
 
 ## The design
 

@@ -30,15 +30,42 @@ names no item the list holds, or one the item's state does not take, changes not
 
 `items(folded)` gives the index's rows: one for each item that is not ended, so a look
 over every project reads the index and opens no log while no item is open.
+
+**The writes.** `add` puts an item on the list of a project, or of a round's project
+with that round as its own; `wait` sets what it waits for again; `done` and `remove` end
+it. Each writes one event under the project's lock through `write.record`, after its
+gates read the list as the lock found it. `add` and `wait` read each wait first and
+refuse one that has come or can never come, since there is nothing to wait for then.
+`read` gives a project's list as its log says now, and `hears` the first name the item's
+message goes to by the order a message follows: its owner, its round's lead while the
+round is open, the project's lead, comms' queue owner.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
+# keep-sorted start
+from . import folders
+from . import leads
+from . import log
+from . import needs
+from . import places
+from . import pointers
+from . import reaching
+from . import settings as own
 from . import state as states
+from . import write
+from .errors import BadArgument
+from .errors import NoLog
+from .errors import NoRound
+from .errors import Refused
+from .errors import RoundsError
+from .errors import UnfencedTest
+from .errors import Unmet
+# keep-sorted end
 
 # -- names -------------------------------------------------------------------------------
 
@@ -352,8 +379,561 @@ def items(folded: states.State):
         yield item.id, body(item)
 
 
+# -- reading a project's list ------------------------------------------------------------
+
+def read(project: str, *, settings=None) -> tuple[folders.Home, Listing]:
+    """The project `project` and its list, read now. Raises `Unreadable` for a project
+    log that can't be read, and what `folders.home` raises."""
+    settings = own.load() if settings is None else settings
+    home = folders.home(project, settings)
+    try:
+        events = log.read(log.project_log(home.rounds_dir))
+    except NoLog:
+        events = []
+    return home, fold(events)
+
+
+def age_s(since: str, now_s: float) -> int:
+    """How long ago the stamp `since` was at `now_s`, in seconds; 0 for one that can't
+    be read."""
+    from moxi import times
+
+    try:
+        return max(0, int(now_s - times.read_local(since)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def age(seconds: int) -> str:
+    """An age in words: days, else hours, else minutes."""
+    days, rest = divmod(int(seconds), 86400)
+    if days:
+        return f"{days} day{'' if days == 1 else 's'}"
+    hours = rest // 3600
+    if hours:
+        return f"{hours} hour{'' if hours == 1 else 's'}"
+    return f"{rest // 60} min"
+
+
+def waits_said(item: Item) -> str:
+    """What the item waits for, in words."""
+    return ", ".join(reaching.said(one) for one in item.until) or "nothing"
+
+
+def line(item: Item, now_s: float) -> str:
+    """The item in a line: its id, state and age, what it waits for, its words, and its
+    round and owner."""
+    if item.state == ENDED_STATE and item.ended is not None:
+        head = f"{item.id}   {item.ended.how} {age(age_s(item.ended.at, now_s))} ago"
+    elif item.state == DUE_STATE:
+        head = (f"{item.id}   due {age(age_s(item.due_at or item.at, now_s))}: "
+                f"{item.reason or item.why}")
+    else:
+        head = (f"{item.id}   waiting {age(age_s(item.waits_at or item.at, now_s))} for "
+                f"{waits_said(item)}")
+    tail = "".join(f"   {name}" for name in (
+        item.round and f"round {item.round}", item.owner and f"owner {item.owner}") if name)
+    return f"{head}   {item.text}{tail}"
+
+
+def data(item: Item, project: str, now_s: float) -> dict:
+    """The item as one object for `--json`."""
+    found = {"project": project, "id": item.id, "state": item.state, "text": item.text,
+             "until": list(item.until), "round": item.round, "owner": item.owner,
+             "by": item.by, "at": item.at, "machine": item.acting_machine,
+             "record": item.record, "waits_at": item.waits_at,
+             "age_s": age_s(item.waits_at or item.at, now_s),
+             "due_at": item.due_at, "why": item.why, "reason": item.reason,
+             "told": list(item.told)}
+    if item.ended is not None:
+        found["ended"] = {"how": item.ended.how, "record": item.ended.record,
+                          "reason": item.ended.reason, "by": item.ended.by,
+                          "at": item.ended.at}
+    return found
+
+
+# -- who hears of it ---------------------------------------------------------------------
+
+#: Where the name an item is with comes from, in the order a message follows.
+OWNER = "owner"
+ROUND_LEAD = "round"
+PROJECT_LEAD = "project"
+QUEUE_OWNER = "queue"
+FROM_WORDS = {OWNER: "its owner", ROUND_LEAD: "its round's lead",
+              PROJECT_LEAD: "the project's lead", QUEUE_OWNER: "comms' queue owner"}
+
+
+def names(item: Item, project: str, *, settings=None,
+          queue_owner: Callable[[], str | None] | None = None) -> list[tuple[str, str]]:
+    """The names a message about `item` goes to, in order, each with where it came from
+    (one of `FROM_WORDS`): its owner; its round's own lead while the round is open;
+    the project's lead; comms' queue owner, which `queue_owner` reads (comms' own when
+    left out). A name comes once, at its first place. Leads are read now, so a changed
+    lead is followed. Raises only `UnfencedTest`."""
+    found: list[tuple[str, str]] = []
+
+    def put(name: object, where: str) -> None:
+        if isinstance(name, str) and name and all(name != had for had, _ in found):
+            found.append((name, where))
+
+    put(item.owner, OWNER)
+    project_lead = None
+    try:
+        project_lead = folders.home(project, settings).lead
+    except UnfencedTest:
+        raise
+    except RoundsError:
+        pass
+    if item.round:
+        try:
+            folded = needs.round_state(needs.log_of(item.round, settings=settings))
+            if folded.status == states.OPEN:
+                chosen = leads.of(folded, None)
+                put(chosen and chosen["name"], ROUND_LEAD)
+        except UnfencedTest:
+            raise
+        except RoundsError:
+            pass
+    put(project_lead, PROJECT_LEAD)
+    put(_queue_owner() if queue_owner is None else queue_owner(), QUEUE_OWNER)
+    return found
+
+
+def _queue_owner() -> str | None:
+    """comms' queue owner, None with no comms or a read that raises."""
+    from . import telling
+
+    api = telling.comms_api()
+    if api is None:
+        return None
+    try:
+        return str(api.queue_owner() or "") or None
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 -- an unreadable policy reads as no owner
+        return None
+
+
+def hears(item: Item, project: str, *, settings=None,
+          queue_owner: Callable[[], str | None] | None = None) -> str:
+    """Who hears of `item` once it is due, in words: the first of `names` not passed
+    over, else that nobody is there yet and where it reads due."""
+    for name, where in names(item, project, settings=settings, queue_owner=queue_owner):
+        if name not in item.passed:
+            return f"{name} ({FROM_WORDS[where]})"
+    return ("nobody yet: no owner, lead or queue owner is named, so it reads due in "
+            f"moxi rounds next and moxi rounds later list {project}")
+
+
+def due_for(name: str, *, settings=None, now_s: float | None = None,
+            queue_owner: Callable[[], str | None] | None = None) -> list[dict]:
+    """The due items `next` ends with for the round `name`: those of the round, and
+    those of its project with no round or with nobody to tell. Each is `{"project",
+    "id", "text", "round", "why", "reason", "hears", "line"}`. A project's log that
+    can't be read gives none. Raises only `UnfencedTest`."""
+    import time
+
+    now_s = time.time() if now_s is None else now_s
+    project = name.partition("/")[0]
+    try:
+        home, listing = read(project, settings=settings)
+    except UnfencedTest:
+        raise
+    except RoundsError:
+        return []
+    found = []
+    for item in listing.open():
+        if item.state != DUE_STATE:
+            continue
+        told = names(item, home.project, settings=settings, queue_owner=queue_owner)
+        nobody = all(one in item.passed for one, _ in told)
+        if item.round != name and not (item.round is None or nobody):
+            continue
+        said = hears(item, home.project, settings=settings, queue_owner=queue_owner)
+        found.append({"project": home.project, "id": item.id, "text": item.text,
+                      "round": item.round, "why": item.why, "reason": item.reason,
+                      "hears": said,
+                      "line": f"later: {home.project} {item.id} due "
+                              f"{age(age_s(item.due_at or item.at, now_s))}: "
+                              f"{item.reason or item.why}; {item.text}; tells {said}"})
+    return found
+
+
+def gather(target: str | None, *, ended: bool = False, settings=None
+           ) -> tuple[list[tuple[str, Item]], list[str]]:
+    """The items `later list` shows: of the project, or of one round of it, or of every
+    project; due ones first, then waiting ones, oldest first in each; with `ended` the
+    ended ones after them. With no target, only the projects the index names with an
+    open item are read, or every project when there is no index or `ended` asks for
+    those too. Also gives a line for each project that can't be read."""
+    from . import index
+
+    settings = own.load() if settings is None else settings
+    round_name = None
+    if target is None:
+        held = None if ended else index.holding(KIND)
+        if held is None:
+            homes, faults = folders.homes(settings)
+            projects = [one.project for one in homes]
+            unread = [f"{fault.reason}" for fault in faults]
+        else:
+            projects, unread = held, []
+    else:
+        project, _, slug = target.partition("/")
+        projects, unread = [project], []
+        round_name = target if slug else None
+    rows: list[tuple[str, Item]] = []
+    for project in projects:
+        try:
+            home, listing = read(project, settings=settings)
+        except UnfencedTest:
+            raise
+        except RoundsError as exc:
+            if target is not None:
+                raise
+            unread.append(f"{project}: {exc.reason}")
+            continue
+        for item in listing.items:
+            if round_name is not None and item.round != round_name:
+                continue
+            if item.state == ENDED_STATE and not ended:
+                continue
+            rows.append((home.project, item))
+    order = {DUE_STATE: 0, WAITING: 1, ENDED_STATE: 2}
+    rows.sort(key=lambda row: (order[row[1].state],
+                               row[1].due_at or row[1].waits_at or row[1].at))
+    return rows, unread
+
+
+# -- the writes --------------------------------------------------------------------------
+
+#: The command that lists a project's items.
+LIST_COMMAND = "moxi rounds later list {project}"
+_COMMIT = re.compile(r"[0-9a-f]{7,40}")
+_STAGE = re.compile(r"B[1-9][0-9]*")
+
+
+@dataclass(frozen=True)
+class Changed:
+    """What a write of the list wrote: the item as it reads after it, the `event`
+    written, the project, and each after-append callback that raised."""
+
+    item: Item
+    event: dict
+    project: str
+    failed: tuple = ()
+
+
+def _target(target: str, settings) -> tuple[folders.Home, str | None]:
+    """The project's home and the round of `target`, a project or `<project>/<slug>`.
+    A round must have a log that can be read. Raises `RoundsError` otherwise."""
+    if not isinstance(target, str) or not target.strip():
+        raise BadArgument("name the project or round the item is put off in",
+                          "give PROJECT, or ROUND as <project>/<slug>")
+    if "/" not in target:
+        return folders.home(target, settings), None
+    project, slug = folders.split(target)
+    home = folders.home(project, settings)
+    name = f"{home.project}/{slug}"
+    try:
+        needs.round_state(needs.log_of(name, settings=settings))
+    except NoLog:
+        raise NoRound(name) from None
+    return home, name
+
+
+def _waits(until: Sequence[str], round_name: str | None, *, settings, now_s,
+           again: str) -> tuple[str, ...]:
+    """The waits given, as an item keeps them, each read now. Raises `BadArgument` for
+    none, or one that can't be read, and `Refused` for one that isn't there, has come
+    or can never come."""
+    if not until:
+        raise BadArgument("an item says what it waits for",
+                          f"give it with --until: {reaching.FORMS}")
+    kept = tuple(dict.fromkeys(reaching.parse(one, round_name=round_name, now_s=now_s)
+                               for one in until))
+    unmet = [found for found in (_wait_unmet(one, settings=settings, now_s=now_s,
+                                             again=again) for one in kept) if found]
+    if unmet:
+        raise Refused(unmet)
+    return kept
+
+
+def _wait_unmet(wait: str, *, settings, now_s, again: str) -> Unmet | None:
+    reach = reaching.read(wait, settings=settings, now_s=now_s)
+    name = reaching.round_of(wait)
+    if reach.answer == reaching.WAITING:
+        return None
+    if reach.answer == reaching.UNREAD:
+        return Unmet(f"{reaching.said(wait)} can't be read: {reach.reason}",
+                     f"moxi rounds show {name}" if name else again)
+    if reaching.kind_of(wait) in (reaching.STAGE, reaching.INSTALLED) \
+            and reach.answer == reaching.NEVER:
+        stage = needs.split(wait.removeprefix(reaching.INSTALLED_PREFIX))[1]
+        try:
+            in_plan, said = reaching.stage_in_plan(name, stage, settings=settings)
+        except UnfencedTest:
+            raise
+        except RoundsError:
+            in_plan, said = True, ""
+        if not in_plan:
+            return Unmet(said, f"moxi rounds show {name}")
+    what = "has come" if reach.answer == reaching.COME else "can never come"
+    return Unmet(f"{reaching.said(wait)} {what}: {reach.reason}",
+                 f"do it now, or name another wait: {again}")
+
+
+def _named_stage(text: str) -> str | None:
+    """The stage `text` names, alone or with its round, or None for words."""
+    given = text.strip()
+    if _STAGE.fullmatch(given):
+        return given
+    if needs.is_need(given):
+        return given
+    return None
+
+
+def add(target: str, text: str, *, until: Sequence[str], by: str, owner: str | None = None,
+        record: str | None = None, settings=None, at: str | None = None,
+        now_s: float | None = None, machine: str | None = None,
+        wait_s: float = write.WAIT_S) -> Changed:
+    """Put an item on the list of the project of `target`: a project, or a round
+    `<project>/<slug>`, which becomes the item's round. `text` says in words what is put
+    off, `until` what it waits for (each as `reaching.parse` reads it), `owner` who hears
+    of it first, `record` where the user asked for the work. The item belongs to
+    `machine`, this one when left out.
+
+    Raises `BadArgument` for words that are only a stage, no words, no wait, a wait
+    code can't read, an owner's name or a record of no right shape; `Refused` for a wait
+    that isn't there, has come or can never come, and for the same words open in the
+    list from the same round (the refusal names that item)."""
+    import time
+
+    if not isinstance(text, str) or not text.strip():
+        raise BadArgument("an item says in words what is put off",
+                          "give the words: moxi rounds later add PROJECT|ROUND TEXT "
+                          "--until WAIT")
+    if _named_stage(text) is not None:
+        raise BadArgument(f"{text.strip()!r} names a stage, not the work put off",
+                          "say in words what is put off, and give the stage it waits for "
+                          f"with --until: moxi rounds later add {target} \"TEXT\" --until "
+                          f"{text.strip()}")
+    if owner is not None:
+        leads.check(owner, f"moxi rounds later add {target} TEXT --until WAIT --owner NAME")
+    if record is not None:
+        found = pointers.unmet(record, f"moxi rounds later add {target} TEXT --until WAIT "
+                                       "--record PTR",
+                               names="where the user asked for the work")
+        if found is not None:
+            raise BadArgument(found.reason, found.fix)
+    settings = own.load() if settings is None else settings
+    now_s = time.time() if now_s is None else now_s
+    home, round_name = _target(target, settings)
+    again = f"moxi rounds later add {target} \"{text.strip()}\" --until WAIT"
+    kept = _waits(until, round_name, settings=settings, now_s=now_s, again=again)
+    words = text.strip()
+    made: list[str] = []
+
+    def not_twice(view):
+        for one in fold(view.project_events).open():
+            if one.text == words and one.round == round_name:
+                return Unmet(f"{one.id} of {home.project} puts off the same already, from "
+                             f"{round_name or 'no round'}: {line(one, now_s)}",
+                             f"set what it waits for again: moxi rounds later wait "
+                             f"{home.project} {one.id} --until WAIT")
+        return None
+
+    def entry(view, result):
+        made.append(fold(view.project_events).next_id())
+        fields = {"id": made[-1], "text": words, "until": list(kept),
+                  "machine": machine or places.host()}
+        if round_name is not None:
+            fields["round"] = round_name
+        if owner is not None:
+            fields["owner"] = owner
+        if record is not None:
+            fields["record"] = record
+        return write.Entry(ADDED, fields, log=write.PROJECT)
+
+    written = write.record(write.Where(home.project, home.rounds_dir), by=by,
+                           gates=[not_twice], event=entry, wait_s=wait_s, at=at)
+    return _changed(home, made[-1], written)
+
+
+def _changed(home: folders.Home, item_id: str, written) -> Changed:
+    listing = fold(written.project_events)
+    return Changed(item=listing.find(item_id), event=written.events[-1],
+                   project=home.project, failed=written.failed)
+
+
+def _open_item(home: folders.Home, item_id: str, view) -> tuple[Item | None, Unmet | None]:
+    """The item `item_id` as the lock found it, or why a write on it is refused: it is
+    not on the list, or it ended."""
+    found = fold(view.project_events).find(item_id)
+    listed = LIST_COMMAND.format(project=home.project)
+    if found is None:
+        return None, Unmet(f"the list of {home.project} holds no item {item_id}", listed)
+    if found.state == ENDED_STATE and found.ended is not None:
+        from moxi import times
+
+        return found, Unmet(f"{item_id} of {home.project} ended: {found.ended.how} by "
+                            f"{found.ended.by} at {times.moment(found.ended.at)}"
+                            + (f" ({found.ended.record or found.ended.reason})"
+                               if found.ended.record or found.ended.reason else ""),
+                            f"{listed} --ended")
+    return found, None
+
+
+def _project_and_id(target: str, item_id: str, settings) -> folders.Home:
+    if not is_id(item_id):
+        raise BadArgument(f"{item_id!r} is not an item's id", "give it as D<n>, as "
+                          "moxi rounds later list shows it")
+    if not isinstance(target, str) or not target.strip():
+        raise BadArgument("name the item's project", "give PROJECT")
+    return folders.home(target.partition("/")[0], settings)
+
+
+def _one(home: folders.Home, item_id: str, *, by: str, at: str | None, wait_s: float,
+         gate: Callable, entry: Callable) -> Changed:
+    held: list[Item] = []
+
+    def found(view):
+        item, unmet = _open_item(home, item_id, view)
+        if unmet is not None:
+            return unmet
+        held.append(item)
+        return gate(item)
+
+    written = write.record(write.Where(home.project, home.rounds_dir), by=by,
+                           gates=[found], event=lambda view, result: entry(held[-1]),
+                           wait_s=wait_s, at=at)
+    return _changed(home, item_id, written)
+
+
+def wait(target: str, item_id: str, *, until: Sequence[str], by: str, settings=None,
+         at: str | None = None, now_s: float | None = None, machine: str | None = None,
+         wait_s: float = write.WAIT_S) -> Changed:
+    """Set what the item `item_id` of the project `target` waits for again: it waits
+    anew, its messages count from here, and it belongs to `machine`, this one when left
+    out. A stage named alone is of the item's round. Raises as `add` does for the waits,
+    and `Refused` for an item not on the list or ended."""
+    import time
+
+    settings = own.load() if settings is None else settings
+    now_s = time.time() if now_s is None else now_s
+    home = _project_and_id(target, item_id, settings)
+    _, listing = read(home.project, settings=settings)
+    known = listing.find(item_id)
+    again = f"moxi rounds later wait {home.project} {item_id} --until WAIT"
+    kept = _waits(until, known.round if known else None, settings=settings, now_s=now_s,
+                  again=again)
+    return _one(home, item_id, by=by, at=at, wait_s=wait_s, gate=lambda item: None,
+                entry=lambda item: write.Entry(WAITS, {
+                    "id": item_id, "until": list(kept),
+                    "machine": machine or places.host()}, log=write.PROJECT))
+
+
+def _record_unmet(record: str, *, settings, again: str) -> Unmet | None:
+    """Why `record` can't show that an item is done: it is no pointer, commit or stage
+    of a round, or the stage is in no plan."""
+    if pointers.shape(record) is not None or _COMMIT.fullmatch(record):
+        return None
+    if needs.is_need(record):
+        name, stage = needs.split(record)
+        try:
+            in_plan, said = reaching.stage_in_plan(name, stage, settings=settings)
+        except UnfencedTest:
+            raise
+        except RoundsError as exc:
+            return Unmet(f"{record}: {exc.reason}", f"moxi rounds show {name}")
+        return None if in_plan else Unmet(said, f"moxi rounds show {name}")
+    return Unmet(f"{record!r} shows nothing: give a pointer ({pointers.SHAPES}), a commit, "
+                 "or the stage the work became, <project>/<slug>:B<n>", again)
+
+
+def done(target: str, item_id: str, *, record: str, by: str, settings=None,
+         at: str | None = None, wait_s: float = write.WAIT_S) -> Changed:
+    """End the item `item_id` of the project `target` as done, with `record`: a pointer,
+    a commit, or the stage the work became, which must be in its round's plan. Raises
+    `BadArgument` for no record, and `Refused` for one that shows nothing, and for an
+    item not on the list or ended."""
+    settings = own.load() if settings is None else settings
+    home = _project_and_id(target, item_id, settings)
+    again = f"moxi rounds later done {home.project} {item_id} --record PTR"
+    if not isinstance(record, str) or not record.strip():
+        raise BadArgument("an item is done with what shows it", again)
+    return _one(home, item_id, by=by, at=at, wait_s=wait_s,
+                gate=lambda item: _record_unmet(record, settings=settings, again=again),
+                entry=lambda item: write.Entry(ENDED, {"id": item_id, "how": DONE,
+                                                       "record": record},
+                                               log=write.PROJECT))
+
+
+def remove(target: str, item_id: str, *, reason: str, by: str, record: str | None = None,
+           settings=None, at: str | None = None, wait_s: float = write.WAIT_S) -> Changed:
+    """Take the item `item_id` of the project `target` off the list, with the reason.
+    One the user asked for is removed only with `record`, a pointer to where they said
+    so. Raises `BadArgument` for no reason or a record of no right shape, and `Refused`
+    for an item the user asked for with no record, and one not on the list or ended."""
+    settings = own.load() if settings is None else settings
+    home = _project_and_id(target, item_id, settings)
+    again = f"moxi rounds later remove {home.project} {item_id} --reason TEXT"
+    if not isinstance(reason, str) or not reason.strip():
+        raise BadArgument("an item is removed with the reason", again)
+    if record is not None:
+        found = pointers.unmet(record, f"{again} --record PTR")
+        if found is not None:
+            raise BadArgument(found.reason, found.fix)
+
+    def asked(item: Item) -> Unmet | None:
+        if item.record is None or record is not None:
+            return None
+        return Unmet(f"{item_id} was asked for by the user ({item.record}), and is removed "
+                     "only with a pointer to where they said it can go",
+                     f"{again} --record PTR")
+
+    fields = {"id": item_id, "how": REMOVED, "reason": reason}
+    if record is not None:
+        fields["record"] = record
+    return _one(home, item_id, by=by, at=at, wait_s=wait_s, gate=asked,
+                entry=lambda item: write.Entry(ENDED, fields, log=write.PROJECT))
+
+
+def installs_seen(project: str, *, prefix: str | None = None) -> bool:
+    """Whether a landing of `project` can leave an install step here: this environment
+    (`prefix`, this process's when left out) has a source record naming the project's
+    checkout. When not, `installed:` means no more than finished. Raises only
+    `UnfencedTest`."""
+    from pathlib import Path
+
+    from moxi import source
+
+    try:
+        _key, root = folders.root(project)
+        found = source.read(prefix)
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 -- what can't be read shows no install step
+        return False
+    if not isinstance(found, Mapping):
+        return False
+    for one in found.get("sources") or ():
+        if not isinstance(one, Mapping):
+            continue
+        for path in (one.get("repo"), one.get("root")):
+            try:
+                if path and Path(path).resolve() == Path(root).resolve():
+                    return True
+            except (OSError, TypeError, ValueError):
+                continue
+    return False
+
+
 __all__ = ["ADDED", "UNREAD", "DUE", "TAKEN", "TELLING", "TOLD", "WAITS", "ENDED", "TYPES",
            "ID", "WAITING", "DUE_STATE", "ENDED_STATE", "DONE", "REMOVED", "STARTED", "ENDS",
            "COME", "NEVER", "UNREAD_WHY", "TOLD_DUE", "DROPPED_PREFIX", "CLOSED", "KIND",
-           "Telling", "Ended", "Item", "Listing",
-           "body", "fold", "is_id", "items", "listing_of"]
+           "OWNER", "ROUND_LEAD", "PROJECT_LEAD", "QUEUE_OWNER", "FROM_WORDS", "LIST_COMMAND",
+           "Telling", "Ended", "Item", "Listing", "Changed",
+           "add", "age", "age_s", "body", "data", "done", "due_for", "fold", "gather", "hears", "installs_seen",
+           "is_id", "items", "line", "listing_of", "names", "read", "remove", "wait",
+           "waits_said"]
