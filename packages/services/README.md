@@ -504,7 +504,10 @@ first while one fails, and its `Services` link opens this page filtered to the p
   while its state changes; once closed, it moves to `Needs attention` if it needs
   attention. Each row says in plain words what it is doing: since when it runs, when a
   timer last ran, that its runs spend usage. Open a row to see its state, command, unit,
-  folder, schedule, health check, last runs and the supervisor's own words. With no row
+  folder, schedule, health check, last runs and the supervisor's own words. A Moxi row's
+  `Switch` line leads with the plain words its setting carries as its `label` in the
+  module's settings (`Alert on failing checks: off`), its key dim after it; a setting
+  with no label, and the phone, show the key alone. With no row
   of your own the page draws an empty state under `Yours` saying what a service is and
   offering `Add a service`; when the page server isn't answering or the store or
   supervisor can't be read, it draws a failure notice over the last rows (dim and with no
@@ -536,10 +539,21 @@ first while one fails, and its `Services` link opens this page filtered to the p
   or restarting slots' server ends every session, open slot and job in its slots. Before
   either, the page server reads through slots' API what is in use there. With nothing in
   use the act goes ahead; with something in use, the page asks in the warning colour,
-  naming what ends, and the act goes ahead only when you were shown at least that much:
+  naming what ends (each session as slots labels it, `planner in slot 4`, or `slot 4`),
+  and the act goes ahead only when you were shown at least that much:
   when more is in use by then, it is refused and the page asks again with the new count.
   When the slots can't be read, no count is given: the act may end sessions in them, so
-  it goes ahead only after you confirm that. The row is known by its id,
+  it goes ahead only after you confirm that. At the desk, with launcher installed, the
+  warning also reads launcher's running launches beside what slots says, and a session
+  takes the name of the one launch running in its slot (two in one slot name neither).
+  With turns installed too, it reads turns' sessions and, where turns' facts of that
+  launch's session can be trusted, says `fix the tests in slot 4, working` (with `, 1
+  subagent busy` or `, 2 subagents busy` while launcher says so) or `fix the tests in
+  slot 4, last active 18:52`, from launcher's time of the session's latest message;
+  without turns' word it gives the name alone. Each of these reads waits 1.5 s at most:
+  one that fails or is late names nothing and never holds the warning back, and none of
+  them changes what is counted, what the press sends or what the guard refuses, which
+  come from slots alone. The phone reads neither. The row is known by its id,
   `slots/server`: no other module says what stopping its daemon ends, so no other row is
   guarded this way. `moxi services stop slots/server` and `restart slots/server` read the
   same and judge by the same rule. With nothing in use they go ahead. Otherwise they say

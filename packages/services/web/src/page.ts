@@ -44,7 +44,11 @@
 //   a written row again), a run of a row whose runs launch a session, and a Stop or Restart
 //   of slots' server while its slots hold something or can't be read, read from `/api/ends`
 //   on the press and sent with what it showed; the server's guard refuses one whose count
-//   has grown, and the page reads the slots again and asks anew. ui's shell offers no Stop
+//   has grown, and the page reads the slots again and asks anew. Beside `/api/ends`, with
+//   launcher installed, its warning reads launcher's running launches and, with turns
+//   installed too, turns' sessions, each for a short time at most, to name each session
+//   and say whether it is working (`slots-model.ts`); the count and what is sent are
+//   `/api/ends`' alone. ui's shell offers no Stop
 //   (its opened row gives the command), and after its Restart the page reloads once the
 //   shell answers again.
 // - The phone, where the shell runs its acts, offers the desk's row acts but Remove, each
@@ -100,6 +104,7 @@ import { outcomeSaid, statusLost, statusSaid } from "./views.ts";
 import type { Said } from "./views.ts";
 import { PANEL_WIDTH_PX } from "./panel.ts";
 import { keepPresses } from "./press.ts";
+import { NAMES_WAIT_MS, parseInSlots, parseTurns, RUNNING_PATH, SESSIONS_PATH, slotNames } from "./slots-model.ts";
 import { addRefused } from "./panel-model.ts";
 import type { addBody, Way } from "./panel-model.ts";
 
@@ -682,6 +687,10 @@ export class ServicesPage extends LitElement {
     this.#ended = null;
     this.requestUpdate();
     let ends: Ends | null = null;
+    // Who is in the slots, read beside `/api/ends` and never waited for past its own
+    // limit; it names sessions and changes nothing else.
+    const names = this.#phone ? null : this.#slotNames();
+    let named: ReadonlyMap<number, string> | null = null;
     try {
       const answer = await api("services", `api/ends?id=${encodeURIComponent(row.id)}`);
       ends = answer.status === 200 ? parseEnds(answer.data) : null;
@@ -691,14 +700,34 @@ export class ServicesPage extends LitElement {
         return;
       }
       this.#ends = { id: row.id, ends };
+      named = names === null ? null : await names;
     } finally {
       this.#sending = false;
       this.requestUpdate();
     }
-    const confirm = slotsConfirm(a, ends, this.#phone);
+    const confirm = slotsConfirm(a, ends, this.#phone, named);
     if (confirm !== null) this.#ask(row, a, confirm);
     else if (refused !== null) this.#told = { where: row.id, said: { tone: "error", lines: [refused] } };
     else await this.#send(row, a, {});
+  }
+
+  /** The words for each slot a running launch holds, for the slots server's warning at
+   * the desk (`slots-model.ts`): launcher's `/api/running`, with launcher installed, and
+   * turns' `/api/sessions`, with turns installed too, each waited for `NAMES_WAIT_MS` at
+   * most. Never rejects; a read that failed or came late names nothing. */
+  async #slotNames(): Promise<ReadonlyMap<number, string>> {
+    if (!installed("launcher")) return new Map();
+    const within = <V>(read: Promise<V | null>): Promise<V | null> => Promise.race([
+      read.catch(() => null),
+      new Promise<null>((done) => setTimeout(() => done(null), NAMES_WAIT_MS)),
+    ]);
+    const running = within(api("launcher", RUNNING_PATH)
+      .then((answer) => (answer.status === 200 ? parseInSlots(answer.data) : null)));
+    const sessions = installed("turns")
+      ? within(api("turns", SESSIONS_PATH).then((answer) => (answer.status === 200 ? parseTurns(answer.data) : null)))
+      : Promise.resolve(null);
+    const [inSlots, turns] = await Promise.all([running, sessions]);
+    return slotNames(inSlots, turns, this.#when());
   }
 
   /** Sends the act `a` as a plain `/api/act` with a new job key and what its confirm

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The warning before a Stop or Restart of slots' server names each session at the desk
+  from launcher's running launches, with launcher installed: the one launch running in
+  the session's slot gives its name, and with turns installed too, turns' sessions say
+  whether it is working now (with launcher's busy subagents) or when it was last active.
+  Both are read beside `/api/ends` for 1.5 s at most; a read that fails or is late names
+  nothing, and the count, what is sent and the guard stay slots' own. The phone reads
+  neither.
+- `/api/row` gives `switch_label`, the `label` the row's switch's setting carries (null
+  without one, and on the phone, `redact`), and an opened Moxi row's `Switch` line leads
+  with it, the key dim after it.
 - Put it back marks only whole lines or settings in the approved block, and its answer
   shows the loaded settings that remain when outside files are left in place. The watch
   groups changed file lines outside the loaded definition into one notice per pass and
