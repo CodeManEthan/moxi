@@ -12,6 +12,10 @@ name. A headless launch (`--headless`) keeps `pi` running: its adapter hands the
 brief to the session once as its first turn and ends the session by its exit
 rule, so later mail still reaches it. Everything after `--` reaches `pi`
 unchanged, apart from turns' additions, which go before it.
+
+It writes no layer one, and comms' listener gives a Pi session none, so its agent says
+that the session goes without comms' start text (`context.gets_start_text`), and its mail
+says which messages are information.
 """
 
 from __future__ import annotations
@@ -30,8 +34,8 @@ from . import headless as headless_mod
 from . import hosted_wrapper
 from .pi_adapter import PiAdapter, PiAgent
 from .session import (MINTED_AT_LAUNCH, Session, add_steering_flags, additions_for,
-                      directors_line, lead_for, split_passthrough, stamp_tools,
-                      steering_line, tools_endpoint, tools_off)
+                      directors_line, harness_steers, lead_for, split_passthrough,
+                      stamp_tools, steering_line, tools_endpoint, tools_off)
 from .word import FAILED, teller
 
 PROG = "moxi-comms-pi"
@@ -204,8 +208,10 @@ def main(argv=None, prog: str = PROG) -> int:
                           opted_out=args.no_policy_directors)
     if said:
         print(f"  directors  {said}")
-    steering = steering_line("pi", session.steered_by, session.directors,
-                             session.policy_directors, lead=session.lead)
+    steering = (steering_line(session.steered_by, session.directors,
+                              session.policy_directors, lead=session.lead,
+                              steers=harness_steers("pi"))
+                if session.steered_by else None)
     if steering:
         print(f"  steered by {steering}")
     print(f"  claim      {session.claim_socket}")
@@ -221,11 +227,16 @@ def main(argv=None, prog: str = PROG) -> int:
         return 2
     sys.stdout.flush()
     sys.stderr.flush()
+    from ..context import gets_start_text, leaves_start_text_out
+
+    # This wrapper writes no layer one.
+    taught = gets_start_text(off=leaves_start_text_out(env), harness=session.harness,
+                             writes_layer_one=False)
     agent = PiAgent(qualified=own_name, name=args.name, scope=session.scope,
                     cwd=os.getcwd(), directors=list(full),
                     policy_directors=list(policy), steered_by=session.steered_by,
                     lead=session.lead, session_id=session_id,
-                    resume=resume_of(passthrough),
+                    resume=resume_of(passthrough), without_start_text=not taught,
                     env=dict(env))
     return hosted_wrapper.launch(
         session, binary, cmd, env,

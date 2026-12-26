@@ -19,6 +19,8 @@ thread parameters `launch_options()` gives.
     network_access = true              # see below
     directors      = ["main"]          # THIS agent's declared directors (authority)
     takes_policy_directors = true      # false: none of the box's [policy] directors
+    # steered_by   = "director"        # who may steer a running turn: anyone, director
+    #                                  # or nobody; absent, every sender
     # thread_file  = ".../codex/planner@proj-a.json"   # default: STATE/comms/codex/<q>.json
     # model        = "<model id>"
 
@@ -26,8 +28,9 @@ The roster lives by the config file's refusal rule (`config.refuse_secrets`): a
 token-shaped key is a hard stop. A roster is exactly where a credential would go if
 nobody stopped it.
 
-`[codex.defaults]` holds any row key but the one that names one identity's own things
-(`thread_file`). A row that names `sandbox`, `permissions` or
+`[codex.defaults]` holds the sandbox mode alone: `thread_file` names one identity's own
+things, and `directors`, `takes_policy_directors` and `steered_by` are one agent's own
+grant. A row that names `sandbox`, `permissions` or
 `profile` takes none of the three from the defaults: they are one choice, and the
 schema refuses `sandbox` beside `permissions`.
 
@@ -39,6 +42,14 @@ identity). Names are qualified once at load, one spelling per identity, and a ma
 key here. A launch's `load` adds the box's `[policy] directors` after them
 (`roster_rows.take_policy`), from the box's own comms config even when `--config` names
 another file, unless the row says `takes_policy_directors = false`.
+
+`steered_by` says whose message, sent with `--interrupt`, goes into the agent's running
+turn (`directors.may_steer`): `anyone`, `director` or `nobody`, as `--steered-by` says it
+on the `--name` form; any other value is refused. A row without it is steered by every
+sender. The row's `directors` lead it; a row with `steered_by` and no director of its own
+is led by the agent in whose session the roster launch was typed, which the launch asks
+for that one row (`roster_rows.row_lead`). Like `directors`, it is one agent's own grant,
+so `[codex.defaults]` refuses it.
 
 **Network access.** A row that names `network_access` gets it. A row that doesn't leaves
 it to the launch, which decides from one fact, whether it carries comms' tools (the
@@ -73,12 +84,12 @@ SANDBOX_MODES = ("read-only", "workspace-write", "danger-full-access")
 
 _ENTRY_KEYS = {"cwd", "thread_file", "sandbox", "permissions",
                "profile", "writable_roots", "network_access", "model", "directors",
-               "takes_policy_directors"}
+               "takes_policy_directors", "steered_by"}
 #: Keys that name one identity's own things, so `[codex.defaults]` may not hold them.
 _OWN_KEYS = {"thread_file"}
 #: What `[codex.defaults]` may hold: the sandbox mode alone. Every other key is set on
-#: each row, `directors` and `takes_policy_directors` above all, since each is one
-#: recipient's authority grant.
+#: each row, `directors`, `takes_policy_directors` and `steered_by` above all, since
+#: each is one recipient's authority grant.
 _DEFAULT_KEYS = {"sandbox"}
 #: One choice: a row naming any of them takes none of them from the defaults.
 _CONTAINMENT_KEYS = {"sandbox", "permissions", "profile"}
@@ -105,10 +116,14 @@ class CodexAgent:
     policy_directors: list = field(default_factory=list)
     #: The row's `takes_policy_directors`: false opts it out of the policy directors.
     takes_policy_directors: bool = True
-    #: Who may steer this agent (`directors.STEERED_BY`), None for a launch with no
-    #: setting, and the launch's lead, qualified.
+    #: Who may steer this agent (`directors.STEERED_BY`), the row's `steered_by` or the
+    #: `--name` launch's, None for no setting; and the launch's lead, qualified, which a
+    #: roster launch asks for its one row (`roster_rows.row_lead`).
     steered_by: str | None = None
     lead: str | None = None
+    #: Whether the session never got comms' start text (`context.gets_start_text`): its
+    #: delivered mail then says which messages are information (`delivered.INFO_LINE`).
+    without_start_text: bool = False
 
     # ---------------------------------------------------------------- app-server
     def env(self, base=None) -> dict:
@@ -311,6 +326,7 @@ def _entry(path, qualified: str, section, *, check: bool = False) -> CodexAgent:
         model=section.get("model"),
         directors=declared,
         takes_policy_directors=roster_rows.parse_takes_policy(where, section),
+        steered_by=roster_rows.parse_steered_by(where, section),
     )
     # A row with the network off is honored, and its launch says what that costs when
     # the launch carries no comms tools (`codex_wrapper.reach_note`): the roster can't

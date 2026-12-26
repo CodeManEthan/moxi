@@ -71,7 +71,7 @@ from typing import Protocol, runtime_checkable
 from ._fence import Fence, Ran
 from ._types import (
     Acted, Applied, ArmedTimers, Definition, Difference, PathSource, Program, PutBack,
-    SearchPath, UnitChange, UnitState, Wrapped, Written)
+    SearchPath, TimerSchedule, UnitChange, UnitState, Wrapped, Written)
 
 # The paths `backend()` reads. Tests point them into their tmp.
 _SYSTEMD_INIT = "/run/systemd/system"
@@ -696,6 +696,12 @@ class Backend(Protocol):
         systemd what the manager has loaded, with a pending reload kept and a wrap's
         gate left out; on launchd the plist; on Task Scheduler the task's XML. A unit it
         can't read gives a `Definition` with `problem` set, never an error."""
+        ...
+
+    def schedule(self, ref: str, fence: Fence) -> TimerSchedule:
+        """When the timer `ref` runs, from the same read `definition` makes, with what is
+        switched off left out (`moxi.units.schedule`). A unit it can't read gives a
+        `TimerSchedule` with `problem` set, never an error."""
         ...
 
     def armed_timers(self, fence: Fence) -> ArmedTimers:

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A section announced while Home fills in joins the same wait. Once Home is filled, a new
+  section takes its place when it reports, fails, or reaches the one-second limit.
+- Home's desk shows its sections from the top down as they fill in, each once those above it
+  have reported, or after a second, so a late answer no longer pushes a row away from under
+  the pointer; and a press counts though the page moved its link or button before the release.
 - `/m/ui/client.js` defines `<moxi-ui-toggle>`, an on/off switch: the element is the
   switch, with its state, its name from `label` and one tab stop; `disabled` and
   `tone="danger"` as the Settings page drew them; a click, or Space or Enter once a press,
@@ -18,6 +23,9 @@
   with `pin_kind`. `/m/ui/client.js` gains `pins`, `pin` and `unpin`, and defines
   `<moxi-ui-pin>`, the control a page puts in its rows. No shipped module announces a
   kind and no shipped page places the control, so every page looks as it did.
+- The clipped-text check accounts for vertical scrolling inside a clipped container.
+- Side panel blocks load when you open Home and disconnect when you leave it.
+- Home's side panels stay off other modules' pages, giving those pages their full width.
 - On Home's desk layout the column narrows to the room beside a main piece's side panel, so
   the panel covers none of it, and on the phone a `log` section's component is a row.
 - Home reads up to 12 figures from a row's report, up from 6, so a tools section's job

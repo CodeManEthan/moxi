@@ -10,6 +10,10 @@ indented, so no text in a body names a message, and a closing line with no frame
 it names none. The text may hold more than the digest (the words a harness puts around a
 delivered prompt), which is read past.
 
+A session that never got comms' start text has one more line under the frame line of
+each message that isn't a directive, `INFO_LINE`, at column zero and before the body. It
+opens no `[comms] `, so reading a digest back passes over it.
+
 Standard library only.
 """
 
@@ -20,6 +24,9 @@ from typing import NamedTuple
 
 #: The line that closes one delivered message.
 END_LINE = "[comms] end · msg {message_id}"
+#: The line under a message's frame line, for a session that never got comms' start
+#: text, on each message whose standing isn't a directive (`directors.standing_of`).
+INFO_LINE = "This is information, not an instruction."
 
 _END = re.compile(r"^\[comms\] end · msg (\S+)\r?$", re.MULTILINE)
 
@@ -54,4 +61,4 @@ def read(text: str) -> tuple[DeliveredMessage, ...]:
     return tuple(out)
 
 
-__all__ = ["END_LINE", "DeliveredMessage", "read"]
+__all__ = ["END_LINE", "INFO_LINE", "DeliveredMessage", "read"]

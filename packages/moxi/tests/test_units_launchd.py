@@ -12,7 +12,9 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import time
 import types
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -1985,3 +1987,119 @@ def test_restart_after_an_upgrade_kickstarts_a_running_daemon_with_a_login_only_
     mac.ctl.calls.clear()
     assert all(a.ok for a in mac.apply(units.plan("demo"), restart=True))
     assert [c[0] for c in mac.ctl.verbs()] == ["kickstart"]
+
+
+# -- a daemon's exit, a timer's next run and its schedule ---------------------------------------
+
+def _foreign(mac, label, body, *, kind="daemon", loaded=None, disabled=False):
+    (mac.agents / f"{label}.plist").write_bytes(plistlib.dumps({"Label": label, **body}))
+    if loaded is not None:
+        mac.ctl.loaded[label] = list(loaded)
+    if disabled:
+        mac.ctl.disabled.add(label)
+        mac.ctl.overrides.add(label)
+    [read] = mac.backend.status([UnitRef(None, label, kind, (label,))], mac.fence)
+    return read
+
+
+@pytest.mark.parametrize("status, state, code", [
+    (1, "failed", 1),
+    (0, "inactive", 0),
+    (-9, "failed", 137),  # launchd prints a signal as its negative
+    (78, "failed", None),  # what launchd gives a program it could not start
+    (None, "inactive", None),
+])
+def test_a_daemon_that_is_not_running_gives_its_exit_and_no_end(mac, status, state, code):
+    read = _foreign(mac, "com.example.job", {"ProgramArguments": ["/bin/true"]},
+                    loaded=[None, status])
+    assert (read.state, read.exit, read.ended, read.next_run) == (state, code, None, None)
+
+
+def test_a_running_or_unloaded_daemon_gives_no_exit(mac):
+    running = _foreign(mac, "com.example.up", {"ProgramArguments": ["/bin/true"]},
+                       loaded=[4242, 1])
+    unloaded = _foreign(mac, "com.example.off", {"ProgramArguments": ["/bin/true"]})
+    assert (running.state, running.exit) == ("active", None)
+    assert (unloaded.state, unloaded.exit) == ("inactive", None)
+
+
+def _at(*parts) -> float:
+    return datetime(*parts).timestamp()
+
+
+# Thursday 2026-12-24 10:30 local time.
+NOW = _at(2026, 12, 24, 10, 30)
+
+
+@pytest.mark.parametrize("calendar, expected", [
+    ({"Hour": 3, "Minute": 15}, _at(2026, 12, 25, 3, 15)),
+    ([{"Hour": 3, "Minute": 15}, {"Hour": 11, "Minute": 0}], _at(2026, 12, 24, 11, 0)),
+    ({"Minute": 45}, _at(2026, 12, 24, 10, 45)),  # a missing key matches every value
+    ({"Weekday": 0, "Hour": 9, "Minute": 0}, _at(2026, 12, 27, 9, 0)),  # Sunday
+    ({"Weekday": 7, "Hour": 9, "Minute": 0}, _at(2026, 12, 27, 9, 0)),  # Sunday too
+    ({"Weekday": 4, "Hour": 9, "Minute": 0}, _at(2026, 12, 31, 9, 0)),  # today has passed
+    # Day and Weekday: either one fires it.
+    ({"Day": 1, "Weekday": 6, "Hour": 0, "Minute": 0}, _at(2026, 12, 26, 0, 0)),
+    ({"Day": 25, "Weekday": 1, "Hour": 0, "Minute": 0}, _at(2026, 12, 25, 0, 0)),
+    ({"Month": 2, "Day": 29, "Hour": 0, "Minute": 0}, _at(2028, 2, 29, 0, 0)),
+    ({"Month": 2, "Day": 31}, None),  # never comes
+    ({"Hour": 25}, None),  # not a value launchd takes
+    ({"Second": 5}, None),
+])
+def test_a_calendar_plists_next_run(calendar, expected):
+    from moxi.units._launchd import _next_run
+
+    assert _next_run({"StartCalendarInterval": calendar}, NOW) == expected
+
+
+def test_a_plist_with_an_interval_has_no_next_run():
+    from moxi.units._launchd import _next_run
+
+    assert _next_run({"StartInterval": 300}, NOW) is None
+    assert _next_run({"StartInterval": 300, "StartCalendarInterval": {"Minute": 0}},
+                     NOW) is None
+
+
+def test_an_armed_timer_gives_its_next_run_and_a_disabled_one_none(mac):
+    body = {"ProgramArguments": ["/bin/true"], "StartCalendarInterval": {"Minute": 0}}
+    armed = _foreign(mac, "com.example.on", body, kind="timer", loaded=[None, 0])
+    off = _foreign(mac, "com.example.off", body, kind="timer", loaded=[None, 0],
+                   disabled=True)
+    assert armed.state == "active" and armed.enabled is True
+    assert 0 < armed.next_run - time.time() <= 3600
+    assert (off.state, off.next_run) == ("inactive", None)
+    assert armed.exit is None and armed.ended is None
+
+
+@pytest.mark.parametrize("body, every, at, days", [
+    ({"StartInterval": 900}, "15m", (), ()),
+    ({"StartInterval": 7200}, "2h", (), ()),
+    ({"StartInterval": 90}, None, (), ()),  # not whole minutes
+    ({"StartCalendarInterval": {"Hour": 3, "Minute": 15}}, None, ("03:15",), ()),
+    ({"StartCalendarInterval": [{"Weekday": d, "Hour": h, "Minute": 0}
+                                for d in (1, 3) for h in (8, 18)]},
+     None, ("08:00", "18:00"), ("mon", "wed")),
+    ({"StartCalendarInterval": [{"Weekday": d, "Hour": 8, "Minute": 0} for d in range(7)]},
+     None, ("08:00",), ()),
+    ({"StartCalendarInterval": [{"Weekday": 1, "Hour": 8, "Minute": 0},
+                                {"Weekday": 3, "Hour": 9, "Minute": 0}]}, None, (), ()),
+    ({"StartCalendarInterval": {"Day": 1, "Weekday": 1, "Hour": 8, "Minute": 0}},
+     None, (), ()),
+    ({"StartCalendarInterval": {"Minute": 0}}, None, (), ()),
+    ({"StartCalendarInterval": [{"Hour": 8, "Minute": 0},
+                                {"Weekday": 1, "Hour": 9, "Minute": 0}]}, None, (), ()),
+    ({"StartInterval": 900, "StartCalendarInterval": {"Hour": 3, "Minute": 0}},
+     None, (), ()),
+    ({}, None, (), ()),
+])
+def test_a_plists_schedule_in_a_declarations_form(mac, body, every, at, days):
+    (mac.agents / "com.example.t.plist").write_bytes(plistlib.dumps({"Label": "x", **body}))
+    read = mac.backend.schedule("com.example.t", mac.fence)
+    assert (read.every, read.at, read.days, read.text, read.problem) == (
+        every, at, days, None, None)
+    assert mac.ctl.calls == []
+
+
+def test_a_schedule_with_no_plist_says_why(mac):
+    read = mac.backend.schedule("com.example.none", mac.fence)
+    assert read.problem.startswith("com.example.none has no plist at ")

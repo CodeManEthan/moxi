@@ -688,23 +688,32 @@ def lead_for(steered_by: str | None, lead: str | None, directors=(),
     return session_names.caller_identity()
 
 
-def steering_line(harness: str, steered_by, directors, policy=(), *,
-                  lead: str | None = None, headless: bool = False) -> str | None:
+def harness_steers(harness: str) -> bool | None:
+    """Whether turns' adapter for `harness` takes a message in the middle of its turn
+    (`steer` among its capabilities), or None where this turns can't say."""
+    import moxi_turns
+
+    capabilities = getattr(moxi_turns, "adapter_capabilities", None)
+    if capabilities is None:
+        return None
+    return "steer" in capabilities(harness)
+
+
+def steering_line(steered_by, directors, policy=(), *, lead: str | None = None,
+                  steers: bool | None = None, headless: bool = False) -> str | None:
     """A launch print's line on who may steer the session (`directors.describe_steering`),
-    None when the launch doesn't say. It adds what `harness` makes of such a message:
-    that it takes none mid-turn, where turns' adapter for it declares no `steer` (a turns
-    that can't say adds nothing), or, for a `headless` Claude Code run, that `claude -p`
-    acts on it only once its turn is done."""
+    None when the launch doesn't say. It adds what the session makes of such a message,
+    by the caller's answer `steers`: that it takes none mid-turn where `steers` is False
+    (None, a turns that can't say, adds nothing), or, for a `headless` Claude Code run,
+    that `claude -p` acts on it only once its turn is done. Each wrapper asks its own
+    host: `harness_steers` for a harness's own adapter."""
     if not steered_by:
         return None
     from ..directory import provisioned
 
     said = directors_mod.describe_steering(steered_by, directors, policy,
                                            provisioned(policy), lead=lead)
-    import moxi_turns
-
-    capabilities = getattr(moxi_turns, "adapter_capabilities", None)
-    if capabilities is not None and "steer" not in capabilities(harness):
+    if steers is False:
         return f"{said}; takes no message mid-turn"
     return f"{said}; read at the next turn" if headless else said
 
@@ -920,9 +929,10 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
                           opted_out=args.no_policy_directors)
     if said:
         print(f"  directors  {said}")
-    steering = steering_line("claude", session.steered_by, session.directors,
-                             session.policy_directors, lead=session.lead,
-                             headless=session.headless)
+    steering = (steering_line(session.steered_by, session.directors,
+                              session.policy_directors, lead=session.lead,
+                              steers=harness_steers("claude"), headless=session.headless)
+                if session.steered_by else None)
     if steering:
         print(f"  steered by {steering}")
     print(f"  claim      {session.claim_socket}")

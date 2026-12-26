@@ -1939,7 +1939,10 @@ launch's name, else its comms name, else its folder and start time), `identity`,
 the launch set none). With `live_only=False` it keeps the launches whose process has
 ended, with `live` false. It reads the launch log and the process table and nothing else:
 it asks no other module, starts no process, and writes nothing but an older log's schema
-update. With no launch log it gives none; a log held past `timeout_s` (1 second) raises
+update. It reads a few columns of each launch that may run, the system's pids once, and
+looks at a process only for a pid listed there; only the rows of the launches it gives are
+read whole, so a log of many ended launches costs little more than what runs. With no
+launch log it gives none; a log held past `timeout_s` (1 second) raises
 `Busy`.
 
 Interface 3 adds two acts and a read.
@@ -4119,9 +4122,10 @@ now holds them, and the job's count starts again there. `queue show` prints
 `commits: N` with the short ids. One job is meant to make one commit: when a job first
 settles `done` with none or more than one, its notify name is told once, with the count
 and the ids. A job whose brief carries rounds' fixed line with role build or fix commits
-once for each slice, so it is told only when it made none. A check never commits: a job
-whose fixed line has role check, or, with no fixed line, whose round step's own role is
-check or checker, is told only when it made one or more, "where none is expected". The
+once for each slice, so it is told only when it made none. A check or a judge never
+commits: a job whose fixed line has role check or judge, or, with no fixed line, whose
+round step's own role is check, checker or judge, is told only when it made one or more,
+"where none is expected". The
 count is only reported,
 with one exception: a `--work build` job (a fork base's build included) that would end
 `done` with no commit fails `background-stopped` when its last run's log says the harness

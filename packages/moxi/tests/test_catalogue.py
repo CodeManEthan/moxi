@@ -31,7 +31,7 @@ def text(version=2, extra=""):
 
 def test_the_shipped_catalogue_lists_every_first_party_module():
     shipped = catalogue.shipped()
-    assert shipped.version == 14 and shipped.source == "shipped"
+    assert shipped.version == 15 and shipped.source == "shipped"
     assert shipped.names() == ["browsers", "cache", "cloud", "comms", "connector",
                                "directories", "fleet", "launcher", "loadout", "machines",
                                "memory", "notes", "projects", "publishing", "remote", "repo",
@@ -40,6 +40,17 @@ def test_the_shipped_catalogue_lists_every_first_party_module():
     for entry in shipped.entries:
         assert entry.distribution == f"moxi-{entry.name}"
         assert entry.summary and "\n" not in entry.summary
+
+
+def test_each_shipped_row_says_what_it_requires_sorted_and_listed():
+    shipped = catalogue.shipped()
+    listed = set(shipped.names())
+    for entry in shipped.entries:
+        assert entry.requires is not None, entry.name
+        assert list(entry.requires) == sorted(entry.requires), entry.name
+        assert set(entry.requires) <= listed - {entry.name}, entry.name
+    assert shipped.get("notes").requires == ("repo", "secrets", "turns")
+    assert shipped.get("turns").requires == ()
 
 
 def test_a_module_on_the_not_ready_list_is_marked_unreleased():
@@ -109,8 +120,41 @@ def test_an_entry_is_frozen():
     entry = catalogue.shipped().get("comms")
     with pytest.raises(AttributeError):
         entry.name = "other"
+    with pytest.raises(AttributeError):
+        entry.requires = ()
     assert entry == catalogue.Entry("comms", "moxi-comms", entry.summary,
-                                    unreleased=entry.unreleased)
+                                    unreleased=entry.unreleased, requires=entry.requires)
+
+
+def test_requires_is_read_and_missing_differs_from_empty():
+    assert catalogue.parse(text(extra='requires = ["turns", "cache"]\n')).get(
+        "comms").requires == ("turns", "cache")
+    assert catalogue.parse(text(extra="requires = []\n")).get("comms").requires == ()
+    assert catalogue.parse(text()).get("comms").requires is None
+    assert catalogue.Entry("comms", "moxi-comms", "Messages").requires is None
+
+
+def test_requires_may_name_a_module_the_catalogue_does_not_list():
+    assert catalogue.parse(text(extra='requires = ["elsewhere"]\n')).get(
+        "comms").requires == ("elsewhere",)
+
+
+def test_an_entry_s_equality_hash_and_repr_carry_requires():
+    none = catalogue.Entry("comms", "moxi-comms", "Messages")
+    empty = catalogue.Entry("comms", "moxi-comms", "Messages", requires=())
+    turns = catalogue.Entry("comms", "moxi-comms", "Messages", requires=("turns",))
+    assert none != empty and empty != turns and none != turns
+    assert turns == catalogue.Entry("comms", "moxi-comms", "Messages", requires=["turns"])
+    assert len({none, empty, turns,
+                catalogue.Entry("comms", "moxi-comms", "Messages", requires=("turns",))}) == 3
+    assert repr(none) == ("Entry(name='comms', distribution='moxi-comms', "
+                          "summary='Messages')")
+    assert repr(empty) == ("Entry(name='comms', distribution='moxi-comms', "
+                           "summary='Messages', requires=())")
+    assert repr(catalogue.Entry("comms", "moxi-comms", "Messages", unreleased=True,
+                                requires=("turns",))) == (
+        "Entry(name='comms', distribution='moxi-comms', summary='Messages', "
+        "unreleased=True, requires=('turns',))")
 
 
 # -- the checks ----------------------------------------------------------------------
@@ -128,6 +172,13 @@ def test_an_entry_is_frozen():
     (text().replace('"Messages"', '""'), "one non-empty line"),
     (text().replace('"Messages"', '"two\\nlines"'), "one non-empty line"),
     ("version = 2\nmodule = 3\n", "not a list"),
+    (text(extra='requires = "turns"\n'), "comms's requires must be a list of module names"),
+    (text(extra='requires = ["Turns"]\n'), "comms's requires must be a list of module names"),
+    (text(extra="requires = [3]\n"), "comms's requires must be a list of module names"),
+    (text(extra='requires = ["install"]\n'),
+     "comms's requires must be a list of module names"),
+    (text(extra='requires = ["turns", "turns"]\n'), "comms's requires names a module twice"),
+    (text(extra='requires = ["comms"]\n'), "comms's requires names comms itself"),
 ])
 def test_a_catalogue_that_does_not_check_is_refused(body, why):
     with pytest.raises(CatalogueError, match=why):
@@ -326,7 +377,104 @@ def test_available_as_json(site, capsys):
     assert rows["comms"]["state"] == "present" and rows["comms"]["version"] == "0.1.0"
     assert rows["turns"] == {"name": "turns", "distribution": "moxi-turns",
                              "summary": rows["turns"]["summary"], "state": "absent",
-                             "version": "", "install": "moxi install turns"}
+                             "version": "", "install": "moxi install turns",
+                             "brings": []}
+
+
+# -- what an install would bring --------------------------------------------------------
+
+def listing(**rows) -> catalogue.Catalogue:
+    """A catalogue of `rows`: each a module's name and its `requires` (None leaves it
+    unknown)."""
+    return catalogue.Catalogue(1, tuple(
+        catalogue.Entry(name, f"moxi-{name}", f"{name} line", requires=requires)
+        for name, requires in rows.items()), "here")
+
+
+CHAIN = {"alpha": ("beta",), "beta": ("gamma",), "gamma": ()}
+
+
+def test_brings_follows_a_chain_of_three():
+    listed = listing(**CHAIN)
+    assert listed.brings("alpha", set()) == ["beta", "gamma"]
+    assert listed.brings("beta", set()) == ["gamma"]
+    assert listed.brings("gamma", set()) == []
+
+
+def test_brings_leaves_out_what_is_installed():
+    listed = listing(**CHAIN)
+    assert listed.brings("alpha", {"gamma"}) == ["beta"]
+    assert listed.brings("alpha", {"beta"}) == []
+
+
+def test_brings_is_sorted_and_counts_each_module_once():
+    listed = listing(top=("zeta", "beta"), zeta=("beta",), beta=())
+    assert listed.brings("top", set()) == ["beta", "zeta"]
+
+
+def test_an_installed_module_brings_nothing():
+    listed = listing(alpha=None, beta=("gamma",))
+    assert listed.brings("alpha", {"alpha"}) == []
+    assert listed.brings("beta", {"beta"}) == []
+
+
+def test_brings_is_unknown_at_the_first_step_and_further_along():
+    assert listing(alpha=None).brings("alpha", set()) is None
+    assert listing(alpha=("beta",), beta=None).brings("alpha", set()) is None
+    assert listing(alpha=("beta",), beta=("gamma",), gamma=None).brings(
+        "alpha", set()) is None
+
+
+def test_an_unknown_behind_an_installed_module_does_not_matter():
+    listed = listing(alpha=("beta",), beta=("gamma",), gamma=None)
+    assert listed.brings("alpha", {"beta"}) == []
+    assert listed.brings("alpha", {"gamma"}) == ["beta"]
+
+
+def test_brings_is_unknown_when_the_way_reaches_a_name_not_listed():
+    assert listing(alpha=("beta",), beta=("elsewhere",)).brings("alpha", set()) is None
+    assert listing(alpha=("beta",), beta=("elsewhere",)).brings(
+        "alpha", {"elsewhere"}) == ["beta"]
+    assert listing(alpha=()).brings("elsewhere", set()) is None
+
+
+def test_a_loop_in_the_rows_ends_the_walk():
+    listed = listing(alpha=("beta",), beta=("gamma",), gamma=("alpha",))
+    assert listed.brings("alpha", set()) == ["beta", "gamma"]
+    assert listed.brings("beta", set()) == ["alpha", "gamma"]
+
+
+def available_rows(capsys) -> dict:
+    assert cli.main(["modules", "--available", "--json"]) == 0
+    return {row["name"]: row for row in json.loads(capsys.readouterr().out)["modules"]}
+
+
+def test_available_says_what_each_install_would_bring(site, capsys):
+    rows = available_rows(capsys)
+    assert rows["notes"]["brings"] == ["repo", "secrets", "turns"]
+    assert rows["comms"]["brings"] == ["turns"]
+    assert rows["turns"]["brings"] == []
+    site.module("turns")
+    rows = available_rows(capsys)
+    assert rows["notes"]["brings"] == ["repo", "secrets"]
+    assert rows["comms"]["brings"] == [] and rows["turns"]["brings"] == []
+
+
+def test_a_broken_module_counts_as_installed(site, capsys):
+    site.module("turns", PAGE="'not a target'")
+    rows = available_rows(capsys)
+    assert rows["turns"]["state"] == "broken"
+    assert rows["turns"]["brings"] == []
+    assert rows["notes"]["brings"] == ["repo", "secrets"]
+
+
+def test_available_brings_null_where_a_row_is_unknown(site, capsys, monkeypatch):
+    monkeypatch.setattr(catalogue, "load", lambda env=None: listing(
+        alpha=("beta",), beta=None, gamma=("beta",)))
+    site.module("gamma")
+    rows = available_rows(capsys)
+    assert rows["alpha"]["brings"] is None and rows["beta"]["brings"] is None
+    assert rows["gamma"]["brings"] == []
 
 
 def test_refresh_goes_with_available(capsys):

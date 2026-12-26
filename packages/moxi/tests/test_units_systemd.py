@@ -1889,16 +1889,20 @@ def _shown(*blocks) -> str:
     return "\n".join(blocks)
 
 
+def _stamp(at: float) -> str:
+    """A wall time as `systemctl show` prints it under `TZ=UTC`."""
+    return time.strftime("%a %Y-%m-%d %H:%M:%S UTC", time.gmtime(at))
+
+
 DAEMON_ACTIVE = _block(
     Id="moxi-demo-relay.service", LoadState="loaded", ActiveState="active",
-    SubState="running", MainPID="4242", ActiveEnterTimestampMonotonic="{mono}",
+    SubState="running", MainPID="4242", ActiveEnterTimestamp="{at}",
     Result="success", ExecMainStatus="0", NRestarts="2",
     ControlGroup="/user.slice/x", UnitFileState="enabled", Triggers="", DropInPaths="")
 
 
 def test_status_reads_a_daemon_from_recorded_show_output(unit_root):
-    mono = int((time.monotonic() - 30) * 1e6)
-    run = Recorder(show=DAEMON_ACTIVE.format(mono=mono))
+    run = Recorder(show=DAEMON_ACTIVE.format(at=_stamp(time.time() - 30)))
     unit = UnitRef("demo", "relay", "daemon", ("moxi-demo-relay.service",))
     [state] = SystemdBackend().status([unit], Fence("systemd", run))
     assert run.calls == [("show", f"--property={_systemd.STATUS_PROPERTIES}",
@@ -1947,7 +1951,7 @@ def test_status_of_a_marked_timer_reads_its_service_result(unit_root):
                UnitFileState="static", Triggers=""),
         _block(Id="moxi-a-snap.timer", LoadState="loaded", ActiveState="active",
                SubState="waiting", UnitFileState="enabled",
-               Triggers="moxi-a-snap.service", ActiveEnterTimestampMonotonic="0"))
+               Triggers="moxi-a-snap.service", ActiveEnterTimestamp=""))
     run = Recorder(show=show)
     unit = UnitRef("a", "snap", "timer", ("moxi-a-snap.timer", "moxi-a-snap.service"))
     [read] = SystemdBackend().status([unit], Fence("systemd", run))
@@ -2030,9 +2034,9 @@ def test_status_reads_wrapped_from_the_drop_in_paths(unit_root):
     assert len(run.calls) == 1
 
 
-def _socket_block(unit, active="active", file="enabled", invocation="", mono="0"):
+def _socket_block(unit, active="active", file="enabled", invocation="", at=""):
     return _block(Id=unit, LoadState="loaded", ActiveState=active, SubState="listening",
-                  MainPID="0", ActiveEnterTimestampMonotonic=mono, Result="success",
+                  MainPID="0", ActiveEnterTimestamp=at, Result="success",
                   ExecMainStatus="0", NRestarts="0", ControlGroup="", UnitFileState=file,
                   Triggers=SERVICE, DropInPaths="", InvocationID=invocation)
 
@@ -2049,9 +2053,9 @@ def test_the_status_read_asks_for_each_units_invocation_id(unit_root):
 
 
 def test_a_set_whose_units_are_all_active_reads_active_with_its_epoch(unit_root):
-    old, new = int((time.monotonic() - 60) * 1e6), int((time.monotonic() - 10) * 1e6)
-    run = Recorder(show=_shown(_socket_block(SOCK, invocation="3f0c", mono=str(old)),
-                               _socket_block(SOCK_1, invocation="9a41", mono=str(new))))
+    old, new = _stamp(time.time() - 60), _stamp(time.time() - 10)
+    run = Recorder(show=_shown(_socket_block(SOCK, invocation="3f0c", at=old),
+                               _socket_block(SOCK_1, invocation="9a41", at=new)))
     [state] = SystemdBackend().status([SOCKETS], Fence("systemd", run))
     assert (state.kind, state.state, state.pid, state.enabled) == ("socket", "active",
                                                                     None, True)
@@ -2434,3 +2438,222 @@ def test_the_marked_units_never_include_a_drop_in(unit_root, bin_dir):
     (unit_root / "moxi-services-x.service.d" / "50-moxi-services.conf").write_text(
         "# moxi wrap: services/x\n# moxi: timer = x.timer, if = services.x.enabled\n")
     assert SystemdBackend().marked("services") == ()
+
+
+# -- when a daemon ended, its exit, a timer's next run and its schedule -----------------------
+
+ENDED = 1_798_272_996.0
+
+
+def _daemon(**fields):
+    shown = dict(Id="moxi-a-b.service", LoadState="loaded", ActiveState="failed",
+                 SubState="failed", MainPID="0", UnitFileState="enabled",
+                 InactiveEnterTimestamp=_stamp(ENDED))
+    shown.update(fields)
+    run = Recorder(show=_block(**shown))
+    [read] = SystemdBackend().status([UnitRef("a", "b", "daemon", ("moxi-a-b.service",))],
+                                     Fence("systemd", run))
+    return read
+
+
+@pytest.mark.parametrize("how, status, ended, code", [
+    ("1", "1", ENDED, 1),
+    ("1", "0", ENDED, 0),
+    ("2", "9", ENDED, 137),  # killed by a signal: 128 + it, as a run line's exit
+    ("3", "11", ENDED, 139),  # dumped core
+    ("0", "0", None, None),  # nothing ran: a condition skipped it
+    ("", "", None, None),  # never started
+    ("1", "203", ENDED, None),  # systemd's own: the program could not be run
+    ("1", "200", ENDED, None),
+    ("1", "245", ENDED, None),
+    ("1", "246", ENDED, None),
+    ("1", "247", ENDED, None),
+    ("1", "199", ENDED, 199),  # below systemd's own codes: the program's
+    ("1", "223", ENDED, 223),  # a gap the manual doesn't list
+])
+def test_a_daemon_that_is_not_running_gives_when_it_ended_and_its_exit(unit_root, how,
+                                                                      status, ended, code):
+    read = _daemon(ExecMainCode=how, ExecMainStatus=status)
+    assert (read.state, read.ended, read.exit, read.next_run) == ("failed", ended, code, None)
+
+
+def test_a_daemon_with_no_inactive_time_has_no_end_but_keeps_its_exit(unit_root):
+    read = _daemon(ExecMainCode="1", ExecMainStatus="1", InactiveEnterTimestamp="")
+    assert (read.ended, read.exit) == (None, 1)
+
+
+def test_an_active_daemon_has_no_end_and_no_exit(unit_root):
+    read = _daemon(ActiveState="active", SubState="running", ExecMainCode="1",
+                   ExecMainStatus="1", ActiveEnterTimestamp=_stamp(ENDED))
+    assert (read.state, read.since, read.ended, read.exit) == ("active", ENDED, None, None)
+
+
+def test_a_time_in_another_zone_or_form_reads_as_none():
+    assert _systemd._wall("Sat 2026-12-26 02:16:36 CST") is None
+    assert _systemd._wall("n/a") is None and _systemd._wall("") is None
+    assert _systemd._wall("Sat 2026-12-26 08:16:36 UTC") == ENDED
+    assert _systemd._wall("2026-12-26 08:16:36.5 UTC") == ENDED + 0.5
+
+
+@pytest.mark.parametrize("text, seconds", [
+    ("1w 4d 1h 23min 2.959879s", 604_800 + 4 * 86_400 + 3_600 + 23 * 60 + 2.959879),
+    ("5min", 300.0),
+    ("2month 1y", 2 * 2_629_800 + 31_557_600),
+    ("300ms 20us", 0.30002),
+    ("0", None),
+    ("infinity", None),
+    ("", None),
+    ("3fortnight", None),
+])
+def test_a_length_systemd_prints(text, seconds):
+    found = _systemd._timespan(text)
+    assert found == seconds if seconds is None else abs(found - seconds) < 1e-6
+
+
+def _timer(**fields):
+    shown = _shown(
+        _block(Id="moxi-a-snap.service", LoadState="loaded", ActiveState="inactive",
+               SubState="dead", MainPID="0", Result="success", ExecMainCode="1",
+               ExecMainStatus="1", InactiveEnterTimestamp=_stamp(ENDED),
+               UnitFileState="static", Triggers=""),
+        _block(**{"Id": "moxi-a-snap.timer", "LoadState": "loaded", "ActiveState": "active",
+                  "SubState": "waiting", "UnitFileState": "enabled",
+                  "Triggers": "moxi-a-snap.service", **fields}))
+    unit = UnitRef("a", "snap", "timer", ("moxi-a-snap.timer", "moxi-a-snap.service"))
+    [read] = SystemdBackend().status([unit], Fence("systemd", Recorder(show=shown)))
+    return read
+
+
+def test_an_armed_timer_gives_its_next_realtime_run_and_no_end(unit_root):
+    read = _timer(NextElapseUSecRealtime=_stamp(ENDED + 600), NextElapseUSecMonotonic="0")
+    assert (read.next_run, read.ended, read.exit) == (ENDED + 600, None, None)
+
+
+def test_a_monotonic_next_run_counts_from_now(unit_root):
+    left = time.monotonic() + 90
+    days, rest = divmod(left, 86_400)
+    read = _timer(NextElapseUSecRealtime="",
+                  NextElapseUSecMonotonic=f"{int(days)}d {rest:.6f}s")
+    assert abs(read.next_run - (time.time() + 90)) < 2
+
+
+def test_the_earlier_of_the_two_next_runs_is_given(unit_root):
+    soon = time.time() + 60
+    left = time.monotonic() + 3_600
+    read = _timer(NextElapseUSecRealtime=_stamp(soon),
+                  NextElapseUSecMonotonic=f"{left:.6f}s")
+    assert read.next_run == float(int(soon))
+
+
+@pytest.mark.parametrize("fields", [
+    {"NextElapseUSecRealtime": "", "NextElapseUSecMonotonic": "infinity"},
+    {"NextElapseUSecRealtime": "", "NextElapseUSecMonotonic": "0"},
+    {"NextElapseUSecRealtime": "", "NextElapseUSecMonotonic": "4fortnight"},
+    {"ActiveState": "inactive", "NextElapseUSecRealtime": _stamp(ENDED)},
+])
+def test_a_timer_with_no_next_run_gives_none(unit_root, fields):
+    assert _timer(**fields).next_run is None
+
+
+def test_a_static_timer_that_is_active_fires_though_it_is_not_enabled(unit_root):
+    read = _timer(UnitFileState="static", NextElapseUSecRealtime=_stamp(ENDED))
+    assert (read.enabled, read.next_run) == (None, ENDED)
+
+
+def test_the_status_show_runs_in_utc():
+    seen = []
+
+    def runner(cmd, *, env=None, timeout=None):
+        seen.append(env)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    Fence("systemd", runner).run("show", "--property=Id", "a.service")
+    Fence("systemd", runner).run("start", "a.service")
+    assert seen == [{"TZ": "UTC"}, None]
+
+
+def _schedule(*values, loaded="loaded", ok=True):
+    def show(args):
+        return "Id=a.timer\nLoadState=" + loaded + "\n" + "".join(f"{v}\n" for v in values)
+
+    run = Recorder(show=show) if ok else Recorder(answers={})
+    return SystemdBackend().schedule("a.timer", Fence("systemd", run)), run
+
+
+@pytest.mark.parametrize("values, every, at, days, text", [
+    (["TimersCalendar={ OnCalendar=*-*-* 03:15:00 ; next_elapse=Sat 2026-12-26 03:15:00 UTC }"],
+     None, ("03:15",), (), None),
+    (["TimersCalendar={ OnCalendar=Mon..Wed,Fri *-*-* 08:00:00 ; next_elapse=n/a }",
+      "TimersCalendar={ OnCalendar=Mon..Wed,Fri *-*-* 18:30:00 ; next_elapse=n/a }"],
+     None, ("08:00", "18:30"), ("mon", "tue", "wed", "fri"), None),
+    (["TimersMonotonic={ OnActiveUSec=15min ; next_elapse=1w 4d }",
+      "TimersMonotonic={ OnUnitActiveUSec=15min ; next_elapse=1w 4d }"],
+     "15m", (), (), None),
+    (["TimersMonotonic={ OnUnitActiveUSec=2h ; next_elapse=0 }"],
+     None, (), (), "OnUnitActiveUSec=2h"),
+    (["TimersMonotonic={ OnActiveUSec=2h ; next_elapse=0 }",
+      "TimersMonotonic={ OnUnitActiveUSec=2h ; next_elapse=0 }"],
+     "2h", (), (), None),
+    (["TimersMonotonic={ OnActiveUSec=1h 30min ; next_elapse=0 }",
+      "TimersMonotonic={ OnUnitActiveUSec=1h 30min ; next_elapse=0 }"],
+     "90m", (), (), None),
+    (["TimersCalendar={ OnCalendar=*-*-* 08..11:00:00 ; next_elapse=n/a }"],
+     None, (), (), "*-*-* 08..11:00:00"),
+    (["TimersMonotonic={ OnUnitActiveUSec=5min ; next_elapse=0 }",
+      "TimersMonotonic={ OnActiveUSec=1min ; next_elapse=0 }"],
+     None, (), (), "OnUnitActiveUSec=5min, OnActiveUSec=1min"),
+    (["TimersMonotonic={ OnBootUSec=2min ; next_elapse=0 }"],
+     None, (), (), "OnBootUSec=2min"),
+    (["TimersCalendar={ OnCalendar=Mon *-*-* 08:00:00 ; next_elapse=n/a }",
+      "TimersCalendar={ OnCalendar=Tue *-*-* 09:00:00 ; next_elapse=n/a }"],
+     None, (), (), "Mon *-*-* 08:00:00, Tue *-*-* 09:00:00"),
+    ([], None, (), (), None),
+])
+def test_a_timers_schedule_in_a_declarations_form_or_systemds_words(values, every, at, days,
+                                                                     text):
+    read, run = _schedule(*values)
+    assert (read.every, read.at, read.days, read.text, read.problem) == (
+        every, at, days, text, None)
+    assert len(run.calls) == 1 and run.calls[0][0] == "show"
+
+
+@pytest.mark.parametrize("option", [
+    "AccuracyUSec=1min",
+    "DeferReactivation=yes",
+    "OnClockChange=yes",
+    "OnTimezoneChange=yes",
+    "Persistent=yes",
+    "RandomizedDelayUSec=30min",
+    "RandomizedOffsetUSec=10min",
+    "WakeSystem=yes",
+])
+def test_a_calendar_with_different_timing_keeps_the_native_schedule(option):
+    read, run = _schedule("TimersCalendar={ OnCalendar=*-*-* 03:15:00 ; next_elapse=n/a }",
+                          option)
+    assert (read.every, read.at, read.days, read.text) == (
+        None, (), (), f"*-*-* 03:15:00, {option}")
+    assert option.split("=")[0] in run.calls[0][1].removeprefix("--property=").split(",")
+
+
+def test_a_clock_or_zone_trigger_does_not_need_a_calendar_or_interval():
+    read, _ = _schedule("TimersCalendar=", "TimersMonotonic=", "OnClockChange=yes",
+                        "OnTimezoneChange=yes", "FixedRandomDelay=yes",
+                        "RandomizedDelayUSec=30min", "Persistent=no", "WakeSystem=no")
+    assert (read.every, read.at, read.text) == (
+        None, (), "OnClockChange=yes, OnTimezoneChange=yes, "
+        "FixedRandomDelay=yes, RandomizedDelayUSec=30min")
+
+
+def test_a_plain_calendar_with_declaration_defaults_stays_structured():
+    read, _ = _schedule("TimersCalendar={ OnCalendar=*-*-* 03:15:00 ; next_elapse=n/a }",
+                        "AccuracyUSec=1s", "DeferReactivation=no", "OnClockChange=no",
+                        "OnTimezoneChange=no", "Persistent=no", "RandomizedDelayUSec=0",
+                        "RandomizedOffsetUSec=0", "FixedRandomDelay=no", "WakeSystem=no")
+    assert (read.at, read.text) == (("03:15",), None)
+
+
+def test_a_schedule_that_cant_be_read_says_why():
+    read, _ = _schedule(loaded="not-found")
+    assert read.problem == "a.timer is not loaded (not-found)" and read.text is None
+    assert SystemdBackend().schedule("a.service", Fence("systemd", Recorder())).problem == (
+        "a.service is not a .timer")

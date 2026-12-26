@@ -323,7 +323,21 @@ From the top, at most 1120 px wide:
 - **The sections**, in this order: `agents`, `projects`, `tools`, `log`, each component in
   it by `order`, shown at the column's full width with nothing drawn around it: it draws
   its own heading. A section with no component is left out. A section component reports
-  with `moxi-home-row` as a row does, and Home reads its report for the count line only.
+  with `moxi-home-row` as a row does. Home reads what the report says for the count line
+  only.
+
+**While the desk first fills in**, a section is shown once the main spot is placed and
+every section above it has sent its first report or failed to load, so sections appear from
+the top down and none pushes away a row that is already shown. A section component
+therefore sends its first report when it knows what it will draw, `null` for nothing to
+say, and not while its first read is out. One that never reports holds the rest back for
+one second at most, from when Home placed its first section. A press on a link or a button
+of Home counts though the page moved it between press and release.
+
+The first fill ends when every section has reported or failed, or when the limit expires.
+Sections announced during the first fill share that limit. After the first fill, a new
+section takes its place once it has reported or failed, or one second after it was
+announced. The sections already on the desk stay visible while it waits.
 
 Rows draw no line on the desk. They are placed and kept hidden, and reach the page only
 through the count line: their counted items, their failing words, and their figures and

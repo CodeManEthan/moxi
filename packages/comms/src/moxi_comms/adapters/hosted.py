@@ -101,7 +101,9 @@ ended through its handle (`headless.end`).
 The digest itself uses the shared `render_digest` / `frame_line` format -- one
 attributed frame line per message, the routing line already stripped by the daemon -- so
 the model sees the same digest shape across harnesses, directive standing for the
-roster's declared `directors` included.
+roster's declared `directors` included. A session that never got comms' start text,
+as its agent says (`without_start_text`), reads `delivered.INFO_LINE` under each message
+that isn't a directive, in a running turn as at a turn's end.
 """
 
 from __future__ import annotations
@@ -878,7 +880,8 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
         high = max(int(mid) for mid in ids)
         try:
             text = render_digest(batch, None, self.agent.directors, clock=self.clock,
-                                 steered=True, policy=self._policy_directors())
+                                 steered=True, policy=self._policy_directors(),
+                                 without_start_text=self._without_start_text())
             receipt = self._hand_in(text, high, ids, steer=True,
                                     senders=digest_senders(batch),
                                     report=invocation_of(batch[0]) if batch else None,

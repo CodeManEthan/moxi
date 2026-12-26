@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Waiting on you cards omit the session link and show the subagent ID when two live
+  sessions share an ID. Live chat also uses the subagent ID in that case.
+- Sessions keeps the Waiting on you cards and row summaries in sync after an ACP request
+  opens or closes. Waiting sessions carry their diamond and heavier text in the open picker.
+- At the desk, a session with an open ACP request rises to the top of its group and
+  shows what it asks and since when in the Sessions list, running column and picker.
 - The live chat's note that the agent started work on its own stands in from the box's edge,
   as everything around it does.
 - On the phone, a chat tool row no longer shows what the tool printed, which could hold a

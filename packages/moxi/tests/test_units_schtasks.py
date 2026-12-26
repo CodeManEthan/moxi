@@ -2186,3 +2186,212 @@ def test_a_real_foreign_task_read_as_a_daemon_tracks_its_process(tmp_path, recor
                             f"Stop-Process -Id {pid} -Force"], capture_output=True,
                            timeout=60)
     assert not wrong, wrong
+
+
+# -- when a daemon ended, its exit, a timer's next run and its schedule -----------------------
+
+def _line(at, seconds, code, result="ran", **more):
+    files.append_record(moxi.paths.Layout("demo").state_dir() / "runs.jsonl",
+                        {"unit": "demo/relay", "at": at, "seconds": seconds,
+                         "result": result, "exit": code, **more})
+
+
+def _relay(w, last_run="2025-12-31T23:59:59.9000000+00:00"):
+    relay = registered(w)
+    w.sup.foreign[relay.ids[0]] = {"state": "Ready", "last_run": last_run,
+                                   "last_result": 1, "enabled": True}
+    [state] = w.backend.status([relay], w.fence)
+    return state
+
+
+START = datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp()
+
+
+def test_a_daemon_that_exited_gives_its_run_lines_end_and_exit(w):
+    _line("2026-01-01T00:00:00Z", 0.5, 0)
+    _line("2026-01-01T00:00:03Z", 1.25, 3)
+    state = _relay(w)
+    assert (state.state, state.ended, state.exit) == ("failed", START + 4.25, 3)
+
+
+def test_a_run_line_older_than_the_tasks_last_start_gives_none(w):
+    # A gate that was killed writes no line: the newest line is an older run's.
+    _line("2026-01-01T00:00:00Z", 0.5, 1)
+    state = _relay(w, last_run="2026-01-01T01:00:00.0000000+00:00")
+    assert (state.ended, state.exit) == (None, None)
+
+
+@pytest.mark.parametrize("fraction", ["0000000", "9000000"])
+def test_a_legacy_run_line_in_the_same_second_as_a_task_start_is_ambiguous(w, fraction):
+    _line("2026-01-01T00:00:00Z", 0.1, 3)
+    state = _relay(w, last_run=f"2026-01-01T00:00:00.{fraction}+00:00")
+    assert (state.ended, state.exit) == (None, None)
+
+
+@pytest.mark.parametrize("offset_s, ended, code", [
+    (0.125, None, None),
+    (0.75, None, None),
+    (0.875, START + 1.0, 3),
+])
+def test_a_precise_run_line_can_be_compared_with_a_task_start_in_the_same_second(
+        w, offset_s, ended, code):
+    _line("2026-01-01T00:00:00Z", 0.125, 3, started=START + offset_s)
+    state = _relay(w, last_run="2026-01-01T00:00:00.7500000+00:00")
+    assert (state.ended, state.exit) == (ended, code)
+
+
+def test_a_runtime_file_left_after_the_line_gives_none(w):
+    # The gate restarted the command, then was killed: its runtime file names a process
+    # started after the newest line's run ended.
+    _line("2026-01-01T00:00:00Z", 0.5, 1)
+    path = SchtasksBackend.runtime_file("demo", "relay")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"pid": 999_999, "started": START + 3}))
+    assert (_relay(w).ended, _relay(w).exit) == (None, None)
+    path.write_text(json.dumps({"pid": 999_999, "started": START - 60}))
+    assert (_relay(w).ended, _relay(w).exit) == (START + 0.5, 1)
+
+
+def test_a_not_started_line_gives_its_end_and_no_exit(w):
+    _line("2026-01-01T00:00:00Z", 0.01, 127, result="not-started")
+    state = _relay(w)
+    assert (state.ended, state.exit) == (START + 0.01, None)
+
+
+def test_without_the_tasks_last_start_there_is_no_end(w):
+    _line("2026-01-01T00:00:00Z", 0.5, 1)
+    assert (_relay(w, last_run=None).ended, _relay(w, last_run=None).exit) == (None, None)
+    relay = registered(w)
+    w.sup.powershell = False
+    [state] = w.backend.status([relay], w.fence)
+    assert (state.ended, state.exit) == (None, None)
+
+
+def test_a_running_daemon_has_no_end(w):
+    _line("2026-01-01T00:00:00Z", 0.5, 1)
+    live_runtime("demo", "relay")
+    state = _relay(w)
+    assert (state.state, state.ended, state.exit) == ("active", None, None)
+
+
+@pytest.mark.parametrize("result, code", [
+    (1, 1),
+    (0xC000013A, 0xC000013A),  # a process's own NTSTATUS exit
+    (-1073741510, 0xC000013A),  # the same, read as a signed number
+    (0, None),
+    (0x41303, None),  # has not yet run: Task Scheduler's own
+    (0x8004131F, None),
+    (0x80070002, None),  # a Windows error: the program was not found
+    (None, None),
+])
+def test_a_foreign_daemon_gives_only_a_processs_failure_as_its_exit(w, result, code):
+    w.sup.foreign["\\Backups\\Agent"] = {"state": "Ready", "last_run": None,
+                                         "last_result": result, "enabled": True}
+    unit = w.backend.foreign("\\Backups\\Agent", None, kind="daemon")
+    [state] = w.backend.status([unit], w.fence)
+    assert (state.exit, state.ended) == (code, None)
+
+
+def test_a_running_foreign_daemon_gives_no_exit(w):
+    w.sup.foreign["\\Backups\\Agent"] = {"state": "Running", "last_run": None,
+                                         "last_result": 1, "enabled": True}
+    unit = w.backend.foreign("\\Backups\\Agent", None, kind="daemon")
+    [state] = w.backend.status([unit], w.fence)
+    assert (state.state, state.exit) == ("active", None)
+
+
+NEXT = "2026-12-26T20:00:00.0000000+00:00"
+NEXT_AT = datetime(2026, 12, 26, 20, tzinfo=timezone.utc).timestamp()
+
+
+@pytest.mark.parametrize("state, enabled, expected", [
+    ("Ready", True, NEXT_AT),
+    ("Running", True, NEXT_AT),
+    ("Disabled", False, None),
+    ("Ready", False, None),  # the task is off; a run in hand reads Ready
+])
+def test_a_foreign_timer_gives_its_next_run_while_armed(w, state, enabled, expected):
+    w.sup.foreign["\\Backups\\Daily"] = {"state": state, "last_run": None,
+                                         "last_result": 0, "enabled": enabled,
+                                         "next_run": NEXT}
+    [read] = w.backend.status([w.backend.foreign("\\Backups\\Daily", None)], w.fence)
+    assert read.next_run == expected
+
+
+def test_a_marked_timer_gives_its_next_run_while_enabled(w):
+    snap = registered(w, "timer")
+    w.sup.foreign[snap.ids[0]] = {"state": "Ready", "next_run": NEXT}
+    [read] = w.backend.status([snap], w.fence)
+    assert (read.state, read.enabled, read.next_run) == ("active", True, NEXT_AT)
+    w.sup.foreign[snap.ids[0]] = {"state": "Disabled", "next_run": NEXT}
+    [read] = w.backend.status([snap], w.fence)
+    assert (read.state, read.next_run) == ("inactive", None)
+    w.sup.foreign[snap.ids[0]] = {"state": "Ready", "next_run": None}
+    [read] = w.backend.status([snap], w.fence)
+    assert read.next_run is None
+
+
+def test_a_disabled_marked_timer_keeps_its_running_state_without_a_next_run(w):
+    snap = registered(w, "timer")
+    w.sup.foreign[snap.ids[0]] = {"state": "Running", "enabled": False, "next_run": NEXT}
+    [read] = w.backend.status([snap], w.fence)
+    assert (read.state, read.enabled, read.detail, read.next_run) == (
+        "active", True, "Running", None)
+
+
+def test_the_task_read_asks_for_the_next_run():
+    from moxi.units._fence import TASKS_SCRIPT
+
+    assert "next_run = $(if ($i.NextRunTime) { $i.NextRunTime.ToString('o') }" in TASKS_SCRIPT
+
+
+def _task(triggers: str, *, enabled: str = "true") -> str:
+    return (f'<?xml version="1.0" encoding="UTF-16"?>\r\n<Task version="1.2" xmlns="{NS}">'
+            f"<Triggers>{triggers}</Triggers><Settings><Enabled>{enabled}</Enabled>"
+            "</Settings><Actions><Exec><Command>x.exe</Command></Exec></Actions></Task>")
+
+
+def _calendar(at, days=None, enabled="true", extra="", *, offset=""):
+    by = ("<ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>" if days is None else
+          "<ScheduleByWeek><DaysOfWeek>" + "".join(f"<{d} />" for d in days)
+          + "</DaysOfWeek><WeeksInterval>1</WeeksInterval></ScheduleByWeek>")
+    return (f"<CalendarTrigger><StartBoundary>2026-01-01T{at}:00{offset}</StartBoundary>"
+            f"<Enabled>{enabled}</Enabled>{by}{extra}</CalendarTrigger>")
+
+
+def _every(interval, extra=""):
+    return (f"<TimeTrigger><Repetition><Interval>{interval}</Interval>{extra}</Repetition>"
+            "<StartBoundary>2026-01-01T00:00:00</StartBoundary><Enabled>true</Enabled>"
+            "</TimeTrigger>")
+
+
+@pytest.mark.parametrize("xml, every, at, days", [
+    (_task(_calendar("03:15")), None, ("03:15",), ()),
+    (_task(_calendar("03:15", offset="Z")), None, (), ()),
+    (_task(_calendar("03:15", offset="+05:30")), None, (), ()),
+    (_task(_calendar("03:15", ["Monday"], offset="-08:00")), None, (), ()),
+    # One trigger on and one off: the one that is off is left out.
+    (_task(_calendar("03:15") + _calendar("04:00", enabled="false")), None, ("03:15",), ()),
+    (_task(_calendar("03:15") + _calendar("04:00", enabled="false", offset="Z")),
+     None, ("03:15",), ()),
+    (_task(_calendar("18:30", ["Monday", "Friday"]) + _calendar("08:00", ["Friday", "Monday"])),
+     None, ("08:00", "18:30"), ("mon", "fri")),
+    (_task(_calendar("08:00", ["Monday"]) + _calendar("09:00", ["Tuesday"])), None, (), ()),
+    (_task(_every("PT15M")), "15m", (), ()),
+    (_task(_every("PT2H", "<StopAtDurationEnd>false</StopAtDurationEnd>")), "2h", (), ()),
+    (_task(_every("PT1H30M")), "90m", (), ()),
+    (_task(_every("PT15M", "<Duration>P1D</Duration>")), None, (), ()),
+    (_task(_every("PT15M") + _calendar("03:15")), None, (), ()),
+    (_task(_calendar("03:15", extra="<RandomDelay>PT1H</RandomDelay>")), None, (), ()),
+    (_task("<LogonTrigger><Enabled>true</Enabled></LogonTrigger>"), None, (), ()),
+    (_task(_calendar("03:15", enabled="false")), None, (), ()),  # no trigger on
+    (_task(_calendar("03:15"), enabled="false"), None, (), ()),  # the task is off
+])
+def test_a_tasks_schedule_from_the_triggers_that_are_on(w, xml, every, at, days):
+    w.sup.xml["\\Backups\\Daily"] = xml
+    # The fake prints the task's own `Enabled` from its table.
+    w.sup.tasks["\\Backups\\Daily"] = {
+        "enabled": "<Enabled>false</Enabled></Settings>" not in xml, "running": False}
+    read = w.backend.schedule("\\Backups\\Daily", w.fence)
+    assert (read.every, read.at, read.days, read.text, read.problem) == (
+        every, at, days, None, None)

@@ -17,6 +17,9 @@ is checked. A failed check makes the module `broken`, with the reason.
     API             dotted name of the module other modules call, or None
     CLI             "package.module:function" that `moxi <module>` runs, or None
     SUMMARY         one line, for `moxi modules`
+    SHORT_SUMMARY   one line of a few words that reads on from the module's name, such as
+                    "git hooks and one shared committer"; the docs ask at most 48
+                    characters and no full stop, and nothing here holds its length
     OPTIONAL        {extra: one sentence saying what installing it enables}
     GATED           {console script: the extra it needs}
     INTERNAL_ENV    {variable: why the module reads it}; a name ending in `_` is a prefix
@@ -37,6 +40,10 @@ is checked. A failed check makes the module `broken`, with the reason.
     BUDGETS         {key: limit}: what the module may cost at idle
     SKILLS          a folder in the announcement's package, one subfolder per skill
     PAGE            "package.module:NAME": the module's page value, checked as syntax only
+    SHOWN_ON        {module: words}: for a module with no page of its own, the pages its
+                    work shows on, each keyed by that module's name, such as
+                    {"repo": "its snapshot shows"}, read before the page's title; whether
+                    the named module is installed, or known, is the reader's to ask
     COMPONENTS      {name: table}: components the module offers
     RESERVED_NAMES  [str]: send-only names the module needs reserved
     TEARDOWN        target: SETUP's reverse, run before an uninstall removes anything
@@ -59,6 +66,9 @@ is checked. A failed check makes the module `broken`, with the reason.
     QUESTIONS_YES   [settings key]: the `QUESTIONS` keys a new install turns on
     CHOICES         target, `fn(env) -> list[moxi.choices.Choice]`: the module's own lines
                     in the list an install ends with and `moxi modules --choices` shows
+
+Neither `SHORT_SUMMARY` nor `SHOWN_ON` needs a raised `ANNOUNCES`: an older core ignores
+a name it does not know, so a module of any schema may give them.
 
 A "target" is "package.module:function". An inner key of a `DAEMONS`, `TIMERS` or
 `STORES` entry that this moxi does not know makes the module broken: a new inner key comes
@@ -144,6 +154,7 @@ KNOWN: Mapping[str, object] = MappingProxyType({
     "API": None,
     "CLI": None,
     "SUMMARY": "",
+    "SHORT_SUMMARY": "",
     "OPTIONAL": _EMPTY,
     "GATED": _EMPTY,
     "INTERNAL_ENV": _EMPTY,
@@ -159,6 +170,7 @@ KNOWN: Mapping[str, object] = MappingProxyType({
     "BUDGETS": _EMPTY,
     "SKILLS": None,
     "PAGE": None,
+    "SHOWN_ON": _EMPTY,
     "COMPONENTS": _EMPTY,
     "RESERVED_NAMES": (),
     "TEARDOWN": None,
@@ -170,6 +182,9 @@ KNOWN: Mapping[str, object] = MappingProxyType({
     "QUESTIONS_YES": (),
     "CHOICES": None,
 })
+
+#: The core's own `SHORT_SUMMARY`, which `moxi modules --json` gives at its top level.
+CORE_SHORT_SUMMARY = "the core every module builds on"
 
 #: The `Found` field each announcement name is read into.
 _FIELD = {name: name.lower() for name in KNOWN}
@@ -373,9 +388,10 @@ class Found(_Frozen):
 
     __slots__ = _fields = (
         "name", "state", "reason", "distribution", "version", "target", "package",
-        "announces", "interfaces", "api_name", "api", "cli", "summary", "optional", "gated",
-        "internal_env", "settings", "setup", "segment", "daemons", "timers", "units_from",
-        "health", "doctor", "stores", "budgets", "skills", "page", "components",
+        "announces", "interfaces", "api_name", "api", "cli", "summary", "short_summary",
+        "optional", "gated", "internal_env", "settings", "setup", "segment", "daemons",
+        "timers", "units_from", "health", "doctor", "stores", "budgets", "skills", "page",
+        "shown_on", "components",
         "reserved_names", "teardown", "session_env", "config_check", "config_tables",
         "config_fence", "questions", "questions_yes", "choices")
     _defaults = MappingProxyType({
@@ -400,6 +416,7 @@ class Found(_Frozen):
     api: ModuleType | None
     cli: str | None
     summary: str
+    short_summary: str
     optional: Mapping[str, str]
     gated: Mapping[str, str]
     internal_env: Mapping[str, str]
@@ -416,6 +433,9 @@ class Found(_Frozen):
     skills: str | None
     #: The raw `"package.module:NAME"`; never imported here.
     page: str | None
+    #: `SHOWN_ON`: each module whose page shows this module's work, and the words read
+    #: before that page's title.
+    shown_on: Mapping[str, str]
     components: Mapping[str, Mapping]
     reserved_names: tuple[str, ...]
     teardown: str | None
@@ -1180,6 +1200,14 @@ def _summary(value, name):
     return value
 
 
+def _shown_on(value, name):
+    if not isinstance(value, Mapping) or not all(
+            isinstance(k, str) and names.is_module_name(k) and _one_line(v)
+            for k, v in value.items()):
+        raise _shape(name, value, "a table of module names to one non-empty line each")
+    return MappingProxyType(dict(value))
+
+
 def _pattern(pattern: _Deferred | None, what: str):
     def check(value, name):
         if value is None:
@@ -1615,6 +1643,7 @@ _CHECKS = {
     "API": _pattern(_DOTTED, "a dotted module name"),
     "CLI": _target,
     "SUMMARY": _summary,
+    "SHORT_SUMMARY": _summary,
     "OPTIONAL": _strings,
     "GATED": _strings,
     "INTERNAL_ENV": _strings,
@@ -1630,6 +1659,7 @@ _CHECKS = {
     "BUDGETS": _budgets,
     "SKILLS": _skills,
     "PAGE": _pattern(_TARGET, '"package.module:NAME"'),
+    "SHOWN_ON": _shown_on,
     "COMPONENTS": _components,
     "RESERVED_NAMES": _reserved,
     "TEARDOWN": _target,
@@ -1749,7 +1779,8 @@ def _debug(line: str) -> None:
     logging.getLogger(__name__).debug("%s", line)
 
 
-__all__ = ["GROUP", "PRESENT", "ABSENT", "BROKEN", "ANNOUNCES", "KNOWN", "Entry", "Found",
+__all__ = ["GROUP", "PRESENT", "ABSENT", "BROKEN", "ANNOUNCES", "KNOWN", "CORE_SHORT_SUMMARY",
+           "Entry", "Found",
            "Refused", "Extension", "ExtensionError", "installed", "present", "available",
            "load", "scan", "extensions", "session_env", "setup_ran", "reset", "CLAUDE_KEEP",
            "SCRUB_NAMES", "SCRUB_PREFIXES", "scrub_claude"]

@@ -111,7 +111,7 @@ def interrupt_as_operator(rig, text: str) -> None:
 # --------------------------------------------------------------------------- the flags
 
 def test_the_sign_names_the_wrappers_that_take_the_flags():
-    assert api.STEERED_BY_WRAPPERS == set(HARNESSES)
+    assert api.STEERED_BY_WRAPPERS == {*HARNESSES, "acp", "terminal"}
 
 
 @pytest.mark.parametrize("harness", HARNESSES)
@@ -183,14 +183,14 @@ def test_a_roster_launch_refuses_both(harness, flags):
         wrapper.plan(wrapper.build_parser().parse_args(["coder@proj-a", *flags]))
 
 
-@pytest.mark.parametrize("main", [acp_wrapper.main, acp_wrapper.terminal_main],
-                         ids=["acp", "terminal"])
-@pytest.mark.parametrize("flags", [("--steered-by", "anyone"), ("--lead", "planner")])
-def test_acp_and_terminal_know_neither(main, flags, capsys):
-    with pytest.raises(SystemExit) as ended:
-        main(["--harness", "muse", *CLAIM, *flags, "--", "tool"])
-    assert ended.value.code == 2
-    assert flags[0] in capsys.readouterr().err
+@pytest.mark.parametrize("parse, tail", [
+    (acp_wrapper.build_parser().parse_args, ()), (acp_wrapper.terminal_args, ("--", "tool"))],
+    ids=["acp", "terminal"])
+@pytest.mark.parametrize("flags, values", [(("--steered-by", "anyone"), ("anyone", None)),
+                                           (("--lead", "planner"), (None, "planner"))])
+def test_acp_and_terminal_take_both(parse, tail, flags, values):
+    args = parse(["--harness", "muse", *CLAIM, *flags, *tail])
+    assert (args.steered_by, args.lead) == values
 
 
 # --------------------------------------------------------------------------- the lead nobody named
