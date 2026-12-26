@@ -547,13 +547,13 @@ first while one fails, and its `Services` link opens this page filtered to the p
   warning also reads launcher's running launches beside what slots says, and a session
   takes the name of the one launch running in its slot (two in one slot name neither).
   With turns installed too, it reads turns' sessions and, where turns' facts of that
-  launch's session can be trusted, says `fix the tests in slot 4, working` (with `, 1
-  subagent busy` or `, 2 subagents busy` while launcher says so) or `fix the tests in
-  slot 4, last active 18:52`, from launcher's time of the session's latest message;
-  without turns' word it gives the name alone. Each of these reads waits 1.5 s at most:
-  one that fails or is late names nothing and never holds the warning back, and none of
-  them changes what is counted, what the press sends or what the guard refuses, which
-  come from slots alone. The phone reads neither. The row is known by its id,
+  launch's session can be trusted, says `fix the tests in slot 4, working` or `fix the
+  tests in slot 4, last active 18:52`, from launcher's time of the session's latest
+  message. The warning adds `, 1 subagent busy` or `, 2 subagents busy` whenever launcher
+  reports that count, even with the parent turn closed. It waits up to 1.5 s for launcher
+  when slots lists sessions, and for turns when a named launch has a session to look up.
+  What the press sends and what the guard refuses come from slots alone. The phone reads
+  neither. The row is known by its id,
   `slots/server`: no other module says what stopping its daemon ends, so no other row is
   guarded this way. `moxi services stop slots/server` and `restart slots/server` read the
   same and judge by the same rule. With nothing in use they go ahead. Otherwise they say

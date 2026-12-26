@@ -5,10 +5,10 @@
 - The warning before a Stop or Restart of slots' server names each session at the desk
   from launcher's running launches, with launcher installed: the one launch running in
   the session's slot gives its name, and with turns installed too, turns' sessions say
-  whether it is working now (with launcher's busy subagents) or when it was last active.
-  Both are read beside `/api/ends` for 1.5 s at most; a read that fails or is late names
-  nothing, and the count, what is sent and the guard stay slots' own. The phone reads
-  neither.
+  whether it is working now or when it was last active. The warning includes busy
+  subagents whenever launcher reports them, including after the parent turn closes.
+  Both are read beside `/api/ends`, with up to 1.5 s for reads that can add facts to the
+  warning. Slots supplies the consent count. The phone reads neither.
 - `/api/row` gives `switch_label`, the `label` the row's switch's setting carries (null
   without one, and on the phone, `redact`), and an opened Moxi row's `Switch` line leads
   with it, the key dim after it.

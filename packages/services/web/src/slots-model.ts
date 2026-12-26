@@ -10,9 +10,9 @@
 // session id say from the session with that claim whether it is in a turn now, by the rule
 // turns' own facts keep: the facts were read under that same id, they are one moment (not
 // `stale`), no run of unread readings goes on, `turn_open` is a bool, and no other session
-// carries the claim. A read that failed, didn't answer in time or can't be parsed names
-// nothing: the session reads as `/api/ends` gives it, or, without turns' word, by the
-// launch's name alone.
+// carries the claim. Launcher also gives the count of busy subagents in `waits`. Without
+// a usable launcher read the session reads as `/api/ends` gives it. Without a usable
+// turns read it shows only the facts from launcher.
 //
 // None of this changes the count the warning shows or what its press sends: those come
 // from `/api/ends` alone (`slotsConfirm`). The phone reads neither route.
@@ -127,19 +127,21 @@ const plural = (n: number, one: string, many: string): string => `${n} ${n === 1
 
 /**
  * What the warning says of the session in `slot` held by `launch`: `<name> in slot 4`,
- * then, by turns' word, `, working` (with `, 2 subagents busy` while launcher says so)
- * or `, last active 18:52` (launcher's `activity.at`, through the page's time words).
- * Without turns' word (turns absent, its read failed, the launch has no session id, or
- * the facts can't be trusted) the name stands alone.
+ * then `, working` for an open turn or `, last active 18:52` for a closed one with a
+ * known activity time. The busy subagent count comes from launcher and can appear with
+ * either wording or by the name alone.
  */
 export function slotWords(slot: number, launch: SlotLaunch, turns: Turns | null, when: When): string {
-  const base = `${launch.name} in slot ${slot}`;
-  if (turns === null || launch.harness === null || launch.session === null) return base;
-  const inTurn = turns.get(claimOf(launch.harness, launch.session));
-  if (inTurn === undefined) return base;
-  if (inTurn) return launch.busy ? `${base}, working, ${plural(launch.busy, "subagent", "subagents")} busy` : `${base}, working`;
-  const at = timeWords(launch.at, when);
-  return at === null ? base : `${base}, last active ${at}`;
+  let words = `${launch.name} in slot ${slot}`;
+  const inTurn = launch.harness !== null && launch.session !== null
+    ? turns?.get(claimOf(launch.harness, launch.session)) : undefined;
+  if (inTurn === true) words += ", working";
+  if (inTurn === false) {
+    const at = timeWords(launch.at, when);
+    if (at !== null) words += `, last active ${at}`;
+  }
+  if (launch.busy > 0) words += `, ${plural(launch.busy, "subagent", "subagents")} busy`;
+  return words;
 }
 
 /** The words for each slot a running launch holds, for `slotsConfirm`; empty with nothing

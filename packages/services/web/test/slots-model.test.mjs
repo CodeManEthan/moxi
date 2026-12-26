@@ -40,25 +40,27 @@ const endsNow = (runningData, sessionsData, phone = false) => {
 };
 const TODAY = "kestrel-web in slot 1, planner in slot 4, slot 6, 1 open slot, 1 job";
 
-test("a session in a turn reads working, with its busy subagents", () => {
-  const found = endsNow(running([launch(1), launch(4, { waits: { kind: "subagents", count: 1 } }),
-                                 launch(6, { waits: { kind: "subagents", count: 2 } })]),
-                        listed([session(1, true), session(4, true), session(6, true)]));
-  assert.equal(found.lines[0].text, "builder-1 in slot 1, working, builder-4 in slot 4, working, 1 subagent busy, "
-    + "builder-6 in slot 6, working, 2 subagents busy, 1 open slot, 1 job");
+test("an open parent turn reads working", () => {
+  const found = endsNow(running([launch(1)]), listed([session(1, true)]));
+  assert.equal(found.lines[0].text, "builder-1 in slot 1, working, planner in slot 4, slot 6, 1 open slot, 1 job");
 });
 
-test("a session not in a turn reads when it was last active, or its name alone with no time", () => {
-  const found = endsNow(running([launch(1), launch(4, { activity: null }),
-                                 launch(6, { waits: { kind: "subagents", count: 3 } })]),
+test("a closed parent turn reads last active when known and lists busy subagents", () => {
+  const found = endsNow(running([launch(1), launch(4, { activity: null, waits: { kind: "subagents", count: 1 } }),
+                                 launch(6, { waits: { kind: "subagents", count: 2 } })]),
                         listed([session(1, false), session(4, false), session(6, false)]));
   assert.equal(found.lines[0].text,
-               "builder-1 in slot 1, last active 11:52, builder-4 in slot 4, builder-6 in slot 6, last active 11:52, "
-               + "1 open slot, 1 job");
+               "builder-1 in slot 1, last active 11:52, builder-4 in slot 4, 1 subagent busy, "
+               + "builder-6 in slot 6, last active 11:52, 2 subagents busy, 1 open slot, 1 job");
   // Waits of another kind, or none busy, add nothing.
   const other = { name: "n", harness: "claude", session: "s-1", busy: 0, at: null };
   assert.equal(slotWords(4, other, new Map([["claude/s-1", true]]), WHEN), "n in slot 4, working");
   assert.equal(parseInSlots(running([launch(4, { waits: { kind: "agents", count: 2 } })])).get(4).busy, 0);
+});
+
+test("launcher reports busy subagents even when turns gives no parent state", () => {
+  const found = endsNow(running([launch(4, { waits: { kind: "subagents", count: 2 } })]), null);
+  assert.equal(found.lines[0].text, "kestrel-web in slot 1, builder-4 in slot 4, 2 subagents busy, slot 6, 1 open slot, 1 job");
 });
 
 test("without turns' word a matched session reads by its launch's name alone", () => {
