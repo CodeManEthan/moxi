@@ -254,6 +254,14 @@ REBASE = "git pull -q --rebase origin main"
 STASH, POP = "git stash", "git stash pop"
 OLDER_POP = "git stash pop stash@{1}"
 HOME_EDIT = [MINE, "look", COMMIT, "look"]
+#: A new note and the settled clash, staged where a rebase has stopped, and home with both
+#: kept beside what stood before the rebase.
+KEPT_ON = [MINE, COMMIT, "look", "upstream a=ua", REBASE, "look", "write a.md both",
+           "write n.md new", "git add -A"]
+RESCUED = {"a.md": "mine", "a.copy-2.md": "both", "n.md": "new"}
+#: Two notes home has, and a change of origin's to each, in a commit of its own.
+TWO_CLASHES = ["upstream a=ua", "upstream b=ub", "git fetch -q", MINE, "write b.md minb",
+               COMMIT, "look"]
 #: What stands in the files, committed on a branch of its own, and main again.
 ON_TOPIC = ["git checkout -q -b topic", COMMIT, "look", TO_MAIN, "look"]
 #: A helper's edit of the same note, put on the one stash from a work tree of its own.
@@ -2473,6 +2481,59 @@ NEAR_MISSES = [
           "write ../w/notes/a.md H", "git -C ../w stash", "git checkout -q -b topic", COMMIT,
           TO_MAIN, "upstream a=ua", "git pull -q", POP, "look", "write a.md both",
           "git add -A"], {"a.md": "c/newa", "a.copy-2.md": "both"}),
+    case("an edit stashed where another was dropped before HEAD left and came back in that look",
+         [MINE, "look", STASH, "git stash drop", TO_OLDER, TO_MAIN, "write a.md other", STASH,
+          "look", POP], {"a.md": "mine", "a.copy-2.md": "other"}),
+    case("a stash's clash settled two looks after its entry was dropped",
+         [MINE, "look", STASH, "look", "upstream a=ua", "git pull -q", POP, "look",
+          "git stash drop", "look", "look", "write a.md both", "git add -A"], {"a.md": "both"}),
+    case("a stash popped into a clash and dropped in one look, then settled",
+         [MINE, "look", STASH, "look", "upstream a=ua", "git pull -q", POP, "git stash drop",
+          "look", "write a.md both", "git add -A"], {"a.md": "both"}),
+    case("a rebase quit in its clash, settled after a look",
+         [MINE, COMMIT, "look", "upstream a=ua", REBASE, "look", "git rebase --quit", "look",
+          "write a.md both", "git add -A"], {"a.md": "both"}),
+    case("a stash popped and committed after a commit of the note on another branch, one look",
+         [MINE, "look", "write a.md more", STASH, "look", "git checkout -q -b topic",
+          "write a.md topics", COMMIT, TO_MAIN, POP, COMMIT],
+         {"a.md": "more", "a.copy-2.md": "topics"}),
+    # What a branch still has by a commit made since a command began isn't taken back.
+    *(case(f"work committed in a stopped rebase, {name}, the rebase aborted{when}",
+           [*KEPT_ON, *steps, "git rebase --abort"], home)
+      for when, look in ((" after a look", ["look"]), (" in that look", []))
+      for name, steps, home in (
+          ("the branch backup made", ["git commit -qm s", *look, "git branch backup", *look],
+           RESCUED),
+          ("on a branch of its own", ["git checkout -q -b rescue", "git commit -qm s", *look],
+           RESCUED),
+          ("on no branch", ["git commit -qm s", *look], {"a.md": "mine"}))),
+    *(case(f"another note edited and committed in a stopped rebase, {name}, the rebase aborted",
+           ["write b.md minb", COMMIT, "look", "upstream b=ub", REBASE, "look", "write a.md mine",
+            "write b.md both", "git add -A", "git commit -qm s", "look", *branch,
+            "git rebase --abort"], home)
+      for name, branch, home in (
+          ("the branch backup made", ["git branch backup", "look"],
+           {"a.copy-2.md": "mine", "b.md": "minb", "b.copy-2.md": "both"}),
+          ("on no branch", [], {"b.md": "minb"}))),
+    case("a deletion committed in a stopped rebase stands on a branch, the rebase aborted",
+         [MINE, COMMIT, "look", "upstream a=ua", REBASE, "look", "delete k.md", "look",
+          "write a.md both", "git add -A", "git commit -qm s", "look", "git branch backup",
+          "look", "git rebase --abort"],
+         {"a.md": "mine", "a.copy-2.md": "both", "k.md": None}),
+    case("git's own steps on a branch leave no second copy, the rebase aborted",
+         ["write k.md mink", COMMIT, MINE, COMMIT, "look", "upstream k=newk/top", "upstream a=ua",
+          REBASE, "look", "git branch backup", "look", "git rebase --abort"],
+         {"a.md": "mine", "k.md": "mink"}),
+    *(case(f"the first of two steps of a {what} settled, a branch made, the {what} aborted",
+           [*before, "write a.md both", "write n.md new", "git add -A", f"git {what} --continue",
+            "look", "git branch backup", "look", f"git {what} --abort"],
+           {"a.md": "mine", "a.copy-2.md": "both", "b.md": "minb", "n.md": "new"})
+      for what, before in (
+          ("cherry-pick", [*TWO_CLASHES, "git cherry-pick origin/main~1 origin/main", "look"]),
+          ("am", [*TWO_CLASHES, "git format-patch -q -2 -o ../p origin/main",
+                  "git am -q -3 ../p/*", "look"]),
+          ("revert", ["write a.md v1", COMMIT, "write b.md v1", COMMIT, MINE, "write b.md minb",
+                      COMMIT, "look", "git revert --no-edit HEAD~2 HEAD~1", "look"]))),
     *(case(f"a rebase aborted after a note git had merged was edited there, done again{name}",
            [MINE, "write b.md minb", COMMIT, "look", "upstream a=newa/top", "upstream b=ub",
             REBASE, "look", {"a.md": "top/mine", "b.md": "minb"}, "write a.md later top", *staged,

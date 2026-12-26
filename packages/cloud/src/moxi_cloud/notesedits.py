@@ -508,15 +508,15 @@ class Memory:
     stash: list[str] = field(default_factory=list)
     opens: list[str] = field(default_factory=list)
     #: An open rebase: `before`, HEAD before it, until a look has read that; `tips`, the
-    #: commits its lines brought; `own`, how many of them up to its last own line; and `at`,
-    #: the number of the step it stood at.
+    #: commits its lines brought; `own`, how many of them up to its last own line; `by_hand`,
+    #: those the session made; and `at`, the number of the step it stood at.
     rebase: dict | None = None
     #: The command git stands open in: `head`, HEAD before it; the notes before it, as the
     #: commit `last` and what `differs` from it; `had`, per note home's copies and what
     #: home had given up before the first change since; `brought`, per note the texts new
-    #: since; `apart`, the notes whose change at the last look was in the file alone, in a
-    #: rebase only those HEAD doesn't have; and `brings`, the commit a merge and the one a
-    #: pick brings.
+    #: since; `read`, how many commits had been read before; `apart`, the notes whose change
+    #: at the last look was in the file alone, in a rebase only those HEAD doesn't have; and
+    #: `brings`, the commit a merge and the one a pick brings.
     command: dict | None = None
     #: What home gave up for the hand's older text or deletion, per note: the `copy`, the
     #: `texts` it had, in order, what the hand `put` there last, and per text how many
@@ -974,6 +974,8 @@ class _Judge:
         self.within: dict[str, str | None] = {}
         #: An open rebase's lines in this look after its last own one.
         self.after_own: list[Line] = []
+        #: The session's own commits in a rebase that this look saw aborted.
+        self.in_aborted: list[str] = []
         #: Each note with each text that commits of this look were the first to have.
         self.fresh: set[tuple[str, str]] = set()
         #: The notes that a commit of this look changed.
@@ -992,6 +994,7 @@ class _Judge:
         # What was done before the command, in the look that first sees it open, isn't its.
         self.is_commands = not opening
         found = [text for tips, old in self.tips for text in self._read_commits(tips, old)]
+        found += self._read_aborted()
         texts_before = dict(self.home.texts)
         self._send_commits(found)
         by_log = self.home.texts != texts_before
@@ -1144,8 +1147,12 @@ class _Judge:
         self.rebase = {**rebase, "tips": tips, "own": len(tips) if line.step else rebase["own"]}
         if line.step:
             self.after_own = []
+        if line.kind == "commit" or line.step == "continue":
+            self.rebase["by_hand"] = [*rebase.get("by_hand", ()), line.new]
         if line.step not in ("finish", "abort"):
             return
+        if line.step == "abort":
+            self.in_aborted += self.rebase.get("by_hand", ())
         whole = replace(line, old=rebase["before"] or self.was.head)
         if line.step == "finish":
             old = self.clone.old_tip(line)
@@ -1580,6 +1587,31 @@ class _Judge:
                 out.append(brought)
         return out
 
+    def _read_aborted(self) -> list[_Brought]:
+        """What the session's commits in an aborted rebase gave the notes and a branch still
+        has, where no look has seen it. It goes beside what stood before the rebase."""
+        out, read = [], 0
+        for count, commit in enumerate(self.in_aborted, 1):
+            sides = [self.clone.texts(parent) for parent in self.clone.parents(commit)]
+            for note, text in self.clone.texts(commit).items():
+                before = [side.get(note) for side in sides]
+                if text in before or not self._stands_elsewhere(note, text, self.read_before):
+                    continue
+                read = count
+                self.touched.add(note)
+                brought = _Brought(note, text, before,
+                                   is_held=self.home.holder(note, text) is not None)
+                if not self._is_known(note, text):
+                    self._note_seen(note, text)
+                    self.fresh.add((note, text))
+                    stood = self._stood_before(note) if self.was.command else self.before.get(note)
+                    brought.is_new = True
+                    brought.made_from = [[text for text in before if text != stood]]
+                out.append(brought)
+        # Those before the last one a branch has are on its line.
+        self.commits_read.update(dict.fromkeys(self.in_aborted[:read]))
+        return out
+
     def _taken_from(self, note: str, line: Line) -> list[str | None]:
         """The texts of `note` that the commit of a `commit` line was made from, as it took the
         note from the file."""
@@ -1766,7 +1798,8 @@ class _Judge:
 
     def _stands_elsewhere(self, note: str, put: str | None, read_before: int) -> bool:
         """Whether a branch HEAD isn't on has the hand's change, or the old tip of one that an
-        open rebase moves: then no reset and no stash took it back. It has the change when it
+        open rebase moves: then nothing took it back. Every way of taking back asks this, a
+        reset, a stash and an aborted command. It has the change when it
         has the note as the hand put it, and either HEAD was on it, at that commit, at the last
         look or it has that by a commit read since home gave its text up. One read before is
         another change, and the watcher's own are never read."""
@@ -1778,7 +1811,7 @@ class _Judge:
                 if branch != self.look.branch]
         if self.look.in_rebase and self.look.stood_on:
             tips.append((self.look.stood_on, True))
-        since = {*list(self.commits_read)[read_before:]}
+        since = {*list(self.commits_read)[read_before:], *self.in_aborted}
         return any(self.clone.texts(tip).get(note) == put and (
             is_left and tip == self.was.head or self.clone.last_change(tip, note) in since)
             for tip, is_left in tips)
@@ -1798,7 +1831,8 @@ class _Judge:
                "brings": [self.clone.commit(name) for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD")]}
         if was.command is None:
             return {"head": look.stood_on or look.head, "last": was.head,
-                    "differs": dict(was.differs), "had": {}, "brought": {}, **now}
+                    "differs": dict(was.differs), "had": {}, "brought": {},
+                    "read": self.read_before, **now}
         brought = {note: list(texts) for note, texts in was.command["brought"].items()}
         return {**was.command, "had": dict(was.command["had"]), "brought": brought, **now}
 
@@ -1863,17 +1897,29 @@ class _Judge:
         self.home_before = dict(self.home.texts)
 
     def _undo(self, note: str) -> None:
-        had = self.was.command["had"][note]
-        # Home lacks them again, so each text the command brought is new again.
-        lost = [self.home.texts.pop(path) for path in self.home.family(note)]
-        for text in dict.fromkeys(lost + self.was.command["brought"].get(note, [])):
-            if text not in had["texts"].values() and text in self.seen.get(note, ()):
+        """Give home back what it had of `note` before the command that was aborted. What a
+        branch still has by a commit made since stays: a text beside what comes back."""
+        command, up = self.was.command, self.given_up.get(note)
+        had = command["had"][note]
+        if (up and up != had["given_up"] and self.home.texts.get(up["copy"]) == up["put"]
+                and self._stands_elsewhere(note, up["put"], up["before"][-1])):
+            return      # an older text or a deletion, as after a reset
+        texts = [*command["brought"].get(note, ()),
+                 *(self.home.texts[path] for path in self.home.family(note))]
+        texts = [text for text in dict.fromkeys(texts) if text not in had["texts"].values()]
+        stay = [text for text in texts if self._stands_elsewhere(note, text, command["read"])]
+        for path in self.home.family(note):
+            del self.home.texts[path]
+        for text in texts:      # home lacks it again, so it is new again
+            if text not in stay and text in self.seen.get(note, ()):
                 self.seen[note].remove(text)
         for path, text in had["texts"].items():
             self._place(note, path, text)
         self.given_up.pop(note, None)
         if had["given_up"]:
             self.given_up[note] = had["given_up"]
+        for text in stay:
+            self._put(note, text, [], None)
 
     def _keep_for_command(self, note: str) -> None:
         """Before the open command first changes a note at home, keep what home has of it."""
