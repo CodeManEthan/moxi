@@ -1717,9 +1717,10 @@ tables are in the kit's look. A chart or a row opens Sessions filtered to it. A 
 written under your home folder, as `~/…`, as the answer's `home` gives it.
 
 **Prices** covers a range of its own, the last 30 days until you pick another from its
-range menu (Today, Last 7 days, Last 30 days, Last 90 days, All time, From … to). It has a
-line for each model of the range with no price, saying what its tokens count as and what
-that does to the range's total; `Dollars per million tokens`, the rates of the range's
+range menu (Today, Last 7 days, Last 30 days, Last 90 days, All time, From … to). The
+models of the range with no price are one notice (`acme-large-1 has no price`, or `3 models
+have no price`) that says what their tokens count as and what that does to the range's
+total. Under it, each as a heading over a box, `Dollars per million tokens`, the rates of the range's
 models (Model, Input, Cache read, Write 5 min, Write 1 h, Output, and From, where each
 came from), with `not in the table` for an unknown model and `priced at nothing` for a row
 priced 0; and `Models, last 30 days` (or the range picked), each model's cost and how it
@@ -1729,7 +1730,7 @@ it was priced and any rule applied, a subtotal per model of several groups and t
 and `Details`, where each rate came from, its tiers and periods, your own `[[model]]` rows
 and any rows skipped. The strip's `Prices ●` keeps to the last 30 days whatever the range.
 
-`Add a price for it` beside the line (`Add a price for <model>` on each when the line names
+`Add a price for it` under the notice (`Add a price for <model>` for each when it names
 several) opens the price form: a box for each price in dollars per million tokens (Input,
 Cache read, Cache write 5 min, Cache write 1 h, Output), and `Save the price`, which adds
 one exact `[[model]]` row of your own to usage's config, kept apart from the shipped table
@@ -1759,9 +1760,12 @@ is past); where its context ended (`Ended at 766k of 1.00M: 6.6× the restart po
 for this session).`, adding, past the 2× mark, that a call's read cost is over twice the
 least it can be); `Went to`, its cost by class; and its subagents (`2 subagents,
 $260 of $334`), a map with a cell each, named by its model and start time, which opens
-that subagent's requests, and `Show` for their rows. Where the cache module is installed,
-a line says whether its cache is warm or cold. At its foot, `Table`, `Check against a
-bill` and `Copy id`. A session usage holds no requests for says so.
+that subagent's requests in a section of their own under the tab, and `Show` for their
+rows, each named as its cell is with its models beside the name. Where the cache module
+is installed, a line says whether its cache is warm or cold. Each part is a heading over
+a box; the ended line past the 2× mark and a cold cache's line need you, so they lead with
+the problem mark in heavy words. At its foot, `Table`, `Check against a bill` and `Copy
+id`. A session usage holds no requests for says so.
 
 **Compare** puts two sessions side by side: each side's requests and context on shared
 scales (hours since each started, the same cost and context scales), each side's marks on
@@ -1831,10 +1835,9 @@ its newest end.
 **Themes.** The page draws only in the shell theme's colours, in both palettes (`plain` and
 `midnight-neon`, ui's `theme.palette`) and in each by day and by night (`theme.mode`). The
 accent marks only what a click or key acts on: buttons and links, the selected tab and
-switch segment, and focus. Bad news (a model with no price, a cold cache) takes the theme's
-warning colours, which in `plain` are the text colour and a grey, so there it is told by
-its place and its words; the band, the strip's meter, Overview's tiles, Sessions and
-Projects take none, and tell it by their words alone. Cost classes and
+switch segment, and focus. Bad news (a model with no price, a cold cache, a session past
+its 2× mark) takes no warning colour on any tab: it is told by its place, its words and a
+mark, the notices' own marks and the problem mark in heavy words. Cost classes and
 models take the theme's series colours: greys in `plain`, its hues in `midnight-neon`.
 Fields, selects and check boxes take the theme's colours too.
 

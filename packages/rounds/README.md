@@ -76,7 +76,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds fix group PROJECT [--open]` | the groups the list would make, and each waiting fix left out with why; with `--open`, make them: one round each in the flow `fix`, its note of the fixes, and its one stage commissioned |
 | `moxi rounds fix back PROJECT NAME --reason TEXT` | send a fix of a group back to wait, before the group's build has finished |
 | `moxi rounds fix off PROJECT NAME --reason TEXT` | take a waiting fix off the list |
-| `moxi rounds next [ROUND] [--json]` | what is done next: the step the round is at, then the first step not done of each other stage (and a stage's re-check that is ready while its check waits) and each other step of the round's own that is ready, each with who does it, what they read, the command that completes it and what it waits for, and for a stage with an open build the launcher's queue jobs of its step, its level where it is not plain and, for a held stage, the command that releases it (see In the views, under Urgency levels and kinds); with no round, in a build's worktree, the round of the open build on the branch checked out there |
+| `moxi rounds next [ROUND] [--json]` | what is done next: the step the round is at, then the first step not done of each other stage (and a stage's re-check that is ready while its check waits) and each other step of the round's own that is ready, each with who does it, what they read, the command that completes it and what it waits for, and for a stage with an open build the launcher's queue jobs of its step, its level where it is not plain and, for a parked stage, the command that releases it (see In the views, under Urgency levels and kinds); with no round, in a build's worktree, the round of the open build on the branch checked out there |
 | `moxi rounds queue [--repo KEY] [--resume \| --drop-undelivered] [--since WHEN] [--json]` | show each queue project's queue, its lander, a pause, the lander's failed passes in a row (see A pass that fails), the running batch, members and unresolved notice sources; start a lander where a member waits and none runs; with `--resume`, lift a pause; with `--drop-undelivered`, explicitly resolve every listed notice by appending dropped records without deleting the log; under each queue, how many of the repo's builds aren't completed, started or not, and in how many rounds, the started ones by step, and how many are new, landed and dropped since `--since` (6 hours back by default); each member says its level, kind and rank where it is not plain, and the builds out of the queue that keep a level ahead of the plain one are listed; `--json` prints those figures and the queue's levels, as data (see Builds not completed) |
 | `moxi rounds line --first ROUND STAGE [--as NAME]` | raise a waiting check ticket's priority above its peers, the tickets of its own level and rank, and record who set it; while a part of that build's pre-check holds a place, its run's next ticket takes the priority, and where none follows the raise is refused |
 | `moxi rounds line --hold REPO --name NAME [--workers N] [--wait-s S] -- COMMAND...` | run a command of your own in one place of the machine's check line, in this folder, and exit as it did; with `--wait-s`, give up after that many seconds in line, with nothing run and exit code 3 (see The machine's check lock) |
@@ -148,12 +148,12 @@ lower-case letters, digits and `-`.
 | `moxi rounds render [ROUND B<n>] [--max-pages N] [--at base] [--no-wait]` | run the project's `render.command` for a build at its tip, in its worktree, to take a set of screenshots of the pages it changes for the render judge, and record the run as `render.ran`. It is refused, with nothing run, unless the build is open and has work (it reads `building` or `merged`), it owes the render step at its tip (open findings never refuse it), the project sets `render.command`, the worktree was made on this machine, is there and is on the build's branch with nothing uncommitted, its scratch folder is there, and no commit from the tip not on the target holds a private file of the repo. The command holds a place of the machine's check lock while it runs, as a check does, under `render.timeout_s`, with its output in `render-<n>.log` in the build's scratch folder; `--no-wait` refuses at once when no place can be taken now. Nothing is recorded when the tip or the worktree changed while it ran. It checks the set's `index.json`, copies it into the round's folder and prints the set's folder, the index and the copy, with a line for each page the index names missing; a set with no page and no missing page, taken while no render finding is open, prints `nothing to shoot at <tip>` and is the render verdict at that tip. With no set (a non-zero exit, or an index missing or failing a check) it prints the index's problems, or else the command's last 20 lines, and exits 1. `--max-pages` sets the cap of the shared-kit sample for one run; `--at base` shoots the pages of the open render findings marked `before` at the build's merge base. It names each older set it removed, and each folder it could not remove, with why (see The render index). With no round, in a build's worktree, it shoots that build |
 | `moxi rounds finish [ROUND B<n>] [--again ID]` | finish a build at its branch's tip once every gate of finish holds there: take the repo's finish lock, the ref `refs/rounds/finishing/<into>` or the repo's `lock_ref`; read again the gates a move of the target can change; run the repo's finish actions in order, each recorded under its `id` before the next starts, an action recorded `ok` or `found` at the tip not run again; a merge already on the target (made by hand, by a fast-forward of the target, or by a finish that stopped before recording it) is recorded `found` with where it landed and is not made again, and a hand merge is printed as `found hand merge <commit>:` with what it put on the target; and record the finish when the gates read on the log still hold at the tip it merged, though the branch moved since. The `merge` action merges the tip, by its commit id, into the target with a merge commit, in the checkout that has the target, or in one it adds under `worktree_dir` and removes after. A conflict is aborted and refused with the way through; a failed action is recorded, undoes nothing, and exits 1. A refusal or failure after anything was recorded names each thing done and recorded, and says the build reads merged, not finished, when its merge is on the target. A lock left by a process on this machine that has ended is cleared and recorded; any other holder is named, with the git command that clears it, and finish exits 75 for a live holder on this machine (another finish running) and 3 for any other. A `push` pushes the target at the merge's landing, or with no merge before it the build's branch at the tip, both by commit id. A push of the target git refuses still passes when the remote's target already holds the landing, so a rerun does not fail because the target moved on there; nothing is forced, so the remote's target never moves back. To read that, finish fetches the remote's target when the repo lacks its commit, which refreshes the repo's remote-tracking branch for it (`refs/remotes/<remote>/<into>`), as a push that succeeds would; no other ref changes. A `command` runs its argv with no shell in the build's worktree, placeholders filled as for a check, its output yours, with `started` recorded before it runs. A command that started and has no result may have done its work: it is run again, saying so, when its `repeat` is true, or once with `--again ID` after you have looked at what it did; otherwise it is refused with both ways on, that and the operator's `skip-action`. `--again` is refused for any other action. An action the operator skipped for the stage is not run and counts as done. Then it cleans up: after a merge, and only while the branch is still at the tip it finished, it removes the build's worktree and scratch folder and deletes the branch with `git branch -d` (not with `keep_branch`); with no merge it removes only the scratch folder. Whatever became of the merge, it removes the build's screenshot sets, its folder in rounds' `shots` store (see The render index). Each removal obeys the removal rule below, and a folder the rule keeps is named with the check that kept it. Whatever the cleanup leaves is recorded on the round's log, a `finish.kept` event for each thing: the worktree or scratch folder the rule kept, and the branch whenever it stays (`keep_branch`, a kept worktree, a branch git won't delete, no merge, or a branch that moved), and the build's shots folder when it can't be removed, each with where it is and why, in the words finish prints; a checkout of the target the merge added and could not remove is recorded in the merge's own record, as its `kept`. The build is finished all the same, and a later sweep or a removal by hand records nothing more. Before anything is written, finish is refused while a process of yours uses the build's scratch folder (its working folder, an open file, an argument or an environment value), naming the process: end it or leave the folder, then finish again. A scratch folder a process came to use after that read is not moved and is left for the sweep, named with the process. Where the processes can't be read, finish says the scratch gate was not run and goes on. Last, it removes from the remote CI's own refs of the build (see `ref` and `full_ref` under Config), each named with what became of it. A finish whose merge is on the target sends the Landed line to the `landed_to` names (see The merge queue). With no round, in a build's worktree, it finishes that build |
 | `moxi rounds hand-in ROUND B<n> FILE [--job ID [--run N]]` | record the hand-in of a build or fix pass: the block FILE holds (a hand-off file, or a report's last `## Hand-in` section) and the count of the files the build changed, read from git (see The hand-in) |
-| `moxi rounds merge-target [ROUND B<n>]` | in a repo that names `generated_files`: merge the build's target into its branch, in the build's worktree, rebuilding the generated files the merge left conflicted; a conflict on a source is left under way for you to resolve and stage, then run it again (see Generated files) |
+| `moxi rounds merge-target [ROUND B<n>]` | in a repo that names `generated_files` or `settled_files`: merge the build's target into its branch, in the build's worktree, rebuilding the generated files the merge left conflicted and settling the files of `settled_files` both sides changed; a conflict on a source is left under way for you to resolve and stage, then run it again (see Generated files) |
 | `moxi rounds serve [--probe]` | the far side of a lane, which a lane's machine runs when another machine sends it a check over ssh; not typed by hand. With `--probe` it answers the doctor's round trip (see Lanes) |
 | `moxi rounds switch ROUND (--key MODULE:KEY \| --what TEXT) --how TEXT --needs lead\|operator [--stage B<n>]`, `switch ROUND N<n> [--stage B<n>] [--how TEXT] [--needs lead\|operator]` | record a switch, something that must be done after landing before the work runs as built, and print its id; with `N<n>`, attach a stage or say `how` or `needs` again (see Switches) |
 | `moxi rounds installed` | close the install steps this environment carries: when its source record's state is done, mark done each open install step of every open round whose prefix and host are this environment's and whose landing the record carries; prints each step closed, or `nothing closed` (see Switches) |
 | `moxi rounds show ROUND [--json]` | one round: status, lead, flow, the step it is at, what its close waits for, its design and stages, its switches, its builds (for a build not finished, where it was started, its workers and the newest record of each finish action at its head, with its state and landing; for every build, what its finish left behind, each as `kept worktree`, `kept scratch`, `kept shots`, `kept branch` or `kept merge checkout` with where it is, why and its line, and in `--json` under the build's `kept`; and its open findings the checker left for later, under `left for later`, in `--json` the build's `later`; for an open build, its level and the changes to it, what the merge queue takes it at and the launcher's jobs tied to it, see In the views, under Urgency levels and kinds), questions by state, rulings, verdicts and history |
-| `moxi rounds list [PROJECT] [--closed] [--lead NAME] [--json]` | the open rounds, each with its step and its counts, or with `--closed` the ended ones, each with how and when it ended; `--lead` keeps it to the rounds NAME leads (its own lead, else its project's, any `@scope` left off); an open round's line also names its stalls, its held jobs, its stages ready with nobody on them for `ready_notice_days` (see the ready list, under the round notice timer), its builds' levels, the kinds ruled open to it and its holds; each row of `--json` also has the round's `lead`, `ready_stages`, `levels` and `kinds_ruled` |
+| `moxi rounds list [PROJECT] [--closed] [--lead NAME] [--json]` | the open rounds, each with its step and its counts, or with `--closed` the ended ones, each with how and when it ended; `--lead` keeps it to the rounds NAME leads (its own lead, else its project's, any `@scope` left off); an open round's line also names its stalls, its held jobs, its stages ready with nobody on them for `ready_notice_days` (see the ready list, under the round notice timer), its builds' levels, the kinds ruled open to it, its parked stages and those of them whose build still runs; each row of `--json` also has the round's `lead`, `ready_stages`, `levels`, `kinds_ruled` and `parked_running` |
 | `moxi rounds list [PROJECT] --waiting [--json]` | what waits on the operator, the operator's own items first, then agents' work (see What waits on the operator) |
 | `moxi rounds list [PROJECT] --waiting --summary [--json]` | one line that counts the operator's own items, by kind and by project, or `Nothing waits on you.`; reads no git |
 | `moxi rounds list [PROJECT] --numbers [--json]` | the numbers of the closed rounds, summed key by key; a dropped round's are not summed |
@@ -594,7 +594,7 @@ refused, whichever key it sets. Turning the rule on is not.
 
 **By itself.** Where `notices.timer` runs, its pass looks at each `"grouped"` project's
 list, makes each due group as `--open` does, and tells the project's lead which fixes
-are in it, once for each round. It makes none for a project on hold, one with no lead,
+are in it, once for each round. It makes none for a parked project, one with no lead,
 or one whose log can't be read, and never a second group of a package while an earlier
 one is open. A message to the lead that failed is tried again at the next pass. So a fix
 goes on the list, and a group comes out of it. While `notices.timer` is off nothing makes
@@ -941,16 +941,23 @@ with no open build that a park mark covers reads at the level that never runs in
 API's `build_levels`, unless its build finished: a finished stage, like the list, reads
 at none whatever mark covers it.
 
-`next` says `on hold: stage's mark, record PTR`, `project's mark`, or `level parked`
-for a build parked by its level (`reason TEXT` where the mark gave no pointer), and under
-it `release:` the command that releases it: `moxi rounds mark ROUND B<n> --level LEVEL
---reason TEXT` for a level, `--release --record PTR` for a mark. The list
-groups held stages on the round's line, and `show` gives the same line under the round's
-stages. The list's JSON row and `show --json` have `on_hold`, a list of `stage`,
+`next` says `parked: own mark, record PTR` for the stage's own mark, `project's mark`,
+or `level parked` for a build parked by its level (`reason TEXT` where the mark gave no
+pointer), and under it `release:` the command that releases it: `moxi rounds mark ROUND
+B<n> --level LEVEL --reason TEXT` for a level, `--release --record PTR` for a mark. The
+list groups parked stages on the round's line (`parked: B1 (own mark, record PTR); B2
+(project's mark, record PTR)`), and `show` gives the same line under the round's stages.
+A project's mark, or a stage's mark from an older log, can cover a stage whose open build
+stands at a level that runs, so the lander and the launcher still take that build; the
+list names each such stage after the parked part, with the mark that parks its build too
+(`parked, but its build still runs: B1 (moxi rounds mark ROUND B1 --park --reason
+TEXT)`), and its JSON row has `parked_running`, a list of `stage` and `command`, empty
+for a round with none. The list's JSON row, `show --json` and `next --json` keep the
+field name `on_hold`, a list of `stage`,
 `whose` (`stage`, `project` or `level`), `record`, `by`, `at`, `reason`, and for a level
 its `level` and the build's `kind`. The Rounds page says these stages are parked, with
 the same words, one line for each thing that parks them (`B1, B3 parked (project's mark,
-record PTR)`), under the round and in the phone sheet; its history says `park marked` for
+record PTR)`, `B4 parked (own mark, record PTR)`), under the round and in the phone sheet; its history says `park marked` for
 each mark, a `hold.marked` from an older log included. The page's feed keeps the field
 name `on_hold`. This mark is separate from a launcher's `job held` and a merge
 queue member that is held; those keep their own words.
@@ -1064,11 +1071,12 @@ commission block to `commission.txt` in the build's scratch folder; and tells th
 lead once, by comms. Where the lead gave a body with `mark --start-queued --brief FILE`,
 it also writes the builder's brief, `brief-build.md` beside the block (the block, then
 the body), and marks the build step `--queued` with it, so the queue starts the build. A
-stage `on hold` is passed over before any of this, including the rest of a self-start
-cut off after its commission. The self-start's own commission reads the hold again under
-the round's and the project's locks, and its later queued mark does the same, so a hold
-marked during the pass still stands. If the project's log can't be read, the pass starts
-nothing in that project and goes on with the others. Once the hold is released, the next
+parked stage is passed over before any of this, including the rest of a self-start cut
+off after its commission (`ROUND B2 is parked: own mark, record PTR`). The self-start's
+own commission reads the park again under the round's and the project's locks, and its
+later queued mark does the same, so a park marked during the pass still stands. If the
+project's log can't be read, the pass starts nothing in that project and goes on with
+the others. Once the park is released, the next
 pass starts the stage; a commission or queued mark by hand still works. A refusal at
 any step is told to the lead once per step and code, and leaves what was done standing:
 a stage commissioned stays commissioned. A
@@ -3086,11 +3094,13 @@ the finish owed; a later pass takes the finish lock, writes the records and fini
 sends the landing notices once.
 
 **A merge that fails** with no conflict (a hook that refuses, signing that fails, a
-merge past its time limit) is aborted and the worktree cleaned (`reset --hard`, `clean
--fd`), and every member is tried first. A member is blamed only once another build's merge
+merge past its time limit) is aborted and the worktree put back on its branch at the
+commit that merge began from (`checkout --force -B`, `clean -fd`), so nothing a command
+committed stays under the next merge, and every member is tried first. A member is blamed only once another build's merge
 went through at the same head in the same pass. One that failed on top of another member
 is tried once more at the batch's base (not one past its time limit); if it goes through or
-conflicts there it waits for the next batch, uncounted. With members failed and none
+conflicts there it waits for the next batch, uncounted. Each retry and each trial is made
+at the base and dropped, gone through or not, so the next starts there too. With members failed and none
 merged, the lander tries the merges of up to 5 other waiting members at that head, those
 not tried in this streak of failed passes first, and drops each result until one goes
 through; a trial counts against nobody and is told to nobody, and the batch's candidate is
@@ -3551,7 +3561,7 @@ nothing left waiting, is told to the same names once. Each repo's count is its o
 **The ready list.** A stage that reads ready and that nobody has taken up is named
 once, in a list. Such a stage is in an open round's plan, its `commission` reads
 ready, and it has no build, no recorded start, no open queue job (running, waiting or
-held) and no hold, its own or its project's (see Putting work on hold). A stage that
+held) and no park mark, its own or its project's (see Parking work). A stage that
 stands for a child round is never in it. A pass that first finds a stage so begins its
 wait, as a `ready` row in `stalls.jsonl`; the wait ends when a pass finds it not so,
 and goes on over a gap with no pass, such as a computer that is off at night. A stage
@@ -3564,7 +3574,7 @@ named to each recipient once, for good: a later wait of the same stage is shown 
 told again. Each recipient gets at most one list in 24 hours, so a stage that comes due
 within them waits for the next list. The list is written down and sent as the stalls
 are, with no heads-up. At 0 days no list is sent, and `moxi rounds list` still shows
-each such stage from its first day. To keep a stage out on purpose, put it on hold:
+each such stage from its first day. To keep a stage out on purpose, park it:
 
 ```text
 2 stages are ready and nobody has started them.
@@ -3580,7 +3590,7 @@ line names the kind, and adds `--unblocks REF` when the kind names what it unblo
 
 `moxi rounds list` shows every such stage on its round's line, with how long it has
 been ready (`B4 ready since DATE (8 days), not started`), from the record of the last
-pass, less a stage the index already knows to be on hold or to have a build; its JSON
+pass, less a stage the index already knows to be parked or to have a build; its JSON
 row has `ready_stages`, a list of `name`, `scope` and `since`.
 
 `moxi-rounds-notices --ready-list` prints the lists a pass would send now, each with its
@@ -3793,7 +3803,8 @@ is written as git's merge left it (`git checkout -m`, conflict markers and all),
 bytes a hand build or a killed rebuild left there count for nothing; every process an
 earlier rebuild there left running is ended (each command runs with a tag in its
 environment, and the tag's file in the checkout's git folder outlives a killed rounds
-process); `commands` run in order within `timeout_s`; every path they changed must match
+process); `commands` run in order within `timeout_s`, and must leave `HEAD` and `MERGE_HEAD` as
+they found them; every path they changed, staged by them or not, must match
 `paths` (one outside it is a source they wrote, and fails the rebuild) and every
 conflicted path must have been removed, or rewritten with no conflict markers left; the changed paths are staged and the
 merge committed with `git commit -m`, its message the clean merge's. That runs the
@@ -3828,12 +3839,17 @@ rebuild, every index entry (a conflicted path's stages among them), the bytes of
 path that differs from the index and the untracked files, and put back after the
 failure, even when a hook refused after the rebuild was staged. So the merge stays
 under way with your staged resolution, and the generated files are as git's merge left
-them; fix the sources and run it again, or `git merge --abort`. It refuses, doing
-nothing, in a repo with no `generated_files` (merge by hand there), when the worktree is
+them; fix the sources and run it again, or `git merge --abort`. A command that commits
+or ends the merge is the one failure not put back, since your saved index would be laid
+over another commit: the worktree stays as the command left it, and the failure names the
+commit your branch was at and `git reset --hard` to it as the way back. It refuses, doing
+nothing, in a repo with neither `generated_files` nor `settled_files` (merge by hand
+there), when the worktree is
 not the build's or has another branch checked out, while a rebase, cherry-pick or revert
 is under way or a merge of anything but the target or a commit under it, with no merge
 under way when the worktree holds any change, with one under way when a source is still
-unmerged or a change outside `paths` is not staged, and when a process of an earlier
+unmerged or a change outside `paths` is not staged (any change, in a repo with no
+`generated_files`), and when a process of an earlier
 rebuild there can't be ended. A merge under way of an older commit of the target (the
 target moved on after it began) is finished as that commit's merge: it names the commit
 merged and the target's head, and running it again merges the rest. It records nothing;
@@ -3843,17 +3859,51 @@ rebuild or the target moved on past the commit it merged, and 3 when refused.
 What reads merge-target's merge before it lands is the build's own check at its tip,
 which finish requires: in a queue project the scoped check, then the candidate's CI; in a
 project that lands by finish (`land = "finish"`), `moxi rounds check` (the repo's
-declared check, or its CI). In a repo with `generated_files`, the commission block lists
-`moxi rounds merge-target` among the builder's commands, and every text that tells a
-builder to merge the target (finish's drift and target gates, its refusal of a
-conflicted merge, the lander's ejection and its message after a landing) names it.
+declared check, or its CI). In a repo with `generated_files` or `settled_files`, the
+commission block lists `moxi rounds merge-target` among the builder's commands, and
+every text that tells a builder to merge the target (finish's drift and target gates,
+its refusal of a conflicted merge, the lander's ejection and its message after a
+landing) names it.
+
+**Settled files.** Some files merge without a conflict and still come out wrong. Take a
+list the project keeps numbered: both sides add an entry, git keeps both lines, and two
+entries carry one number. Or a release log whose merge keeps both sides' lines: it puts a
+build's new line under a version the target released after the build began. `settled_files`
+(see Config) names such files and the project's own commands that settle them. rounds runs
+them in the merges it rebuilds generated files in: the lander's (the candidate, and the
+carry of a green batch onto a target that moved, which come out alike) and
+`moxi rounds merge-target`'s, whenever both sides changed one of the files since their
+merge-base. The merge is stopped before its commit, after any rebuild of generated files.
+The commands run in its checkout as a rebuild's do, `{target}` in them the commit the build
+merges with and `{tip}` the build's own, whichever of the two is checked out. What they
+changed is staged, and the merge is committed as a rebuilt one is, with the same hooks and
+`Commit-Check:` line. rounds knows nothing of the files' form. A merge with no such file to
+settle, and every merge of a project that names none, is git's own.
+
+A command that exits other than 0, runs out of time, writes a path outside `paths`, staged
+or not, or commits or ends the merge fails the merge; it is no conflict of the build's. A
+path of `paths` a command staged itself counts as one it wrote. In `merge-target` the merge stays under way as
+git left it. In the lander it counts against its build, held aside at the third in a row,
+only where the same commands went through for another build's merge at the same head in the
+same pass and changed a file there: a merge with nothing to settle, or a run that changed
+nothing, doesn't show that they work. Without that, the lander first tries the merges of up
+to five waiting builds that have files to settle, and drops each. When none shows it,
+nothing is counted and those builds stay in the line; the pass fails at the step `settle`,
+which is told as any stop of the lander is, to those builds' leads too. Builds with nothing
+to settle go on landing, and a green batch waiting to be carried stays as it is. Mend the
+command, or take the build out with `moxi rounds finish ROUND B<n> --leave`.
 
 **What never rebuilds.** finish's own merge action lands with no CI run of its own, in
 whichever checkout has the target checked out, often your own, so it never rebuilds: a
 conflict there is refused as before, pointing at `moxi rounds merge-target`. Nor does a
-hand `git merge`. Drift leaves out every path `paths` matches, as it leaves out a
+hand `git merge`. Neither runs the commands of `settled_files`: in a project that lands by
+finish, `moxi rounds merge-target` before the check is what settles those files, and
+finish prints a line naming them when both sides of the merge it made had changed one.
+
+Drift leaves out every path `generated_files.paths` matches, as it leaves out a
 bookkeeping file: two builds that change different sources of one page meet on its
-outputs alone, which a merge rebuilds, and owe no re-check for that.
+outputs alone, which a merge rebuilds, and owe no re-check for that. A path of
+`settled_files` is read as the source it is.
 
 ## Dropping a round
 
@@ -4665,6 +4715,20 @@ not a non-empty list of command lines:
 ```toml
 [projects.web-app]
 generated_files = { paths = ["packages/*/dist/*", "build-stamp.txt"], commands = ["npm ci --prefer-offline", "npm run build"], timeout_s = 300 }
+```
+
+A project's `settled_files` names files its own commands settle in a merge before it is
+committed (see **Settled files** under Generated files). It takes the same keys: `paths`,
+globs of the files, which are also all the commands may write; `commands`, run as
+`generated_files`' are, with `{target}` filled in with the commit the build merges with (not
+the target branch's name, which is `{into}` in a check's command) and `{tip}` with the
+build's own; and `timeout_s`, 60 by default. It has no `defaults` entry,
+and with none every merge is git's own. The config check refuses what it refuses of
+`generated_files`:
+
+```toml
+[projects.web-app]
+settled_files = { paths = ["CHANGELOG.md"], commands = ["python3 tools/settle_changelog.py {target} {tip}"], timeout_s = 60 }
 ```
 
 A project's `bookkeeping` table names its bookkeeping files: files nearly every build
@@ -5903,7 +5967,7 @@ KIND (given by C<n>), level LEVEL`, with `agreed by` the ruling that agreed to i
 the questions put or named.
 
 **A kind owed.** While a round has a stage not yet commissioned (one built here with no
-build open or finished: never commissioned, its build dropped, on hold or waiting) and no
+build open or finished: never commissioned, its build dropped, parked or waiting) and no
 ruling that names a kind stands, `moxi rounds rule` refuses a plain ruling of the round
 that gives no `--build-kind`, with nothing written and exit 3, listing the kinds
 configured in the config's order, each with its level and doc, and the command:
@@ -6100,7 +6164,7 @@ line of `show` where the merge queue holds it at another level.
   ruling a `kind ruled: KIND` part; both read from the index, which rebuilds them from
   the log where it is stale. Its count of parked questions is `parked questions: N`.
 - `next` gives a stage with an open build that is not plain a `level:` line under its
-  head, unless the level holds it, and a held stage the `release:` line under `on hold:`.
+  head, unless the level parks it, and a parked stage the `release:` line under `parked:`.
 - `queue` says each member's level after its tip where it is not plain, an old urgent
   member as before (`urgent (by NAME)`), `in batch N at LEVEL until it ends` for a
   member whose batch was built at another level, and `not taken until released` for a

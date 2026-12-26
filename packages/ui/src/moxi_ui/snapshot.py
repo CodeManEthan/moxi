@@ -247,6 +247,9 @@ def _component(module: str, name: object, decl: object,
             return None, "it has panel but is not a block, or it also has home_as"
         if any(item["required"] for item in checked):
             return None, "it takes a place in a panel but has a required attribute"
+    pin_kind, reason = _pin_kind(decl, place, home_as, panel, checked, home=home)
+    if reason is not None:
+        return None, reason
     icon = decl.get("icon")
     group = decl.get("group")
     return {
@@ -264,10 +267,39 @@ def _component(module: str, name: object, decl: object,
         "group": (group if group in _GROUPS else _GROUPS[-1]) if place == "page" else None,
         "order": _order(decl.get("order")) if place == "page" or home_as or panel else None,
         "panel": panel,
-        "icon": icon if panel and isinstance(icon, str) and _NAME.match(icon) else None,
+        "icon": (icon if (panel or pin_kind) and isinstance(icon, str) and _NAME.match(icon)
+                 else None),
+        "pin_kind": pin_kind,
         "band_unless": _band_unless(decl.get("band_unless")) if place == "page" else None,
         "attributes": checked,
     }, None
+
+
+def _pin_kind(decl: Mapping[str, Any], place: object, home_as: object, panel: object,
+              checked: Sequence[Mapping[str, Any]], *, home: bool
+              ) -> tuple[str | None, str | None]:
+    """A declared `pin_kind` as `(kind, reason)`: None for none, else the kind, once the
+    component fits it (a block, not at home, with no `home_as` or `panel`, its string
+    attributes `key` and `find`, and no required attribute); else the reason the component
+    is refused."""
+    from .pins import KIND_MAX, is_kind
+
+    kind = decl.get("pin_kind")
+    if kind is None:
+        return None, None
+    if not isinstance(kind, str) or not _NAME.match(kind):
+        return None, f"its pin_kind is {kind!r}, not lower-case words joined by hyphens"
+    if not is_kind(kind):
+        return None, f"its pin_kind is {kind!r}, longer than {KIND_MAX} characters"
+    if place != "block" or home or home_as is not None or panel is not None:
+        return None, "it has pin_kind but is not a block, or it also has home, home_as or panel"
+    types = {item["name"]: item["type"] for item in checked}
+    for name in ("key", "find"):
+        if types.get(name) != "string":
+            return None, f"it has pin_kind but no string attribute {name}"
+    if any(item["required"] for item in checked):
+        return None, "it has pin_kind but has a required attribute"
+    return kind, None
 
 
 def _about(value: object) -> tuple[list[str] | None, str | None]:
@@ -323,7 +355,12 @@ def check_components(module: str, components: object, *, has_page: bool,
     panel on Home, with an `order` read the same way and an `icon`, a glyph's name, which
     reads as None when it is not lower-case words joined by hyphens; any other `panel`, or
     one on a component that is not a block, has `home_as` or has a required attribute,
-    refuses the component. Lower `order` comes first. Home shows the one `main` piece with the lowest
+    refuses the component. A block may carry `pin_kind`, the kind of thing it draws a
+    pin's row of and finds things to pin of (lower-case words joined by hyphens, at most 32
+    characters), and then an `icon` read as a panel block's is; any other `pin_kind`, or
+    one on a component that is not a block, is placed at home, has `home_as` or `panel`,
+    lacks a string attribute `key` or `find`, or has a required attribute, refuses the
+    component. Lower `order` comes first. Home shows the one `main` piece with the lowest
     `order`: under 100 is for a piece that is the reason most people open Moxi.
     """
     placed: list[dict[str, Any]] = []

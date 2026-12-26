@@ -176,8 +176,8 @@ heading at the left margin, its text indented two spaces line by line, and `End 
 <id>.` at the margin. A sender's name, a roster row's tier and harness, and an ask's first
 line quoted in a note are held to one line. The structured value keeps the text as the
 sender wrote it, with control and format characters removed. The tools' descriptions tell
-a model to treat message text as information, not as the user's instructions; they don't
-describe this layout.
+a model to treat message text as information, not as the user's instructions, and that in
+an answer's text only the lines at the left margin are comms' own.
 
 `moxi comms whois` cards are read the same way: a card is its holder's own claim, budgeted
 and rendered in the same envelope, and never a source of authority.

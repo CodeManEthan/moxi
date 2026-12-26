@@ -157,7 +157,7 @@ def test_a_press_on_add_a_price_that_straddles_the_limits_answer(page, up):
 def test_fill_puts_a_priced_models_prices_in_the_boxes_and_saves_nothing(page, shell):
     panel, tab = prices(page)
     before = config_text(shell)
-    haiku = tab.locator(f'[data-part=rate-rows] tr[data-rate^="{HAIKU}|"] td.n')
+    haiku = tab.locator(f'[data-part=rate-rows] tr[data-rate^="{HAIKU}|"] td.moxi-num')
     expect(haiku).to_have_count(5)
     # The rates table's order is Input, Cache read, Write 5 min, Write 1 h, Output, as the boxes'.
     haiku_prices = haiku.all_inner_texts()
@@ -170,7 +170,7 @@ def test_fill_puts_a_priced_models_prices_in_the_boxes_and_saves_nothing(page, s
         expect(box).to_have_value(value)
     page.keyboard.press("Escape")
     expect(form).to_have_count(0)
-    expect(tab.locator("[data-part=unpriced]")).to_contain_text(f"{UNPRICED} has no price")
+    expect(tab.locator("[data-part=unpriced]")).to_have_attribute("summary", f"{UNPRICED} has no price")
     assert config_text(shell) == before
 
 
@@ -199,8 +199,10 @@ def test_a_config_changed_since_it_was_read_shows_its_words_under_the_form(page,
     form.get_by_role("button", name=f"Fill with {SONNET}'s prices").click()
     expect(boxes(form)[0]).to_have_value("3")
     form.get_by_role("button", name="Save the price").click()
-    expect(form.locator("[data-part=price-line]")).to_have_text("the config changed; try again")
-    expect(form.get_by_role("alert")).to_have_text("the config changed; try again")
+    line = form.get_by_role("alert")
+    expect(line).to_have_attribute("data-part", "price-line")
+    expect(line.locator("moxi-ui-notice")).to_have_attribute("kind", "failure")
+    expect(line.locator("moxi-ui-notice")).to_have_attribute("summary", "the config changed; try again")
     expect(boxes(form)[0]).to_have_value("3")
     assert config_text(shell) == before
 
@@ -213,8 +215,8 @@ def test_a_save_with_a_box_left_empty_is_refused_under_the_form(page, shell):
     form_boxes[0].fill("1.5")
     form_boxes[-1].fill("7")
     form.get_by_role("button", name="Save the price").click()
-    expect(form.locator("[data-part=price-line]")).to_have_text(
-        "Every box needs a number. Use 0 for a class the model never bills.")
+    expect(form.locator("[data-part=price-line] moxi-ui-notice")).to_have_attribute(
+        "summary", "Every box needs a number. Use 0 for a class the model never bills.")
     expect(form).to_be_visible()
     assert config_text(shell) == before
 
@@ -278,6 +280,31 @@ def test_two_models_with_no_price_are_one_notice_each_with_price_it_for_its_own(
     # The lines stand outside the notice's folded detail.
     expect(notice.locator("[slot=detail]")).to_have_count(0)
     other.get_by_role("button", name="Price it").click()
+    expect(panel.get_by_role("dialog", name=f"A price for {OTHER_UNPRICED}")).to_be_visible()
+
+
+def test_two_models_with_no_price_are_one_notice_on_prices_each_with_its_own_act(page):
+    """On Prices, two unpriced models are one waiting notice that counts them, and under it
+    an act for each by name; the second's opens the form for the second model."""
+    def two_models(route):
+        answer = fetch_read(route)
+        body = answer.json()
+        row = {**next(one for one in body["rows"] if one["model"] == UNPRICED), "model": OTHER_UNPRICED,
+               "unpriced_tokens": 2_000_000}
+        body["rows"].append(row)
+        body["unpriced_models"] = sorted([*body["unpriced_models"], OTHER_UNPRICED])
+        route.fulfill(response=answer, json=body)
+
+    page.route(re.compile(r"/m/usage/api/models\?"), two_models)
+    panel = open_tab(page, "prices")
+    line = view_of(panel).locator("[data-part=prices] [data-part=unpriced-line]")
+    notice = line.locator("moxi-ui-notice")
+    expect(notice).to_have_count(1)
+    expect(notice).to_have_attribute("kind", "waiting")
+    expect(notice).to_have_attribute("summary", "2 models have no price")
+    acts = line.locator("[data-act=add-price]")
+    expect(acts).to_have_text([f"Add a price for {name}" for name in sorted([UNPRICED, OTHER_UNPRICED])])
+    line.get_by_role("button", name=f"Add a price for {OTHER_UNPRICED}").click()
     expect(panel.get_by_role("dialog", name=f"A price for {OTHER_UNPRICED}")).to_be_visible()
 
 

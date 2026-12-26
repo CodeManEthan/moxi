@@ -392,6 +392,27 @@ fourth sending the oldest away; each leaves six seconds after it shows, and stay
 the pointer is over it or the focus is in it. A page may raise one at any time. It gives
 a handle whose `close()` takes the toast away.
 
+## Pins
+
+A page lets a person pin the thing a row shows by placing `<moxi-ui-pin kind key label>`
+in the row: one quiet `Pin` button, `Pinned` while the thing is pinned. `Pin` shows on
+hover and keyboard focus, and where the page sets `--moxi-pin-shown: 1` (on `.row:hover`,
+say). It draws nothing while no installed module announces its kind with `pin_kind`,
+unless it carries `own`, and nothing on the phone.
+
+```js
+import { pin, pins, unpin } from "/m/ui/client.js";
+
+const stop = pins((list) => draw(list));   // now and at every change
+const { ok, text } = await pin("work-session", id, name);
+```
+
+`pin` and `unpin` resolve with `{ok, text}`. If the result is uncertain, `text` asks you
+to check the pin before trying again. A refusal gives its words in `text`. `pins` gives
+the function that ends the subscription. The shell keeps the pins in its state directory
+and sends them as the topic `ui.pins`. No shipped module announces a kind yet.
+[docs/panels.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/docs/panels.md) has the file, the routes and declaring a kind.
+
 ## The Markdown reader
 
 `<moxi-ui-markdown>` reads a skill's or an agent's Markdown: set its `text`. It draws with

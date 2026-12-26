@@ -152,7 +152,7 @@ export interface ModuleView {
   export_error: string | null;
   components: Array<{ name: string; title: string; doc: string; place: string; home: boolean; contract: number;
                       home_as?: HomeAs | null; about?: unknown; order?: number | null;
-                      panel?: string | null; icon?: string | null }>;
+                      panel?: string | null; icon?: string | null; pin_kind?: string | null }>;
   refused: Array<{ name: string; reason: string; title?: string | null; home_as?: string | null }>;
   /** The installed modules its distribution requires outright. */
   requires: string[];
@@ -164,15 +164,15 @@ export interface ModuleView {
 }
 
 /** The blocks a module's Components `Show` places on the Modules page: each present
- * module's `block` components that ask for home and name no seat on Home (`home_as`) and
- * no side panel (`panel`), in
+ * module's `block` components that ask for home and name no seat on Home (`home_as`), no
+ * side panel (`panel`) and no kind of pin (`pin_kind`), in
  * the modules' order given, each module's by name. */
 export function homeBlocks(modules: readonly ModuleView[]): Array<{ module: string; name: string; title: string }> {
   const out: Array<{ module: string; name: string; title: string }> = [];
   for (const mod of modules) {
     if (mod.state !== "present") continue;
     for (const comp of [...mod.components].sort((a, b) => (a.name < b.name ? -1 : 1))) {
-      if (comp.home && comp.place === "block" && !comp.home_as && !comp.panel) out.push({ module: mod.name, name: comp.name, title: comp.title });
+      if (comp.home && comp.place === "block" && !comp.home_as && !comp.panel && !comp.pin_kind) out.push({ module: mod.name, name: comp.name, title: comp.title });
     }
   }
   return out;
@@ -205,6 +205,43 @@ export function panelBlocks(modules: ReadonlyArray<{ name: string; state: string
   }
   const text = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
   return out.sort((a, b) => a.order - b.order || text(a.module, b.module) || text(a.name, b.name));
+}
+
+/** A kind of thing a module's block announces that a person can pin, and the block that
+ * draws a pin of it. */
+export interface PinKind {
+  kind: string;
+  module: string;
+  /** The block's name: `moxi-<module>-<name>` draws a pin's row of the kind. */
+  name: string;
+  title: string;
+  /** A glyph's name; "" for none. */
+  icon: string;
+}
+
+/** The kinds of pin present modules announce, by module, then name; of two blocks that
+ * announce one kind, the first stands. */
+export function pinKinds(modules: ReadonlyArray<{ name: string; state: string; components: ReadonlyArray<{
+  name: string; title: string; place: string; pin_kind?: string | null; icon?: string | null }> }>,
+): PinKind[] {
+  const found: PinKind[] = [];
+  for (const mod of modules) {
+    if (mod.state !== "present") continue;
+    for (const comp of mod.components) {
+      if (comp.place !== "block" || typeof comp.pin_kind !== "string" || comp.pin_kind === "") continue;
+      found.push({ kind: comp.pin_kind, module: mod.name, name: comp.name, title: comp.title, icon: iconName(comp.icon) });
+    }
+  }
+  const text = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  found.sort((a, b) => text(a.module, b.module) || text(a.name, b.name));
+  const out: PinKind[] = [];
+  const seen = new Set<string>();
+  for (const item of found) {
+    if (seen.has(item.kind)) continue;
+    seen.add(item.kind);
+    out.push(item);
+  }
+  return out;
 }
 
 /** Where a home block sits on Home. */

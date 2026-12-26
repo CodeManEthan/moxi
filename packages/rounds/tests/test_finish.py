@@ -433,6 +433,24 @@ def test_in_a_repo_with_generated_files_a_conflict_names_merge_target_and_rebuil
     assert repo.rev("main") == main_before and repo.git("status", "--porcelain") == ""
 
 
+@pytest.mark.parametrize("both", [True, False], ids=["both sides", "the build alone"])
+def test_finishs_own_merge_names_the_files_it_left_unsettled(ready, repo, configure, capsys,
+                                                             both):
+    configure('check_on = "tip"\n'
+              'settled_files = { paths = ["*.txt"], commands = ["no-such-tool"] }')
+    assert main(["rule", ROUND, "skip:verify-build:B1", "--record", POINTER,
+                 "--as", "planner"]) == 0
+    if both:
+        repo.commit(".gitattributes", "*.txt merge=union\n")
+        repo.commit("work.txt", "the target's own text")
+    capsys.readouterr()
+    assert main(["finish", ROUND, "B1"]) == 0
+    said = capsys.readouterr().out
+    assert ("both sides changed work.txt, which settled_files names and finish's own merge "
+            "doesn't settle" in said) == both
+    assert ("settled_files" in said) == both
+
+
 def test_a_target_checkout_with_changes_is_refused_and_kept(ready, repo):
     path, _tree = ready
     (repo.root / "README").write_text("changed by hand\n", encoding="utf-8")

@@ -1,5 +1,5 @@
 """The listeners: the start line, the reminder, the ingest trigger, and the start lists
-with their deadline, their caps and the late identity."""
+with the agent's kept lines, their deadline, their caps and the late identity."""
 
 import os
 import threading
@@ -15,13 +15,13 @@ from moxi_memory import (clock, index, links, listener, listeners, settings, sta
 HARNESSES = ("claude", "codex", "opencode")
 LINE_WITH_LABEL = (
     "memory: `moxi memory search \"<words>\"` searches past sessions in every project "
-    "(`--project shop` for this one). `moxi sessions read <session>` shows part of one of "
-    "the sessions listed below. Search when the task needs something from an earlier "
-    "session.")
+    "(`--project shop` for this one). `moxi memory list` lists your own, newest first. "
+    "`moxi sessions read <session>` shows part of one. Search when the task needs "
+    "something from an earlier session.")
 LINE_WITHOUT_LABEL = (
     "memory: `moxi memory search \"<words>\"` searches past sessions in every project. "
-    "`moxi sessions read <session>` shows part of one of the sessions listed below. Search "
-    "when the task needs something from an earlier session.")
+    "`moxi memory list` lists your own, newest first. `moxi sessions read <session>` shows "
+    "part of one. Search when the task needs something from an earlier session.")
 REMINDER = "memory: search past sessions if this turn needs them."
 
 
@@ -168,16 +168,22 @@ def test_the_reminder_off_sends_nothing():
     assert listener.prompt(event("prompt")) is None
 
 
-def test_no_answer_opens_the_index(monkeypatch, shop, conn, no_comms):
+def test_no_answer_opens_the_index(monkeypatch, shop, conn, comms):
+    from moxi_sessions import api as sessions
+
     def refuse(*a, **k):
         raise AssertionError("a listener opened the index")
 
     for name in ("open_read", "writer", "rebuild_running", "current", "generations"):
         monkeypatch.setattr(index, name, refuse)
-    listed(conn, "codex", "other")
+    listed(conn, "codex", "other", identity="planner")
+    assert sessions.save_description("codex", "other", "Moved the checkout form.") is True
     ev = event(cwd=shop)
     assert listener.start(ev) == LINE_WITH_LABEL
+    comms(FakeComms(None))
     assert listener.lists(ev) is not None
+    comms(FakeComms("planner"))
+    assert listener.lists(ev).endswith("  Moved the checkout form.")
     assert listener.prompt(event("prompt")) == REMINDER
     cache = settings.cache_dir()
     assert not cache.exists() or list(cache.iterdir()) == []
@@ -190,8 +196,8 @@ LINE_SEARCH_ONLY = (
     "(`--project shop` for this one). Search when the task needs something from an "
     "earlier session.")
 LINE_READ_ONLY = (
-    "memory: `moxi sessions read <session>` shows part of one of the sessions listed "
-    "below.")
+    "memory: `moxi memory list` lists your own, newest first. `moxi sessions read "
+    "<session>` shows part of one.")
 
 
 def refusing(*entries):
@@ -353,7 +359,7 @@ def test_a_seat_whose_run_dir_is_no_run_starts_no_ingest_and_breaks_nothing(
 
 # -- the lists ------------------------------------------------------------------------------
 
-def test_with_comms_both_lists_show_five_each_and_the_second_leaves_out_the_first(
+def test_a_named_session_gets_its_own_five_and_a_nameless_one_its_projects_five(
         comms, conn, shop):
     comms(FakeComms("planner@shop"))
     # Seven of the agent's own sessions, from another project and this one.
@@ -371,22 +377,27 @@ def test_with_comms_both_lists_show_five_each_and_the_second_leaves_out_the_firs
     text = listener.lists(event(cwd=shop, sid="me"))
 
     own = [f"- own{i}  {when(2000.0 + i)}" for i in (6, 5, 4, 3, 2)]
-    proj = [f"- proj{i}  {when(1000.0 + i)}  {'codex' if i % 2 else 'builder@shop'}"
-            for i in (6, 5, 4, 3, 2)]
-    assert text == "\n".join(["your recent sessions (planner@shop):", *own,
-                              "recent sessions in shop:", *proj])
+    assert text == "\n".join(["your last sessions (planner@shop):", *own])
     assert "scratchy" not in text and "- me " not in text
-    assert len(text.splitlines()) <= 12 and len(text) <= 1000
+
+    comms(FakeComms(None))
+    text = listener.lists(event(cwd=shop, sid="me"))
+    proj = [f"- own{i}  {when(2000.0 + i)}  planner@shop" for i in (6, 4)]
+    proj += [f"- proj{i}  {when(1000.0 + i)}  {'codex' if i % 2 else 'builder@shop'}"
+             for i in (6, 5, 4)]
+    assert text == "\n".join(["recent sessions in shop:", *proj])
+    assert "scratchy" not in text and "- me " not in text
+    assert len(text.splitlines()) <= 6 and len(text) <= 1000
 
 
-def test_the_second_list_skips_what_the_first_shows(comms, conn, shop):
+def test_a_named_session_gets_no_project_list(comms, conn, shop):
     comms(FakeComms("planner"))
     for i in range(3):
         listed(conn, "claude", f"own{i}", identity="planner", newest=3000.0 + i)
     listed(conn, "claude", "other", identity="builder", newest=100.0)
     text = listener.lists(event(cwd=shop))
-    project = text.split("recent sessions in shop:\n")[1]
-    assert project == f"- other  {when(100.0)}  builder"
+    assert text == "\n".join(["your last sessions (planner):",
+                              *(f"- own{i}  {when(3000.0 + i)}" for i in (2, 1, 0))])
 
 
 def test_the_same_qualified_identity_matches_from_another_project_and_no_other_does(
@@ -396,7 +407,7 @@ def test_the_same_qualified_identity_matches_from_another_project_and_no_other_d
     listed(conn, "claude", "bare", identity="planner", label="far", newest=501.0)
     listed(conn, "claude", "scoped", identity="planner@core", label="far", newest=502.0)
     text = listener.lists(event(cwd=shop))
-    assert text == f"your recent sessions (planner@moxi):\n- same  {when(500.0)}"
+    assert text == f"your last sessions (planner@moxi):\n- same  {when(500.0)}"
 
 
 def test_without_comms_only_the_project_list_shows_naming_harnesses(no_comms, conn, shop):
@@ -419,15 +430,17 @@ def test_without_the_launcher_no_session_is_left_out_as_scratch(no_comms, conn, 
         assert f"- {sid} " in text
 
 
-def test_an_empty_list_is_left_out_with_its_heading(comms, conn, shop):
+def test_an_agent_with_no_session_of_its_own_gets_no_list_at_all(comms, conn, shop):
     comms(FakeComms("planner"))
     assert listener.lists(event(cwd=shop)) is None
     listed(conn, "claude", "p", newest=10.0)
-    assert listener.lists(event(cwd=shop)) == f"recent sessions in shop:\n- p  {when(10.0)}  claude"
+    assert listener.lists(event(cwd=shop)) is None
     table.write_late_identity(conn, "claude", "p", "builder")
     listed(conn, "claude", "own", identity="planner", label="far", newest=11.0)
     assert listener.lists(event(cwd=shop)) == (
-        f"your recent sessions (planner):\n- own  {when(11.0)}\n"
+        f"your last sessions (planner):\n- own  {when(11.0)}")
+    comms(FakeComms(None))
+    assert listener.lists(event(cwd=shop)) == (
         f"recent sessions in shop:\n- p  {when(10.0)}  builder")
 
 
@@ -483,29 +496,29 @@ LOOSE = 5
 
 
 def _late_identity(comms, conn, shop) -> float:
-    """Ask for the lists while comms answers the identity after `IDENTITY_WAIT`: the
-    project list comes without it, and the identity is written when it comes."""
+    """Ask for the lists while comms answers the identity after `IDENTITY_WAIT` and the
+    row holds none: no list comes, and the identity is written when it comes."""
     fake = comms(FakeComms("planner", delay=0.8))
     listed(conn, "claude", "own", identity="planner", label="far", newest=11.0)
     listed(conn, "codex", "p", newest=10.0)
     began = time.monotonic()
     text = listener.lists(event(cwd=shop, env={"MOXI_COMMS_CLAIM": "x"}))
     took = time.monotonic() - began
-    assert text == f"recent sessions in shop:\n- p  {when(10.0)}  codex"
+    assert text is None
     assert fake.asked == [{"MOXI_COMMS_CLAIM": "x"}]
     wait_for(lambda: table.row(conn, "claude", "me").identity == "planner",
              timeout=PROC_WAIT_S)
     return took
 
 
-def test_a_late_identity_keeps_the_project_list_and_is_written_when_it_comes(
+def test_a_late_identity_and_none_in_the_row_show_no_list_and_it_is_written_when_it_comes(
         comms, conn, shop):
     took = _late_identity(comms, conn, shop)
     assert took < LOOSE * listener.DEADLINE, took
 
 
 @pytest.mark.timed
-def test_a_late_identity_keeps_the_project_list_and_is_written_when_it_comes_in_time(
+def test_a_late_identity_and_none_in_the_row_show_no_list_in_time(
         comms, conn, shop, timed_reading):
     took = _late_identity(comms, conn, shop)
     timed_reading(took, listener.DEADLINE, "s")
@@ -513,28 +526,28 @@ def test_a_late_identity_keeps_the_project_list_and_is_written_when_it_comes_in_
 
 
 def _claim_never_answers(comms, conn, shop) -> float:
-    """Ask for the lists while comms never answers the identity: only the agent list is
-    lost, and the identity is never written."""
+    """Ask for the lists while comms never answers the identity and the row holds none:
+    no list comes, and the identity is never written."""
     hung = threading.Event()
     comms(FakeComms("planner", block=hung))
     listed(conn, "codex", "p", newest=10.0)
     began = time.monotonic()
     text = listener.lists(event(cwd=shop))
     took = time.monotonic() - began
-    assert text == f"recent sessions in shop:\n- p  {when(10.0)}  codex"
+    assert text is None
     hung.set()
     time.sleep(0.1)
     assert table.row(conn, "claude", "me").identity is None
     return took
 
 
-def test_a_claim_socket_that_never_answers_costs_only_the_agent_list(comms, conn, shop):
+def test_a_claim_socket_that_never_answers_costs_the_lists(comms, conn, shop):
     took = _claim_never_answers(comms, conn, shop)
     assert took < LOOSE * listener.DEADLINE, took
 
 
 @pytest.mark.timed
-def test_a_claim_socket_that_never_answers_costs_only_the_agent_list_in_time(
+def test_a_claim_socket_that_never_answers_costs_the_lists_in_time(
         comms, conn, shop, timed_reading):
     took = _claim_never_answers(comms, conn, shop)
     timed_reading(took, listener.DEADLINE, "s")
@@ -586,7 +599,7 @@ def _endless(c, *a, **k):
 
 def _query_past_its_bound(monkeypatch, comms, conn, shop) -> float:
     """Ask for the lists while the agent list's query never ends: it is cut at
-    `QUERY_WAIT` and its list left out, and the project list still comes."""
+    `QUERY_WAIT` and its list left out, and the project list doesn't take its place."""
     comms(FakeComms("planner"))
     listed(conn, "claude", "own", identity="planner", label="far", newest=11.0)
     listed(conn, "codex", "p", newest=10.0)
@@ -595,7 +608,7 @@ def _query_past_its_bound(monkeypatch, comms, conn, shop) -> float:
     text = listener.lists(event(cwd=shop))
     took = time.monotonic() - began
     assert listener.QUERY_WAIT <= took, took
-    assert text == f"recent sessions in shop:\n- p  {when(10.0)}  codex"
+    assert text is None
     assert table.row(conn, "claude", "me").identity == "planner"
     return took
 
@@ -619,12 +632,13 @@ EVERY_CAP_S = listener.DEADLINE + 0.1
 
 
 def _every_step_at_its_cap(monkeypatch, comms, shop) -> float:
-    """Ask for the lists while comms never answers, the store's write lock is held and
-    the project query never ends: no list comes."""
+    """Ask for the lists while comms never answers, the store's write lock is held, and
+    the read of the row's name and the project query never end: no list comes."""
     hung = threading.Event()
     comms(FakeComms("planner", block=hung))
     holder = state.connect()
     holder.execute("BEGIN IMMEDIATE")
+    monkeypatch.setattr(table, "row", _endless)
     monkeypatch.setattr(table, "project_sessions", _endless)
     try:
         began = time.monotonic()
@@ -680,3 +694,169 @@ def test_a_late_identity_writes_only_its_own_existing_empty_row_and_never_empty(
     assert listener.write_late_identity(("claude", "other"), None) is False
     assert table.row(conn, *me).identity == "planner"
     assert table.row(conn, "claude", "other").identity is None
+
+
+# -- the start text with the agent's lines --------------------------------------------------
+
+#: Three whole ids, newest first, and their times as Moxi's 12-hour clock shows them in UTC.
+OWN = (("5c1f6e2a-93d0-4c55-8f1e-2b7c9d40a611", "2026-12-24T23:56:00",
+        "Moved the checkout form to the new layout; tests pass, copy is still open."),
+       ("90ab3c7d-1e24-4f86-b0a9-6d5e8c2f7134", "2026-12-24T18:50:00", None),
+       ("11d24b8e-7a63-4d1c-9e50-c3f2a8b6d975", "2026-12-23T16:12:00",
+        "Found why orders were sent twice; the fix is on branch order-once."))
+
+
+def at(stamp):
+    import datetime as dt
+
+    return dt.datetime.fromisoformat(stamp).replace(tzinfo=dt.UTC).timestamp()
+
+
+def own_sessions(conn):
+    """The three sessions of `OWN`, run by planner, two of them with their kept line."""
+    from moxi_sessions import api as sessions
+
+    for sid, stamp, line in OWN:
+        listed(conn, "claude", sid, identity="planner", newest=at(stamp))
+        if line is not None:
+            assert sessions.save_description("claude", sid, line) is True
+
+
+def start_text(ev):
+    return "\n".join(part for part in (listener.start(ev), listener.lists(ev)) if part)
+
+
+def test_a_named_agent_reads_its_start_line_and_its_last_sessions_with_their_lines(
+        comms, conn, shop):
+    from moxi_dev.testing import time_settings
+
+    time_settings("UTC", "12-hour")
+    comms(FakeComms("planner"))
+    own_sessions(conn)
+    listed(conn, "codex", "someone-else", identity="builder", newest=at(OWN[0][1]))
+    assert start_text(event(cwd=shop)) == "\n".join([
+        "memory: `moxi memory search \"<words>\"` searches past sessions in every project "
+        "(`--project shop` for this one). `moxi memory list` lists your own, newest first. "
+        "`moxi sessions read <session>` shows part of one. Search when the task needs "
+        "something from an earlier session.",
+        "your last sessions (planner):",
+        "- 5c1f6e2a-93d0-4c55-8f1e-2b7c9d40a611  2026-12-24 11:56 PM  Moved the checkout "
+        "form to the new layout; tests pass, copy is still open.",
+        "- 90ab3c7d-1e24-4f86-b0a9-6d5e8c2f7134  2026-12-24 6:50 PM",
+        "- 11d24b8e-7a63-4d1c-9e50-c3f2a8b6d975  2026-12-23 4:12 PM  Found why orders were "
+        "sent twice; the fix is on branch order-once."])
+
+
+def test_a_session_with_no_name_reads_the_start_line_and_its_projects_list(comms, conn,
+                                                                           shop):
+    comms(FakeComms(None))
+    own_sessions(conn)
+    project = ["recent sessions in shop:",
+               *(f"- {sid}  {when(at(stamp))}  planner" for sid, stamp, _ in OWN)]
+    assert start_text(event(cwd=shop)) == "\n".join([LINE_WITH_LABEL, *project])
+
+
+def test_a_named_session_with_no_earlier_one_reads_the_start_line_alone(comms, conn, shop):
+    comms(FakeComms("planner"))
+    listed(conn, "codex", "theirs", identity="builder")
+    assert start_text(event(cwd=shop)) == LINE_WITH_LABEL
+
+
+def test_a_late_name_counts_the_one_the_row_holds(comms, conn, shop):
+    """The session started before under its name, so its row holds it: the agent's list
+    comes, and the row keeps its label and its name."""
+    listed(conn, "claude", "own", identity="planner", newest=11.0)
+    listed(conn, "codex", "p", newest=10.0)
+    table.write_start(conn, "claude", "me", "shop")
+    table.write_identity(conn, "claude", "me", "planner")
+    comms(FakeComms("builder", delay=0.8))
+    assert listener.lists(event(cwd=shop)) == (
+        f"your last sessions (planner):\n- own  {when(11.0)}")
+    wait_for(lambda: not any(t.name == "memory-identity" for t in threading.enumerate()),
+             timeout=PROC_WAIT_S)
+    row = table.row(conn, "claude", "me")
+    assert (row.label, row.identity) == ("shop", "planner")
+
+
+LINE_WITHOUT_LIST = (
+    "memory: `moxi memory search \"<words>\"` searches past sessions in every project "
+    "(`--project shop` for this one). `moxi sessions read <session>` shows part of one. "
+    "Search when the task needs something from an earlier session.")
+LINE_READ_ALONE = "memory: `moxi sessions read <session>` shows part of a past session."
+
+
+@pytest.mark.parametrize("entries, line, has_lists", [
+    (("command:moxi memory list",), LINE_WITHOUT_LIST, True),
+    (("command:moxi sessions read",), LINE_SEARCH_ONLY, False),
+    (("command:moxi memory search",), LINE_READ_ONLY, True),
+    (("command:moxi memory search", "command:moxi memory list"), LINE_READ_ALONE, True),
+    (("command:moxi memory search", "command:moxi sessions read"), None, False),
+], ids=["list", "read", "search", "search-and-list", "search-and-read"])
+def test_each_refusal_takes_its_own_sentences_and_the_lists_go_with_read(
+        comms, conn, shop, entries, line, has_lists):
+    comms(FakeComms("planner"))
+    listed(conn, "claude", "own", identity="planner", newest=11.0)
+    ev = event(cwd=shop, env=refusing(*entries))
+    assert listener.start(ev) == line
+    shown = f"your last sessions (planner):\n- own  {when(11.0)}"
+    assert listener.lists(ev) == (shown if has_lists else None)
+    row = table.row(conn, "claude", "me")
+    assert (row.label, row.identity) == ("shop", "planner")
+
+
+class SlowSessions:
+    """sessions' `descriptions`, answering after `delay` seconds."""
+
+    def __init__(self, delay):
+        self.delay = delay
+        self.asked = 0
+
+    def descriptions(self, keys, *, timeout_s):
+        self.asked += 1
+        time.sleep(self.delay)
+        return {key: "a line too late" for key in keys}
+
+
+#: A late line's bound: the lists' deadline, which the lines' wait is cut to.
+LATE_LINES_S = listener.DEADLINE
+
+
+def _late_lines(monkeypatch, comms, conn, shop) -> float:
+    """Ask for the lists while sessions answers the lines after a second: the agent's
+    list comes without them, inside the deadline."""
+    from moxi import modules
+
+    real = modules.load
+    slow = SlowSessions(1.0)
+    monkeypatch.setattr(modules, "load", lambda name, *, interface=None: (
+        type("Found", (), {"api": slow})() if name == "sessions"
+        else real(name, interface=interface)))
+    comms(FakeComms("planner"))
+    listed(conn, "claude", "own", identity="planner", newest=11.0)
+    began = time.monotonic()
+    text = listener.lists(event(cwd=shop))
+    took = time.monotonic() - began
+    assert text == f"your last sessions (planner):\n- own  {when(11.0)}"
+    assert slow.asked == 1
+    assert listener.DESCRIPTIONS_WAIT <= took, took
+    wait_for(lambda: not listing_reading(), timeout=PROC_WAIT_S)
+    return took
+
+
+def listing_reading():
+    from moxi_memory import listing
+
+    return listing._READING.locked()
+
+
+def test_lines_that_come_late_leave_the_list_without_them(monkeypatch, comms, conn, shop):
+    took = _late_lines(monkeypatch, comms, conn, shop)
+    assert took < LOOSE * LATE_LINES_S, took
+
+
+@pytest.mark.timed
+def test_lines_that_come_late_leave_the_list_without_them_in_time(
+        monkeypatch, comms, conn, shop, timed_reading):
+    took = _late_lines(monkeypatch, comms, conn, shop)
+    timed_reading(took, LATE_LINES_S, "s")
+    assert took < LATE_LINES_S * timed_slack(), took

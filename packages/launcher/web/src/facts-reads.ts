@@ -4,12 +4,14 @@
 //
 // While it runs it reads `/api/running` and `/api/presets` when started and
 // every 30 s, and follows the launcher's `running` topic, which carries `/api/running`'s
-// value. For the opened project it reads `/api/last` and `/api/name` when started, when
-// the opened project changes and with each 30 s read; an answer for a project no longer
-// opened is dropped. It subscribes to no topic but the launcher's own.
+// value. For the opened project it reads `/api/last`, `/api/name` and `/api/agents` when
+// started, when the opened project changes and with each 30 s read; an answer for a
+// project no longer opened is dropped. It subscribes to no topic but the launcher's own.
 
 import type { ApiResult } from "/m/ui/client.js";
 
+import { parseAgents } from "./agents-model.ts";
+import type { Agents } from "./agents-model.ts";
 import { failureWhy, Feed } from "./feed.ts";
 import type { Last } from "./fill-model.ts";
 import { parseLast } from "./fill-model.ts";
@@ -39,11 +41,12 @@ function good<V>(feed: Feed<V> | null): V | null {
   return feed === null || feed.loading || feed.failure !== null || feed.gone ? null : feed.value;
 }
 
-/** The two reads of the opened project, and the key they are for. */
+/** The reads of the opened project, and the key they are for. */
 class Opened {
   readonly key: string;
   last: Feed<Last>;
   name: Feed<Named>;
+  agents: Feed<Agents>;
 
   constructor(key: string, shell: Shell, onChange: () => void) {
     this.key = key;
@@ -51,16 +54,19 @@ class Opened {
     this.last = new Feed<Last>(() => shell.read(`api/last?${query}`), parseLast, onChange);
     this.name = new Feed<Named>(() => shell.read(`api/name?${query}`),
                                 (data) => parseName(data, failureWhy(200)), onChange);
+    this.agents = new Feed<Agents>(() => shell.read("api/agents"), parseAgents, onChange);
   }
 
   refresh(): void {
     void this.last.refresh();
     void this.name.refresh();
+    void this.agents.refresh();
   }
 
   close(): void {
     this.last.close();
     this.name.close();
+    this.agents.close();
   }
 }
 
@@ -95,7 +101,8 @@ export class FactsReads {
   /** Whether any read has finished since the reads were made. */
   get read(): boolean {
     return !this.#running.loading || !this.#presets.loading
-      || (this.#opened !== null && (!this.#opened.last.loading || !this.#opened.name.loading));
+      || (this.#opened !== null && (!this.#opened.last.loading || !this.#opened.name.loading
+                                    || !this.#opened.agents.loading));
   }
 
   /** The opened project's key, or null. */
@@ -110,6 +117,7 @@ export class FactsReads {
       presets: upOnly(good(this.#presets)),
       last: upOnly(good(this.#opened?.last ?? null)),
       name: nameUp(good(this.#opened?.name ?? null)),
+      agents: good(this.#opened?.agents ?? null),
     };
   }
 

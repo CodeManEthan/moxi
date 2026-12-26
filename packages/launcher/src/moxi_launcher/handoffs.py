@@ -29,6 +29,13 @@ for its own key (`parse`), so seats `lead` and `lead-2` each take that file as t
 waiting handoff, and `lead`'s other-seat lines leave it out even on a date with no
 `2026-10-29-lead.md`. Only a read without a key uses the same-date test above.
 
+Where a seat has to have written the file (`listen_handoff.describe`), `is_own` settles
+whether it counts for the seat that asks. It counts for `lead` unless `lead-2` is known as a
+seat, by a launch or a picked handoff in the launch log: a seat can number its handoffs with
+no plain one beside them. It counts for `lead-2` unless the folder holds
+`2026-10-29-lead.md`. So with that name there and `lead-2` known, it counts for neither;
+with no such name and `lead-2` unknown, it counts for both.
+
 **Other seats' handoffs.** A seat's start also lists the handoffs other keys have waiting
 in its folder (`others`), newest first, at most `OTHERS_SHOWN` lines, then how many more.
 Listing one picks nothing: it waits for its own seat.
@@ -44,6 +51,13 @@ the one passed, else the caller's (`current`); with neither it refuses (`TakeRef
 no file it takes the key's waiting handoff, and refuses when none waits. A file named
 without a key must be in the caller's handoff folder and be named for the caller's key; a
 file named with a key must be named for that key, wherever it is. A refusal writes nothing.
+
+**The line about the session.** A handoff may hold one line that says what the session was
+about, `About this session: <a sentence>` (`about_session`), which the skill asks for under
+the title. It counts in any case, after heading, list, quote or bold marks, and the marks
+that close it are no part of the text. The first such line outside a fenced code block
+counts: what a fence holds is an example, or quoted from another handoff.
+`listen_handoff.describe` hands it to sessions for the session that wrote the file.
 """
 
 from __future__ import annotations
@@ -79,6 +93,18 @@ def comms_name_env() -> str | None:
 #: What a key may be: it is part of a file name.
 _KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _DATE = r"(\d{4}-\d{2}-\d{2})"
+#: A key and the count after it.
+_COUNTED = re.compile(r"(.+)-([2-9]|[1-9]\d+)")
+#: How much of a handoff is read for its line about the session, in bytes.
+ABOUT_READ_BYTES = 64 * 1024
+#: A line about the session: the marks before it, the bold marks closed before its colon,
+#: and its text.
+_ABOUT = re.compile(r"[ \t]*(?P<marks>(?:(?:[#>+*_-]|\d+[.)])[ \t]*)*)about this session"
+                    r"(?P<closed>[*_]*)[ \t]*:(?P<text>.*)", re.IGNORECASE | re.DOTALL)
+#: A line that opens a fenced code block, as Markdown reads one: the list marks before the
+#: fence, the fence and what follows it.
+_FENCE = re.compile(r"(?P<item> {0,3}(?:(?:[-+*]|\d{1,9}[.)]) {1,4})+)?(?: {0,3})"
+                    r"(?P<fence>`{3,}|~{3,})(?P<rest>.*)", re.DOTALL)
 #: How many other seats' handoffs a start lists before it counts the rest.
 OTHERS_SHOWN = 5
 
@@ -103,13 +129,15 @@ class TakeRefused(Exception):
 
 class NoNotesDir(Exception):
     """Notes is installed and gives the session's folder no notes directory, so the
-    session has no handoff folder: the launcher's own is used only without notes."""
+    session has no handoff folder: the launcher's own is used only without notes. `reason`
+    is why notes couldn't be read, None where it answered that it has none."""
 
     code = "no-notes-dir"
     exit_code = exits.REFUSED
 
     def __init__(self, cwd: str | Path, reason: str | None = None):
         self.cwd = str(cwd)
+        self.reason = reason
         self.problem = (f"this launch has no notes directory (no notes_dir and none for "
                         f"{cwd}), so it has no handoffs/ to read from")
         if reason:
@@ -148,11 +176,23 @@ def check_key(key: str | None) -> str | None:
 def key_of_row(row) -> str | None:
     """A launch's key: its identity without the `@scope`, else its seat's name, else its
     project key."""
+    own = _own_name(row)
+    return check_key(row.project_key if own is None else own)
+
+
+def own_key_of_row(row) -> str | None:
+    """A launch's key when it is its own, from its identity or its seat's name; None for a
+    launch with neither, whose key is its project's and so every such launch's there."""
+    own = _own_name(row)
+    return None if own is None else check_key(own)
+
+
+def _own_name(row) -> str | None:
     if row.identity:
-        return check_key(row.identity.split("@", 1)[0])
+        return row.identity.split("@", 1)[0]
     if row.preset_kind == "seat" and row.preset_name:
-        return check_key(row.preset_name)
-    return check_key(row.project_key)
+        return row.preset_name
+    return None
 
 
 def key_of_env(env: Mapping[str, str]) -> str | None:
@@ -175,25 +215,27 @@ def own_handoffs_dir(env: Mapping[str, str] | None = None, *, create: bool = Tru
 
 def handoff_dir(cwd: str | Path, *, notes_dir: str | None = None,
            env: Mapping[str, str] | None = None, create: bool = True,
-           create_own: bool | None = None) -> Path:
+           create_own: bool | None = None, warn: bool = True) -> Path:
     """The handoff folder for a session working in `cwd`.
 
     With notes installed, notes' `handoffs/` folder for `cwd`, `notes_dir` (a launch's
     `notes_dir` value) passed as its override; raises `NoNotesDir` when notes gives none
     or can't be read. Without notes, the launcher's own. `create` is passed to notes, and
-    makes the launcher's own folder unless `create_own` says otherwise.
+    makes the launcher's own folder unless `create_own` says otherwise. `warn` logs why
+    notes can't be read; a caller that says it itself passes False.
     """
     if modules.available("notes"):
-        return _notes_handoff_dir(cwd, notes_dir, create=create)
+        return _notes_handoff_dir(cwd, notes_dir, create=create, warn=warn)
     return own_handoffs_dir(env, create=create if create_own is None else create_own)
 
 
 def handoff_dir_of_row(row, *, env: Mapping[str, str] | None = None,
-                  create: bool = True) -> Path:
+                  create: bool = True, warn: bool = True) -> Path:
     """A launch's handoff folder, for its cwd and its `notes_dir` value. Raises
-    `NoNotesDir` as `handoff_dir` does."""
+    `NoNotesDir`, and logs where `warn` is true, as `handoff_dir` does."""
     notes_dir = row.values.get("notes_dir")
-    return handoff_dir(row.cwd, notes_dir=notes_dir or None, env=env, create=create)
+    return handoff_dir(row.cwd, notes_dir=notes_dir or None, env=env, create=create,
+                       warn=warn)
 
 
 @dataclass(frozen=True)
@@ -235,21 +277,27 @@ def newest_launch(key: str, *, env: Mapping[str, str] | None = None,
     except core_store.StoreError:
         return None
     try:
-        # Every row that can have the key, newest first; `key_of_row` decides, since a
-        # row's identity outranks its seat's name and its project key.
-        cursor = conn.execute(
-            "SELECT " + ", ".join(store.COLUMNS) + " FROM launches WHERE identity = ? OR "
-            "substr(identity, 1, ?) = ? OR preset_name = ? OR project_key = ? "
-            "ORDER BY created_at DESC, rowid DESC",
-            (key, len(key) + 1, key + "@", key, key))
-        names = [column[0] for column in cursor.description]
-        for values in cursor:
-            row = store.LaunchRow(**dict(zip(names, values)))
-            if key_of_row(row) == key:
-                return row
-        return None
+        return _newest_launch(conn, key)
     finally:
         conn.close()
+
+
+def _newest_launch(conn, key: str) -> LaunchRow | None:
+    from . import store
+
+    # Every row that can have the key, newest first; `key_of_row` decides, since a
+    # row's identity outranks its seat's name and its project key.
+    cursor = conn.execute(
+        "SELECT " + ", ".join(store.COLUMNS) + " FROM launches WHERE identity = ? OR "
+        "substr(identity, 1, ?) = ? OR preset_name = ? OR project_key = ? "
+        "ORDER BY created_at DESC, rowid DESC",
+        (key, len(key) + 1, key + "@", key, key))
+    names = [column[0] for column in cursor.description]
+    for values in cursor:
+        row = store.LaunchRow(**dict(zip(names, values)))
+        if key_of_row(row) == key:
+            return row
+    return None
 
 
 def notes_home(cwd: str | Path) -> Path | None:
@@ -263,18 +311,20 @@ def notes_home(cwd: str | Path) -> Path | None:
         return None
 
 
-def _notes_handoff_dir(cwd, notes_dir, *, create: bool) -> Path:
+def _notes_handoff_dir(cwd, notes_dir, *, create: bool, warn: bool = True) -> Path:
     found = modules.load("notes", interface=1)
     handoffs_dir = getattr(found.api, "handoffs_dir", None) if found.api else None
     if found.state != modules.PRESENT or handoffs_dir is None:
         reason = found.reason or "notes has no handoffs_dir"
-        log.warning("notes is installed but its handoff folder can't be read (%s)", reason)
+        if warn:
+            log.warning("notes is installed but its handoff folder can't be read (%s)", reason)
         raise NoNotesDir(cwd, f"notes can't be read ({reason})")
     try:
         got = handoffs_dir(str(cwd), create=create, override=notes_dir)
     except Exception as exc:  # noqa: BLE001 - a broken link costs the folder, not the caller
-        log.warning("notes' handoff folder for %s failed: %s: %s", cwd,
-                    type(exc).__name__, exc)
+        if warn:
+            log.warning("notes' handoff folder for %s failed: %s: %s", cwd,
+                        type(exc).__name__, exc)
         raise NoNotesDir(cwd, f"{type(exc).__name__}: {exc}") from None
     if got is None:
         raise NoNotesDir(cwd)
@@ -363,11 +413,100 @@ def parse(path: str | Path, key: str) -> Handoff | None:
 def handoffs(where: str | Path, key: str) -> list[Handoff]:
     """The handoff files of `key` in folder `where`, newest first."""
     try:
-        entries = list(Path(where).iterdir())
+        named = [Path(where, name) for name in os.listdir(where) if key in name]
     except OSError:
         return []
-    found = [h for p in entries if p.is_file() and (h := parse(p, key)) is not None]
+    found = [h for p in named if (h := parse(p, key)) is not None and p.is_file()]
     return sorted(found, key=lambda h: h.order, reverse=True)
+
+
+def about_session(path: str | Path) -> str:
+    """The text of the handoff's line about its session (module doc), as it stands after
+    the colon; "" when the first `ABOUT_READ_BYTES` hold no such line outside a fenced code
+    block; a block never closed runs to the end. A line that goes on past those bytes is
+    left out whole. Raises `OSError` for a file that can't be read."""
+    with open(path, "rb") as fh:
+        data = fh.read(ABOUT_READ_BYTES + 1)
+    if len(data) > ABOUT_READ_BYTES:
+        ends = (data.rfind(end, 0, ABOUT_READ_BYTES) for end in (b"\n", b"\r"))
+        data = data[:max(ends) + 1]
+    text = data.decode("utf-8-sig", errors="replace")
+    open_fence, column = "", 0
+    for line in text.replace("\r", "\n").split("\n"):
+        # Markdown reads a tab as the spaces to the next multiple of four.
+        spaced = line.expandtabs(4)
+        if open_fence:
+            words, indent = spaced.strip(" "), len(spaced) - len(spaced.lstrip(" "))
+            # A block opened in a list item ends with the item: at the first words that
+            # start left of the item's own.
+            if not words or indent >= column:
+                # Only a bare fence of the same mark, at least as long, closes a block.
+                if (words.startswith(open_fence) and not words.strip(open_fence[0])
+                        and indent <= column + 3):
+                    open_fence = ""
+                continue
+            open_fence = ""
+        fenced = _FENCE.fullmatch(spaced)
+        if fenced and not (fenced["fence"][0] == "`" and "`" in fenced["rest"]):
+            open_fence, column = fenced["fence"], len(fenced["item"] or "")
+            continue
+        match = _ABOUT.fullmatch(line)
+        if match is not None:
+            return _unmarked(match)
+    return ""
+
+
+def _unmarked(match: re.Match[str]) -> str:
+    """The text of an `_ABOUT` match without the marks that close the line's heading and
+    its bold."""
+    marks, text = match["marks"], match["text"]
+    if "#" in marks:
+        open_text = text.rstrip().rstrip("#")
+        if not open_text or open_text[-1] in " \t":
+            text = open_text
+    bold = marks[len(marks.rstrip("*_")):][::-1]
+    if not bold or match["closed"]:
+        return text
+    if text.startswith(bold):
+        return text[len(bold):]
+    return text.rstrip().removesuffix(bold)
+
+
+def is_own(conn, found: Handoff, key: str) -> bool:
+    """Whether `found`, a file named for `key`, counts as written by the seat `key`.
+
+    Only a name that ends in a count can be two seats'. `<date>-lead-2.md` counts for
+    `lead` as long as the launch log `conn` (None: never made) knows no seat `lead-2`, and
+    for `lead-2` as long as its folder has no `<date>-lead.md`."""
+    whole = key if found.count == 1 else f"{key}-{found.count}"
+    counted = _COUNTED.fullmatch(whole)
+    if counted is None:
+        return True
+    plain = counted.group(1)
+    if key == plain:
+        return not _is_known_seat(conn, whole)
+    return not (found.path.parent / file_name(plain, found.date)).is_file()
+
+
+def _is_known_seat(conn, key: str) -> bool:
+    """Whether the launch log `conn` (None: never made) holds a launch of `key` or a
+    handoff picked under it."""
+    from . import store
+
+    return conn is not None and (_newest_launch(conn, key) is not None
+                                 or bool(store.picked(conn, key)))
+
+
+def is_picked(conn, found: Handoff, key: str) -> bool:
+    """Whether a pick of `key` in the launch log `conn` (None: never made) names the very
+    file of `found`, in whatever spelling of its folder."""
+    from . import store
+
+    if conn is None:
+        return False
+    return any(os.path.normcase(Path(p).name) == os.path.normcase(found.path.name)
+               and _same_dir(Path(p).parent, found.path.parent)
+               for p in store.picked(conn, key))
 
 
 def unpicked(where: str | Path, key: str, picked: Iterable[str]) -> list[Handoff]:
@@ -403,11 +542,11 @@ def seat_written(key: str, *, cwd: str | Path | None = None,
     except NoNotesDir:
         return None
     for found in handoffs(where, key):
-        written_ns = _mtime(found.path)
-        if written_ns:
+        written_at_ns = written_ns(found)
+        if written_at_ns:
             from . import store
 
-            moment = datetime.fromtimestamp(written_ns / 1_000_000_000, timezone.utc)
+            moment = datetime.fromtimestamp(written_at_ns / 1_000_000_000, timezone.utc)
             return {"path": str(found.path), "written_at": store.stamp(moment)}
     return None
 
@@ -441,7 +580,7 @@ def keyed(where: str | Path) -> list[tuple[str, Handoff]]:
             continue
         date, rest = match.group(1), match.group(2)
         key, count = rest, 1
-        counted = re.fullmatch(r"(.+)-([2-9]|[1-9]\d+)", rest)
+        counted = _COUNTED.fullmatch(rest)
         if counted is not None and f"{date}-{counted.group(1)}.md" in names:
             key, count = counted.group(1), int(counted.group(2))
         if _KEY.fullmatch(key):
@@ -482,6 +621,12 @@ def other_lines(found: list[tuple[str, Handoff]], shown: int | None = None) -> l
     if len(found) > shown:
         lines.append(f"\u2026 and {len(found) - shown} more")
     return lines
+
+
+def written_ns(found: Handoff) -> int:
+    """When the handoff's file was last written, in nanoseconds since the epoch; 0 for a
+    file that is gone."""
+    return _mtime(found.path)
 
 
 def _mtime(path: Path) -> int:
@@ -730,6 +875,7 @@ def write_stop_stub(conn, row: LaunchRow, stop_end: Mapping[str, object]
 
 
 __all__ = [
+    "ABOUT_READ_BYTES",
     "Current",
     "HANDOFFS_DIR",
     "Handoff",
@@ -741,6 +887,7 @@ __all__ = [
     "STUB_STATE",
     "TakeRefused",
     "Taken",
+    "about_session",
     "check_key",
     "comms_name_env",
     "current",
@@ -749,6 +896,8 @@ __all__ = [
     "handoff_dir_of_key",
     "handoff_dir_of_row",
     "handoffs",
+    "is_own",
+    "is_picked",
     "key_of_env",
     "key_of_row",
     "keyed",
@@ -757,6 +906,7 @@ __all__ = [
     "other_lines",
     "others",
     "own_handoffs_dir",
+    "own_key_of_row",
     "parse",
     "pointer",
     "seat_written",
@@ -766,4 +916,5 @@ __all__ = [
     "waiting",
     "write_pointer_handoff",
     "write_stop_stub",
+    "written_ns",
 ]

@@ -20,13 +20,13 @@ from page_kit import LB
 READS = {"/api/rows", "/api/row", "/api/unit", "/api/ends", "/api/projects",
          page.STATUS_ROUTE, "/api/events"}
 CONFIRMED = {"/api/start", "/api/stop", "/api/restart", "/api/run", "/api/enable",
-             "/api/disable", "/api/approve", "/api/decline"}
+             "/api/disable", "/api/approve", "/api/decline", "/api/put-back"}
 #: The routes the phone reaches: four reads (the rows, one row, the status and the
-#: stream), the read of what a stop of slots' server ends, and the eight confirmed acts
+#: stream), the read of what a stop of slots' server ends, and the nine confirmed acts
 #: on a row: never remove, the desk's plain act, add, the unit read or the project list.
 GATEWAY = {"/api/rows", "/api/row", page.STATUS_ROUTE, "/api/events", "/api/ends",
            "/api/start", "/api/stop", "/api/restart", "/api/run", "/api/enable",
-           "/api/disable", "/api/approve", "/api/decline"}
+           "/api/disable", "/api/approve", "/api/decline", "/api/put-back"}
 
 
 def routes() -> dict[str, dict]:
@@ -50,7 +50,7 @@ def test_the_page_declares_its_reads_its_confirmed_acts_the_plain_act_and_add():
     assert found["/api/act"]["status"] is None
 
 
-def test_the_gateway_reaches_four_reads_the_slots_read_and_the_eight_confirmed_acts():
+def test_the_gateway_reaches_four_reads_the_slots_read_and_the_nine_confirmed_acts():
     found = routes()
     assert {p for p, r in found.items() if r["gateway"]} == GATEWAY
     assert GATEWAY == (READS - {"/api/projects", "/api/unit"}) | CONFIRMED
@@ -118,7 +118,9 @@ def test_every_string_leaf_is_plain_only_for_a_name_an_id_a_time_or_a_word():
               # The block a press approves goes out whole: only to a request with the
               # person mark, for a row that can be approved now.
               "/api/row approve.block[]", "/api/row approve.code",
-              "/api/row approve.request", "/api/row approve.digest", "/api/row approve.why"}
+              "/api/row approve.request", "/api/row approve.digest", "/api/row approve.why",
+              # The digest a put-back is held to, and why there is none.
+              "/api/row put_back.digest", "/api/row put_back.why"}
     found = every_leaf()
     assert {k for k, v in found.items() if v is None} == plain
 
@@ -132,10 +134,13 @@ def test_commands_are_redact_a_working_dir_path_and_every_sentence_redact():
                "/api/events rows.detail", "/api/events rows.problems[].reason",
                "/api/row log", "/api/unit refused", "/api/projects reason",
                "/api/ends why", "/api/ends sessions[].label",
-               "/api/status lines[]", "/api/status fix"}
+               "/api/status lines[]", "/api/status fix",
+               "/api/row put_back.lines[].text", "/api/row put_back.notes[]",
+               "/api/row restarted.line"}
     path = {f"{where} {row}.cwd"
             for where, row in (("/api/rows", "rows[]"), ("/api/events", "rows.rows[]"),
-                               ("/api/row", "row"))} | {"/api/projects projects[].root"}
+                               ("/api/row", "row"))} | {"/api/projects projects[].root",
+                                                        "/api/row put_back.lines[].file"}
     found = every_leaf()
     assert {k for k, v in found.items() if v == "redact"} == redact
     assert {k for k, v in found.items() if v == "path"} == path

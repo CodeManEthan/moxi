@@ -126,6 +126,9 @@ class FakeUnits:
     put_backs: dict = field(default_factory=dict)
     #: the folders `put_back` was given its copies in, in order.
     kept: list = field(default_factory=list)
+    #: what `differs` reads, by (module, name): a `moxi.units.Difference`; one with none
+    #: set differs in nothing. Only a fake given `with_differs` has `differs`.
+    differences: dict = field(default_factory=dict)
     #: the foreign daemons a hold keeps, and the refs whose hold or release fails.
     held_refs: set = field(default_factory=set)
     hold_fails: set = field(default_factory=set)
@@ -360,10 +363,13 @@ class FakeUnits:
             return Program(ref, self.supervisor, problem=found)
         return Program(ref, self.supervisor, tuple(found))
 
-    def put_back(self, module, name, *, keep, runner=None):
+    def put_back(self, module, name, *, keep, whole=False, runner=None):
         """As the core's: the whole file copied into `keep` first (a drop-in on systemd,
         the plist on launchd, the task's XML on Task Scheduler), then the recorded program
-        is what the unit starts. It never touches whether a unit runs."""
+        is what the unit starts. It never touches whether a unit runs. With `whole`, what
+        `differences` names of the unit is put back (`_put_back_whole`)."""
+        if whole:
+            return self._put_back_whole(module, name, Path(keep))
         self.calls.append(("put_back", module, name))
         record = self.records.get((module, name))
         if self.supervisor is None:
@@ -396,6 +402,51 @@ class FakeUnits:
             self.definitions.pop(ref, None)
         return PutBack(module, name, self.supervisor, (copy,),
                        tuple(how.get("restored", (source,))), problem=how.get("problem"))
+
+    def with_differs(self):
+        """Give this fake core `differs`, which reads `differences`; without it the fake is
+        a core that can't say what differs."""
+        self.differs = self._differs
+        return self
+
+    def _differs(self, module, name, *, runner=None):
+        self.calls.append(("differs", module, name))
+        found = self.differences.get((module, name))
+        if found is None:
+            return moxi.units.Difference(module, name, self.supervisor)
+        return found
+
+    def _put_back_whole(self, module, name, keep):
+        """A whole put-back: each file `differences` names copied into `keep` first, then
+        written as recorded (a drop-in Moxi didn't write removed), the program and the
+        definition back as Moxi wrote them; `put_backs` as `put_back` reads it, and its
+        `partial`, the files that still differ after it."""
+        self.calls.append(("put_back_whole", module, name))
+        self.kept.append(keep)
+        how = self.put_backs.get((module, name), {})
+        found = self.differences.get((module, name))
+        if found is None or not found.changed:
+            return PutBack(module, name, self.supervisor)
+        if "copy_fails" in how:
+            return PutBack(module, name, self.supervisor,
+                           problem=f"could not copy {found.files[0].path} before changing it")
+        keep.mkdir(parents=True, exist_ok=True)
+        copied = []
+        for item in found.files:
+            copy = keep / item.path.name
+            copy.write_text("\n".join(item.now or ()))
+            copied.append((item.path, copy))
+        record = self.records.get((module, name))
+        ref = self.ids(module, name, "daemon")[-1]
+        if record is not None:
+            self.programs[ref] = tuple(record.program)
+        self.definitions.pop(ref, None)
+        self.differences[(module, name)] = moxi.units.Difference(
+            module, name, self.supervisor, files=tuple(how.get("partial", ())),
+            load_again=self.supervisor == "launchd")
+        return PutBack(module, name, self.supervisor, tuple(c for _f, c in copied),
+                       tuple(item.path for item in found.files), problem=how.get("problem"),
+                       copied=tuple(copied))
 
     def hold(self, ref, *, runner=None):
         self.calls.append(("hold", ref))

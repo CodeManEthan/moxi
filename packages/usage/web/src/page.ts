@@ -289,7 +289,7 @@ const STYLES = css`
   p { margin: 0; }
   a, button.act { color: var(--moxi-text); text-decoration: none; cursor: pointer; }
   button.act { padding: 0; border: 0; background: none; font: inherit; }
-  :focus-visible { outline: 2px solid var(--moxi-text); outline-offset: 2px; }
+  :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: 2px; }
   .dim { color: var(--moxi-text-dim); }
   .reading { padding: 16px 2px 0; font-size: 14px; line-height: 20px; }
   .warnline { padding: 0 2px 14px; font-size: 14px; line-height: 20px; color: var(--moxi-text-dim);
@@ -431,12 +431,13 @@ const STYLES = css`
   svg.ch .dash { fill: none; stroke: var(--moxi-text-dim); stroke-width: 1; stroke-dasharray: 3 3; }
   svg.ch .hit { fill: none; pointer-events: all; }
   svg.ch .ln { fill: none; stroke: var(--moxi-text); stroke-width: 1.5; stroke-linejoin: round; }
-  svg.ch .dot { fill: var(--moxi-text); stroke: var(--moxi-bg); stroke-width: 2; }
+  /* The dots' edges take the colour of the box the chart stands in. */
+  svg.ch .dot { fill: var(--moxi-text); stroke: var(--moxi-bg-raised); stroke-width: 2; }
   svg.ch .mk { stroke: var(--moxi-text-faint); stroke-width: 1; stroke-dasharray: 2 3; }
-  svg.ch .mk.warn { stroke: var(--moxi-warn); }
-  svg.ch .cross { fill: var(--moxi-text-dim); stroke: var(--moxi-bg); stroke-width: 2; }
-  svg.ch .cross.warn { fill: var(--moxi-warn); }
-  svg.ch text.warn { fill: var(--moxi-warn); }
+  svg.ch .mk.strong { stroke: var(--moxi-text); }
+  svg.ch .cross { fill: var(--moxi-text-dim); stroke: var(--moxi-bg-raised); stroke-width: 2; }
+  svg.ch .cross.strong { fill: var(--moxi-text); }
+  svg.ch text.strong { fill: var(--moxi-text); }
   svg.ch.ses-ch { max-width: 100%; height: auto; margin: 0; }
   svg.ch.map { max-width: 100%; height: auto; margin: 4px 0 6px; }
   svg.ch.map .cell { fill: var(--moxi-text); fill-opacity: 0.1; }
@@ -446,26 +447,10 @@ const STYLES = css`
   .ses .det { margin: 9px 0 3px; }
   .det .cw { padding: 4px 0 2px; }
   .det .foot { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 9px 0 0 76px; }
-  .det .foot .act { color: var(--moxi-text); }
-  .det .foot .act.d { color: var(--moxi-text-dim); }
   .det .under { padding-top: 6px; }
   .scroll { max-width: 100%; overflow-x: auto; padding: 2px 0 6px; }
   /* Where a table is wider than its box, the box scrolls and no cell breaks its words. */
   .scroll > .moxi-table :is(th, td) { white-space: nowrap; }
-  /* A line under the header row and between body rows, none below the last. Each cell draws
-     its own line (separate borders), so a sticky header or column carries its line with it. */
-  .tbl { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--moxi-font-size-sm);
-         line-height: 18px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .tbl th, .tbl td { padding: 5px 0 5px 16px; text-align: left; font-weight: 400; }
-  .tbl thead th, .tbl tbody tr:not(:last-child) > :is(th, td) { border-bottom: 1px solid var(--moxi-border); }
-  .tbl th:first-child, .tbl td:first-child { padding-left: 0; }
-  .tbl th { color: var(--moxi-text-dim); }
-  .tbl .n { text-align: right; }
-  .tbl th button.sort { color: inherit; }
-  .tbl th[aria-sort=ascending] button.sort, .tbl th[aria-sort=descending] button.sort { color: var(--moxi-text); }
-  .tbl tr[data-opens] { cursor: pointer; }
-  .tbl td a.go { color: var(--moxi-text); text-decoration: none; }
-  .tbl tr[data-opens]:hover a.go, .tbl td a.go:focus-visible { text-decoration: underline; }
   .quietline { padding: 150px 0 14px; font-size: 22px; line-height: 32px; text-align: center;
                letter-spacing: -0.005em; }
   .grp.is-open .gk { color: var(--moxi-text); }
@@ -494,27 +479,32 @@ const STYLES = css`
   .tr2.p5 { grid-template-columns: minmax(0, 1fr) 74px 74px 86px 82px; font-size: var(--moxi-font-size-sm); }
   .tr2.th { color: var(--moxi-text-dim); align-items: end; }
   .tr2.th span { white-space: normal; }
-  .tbl .d { color: var(--moxi-text-dim); }
+  .moxi-table .d { color: var(--moxi-text-dim); }
   /* A cost that is not whole: a dim mark after it, its reason on hover and, for a screen
      reader, in the cell's text. The hidden text is placed against the mark, so in a table
      that scrolls in its box it stays in the box and never widens the page. */
   .nw { position: relative; margin-left: 2px; color: var(--moxi-text-dim); cursor: help; }
   .vh { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden;
         clip-path: inset(50%); white-space: nowrap; border: 0; }
-  .tbl td.wrap { min-width: 8em; white-space: normal; overflow-wrap: anywhere; }
-  .tbl tr[data-line="subtotal"] td, .tbl tr[data-line="total"] td { font-weight: 600; }
-  /* The bill and the rates keep every column and scroll inside their wrapper; the Model
-     column stays in view, opaque over the cells that scroll under it. */
-  .tbl.bill :is(th, td):first-child { position: sticky; left: 0; z-index: 1; padding-right: 12px;
-                                      background: var(--moxi-bg); }
-  .under { padding: 2px 0 6px; }
+  .scroll > .moxi-table td.wrap { min-width: 8em; white-space: normal; overflow-wrap: anywhere; }
+  .moxi-table tr[data-line="subtotal"] td, .moxi-table tr[data-line="total"] td { font-weight: 600; }
+  /* The bill and the rates keep every column and scroll inside their box; the Model column
+     stays in view, on the colour it stands on, over the cells that scroll under it. */
+  .moxi-table.bill :is(th, td):first-child { position: sticky; left: 0; z-index: 1; padding-right: 12px; }
+  .moxi-table.bill td:first-child { background: var(--moxi-bg-raised); }
+  .moxi-table.bill tbody tr:hover td:first-child { background: var(--moxi-bg-hover); }
+  /* What an act opens stands under it: its table in a box, its words outside it. */
+  .under { padding: 12px 0 6px; }
+  .under > p { margin: 8px 0 0; font-size: var(--moxi-font-size-sm); line-height: 18px; color: var(--moxi-text-dim); }
   .under .sub { color: var(--moxi-text); padding-bottom: 0; }
   .under ul { margin: 0; padding: 0 0 6px 18px; font-size: var(--moxi-font-size-sm); line-height: 18px;
               color: var(--moxi-text-dim); overflow-wrap: anywhere; }
-  .find { display: flex; gap: 8px; align-items: baseline; padding: 4px 0 6px; font-size: var(--moxi-font-size-sm);
+  .find { display: flex; gap: 8px; align-items: center; padding: 0 0 4px; font-size: var(--moxi-font-size-sm);
           color: var(--moxi-text-dim); }
-  .find input { min-width: 0; flex: 1; max-width: 260px; font: inherit; color: var(--moxi-text); padding: 2px 6px;
-                border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius); background: var(--moxi-bg); }
+  .find input { box-sizing: border-box; height: 36px; min-width: 0; flex: 1; max-width: 260px; padding: 0 8px; font: inherit;
+                color: var(--moxi-text); border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius);
+                background: var(--moxi-bg-raised); }
+  .find + .moxi-box { margin-top: 8px; }
   .grps + .nothing .quietline { padding-top: 56px; }
   .first { font-size: 14px; line-height: 1.6; color: var(--moxi-text-dim); text-align: center; }
   .first p { max-width: 520px; margin: 0 auto; }
@@ -525,53 +515,54 @@ const STYLES = css`
   /* A session's own tab, and Compare. */
   .onetab, .cmp { font-size: 14px; line-height: 20px; }
   .shead { display: flex; justify-content: space-between; align-items: flex-start; gap: 18px; margin: 0 0 14px; }
-  .shead h1 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; overflow-wrap: anywhere; }
+  .shead h2 { margin: 0; font-size: var(--moxi-font-size-lg); line-height: 28px; font-weight: 600; overflow-wrap: anywhere; }
   .shead .meta, .cmp .meta { color: var(--moxi-text-dim); font-size: var(--moxi-font-size-sm); line-height: 18px; }
   .shead .right { flex: none; text-align: right; }
-  .shead .cost { font-size: 20px; line-height: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .shead .cost { font-size: var(--moxi-font-size-lg); line-height: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .sacts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 6px; }
-  .btn { padding: 4px 12px; border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius);
-         background: var(--moxi-bg); font: inherit; font-size: var(--moxi-font-size-sm); line-height: 18px;
-         color: var(--moxi-accent); text-decoration: none; cursor: pointer; }
-  .btn:hover { background: var(--moxi-bg-hover); }
   .sbody { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 32px; align-items: start; }
-  .sh { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 0 0 4px; font-size: var(--moxi-font-size-sm);
-        line-height: 18px; }
-  .sh b { font-weight: 600; }
-  .sh .dim { color: var(--moxi-text-dim); }
+  .sbody .moxi-section, .cmp .moxi-section { margin: 0; }
+  .sbody > div > .moxi-section + .moxi-section, .sbody > div > .moxi-section + .sline { margin-top: 24px; }
+  /* A box that holds more than a table has room inside its edge. */
+  .sbox { padding: 16px; }
   .snote { margin: 2px 0 0; font-size: var(--moxi-font-size-sm); line-height: 18px; color: var(--moxi-text-dim); }
   .snote b { font-weight: 400; color: var(--moxi-text); }
   .sline { margin: 10px 0 0; padding: 8px 12px; border: 1px solid var(--moxi-border); border-radius: var(--moxi-radius);
-           font-size: var(--moxi-font-size-sm); line-height: 18px; color: var(--moxi-text-dim); }
-  .sline.cold, .sline.warn { border-color: var(--moxi-warn); background: var(--moxi-warn-soft); color: var(--moxi-text); }
-  .went svg { display: block; width: 100%; height: 12px; margin: 2px 0 8px; }
+           background: var(--moxi-bg-sunken); font-size: var(--moxi-font-size-sm); line-height: 18px;
+           color: var(--moxi-text-dim); }
+  .sline moxi-ui-icon { margin-right: 6px; color: var(--moxi-text); vertical-align: -3px; }
+  .went svg { display: block; width: 100%; height: 12px; margin: 0 0 8px; }
   .went .seg1 { fill: var(--moxi-series-1); } .went .seg2 { fill: var(--moxi-series-2); }
   .went .seg3 { fill: var(--moxi-series-3); } .went .seg4 { fill: var(--moxi-series-4); }
   .went ul { margin: 0; padding: 0; list-style: none; font-size: var(--moxi-font-size-sm); line-height: 20px; }
   .went li { display: grid; grid-template-columns: 16px 1fr auto; align-items: center; }
   .went li svg { width: 10px; height: 10px; margin: 0; }
   .went li .n { font-variant-numeric: tabular-nums; }
-  .shr { margin: 14px 0; border: 0; border-top: 1px solid var(--moxi-border); }
   svg.ch.map g[role=button] { cursor: pointer; }
   svg.ch.map .cell.main { fill-opacity: 0.2; }
-  .sfoot { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 14px; padding-top: 9px;
-           border-top: 1px solid var(--moxi-border); font-size: var(--moxi-font-size-sm); line-height: 18px; }
-  .sfoot .act { color: var(--moxi-text-dim); }
-  .sagent { margin-top: 14px; }
+  .sfoot { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
+  .sagent { margin: 24px 0 0; }
+  /* The opened subagent's box is its edge: no rule of its own over it. */
+  .sagent .det { margin: 0; padding: 0; border-top: 0; }
+  .onetab .moxi-box > .scroll { padding: 0; border-radius: calc(var(--moxi-radius-lg) - 1px); }
   .cmp { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) ${SCALE_PX}px; gap: 28px; align-items: start; }
-  .cmp h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; }
+  .cmp .moxi-section-head h2 { font-size: 16px; line-height: 24px; }
   .cmp h2 button { padding: 0; border: 0; background: none; font: inherit; color: var(--moxi-text); text-align: left;
                    cursor: pointer; overflow-wrap: anywhere; }
   .cmp h2 button:hover { text-decoration: underline; }
-  .cmp aside p { margin: 2px 0 8px; font-size: var(--moxi-font-size-sm); line-height: 18px; color: var(--moxi-text-dim); }
-  .cmpt { width: 100%; border-collapse: collapse; font-size: var(--moxi-font-size-sm); line-height: 18px;
-          font-variant-numeric: tabular-nums; }
-  .cmpt th, .cmpt td { padding: 5px 0 5px 10px; border-top: 1px solid var(--moxi-border); font-weight: 400;
-                       text-align: right; vertical-align: top; }
-  .cmpt th:first-child, .cmpt td:first-child { padding-left: 0; text-align: left; }
-  .cmpt thead th { border-top: 0; font-weight: 600; overflow-wrap: anywhere; }
-  .cmpt tbody th { color: var(--moxi-text-dim); white-space: nowrap; }
-  .cmpt td.larger { font-weight: 600; }
+  .cmp aside .moxi-note { margin: -4px 0 8px; line-height: 18px; }
+  .cmp aside .moxi-box + p { margin: 8px 0 0; font-size: var(--moxi-font-size-sm); line-height: 18px; color: var(--moxi-text-dim); }
+  .cmp .moxi-box > .scroll { padding: 0; border-radius: calc(var(--moxi-radius-lg) - 1px); }
+  .cmp .sagents { margin: 8px 0 0; font-size: var(--moxi-font-size-sm); line-height: 18px; color: var(--moxi-text-dim); }
+  /* A session's name over a column keeps its letters as written, and wraps. */
+  .cmp .moxi-table thead th { text-transform: none; letter-spacing: normal; white-space: normal; }
+  /* A row's name is a header cell the kit draws as a column's label: here it is drawn as a
+     cell, in the text colour. */
+  .cmp .moxi-table tbody th { height: var(--moxi-row-height); padding: var(--moxi-space-2) var(--moxi-space-3);
+                              border-bottom: 1px solid var(--moxi-border); color: var(--moxi-text);
+                              font-size: inherit; font-weight: 400; text-transform: none; letter-spacing: normal; }
+  .cmp .moxi-table tbody tr:last-child th { border-bottom: 0; }
+  .cmp .moxi-table td.larger { font-weight: 600; }
   .pick { display: block; padding: 12px 14px; font-size: 14px; line-height: 20px; }
   .pick h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
   .pick ul { margin: 0; padding: 0; list-style: none; }
@@ -1920,15 +1911,16 @@ export class UsagePage extends LitElement {
     if (tab === "prices") {
       const terms = this.#pricesTab.terms();
       const part = this.pricesPart;
-      const act = (key: PricesPart, label: string) => html`<button type="button" class="act" data-act=${key}
-        aria-expanded=${String(part === key)} @click=${() => this.#togglePart(key)}>${label}</button>`;
+      const act = (key: PricesPart, label: string) => html`<button type="button" class="moxi-button moxi-small"
+        data-act=${key} aria-expanded=${String(part === key)} @click=${() => this.#togglePart(key)}>${label}</button>`;
       return this.#pricesTab.view({
         today, modelsAsked: this.#at.piece === "models", table: (table) => this.#table(table),
         acts: html`${act("find", FIND)}${act("bill", BILL)}${act("details", DETAILS)}`,
         under: part === "find" ? this.#find() : part === "bill" ? (terms === null ? nothing : this.#billOf(terms))
           : part === "details" ? this.#details(this.#pricesTab.rates(), terms) : nothing,
-        addPrice: actsHere() ? (model, label) => html`<button type="button" class="btn" data-act="add-price" data-model=${model}
-          aria-haspopup="dialog" @click=${() => this.#priceIt(model)}>${label}</button>` : null,
+        addPrice: actsHere() ? (model, label) => html`<button type="button" class="moxi-button moxi-small"
+          data-act="add-price" data-model=${model} aria-haspopup="dialog" @click=${() => this.#priceIt(model)}>${
+          label}</button>` : null,
       });
     }
     const session = sessionOfTab(tab);
@@ -2331,6 +2323,12 @@ export class UsagePage extends LitElement {
       class="vh">, not whole: ${why}</span></span>` : nothing;
   }
 
+  /** A line that needs the person: the problem icon in the text colour, then its words in
+   * heavier type. */
+  #need(text: string) {
+    return html`<moxi-ui-icon name="problem"></moxi-ui-icon><span class="moxi-need">${text}</span>`;
+  }
+
   /** `most to <session> $4.21, <session> $3.67`: today's two dearest sessions, named. */
   #most(today: string): string | null {
     const rows = this.#mostToday?.value?.rows ?? [];
@@ -2342,8 +2340,10 @@ export class UsagePage extends LitElement {
    * element's width: side by side over 960px, stacked under it. */
   #tabWidths(): { chart: number; map: number; side: number } {
     const wide = this.width > 960;
-    return { chart: Math.max(240, wide ? this.width - 380 - 32 : this.width), map: wide ? 380 : Math.max(200, this.width),
-             side: Math.max(240, wide ? Math.floor((this.width - SCALE_PX - 56) / 2) : this.width) };
+    // Each chart and map stands in a box: its padding and edges take 34px.
+    return { chart: Math.max(240, (wide ? this.width - 380 - 32 : this.width) - 34),
+             map: Math.max(200, (wide ? 380 : this.width) - 34),
+             side: Math.max(240, (wide ? Math.floor((this.width - SCALE_PX - 56) / 2) : this.width) - 34) };
   }
 
   /** A session's own tab: its head with its acts, cache's word on it, the request bars
@@ -2356,7 +2356,9 @@ export class UsagePage extends LitElement {
     if (report === null) {
       return opened.session.loading ? html`<p class="none" data-part="reading">${READING}</p>` : nothing;
     }
-    if (report.rows.length === 0) return html`<p class="none" data-part="no-requests">${NO_REQUESTS}</p>`;
+    if (report.rows.length === 0) {
+      return html`<moxi-ui-empty data-part="no-requests" icon="session" line=${NO_REQUESTS}></moxi-ui-empty>`;
+    }
     const key = { harness, session: id };
     const launch = launchOf(this.#running(), { harness, session_id: id });
     const head = sessionHead(report, report.ref ?? null, harness, today, times, launch);
@@ -2382,45 +2384,49 @@ export class UsagePage extends LitElement {
     const shown = shownCount(lines, this.agentsShown, agent);
     const more = moreLine(lines, shown);
     const part = this.sessionPart;
-    const act = (which: "table" | "bill", label: string) => html`<button type="button" class="act" data-act=${which}
-      aria-expanded=${String(part === which)} @click=${() => { this.sessionPart = part === which ? null : which; }}>${label}</button>`;
+    const act = (which: "table" | "bill", label: string) => html`<button type="button" class="moxi-button moxi-small"
+      data-act=${which} aria-expanded=${String(part === which)} @click=${() => { this.sessionPart = part === which ? null : which; }}>${label}</button>`;
     const sessions = installed("sessions") ? model.sessions : null;
     const route = sessions === null ? "" : sessionsPageRoute(sessions.harness, sessions.id);
     return html`<div class="onetab" data-part="session-tab" data-session=${`${harness}/${id}`}>
       <div class="shead">
-        <div><h1 data-part="session-name">${head.name}</h1>${head.meta === "" ? nothing
+        <div><h2 data-part="session-name">${head.name}</h2>${head.meta === "" ? nothing
           : html`<p class="meta" data-part="session-meta">${head.meta}</p>`}</div>
         <div class="right">
           <div class="cost" data-part="session-cost" title=${head.why ?? nothing}>${head.cost}</div>
           <div class="sacts">
-            <button type="button" class="btn" data-act="compare-with" aria-haspopup="dialog"
+            <button type="button" class="moxi-button" data-act="compare-with" aria-haspopup="dialog"
               aria-expanded=${String(this.comparePick || (this.finder && this.#compareFrom !== null))}
               @click=${() => this.#compareWith(key)}>${COMPARE_WITH}</button>
-            ${sessions === null ? nothing : html`<a class="btn" data-act="open-in-sessions" href=${`/m/sessions/${route}`}
+            ${sessions === null ? nothing : html`<a class="moxi-button" data-act="open-in-sessions" href=${`/m/sessions/${route}`}
               @click=${(event: MouseEvent) => {
                 if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
                 event.preventDefault();
                 navigate("sessions", route);
-              }}>${OPEN_IN_SESSIONS}</a>`}
+              }}>${OPEN_IN_SESSIONS}<moxi-ui-icon name="elsewhere"></moxi-ui-icon></a>`}
           </div>
         </div>
       </div>
       <div class="sbody">
-        <div>
-          <div class="sh"><b>${CHART_HEAD}</b><span class="dim">${MAIN_ONLY}</span></div>
+        <section class="moxi-section" data-part="requests">
+          <div class="moxi-section-head"><h2>${CHART_HEAD}</h2><span class="moxi-note">${MAIN_ONLY}</span></div>
+          <div class="moxi-box sbox">
           ${requests === null ? (opened.requests.loading ? html`<p class="none" data-part="reading">${READING}</p>` : nothing)
             : chart === null ? nothing : this.#sessionChart(chart)}
           ${model.notes.map((note) => html`<p class="snote" data-part="note">${note}</p>`)}
           ${lowerBound(report).map((line) => html`<p class="snote" data-part="lower-bound">${line}</p>`)}
           ${restart === null ? nothing : html`<p class="snote" data-part="restart">${RESTART_LABEL} ${restart.map((one) =>
             one.dim ? one.text : html`<b>${one.text}</b>`)}</p>`}
-          ${ended === null ? nothing : html`<p class=${ended.past ? "sline warn" : "sline"} data-part="ended">${ended.text}</p>`}
-        </div>
+          ${ended === null ? nothing : html`<p class="sline" data-part="ended">${ended.past ? this.#need(ended.text) : ended.text}</p>`}
+          </div>
+        </section>
         <div>
           ${went === null ? (opened.terms.loading && opened.terms.value === null
             ? html`<p class="none" data-part="reading">${READING}</p>` : nothing) : this.#wentTo(went)}
-          ${agents === null ? nothing : html`<hr class="shr"><div class="sh" data-part="agents-head"><b>${agents}</b>${
-            lines.length ? html`<button type="button" class="act dim" data-act="agents" aria-expanded=${String(shown > 0)}
+          ${agents === null ? nothing : html`<section class="moxi-section" data-part="agents"><div
+            class="moxi-section-head" data-part="agents-head"><h2>${agents}</h2>${
+            lines.length ? html`<span class="moxi-section-acts"><button type="button" class="moxi-button moxi-quiet moxi-small"
+              data-act="agents" aria-expanded=${String(shown > 0)}
               @click=${() => {
                 if (shown > 0) {
                   this.agentsShown = 0;
@@ -2428,25 +2434,29 @@ export class UsagePage extends LitElement {
                 } else {
                   this.agentsShown = 1;
                 }
-              }}>${shown > 0 ? HIDE : SHOW}</button>` : nothing}</div>
+              }}>${shown > 0 ? HIDE : SHOW}</button></span>` : nothing}</div>
+            <div class="moxi-box sbox">
             ${map === null ? nothing : this.#tabMap(map, widths.map, 210, harness, id, agent)}
             ${shown > 0 ? html`<div class="ses" data-list="agents">${lines.slice(0, shown).map((line) =>
               this.#agentRow(harness, id, line, line.agent === agent, labels.get(line.agent) ?? null))}</div>` : nothing}
             ${shown > 0 && more !== null ? html`<div class="more" data-part="more" data-more="agents"><span>${more}</span>
               <button type="button" class="act" data-act="show" @click=${() => { this.agentsShown = shown + AGENTS_PAGE; }}>${
-                SHOW}</button></div>` : nothing}`}
-          ${cache === null ? nothing : html`<p class=${cache.cold ? "sline cold" : "sline"} data-part="cache">${cache.text}</p>`}
+                SHOW}</button></div>` : nothing}
+            </div></section>`}
+          ${cache === null ? nothing : html`<p class="sline" data-part="cache">${cache.cold ? this.#need(cache.text) : cache.text}</p>`}
         </div>
       </div>
-      ${agent === null ? nothing : html`<div class="sagent" data-part="opened-agent">
-        <div class="sh"><b>${labels.get(agent) ?? agent}</b></div>${this.#agentBody()}</div>`}
+      ${agent === null ? nothing : html`<section class="moxi-section sagent" data-part="opened-agent">
+        <div class="moxi-section-head"><h2>${labels.get(agent) ?? agent}</h2></div><div class="moxi-box sbox">${
+          this.#agentBody()}</div></section>`}
       <div class="sfoot" data-part="session-acts">
         ${model.table === null ? nothing : act("table", SECTION_TABLE)}
         ${model.bill ? act("bill", BILL) : nothing}
-        <button type="button" class="act" data-act="copy-id" @click=${() => { void this.#copyId(id); }}>${
+        <button type="button" class="moxi-button moxi-small" data-act="copy-id" @click=${() => { void this.#copyId(id); }}>${
           this.copiedId ? COPIED : COPY_ID}</button>
       </div>
-      ${part === "table" && model.table !== null ? html`<div class="under" data-part="session-table">${this.#table(model.table)}</div>`
+      ${part === "table" && model.table !== null ? html`<div class="under" data-part="session-table"><div class="moxi-box">${
+        this.#table(model.table)}</div></div>`
         : part === "bill" && opened.terms.value !== null ? this.#billOf(opened.terms.value) : nothing}
       ${this.comparePick ? this.#comparePicker(key) : nothing}
     </div>`;
@@ -2494,8 +2504,9 @@ export class UsagePage extends LitElement {
   /** What the session's cost went to: a bar of the classes' shares, then each class. */
   #wentTo(went: WentTo) {
     let x = 0;
-    return html`<div class="went" data-part="went">
-      <div class="sh"><b>${WENT_TO}</b></div>
+    return html`<section class="moxi-section went" data-part="went">
+      <div class="moxi-section-head"><h2>${WENT_TO}</h2></div>
+      <div class="moxi-box sbox">
       <svg aria-hidden="true" viewBox="0 0 100 12" preserveAspectRatio="none">${went.classes.map((one) => {
         const at = x;
         x += one.share * 100;
@@ -2505,7 +2516,8 @@ export class UsagePage extends LitElement {
         <svg aria-hidden="true" viewBox="0 0 10 10"><rect class=${`seg${one.shade}`} width="10" height="10"></rect></svg>
         <span>${one.name}</span><span class="n">${one.cost}</span></li>`)}</ul>
       ${went.harness === null ? nothing : html`<p class="snote">${went.harness}</p>`}
-    </div>`;
+      </div>
+    </section>`;
   }
 
   /** The agents as a map, each cell named by its model and start. A subagent's cell is a
@@ -2560,28 +2572,30 @@ export class UsagePage extends LitElement {
                        side.session?.marks ?? []);
       const map = side.session === null ? null : tabMap(side.session, widths.side, 120, times);
       const agents = sideAgents(side.session);
-      return html`<div data-side=${i === 0 ? "a" : "b"}>
-        <h2><button type="button" data-act="split" title="Open this session's own tab"
+      return html`<section class="moxi-section" data-side=${i === 0 ? "a" : "b"}>
+        <div class="moxi-section-head"><h2><button type="button" data-act="split" title="Open this session's own tab"
           @click=${() => this.open(sessionAddress(side.harness, side.id))}>${heads[i].name}</button></h2>
-        ${heads[i].meta === null ? nothing : html`<p class="meta">${heads[i].meta}</p>`}
+        ${heads[i].meta === null ? nothing : html`<span class="moxi-note meta">${heads[i].meta}</span>`}</div>
+        <div class="moxi-box sbox">
         ${read.session.value === null && read.session.loading || read.requests.value === null && read.requests.loading
           ? html`<p class="none" data-part="reading">${READING}</p>` : nothing}
-        ${side.session !== null && side.session.rows.length === 0 ? html`<p class="none">${NO_REQUESTS}</p>` : nothing}
+        ${side.session !== null && side.session.rows.length === 0 ? html`<p class="dim">${NO_REQUESTS}</p>` : nothing}
         ${chart === null ? nothing : this.#sessionChart(chart)}
-        ${agents === null ? nothing : html`<div class="sh"><b>${agents}</b></div>`}
+        ${agents === null ? nothing : html`<p class="sagents" data-part="side-agents">${agents}</p>`}
         ${map === null ? nothing : this.#tabMap(map, widths.side, 120, null, side.id, null)}
-      </div>`;
+        </div>
+      </section>`;
     };
     return html`<div class="cmp" data-part="compare">
       ${sides.map(column)}
-      <aside data-part="one-scale">
-        <div class="sh"><b>${ONE_SCALE}</b></div>
-        <p>${ONE_SCALE_NOTE}</p>
-        <table class="cmpt">
-          <thead><tr><th></th>${heads.map((head) => html`<th scope="col">${head.name}</th>`)}</tr></thead>
+      <aside class="moxi-section" data-part="one-scale">
+        <div class="moxi-section-head"><h2>${ONE_SCALE}</h2></div>
+        <p class="moxi-note">${ONE_SCALE_NOTE}</p>
+        <div class="moxi-box"><div class="scroll"><table class="moxi-table">
+          <thead><tr><th></th>${heads.map((head) => html`<th scope="col" class="moxi-num">${head.name}</th>`)}</tr></thead>
           <tbody>${rows.map((row) => html`<tr data-row=${row.key}><th scope="row">${row.label}</th>${row.cells.map((cell, i) =>
-            html`<td class=${row.larger === i ? "larger" : ""}>${cell}</td>`)}</tr>`)}</tbody>
-        </table>
+            html`<td class=${row.larger === i ? "moxi-num larger" : "moxi-num"}>${cell}</td>`)}</tr>`)}</tbody>
+        </table></div></div>
         ${marks === null ? nothing : html`<p data-part="marks">${marks}</p>`}
       </aside>
     </div>`;
@@ -2592,7 +2606,8 @@ export class UsagePage extends LitElement {
   #detWidth(agent = false): number {
     const wide = !window.matchMedia("(max-width: 720px)").matches;
     const left = wide ? 96 + 76 * (agent ? 2 : 1) : 76;
-    return Math.max(200, this.width - left);
+    // The opened subagent stands in a box: its padding and edges take 34px.
+    return Math.max(200, this.width - left - (agent ? 34 : 0));
   }
 
   /** One item of an opened session's or subagent's lines: a line, `Reading…`, or the
@@ -2613,14 +2628,17 @@ export class UsagePage extends LitElement {
   }
 
   /** One subagent as a two-line row; opened, its requests under it as a session's are.
-   * With `label` it is named by it, its id and kind left out, and it opens no body of its
-   * own: the session's tab draws the opened subagent under its body. */
+   * With `label` it is named by it, its id and kind left out, its models beside the label
+   * and its first time left to the label, so the row fits the session tab's narrow column;
+   * and it opens no body of its own: the session's tab draws the opened subagent under its
+   * body. */
   #agentRow(harness: string, id: string, line: AgentLine, open: boolean, label: string | null = null) {
     const target = open ? sessionAddress(harness, id) : sessionAddress(harness, id, line.agent);
     const go = (): void => this.open(target);
     return html`<moxi-ui-row toggles ?open=${open} data-agent=${line.agent} name=${label ?? line.agent}
-        where=${label === null ? line.kind : ""}
-        fact=${line.cost} lead=${line.models} lead-more=${line.first ?? ""} rest=${line.figures}
+        where=${label === null ? line.kind : line.models}
+        fact=${line.cost} lead=${label === null ? line.models : ""} lead-more=${label === null ? line.first ?? "" : ""}
+        rest=${line.figures}
         tail=${line.share ?? ""} @moxi-row-toggle=${go}>
       <a slot="acts" class="do" data-action="open" href=${addressPath(target)} aria-expanded=${String(open)}
         @click=${(event: MouseEvent) => {
@@ -2647,9 +2665,10 @@ export class UsagePage extends LitElement {
       ${model.items.map((item) => this.#detItem(item,
         chart === null ? nothing : html`<div class="cw">${this.#sessionChart(chart)}</div>`, model.notes))}
       ${model.table === null ? nothing : html`<div class="foot" data-part="agent-acts">
-        <button type="button" class="act d" data-act="table" aria-expanded=${String(table)}
+        <button type="button" class="moxi-button moxi-small" data-act="table" aria-expanded=${String(table)}
           @click=${() => { this.agentPart = table ? null : "table"; }}>${SECTION_TABLE}</button></div>
-        ${table ? html`<div class="under" data-part="agent-table">${this.#table(model.table)}</div>` : nothing}`}
+        ${table ? html`<div class="under" data-part="agent-table"><div class="moxi-box">${this.#table(model.table)}</div></div>`
+          : nothing}`}
     </div>`;
   }
 
@@ -2680,12 +2699,12 @@ export class UsagePage extends LitElement {
       <text x=${after} y=${S.barBase}>${BARS_NAME}</text>
       ${chart.window === null ? nothing : svg`<path class="dash" data-part="window" d=${chart.window.d}></path>
         <text x="0" y=${chart.window.y + 3.5}>${chart.window.words}</text><text x=${after} y=${chart.window.y + 3.5}>${WINDOW_NAME}</text>`}
-      ${chart.marks.map((mark) => svg`<g data-mark=${mark.mark}><line class=${mark.warn ? "mk warn" : "mk"} x1=${S.left}
-        x2=${chart.end} y1=${mark.y} y2=${mark.y}></line><text class=${mark.warn ? "warn" : nothing} x=${after}
+      ${chart.marks.map((mark) => svg`<g data-mark=${mark.mark}><line class=${mark.warn ? "mk strong" : "mk"} x1=${S.left}
+        x2=${chart.end} y1=${mark.y} y2=${mark.y}></line><text class=${mark.warn ? "strong" : nothing} x=${after}
         y=${mark.labelY + 3.5}>${mark.words}</text></g>`)}
       <path class="ln" data-part="context" d=${chart.line}></path>
-      ${chart.crossing === null ? nothing : svg`<g data-part="crossing"><circle class=${chart.crossing.warn ? "cross warn" : "cross"}
-        cx=${chart.crossing.x} cy=${chart.crossing.y} r="4"></circle><text class=${chart.crossing.warn ? "warn" : nothing}
+      ${chart.crossing === null ? nothing : svg`<g data-part="crossing"><circle class=${chart.crossing.warn ? "cross strong" : "cross"}
+        cx=${chart.crossing.x} cy=${chart.crossing.y} r="4"></circle><text class=${chart.crossing.warn ? "strong" : nothing}
         x=${chart.crossing.labelX} y=${chart.crossing.y - 8} text-anchor=${chart.crossing.anchor}>${chart.crossing.words}</text></g>`}
       ${chart.dot === null ? nothing : svg`<circle class="dot" cx=${chart.dot.x} cy=${chart.dot.y} r="3.5"></circle>
         <text class="v" data-part="last-context" x=${after} y=${chart.dot.y + 4}>${chart.dot.words}</text>`}
@@ -2791,15 +2810,16 @@ export class UsagePage extends LitElement {
   #billOf(report: Report<TermsRow, TermsTotal>) {
     const lines = reconcileLines(report);
     return html`<div class="under" data-part="bill">
-      <div class="scroll"><table class="tbl bill" data-part="bill-lines">
-        <thead><tr><th>Model</th><th>Priced by</th>${TERM_CLASSES.map(([, label]) => html`<th class="n">${label}</th>`)}<th class="n">Est. cost</th></tr></thead>
+      <div class="moxi-box"><div class="scroll"><table class="moxi-table bill" data-part="bill-lines">
+        <thead><tr><th>Model</th><th>Priced by</th>${TERM_CLASSES.map(([, label]) => html`<th class="moxi-num">${label}</th>`)}<th
+          class="moxi-num">Est. cost</th></tr></thead>
         <tbody>${lines.map((line) => html`<tr data-line=${line.kind} data-model=${line.model}>
           <td>${line.model}</td><td class="wrap">${line.pricedBy}</td>
-          ${line.cells.map((cell) => html`<td class="n" data-class=${cell.cls} title=${cell.title}>${cell.text}</td>`)}
-          <td class="n" data-cost=${line.cost === null ? "" : String(line.cost)}>${line.cost === null ? "no price" : fmtCost(line.cost)}${
+          ${line.cells.map((cell) => html`<td class="moxi-num" data-class=${cell.cls} title=${cell.title}>${cell.text}</td>`)}
+          <td class="moxi-num" data-cost=${line.cost === null ? "" : String(line.cost)}>${line.cost === null ? "no price" : fmtCost(line.cost)}${
             this.#notWhole(line.flags.join("; "))}</td>
         </tr>`)}</tbody>
-      </table></div>
+      </table></div></div>
       <p>The terms on each line add up to its cost. Point at a figure for its tokens times its price.</p>
     </div>`;
   }
@@ -2825,20 +2845,21 @@ export class UsagePage extends LitElement {
   /** The models' rates in full: each price, marked where a provider default or your
    * config gave it, the window, tiers, period and source. */
   #rateTable(prices: Prices) {
-    return html`<div class="scroll"><table class="tbl bill" data-part="rate-lines">
-      <thead><tr><th>Model</th>${RATE_FIELDS.map(([, label]) => html`<th class="n">${label}</th>`)}
-        <th class="n">Window</th><th>Tiers</th><th>Period</th><th>Where from</th></tr></thead>
+    return html`<div class="moxi-box"><div class="scroll"><table class="moxi-table bill" data-part="rate-lines">
+      <thead><tr><th>Model</th>${RATE_FIELDS.map(([, label]) => html`<th class="moxi-num">${label}</th>`)}
+        <th class="moxi-num">Window</th><th>Tiers</th><th>Period</th><th>Where from</th></tr></thead>
       <tbody>${prices.models.map(rateLine).map((line) => html`
         <tr data-rate=${line.model} data-provider=${line.provider ?? ""}>
           <td>${line.model}${line.provider ? html`<div class="d">${line.provider}</div>` : nothing}
             ${line.known ? nothing : html`<div class="d">not in the model table</div>`}</td>
-          ${line.cells.map((cell) => html`<td class="n">${cell.text}${cell.mark ? html`<div class="d">${cell.mark}</div>` : nothing}</td>`)}
-          <td class="n">${line.window}</td>
+          ${line.cells.map((cell) => html`<td class="moxi-num">${cell.text}${cell.mark ? html`<div class="d">${cell.mark}</div>`
+            : nothing}</td>`)}
+          <td class="moxi-num">${line.window}</td>
           <td class="wrap">${line.tiers.map((tier) => html`<div>${tier}</div>`)}</td>
           <td>${line.period}</td>
           <td class="wrap">${line.from}</td>
         </tr>`)}</tbody>
-    </table></div>`;
+    </table></div></div>`;
   }
 
   /** A row or folder of a section: sets its filter and opens Sessions. */

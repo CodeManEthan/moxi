@@ -36,6 +36,33 @@ export interface Approve {
   why: string | null;
 }
 
+/** One line of a daemon's files that a press of Put it back changes: in `file`, a line of
+ * the person's own that goes (`goes`), or one Moxi wrote that comes back; `approved` when
+ * it stands in the approved block too. */
+export interface PutBackLine {
+  file: string;
+  text: string;
+  goes: boolean;
+  approved: boolean;
+}
+
+/** What a press of Put it back puts back, from `/api/row`: the `digest` the press sends
+ * back, the `lines` it changes and the `notes` the row says beside them. `lines` and
+ * `digest` are null, with `why`, when the page has no person mark (`mark`). */
+export interface PutBack {
+  digest: string | null;
+  lines: PutBackLine[] | null;
+  notes: string[];
+  why: string | null;
+}
+
+/** How a launchd daemon's last detached restart went in this login, from `/api/row`:
+ * `ok` whether it loaded the plist again, and the row's `line` of it. */
+export interface Restarted {
+  ok: boolean;
+  line: string;
+}
+
 /** What only `/api/row` gives an opened row. */
 export interface One {
   runs: Run[];
@@ -45,6 +72,10 @@ export interface One {
   today: Today | null;
   /** Null for a row with no on and off of its own. */
   approve: Approve | null;
+  /** Null for a row with no Put it back. */
+  put_back: PutBack | null;
+  /** Null for a row with no detached restart to tell of. */
+  restarted: Restarted | null;
 }
 
 /** One labelled line: its label, its text, dim words after it, a command or path shown in
@@ -161,6 +192,7 @@ export const APPROVAL_WORDS: Readonly<Record<string, string>> = {
   "running without approval": "running without your approval",
   "changed since approved": "changed since it was approved",
   ended: "ended",
+  "not known": "not known",
 };
 
 /** The `Approval` line: the row's approval state and, dim, why it ended or changed. */
@@ -202,6 +234,43 @@ export function approving(row: Row, approve: Approve | null): Approving | null {
     return { block: null, code: null, note: BLOCK_LONG, command: `moxi services approve ${name}` };
   }
   return null;
+}
+
+/** Above the lines a press of Put it back changes. */
+export const PUT_BACK_ASK = "Put it back makes it as Moxi wrote it again. A copy of each file is kept first, "
+  + "and nothing is approved:";
+/** Beside a line that goes and that the approved block holds too. */
+export const YOU_APPROVED = "you approved this";
+
+/** One file's lines in the put-back part: those that go, then those that come back. */
+export interface PutBackFile {
+  file: string;
+  goes: { text: string; approved: boolean }[];
+  back: string[];
+}
+
+/** What the opened row's put-back part shows: the lines a press changes, by file, and the
+ * notes. Null for a row with none, and on a page with no person mark, where the approve
+ * part already says why it can't act. */
+export interface PuttingBack {
+  files: PutBackFile[];
+  notes: string[];
+}
+
+export function puttingBack(row: Row, putBack: PutBack | null): PuttingBack | null {
+  if (row.approval === null || putBack === null) return null;
+  if (putBack.lines === null || putBack.digest === null) return null;
+  const files: PutBackFile[] = [];
+  for (const line of putBack.lines) {
+    let at = files.find((f) => f.file === line.file);
+    if (at === undefined) {
+      at = { file: line.file, goes: [], back: [] };
+      files.push(at);
+    }
+    if (line.goes) at.goes.push({ text: line.text, approved: line.approved });
+    else at.back.push(line.text);
+  }
+  return { files, notes: [...putBack.notes] };
 }
 
 /** An adopted Windows timer, a task Task Scheduler runs: what Moxi can know of it. */

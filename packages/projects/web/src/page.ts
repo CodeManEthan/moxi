@@ -251,14 +251,15 @@ const STYLES = css`
   .gone button:disabled { color: var(--moxi-text-dim); cursor: default; }
   .gone p { margin: 2px 0 0; }
 
-  /* The opened project: one labelled row each, the label dim at the left in a 76 px
-     column, the link dim at the right. */
+  /* The opened project: one labelled row each, the label dim at the left in a 96 px
+     column that keeps 8 px clear of the row's words (a longer label wraps), the link dim
+     at the right. */
   .detail { min-width: 0; margin: 6px 0 2px; padding-top: 8px; border-top: 1px solid var(--moxi-border);
             font-size: 13px; line-height: 18px; cursor: auto; }
   .opened { min-width: 0; }
-  .orow { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; padding: 3px 0; align-items: baseline;
+  .orow { display: grid; grid-template-columns: 96px minmax(0, 1fr) auto; padding: 3px 0; align-items: baseline;
           min-width: 0; }
-  .orow .ok { color: var(--moxi-text-dim); }
+  .orow .ok { min-width: 0; padding-right: 8px; color: var(--moxi-text-dim); overflow-wrap: anywhere; }
   .orow .ol { min-width: 0; overflow-wrap: anywhere; }
   .orow .ol p { margin: 0; }
   .orow .ol .d { color: var(--moxi-text-dim); }
@@ -269,7 +270,7 @@ const STYLES = css`
   .orow .oa:hover { text-decoration: underline; }
   .orow button.oa { padding: 0 0 0 18px; margin: 0; border: 0; background: none; font: inherit; cursor: pointer;
                     color: var(--moxi-text); }
-  .foot { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 9px 0 0 76px; }
+  .foot { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 9px 0 0 96px; }
   .foot button { padding: 0; margin: 0; border: 0; background: none; font: inherit; cursor: pointer;
                  color: var(--moxi-text-dim); }
   .foot button.on { color: var(--moxi-text); }
@@ -277,12 +278,12 @@ const STYLES = css`
   .foot a:hover { text-decoration: underline; }
 
   /* The remove step, under the foot and in line with the rows' words. */
-  .step { display: grid; gap: 6px; margin: 10px 0 2px 76px; padding-top: 10px; border-top: 1px solid var(--moxi-border);
+  .step { display: grid; gap: 6px; margin: 10px 0 2px 96px; padding-top: 10px; border-top: 1px solid var(--moxi-border);
           min-width: 0; }
   .step .orow { padding: 0; }
   .step .q { margin: 0; font-size: 14px; line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
   .step p.dim { margin: 0; color: var(--moxi-text-dim); overflow-wrap: anywhere; }
-  .step .then { padding-left: 76px; }
+  .step .then { padding-left: 96px; }
   .step .btns.then { padding-left: 0; }
   .step .btns { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 4px 0 2px; }
   .step button.btn { padding: 5px 13px; border: 1px solid var(--moxi-border-strong); border-radius: 7px; background: none;
@@ -292,11 +293,14 @@ const STYLES = css`
   .step button.lnk { padding: 0; border: 0; background: none; color: var(--moxi-text-dim); font: inherit; font-size: 14px;
                      line-height: 20px; cursor: pointer; }
   @media (max-width: 720px) {
-    .orow { grid-template-columns: minmax(0, 1fr) auto; }
-    .orow .ok { grid-column: 1 / -1; }
+    .opened .orow { display: flex; flex-wrap: wrap; column-gap: 18px; }
+    .opened .ok { flex: 0 0 100%; box-sizing: border-box; }
+    .opened .ol { flex: 1 1 180px; }
+    .opened .orow .oa { padding-left: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
     .foot { padding-left: 0; }
     .step { margin-left: 0; }
     .step .orow { grid-template-columns: minmax(0, 1fr) auto; }
+    .step .ok { grid-column: 1 / -1; }
     .step .then { padding-left: 0; }
   }
 `;

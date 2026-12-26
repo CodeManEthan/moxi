@@ -205,7 +205,8 @@ class Action:
     `state` is then `SKIPPED`); a merge's `landing` and `target_before`; what it
     printed, or for a merge found made by hand (`hand_merge`), what that merge put on
     the target; for a merge, the checkout of the target it added and could not remove
-    (`kept`). A command's `started` record that runs it again after an earlier start
+    (`kept`), and the files of `settled_files` both sides changed, which finish's own merge
+    leaves as git merged them (`not_settled`). A command's `started` record that runs it again after an earlier start
     with no result says why in `again` (`REPEAT`, `AGAIN`) and when that one started in
     `started_at`."""
 
@@ -217,6 +218,7 @@ class Action:
     target_before: str | None = None
     output: str = ""
     kept: removal.Kept | None = None
+    not_settled: tuple[str, ...] = ()
     hand_merge: bool = False
     again: str | None = None
     started_at: str | None = None
@@ -1064,16 +1066,19 @@ def _merge(root: Path, build: builds.Build, tip: str, target_head: str, *, setti
     place = git.checkout_of(build.target)
     # A checkout of the target at finish's own place is finish's own, though a stopped
     # finish left it: it is merged in and removed after, as one added now would be.
-    has_generated_files = own.generated_files(settings, build.repo) is not None
+    has_merge_target = own.has_merge_target(settings, build.repo)
+    settled_files = own.settled_files(settings, build.repo)
     if place is not None and not _is_own(place, build, settings):
         return _merge_at(place, build, tip, target_head, action_id=action_id,
-                         rerun=rerun, has_generated_files=has_generated_files)
+                         rerun=rerun, has_merge_target=has_merge_target,
+                         settled_files=settled_files)
     if place is None:
         place = _own_checkout(build, settings)
         git.add_checkout(place, build.target)
     try:
         made = _merge_at(place, build, tip, target_head, action_id=action_id,
-                         rerun=rerun, has_generated_files=has_generated_files)
+                         rerun=rerun, has_merge_target=has_merge_target,
+                         settled_files=settled_files)
     finally:
         # The checkout made for the merge goes only when it holds nothing a removal
         # would lose; the merge it made stands either way.
@@ -1082,7 +1087,8 @@ def _merge(root: Path, build: builds.Build, tip: str, target_head: str, *, setti
 
 
 def _merge_at(place: Path, build: builds.Build, tip: str, target_head: str, *,
-              action_id: str, rerun: str, has_generated_files: bool) -> Action:
+              action_id: str, rerun: str, has_merge_target: bool,
+              settled_files: dict | None) -> Action:
     there = MergeGit(place)
     unmet = []
     if there.has_changes():
@@ -1104,7 +1110,7 @@ def _merge_at(place: Path, build: builds.Build, tip: str, target_head: str, *,
         # target's checkout is as it was.
         there.abort()
     if conflicts:
-        way = rebuilding.merge_way(build.target, has_generated_files=has_generated_files)
+        way = rebuilding.merge_way(build.target, has_merge_target=has_merge_target)
         raise Refused([Unmet(
             f"merging {build.branch} at {tip[:12]} into {build.target} conflicts; "
             "the merge was aborted",
@@ -1113,7 +1119,9 @@ def _merge_at(place: Path, build: builds.Build, tip: str, target_head: str, *,
         return Action(action_id, own.MERGE, FAILED, output=output)
     landing = there.head()
     return Action(action_id, own.MERGE, OK, landing=landing,
-                  target_before=target_head, output=output)
+                  target_before=target_head, output=output,
+                  not_settled=tuple(rebuilding.paths_to_settle(
+                      there, settled_files, target=target_head, tip=tip)))
 
 
 def _left_checkout_removed(found: Action, root: Path, build: builds.Build,
@@ -1170,6 +1178,13 @@ class MergeGit(Git):
         exit code and what git printed, or 124 for one that ran past its time limit."""
         return gitreads.make_commit(self.root, "the merge", "merge", "--no-ff", "--no-edit",
                                     "-m", message, tip, timeout_s=MERGE_TIMEOUT_S)
+
+    def start_merge(self, tip: str) -> tuple[int, str]:
+        """Merge the commit `tip` into the index and the work tree and stop before the
+        commit, the merge left under way: the exit code and what git printed, or 124 for
+        one that ran past its time limit."""
+        return gitreads.make_commit(self.root, "the merge", "merge", "--no-ff",
+                                    "--no-commit", tip, timeout_s=MERGE_TIMEOUT_S)
 
 
 __all__ = ["ACTION", "DONE", "QUESTION", "KEPT", "KEEP_BRANCH", "OK", "FAILED", "FOUND", "STARTED",

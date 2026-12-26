@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `moxi.harnessfile.backup` names a backup from one reading of the clock, so a backup made
+  as a second turns sorts after the ones before it and is not the one pruned.
 - `moxi.modules.extensions` takes `module`, the name of one module: it then reads the
   group's entries from that module's own distribution and opens no other, as
   `moxi.modules.load` does. A command that wants one module's entry starts quicker with it.

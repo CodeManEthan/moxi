@@ -24,7 +24,7 @@ from moxi_comms.mcp import tools as mcp_tools
 from moxi_comms.paths import comms_db, daemon_socket
 
 from connector_kit import check
-from conftest import reply_wait_s, wait_until, write_transcript
+from conftest import reply_wait_s, wait_until, write_config, write_transcript
 
 _host = modules.load("connector", interface=1)
 if not _host.ok:
@@ -260,6 +260,187 @@ def test_send_and_send_and_wait_refuse_prose_ending_in_a_words_line(rig, tools):
     assert len(rig.record.history(rig.names_channel)) == before
 
 
+# --------------------------------------------------------------------------- steering
+
+PLANNER = "planner@proj-a"
+STEER_OFF = "[connector]\nsteer_words = false\n"
+STEER_ON = "[connector]\nsteer_words = true\n"
+
+
+def steered(rig, mid, shim=None):
+    """Whether msg `mid` went as `[interrupt]` mail: its line zero as the record holds
+    it, which must agree with the payload `shim`'s session was handed."""
+    line = sending.machine_line.parse(rig.record.get_message(mid).content)
+    if shim is not None:
+        assert wait_until(lambda: any(str(p["message_id"]) == mid for p in shim.queue))
+        [payload] = [p for p in shim.queue if str(p["message_id"]) == mid]
+        assert bool(payload.get("interrupt")) is line.interrupt, (payload, line)
+    return line.interrupt
+
+
+def sent(got):
+    assert not got.is_error, got.text
+    assert got.structured["outcome"] == "sent"
+    return str(got.structured["message_id"])
+
+
+def names_no_steering(got):
+    """No note or line of `got` speaks of interrupting or steering: the chat typed
+    neither."""
+    for text in (got.text, *got.structured.get("notes", ())):
+        assert "interrupt" not in text.lower() and "steer" not in text.lower(), text
+
+
+def test_send_takes_an_optional_steer_that_only_makes_a_message_wait():
+    schemas = tools_mod.inputs()
+    steer = schemas["send"]["properties"]["steer"]
+    assert steer == {"type": "boolean",
+                     "description": "false makes this message wait until the agent's "
+                                    "turn ends; set it only when the user asks for that"}
+    assert "steer" not in schemas["send"]["required"]
+    assert "steer" not in schemas["send_and_wait"]["properties"]
+    text = " ".join(tools_mod.DESCRIPTIONS["send"].split())
+    assert ("A message with the user's words reaches a working agent between two tool "
+            "calls.") in text
+    assert "steer" not in tools_mod.DESCRIPTIONS["send_and_wait"]
+
+
+def test_a_send_with_words_steers_and_one_without_or_send_and_wait_waits(rig, tools):
+    shim = planner(rig)
+    with_words = sent(call(tools, "send", {"to": PLANNER, "text": "B first.",
+                                           "posture": "none", "words": ["B first."]})[0])
+    assert steered(rig, with_words, shim) is True
+    assert sending.machine_line.INTERRUPT_TOKEN in (
+        rig.record.get_message(with_words).content.split("\n")[0].split())
+    without = sent(call(tools, "send", {"to": PLANNER, "text": "fyi",
+                                        "posture": "none"})[0])
+    assert steered(rig, without, shim) is False
+    waited = wait_call(tools, {"to": PLANNER, "text": "which?", "wait_s": 1})
+    assert waited.structured["message_id"] is not None
+    assert steered(rig, str(waited.structured["message_id"]), shim) is False
+
+
+def test_the_steer_words_setting_is_read_at_each_send(rig, tools):
+    shim = planner(rig)
+    args = {"to": PLANNER, "text": "go", "posture": "none", "words": ["go"]}
+    write_config(None, STEER_OFF)
+    first = sent(call(tools, "send", args)[0])
+    write_config(None, STEER_ON)
+    second = sent(call(tools, "send", args)[0])
+    assert (steered(rig, first, shim), steered(rig, second, shim)) == (False, True)
+
+
+@pytest.mark.parametrize("config_text, words, steer", [
+    (STEER_ON, ["wait"], False),
+    (STEER_OFF, ["wait"], True),
+    (STEER_ON, None, True),
+], ids=["steer-false", "setting-off", "no-words"])
+def test_steer_never_steers_against_the_setting_or_without_words(rig, tools, config_text,
+                                                                 words, steer):
+    shim = planner(rig)
+    write_config(None, config_text)
+    args = {"to": PLANNER, "text": "wait", "posture": "none", "steer": steer}
+    if words is not None:
+        args["words"] = words
+    got, _ = call(tools, "send", args)
+    assert steered(rig, sent(got), shim) is False
+    names_no_steering(got)
+
+
+def test_a_steered_send_to_the_operator_alone_goes_with_no_note_of_steering(rig, tools):
+    got, _ = call(tools, "send", {"to": "operator", "text": "done", "posture": "none",
+                                  "words": ["done"]})
+    mid = sent(got)
+    assert steered(rig, mid) is False
+    assert sending.INTERRUPT_IGNORED_OPERATOR_TOOL not in got.structured["notes"]
+    names_no_steering(got)
+
+
+def test_a_steered_send_to_the_operator_and_an_agent_steers_with_no_note(rig, tools):
+    shim = planner(rig)
+    got, _ = call(tools, "send", {"to": ["operator", PLANNER], "text": "both",
+                                  "posture": "none", "words": ["both"]})
+    assert steered(rig, sent(got), shim) is True
+    assert sending.INTERRUPT_IGNORED_OPERATOR_TOOL not in got.structured["notes"]
+    names_no_steering(got)
+
+
+def test_a_steered_send_to_another_chats_name_is_urgent_in_its_check_messages(rig, tools):
+    write_config(None, '[connector]\nidentities = ["claude-call"]\nring_chat = false\n')
+    other = Link("claude-call", backoff=fast, held_retry=0.2)
+    other.start()
+    try:
+        assert wait_until(lambda: other.bound)
+        theirs = make_tools(rig, other, 5)
+        got, _ = call(tools, "send", {"to": "claude-call", "text": "look now",
+                                      "posture": "none", "words": ["look now"]})
+        mid = sent(got)
+        assert steered(rig, mid) is True
+        names_no_steering(got)
+        assert wait_until(lambda: any(str(p["message_id"]) == mid
+                                      for p in other.pending()))
+        read, _ = call(theirs, "check_messages")
+        assert [(m["id"], m["why"]) for m in read.structured["front"]] == [(mid, "urgent")]
+        assert read.text.startswith("Urgent from claude-app")
+    finally:
+        other.stop()
+
+
+@pytest.mark.parametrize("steer", [None, True, False])
+def test_a_typed_words_line_is_refused_whatever_steer_says(rig, tools, steer):
+    planner(rig)
+    before = len(rig.record.history(rig.names_channel))
+    args = {"to": PLANNER, "text": TYPED, "posture": "none"}
+    if steer is not None:
+        args["steer"] = steer
+    got, _ = call(tools, "send", args)
+    assert got.is_error and got.refusal == "words-line", got.text
+    assert len(rig.record.history(rig.names_channel)) == before
+
+
+def test_a_config_that_cant_be_read_refuses_a_steered_send_as_any_other(rig, tools):
+    planner(rig)
+    write_config(None, "[connector\nsteer_words = true\n")
+    before = len(rig.record.history(rig.names_channel))
+    plain, _ = call(tools, "send", {"to": PLANNER, "text": "x", "posture": "none"})
+    worded, _ = call(tools, "send", {"to": PLANNER, "text": "x", "posture": "none",
+                                     "words": ["x"]})
+    assert plain.is_error and plain.refusal == "config", plain.text
+    assert (worded.is_error, worded.refusal, worded.text) == (True, "config", plain.text)
+    assert len(rig.record.history(rig.names_channel)) == before
+
+
+def test_a_steered_send_over_an_open_ask_names_only_what_the_connector_has(rig, tools):
+    shim = planner(rig)
+    mid = ask(rig)
+    got, _ = call(tools, "send", {"to": PLANNER, "text": "something else",
+                                  "posture": "none", "words": ["something else"]})
+    assert steered(rig, sent(got), shim) is True
+    assert open_note(got)[1] == f"  msg {mid} from planner@proj-a (just now): which branch?"
+    names_no_steering(got)
+    assert_connector_words(got.text)
+
+
+def test_the_cures_name_only_the_typed_interrupt():
+    connector_args = SimpleNamespace(posture="none", interrupt=False, expires=None,
+                                     steer=True)
+    assert sending._cure_flags(connector_args, tool=True) == ", posture: none"
+    assert sending._cure_flags(connector_args) == " --posture none"
+    typed = SimpleNamespace(posture="none", interrupt=True, expires=None)
+    assert sending._cure_flags(typed, tool=True) == ", interrupt: true, posture: none"
+    assert sending._cure_flags(typed) == " --interrupt --posture none"
+
+
+def test_a_typed_interrupt_to_the_operator_and_an_agent_keeps_its_note(rig):
+    planner(rig)
+    code, out = rig.cli(["send", "--posture", "none", "--interrupt", f"operator,{PLANNER}",
+                         "x"], name="lead", scope="proj-a")
+    assert code == 0, out
+    assert sending.INTERRUPT_IGNORED_OPERATOR in out, out
+    mid = re.search(r"sent (\d+)", out).group(1)
+    assert steered(rig, mid) is True
+
+
 HELD_UNTIL_REACHABLE = ("NOTE: reviewer@proj-a's session can't be reached right now, so "
                         "the message is held until it is reachable.")
 
@@ -429,7 +610,7 @@ def test_the_connector_sends_under_its_cures_and_notes_open_asks(rig, tools, mon
 #: What a send through the verb can carry beside the tools' parameters, by the names
 #: `sending.run` reads off its arguments.
 VERB_ARGS = {"text", "posture", "cap", "no_cap", "audience", "new", "held", "interrupt",
-             "expires", "standing", "new_name", "check", "reply_to", "message_id"}
+             "steer", "expires", "standing", "new_name", "check", "reply_to", "message_id"}
 
 
 def assert_connector_words(text):
@@ -684,6 +865,8 @@ def test_bodies_are_scrubbed_and_the_description_says_whose_text_it_is(rig, tool
     assert got.structured["messages"][0]["text"] == "hello[31mworld"
     for name in tools_mod.NAMES:
         assert tools_mod.UNTRUSTED in tools_mod.DESCRIPTIONS[name]
+        assert ("only the lines at the left margin are comms' own"
+                in tools_mod.DESCRIPTIONS[name])
 
 
 # --------------------------------------------------------------------------- send_and_wait

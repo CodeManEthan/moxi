@@ -273,16 +273,8 @@ export const PROJECTS_STYLES = css`
   .plot .shade { position: absolute; inset: 0; width: 100%; height: 100%; }
   .plot .shade rect { fill: var(--moxi-bg-sunken); }
   .plot moxi-ui-spark { position: absolute; inset: 0; display: block; --moxi-spark-width: 100%; --moxi-spark-height: 100%; }
-  /* The range select and custom days as Prices draws them, which reads these rules; the
-     Projects tab draws its own as fields, below. */
-  .prange { margin-left: auto; font: inherit; font-size: var(--moxi-font-size-sm); color: var(--moxi-text);
-            background: var(--moxi-bg); border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius); }
-  .pcustom { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin: 0 0 8px;
-             font-size: var(--moxi-font-size-sm); color: var(--moxi-text-dim); }
-  .pcustom input { font: inherit; color: var(--moxi-text); background: var(--moxi-bg);
-                   border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius); }
-  .pcustom .act { color: var(--moxi-accent); }
-  .prj .pcustom { margin: 0 0 12px; }
+  .prj .pcustom { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin: 0 0 12px;
+                  font-size: var(--moxi-font-size-sm); color: var(--moxi-text-dim); }
   /* A table that is all its box holds goes to the box's edges, and scrolls inside its round
      corners. */
   .prj .moxi-box > .scroll { padding: 0; border-radius: calc(var(--moxi-radius-lg) - 1px); }

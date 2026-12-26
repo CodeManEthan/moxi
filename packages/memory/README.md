@@ -13,8 +13,8 @@ search is there.
    and `tests` too, ranks the hits by BM25 and names the command that opens the session
    around each hit's time.
 3. **It speaks at session start.** Through turns, each session gets one line saying the
-   search exists, the agent's own recent sessions and the project's, and a one-line
-   reminder at each prompt.
+   search exists, the agent's own last sessions with a line on each (or, for a session
+   with no name, the project's), and a one-line reminder at each prompt.
 4. **It keeps up as sessions run.** An ended turn and an ending session each start a
    background read of that session's new lines, and a catch-up walk picks up what no
    trigger saw.
@@ -161,10 +161,15 @@ them unless `--limit` says another number:
 
 ```text
 $ moxi memory list --limit 2
-2026-12-24 11:56 PM  claude  <session id>
+2026-12-24 11:56 PM  claude  <session id>  Moved the checkout form to the new layout; tests pass, copy is still open.
 2026-12-24 6:50 PM   codex   <session id>
 the newest 2 of 43 (--limit for more)
 ```
+
+Each row ends with the line sessions keeps for that session where there is one, in your
+own list, with `--agent` and with `--project` alike: the line `About this session:` that
+an agent's handoff holds, kept by sessions. The lines are waited for 0.25 seconds at most;
+a line that is missing, late or can't be read leaves its row without one.
 
 - **Your own** means your comms name (with its `@scope` when it has one), whatever the
   folder, project or harness. `/clear` and a relaunch start a new session under the same
@@ -187,10 +192,12 @@ the newest 2 of 43 (--limit for more)
 - The last line counts the sessions up to 1000, or up to one past `--limit` when that is
   more: `the newest 20 of 1000 or more`.
 - `--json` prints one object: `agent`, `project`, `sessions` (each `harness`, `session_id`,
-  `time`, `at` and `agent`), `total`, `is_total_capped` (true when the count stopped at its
-  cap) and `notes`. A list that can't be given prints `error` and `message`.
+  `time`, `at`, `agent` and `description`, the session's line or null), `total`,
+  `is_total_capped` (true when the count stopped at its cap) and `notes`. A list that
+  can't be given prints `error` and `message`.
 
-It reads memory's session table alone, never a transcript or the index, so it answers
+It reads memory's session table and sessions' kept lines alone, never a transcript or the
+index, so it answers
 within a second on a history of 200,000 sessions. When comms doesn't give your name, or
 the id of the session you are in, in time, it takes longer, up to about a second and a
 half. The first call after an install or update can say that your name came too late: run
@@ -769,26 +776,42 @@ sessions, which turns has no start for.
 At each start, resume, `/clear` and compaction, one line:
 
 ```text
-memory: `moxi memory search "<words>"` searches past sessions in every project (`--project <label>` for this one). `moxi sessions read <session>` shows part of one of the sessions listed below. Search when the task needs something from an earlier session.
+memory: `moxi memory search "<words>"` searches past sessions in every project (`--project <label>` for this one). `moxi memory list` lists your own, newest first. `moxi sessions read <session>` shows part of one. Search when the task needs something from an earlier session.
 ```
 
 `<label>` is the session's project label, quoted for a shell when it needs to be; with no
 label the parenthesis is left out. The line is the same for every harness.
 
-After it, two lists of recent sessions, session ids and times only:
+After it, one list of recent sessions. A session with a name of its own gets its own last
+sessions, each with its id, its time and the line sessions keeps for it where there is
+one; so an agent named planner reads:
 
 ```text
-your recent sessions (<identity>):
-- <session id>  <YYYY-MM-DD HH:MM>
+memory: `moxi memory search "<words>"` searches past sessions in every project (`--project shop` for this one). `moxi memory list` lists your own, newest first. `moxi sessions read <session>` shows part of one. Search when the task needs something from an earlier session.
+your last sessions (planner):
+- <session id>  2026-12-24 11:56 PM  Moved the checkout form to the new layout; tests pass, copy is still open.
+- <session id>  2026-12-24 6:50 PM
+- <session id>  2026-12-23 4:12 PM  Found why orders were sent twice; the fix is on branch order-once.
+```
+
+A session with no name gets its project's instead:
+
+```text
 recent sessions in <label>:
 - <session id>  <YYYY-MM-DD HH:MM>  <identity or harness>
 ```
 
-- The first list is the five sessions with the newest activity run under this session's
-  comms identity, from any project. It shows only when the session has an identity, which
-  needs comms.
-- The second is the five newest in this session's project, leaving out those in the first
-  list, each named by the identity that ran it, or by its harness when it had none.
+- The own list is the five sessions with the newest activity run under this session's
+  comms identity, from any project. Its line is the one `About this session:` of the
+  handoff that session's agent wrote, kept by sessions; a session without one shows its
+  time only. A line that is missing, late or can't be read leaves its row without one,
+  and nothing says so.
+- The project's list goes only to a session with no name of its own: comms gives it none,
+  or comms isn't installed. It is the five newest in this session's project, each named
+  by the identity that ran it, or by its harness when it had none, without a line.
+- A name that comes too late isn't taken for no name: the name this session's row already
+  holds from an earlier start counts, and with none there, neither list shows. An agent
+  with no past session of its own gets no list either.
 - Both leave out this session, subagents, sessions launched as scratch or as forks, and
   sessions memory hasn't read a model answer of yet (below). An empty list is left out with its
   heading.
@@ -796,9 +819,10 @@ recent sessions in <label>:
   Moxi's time settings.
 - `moxi sessions read <session>` opens a listed session, whichever harness ran it.
 
-The lists come from memory's session table alone, never from the index, and work to a
-deadline of 1.5 s inside turns' wait: a busy store or a slow comms answer costs a list,
-never the start line. A missing or rebuilding index can't slow a start.
+The lists come from memory's session table and sessions' kept lines alone, never from the
+index or a transcript, and work to a deadline of 1.5 s inside turns' wait, the lines 0.25 s
+of it at most: a busy store or a slow comms answer costs a list, and slow lines cost only
+the lines, never the start line. A missing or rebuilding index can't slow a start.
 
 At each prompt of the main loop, unless `reminder.enabled` is off:
 
@@ -827,17 +851,22 @@ None of these tells a session to run a command its launch refuses it, as a launc
 child's `parent_refuse` does for its parent session (turns' `refused_command` reads the
 session's refusal stamp):
 
-- refused `moxi memory search`: the start line keeps only its sentence about `moxi
-  sessions read`, and the prompt sends neither the reminder nor the note;
+- refused `moxi memory search`: the start line keeps only its sentences about `moxi
+  memory list` and `moxi sessions read`, and the prompt sends neither the reminder nor the
+  note;
+- refused `moxi memory list`: the start line leaves out its sentence about it, and the
+  lists stay; refused it and `moxi memory search`, the start line is `moxi sessions read
+  <session>` shows part of a past session;
 - refused `moxi sessions read`: the start line keeps only its sentences about `moxi memory
   search`, the lists are left out (the session's row and identity are still written), and
   the note leaves out its closest sessions' read commands;
-- refused both: no start line, no lists and nothing at a prompt.
+- refused `moxi memory search` and `moxi sessions read`: no start line, no lists and
+  nothing at a prompt.
 
 A session with no refusal stamp, such as the child itself, gets everything above.
 
-A launch through turns also lets the two commands the start line names, and `moxi memory
-list`, run without an approval prompt: Claude Code gets `Bash(moxi memory search:*)`,
+A launch through turns also lets the three commands the start line names run without an
+approval prompt: Claude Code gets `Bash(moxi memory search:*)`,
 `Bash(moxi memory list:*)` and `Bash(moxi sessions read:*)`, OpenCode the matching `bash`
 rules. The last also lets `moxi sessions read --all` run. Codex has no rule of this kind
 for one launch, so turns adds nothing there. Pi has no permission system: it runs every enabled tool and asks nothing, so it needs no
@@ -1668,8 +1697,9 @@ started the provider, which the host never makes.
 
 **Recent sessions.** On a connector that offers interface 6, memory gives `startup` a
 section, `Recent sessions`, keyed by the call's identifier: the list a session on this
-machine gets at its start, read from the session table alone. At most 4 lines, 2 of the
-identifier's own sessions (`yours: <session id>, <time>`, from any project) and 2 of its
+machine gets at its start, read from the session table and sessions' kept lines alone. At
+most 4 lines, 2 of the identifier's own sessions (`yours: <session id>, <time>, <line>`,
+from any project, the line sessions keeps for the session where there is one) and 2 of its
 project's (`<project>: <session id>, <time>, <agent or harness>`), the other half filling
 up when one has fewer. Each id is one `read_session` opens. The project is the one the
 projects module gives for the identifier: the project of that key, else the only project
@@ -1678,9 +1708,11 @@ project, two that name it, or without the `projects` extra, the section lists th
 own sessions only. Scratch, fork and unsettled sessions are left out, as from the start
 lists. A chat has no session in the table, so none is left out, and a chat that calls
 `startup` again after its first session was stored sees that session too.
-Every line passes the chat redaction, the project's and agent's names included. The state
-store is opened read-only, each step capped as the start lists' are, so a locked or slow
-store never holds `startup`. The section shows nothing (`off`) with no store, a store
+Every line passes the chat redaction, the project's and agent's names and a session's kept
+line included; an own row that comes back unscanned with its line is shown without it when
+that passes. The state store is opened read-only, each step capped as the start lists'
+are, and the kept lines are waited for 0.2 s at most and never past 1.4 s from the call's
+start, so a locked or slow store never holds `startup`. The section shows nothing (`off`) with no store, a store
 another version of memory wrote, one that doesn't answer in time, the redaction unable to
 run, or nothing to list. It stands after every other section, so a full `startup` drops
 it first.
@@ -1767,7 +1799,9 @@ turns' own setup: see
 
 `moxi`, Moxi's core; `moxi-turns`, which calls the start line, the lists, the reminder and
 the ingest trigger; `moxi-sessions`, through which memory reads every transcript and each
-harness's retention, and whose `moxi sessions read` opens a session; and `moxi-secrets`,
+harness's retention, whose `moxi sessions read` opens a session, and which keeps the one
+line each own session shows in the lists (interface 22, `descriptions`; with an older
+sessions no line shows); and `moxi-secrets`,
 the redaction sets. The extras `comms`, `launcher`, `notes` and `repo` add the four links
 above. The extra
 `connector` adds `moxi-connector`, the public MCP host, and python-stdnum, which

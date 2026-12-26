@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- Put it back marks only whole lines or settings in the approved block, and its answer
+  shows the loaded settings that remain when outside files are left in place. The watch
+  groups changed file lines outside the loaded definition into one notice per pass and
+  reads systemd's octal escapes and escaped backticks in environment values.
+- A module daemon that reads changed since approved can be put back whole as Moxi wrote
+  it: `acts.put_back`, and `POST /api/put-back` (or `put_back` on `/api/act`) from a
+  page with the person mark, at the digest the page drew. The whole of each file is
+  copied first, nothing is approved and no message goes out; the row's waiting request
+  and what was told of a version it no longer is go, so the same change made again is
+  told again. `/api/row` gives each line that goes as `put_back`. A press cut off before
+  its write is told once by the next watch pass.
+- An install's change no longer carries an approval on when that approval held a change
+  of the operator's own: the row reads changed since approved, and the operator is told
+  once, with a request.
+- A module daemon's other changes now include the lines of its files that the program
+  and environment reads don't cover (a limit, a socket's line, a task's XML), read by the
+  core's `moxi.units.differs`; recorded environment lines and plist values are read by
+  the core's `read_env_line` and `plist_json`, so a value with a newline, a tab or an
+  escape no longer reads as a change.
+- A module daemon whose approval stands but whose files the core couldn't read reads
+  `not known` (`approvals.NOT_KNOWN`) in place of approved; the watch tells nothing of
+  it. The message of a change the page can put back names Put it back in place of
+  undoing it by hand.
+- `/api/row` gives `restarted`: how a launchd daemon's last detached restart went in
+  this login. One that didn't load the plist again reads "The restart didn't bring it
+  back:" on the row, and the watch tells it once, in one message for every such daemon.
+- An approval the operator gives with `approve` (on the page or at the terminal) with no
+  request waiting keeps the block it approved, as every other way of approving does, so
+  Put it back marks a line that block held "you approved this".
 - The Services page moves onto the shared UI kit: the 1200 px frame with a `Services`
   header, summary line and `Add a service` button; four summary tiles (`Running`,
   `On schedule`, `Off`, `Down`) with marks and no state colour on the tiles themselves; a

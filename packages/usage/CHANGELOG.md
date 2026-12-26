@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Prices, a session's tab and Compare are drawn with the kit too: each part a heading over
+  a box and each table in the kit's look. Prices' models with no price are one notice, its
+  `Add a price` buttons under it, and a refused price is a failure notice. A session's tab
+  names the session in a second heading under the page's title; its ended line past the 2×
+  mark and a cold cache's line lead with the problem mark in heavy words rather than the
+  warning colour, and its subagents' rows carry their models beside their names. `Went to`
+  shades each class as the daily chart does. The page's old table and button styles and
+  its warning colours are gone, and focus takes the accent.
 - Sessions and Projects are drawn with the kit, as Overview and Windows are: Sessions' filters
   in two toolbar rows and its rows in a box in the kit's table look, one line a row from
   1280 px, a `codex` chip, `Compare` and `Load more` as small buttons and `No session here.`
