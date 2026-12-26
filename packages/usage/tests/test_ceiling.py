@@ -644,11 +644,13 @@ def test_an_unmatched_agent_reads_no_head_under_a_switched_scope(tmp_path, monke
 
 @pytest.fixture
 def short_place(monkeypatch):
-    """A folder with a short path, and Codex's home in it, for a test that writes a Codex
-    rollout: the rollout's path, its temporary name while it is written, passes Windows'
-    260 characters under pytest's tmp, where the test's own home is."""
+    """A folder with a short path, and Codex's home and usage's state in it, for a test
+    that writes a Codex rollout and latches its agent: the rollout's path and that of a
+    marker under two session ids, each with its temporary name while it is written, pass
+    Windows' 260 characters under pytest's tmp, where the test's own home is."""
     with short_dir("cg-") as base:
         monkeypatch.setenv("CODEX_HOME", str(base / "codex"))
+        monkeypatch.setenv("MOXI_USAGE_STATE_HOME", str(base / "state"))
         yield base
 
 
