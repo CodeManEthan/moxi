@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A Claude Code session's open permission prompts and questions are now known while they
+  wait on the person. The runner, 0.3.21, keeps them from Claude Code's permission
+  requests and its state, which it hears on Claude Code versions that have the
+  `session.state` event, and reports the whole set as `asks`; the endpoint offers
+  `interactions` for Claude Code, with records that have no options and no schema, since
+  each is answered in Claude Code's own window. The desk reads them at the new
+  `/api/asks` and in each session's new `asks` field, which the phone gets as null.
+  `/api/interactions`, its topic and `facts.interactions` hold only what Moxi can answer,
+  so the phone gets nothing of these, and `facts.interactions` stays null for Claude
+  Code. The guards judge every call as before, and the runner still loads on a Claude
+  Code without the event, where nothing opens.
+
 - The start count: `start_parts(PreviewRequest(...))` asks each package's preview in the
   new group `moxi.turns.start_previews` what it would give an agent at its start
   (`StartPart`s of text, tools and skills), and `start_cost(parts, off=(), reached=True)`

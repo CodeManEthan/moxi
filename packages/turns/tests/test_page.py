@@ -50,7 +50,7 @@ LIVE_S = 30.0
 
 SESSION_KEYS = ["key", "harness", "pid", "session_id", "cwd", "started", "capabilities",
                 "endpoint_version", "mod_version", "transport", "trouble", "facts", "agents",
-                "read_error", "ended_at", "has_box", "unread_since", "typed_name"]
+                "read_error", "ended_at", "has_box", "unread_since", "typed_name", "asks"]
 
 
 #: The reader's own reach, before `fresh_reader` puts a stand-in in its place.
@@ -366,6 +366,7 @@ def test_the_page_routes_are_sorted_and_only_the_phone_reaches_the_gateway():
         "/api/answer": "act",
         "/api/answer-phone": "act",
         "/api/answer-status": "read",
+        "/api/asks": "read",
         "/api/cancel": "act",
         "/api/chat": "read",
         "/api/events": "read",
@@ -507,7 +508,7 @@ def test_each_session_carries_the_declared_fields_and_cwd_is_a_path():
     assert list(page.SESSION.items) == SESSION_KEYS
     assert page.SESSION.items["cwd"].mark == "path"
     marked = {key for key, out in page.SESSION.items.items() if out.mark is not None}
-    assert marked == {"cwd", "trouble", "typed_name"}
+    assert marked == {"asks", "cwd", "trouble", "typed_name"}
     assert page.SESSION.items["typed_name"].mark == "redact"
     assert page.LIST["home"].mark == "path"
     assert list(page.FACTS.items) == ["session_id", "turn_number", "turn_open",

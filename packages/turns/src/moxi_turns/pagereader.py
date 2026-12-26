@@ -76,7 +76,7 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from .results import LIVE_ERRORS
+from .results import LIVE_ERRORS, answerable
 
 log = logging.getLogger("moxi.turns.page")
 
@@ -344,6 +344,9 @@ class _Held:
         out["has_box"] = out["harness"] in BOX_HARNESSES
         out["unread_since"] = self.unread_since
         out["typed_name"] = self.typed_name
+        out["asks"] = ([str(row.get("interaction") or "") for row in self.interactions
+                        if row.get("closed_at") is None]
+                       if "interactions" in self.capabilities else None)
         return out
 
     def is_unread(self) -> bool:
@@ -603,7 +606,11 @@ class Reader:
                 "reach": reach, "sessions": rows}
 
     def interactions(self) -> list[dict[str, Any]]:
-        """Every open interaction, oldest first."""
+        """Every open interaction Moxi can answer (`results.answerable`), oldest first."""
+        return [row for row in self.asks() if answerable(row)]
+
+    def asks(self) -> list[dict[str, Any]]:
+        """Every open interaction, those Moxi can't answer too, oldest first."""
         with self._lock:
             rows = [dict(row) for held in self._held.values()
                     for row in held.interactions if row.get("closed_at") is None]

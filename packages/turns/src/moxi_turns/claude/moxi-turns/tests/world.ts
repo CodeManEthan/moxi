@@ -135,6 +135,9 @@ export function world(on: On, options: { surfaces?: string[]; endpointJson?: str
     sends: [] as { to: unknown; text: string }[],
     /** How `session.send` answers: a result, or a throw when `throw`; a default delivered. */
     sendAnswer: { isDelivered: true } as Record<string, unknown> | 'throw',
+    /** What the hooks beneath a permission request answer, when set: a settings hook that
+     *  decides, or one that takes its time; a default `{}`, nothing decided. */
+    permissionBeneath: undefined as undefined | (() => Promise<Record<string, unknown>>),
   }
   const endpointJson = options.endpointJson === undefined ? JSON.stringify({ argv: ROOT_COMMAND }) : options.endpointJson
   const files = new Map(Object.entries(options.files ?? {}).map(([path, text]) => [slashed(path), text]))
@@ -162,7 +165,7 @@ export function world(on: On, options: { surfaces?: string[]; endpointJson?: str
   })
   on('classic.UserPromptSubmit', async () => ({}))
   on('classic.Stop', async () => ({}))
-  on('classic.PermissionRequest', async () => ({}))
+  on('classic.PermissionRequest', async () => (w.permissionBeneath ? await w.permissionBeneath() : {}) as never)
   on('fs.read', async ($, e) => {
     // On Windows Claude Code reads a test's `/state/...` as `C:/state/...`, so there a
     // drive letter is no part of a file's name, and the read is kept by the test's name.
