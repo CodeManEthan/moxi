@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Put-off builds still start on the writing machine after another machine sends the
+  notice. The start limit applies across repeated looks in one queue tick, and adding
+  a second open item for the same stage identifies the existing item across projects.
 - `moxi rounds later add ROUND B7` puts off a build: once its waits came and the stage
   is all planned, its brief given ahead, the queue's next tick starts it with the
   self-start's own steps, also with `start_when_ready` off. Only the tick starts it, up to

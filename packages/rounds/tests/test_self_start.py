@@ -5,6 +5,8 @@ once; and a stage's `needs`, the builds of other rounds it waits for."""
 from __future__ import annotations
 
 import shutil
+import time
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1250,9 +1252,56 @@ def test_another_machine_never_starts_it_until_it_is_moved_there(named):
     assert len(commissioned(own_dir)) == 1 and item().ended.how == later.STARTED
 
 
+def test_the_writer_starts_once_after_another_machine_sends_the_notice(
+        named, monkeypatch, write_config):
+    from moxi_rounds import api, later, later_look, places
+
+    presets = pytest.importorskip("moxi_launcher.presets")
+    queue_store = pytest.importorskip("moxi_launcher.queue_store")
+    round_pull = pytest.importorskip("moxi_launcher.round_pull")
+    store = pytest.importorskip("moxi_launcher.store")
+    comms = LookComms()
+    own_dir = named()
+    write_config('[models]\nfirst = "test-model"\nsecond = "test-model"\n')
+    rotation = presets.path()
+    rotation.parent.mkdir(parents=True, exist_ok=True)
+    rotation.write_text('[rotation.test]\nharness = "claude"\nmax_running = 1\n',
+                        encoding="utf-8")
+    finished(own_dir)
+    later_look.look(comms=comms)
+    assert item().state == later.DUE_STATE
+
+    future_s = time.time() + 2 * later_look.DAY_S
+    monkeypatch.setattr(later_look, "time", SimpleNamespace(time=lambda: future_s))
+    with closing(store.connect()) as conn:
+        monkeypatch.setattr(places, "host", lambda: THERE)
+        tick(comms)
+        assert round_pull.pull(conn, api) == []
+        assert not commissioned(own_dir) and not queue_store.jobs(conn)
+        assert (item().machine, item().taken_by) == (HERE, THERE)
+        [notice] = comms.texts(later_look.KEY)
+        assert f"waits for {HERE} to start it" in notice
+
+        monkeypatch.setattr(places, "host", lambda: HERE)
+        tick(comms)
+        [made] = commissioned(own_dir)
+        assert made["stage"] == "B2"
+        round_pull.pull(conn, api)
+        assert item().ended.how == later.STARTED
+
+        monkeypatch.setattr(places, "host", lambda: THERE)
+        tick(comms)
+        assert round_pull.pull(conn, api) == []
+        [job] = queue_store.jobs(conn)
+        assert job.state == "waiting"
+        assert job.settings["pulled"][:3] == [ROUND, "B2", "build"]
+        assert commissioned(own_dir) == [made]
+        assert len([key for key in comms.calls if key[0] == later_look.KEY]) == 1
+
+
 def test_a_tick_starts_at_most_per_tick_and_the_next_tick_the_rest(
         named, tmp_path, write_config, monkeypatch):
-    from moxi_rounds import later
+    from moxi_rounds import later, later_look
 
     comms = LookComms()
     own_dir = named(b2_after=())
@@ -1260,9 +1309,19 @@ def test_a_tick_starts_at_most_per_tick_and_the_next_tick_the_rest(
                        brief=body_file(tmp_path, stage="B1", name="b1.md"), by=LEAD)
     later.add(ROUND, "B1", until=[], by="scout")
     write_config("[drive]\nper_tick = 1\n")
+    run_pass = later_look._pass
+    starts = []
+
+    def look_again(ctx):
+        run_pass(ctx)
+        starts.append(len(commissioned(own_dir)))
+        if len(starts) == 1:
+            later_look.mark(ctx.env)
+
+    monkeypatch.setattr(later_look, "_pass", look_again)
 
     tick(comms)
-    assert len(commissioned(own_dir)) == 1
+    assert starts == [1, 1]
     tick(comms)
 
     assert sorted(one["stage"] for one in commissioned(own_dir)) == ["B1", "B2"]

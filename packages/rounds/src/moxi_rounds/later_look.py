@@ -38,10 +38,9 @@ starts it.
 
 **Machines.** The machine that wrote an item acts for it. Another one, reading the logs
 alone, writes `later.taken` once the item has been due for a day and no message about it
-was delivered, then acts for it; the writer's machine then sends nothing more for it. A
-build is never started by a machine that took its item over: its message says which
-machine it waits for, and `later wait --here` moves it. An item whose stage is parked is
-not taken over.
+was delivered, then sends the message for it. The writer's machine keeps the start and
+sends nothing more for the item. The message names the machine the build waits for, and
+`later wait --here` moves it. An item whose stage is parked is not taken over.
 
 **Never fails its caller.** An error leaves the item to the next look; each item it
 noticed is said in one line on stderr, so a command's output and its `--json` stay as
@@ -172,16 +171,21 @@ def look(*, settings=None, comms=telling.LOAD, env=None,
     try:
         mark(env)
         attempted: set[tuple[str, str]] = set()
+        starts_left = None
         while True:
             try:
                 with files.lock(paths.locks_dir(env) / LOCK_FILE, timeout_s=0):
                     while _take_mark(env):
                         loaded = own.load() if settings is None else settings
-                        _pass(_Look(
+                        if starts_left is None:
+                            starts_left = _per_tick(loaded) if tick else 0
+                        ctx = _Look(
                             settings=loaded, comms=comms, env=env, say=say,
                             now_s=time.time() if now_s is None else now_s,
                             machine=machine or places.host(), attempted=attempted,
-                            tick=tick, starts_left=_per_tick(loaded) if tick else 0))
+                            tick=tick, starts_left=starts_left)
+                        _pass(ctx)
+                        starts_left = ctx.starts_left
             except files.LockTimeout:
                 return
             if not _mark_path(env).exists():
@@ -542,8 +546,7 @@ def _stages(ctx: _Look, home: folders.Home) -> None:
     project = home.project
     for item in later.read(project, settings=ctx.settings)[1].open():
         if item.stage is None or item.state != later.DUE_STATE \
-                or item.why != later.COME or item.machine != ctx.machine \
-                or item.taken_by is not None:
+                or item.why != later.COME or item.machine != ctx.machine:
             continue
         try:
             _stage(ctx, home, item)
@@ -562,12 +565,14 @@ def _stage(ctx: _Look, home: folders.Home, item: later.Item) -> None:
         _end_started(ctx, home, item, f"{plan.reason}: it was started")
         return
     if plan.how == starting.PLAN_NEVER:
-        ctx.stage_owed[key] = [("never", f"{plan.reason}, so it will never start")]
+        if item.taken_by is None:
+            ctx.stage_owed[key] = [("never", f"{plan.reason}, so it will never start")]
         return
     if plan.how == starting.PLAN_MISSING:
-        ctx.stage_owed[key] = [(f"{MISSING_PREFIX}{one.code}",
-                                f"{item.stage} can't start yet: {one.reason}; {one.fix}")
-                               for one in plan.missing]
+        if item.taken_by is None:
+            ctx.stage_owed[key] = [(f"{MISSING_PREFIX}{one.code}",
+                                    f"{item.stage} can't start yet: {one.reason}; {one.fix}")
+                                   for one in plan.missing]
         return
     if plan.how not in (starting.ALL_PLANNED, starting.PLAN_RESUME):
         return

@@ -405,6 +405,39 @@ def test_a_stage_to_start_is_refused_when_not_planned_named_twice_or_of_no_round
     assert "no round" in raised.value.reason
 
 
+@pytest.mark.parametrize(("target", "text", "first_target", "first_text"), [
+    ("proj-b", "proj-a/x:B2", "proj-a/x", "B2"),
+    ("proj-a/x", "B2", "proj-b", "proj-a/x:B2"),
+    ("proj-a", "x:B2", "proj-b", "proj-a/x:B2"),
+])
+def test_a_second_item_for_a_stage_is_refused_across_project_lists(
+        lists, add_project, tmp_path, target, text, first_target, first_text):
+    from moxi_rounds.errors import Refused
+
+    add_project("proj-b", notes_root=tmp_path / "other-notes")
+    first = put(first_text, until=("2d",), target=first_target)
+
+    with pytest.raises(Refused) as raised:
+        put(text, until=("3d",), target=target)
+
+    [unmet] = raised.value.unmet
+    assert unmet.reason.startswith(f"D1 of {first.project} starts proj-a/x:B2 already: ")
+    assert f"moxi rounds later wait {first.project} D1 --until WAIT" in unmet.fix
+    assert [(project, one.id) for project, one in later.gather(None)[0]] == [
+        (first.project, "D1")]
+
+
+def test_an_unreadable_other_projects_log_does_not_refuse_a_new_stage_item(
+        lists, add_project, tmp_path):
+    notes_dir = tmp_path / "other-notes"
+    add_project("proj-b", notes_root=notes_dir)
+    path = log.project_log(notes_dir / "rounds")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("not JSON\n", encoding="utf-8")
+
+    assert put("B2", until=()).item.stage == "proj-a/x:B2"
+
+
 def test_here_moves_an_item_that_starts_a_stage_and_keeps_its_waits(lists):
     put("B2", until=("2d",))
     put()

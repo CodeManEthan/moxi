@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 
 # keep-sorted start
@@ -714,16 +715,6 @@ def _wait_unmet(wait: str, *, settings, now_s, again: str) -> Unmet | None:
                  f"do it now, or name another wait: {again}")
 
 
-def _named_stage(text: str) -> str | None:
-    """The stage `text` names, alone or with its round, or None for words."""
-    given = text.strip() if isinstance(text, str) else ""
-    if _STAGE.fullmatch(given):
-        return given
-    if needs.is_need(given):
-        return given
-    return None
-
-
 def add(target: str, text: str, *, until: Sequence[str], by: str, owner: str | None = None,
         record: str | None = None, settings=None, at: str | None = None,
         now_s: float | None = None, machine: str | None = None,
@@ -734,7 +725,8 @@ def add(target: str, text: str, *, until: Sequence[str], by: str, owner: str | N
     of it first, `record` where the user asked for the work. The item belongs to
     `machine`, this one when left out.
 
-    A `text` that is a stage (`B<n>` of the round `target`, or `<project>/<slug>:B<n>`)
+    A `text` that is a stage (`B<n>` of the round `target`, `<slug>:B<n>` in
+    the target's project, or `<project>/<slug>:B<n>`)
     names a build to start in place of words: the item is the leave to start it once
     its waits came and it is all planned, and it may wait for nothing more (`until`
     empty).
@@ -743,8 +735,8 @@ def add(target: str, text: str, *, until: Sequence[str], by: str, owner: str | N
     stage named alone outside a round, an owner's name or a record of no right shape;
     `Refused` for a wait that isn't there, has come or can never come, a stage to start
     that isn't in its round's plan, stands for a child round or has a build, a second
-    open item for one stage, and for the same words open in the list from the same round
-    (the refusal names that item)."""
+    open item for one stage across project lists, and for the same words open in the
+    list from the same round (the refusal names that item)."""
     import time
 
     if not isinstance(text, str) or not text.strip():
@@ -762,7 +754,7 @@ def add(target: str, text: str, *, until: Sequence[str], by: str, owner: str | N
     settings = own.load() if settings is None else settings
     now_s = time.time() if now_s is None else now_s
     home, round_name = _target(target, settings)
-    stage = _stage_named(_named_stage(text), round_name, target, settings)
+    stage = _stage_named(text.strip(), home.project, round_name, target, settings)
     again = f"moxi rounds later add {target} \"{text.strip()}\" --until WAIT"
     kept = (() if stage is not None and not until
             else _waits(until, round_name, settings=settings, now_s=now_s, again=again))
@@ -771,12 +763,7 @@ def add(target: str, text: str, *, until: Sequence[str], by: str, owner: str | N
 
     def not_twice(view):
         for one in fold(view.project_events).open():
-            if stage is not None and one.stage == stage:
-                return Unmet(f"{one.id} of {home.project} starts {stage} already: "
-                             f"{line(one, now_s)}",
-                             f"set what it waits for again: moxi rounds later wait "
-                             f"{home.project} {one.id} --until WAIT")
-            if stage is None and one.text == words and one.round == round_name:
+            if one.text == words and one.round == round_name:
                 return Unmet(f"{one.id} of {home.project} puts off the same already, from "
                              f"{round_name or 'no round'}: {line(one, now_s)}",
                              f"set what it waits for again: moxi rounds later wait "
@@ -797,28 +784,52 @@ def add(target: str, text: str, *, until: Sequence[str], by: str, owner: str | N
             fields["stage"] = stage
         return write.Entry(ADDED, fields, log=write.PROJECT)
 
-    gates = [not_twice] if stage is None else [
-        lambda view: _startable(stage, settings=settings), not_twice]
-    written = write.record(write.Where(home.project, home.rounds_dir), by=by,
-                           gates=gates, event=entry, wait_s=wait_s, at=at)
+    gates = [not_twice]
+    held = nullcontext()
+    if stage is not None:
+        gates = [lambda view: _startable(stage, settings=settings),
+                 lambda view: _stage_duplicate(stage, settings=settings, now_s=now_s)]
+        # Take the named round's lock first, even when the item goes in another log.
+        # Adds for the same stage share this lock, as does a commission of the stage.
+        name, _ = needs.split(stage)
+        project, slug = folders.split(name)
+        held = write._lock(write.round_lock(project, slug), wait_s)
+    with held:
+        written = write.record(write.Where(home.project, home.rounds_dir), by=by,
+                               gates=gates, event=entry, wait_s=wait_s, at=at)
     return _changed(home, made[-1], written)
 
 
-def _stage_named(named: str | None, round_name: str | None, target: str,
+def _stage_named(named: str, project: str, round_name: str | None, target: str,
                  settings) -> str | None:
-    """The stage an item starts, named in full, from what `_named_stage` found; None for
-    words. Raises `BadArgument` for a stage named alone outside a round."""
-    if named is None:
-        return None
+    """The stage an item starts, named in full, or None for words. Raises
+    `BadArgument` for a stage named alone outside a round."""
     if _STAGE.fullmatch(named):
         if round_name is None:
             raise BadArgument(f"{named} names a stage of no round",
                               f"name the round: moxi rounds later add {target}/<slug> "
                               f"{named}, or give it as <project>/<slug>:{named}")
         return f"{round_name}:{named}"
+    local = f"{project}/{named}"
+    if needs.is_need(local):
+        return local
+    if not needs.is_need(named):
+        return None
     name, stage = needs.split(named)
     project, slug = folders.split(name)
     return f"{folders.home(project, settings).project}/{slug}:{stage}"
+
+
+def _stage_duplicate(stage: str, *, settings, now_s: float) -> Unmet | None:
+    """An open item for this stage in any readable project list."""
+    rows, _unread = gather(None, settings=settings)
+    for project, one in rows:
+        if one.stage == stage:
+            return Unmet(f"{one.id} of {project} starts {stage} already: "
+                         f"{line(one, now_s)}",
+                         f"set what it waits for again: moxi rounds later wait "
+                         f"{project} {one.id} --until WAIT")
+    return None
 
 
 def _startable(stage: str, *, settings) -> Unmet | None:
