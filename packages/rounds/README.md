@@ -645,6 +645,26 @@ are read when the message goes, so a changed lead is followed. `add` prints who 
 hear now. An item comes due when what it waits for has come, when one wait can never come,
 or after a day in which a wait couldn't be read.
 
+**What brings it back: the look.** It runs at the end of every rounds command that wrote
+something, at each tick of the launcher's queue and each pass of the notices timer,
+before any switch of the driver is read, and no switch turns it off; inside a finish it
+only leaves a mark for the landing's own look. It asks what is true now, so a date that
+passed while no look ran is found by the next. With no open item it costs one query of
+the index; a round's log is read again only when it changed, and every 30 minutes every
+project's log is read. It writes `later.due`, then `later.telling` (the items, the
+recipient, comms' key, the text) before the message goes and `later.told` after, so a
+look that dies is taken up by the next with the same key. The message never expires, and
+goes with comms' heads-up, so a name that is cold or gone also reaches a live lead.
+Only a name that can't get mail (never bound, send-only, or refused and retired, or a
+session's own name) passes the item to the next name, which is told at once; any other
+end of a send leaves the item with its name, and a later look sends again under a new
+key, at most once an hour on the first day and once a day after. One message per
+recipient and project holds up to 10 items. The machine that wrote an item sends for it;
+another machine that reads the same logs takes it over (`later.taken`) once it has been
+due for a day with no message delivered, and the first machine then sends nothing more
+for it. The look never fails the command it runs after: what it notices goes to stderr,
+so a command's output and its `--json` stay as they are.
+
 **How it ends.** `later done` with what shows it: a pointer, a commit, or the stage the
 work became, which must be in a plan. `later remove` with the reason; an item the user
 asked for (`add --record PTR`) goes only with a pointer to where they said it can.

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- `moxi rounds later` keeps put-off work: `later add PROJECT|ROUND TEXT --until WAIT`
+  puts an item on the project's list, in the project's own log, with what it waits for: a
+  build (`proj/x:B3`), its install (`installed:proj/x:B3`), a round's close
+  (`round:proj/x`) or a date. `later wait`, `later done` and `later remove` set another
+  wait or end it, and `later list` shows the due items first, then the waiting ones;
+  `next ROUND` ends with a line for each due item. The helps and the README say that a
+  small fault never goes here but on the small-fix list. The look, run after every rounds
+  command that wrote and at each tick of the queue and pass of the notices timer, with no
+  switch, marks an item due once its wait came, can never come, or could not be read for
+  a day, and messages the first name of its owner, its round's lead, the project's lead
+  and comms' queue owner that can get mail, once, with a message that never expires.
+  Another machine that reads the same logs sends it once it has been due for a day and
+  nobody was told.
 - A stage that waits on purpose is called parked in every view: `next` prints `parked:
   own mark, record PTR` (a stage's own mark is `own mark`, the project's stays
   `project's mark`), and the list, `show`, the self-start's line, the driver and the

@@ -568,3 +568,266 @@ def test_next_ends_with_a_line_for_each_due_item(lists, capsys):
     text = next_step.as_text(said)
     assert "later: proj-a D1 due 0 min: it can never come; tidy the cache reader" in text
     assert "later: proj-a D2 due" in text and "D3" not in text
+
+
+# -- the look ----------------------------------------------------------------------------
+
+class Send:
+    def __init__(self, state, code=None, deliveries=None):
+        self.state, self.code, self.deliveries = state, code, deliveries or {}
+
+
+class Told:
+    def __init__(self, key, state, sends=(), why="", *, already_told=False):
+        self.key, self.state, self.sends = key, state, tuple(sends)
+        self.why, self.already_told = why, already_told
+
+
+class Comms:
+    """comms' teller as the look uses it: each tell answers by `answer(key, to)`, and a
+    key told once is kept, as comms keeps it."""
+
+    def __init__(self, answer=None, names=None):
+        self.calls, self.kept = [], {}
+        self.answer = answer or (lambda key, to: Told(key, "sent", [Send("sent")]))
+        self.names = names or {}
+
+    def tell(self, module, name, key, to, text, **options):
+        if key in self.kept:
+            return Told(key, self.kept[key].state, self.kept[key].sends, already_told=True)
+        self.calls.append({"key": key, "to": list(to), "text": text, **options})
+        self.kept[key] = self.answer(key, to)
+        return self.kept[key]
+
+    def retry_told(self, module, prefix=None):
+        return ()
+
+    def identity_state(self, name):
+        found = self.names.get(name)
+        if isinstance(found, Exception):
+            raise found
+        return __import__("types").SimpleNamespace(state=found or "held")
+
+
+@pytest.fixture
+def looked(lists):
+    """`lists` with `proj-a/x` led by lead-x; gives a function that looks as this
+    machine, or another, at a moment, and the lines it said."""
+    import time
+
+    from moxi_rounds import later_look, leads
+
+    leads.mark(f"{PROJ}/x", "lead-x", by="planner")
+    said = []
+
+    def run(comms, *, after_s=0.0, machine=HERE):
+        later_look.look(comms=comms, now_s=time.time() + after_s, machine=machine,
+                        say=said.append)
+        return said
+
+    return run
+
+
+def finish(path, stage="B3"):
+    log.append(path, "finish.done", {"stage": stage}, by="lander")
+
+
+def item_of(item_id="D1"):
+    return later.read(PROJ)[1].find(item_id)
+
+
+def test_a_landed_build_brings_one_message_to_the_rounds_lead_and_no_second(lists, looked):
+    comms = Comms()
+    put()
+    looked(comms)
+    assert comms.calls == [] and item_of().state == later.WAITING
+    finish(lists)
+    for _tick in range(4):
+        looked(comms)
+    assert [call["to"] for call in comms.calls] == [["lead-x"]]
+    call = comms.calls[0]
+    assert call["expires"] == "never" and call["retry_reserved"] is True
+    assert call["heads_up"] and "D1 (tidy the cache reader)" in call["text"]
+    item = item_of()
+    assert item.state == later.DUE_STATE and item.why == later.COME
+    assert item.was_told(later.TOLD_DUE)
+
+
+def test_a_date_that_passed_while_no_look_ran_is_told_at_the_first_look_after(
+        lists, looked):
+    comms = Comms()
+    put(until=("2d",))
+    looked(comms, after_s=86400)
+    assert comms.calls == []
+    looked(comms, after_s=30 * 86400)
+    assert len(comms.calls) == 1 and item_of().why == later.COME
+
+
+def test_mail_to_a_cold_owner_is_still_there_after_a_day(lists, looked):
+    comms = Comms(lambda key, to: Told(key, "sent", [Send("sent", deliveries={
+        "kestrel": "held-cold"})]))
+    put(owner="kestrel")
+    finish(lists)
+    looked(comms)
+    looked(comms, after_s=25 * 3600)
+    looked(comms, after_s=8 * 86400)
+    assert [call["to"] for call in comms.calls] == [["kestrel"]]
+    assert comms.calls[0]["expires"] == "never" and comms.calls[0]["heads_up"]
+    assert item_of().passed == ()
+
+
+def test_an_owner_name_nobody_ever_held_passes_to_the_rounds_lead(lists, looked):
+    comms = Comms(lambda key, to: Told(key, "sent", [Send("sent")]) if to != ["ghost"]
+                  else Told(key, "incomplete", [Send("refused", code="never-bound")]))
+    put(owner="ghost")
+    finish(lists)
+    looked(comms)
+    assert [call["to"] for call in comms.calls] == [["ghost"], ["lead-x"]]
+    assert "These were ghost's, who can't get mail." in comms.calls[1]["text"]
+    assert item_of().passed == ("ghost",)
+
+
+def test_a_refused_session_name_passes_and_a_slow_daemon_keeps_the_item(lists, looked):
+    refused = lambda key, to: (Told(key, "incomplete", [Send("refused", code=reaching_code)])
+                               if to[0] in ("agent-7", "slow-one")
+                               else Told(key, "sent", [Send("sent")]))
+    reaching_code = "resolve-refused"
+    comms = Comms(refused, names={"agent-7": ValueError("a session's own name"),
+                                  "slow-one": "offline"})
+    put(owner="agent-7")
+    put("another", owner="slow-one")
+    finish(lists)
+    looked(comms)
+    assert item_of("D1").passed == ("agent-7",)
+    assert item_of("D2").passed == () and not item_of("D2").was_told(later.TOLD_DUE)
+    assert ["lead-x"] in [call["to"] for call in comms.calls]
+    looked(comms, after_s=600)
+    assert sum(call["to"] == ["slow-one"] for call in comms.calls) == 1
+    looked(comms, after_s=2 * 3600)
+    assert sum(call["to"] == ["slow-one"] for call in comms.calls) == 2
+
+
+def test_once_taken_the_writers_machine_sends_nothing_more_an_owed_send_included(
+        lists, looked):
+    from moxi_rounds import write
+
+    trying = Comms(lambda key, to: Told(key, "trying"))
+    put()
+    finish(lists)
+    looked(trying)
+    assert item_of().open_telling() is not None
+    write.record(write.Where(PROJ, lists.parent.parent), by="look", gates=[],
+                 event=lambda view, result: write.Entry(
+                     later.TAKEN, {"id": "D1", "machine": THERE}, log=write.PROJECT))
+    comms = Comms()
+    looked(comms, after_s=7200)
+    assert comms.calls == []
+    assert item_of().tellings[0].outcome == later.CLOSED
+    looked(comms, after_s=7200, machine=THERE)
+    assert [call["to"] for call in comms.calls] == [["lead-x"]]
+
+
+def test_another_machine_takes_an_item_over_after_a_day_by_the_logs_alone(lists, looked):
+    comms = Comms()
+    put()
+    finish(lists)
+    looked(comms, machine=THERE)
+    assert item_of().state == later.WAITING and comms.calls == []
+    looked(comms, after_s=25 * 3600, machine=THERE)
+    item = item_of()
+    assert (item.state, item.taken_by) == (later.DUE_STATE, THERE)
+    assert [call["to"] for call in comms.calls] == [["lead-x"]]
+    looked(comms, after_s=26 * 3600)
+    assert len(comms.calls) == 1
+
+
+def test_an_item_that_ends_between_two_tries_leaves_the_message(lists, looked):
+    answers = iter([Told(None, "trying")])
+    comms = Comms(lambda key, to: next(answers, Told(key, "sent", [Send("sent")])))
+    put()
+    put("the second one")
+    finish(lists)
+    looked(comms)
+    first = comms.calls[0]
+    assert "D1" in first["text"] and "D2" in first["text"]
+    later.done(PROJ, "D1", record="comms:12", by="scout")
+    looked(comms, after_s=60)
+    assert len(comms.calls) == 2 and comms.calls[1]["key"] != first["key"]
+    assert "D2" in comms.calls[1]["text"] and "D1 (" not in comms.calls[1]["text"]
+    assert item_of("D2").was_told(later.TOLD_DUE)
+
+
+def test_a_day_of_unread_counts_from_its_event_past_a_lost_memory(lists, looked):
+    from moxi_rounds import later_look, paths
+
+    comms = Comms()
+    put()
+    with lists.open("ab") as fh:
+        fh.write(b"not json\n")
+    looked(comms)
+    assert "proj-a/x:B3" in item_of().unread and item_of().state == later.WAITING
+    memory = paths.state_dir() / later_look.MEMORY_FILE
+    memory.unlink()
+    looked(comms, after_s=3600)
+    assert item_of().state == later.WAITING
+    memory.write_text('{"version": 0}')
+    looked(comms, after_s=25 * 3600)
+    item = item_of()
+    assert (item.state, item.why) == (later.DUE_STATE, later.UNREAD_WHY)
+
+
+def test_with_nobody_to_tell_it_says_so_and_reads_due(lists, looked, monkeypatch):
+    from moxi_rounds import leads
+
+    comms = Comms()
+    put(target=PROJ, until=("round:proj-a/x",))
+    log.append(lists, "round.closed", {}, by="lead")
+    said = looked(comms)
+    assert comms.calls == [] and item_of().state == later.DUE_STATE
+    assert any("nobody to tell" in line for line in said)
+
+
+def test_a_held_lock_leaves_the_mark_to_the_look_that_holds_it(lists, looked):
+    from moxi import files
+
+    from moxi_rounds import later_look, paths
+
+    comms = Comms()
+    put()
+    finish(lists)
+    with files.lock(paths.locks_dir() / later_look.LOCK_FILE):
+        looked(comms)
+        assert (paths.state_dir() / later_look.MARK_FILE).exists()
+    assert comms.calls == []
+    looked(comms)
+    assert len(comms.calls) == 1
+    assert not (paths.state_dir() / later_look.MARK_FILE).exists()
+
+
+def test_the_look_never_fails_a_command_and_says_its_lines_on_stderr(lists, capsys,
+                                                                     monkeypatch):
+    from moxi_rounds import later_look
+
+    def broken(ctx):
+        ctx.say("later: proj-a D1 is due: a line of the look")
+        raise RuntimeError("it broke")
+
+    monkeypatch.setattr(later_look, "_pass", broken)
+    code, out, err = run(capsys, "later", "add", f"{PROJ}/x", "tidy it", "--until", "B3")
+    assert code == 0 and "D1" in out and "later:" not in out
+    assert "a line of the look" in err and "the look stopped" in err
+    code, out, err = run(capsys, "later", "list", PROJ, "--json")
+    assert code == 0 and __import__("json").loads(out)
+
+
+def test_the_tick_looks_before_any_switch_and_a_finish_only_marks(lists, monkeypatch):
+    from moxi_rounds import driving, later_look, paths, starting
+
+    seen = []
+    monkeypatch.setattr(later_look, "look", lambda **options: seen.append(options))
+    driving.drive_due()
+    assert len(seen) == 1
+    monkeypatch.setattr(starting, "after_finish", lambda *a, **k: [])
+    monkeypatch.setattr(driving, "_quiet", lambda *a, **k: None)
+    driving.after_finish(f"{PROJ}/x", "B3", by="lander")
+    assert len(seen) == 1 and (paths.state_dir() / later_look.MARK_FILE).exists()

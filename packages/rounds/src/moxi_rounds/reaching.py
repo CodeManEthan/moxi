@@ -76,7 +76,9 @@ class Reach:
     `log` is the round's log it was read from, None for a date; `kept` says whether a
     `WAITING` answer holds while that log is unchanged (not so for `installed:`, which
     an install may change with no log written). `dropped` lists the line of each
-    dropped build of a waited-for stage still in its plan."""
+    dropped build of a waited-for stage still in its plan. `carried` says that an
+    `installed:` wait came only because this environment carries its open install
+    steps, which another machine can't see."""
 
     wait: str
     answer: str
@@ -84,6 +86,7 @@ class Reach:
     log: Path | None = None
     kept: bool = False
     dropped: tuple[int, ...] = ()
+    carried: bool = False
 
 
 def kind_of(wait: str) -> str:
@@ -233,7 +236,7 @@ def _installed(wait: str, name: str, stage: str, path: Path, prefix: str | None)
             return Reach(wait, WAITING, f"{stage} of {name} finished, and its install step "
                          f"{one.id} is open: {carried.why}", log=path)
     return Reach(wait, COME, f"{stage} of {name} finished, and this environment carries it",
-                 log=path)
+                 log=path, carried=True)
 
 
 def stage_in_plan(name: str, stage: str, *, settings=None) -> tuple[bool, str]:

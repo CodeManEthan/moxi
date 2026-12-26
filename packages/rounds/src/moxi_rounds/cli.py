@@ -4803,6 +4803,9 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi rounds") -> int
             from . import driving
 
             driving.after_writes(writes)
+        from . import later_look
+
+        later_look.after_command(writes)
         return code
     except quiet.Restarted as exc:
         # A gated verb started again on Windows as a child; exit with its code.
