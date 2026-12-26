@@ -4,7 +4,7 @@ import {
   api, confirm, gateway, gatewayActs, installed, navigate, subscribe,
 } from "/m/ui/client.js";
 import {
-  actVisibility, agentName, callWords, chatReadNote, closedWords, hasUndrawableRequired, mergeChat, object,
+  actVisibility, agentName, callWords, chatReadNote, closedWords, hasUndrawableRequired, mayHaveOutput, mergeChat, object,
   parseChat, parseInteractions, parseLiveSessions, parseOptions, phoneAnswers, planEntries, prettyJson,
   questionErrors, questionFields, requestAgentName, toolBlocks,
 } from "./acp-model.ts";
@@ -30,6 +30,7 @@ const hidden = (one: Interaction): boolean => gateway() && one.kind === "permiss
 const interactionTitle = (one: Interaction): string => hidden(one) ? callWords(one.detail.kind)
   : one.detail.title || one.title || (one.kind === "permission" ? "Permission request" : "Question");
 const HIDDEN = "What it would run is hidden here. You can read it at the desk.";
+const OUTPUT_HIDDEN = "Any output is hidden here. You can read it at the desk.";
 
 /** ` · <name>` after a label, as text, for an item or request a subagent sent; nothing
  * for the main agent's. */
@@ -246,7 +247,8 @@ export class SessionsChat extends InteractionsElement {
     .composer { display: grid; gap: 7px; padding: 10px 12px; border-top: 1px solid var(--moxi-border); }
     textarea { box-sizing: border-box; width: 100%; min-height: 68px; resize: vertical; }
     .controls { display: flex; flex-wrap: wrap; gap: 7px; }
-    .phone-note { margin: 0; padding: 8px 12px; border-top: 1px solid var(--moxi-border); }
+    .phone-note, .own-work { margin: 0; padding: 8px 12px; }
+    .phone-note { border-top: 1px solid var(--moxi-border); }
   `];
 
   static properties = { session: { type: String }, harness: { type: String } };
@@ -392,10 +394,15 @@ export class SessionsChat extends InteractionsElement {
           : html`<pre>${item.plan ?? ""}</pre>`}
         ${state ? html`<p class="meta">${state}</p>` : nothing}</li>`;
     }
+    if (gateway() && item.kind === "tool") {
+      // Whatever a turns sends of the call's input or output, the phone draws none of it.
+      return html`<li class="item" data-role=${item.role ?? nothing} data-kind=${item.kind}>
+        <p class="dim">${label}${by}</p>
+        ${mayHaveOutput(item.status) ? html`<p class="dim">${OUTPUT_HIDDEN}</p>` : nothing}
+        ${state ? html`<p class="meta">${state}</p>` : nothing}</li>`;
+    }
     const content = item.whole_content ?? item.content;
-    const drawn = content !== null ? toolBlocks(content) : null;
-    // A turns that sends an edit whole marks nothing in it: the phone leaves it out here.
-    const blocks = gateway() && drawn !== null ? drawn.filter((block) => block.kind === "text") : drawn;
+    const blocks = content !== null ? toolBlocks(content) : null;
     const plain = item.text ?? content
       ?? (item.input !== null ? prettyJson(item.input) : null) ?? item.reason ?? "";
     return html`<li class="item" data-role=${item.role ?? nothing} data-kind=${item.kind}>
@@ -425,7 +432,7 @@ export class SessionsChat extends InteractionsElement {
         ? repeat(items, (item) => item.id, (item) => this.#item(item, live?.agents ?? []))
         : html`<li class="dim">No live chat yet.</li>`}</ol>
       ${noPhoneActs ? html`<p class="phone-note dim">Requests can be shown here, but you can answer them only at the desk.</p>` : nothing}
-      ${acts.release ? html`<p class="dim">The agent started work on its own, and Moxi can't see that work end.</p>` : nothing}
+      ${acts.release ? html`<p class="own-work dim">The agent started work on its own, and Moxi can't see that work end.</p>` : nothing}
       ${this.#pickers.length ? html`<div class="pickers" aria-label="Session options">${this.#pickers.map((picker) => html`<label>${picker.name}
         <select @change=${(event: Event) => void this.#setPicker(picker, (event.target as HTMLSelectElement).value, event.target as HTMLSelectElement)}>
           ${picker.options.map((option) => html`<option value=${JSON.stringify(option.value)}
