@@ -14,6 +14,11 @@ result with a `refusal` code, never an exception.
   the daemon's socket, so every check the send verb makes runs. Never the operator.
   Its context notes open single-reply asks instead of refusing over them, and names
   cures in the connector's words (`sending.CURES_CONNECTOR`).
+* **When a message steers.** A `send` that carries the operator's `words` goes into each
+  recipient agent's running turn, between two of its tool calls, as `--interrupt` mail
+  does, while `[connector] steer_words` is on (read at each send) and the call's `steer`
+  is not false (`_steers`). Every other message, `send_and_wait`'s included, waits until
+  the turn ends.
 * **What is read.** Only mail sent to the identity: the pushes of its own binding, and,
   for `send_and_wait`, the record's reply to the message it sent, addressed to the
   identity. Mail to the operator is never returned.
@@ -45,6 +50,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from .. import chat_address, envelope, machine_line, sending, words
+from .. import config as config_mod
 from ..config import CONNECTOR_WAIT_CEILING, ConnectorConfig
 from ..adapters.claude_shim import frame_marks, parse_timestamp
 from ..client import DaemonError, DaemonOffline
@@ -101,7 +107,9 @@ DESCRIPTIONS = {
              "send_and_wait: put in words only what the user said, each quote exactly as "
              "heard and none of your reading of it, and in asked the question as it was "
              "put to the user; leave both out when the user said nothing to relay. asked "
-             "without words is refused. Relay one decision per send where you can. "
+             "without words is refused. Relay one decision per send where you can. A "
+             "message with the user's words reaches a working agent between two tool "
+             "calls. "
              + UNTRUSTED + " " + IDENTIFIER_LINE),
     "check_messages": ("Read unread messages agents sent you and mark them read after the "
                        "answer is written. Late replies and urgent mail come first; the "
@@ -155,6 +163,9 @@ def _inputs() -> dict[str, dict]:
                                      "heard, one line each; none of your reading of it"},
             "asked": {"type": "string", "description": "the question as it was put to "
                       "the user; only with words"},
+            "steer": {"type": "boolean", "description": "false makes this message wait "
+                      "until the agent's turn ends; set it only when the user asks for "
+                      "that"},
         }, "required": ["to", "text"], "additionalProperties": False},
         "check_messages": {"type": "object", "properties": {
             "limit": {"type": "integer", "minimum": LIMIT[0], "maximum": LIMIT[1],
@@ -502,10 +513,12 @@ class Tools:
         names = [to] if isinstance(to, str) else list(to)
         tags = [t.strip() for n in names for t in str(n).split(",") if t.strip()]
         posture = args.get("posture") or "optional"
+        said = args.get("words")
+        steer = await asyncio.to_thread(self._steers, said, steer=args.get("steer"))
         result = await self._send_tracked(
             tags, str(args["text"]), ctx, posture=posture,
             reply_to=args.get("reply_to"), new_name=bool(args.get("new_name")),
-            said=args.get("words"), asked=args.get("asked"))
+            said=said, asked=args.get("asked"), steer=steer)
         ctx.log(outcome=result.outcome, message_id=result.message_id,
                 recipients=[r.qualified for r in result.recipients])
         if result.outcome != sending.OUTCOME_SENT:
@@ -514,17 +527,35 @@ class Tools:
         value = {**self._sent_fields(result), "front": front, "front_more": front_more}
         return self.result(render_send(value), value)
 
+    def _send_env(self) -> dict:
+        """The environment a send reads: the one the tools were given, else the
+        process's."""
+        return dict(self.env if self.env is not None else os.environ)
+
+    def _steers(self, said, *, steer) -> bool:
+        """Does a `send` with `words` `said` and `steer` `steer` go into a running turn?
+        Only with words, a `steer` that isn't false, and `[connector] steer_words` on, as
+        the config says it now under the send's environment; a config that can't be read
+        gives the default, and the send itself refuses over it."""
+        if not said or steer is False:
+            return False
+        try:
+            return bool(config_mod.load(env=self._send_env()).connector.steer_words)
+        except config_mod.ConfigError:
+            return bool(ConnectorConfig.steer_words)
+
     async def _send_tracked(self, tags, text, ctx, *, posture, reply_to=None,
-                            new_name=False, said=None, asked=None):
+                            new_name=False, said=None, asked=None, steer=False):
         """Run a send past cancellation and record a restart-safe effect line.
 
         A cut that finishes without a message id replaces the cautious line, except
         when the outcome is unknown or failed: the message may have gone out. `said`
-        and `asked` are `send`'s `words` and `asked`, the words line's (`sending._bodies`).
+        and `asked` are `send`'s `words` and `asked`, the words line's (`sending._bodies`);
+        `steer` is `_steers`' answer.
         """
         job = asyncio.ensure_future(self._send(tags, text, posture=posture,
                                                reply_to=reply_to, new_name=new_name,
-                                               said=said, asked=asked))
+                                               said=said, asked=asked, steer=steer))
         try:
             result = await asyncio.shield(job)
         except asyncio.CancelledError:
@@ -555,7 +586,7 @@ class Tools:
         _did(ctx, text, key="send")
 
     async def _send(self, tags, text, *, posture, reply_to=None, new_name=False,
-                    said=None, asked=None):
+                    said=None, asked=None, steer=False):
         link = self.link
         identity, token = link.identity, link.token
 
@@ -567,9 +598,9 @@ class Tools:
             text=text, posture=posture, cap=None, no_cap=False, audience=None, new=False,
             held=False, standing=False, new_name=new_name, interrupt=False, expires=None,
             check=False, reply_to=None if reply_to is None else str(reply_to),
-            message_id=None, words=said, asked=asked)
+            message_id=None, words=said, asked=asked, steer=steer)
         context = sending.Context(record=self.record, socket_path=link.socket_path,
-                                  env=dict(self.env if self.env is not None else os.environ),
+                                  env=self._send_env(),
                                   deadline=DEADLINE, clock=self.clock,
                                   cures=sending.CURES_CONNECTOR,
                                   when_asks_open=sending.ASKS_OPEN_NOTE)
