@@ -117,6 +117,8 @@ def import_export(export_dir: str | os.PathLike, *,
         return _refused(str(exc))
     except index.WriterBusy:
         return _refused(f"an ingest held the writer lock for {WRITER_WAIT_S:g} s; try again")
+    except index.IndexUnreadable as exc:
+        return _refused(f"the index in use can't be read ({exc})")
     try:
         moxi_config.set_value(settings.MODULE, FROM_KEY, source, by="moxi memory import")
     except ConfigError as exc:

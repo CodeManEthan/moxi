@@ -234,6 +234,15 @@ class IndexUnreadable(Exception):
     read now."""
 
 
+class PointerUnreadable(IndexUnreadable):
+    """The pointer is there but can't be read now, so nobody can tell which generation is in
+    use: none is read, written or removed, and no rebuild starts until it can be read."""
+
+    def __init__(self, path: Path, why: object):
+        super().__init__(f"{path}: {why}. This file names the index in use, so memory "
+                         "reads and builds nothing until it can be read")
+
+
 class StateUnreadable(IndexUnreadable):
     """The index can be read but memory's state store, which holds the session table a
     search reads beside it, can't. A rebuild doesn't repair it: the rebuild opens the
@@ -302,7 +311,7 @@ def rebuild_lock_path(env: Mapping[str, str] | None = None) -> Path:
 
 def current(env: Mapping[str, str] | None = None) -> int | None:
     """The generation the pointer names, or None when there is no pointer or it names
-    nothing this module wrote. Raises `IndexUnreadable` for a pointer that is there and
+    nothing this module wrote. Raises `PointerUnreadable` for a pointer that is there and
     can't be read now: taken for none, it would have a writer remove every generation."""
     path = pointer_path(env)
     try:
@@ -310,7 +319,7 @@ def current(env: Mapping[str, str] | None = None) -> int | None:
     except (FileNotFoundError, NotADirectoryError):
         return None
     except OSError as exc:
-        raise IndexUnreadable(f"{path}: {exc.strerror or exc}") from None
+        raise PointerUnreadable(path, exc.strerror or exc) from None
     match = _POINTER_TEXT.fullmatch(text)
     return int(match.group(1)) if match else None
 
@@ -730,7 +739,7 @@ def writer(env: Mapping[str, str] | None = None, *, wait: float = 0) -> Iterator
     """Hold the writer lock for the block and yield a `Writer`, after the tidy.
 
     `wait=0` tries once: a held lock raises `WriterBusy` at once, and the child exits.
-    Raises `IndexUnreadable`, with nothing removed, when the pointer can't be read now.
+    Raises `PointerUnreadable`, with nothing removed, when the pointer can't be read now.
     """
     from moxi import files
 
@@ -790,7 +799,7 @@ def _has_table(conn, name: str) -> bool:
 
 __all__ = ["INDEX_DIR", "POINTER", "WRITER_LOCK", "REBUILD_LOCK", "TOKENIZER", "SCHEMA",
            "IndexMissing",
-           "IndexUnreadable", "StateUnreadable", "WriterBusy", "SnapshotIndex",
+           "IndexUnreadable", "PointerUnreadable", "StateUnreadable", "WriterBusy", "SnapshotIndex",
            "SNAPSHOT_AT_KEY", "Rebuilding", "Reader", "hold_shared",
            "Writer", "index_dir",
            "db_path", "lock_path", "pointer_path", "writer_lock_path", "rebuild_lock_path",

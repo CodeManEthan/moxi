@@ -234,6 +234,8 @@ def incomplete(result) -> list[str]:
 
 
 def _missing_message(exc, rebuilding: float | None) -> str:
+    from . import index
+
     if isinstance(exc, searching.StateUnreadable):
         return (f"memory's state store can't be read ({exc}). A rebuild doesn't repair "
                 "it. Moved aside, it is made again empty at the next ingest, without "
@@ -244,6 +246,8 @@ def _missing_message(exc, rebuilding: float | None) -> str:
         since = show(rebuilding) if rebuilding else "a moment ago"
         return (f"{what}; a rebuild is running since {since}. "  # noqa: MX7 -- since is clock.show
                 f"See `{WATCH}` for how far it is.")
+    if isinstance(exc, index.PointerUnreadable):
+        return f"{what}."
     return (f"{what}. See `{WATCH}`. `moxi memory reindex` starts a detached rebuild; "
             "this search can't wait for it.")
 
@@ -480,6 +484,25 @@ def _is_index_lost() -> bool:
     return is_lost
 
 
+def _pointer_fault() -> str | None:
+    """Why no read or rebuild can start, when the file that names the index in use can't be
+    read; None when it can, or there is none."""
+    from . import index
+
+    try:
+        index.current()
+    except index.PointerUnreadable as exc:
+        return str(exc)
+    return None
+
+
+def _check_pointer() -> None:
+    """Raise `_CantRead` when a child would stop at the file that names the index in use."""
+    fault = _pointer_fault()
+    if fault is not None:
+        raise _CantRead(f"nothing was started. {fault}")
+
+
 def _say_off(before: float, out) -> None:
     from .old_sessions import ENABLE_LINE
 
@@ -494,6 +517,7 @@ def _ingest(args, out, prog: str) -> int:
         return codes.ERROR
     try:
         before = _left_out_before()
+        _check_pointer()
     except _CantRead as exc:
         print(f"{prog} ingest: {exc}", file=sys.stderr)
         return codes.ERROR
@@ -515,6 +539,7 @@ def _reindex(args, out, prog: str) -> int:
         return codes.ERROR
     try:
         before = _left_out_before()
+        _check_pointer()
         is_lost = before is not None and _is_index_lost()
     except _CantRead as exc:
         print(f"{prog} reindex: {exc}", file=sys.stderr)
@@ -785,7 +810,7 @@ def _status(args, out, prog: str) -> int:
               f"identity, {sessions['without_identity']} without", file=out)
     else:
         print("sessions: none recorded yet", file=out)
-    if s.index != stat.OK and s.rebuilding is None:
+    if s.index != stat.OK and s.rebuilding is None and _pointer_fault() is None:
         print("run `moxi memory reindex` to build the index; it runs in the background",
               file=out)
     return codes.OK if s.index == stat.OK else codes.ERROR

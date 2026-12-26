@@ -78,10 +78,14 @@ UPDATE_LINE = "moxi install memory"
 class IndexStays(Exception):
     """A rebuild with old sessions off can't read the index in use (`why`), so it leaves it
     as it is. With `is_newer` a newer memory wrote that index, and trying again gives the
-    same; without it, it only can't be read now."""
+    same; without it, it only can't be read now. Without `can_rebuild` no rebuild starts
+    with old sessions on either, so none is named as the way out."""
 
-    def __init__(self, why: str, *, is_newer: bool):
+    def __init__(self, why: str, *, is_newer: bool, can_rebuild: bool = True):
         self.is_newer = is_newer
+        if not can_rebuild:
+            super().__init__(why)
+            return
         again = (f"Update memory: {UPDATE_LINE}. Or build" if is_newer else
                  "A rebuild works once it can be read again. If it never can, build")
         super().__init__(
@@ -287,7 +291,8 @@ def why_it_stays(exc: Exception, env: Mapping[str, str] | None = None) -> IndexS
     fault = _fault(env)
     if fault in (_Fault.GONE, _Fault.DAMAGED):
         return None
-    return IndexStays(str(exc), is_newer=fault is _Fault.NEWER)
+    return IndexStays(str(exc), is_newer=fault is _Fault.NEWER,
+                      can_rebuild=not isinstance(exc, index.PointerUnreadable))
 
 
 def is_busy(exc: Exception) -> bool:

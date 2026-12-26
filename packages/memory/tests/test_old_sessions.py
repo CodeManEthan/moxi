@@ -1095,6 +1095,27 @@ def test_no_child_replaces_an_index_whose_pointer_it_cant_read(mode, on, moment_
     assert index.current() == generation and held() == before
 
 
+@pytest.mark.parametrize("on", [True, False])
+def test_what_cant_read_the_pointer_names_it_and_no_rebuild(on, moment_past, spawned, capsys):
+    """No rebuild starts there, so none is the way out: the file is."""
+    old_gone_and_new(moment_past)
+    turn_switch(on=on)
+    pointer = index.pointer_path()
+    pointer.unlink()
+    pointer.mkdir()
+    for argv in (["reindex"], ["ingest"], ["ingest", "--all"], ["search", "newword"],
+                 ["weigh", "newword"], ["status"]):
+        code, out, err = memory(capsys, *argv)
+        assert code == 1 and str(pointer) in out + err, argv
+        assert "reindex` " not in out + err and old_sessions.ENABLE_LINE not in out + err, argv
+    assert spawned == []
+    said = {row.name: row for row in memory_doctor.rows() if row.name in ("index", "ingest")}
+    assert str(pointer) in said["index"].detail and "can't be read" in said["ingest"].detail
+    assert "no index yet" not in said["ingest"].detail
+    for row in said.values():
+        assert row.fix is None and old_sessions.REINDEX_LINE not in row.detail
+
+
 @pytest.mark.parametrize("step", ["_keep_left_out", "copy_unread", "rebuild_waiting"])
 def test_an_index_locked_while_a_rebuild_runs_stays(step, moment_past, monkeypatch, capsys,
                                                     spawned):

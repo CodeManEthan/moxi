@@ -21,6 +21,7 @@
   are off. Before memory's setup has run nothing is read, and both say so and exit 1.
 - A read or rebuild that can't open the small file naming the index in use stops and
   leaves the index as it is. It took that for no index and began an empty one in its place.
+  `ingest`, `reindex`, `import`, a search, `status` and `moxi doctor memory` name the file.
 - A transcript of more than 8 MiB whose read was cut off is read on at the next walk. It
   counted as read to its end until it grew.
 

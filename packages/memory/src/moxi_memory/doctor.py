@@ -122,9 +122,11 @@ def _unreadable(exc: Exception) -> tuple[str, str | None]:
     rebuild where that would leave the index as it is (`old_sessions.IndexStays`)."""
     from moxi.config import ConfigError
 
-    from . import old_sessions, settings
+    from . import index, old_sessions, settings
     from .clock import show
 
+    if isinstance(exc, index.PointerUnreadable):
+        return str(exc), None
     try:
         is_on = old_sessions.is_on(settings.read())
     except ConfigError:
@@ -255,8 +257,9 @@ def _ingest(harnesses) -> Row:
     try:
         reader = index.open_read()
     except (index.IndexMissing, index.IndexUnreadable) as exc:
-        fix = REINDEX if isinstance(exc, index.IndexMissing) else _unreadable(exc)[1]
-        said = ("no index yet, so nothing is ingested" if fix == REINDEX else
+        is_missing = isinstance(exc, index.IndexMissing)
+        fix = REINDEX if is_missing else _unreadable(exc)[1]
+        said = ("no index yet, so nothing is ingested" if is_missing else
                 "the index can't be read, as its row says")
         return Row(MODULE, "ingest", "warn", "; ".join([said, *too_old, *waiting]),
                    "; ".join([UPDATE_SESSIONS] * bool(old) + [fix] * bool(fix)) or None)
