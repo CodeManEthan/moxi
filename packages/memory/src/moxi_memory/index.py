@@ -230,7 +230,8 @@ class IndexMissing(Exception):
 
 class IndexUnreadable(Exception):
     """The index is there but can't be read: a damaged file, one written by a newer
-    version of memory, or a generation lock that stayed held."""
+    version of memory, a generation lock that stayed held, or a pointer that can't be
+    read now."""
 
 
 class StateUnreadable(IndexUnreadable):
@@ -301,11 +302,15 @@ def rebuild_lock_path(env: Mapping[str, str] | None = None) -> Path:
 
 def current(env: Mapping[str, str] | None = None) -> int | None:
     """The generation the pointer names, or None when there is no pointer or it names
-    nothing this module wrote."""
+    nothing this module wrote. Raises `IndexUnreadable` for a pointer that is there and
+    can't be read now: taken for none, it would have a writer remove every generation."""
+    path = pointer_path(env)
     try:
-        text = pointer_path(env).read_text(encoding="utf-8", errors="replace").strip()
-    except OSError:
+        text = path.read_text(encoding="utf-8", errors="replace").strip()
+    except (FileNotFoundError, NotADirectoryError):
         return None
+    except OSError as exc:
+        raise IndexUnreadable(f"{path}: {exc.strerror or exc}") from None
     match = _POINTER_TEXT.fullmatch(text)
     return int(match.group(1)) if match else None
 
@@ -431,8 +436,8 @@ def open_read(env: Mapping[str, str] | None = None, *,
     file or removes the log, and the generation's files are left byte for byte as found.
 
     Raises `IndexMissing` when there is no pointer, or when the generation it names is
-    gone at the second reading too, and `IndexUnreadable` when the file can't be read as
-    an index or its lock stayed held past `lock_wait` seconds.
+    gone at the second reading too, and `IndexUnreadable` when the pointer can't be read,
+    the file can't be read as an index or its lock stayed held past `lock_wait` seconds.
     """
     import sqlite3
 
@@ -725,6 +730,7 @@ def writer(env: Mapping[str, str] | None = None, *, wait: float = 0) -> Iterator
     """Hold the writer lock for the block and yield a `Writer`, after the tidy.
 
     `wait=0` tries once: a held lock raises `WriterBusy` at once, and the child exits.
+    Raises `IndexUnreadable`, with nothing removed, when the pointer can't be read now.
     """
     from moxi import files
 

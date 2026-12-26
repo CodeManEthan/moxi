@@ -1077,6 +1077,24 @@ def test_a_rebuild_leaves_an_index_it_may_not_open(closed, moment_past, spawned,
     assert waiting().kind == "rebuild"
 
 
+@pytest.mark.parametrize("on", [True, False])
+@pytest.mark.parametrize("mode", ["--walk", "--rebuild"])
+def test_no_child_replaces_an_index_whose_pointer_it_cant_read(mode, on, moment_past, spawned,
+                                                              capsys):
+    old_gone_and_new(moment_past)
+    turn_switch(on=on)
+    before, generation, pointer = held(), index.current(), index.pointer_path()
+    aside = pointer.with_name("aside")
+    pointer.rename(aside)
+    pointer.mkdir()
+    assert ingest.main([mode]) == 1
+    if not on:
+        assert memory(capsys, "reindex")[0] == 1 and spawned == []
+    pointer.rmdir()
+    aside.rename(pointer)
+    assert index.current() == generation and held() == before
+
+
 @pytest.mark.parametrize("step", ["_keep_left_out", "copy_unread", "rebuild_waiting"])
 def test_an_index_locked_while_a_rebuild_runs_stays(step, moment_past, monkeypatch, capsys,
                                                     spawned):

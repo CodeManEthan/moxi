@@ -175,7 +175,10 @@ def copy_index(snapshot_dir: Path, *, env: Mapping[str, str] | None = None) -> P
     lock file and pointer. Returns the copy's path."""
     from moxi import files, store
 
-    n = index.current(env)
+    try:
+        n = index.current(env)
+    except index.IndexUnreadable as exc:
+        raise Refused(f"the memory index can't be read: {exc}") from None
     if n is None:
         raise Refused("there is no memory index to copy", "run `moxi memory ingest`")
     dest = copy_path(snapshot_dir)

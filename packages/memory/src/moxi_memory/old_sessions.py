@@ -310,7 +310,10 @@ def _fault(env) -> _Fault:
 
     from moxi import store
 
-    n = index.current(env)
+    try:
+        n = index.current(env)
+    except index.IndexUnreadable:
+        return _Fault.NOW
     if n is None:
         return _Fault.GONE
     try:
