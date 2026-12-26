@@ -1206,11 +1206,12 @@ class Installer:
                 words += [word for part in value for word in (flag, part)]
         return words
 
-    def _go_on(self, when: str, *, only: str | None = None) -> str | None:
-        """Which values aren't written, and the commands that go on with them: those of
-        the install as a whole, or of module `only`, whose settle step failed. None when
-        every value was written. A module already installed whose setup this install was to
-        run is set up by a command of its own, since the install run again wouldn't."""
+    def _go_on(self, opening: str, *, only: str | None = None) -> str | None:
+        """Which values aren't written, and, after `opening`, the commands that go on with
+        them: those of the install as a whole, or of module `only`, whose settle step
+        failed. None when every value was written. A module already installed whose setup
+        this install was to run is set up by a command of its own, since the install run
+        again wouldn't."""
         pending = self._pending(only)
         commands = []
         if only is not None:
@@ -1240,7 +1241,7 @@ class Installer:
         refused = [value for value in pending if value.state == VALUE_REFUSED]
         fix = (f"put {self._labels(refused, only)} right in this command, as KEY=VALUE, or "
                f"take {'it' if len(refused) == 1 else 'them'} out, then " if refused else "")
-        return (f"Not set: {self._labels(pending, only)}. {when}, {fix}run: "
+        return (f"Not set: {self._labels(pending, only)}. {opening}, {fix}run: "
                 f"{', then: '.join(commands)}")
 
     def _labels(self, values: list[Given], named: str | None = None) -> str:
