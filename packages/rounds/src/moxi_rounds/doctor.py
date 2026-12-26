@@ -109,8 +109,9 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   lines ran reads as one that ran them all in a scratch folder. It never fails: a lane
   that is down costs only its own checks. The lanes are asked side by side, from the
   first rows on, and their rows stand here in the order the projects name them. One that
-  has not answered `LANES_WAIT_S` after they were asked gives its row after all the
-  others, so a lane that hangs holds back no row but its own.
+  has not answered `LANES_WAIT_S` after they were asked gives its row after the other
+  rounds rows. A lane still unanswered `LANES_DEADLINE_S` after the check began gets
+  a `warn` row of its own.
 - bookkeeping: `warn` for each project that still sets the legacy `drift_ignore`, which
   is read as more globs of its `bookkeeping.paths` (`bookkeeping.legacy_notes`), with
   the fix, moving its globs there; no row where none does.
@@ -149,7 +150,7 @@ from moxi import config, proc, store
 from moxi import git as core_git
 from moxi.doctor import Row
 
-from . import folders, index, paths, trial, write
+from . import folders, index, paths, sending, trial, write
 from .errors import RoundsError
 
 MODULE = "rounds"
@@ -160,15 +161,18 @@ GIT_FLOOR = (2, 17)
 GIT_TIMEOUT_S = 5.0
 #: The command that brings the index up to the logs.
 _REBUILD = "moxi rounds list"
-#: How long the rows after the lanes' wait for the lanes, from when they were asked. Well
-#: under the 10 seconds `moxi doctor` gives a module, which other rows need too.
+#: How long a lane has to answer to stand right after the check lock row.
 LANES_WAIT_S = 6.0
+#: When to stop waiting for lane answers, from the start of rounds' rows. The core
+#: gives the module 10 seconds in all.
+LANES_DEADLINE_S = 8.5
 #: How many logs one row names before it counts the rest.
 _NAMED = 10
 
 
 def rows() -> Iterator[Row]:
     """Every check's row."""
+    deadline = time.monotonic() + LANES_DEADLINE_S
     yield _git()
     try:
         homes, unresolved = folders.homes()
@@ -178,7 +182,8 @@ def rows() -> Iterator[Row]:
                   f"the projects and their rounds folders can't be read: {exc}",
                   getattr(exc, "fix", None))
         return
-    asked, wait_until = _ask_lanes(), time.monotonic() + LANES_WAIT_S
+    wait_until = min(deadline, time.monotonic() + LANES_WAIT_S)
+    asked = _ask_lanes()
     yield from _round_dirs(len(homes), unresolved)
     yield from _logs(homes)
     yield _index(homes)
@@ -187,17 +192,17 @@ def rows() -> Iterator[Row]:
     yield from _notice_timer()
     yield from _locks()
     yield _check_lock()
+    # Read these while the lanes are still answering. In particular, the leftover
+    # scan can take several seconds of the doctor's time on its own.
+    other_rows = [*_legacy(), *_private_files(), *_small_fixes(), *_leftovers()]
     late = []
     for lane in asked:
         if lane.answered(wait_until):
             yield lane.row()
         else:
             late.append(lane)
-    yield from _legacy()
-    yield from _private_files()
-    yield from _small_fixes()
-    yield from _leftovers()
-    yield from _as_they_answer(late)
+    yield from other_rows
+    yield from _as_they_answer(late, deadline)
 
 
 # -- queues ------------------------------------------------------------------------------
@@ -750,41 +755,57 @@ class _Asked:
     doesn't wait for it."""
 
     def __init__(self, name: str, work: Callable[[], Row]):
-        self._out: list[Row | Exception] = []
+        self.name = name
+        self._out: list[tuple[float, Row | Exception]] = []
 
         def run() -> None:
+            found: Row | Exception
             try:
-                self._out.append(work())
+                found = work()
             except Exception as exc:  # raised again where the row is read
-                self._out.append(exc)
+                found = exc
+            self._out.append((time.monotonic(), found))
 
         self._thread = threading.Thread(target=run, daemon=True, name=f"rounds-doctor {name}")
         self._thread.start()
 
     def answered(self, until: float) -> bool:
         """Whether the row is there by `until`, a `time.monotonic` time."""
-        self._thread.join(max(0.0, until - time.monotonic()))
-        return not self._thread.is_alive()
+        if not self._out:
+            self._thread.join(max(0.0, until - time.monotonic()))
+        return bool(self._out and self._out[0][0] <= until)
 
     def row(self) -> Row:
         """The row, waited for; raises what working it out raised."""
-        self._thread.join()
-        [found] = self._out
+        if not self._out:
+            self._thread.join()
+        [(_, found)] = self._out
         if isinstance(found, Exception):
             raise found
         return found
 
+    def unanswered(self) -> Row:
+        return Row(MODULE, self.name, "warn", "the probe had not answered yet when the "
+                   "doctor stopped waiting, so this run can't tell whether the lane works",
+                   "run moxi doctor rounds again. If the warning stays, check that "
+                   "ssh <host> works here")
 
-def _as_they_answer(asked: list[_Asked]) -> Iterator[Row]:
-    """The rows of `asked`, each as soon as it is there."""
+
+def _as_they_answer(asked: list[_Asked], deadline: float) -> Iterator[Row]:
+    """Read each lane as it answers, then warn about those still out at `deadline`."""
     left = list(asked)
     while left:
-        done = [one for one in left if one.answered(time.monotonic())]
+        now = time.monotonic()
+        if now >= deadline:
+            for one in left:
+                yield one.row() if one.answered(deadline) else one.unanswered()
+            return
+        done = [one for one in left if one.answered(now)]
         for one in done:
             yield one.row()
         left = [one for one in left if one not in done]
         if left and not done:
-            left[0].answered(time.monotonic() + 0.1)
+            left[0].answered(min(deadline, time.monotonic() + 0.1))
 
 
 def _ask_lanes() -> list[_Asked]:
@@ -844,8 +865,6 @@ def _preflights(settings, name: str) -> dict[str, list[str]]:
 
 def _lane(name: str, lane: dict, preflight: dict[str, list[str]]) -> Row:
     """The lane `name`'s row, by the doctor's probe."""
-    from . import sending
-
     from . import settings as own
 
     row, machine = f"lane {name}", lane["machine"]

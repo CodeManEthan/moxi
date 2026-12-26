@@ -70,6 +70,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -865,8 +866,8 @@ class _Probes:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._open: set[_Session] = set()
-        self._hooked = False
         self._over = False
+        atexit.register(self.end_all)
 
     def start(self, argv: list[str]) -> _Session:
         """A session for a probe; `RuntimeError` once this process is exiting."""
@@ -874,9 +875,6 @@ class _Probes:
             if self._over:
                 raise RuntimeError("no probe starts while the process ends")
             session = _Session(argv)
-            if not self._hooked:
-                atexit.register(self.end_all)
-                self._hooked = True
             self._open.add(session)
             return session
 
@@ -886,18 +884,23 @@ class _Probes:
 
     def end_all(self) -> None:
         """Ask every open session's ssh to end at once, and kill each one still there
-        after `_end_grace_s` for them all together."""
+        after `_end_grace_s` for them all together or when the wait is interrupted."""
         with self._lock:
             self._over = True
             left = [session.popen for session in self._open]
-        for popen in left:
-            popen.terminate()
-        until = time.monotonic() + (_end_grace_s() if left else 0.0)
-        for popen in left:
-            try:
-                popen.wait(timeout=max(0.0, until - time.monotonic()))
-            except subprocess.TimeoutExpired:
-                popen.kill()
+        try:
+            for popen in left:
+                with suppress(OSError):
+                    popen.terminate()
+            until = time.monotonic() + (_end_grace_s() if left else 0.0)
+            for popen in left:
+                with suppress(subprocess.TimeoutExpired):
+                    popen.wait(timeout=max(0.0, until - time.monotonic()))
+        finally:
+            for popen in left:
+                with suppress(OSError):
+                    if popen.poll() is None:
+                        popen.kill()
 
 
 _probes = _Probes()
