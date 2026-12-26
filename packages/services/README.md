@@ -502,8 +502,12 @@ first while one fails, and its `Services` link opens this page filtered to the p
   its problem line under it. Narrower boxes drop `What it does` and then `Kind`, and on a
   phone each row stacks into a card with its column labels. An open row keeps its place
   while its state changes; once closed, it moves to `Needs attention` if it needs
-  attention. Each row says in plain words what it is doing: since when it runs, when a
-  timer last ran, that its runs spend usage. Open a row to see its state, command, unit,
+  attention. The down ones rise in the order they went down, the oldest first. Each row
+  says in plain words what it is doing: since when it runs, since when a daemon is down
+  and the code it exited with, when a timer last ran and when it runs next, that its runs
+  spend usage. Each of those times and codes shows only where the supervisor says it: a
+  timer that is off or paused shows no next run, and one whose next run has passed shows
+  none in its place. Open a row to see its state, command, unit,
   folder, schedule, health check, last runs and the supervisor's own words. A Moxi row's
   `Switch` line leads with the plain words its setting carries as its `label` in the
   module's settings (`Alert on failing checks: off`), its key dim after it; a setting

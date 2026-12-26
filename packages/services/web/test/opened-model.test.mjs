@@ -4,7 +4,7 @@ import test from "node:test";
 import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 
 import {
-  APPROVAL_WORDS, approving, BLOCK_LONG, puttingBack, BLOCK_UNREAD, footLinks, KNOWN, NO_MARK, lengthWords, needsIt, NOT_KNOWN, openedLines, runWords, TASK_JUDGED, TASK_KNOWN, TASK_NOT_KNOWN,
+  APPROVAL_WORDS, approving, BLOCK_LONG, puttingBack, BLOCK_UNREAD, footLinks, KNOWN, NO_MARK, lengthWords, needsIt, NOT_KNOWN, openedLines, runsAgain, runWords, TASK_JUDGED, TASK_KNOWN, TASK_NOT_KNOWN,
 } from "../src/opened-model.ts";
 import { moduleRow, row, timer, triggered } from "./fixtures.mjs";
 
@@ -199,4 +199,26 @@ test("the put-back part: the lines that go and come back, by file, the approved 
   assert.equal(puttingBack(changed, { digest: null, lines: null, notes: [], why: "mark" }), null);
   assert.equal(puttingBack(changed, null), null);
   assert.equal(puttingBack(moduleRow(), drawn), null);
+});
+
+test("a failed timer's State says when it runs again, only when that is known and ahead", () => {
+  const failing = (fields = {}) => timer({ verdict: verdict("warn", "last-run"), state: "active",
+    last_run: { failed: true, text: "exit 1", at: "2026-11-03T02:00:00Z", exit: 1 }, ...fields });
+  assert.deepEqual(line(openedLines(failing({ next_run: "2026-11-03T13:00:00Z" }), null, null, WHEN, DESK), "State").more,
+                   ["It runs again at 13:00.", "On schedule: every 5 minutes"]);
+  assert.deepEqual(line(openedLines(failing({ next_run: "2026-11-04T00:00:00Z" }), null, null, WHEN, PHONE), "State").more,
+                   ["It runs again tomorrow 00:00.", "On schedule: every 5 minutes"]);
+  for (const next of [null, "2026-11-03T11:00:00Z"]) {
+    assert.deepEqual(line(openedLines(failing({ next_run: next }), null, null, WHEN, DESK), "State").more,
+                     ["On schedule: every 5 minutes"]);
+  }
+  const fine = timer({ verdict: verdict("ok", "armed"), state: "active", next_run: "2026-11-03T13:00:00Z" });
+  assert.equal(line(openedLines(fine, null, null, WHEN, DESK), "State").text, "Last ran 10:00 · next 13:00.");
+  assert.equal(runsAgain("3:15 AM"), "It runs again at 3:15 AM.");
+});
+
+test("a down daemon's State is its exit code's sentence", () => {
+  const down = row({ verdict: verdict("fail", "not-running"), state: "failed", pid: null, since: null,
+                     ended: "2026-11-03T08:19:00Z", exit: 2 });
+  assert.equal(line(openedLines(down, null, null, WHEN, DESK), "State").text, "It exited with code 2 and is not running.");
 });

@@ -82,6 +82,26 @@ function running(row: Row, when: When): string {
   return clause("running", "since ", timeWords(row.since, when));
 }
 
+/** A timer's next run in words, when it is known and not past; else null. */
+export function nextRunWords(row: Row, when: When): string | null {
+  const at = epochOf(row.next_run);
+  return at === null || at <= when.now ? null : whenWord(at, when.now, when.times);
+}
+
+/** Line two of a down daemon: the code its last process exited with, when known. */
+function downLine(row: Row): string {
+  if (row.exit !== null) return `It exited with code ${row.exit} and is not running.`;
+  return row.state === "failed" ? "It failed and is not running." : "It is not running.";
+}
+
+/** An armed timer's fact: when it last ran, or that it hasn't, then its next run when
+ * known. */
+function armed(row: Row, when: When): string {
+  const ran = row.last_run === null ? "no run yet" : clause("last ran", "", timeWords(row.last_run.at, when));
+  const next = nextRunWords(row, when);
+  return next === null ? ran : `${ran}${JOIN}next ${next}`;
+}
+
 /** The fact a timer's last run failed reads: `last run failed at <time>`. */
 function lastRunFailed(row: Row, when: When): string {
   return clause("last run failed", "at ", timeWords(row.last_run?.at, when));
@@ -118,8 +138,8 @@ const fact = (text: string, weight: Weight, rise: Rise = null, line: string | nu
 /** The cause table: each pair of `cause` and verdict state the verdict gives, keyed
  * `<cause> <state>`. */
 export const FACTS: Readonly<Record<string, Facts>> = {
-  "not-running fail": (row) => fact("down", "heavy", "fail",
-    row.state === "failed" ? "It failed and is not running." : "It is not running."),
+  "not-running fail": (row, when) => fact(clause("down", "since ", timeWords(row.ended, when)), "heavy", "fail",
+    downLine(row)),
   "missing fail": () => fact("unit missing", "heavy", "fail", "Its unit is missing, so nothing runs it."),
   "missing warn": () => fact("off · unit missing", "text"),
   "not-armed fail": () => fact("not scheduled", "heavy", "fail", "It is on, but its schedule is not armed."),
@@ -130,8 +150,7 @@ export const FACTS: Readonly<Record<string, Facts>> = {
   "running ok": (row, when) => fact(running(row, when), "dim"),
   "health warn": (row, when) => fact(running(row, when), "dim"),
   "listening ok": () => fact("ready, starts on its first connection", "dim"),
-  "armed ok": (row, when) => fact(row.last_run === null ? "no run yet"
-    : clause("last ran", "", timeWords(row.last_run.at, when)), "dim"),
+  "armed ok": (row, when) => fact(armed(row, when), "dim"),
   "stopped warn": (row, when) => fact(clause("stopped by hand", "at ", timeWords(row.stopped, when)), "text"),
   "off off": () => fact("off", "dim"),
   "switched-off off": () => fact("off", "dim"),
@@ -173,18 +192,20 @@ const RISE_ORDER: Record<Exclude<Rise, null>, number> = { fail: 0, "last-run": 1
 
 const byName = (a: Row, b: Row): number => a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
 
-/** The rows that rise, in order: every fail by name; then `last-run`, the oldest last run
- * first, ties and a missing time by name; then `unknown`, by name. */
+/** The rows that rise, in order: every fail, the one that went down first first, those
+ * with no time after them, ties by name; then `last-run`, the oldest last run first, ties
+ * and a missing time by name; then `unknown`, by name. */
 export function risen(rows: readonly Row[], when: When): Row[] {
   const found = rows.map((row) => ({ row, rise: rowFact(row, when).rise }))
     .filter((item): item is { row: Row; rise: Exclude<Rise, null> } => item.rise !== null);
-  const at = (row: Row): number | null => epochOf(row.last_run?.at ?? null);
+  const at = (row: Row, rise: Exclude<Rise, null>): number | null =>
+    epochOf((rise === "fail" ? row.ended : row.last_run?.at) ?? null);
   return found.sort((a, b) => {
     const rank = RISE_ORDER[a.rise] - RISE_ORDER[b.rise];
     if (rank !== 0) return rank;
-    if (a.rise === "last-run") {
-      const x = at(a.row);
-      const y = at(b.row);
+    if (a.rise !== "unknown") {
+      const x = at(a.row, a.rise);
+      const y = at(b.row, b.rise);
       if (x !== null && y !== null && x !== y) return x - y;
       if ((x === null) !== (y === null)) return x === null ? 1 : -1;
     }
