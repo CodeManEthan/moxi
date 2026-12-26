@@ -357,6 +357,10 @@ derives the labels again where you gave `--relabel`.
 
 - **A newer session stays,** also when its file is gone. A session that crosses the date
   keeps its lines from the date on.
+- **A newer Codex session forked from an older one** is left out all the same, though its file
+  is there, and so is a fork whose first session can't be found. Such a fork can hold copied
+  lines of the older one, dated as of the copy, so all of it goes, the turns said since
+  included. The question doesn't count these. `enable` reads them again.
 - **A Codex session without a file it can read** can lose newer lines as well: Codex gives a
   line copied into a fork the time of the copy, so memory goes by the time in its turn's id,
   and a line whose turn has none goes. The question says how many newer sessions that is.
