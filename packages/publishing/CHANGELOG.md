@@ -6,6 +6,9 @@
   uv's version list before GitHub, so a job no longer fails because GitHub can't serve
   that list. The step now fails when it holds no checksum for the uv it downloads. Run
   `moxi publishing workflows write` to take the new files.
+- Hook history records incomplete scans as `unchecked` or `unscannable`.
+- The content, message, push and approval pieces name a declared reason for each
+  refusal, which repo's git hooks' history keeps, and hand it no file and no line.
 
 ## 0.1.1 (2026-12-24)
 

@@ -2,7 +2,8 @@
 
     GET  /api/repos     each indexed repo's git hooks and committer specs, the pieces
                         installed modules offer, the projects with no hooks yet, and the
-                        server's `now` and `today`
+                        server's `now` and `today`, with today's history for each repo
+    GET  /api/history   the earlier days of hook history for one listed repo
     GET  /api/plan      what an add, a turn on or a refresh would write in one repo
     POST /api/add       add pieces to a repo, or the repo alone to the list
     POST /api/enable    turn a registered piece on
@@ -151,6 +152,42 @@ RECORD = lb.Out("table", items={
     "at": _MAYBE,
 })
 
+_HISTORY_ENTRY = lb.Out("table", items={
+    "at": lb.Out("float"),
+    "committer": _MAYBE,
+    "count": lb.Out("int"),
+    "ended": _TEXT,
+    "error": _MAYBE,
+    "event": _TEXT,
+    "file": lb.Out("string", mark="path", nullable=True),
+    "line": _MAYBE_SAYS,
+    "piece": _TEXT,
+    "reason": _MAYBE_SAYS,
+})
+_HISTORY_COUNT = lb.Out("table", items={
+    "broke": lb.Out("int"),
+    "broke_at": lb.Out("list", items=lb.Out("float")),
+    "committer": _MAYBE,
+    "piece": _TEXT,
+    "refused": lb.Out("int"),
+    "refused_at": lb.Out("list", items=lb.Out("float")),
+})
+_TODAY_HISTORY = lb.Out("table", nullable=True, items={
+    "counts": lb.Out("list", items=_HISTORY_COUNT),
+    "earlier": _FLAG,
+    "entries": lb.Out("list", items=_HISTORY_ENTRY),
+    "full_at": _WHEN,
+    "more": _FLAG,
+})
+_EARLIER_HISTORY = {"history": lb.Out("table", nullable=True, items={
+    "days": lb.Out("list", items=lb.Out("table", items={
+        "day": _TEXT,
+        "entries": lb.Out("list", items=_HISTORY_ENTRY),
+        "full_at": _WHEN,
+    })),
+    "more": _FLAG,
+})}
+
 #: One repo, indexed or (a project's, with pieces) not. `own_hooks` names the events with
 #: no piece that have a git hook of the user's own; `rules` the lines `moxi repo rules`
 #: prints under its heading, less the commit-proof line (null when they can't be built),
@@ -161,6 +198,7 @@ REPO = lb.Out("table", items={
     "project": _MAYBE,
     "indexed": _FLAG,
     "git_version": _MAYBE,
+    "history": _TODAY_HISTORY,
     "mode": _MAYBE,
     "pinned": lb.Out("bool"),
     "events": lb.Out("list", items=EVENT),
@@ -273,6 +311,8 @@ _DIGEST = lb.Field("string", max=64)
 PAGE = lb.Page(
     routes=(
         lb.Route("/api/repos", "read", "moxi_repo.pagehandlers:repos", returns=REPOS),
+        lb.Route("/api/history", "read", "moxi_repo.pagehandlers:history",
+                 query={"root": _ROOT}, returns=_EARLIER_HISTORY),
         lb.Route("/api/plan", "read", "moxi_repo.pagehandlers:plan",
                  query={"act": lb.Field("enum", values=("add", "enable", "refresh")),
                         "root": _ROOT,
