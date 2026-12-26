@@ -18,7 +18,11 @@ and `moxi loadout status` says what has drifted.
    each row of the core's harness table and to Pi: at user scope under each harness's
    own folder, in a project in the folders `project_folders` names (Codex's are
    `.codex/skills` and `.codex/agents`, not `.agents/skills`, which other harnesses read
-   too, and Pi's skills folder is `.pi/skills`). Agent files go to the harness-table
+   too, and Pi's skills folder is `.pi/skills`). Pi gets the items that don't name it only
+   while it is there: its folder holds something loadout didn't put in it. Otherwise it has
+   no row, no folder is made, and what an earlier install placed there stays as it is until
+   you remove the item with its verb, name Pi in it, or Pi is back. An item whose
+   `harnesses` list names Pi goes there either way. Agent files go to the harness-table
    rows; Pi has no loadout agent-file form, so its agent rows are off. A project's own
    copies are placed from where they are; Codex and OpenCode agent files are generated
    from the Markdown one, and a hand
@@ -36,7 +40,8 @@ and `moxi loadout status` says what has drifted.
    Claude's `settings.json`, Codex's `hooks.json` and a rules file of its own, OpenCode's
    `opencode.json` (permission rules and MCP servers; OpenCode takes no hooks, since it
    extends by plugins), and Pi's `mcp.json`. Pi takes MCP servers only: loadout writes no
-   Pi hook or permission entry. With turns installed, a Pi MCP name that a Moxi launch
+   Pi hook or permission entry. An item of a kind a harness doesn't take reads `off` there,
+   with the reason, and the exit code stays 0. With turns installed, a Pi MCP name that a Moxi launch
    registers is refused, including each contributing module's own name, so the file
    cannot shadow the launch's server. MCP servers for Claude and Codex go through their
    CLIs. Each file
@@ -53,14 +58,19 @@ and `moxi loadout status` says what has drifted.
    ask, an ask over an allow. `"*"` is the base that the other rules are exceptions to.
    Your own entries keep their order, and only `--replace` changes one. Rules of loadout's
    in the wrong order read `stale`, and an install puts them right. Where a later, laxer
-   rule still wins, such as your `"*": "allow"` after `bash`, `status` and `install` name
-   both. An allow or ask that would lift your own limit on `bash`, such as `"ba*": "deny"`
+   rule still wins, such as your `"*": "allow"` after `bash`, the item reads `partly`: it is
+   in place, it doesn't hold in full, and the reason names both rules. That is no error,
+   and the exit code stays 0. An item's table for another tool, such as `edit`, keeps the
+   order you give it: a stricter rule there goes after a laxer one, or the item reads
+   `partly`. In another order in the file it reads `stale`. An allow or ask that would lift your own limit on `bash`, such as `"ba*": "deny"`
    above it, isn't written into your `bash`, and its item reads `blocked`. So does an allow
    that would cost a deny or ask of loadout's its place: with your `"ba*": "ask"`, a deny
    holds only after it, and an allow there would lift it.
 
    A shell rule for `curl` is written `curl *`, which OpenCode reads as `curl` alone or
-   with arguments. An item's own `bash` table under its `opencode` key follows the same
+   with arguments. A pattern in a table that is `~`, or starts with `~/` or `$HOME`, is
+   compared with your home folder filled in, as OpenCode reads it, and is written as you
+   spelled it. An item's own `bash` table under its `opencode` key follows the same
    order, so an allow in it is no exception to a deny. For an exception, take the deny out
    of the item and run `moxi loadout install`, since a deny of loadout's goes last and
    would still win. Then write both in your own `opencode.json`, the deny and after it the
@@ -115,8 +125,8 @@ and `moxi loadout status` says what has drifted.
     pieces out.
 11. `status`, `add`, `remove`, `enable`, `disable` and `list` show or change the manifest,
     each with `--json`, and `moxi doctor` shows loadout's rows: the manifest, entries
-    not ok, the global file, hook programs, the projects link, the git hook pieces, the
-    push and Codex's switches. `add --harness H` (it may repeat) lists the item for those harnesses
+    that need you, the global file, hook programs, the projects link, the git hook pieces,
+    the push and Codex's switches. `add --harness H` (it may repeat) lists the item for those harnesses
     only, in that section alone: the section's `disabled` switches it off for each other
     harness, so `enable` and `disable` change it later, and `remove` takes those switches
     out with the item. A plain `add` is for every harness. The line `add` prints names the
@@ -393,8 +403,8 @@ which Windows PowerShell 5.1 runs too. Paths are single-quoted, a `'` in one dou
 
 With the `ui` extra (`moxi-ui`, the browser UI shell), loadout has a page in the shell,
 at `/m/loadout/`, and a block on the shell's home that counts the items that
-aren't ok and links to the page. An item counts once, however many of its harnesses
-aren't ok. The page is a shelf of everything in the loadout: what each item tells an
+need you and links to the page. An item counts once, however many of its harnesses
+need you. The page is a shelf of everything in the loadout: what each item tells an
 agent, which harnesses get it, where it came from and what changed. What needs you rises
 to the top in heavier words, without a warning colour.
 
@@ -407,8 +417,10 @@ the row then stands open, and its chevron closes the pane.
 
 - **What needs you** says what drifted, one line per problem: the item and one word for its
   state (`changed`, `in the way`, `not placed`, `out of date`, `would be committed`,
-  `can't be read`), its section, harnesses and why, then the fix with its act, Install
-  or Replace. An edit in a harness's copy (`changed`, `Copy your edit into the folder to
+  `can't be read`, `holds partly`), its section, harnesses and why, then
+  the fix with its act, Install or Replace. An item that holds partly (`partly` in
+  `status`) is here only when you can mend it: the fix is then the row's reason, since no
+  install does it. An edit in a harness's copy (`changed`, `Copy your edit into the folder to
   keep it, or put the folder's version back`) also offers `Copy your edit into the
   folder`, which runs `copy-back` for that harness at once; under it, the page names
   where each of the folder's files it wrote over is kept, and the problem then reads `out
@@ -431,8 +443,9 @@ the row then stands open, and its chevron closes the pane.
   row is a card. Find reads names, descriptions and projects. The Show lens dims what a
   harness does not get, `Unused` and `Claude only` filter, and items sort by name or
   recent change. The note says only where a harness doesn't get an item (`Claude Code
-  only`, `Off for Codex`, or `Not read by Codex` for an agent while Codex's agents switch
-  is off) and when the folder's change to it isn't committed yet.
+  only`, `Off for Codex`, `Not read by Codex` for an agent while Codex's agents switch
+  is off, or `Not for Pi` where loadout has no place for it), where one holds only partly
+  (`Holds only partly for OpenCode`) and when the folder's change to it isn't committed yet.
 - **Use** is there only with usage installed, at the desk, and for skills only: how often
   a harness loaded each one, as a skill, in the last 30 days (usage's README says what a
   load is). A row shows a sparkline and the count, the pane the sessions and the last
@@ -453,8 +466,9 @@ the row then stands open, and its chevron closes the pane.
 - When usage's count is over 10 minutes old the page asks it, once for each count, to read
   the transcripts again.
 - **The reading pane** shows who holds the item and when it last changed, the full
-  description, one lane per harness, placement paths, conversion losses, source files and
-  sizes, and the last five commits. It renders the source safely as Markdown; `Read it
+  description, one lane per harness, placement paths, why an item is off or holds only
+  partly there, conversion losses, source files and sizes, and the last five commits.
+  It renders the source safely as Markdown; `Read it
   as` switches to a harness's generated form. A hook, permission rule or MCP server shows
   what it writes instead. The global pane shows each harness's composed instructions.
   `j` and `k` walk the shelf, Enter reads, `o` pops the pane into a read-only window,

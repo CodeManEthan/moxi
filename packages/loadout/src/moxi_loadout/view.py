@@ -17,7 +17,9 @@ Each fact is read from what the row came from (`install.Status.sources`), on the
   predicates: `section` when a run naming the row's section does, `whole` when only a
   whole run does, None when no run does (a refused section's row, a removal with no
   record while a section is refused, an ignore file);
-- `ignores`: a `would-commit` row that install covers by writing loadout's ignore file.
+- `ignores`: a `would-commit` row that install covers by writing loadout's ignore file;
+- `unsupported`: an `off` row whose harness takes no item of that kind or form
+  (`planner.Row.unsupported`).
 
 And of the plan beside the rows:
 
@@ -58,6 +60,7 @@ def row_facts(done) -> list[dict]:
         placement = facts.pop("placement")
         facts["edited"] = row.state == "blocked" and placement in FORMS \
             and edited_at(row.target, placement)
+        facts["unsupported"] = row.unsupported
         out.append(facts)
     return out
 

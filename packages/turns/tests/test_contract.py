@@ -53,6 +53,25 @@ def test_every_public_name_loads_on_first_use():
         moxi_turns.nonesuch
 
 
+def test_the_start_count_is_public_and_importing_the_package_loads_none_of_it():
+    import subprocess
+
+    import moxi_turns
+
+    count = {"PreviewRequest", "StartCost", "StartCostRow", "StartPart", "StartParts",
+             "rounded_tokens", "start_cost", "start_parts"}
+    assert count <= set(moxi_turns.__all__)
+    assert {moxi_turns._WHERE[name] for name in count} == {"startcost"}
+    own = {"OwnFile", "OwnFiles"}
+    assert own <= set(moxi_turns.__all__)
+    assert {moxi_turns._WHERE[name] for name in own} == {"own_files"}
+    loaded = subprocess.run(
+        [sys.executable, "-P", "-c", "import sys, moxi_turns\n"
+         "print(sorted(m for m in sys.modules if m.startswith(('moxi_turns', 'moxi.'))))"],
+        capture_output=True, text=True, check=True).stdout.strip()
+    assert loaded == "['moxi_turns']"
+
+
 # -- the socket protocol's table ----------------------------------------------------------
 
 #: Each value's kind and its fields on the wire. A command's `refused` writes `reason`

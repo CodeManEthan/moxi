@@ -67,7 +67,9 @@ mail alone, marks its frames `[interrupt]`, and the adapter steers it into the t
 steer refused `idle` (the turn ended between the check and the call) or `loading` falls
 back to `deliver` with the same text, ref and senders, once; turns runs the text once
 whichever way the race went. A session without `steer` takes interrupt mail at the
-boundary like any other.
+boundary like any other. Where the launch says who may steer the session
+(`ClaudeShim.steered_by`), any other sender's message is ordinary mail from then on and
+waits for the boundary, unmarked.
 
 **Settling.** The ack is the end of the turn that took the digest. turns' `turn.ended`
 names every delivery the turn took, the opening one and each steered one, by ref, so each
@@ -1251,7 +1253,7 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: Handle, *, say=None,
     `claude` still runs and the file is how its session learns that mail has stopped."""
     from moxi import exit as moxi_exit
 
-    from ..context import layer_one_form
+    from ..context import gets_start_text, layer_one_form, leaves_start_text_out
     from .binding import ToolToken
     from .word import BOUND, OFFLINE, exit_of, word_for
 
@@ -1263,6 +1265,10 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: Handle, *, say=None,
     if shim.tool_token is None:
         shim.layer_form = layer_one_form(os.environ)
         shim.tool_token = ToolToken.from_env()
+    # Read from the session's environment, which a respawned adapter and the Windows one
+    # are started with too.
+    shim.without_start_text = not gets_start_text(
+        off=leaves_start_text_out(os.environ), harness=HARNESS, writes_layer_one=False)
     adapter = ClaudeAdapter(shim, harness_pid, turns=turns, brief=brief,
                             exit_rule=exit_rule, launched=launched, unplaced=unplaced)
     adapter.on_headless_end = lambda cause, waiting, why: headless_mod.end(

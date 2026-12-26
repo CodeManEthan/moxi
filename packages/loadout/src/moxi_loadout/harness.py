@@ -28,6 +28,8 @@ places (`moxi.paths.home`):
   resolves Pi's own path forms: `mcp.json`, `AGENTS.md` and `skills/`. Pi has no agent,
   hook or permission-rule form in loadout.
 
+Which harnesses there are, and the names of their files, is `moxi_loadout.takes`'s table.
+
 A `Doc` is one harness file read once, and `write(doc, harness, keep)` the one write per
 file: both are the core's (`moxi.harnessfile`), which Claude's other writers share, with
 loadout's own lines. JSON files are read with `json` and written back with their key
@@ -50,14 +52,10 @@ from pathlib import Path
 from moxi import harnesses as harness_table, harnessfile
 from moxi.paths import claude_home
 
-HARNESSES = ("claude", "codex", "opencode", "pi")
-#: Each harness's global instruction file, by its home.
-GLOBAL_NAMES = {
-    "claude": "CLAUDE.md",
-    "codex": "AGENTS.md",
-    "opencode": "AGENTS.md",
-    "pi": "AGENTS.md",
-}
+from moxi_loadout import takes
+
+#: The harnesses loadout writes for, in its table's order.
+HARNESSES = tuple(takes.ROWS)
 
 
 def claude_json(env: Mapping[str, str] | None = None) -> Path:
@@ -79,19 +77,15 @@ def codex_home(env: Mapping[str, str] | None = None) -> Path:
 
 def opencode_home(env: Mapping[str, str] | None = None) -> Path:
     """Where OpenCode reads its `AGENTS.md` and `opencode.json`."""
-    facts = harness_table.built_in()["opencode"]
-    if _env(env).get(facts.own_dir_env):
-        found = harness_table.own_dir("opencode", env)
-        assert found is not None
-        return found
-    return opencode_xdg_home(env)
+    return home("opencode", env)
 
 
 def opencode_xdg_home(env: Mapping[str, str] | None = None) -> Path:
     """OpenCode's folder under the XDG config home, which its skills and agents folders
     stay under whatever `OPENCODE_CONFIG_DIR` says."""
-    given = _env(env).get("XDG_CONFIG_HOME")
-    return (Path(given) if given else _home(env) / ".config") / "opencode"
+    found = harness_table.config_dir("opencode", env)
+    assert found is not None
+    return found
 
 
 def pi_home(env: Mapping[str, str] | None = None) -> Path:
@@ -102,24 +96,49 @@ def pi_home(env: Mapping[str, str] | None = None) -> Path:
 
 
 def home(harness: str, env: Mapping[str, str] | None = None) -> Path:
-    return {"claude": claude_home, "codex": codex_home,
-            "opencode": opencode_home, "pi": pi_home}[harness](env)
+    """The folder `harness`, one of `HARNESSES`, reads its settings and global text from:
+    its own variable's folder when that is set, else the one the core's row gives a
+    person's own files. Pi's path forms have a reader of their own."""
+    if harness not in takes.ROWS:
+        raise KeyError(harness)
+    if harness == "pi":
+        return pi_home(env)
+    facts = harness_table.built_in()[harness]
+    named = facts.own_dir_env and _env(env).get(facts.own_dir_env)
+    found = (harness_table.own_dir if named else harness_table.config_dir)(harness, env)
+    assert found is not None
+    return found
+
+
+def place_dir(harness: str, kind: str) -> Path | None:
+    """The folder of `harness`'s that loadout places `kind` into by itself at user scope
+    (its row's `place_dirs`); None where the core's harness table says."""
+    row = takes.ROWS.get(harness)
+    if row is None or kind not in row.place_dirs:
+        return None
+    return home(harness) / row.place_dirs[kind]
 
 
 def present(names: Iterable[str], env: Mapping[str, str] | None = None) -> list[str]:
     """Which of `names` (the core harness table's) are on this machine, in their order.
 
-    A harness loadout knows is on it when its home above is a folder, as the sessions
-    catalog skips a harness whose home is absent. A row loadout knows no home for is
-    counted as present, since nothing here can tell. `harness_row.present` is another
-    fact: whether the table has an opencode row at all."""
+    A harness whose row in loadout's table names `presence_dirs` is on it while one of
+    them holds something loadout didn't put there (`moxi_loadout.presence`), which also
+    decides whether it gets the items that don't name it. Any other that loadout knows is
+    on it when its home above is a folder, as the sessions catalog skips a harness whose
+    home is absent. A row loadout knows no home for is counted as present, since nothing
+    here can tell. `harness_row.present` is another fact: whether the table has an
+    opencode row at all."""
+    from moxi_loadout import presence
+
     out = []
     for name in names:
         if name not in HARNESSES:
             out.append(name)
             continue
         try:
-            if home(name, env).is_dir():
+            if presence.is_present(name, env=env) if takes.ROWS[name].presence_dirs \
+                    else home(name, env).is_dir():
                 out.append(name)
         except (OSError, ValueError, LookupError):
             continue
@@ -128,14 +147,14 @@ def present(names: Iterable[str], env: Mapping[str, str] | None = None) -> list[
 
 #: The states of a row that say something stands where it places: loadout's placement, or
 #: what is in its way.
-STANDING = frozenset({"ok", "stale", "modified", "blocked"})
+STANDING = frozenset({"ok", "partly", "stale", "modified", "blocked"})
 
 
 def shown(names: Iterable[str], rows: Iterable[tuple[str | None, str, str | None]],
           env: Mapping[str, str] | None = None) -> list[str]:
     """Which of `names` the page draws, in their order: each `present` one, and one that
     isn't present while one of its `rows` (`(harness, state, target)`) is `STANDING` at a
-    target, so nothing on disk is hidden. A harness not present with only `missing` or
+    target, so an item that names a harness that isn't there is drawn once it is placed. A harness not present with only `missing` or
     `off` rows, or rows that place nowhere (a section that can't be placed), isn't drawn,
     and its rows aren't counted."""
     names = list(names)
@@ -147,9 +166,8 @@ def shown(names: Iterable[str], rows: Iterable[tuple[str | None, str, str | None
 def settings_file(harness: str) -> Path | None:
     """The JSON file a harness's hooks and settings go in: Claude's `settings.json`,
     Codex's `hooks.json`, OpenCode's `opencode.json`; Pi's MCP-only file is `mcp.json`."""
-    return {"claude": claude_home() / "settings.json", "codex": codex_home() / "hooks.json",
-            "opencode": opencode_home() / "opencode.json",
-            "pi": pi_home() / "mcp.json"}.get(harness)
+    row = takes.ROWS.get(harness)
+    return None if row is None else home(harness) / row.settings_name
 
 
 def _env(env: Mapping[str, str] | None) -> Mapping[str, str]:
@@ -163,7 +181,7 @@ def _home(env: Mapping[str, str] | None) -> Path:
 
 
 def global_file(harness: str) -> Path:
-    return home(harness) / GLOBAL_NAMES[harness]
+    return home(harness) / takes.ROWS[harness].global_name
 
 
 def rules_file() -> Path:
@@ -172,8 +190,8 @@ def rules_file() -> Path:
 
 def entry_files(harness: str, env: Mapping[str, str] | None = None) -> list[Path]:
     """Every file of `harness` that loadout's entries go in, for the account `env` names."""
-    home_dir = home(harness, env)
-    found = [home_dir / GLOBAL_NAMES[harness], home_dir / settings_file(harness).name]
+    home_dir, row = home(harness, env), takes.ROWS[harness]
+    found = [home_dir / row.global_name, home_dir / row.settings_name]
     if harness == "claude":
         found.append(claude_json(env))
     elif harness == "codex":
@@ -229,6 +247,7 @@ def _backups(harness: str) -> Path:
     return stores.backups_dir() / harness
 
 
-__all__ = ["HARNESSES", "GLOBAL_NAMES", "STANDING", "present", "shown", "claude_home",
+__all__ = ["HARNESSES", "STANDING", "present", "shown", "claude_home",
            "claude_json", "codex_home", "opencode_home", "opencode_xdg_home", "pi_home", "home",
-           "settings_file", "global_file", "rules_file", "entry_files", "Refused", "Doc", "write", "backup"]
+           "place_dir", "settings_file", "global_file", "rules_file", "entry_files", "Refused",
+           "Doc", "write", "backup"]

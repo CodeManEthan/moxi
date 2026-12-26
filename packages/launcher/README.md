@@ -259,14 +259,17 @@ would otherwise ask about (the row `asking.<harness>`):
 
 | Harness | File and key | Values that warn |
 |---|---|---|
-| Claude Code | `settings.json` in `CLAUDE_CONFIG_DIR`, else `~/.claude`: `permissions.defaultMode` | `acceptEdits`, `auto`, `bypassPermissions` |
+| Claude Code | the managed settings (`managed-settings.json` and the files of `managed-settings.d` in `/etc/claude-code`, on macOS in `/Library/Application Support/ClaudeCode`, on Windows in `C:\Program Files\ClaudeCode`; on macOS the managed preferences too, on Windows the registry's `SOFTWARE\Policies\ClaudeCode`), then `settings.json` in `CLAUDE_CONFIG_DIR`, else `~/.claude`: `permissions.defaultMode` | `acceptEdits`, `auto`, `bypassPermissions` |
 | Codex | `config.toml` in `CODEX_HOME`, else `~/.codex`: `default_permissions`, then `sandbox_mode`; independently, `approvals_reviewer` | `:danger-full-access`, `:workspace`; `danger-full-access`, and `workspace-write` except on Windows; `auto_review` |
 | Grok | `config.toml` in `GROK_HOME`, else `~/.grok`: under `[ui]`, `permission_mode`, then `yolo`, then `approval_mode`; Claude Code's `permissions.defaultMode` too | `always-approve`, `auto`, `bypassPermissions`; `true`; `always-approve`; Claude Code's `bypassPermissions` |
 | Muse | `muse/settings.json` in `XDG_CONFIG_HOME`, else `~/.config`: `permissions.default_profile` | `:unrestricted` |
 | OpenCode | `opencode.json` and `opencode.jsonc` (comments allowed in both) in `opencode` in `XDG_CONFIG_HOME`, else `~/.config/opencode` (`config.json` there too), in `~/.opencode`, in `OPENCODE_CONFIG_DIR` where it is set, and in the administrator's folder (`/etc/opencode`, on macOS `/Library/Application Support/opencode`, on Windows `opencode` in `ProgramData`); and the file `OPENCODE_CONFIG` names: `permission`, a word or a table, in each file | `"allow"`, `{"*": "allow"}`, `{"external_directory": "allow"}` |
 
 The warning names the file, the key and the value, says how to put it back, and says when
-your `[defaults]` do the same. Some of these values turn off only part of the asking:
+your `[defaults]` do the same. A `permissions.defaultMode` in Claude Code's managed
+settings counts before your own, and the row names the managed file only when it holds the
+key or can't be read; putting it back is then the administrator's to do. Some of these
+values turn off only part of the asking:
 `acceptEdits` covers work inside the project, and Codex's `workspace-write` covers edits
 in a folder you haven't trusted (in a trusted one it is Codex's own default). Codex's
 `default_permissions` takes precedence over `sandbox_mode`. Its
@@ -283,6 +286,17 @@ doesn't read a project's settings, the single calls you have allowed (Claude Cod
 says it wasn't looked at. OpenCode merges all of its files, so each is read, and a value
 that warns in any of them warns, whichever of them wins; a table other than the two above
 is a value nobody has tried. Copilot has no row in this check.
+
+Other Moxi modules get the same reading from `moxi_launcher.api.saved_asking(harness, cwd,
+env)` (interface 18), with a project's files too: Claude Code's `.claude` settings in
+`cwd`, a trusted project's `.codex/config.toml` files from the repository's top down to
+`cwd`, and OpenCode's project files and `.opencode` folders. It gives every value found,
+the weightiest first, OpenCode's `default_agent` among them, the permission rules (Claude
+Code's `permissions.ask`, `deny` and `allow`, OpenCode's `permission` and its agents' own,
+and Codex's command rules from the `rules` folders beside its config files and from the
+administrator's `requirements.toml`), each file that couldn't be read
+with its reason, and every file looked for. It reads and doesn't judge: what a value lets
+run is the caller's to say, and a launch's own flags are not part of it.
 
 **Grok, and other plain harnesses.** Grok is a plain harness: its catalog file says
 everything a launch needs (the command, its modes, the targets each mode runs in, where
@@ -1934,7 +1948,8 @@ launcher fork` does (below) and returns the launch's `LaunchResult`, whose `sess
 is the fork's. `stamps` are variables set on the
 fork's environment after the scrub. Each must be one a present module lists in its
 `SESSION_ENV`, and its own prefix (`MOXI_<MODULE>_`) says which module that is; the
-launcher's and turns' are refused, since the launch stamps those itself. A stamp that
+launcher's and turns' are refused, since the launch stamps those itself, and so is
+`MOXI_COMMS_OPERATOR`, the operator's own stamp, which no session may hold. A stamp that
 fails is refused, `bad-value`, before anything is written.
 `exit_session(session_id, dry_run=False)` exits a quiet launched session as `moxi
 launcher exit-session` does and returns its verdict; a refusal is raised. It also adds
@@ -5032,6 +5047,36 @@ the theme's warning colour wherever it shows, and picked by hand it is set only 
 name, with an editor for its template that saves `name.template` or `name.templates`
 through the shell's own settings, where a locked key is refused.
 
+The box's first line is its title: `Title`, then the name the session gets if you press now,
+as its template renders it for the place, the seat, the model and the comms name, or the
+name a preset or your defaults set. A template with a date or a time is rendered again each
+minute while the page is shown. Pressing the title opens a popup: `This launch`, where a name
+you type counts for this one launch (the title then says `for this launch`), then the same
+template editor the panel has. Once that launch starts, or its command is copied, the box has
+the template's name again; a launch that fails or is refused keeps what you typed. Emptying
+the field saves no template. The title is not drawn while the box resumes a past session or
+`Cloud` is picked, since neither sends a name.
+
+Beside the harness and model sit two more chips. `Permissions` says whether the agent asks
+before it acts, read from the harness's own rows for the place the button points to:
+`Asks first`, `Edits without asking`, `Judges by itself`, `Only what's allowed`, `Plans
+only`, `Doesn't ask`, Codex's approval and sandbox joined (`Asks first, can write here`),
+and, for a value it has no phrase for, the row's own label and value. Any other permission
+row set off its shipped value is counted (`Asks first, 2 more`), and the chip is in the
+warning colour when one of them can do harm. Its menu lists the choices, then the counted
+rows and `All of them in Options`. A value that can do harm asks first with `Turn on` in
+the menu and holds for one launch, as it does in Options. A harness with no such row there
+(Pi, Copilot) has no Permissions chip. `Tools` says which tools the agent may use, from the
+tool limit: `All tools`, `Read-only`, `6 tools`, or `Some tools` when a built-in set or a
+denied tool narrows them with no limit. Its menu offers `All tools`, `Read-only` and `A
+list…`, which opens Options at the tool limit. It is drawn only on Claude Code and Pi, the
+harnesses a limit runs on, and only with turns installed. A limit sets the permission rows
+itself, so picking one lets go of the permission mode and allowed tools (on Pi, the
+built-in set) and says so; while a limit is on, Claude Code has no Permissions chip. When
+the box's row is too narrow for everything on one line, the Tools chip leaves first; at
+720 px and under the chips wrap instead. Neither chip is drawn while the box resumes a past
+session, and both are off while `Cloud` is picked.
+
 Rows the form leaves at their shipped defaults are filled from the last launch of the
 seat, else the project, else the folder on the line; `From last launch` on the line
 names them, each with `Clear`. The comms identity filled is the one the newest launch
@@ -5088,7 +5133,8 @@ work on their own lines in a box under 380 px. Nothing on it is cut: a long name
 - **Name**: the name a fact gives, else the launcher's own, a link to where the phone's
   `Open` goes: the session's transcript on the sessions page, or without sessions its
   launch in the Launches section. `New`, after the name, marks a session launched from Home
-  in this browser in the last 10 minutes, until its name is pressed here.
+  in this browser in the last 10 minutes, until its name is pressed here. A title the user
+  gave the session comes before both (see `A session's title` below).
 - **Context**: `22% full` from usage's `context` figure; past the launch's own limit
   (`warn_at`: `30%` of the window, `1x` the restart mark, `1.5x` and `2x` usage's own
   marks, none set as `1x`, `off` no limit) with ui's problem mark, the figure heavy and
@@ -5120,6 +5166,31 @@ running a session, never anything that needs the user, and `unread: true` while
 `/api/running` or `/api/queue` can't be read. It reads those two and `/api/launches` when
 it is first connected and when the page is shown again, follows the topics `running`,
 `queue` and `launches`, and draws its times again every 30 seconds with no read.
+
+**A session's title.** A running session's line has `Rename` beside its name, drawn in
+its place before it shows on hover or focus, so nothing on the line moves. It opens a
+field in the name's place, with `12/80 · Enter keeps · Esc leaves` beside it. Enter keeps
+the title on the launch's row, and an empty one takes the session's name back; Escape
+leaves the field with nothing kept. The line shows the title once the page server has kept
+it: until then it keeps its name with `Saving` under it, and a refusal's words there
+after one. The title then names the session wherever Home lists it, before the name a
+fact gives and the launcher's own: on its line, on the phone's Sessions row (which shows
+it, with no `Rename`), and on its row in Launches. It is the same for every tool, and
+nothing is written into the tool or its files. The launch's name, its comms identity and
+its request id stay as they were: the tooltips still name the launch in full, and nothing
+that finds, wakes, messages or relaunches a session reads the title. A resume or a
+relaunch takes its launch's title over; a fork or a child is another session and starts
+with none.
+
+`POST /api/title` with `{request, title}` trims and keeps up to 80 characters of
+one-line Unicode text, including emoji. It refuses control characters and explicit
+directional formatting. An empty or invisible title clears it. The route answers
+`{refused: null, title}` with the title kept (null for none), or a `refused` with the code
+`bad-title` or, for a request id the log doesn't hold, `unknown-launch`, each with words
+the line shows. It takes the same checks as the launcher's other page acts and tells the
+topics `running` and `launches`, so other open pages show the title with no reload.
+`/api/running`, `/api/launches` and `moxi launcher log --json` carry `title` on each
+launch, with `null` when no title is set.
 
 **The Sessions row on Home.** The `running` component is the phone's: on the desk it reads
 nothing and reports nothing, and the tool boxes (below) show the sessions. On the phone's

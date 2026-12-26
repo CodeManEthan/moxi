@@ -123,12 +123,15 @@ Several batches run at once while candidates stack, or while a red batch is spli
 (`running_batches`); a group an ended batch named and no batch has been built from yet
 is `regrouped`.
 
-**Trees** (`Queue.trees`). A batch's parent is the batch its `source` names, or, for a
-stacked batch, the batch its `on` names; its root is the first batch up that chain with
-neither. A root's tree is the root and every batch whose root it is. A batch belongs to
-a hunt when a batch of its root's tree ended `halved` (`HALVED`); a hunt is such a tree
-with a batch running. A batch built `beside` (`Batch.beside`) is an ordinary batch the
-lander built while a hunt ran, and a tree whose root is one is a beside tree. A batch
+**Trees** (`Queue.trees`). A batch's parent is the batch its `on` names, the batch it
+stands on, else the batch its `source` names; its root is the first batch up that chain
+with neither. Only a survivors group outside a hunt, built on a running batch as a stack
+is, in a full pass or during a carry's check, has both, and it belongs to the tree of the
+batch it stands on. A file with no batch that has both reads the same whichever of the two
+is asked first. A root's tree is the root and every batch whose
+root it is. A batch belongs to a hunt when a batch of its root's tree ended `halved`
+(`HALVED`); a hunt is such a tree with a batch running. A batch built `beside`
+(`Batch.beside`) is an ordinary batch the lander built while a hunt ran, and a tree whose root is one is a beside tree. A batch
 stacked on a beside batch, or on a batch stacked on one, belongs to its tree; while one
 hunt runs, the stack stands on the newest running batch of the one beside tree
 (`Trees.beside_tree`). The
@@ -832,7 +835,7 @@ class Queue:
         return self._by_id.get(batch_id, [])
 
     def trees(self) -> Trees:
-        """The batches as trees: each one's root (parents through `source`, then `on`),
+        """The batches as trees: each one's root (parents through `on`, then `source`),
         the roots whose tree holds a halving, and the running batches."""
         by_id = {one.id: one for one in self.batches}
         roots: dict[str, Batch] = {}
@@ -844,7 +847,8 @@ class Queue:
             while found.id not in roots:
                 chain.append(found)
                 seen.add(found.id)
-                parent_id = found.source[0] if found.source else found.on
+                parent_id = found.on if found.on is not None else (
+                    found.source[0] if found.source else None)
                 parent = by_id.get(str(parent_id)) if parent_id is not None else None
                 if parent is None or parent.id in seen:
                     roots[found.id] = found

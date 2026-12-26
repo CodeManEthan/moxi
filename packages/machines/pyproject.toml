@@ -32,8 +32,10 @@ dependencies = ["moxi>=0.1.16,<0.2"]
 # its record and prints what it would tell.
 comms = ["moxi-comms>=0.3.4,<0.4"]
 # The start line every session reads, and the doctor's start line row, which reads
-# turns' start plan (the release whose default start order names machines). machines
-# reaches turns only through moxi.modules and the moxi.turns.listeners group.
+# turns' start plan (the release whose default start order names machines). machines also
+# answers turns' start count through the moxi.turns.start_previews group, with a turns of
+# interface 16, which no released turns carries yet. machines reaches turns only through
+# moxi.modules and the moxi.turns.listeners and moxi.turns.start_previews groups.
 turns = ["moxi-turns>=0.2.13,<0.3"]
 
 [project.urls]
@@ -51,6 +53,10 @@ machines = "moxi_machines.module"
 # The start line's row, read by turns' endpoint (standard library only).
 [project.entry-points."moxi.turns.listeners"]
 machines = "moxi_machines.listeners"
+
+# The start line's preview, read by turns' start count.
+[project.entry-points."moxi.turns.start_previews"]
+machines = "moxi_machines.start:preview"
 
 [dependency-groups]
 dev = ["pytest", "moxi-dev", "moxi-turns"]

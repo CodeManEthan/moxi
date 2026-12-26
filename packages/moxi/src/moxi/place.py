@@ -63,7 +63,9 @@ links on Linux and macOS. On Windows a folder links as a directory junction unde
 under `auto` it is copied, until Claude Code and Codex are seen reading a skill through a
 junction (`_AUTO_JUNCTION`). A single file on Windows links when a test symlink in the
 target's folder succeeds, and is otherwise copied with one note. A link is made directly
-at the target, so an existing path makes it fail. A copy is made beside the target as
+at the target, so an existing path makes it fail. An item whose `form` is `"copy"` is
+copied on every system, a folder or a file, whatever the setting or `form=` says, for a
+harness that doesn't follow links. A copy is made beside the target as
 `.<name>.moxi-tmp` and renamed into place. A copied folder's folders and files are made
 writable by their owner, so a copy of a read-only install can be written into and removed.
 
@@ -123,9 +125,9 @@ as git not tracking it, as it is without git.
 `plan` never raises for a cause that belongs to one item: each item yields exactly one
 step of its own, among the first `len(items)`, and one more per other listed account's
 folder. Only a wrong call raises: an element of `items` that is not an `Item` (`TypeError`),
-an unknown kind, form, a relative `dest`, or a `volatile` path that is absolute,
-empty or climbs out with `..` (`ValueError`). An item whose source is missing
-leaves its placement exactly as it is, even a link that now dangles, and its target still
+an unknown kind, an unknown form (the plan's or an item's), a relative `dest`, or a
+`volatile` path that is absolute, empty or climbs out with `..` (`ValueError`). An item
+whose source is missing leaves its placement exactly as it is, even a link that now dangles, and its target still
 counts as named, so nothing removes it. `apply(..., replace=True)` moves a refused
 occupant (cause `occupant` or `tracked`) to
 `DATA/moxi/displaced/<UTC stamp>/<harness>/<name>` and places the item; it never takes
@@ -250,7 +252,8 @@ class Item:
     `root`, the project's root (see the module's docs). `volatile` names paths inside a
     copied folder, relative to it, that may change after placing: the hashes leave each
     out, with everything under it (see the module's docs). Any iterable of strings or
-    paths is kept as a tuple of `/`-separated strings.
+    paths is kept as a tuple of `/`-separated strings. `form="copy"` copies this item
+    whatever `skills.form` or `plan`'s `form=` says; None takes the plan's form.
     """
 
     source: Path
@@ -261,6 +264,7 @@ class Item:
     held: bool = False
     root: Path | None = None
     volatile: tuple[str, ...] = ()
+    form: str | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         volatile = self.volatile
@@ -576,6 +580,8 @@ def _check_item(item) -> None:
         raise TypeError(f"plan takes Item objects, not {type(item).__name__}")
     if item.kind not in KINDS:
         raise ValueError(f"an item's kind is skill or agent, not {item.kind!r}")
+    if item.form not in (None, "copy"):
+        raise ValueError(f"an item's form is None or copy, not {item.form!r}")
     if item.dest is not None and not os.path.isabs(os.path.expanduser(str(item.dest))):
         raise ValueError(f"an item's dest must be an absolute path, not {item.dest}")
     for path in item.volatile:
@@ -749,7 +755,7 @@ class _Planner:
 
     def _form(self, item: Item, source: str, key: str) -> tuple[str, str | None]:
         """The form the item takes now, and the note to say for it, if any."""
-        if self.setting == "copy":
+        if "copy" in (self.setting, item.form):
             return "copy", None
         if not _WINDOWS:
             return "link", None

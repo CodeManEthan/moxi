@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+- The maximum text size in an agent's start preview includes the separator even when
+  its session list exceeds the estimate.
+
+- memory answers turns' start count (the `moxi.turns.start_previews` group) with its
+  start line and its list of past sessions with their kept lines, built by the functions
+  its start rows use, read before the launch from stores it leaves as they were, and with
+  the most the text grows to for an agent with a name. A launch that goes without
+  memory's start text (turns' `start_text_off`) gets no reminder at its prompts either;
+  its prompt note still comes, opening with `memory: parts of this prompt that past
+  sessions mention`, and `weigh.note` takes `opens_with_reminder=False` for it.
+
+- The index keeps the prompts a person typed in a table of their own, `typed` (schema
+  5): each row of kind `user` with writer `person` in a main session. Triggers on the
+  rows table keep it in step with every insert, change and delete. A generation at schema
+  4 gains it when memory next writes to it: the step reads the rows table once while it
+  holds the writer lock, about half a second for a million rows (a 650 MiB index) whose
+  file the system has cached, longer from a cold disk; searches go on meanwhile, and no
+  transcript is read. An older moxi-memory refuses to read a schema-5 generation
+  (`written by a newer version`), and so does a process still running the older code
+  until it restarts.
+- `moxi_memory.typed.find_typed(text, *, timeout_s)`, the entry point `memory` of the new
+  group `moxi.sessions.typed`, finds the sessions whose typed prompts hold every word of
+  `text`, each with its newest matching prompt's time and text, within 100 ms on 10,000
+  typed prompts. `{}` is no match (or an empty `text`), None says memory can't answer
+  now (no index, its first full read unfinished, a schema without `typed`, a file of it
+  that can't be opened), and `TimeoutError` says `timeout_s` ran out: every wait, for the
+  index's lock and SQLite's, lasts only what is left of it. A search of any length, a NUL
+  in it or in a prompt included, is answered. It leaves out a launcher's brief or
+  handoff, a slash command's wrapper, output wrappers, and on Pi a message that opens
+  with an attached file's or a skill's body. Nothing calls it yet.
+- `index.open_read` takes `deadline`, a `time.monotonic()` value: each of its waits, for
+  the generation's lock and for SQLite, then lasts what is left of it.
+- `moxi memory import` writes a row whose key it has already written as an upsert, as
+  ingest does, so the full-text index and `typed` keep only the last line's text.
 - `moxi memory export` reads a relative local remote address, one with a leading dot or a
   bare name such as `proj-remote.git`, from the folder git reads it from, the top of its
   work tree, on the project's side and the export folder's, so a relative `origin` of the

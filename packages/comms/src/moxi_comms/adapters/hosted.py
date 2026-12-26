@@ -51,6 +51,8 @@ on a session that offers `steer`, goes at once: one digest of the interrupt mail
 its frame lines marked `[interrupt]`, by `steer` with `ref`. A steer refused `idle` (the
 turn ended between the check and the call) or `loading` falls back to `deliver` with the
 same text, ref and senders, once; turns runs the text once whichever way the race went.
+Where the launch says who may steer the agent (`steered_by`), any other sender's message
+is ordinary mail from then on and waits for the turn's end, unmarked.
 
 **comms' tools.** A launch the daemon serves comms' tools for carries the session's
 token (`MOXI_COMMS_MCP_TOKEN`), and this adapter registers its hash after every bind
@@ -99,7 +101,9 @@ ended through its handle (`headless.end`).
 The digest itself uses the shared `render_digest` / `frame_line` format -- one
 attributed frame line per message, the routing line already stripped by the daemon -- so
 the model sees the same digest shape across harnesses, directive standing for the
-roster's declared `directors` included.
+roster's declared `directors` included. A session that never got comms' start text,
+as its agent says (`without_start_text`), reads `delivered.INFO_LINE` under each message
+that isn't a directive, in a running turn as at a turn's end.
 """
 
 from __future__ import annotations
@@ -112,7 +116,8 @@ from pathlib import Path
 from . import headless as headless_mod
 from .headless import ANSWER
 from .claude_shim import (DELIVERY_BY, digest_senders, first_hand, invocation_of,
-                          render_digest, report_kind_of, takes_report, takes_report_kind)
+                          lower_barred_interrupts, render_digest, report_kind_of,
+                          takes_report, takes_report_kind)
 from .harness import (FLUSH_RETRY, SOURCE_CLEAR, SOURCE_COMPACT, SOURCE_RESUME,
                       SOURCE_STARTUP, HarnessAdapter, launch_stamp)
 
@@ -840,14 +845,21 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
 
     @staticmethod
     def _steerable(payload) -> bool:
-        """Interrupt mail that may go into a running turn. Held mail never does."""
+        """Interrupt mail for a running turn. Held mail never goes into one, and a message
+        `flush_interrupt` turned down is no longer interrupt mail."""
         return bool(payload.get("interrupt")) and not payload.get("held")
 
     def flush_interrupt(self) -> str | None:
-        """One digest of the queued interrupt mail, and only that, rendered with
-        `[interrupt]` on its frame lines and handed by `steer`. The rest of the queue
-        waits for the turn's end. Returns the digest text, or None when nothing went."""
+        """One digest of the queued interrupt mail whose sender may steer this agent
+        (`lower_barred_interrupts`), and only that, rendered with `[interrupt]` on its
+        frame lines and handed by `steer`. The rest of the queue waits for the turn's
+        end. Returns the digest text, or None when nothing went. An agent with no
+        `steered_by` lets every sender in."""
         with self._lock:
+            lower_barred_interrupts(self.queue, getattr(self.agent, "steered_by", None),
+                                    directors=getattr(self.agent, "directors", None) or (),
+                                    policy=self._policy_directors(),
+                                    lead=getattr(self.agent, "lead", None))
             batch = sorted((p for p in self.queue if self._steerable(p)),
                            key=lambda p: int(p["message_id"]))
             if not batch:
@@ -868,7 +880,8 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
         high = max(int(mid) for mid in ids)
         try:
             text = render_digest(batch, None, self.agent.directors, clock=self.clock,
-                                 steered=True, policy=self._policy_directors())
+                                 steered=True, policy=self._policy_directors(),
+                                 without_start_text=self._without_start_text())
             receipt = self._hand_in(text, high, ids, steer=True,
                                     senders=digest_senders(batch),
                                     report=invocation_of(batch[0]) if batch else None,

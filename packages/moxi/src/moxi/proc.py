@@ -37,6 +37,8 @@
 - `process_env` reads another process's environment, where the system lets one: on
   Linux and macOS as it was started, on Windows as it is now. `cmdline` reads its
   command line.
+- `lower_priority` lowers the calling process's priority, and with it that of every
+  process it starts afterwards, for work that should give way to what the person does.
 - `status` says how a detached child this process started ended.
 - `parent` reads another process's parent pid, with the standard library only.
 - `run` and `spawn` take `cap=`, a memory cap (`Cap`) or its plan (`CapPlan`): the
@@ -96,6 +98,8 @@ _HANDLE_POLL = 0.05
 LIFELINES = ("stdin", "fd", "watch")
 #: How long `spawn(..., cap=)` waits for its command to start under the cap, in seconds.
 CAP_START_S = 30.0
+# The nice value `lower_priority` gives this process on Linux and macOS.
+_LOWERED_NICE = 10
 # The most of each output stream `run(..., leave_tree=True)` returns.
 _LEAVE_TREE_OUTPUT_LIMIT_BYTES = 1 << 20
 
@@ -883,11 +887,15 @@ def _run_members(pgid: int, tag: str | None) -> Callable[[], list]:
     left out. A process whose environment can't be read is in the set only by its
     group, unless an earlier look found its tag: one found so stays in the set until it
     has ended, as a process being killed can stop showing its environment while it still
-    runs (Linux reads it empty once the process has let go of its memory)."""
+    runs (Linux reads it empty once the process has let go of its memory). One an earlier
+    look found by its group stays too while its group can't be read: on macOS that read
+    fails for a killed process some milliseconds before the process list lets it go."""
     import psutil
 
     me = os.getpid()
-    tagged: set = set()  # psutil compares processes by pid and start time
+    # psutil compares processes by pid and start time
+    tagged: set = set()
+    grouped: set = set()
 
     def members() -> list:
         found = []
@@ -897,8 +905,10 @@ def _run_members(pgid: int, tag: str | None) -> Callable[[], list]:
             try:
                 in_group = os.getpgid(process.pid) == pgid
             except OSError:
-                continue  # gone
-            if not in_group and process not in tagged:
+                in_group = process in grouped  # gone, or about to be: the list says which
+            if in_group:
+                grouped.add(process)
+            elif process not in tagged:
                 if tag is None or (process_env(process.pid) or {}).get(RUN_TAG_ENV) != tag:
                     continue
                 tagged.add(process)
@@ -2154,6 +2164,47 @@ def cmdline(pid: int) -> list[str] | None:
         return None
 
 
+def lower_priority() -> bool:
+    """Lower the calling process's priority: nice 10 on Linux and macOS, the below-normal
+    priority class on Windows. A process that already runs at that priority or a lower one
+    is left as it is, so this never raises one.
+
+    Returns whether the process runs at that priority or a lower one now. False means the
+    system refused, and the process goes on as it was; nothing is raised. A process
+    started afterwards inherits the priority, on every system; one already running keeps
+    its own. A process can't be sure of getting its old priority back, so call this only
+    in one whose remaining work may all run slower.
+    """
+    if _WINDOWS:
+        from . import _win
+
+        try:
+            return _win.lower_priority()
+        except OSError:
+            return False
+    try:
+        for thread in _own_threads():
+            try:
+                if os.getpriority(os.PRIO_PROCESS, thread) < _LOWERED_NICE:
+                    os.setpriority(os.PRIO_PROCESS, thread, _LOWERED_NICE)
+            except ProcessLookupError:
+                pass  # a thread that has ended since it was listed
+        return os.getpriority(os.PRIO_PROCESS, 0) >= _LOWERED_NICE
+    except OSError:
+        return False
+
+
+def _own_threads() -> list[int]:
+    """The ids `os.setpriority` takes to reach all of this process: on Linux, where the
+    nice value is each thread's own, its threads; elsewhere 0, the process itself."""
+    if sys.platform != "linux":
+        return [0]
+    try:
+        return [int(name) for name in os.listdir("/proc/self/task")]
+    except OSError:
+        return [0]
+
+
 def _a_pid(pid) -> bool:
     return not isinstance(pid, bool) and isinstance(pid, int) and pid > 0
 
@@ -2521,7 +2572,8 @@ __all__ = ["LIFELINE_ENV", "RUN_TAG_ENV", "CODES_KEPT", "CAP_START_S", "ENDED_EX
            "plain_text", "ProcId", "run",
            "spawn", "tie", "Handle", "exec_env", "lifeline", "lifeline_kind",
            "last_interrupt", "identity",
-           "alive", "children", "end_tree", "process_env", "cmdline", "status", "parent",
+           "alive", "children", "end_tree", "process_env", "cmdline", "lower_priority",
+           "status", "parent",
            "Cap",
            "CapError", "CapPlan", "HeldCap", "Policy", "Reaped", "cap_plan",
            "cap_policy", "capped_argv", "capped_here", "reap"]

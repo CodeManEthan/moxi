@@ -166,7 +166,10 @@ def test_the_piece_fills_homes_main_spot_and_homes_sections_keep_their_places(pa
     held = piece.bounding_box()
     assert spot["width"] == 1120 and held["width"] == 1120 and held["x"] == spot["x"]
     framed = piece.locator(".box").bounding_box()
-    assert framed["height"] == 150
+    # The box is at least today's 150 px, and its title takes a line of its own inside it.
+    assert framed["height"] >= 150
+    title = piece.locator(".box [data-title]").bounding_box()
+    assert framed["y"] < title["y"] and title["y"] + title["height"] < framed["y"] + framed["height"]
     first = home.evaluate(_FIRST_SECTION)
     assert first >= spot["y"] + spot["height"], (first, spot)
     # The line sits above the box, and nothing of the piece covers a section.

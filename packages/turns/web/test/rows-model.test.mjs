@@ -36,6 +36,9 @@ const session = (extra) => ({ key: "claude-n1", harness: "claude", pid: 4321, se
   endpoint_version: "0.2.4", mod_version: "0.1.0", trouble: null, facts: facts(),
   agents: { entries: [], complete: true }, read_error: null, ended_at: null, has_box: true,
   unread_since: null, typed_name: null, ...extra });
+/** An open request as `/api/interactions` gives it, its agent's own title `own`. */
+const ask = (interaction, opened, own = "Run make", extra = {}) => ({
+  interaction, session_id: ID, title: "Run a command", detail: { title: own }, opened_at: opened, ...extra });
 const agent = (extra) => ({ id: "a1", kind: "subagent", state: "running", final: false,
                             description: null, parent_id: null, ...extra });
 
@@ -244,10 +247,23 @@ test("the state cell: each group's mark and words, with and without a since-time
   assert.deepEqual(cell({}, "idle"), { mark: "idle", words: "idle", need: false });
   assert.equal(cell({ ended_at: at("23:10", "2026-11-17"), facts: facts({ ready: null }) }, "idle").words,
                "idle since yesterday 23:10");
-  // Waiting on the person: the amber diamond, its words at 600.
-  assert.deepEqual(cell({ facts: facts({ turn_open: true, turn_started_at: at("18:52"), interactions: 1 }) }, "waiting"),
-                   { mark: "yours", words: "waiting since 18:52", need: true });
+  // Waiting on the person: the amber diamond, its words at 600, its time the oldest open
+  // request's, never the turn's start.
+  const asked = facts({ turn_open: true, turn_started_at: at("18:52"), interactions: 2 });
+  const asks = [ask("i1", at("18:55")), ask("i2", at("18:57"))];
+  assert.deepEqual(stateCell(session({ facts: asked }), "waiting", NOW, UTC, asks),
+                   { mark: "yours", words: "waiting since 18:55", need: true });
+  assert.deepEqual(cell({ facts: asked }, "waiting"), { mark: "yours", words: "waiting", need: true });
   assert.deepEqual(cell({ facts: facts({ interactions: 1 }) }, "waiting"), { mark: "yours", words: "waiting", need: true });
+});
+
+test("a waiting row's News cell leads with what it asks, and its cells carry it", () => {
+  const busy = session({ facts: facts({ interactions: 1 }), agents: { entries: [agent()], complete: true } });
+  assert.equal(newsCell(busy, [ask("i1", at("18:55"), "git push")]), "asks: git push · 1 subagent busy");
+  assert.equal(newsCell(busy, [ask("i1", at("18:55")), ask("i2", at("18:56"))]), "has several requests · 1 subagent busy");
+  assert.equal(newsCell(busy), "1 subagent busy");
+  const cells = rowCells(busy, "waiting", NOW, UTC, null, [ask("i1", at("18:55"), "git push")]);
+  assert.deepEqual([cells.state.words, cells.news], ["waiting since 18:55", "asks: git push · 1 subagent busy"]);
 });
 
 test("a problem row's state cell: the failed mark and the state it has, or not known", () => {

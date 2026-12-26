@@ -92,6 +92,13 @@ here, after the launch's own (`directors.effective`), unless `--no-policy-direct
 opts this session out; `MOXI_COMMS_POLICY_DIRECTORS` and the claim carry which they are.
 Authority is the recipient's grant -- its launch and its machine's config, never a
 sender's -- it is invisible on the wire, and it dies with the session.
+
+`--steered-by anyone|director|nobody` says whose message, sent with `--interrupt`, goes into
+the session's running turn (`directors.may_steer`), and `--lead NAME` who leads a session
+whose launch declares no director. Without `--lead`, a wrapper typed in an agent's shell
+takes that agent (`lead_for`). Both go to the adapter and into the session's
+environment, as `MOXI_COMMS_STEERED_BY` and `MOXI_COMMS_LEAD`. A launch with neither flag
+stamps neither, and every sender steers it.
 """
 
 from __future__ import annotations
@@ -184,10 +191,14 @@ def sessions_dir(env=None) -> Path:
 #: comms' tools' stamps are among them: a wrapper run inside a session that mints nothing
 #: must never pass the outer session's token or URL on, or the inner session would send
 #: as the outer identity.
+#: The operator's stamp (`MOXI_COMMS_OPERATOR`) is typed in the operator's own terminal
+#: and never reaches a session: a wrapper started from that terminal passes it on to no
+#: agent.
 INHERITED_COMMS_ENV = (NAME_ENV, SCOPE_ENV, GLOBAL_ENV,
                        "MOXI_COMMS_DIRECTORS", "MOXI_COMMS_POLICY_DIRECTORS", SOCKET_ENV, "MOXI_COMMS_SOCKET",
                        PROJECT_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, PATH_CLASS_ENV,
-                       *mcp_additions.STAMPS)
+                       directors_mod.STEERED_BY_ENV, directors_mod.LEAD_ENV,
+                       "MOXI_COMMS_OPERATOR", *mcp_additions.STAMPS)
 
 
 def stamped_env(base=None, **claim) -> dict:
@@ -219,17 +230,20 @@ def stamped_env(base=None, **claim) -> dict:
 
 
 def identity_env(*, name=None, scope=None, global_=False,
-                 project=None, directors=(), policy_directors=()) -> dict:
+                 project=None, directors=(), policy_directors=(),
+                 steered_by=None, lead=None) -> dict:
     """The claim, stamped where the CLI reads it.
 
     `MOXI_COMMS_DIRECTORS` rides beside it: the qualified, comma-separated list this
     session was launched with, its launch's own then the box's policy directors it
     takes, and `MOXI_COMMS_POLICY_DIRECTORS` the part of it only the policy gave. They
     are a declaration, not a credential -- nothing downstream authorizes on them; the
-    adapter renders with them.
+    adapter renders with them. Beside them stand who may steer the session and its lead
+    (`directors.steer_stamp`), when its launch says so.
     """
     env = {}
     env.update(directors_mod.stamp(directors, policy_directors))
+    env.update(directors_mod.steer_stamp(steered_by, lead))
     if name:
         env[NAME_ENV] = name
     if global_:
@@ -249,7 +263,8 @@ class Session:
                  global_=False, project=None, directors=(), native=None, comms=None,
                  path_class=None, policy_directors=(),
                  exit_rule: headless_mod.ExitRule | None = None,
-                 brief: str | None = None, harness: str = "claude"):
+                 brief: str | None = None, harness: str = "claude",
+                 steered_by: str | None = None, lead: str | None = None):
         self.id = session_id
         #: The harness this launch runs (`claude`, or `pi` for a Pi launch).
         self.harness = harness
@@ -282,6 +297,10 @@ class Session:
         self.directors = directors_mod.declare(directors)
         self.policy_directors = [name for name in directors_mod.validated(policy_directors)
                                  if name in self.directors]
+        #: Who may steer the session (`directors.STEERED_BY`), None for a launch that
+        #: doesn't say, and its lead, qualified (`lead_for`).
+        self.steered_by = steered_by
+        self.lead = lead
         self.dir = sessions_dir() / session_id
         #: The adapter's claim socket, keyed by the session id as its claim file is.
         self.claim_socket = claim_socket(session_id)
@@ -301,7 +320,8 @@ class Session:
         env = stamped_env(base, name=self.name, scope=self.scope,
                           global_=self.global_, project=self.project,
                           directors=self.directors,
-                          policy_directors=self.policy_directors)
+                          policy_directors=self.policy_directors,
+                          steered_by=self.steered_by, lead=self.lead)
         env[CLAIM_SOCKET_ENV] = str(self.claim_socket)   # scrubbed above; this session's
         if self.comms:
             env[COMMAND_ENV] = self.comms                # scrubbed above too
@@ -634,6 +654,70 @@ def directors_line(directors, policy=(), *, opted_out: bool = False) -> str | No
                                   opted_out=opted_out)
 
 
+def add_steering_flags(ap: argparse.ArgumentParser) -> None:
+    """The two flags every wrapper in `STEERED_BY_WRAPPERS` takes."""
+    ap.add_argument("--steered-by", choices=directors_mod.STEERED_BY,
+                    help="whose message, sent with --interrupt, goes into THIS session's "
+                         "running turn: anyone (verified), director (its directors, or "
+                         "its lead when the launch declares none) or nobody. The operator "
+                         "always steers. Any other message waits for the turn's end. "
+                         "Absent, every sender steers.")
+    ap.add_argument("--lead", metavar="NAME",
+                    help="who leads THIS session when it declares no --director "
+                         "(bare -> the global identity, name@scope explicit; \"\" for "
+                         "nobody). Absent, with --steered-by, it is the agent whose "
+                         "session this command runs in, if any.")
+
+
+def lead_for(steered_by: str | None, lead: str | None, directors=(),
+             policy=()) -> str | None:
+    """The launch's lead, qualified, or None: `lead` as `--lead` gave it, where it counts
+    (`directors.lead_beside`); an empty one is no lead. With none given, a launch that
+    says who may steer it and declares no director is led by the agent whose session runs
+    this process, which that session's claim holder proves
+    (`session_names.caller_identity`): a name in the environment proves nothing, and a
+    person's own terminal has none. Raises `BadDirector` for a name that can't be one."""
+    if lead is not None:
+        name = (directors_mod.qualify_director(lead, what="lead") if lead.strip()
+                else None)
+        return directors_mod.lead_beside(name, directors, policy)
+    if steered_by is None or directors_mod.launch_declared(directors, policy):
+        return None
+    from .. import session_names
+
+    return session_names.caller_identity()
+
+
+def harness_steers(harness: str) -> bool | None:
+    """Whether turns' adapter for `harness` takes a message in the middle of its turn
+    (`steer` among its capabilities), or None where this turns can't say."""
+    import moxi_turns
+
+    capabilities = getattr(moxi_turns, "adapter_capabilities", None)
+    if capabilities is None:
+        return None
+    return "steer" in capabilities(harness)
+
+
+def steering_line(steered_by, directors, policy=(), *, lead: str | None = None,
+                  steers: bool | None = None, headless: bool = False) -> str | None:
+    """A launch print's line on who may steer the session (`directors.describe_steering`),
+    None when the launch doesn't say. It adds what the session makes of such a message,
+    by the caller's answer `steers`: that it takes none mid-turn where `steers` is False
+    (None, a turns that can't say, adds nothing), or, for a `headless` Claude Code run,
+    that `claude -p` acts on it only once its turn is done. Each wrapper asks its own
+    host: `harness_steers` for a harness's own adapter."""
+    if not steered_by:
+        return None
+    from ..directory import provisioned
+
+    said = directors_mod.describe_steering(steered_by, directors, policy,
+                                           provisioned(policy), lead=lead)
+    if steers is False:
+        return f"{said}; takes no message mid-turn"
+    return f"{said}; read at the next turn" if headless else said
+
+
 def _claude_comms(env=None, *, find_script=None, which=shutil.which):
     """This install's command and Claude Code's launching-PATH classification.
 
@@ -671,6 +755,7 @@ def build_parser(prog: str = "moxi-comms-claude") -> argparse.ArgumentParser:
     ap.add_argument("--no-policy-directors", action="store_true",
                     help="take none of the box's policy directors ([policy] directors in "
                          "comms' config) for THIS session; --director still declares")
+    add_steering_flags(ap)
     ap.add_argument("--native-name", dest="native",
                     help="the label Claude Code shows for this session (-n), verbatim: "
                          "for a caller that names its sessions. Absent, -n is the "
@@ -776,7 +861,9 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
                           native=args.native,
                           comms=None if choice is None else choice.command,
                           path_class=None if choice is None else choice.path_class,
-                          exit_rule=exit_rule, brief=brief)
+                          exit_rule=exit_rule, brief=brief,
+                          steered_by=args.steered_by,
+                          lead=lead_for(args.steered_by, args.lead, full, policy))
     except directors_mod.BadDirector as exc:
         print(f"{prog}: {exc}", file=sys.stderr)
         return 2
@@ -842,6 +929,12 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
                           opted_out=args.no_policy_directors)
     if said:
         print(f"  directors  {said}")
+    steering = (steering_line(session.steered_by, session.directors,
+                              session.policy_directors, lead=session.lead,
+                              steers=harness_steers("claude"), headless=session.headless)
+                if session.steered_by else None)
+    if steering:
+        print(f"  steered by {steering}")
     print(f"  claim      {session.claim_socket}")
     print(f"  adapter    log {session.log_path()}")
     if tools_url is not None:
@@ -1394,14 +1487,15 @@ def _started(text: str):
 
 
 def adapter_shim(session: Session, harness_pid: int, **extra):
-    """The session's `ClaudeShim`: its claim (name, scope, both director lists) keyed by the
-    session id, its claim socket in the session's directory with the `claude` process as
-    the claim's root, and its supervisor on. The session id is the one the launch named
-    to `claude`, stated from the bind until the first look replaces it; an
-    unnamed resume states none. Never an inherited `CLAUDE_CODE_SESSION_ID` (a wrapper
-    run inside another session carries that session's). A name another session holds is
-    refused, not waited for: the wrapper ends that launch before `claude` starts. A
-    headless launch's claim records `headless` and its exit rule as `exit`."""
+    """The session's `ClaudeShim`: its claim (name, scope, both director lists) keyed by
+    the session id, who may steer it and its lead, its claim socket in the session's
+    directory with the `claude` process as the claim's root, and its supervisor on. The
+    session id is the one the launch named to `claude`, stated from the bind until the
+    first look replaces it; an unnamed resume states none. Never an inherited
+    `CLAUDE_CODE_SESSION_ID` (a wrapper run inside another session carries that
+    session's). A name another session holds is refused, not waited for: the wrapper
+    ends that launch before `claude` starts. A headless launch's claim records
+    `headless` and its exit rule as `exit`."""
     from ..membership import TREE, root_of
     from .claude_shim import ClaudeShim
 
@@ -1409,7 +1503,9 @@ def adapter_shim(session: Session, harness_pid: int, **extra):
     shim = ClaudeShim(name=session.name, scope=None if session.global_ else session.scope,
                       global_=session.global_, project=session.project,
                       directors=session.directors,
-                      policy_directors=session.policy_directors, autoreconnect=True,
+                      policy_directors=session.policy_directors,
+                      steered_by=session.steered_by, lead=session.lead,
+                      autoreconnect=True,
                       session_id="", claim_key=session.id,
                       claim_socket=session.claim_socket,
                       claim_roots=[root] if root else [], listen_claims=True,

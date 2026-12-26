@@ -89,9 +89,9 @@ from pathlib import Path
 
 from moxi import files, times
 
-from . import (briefing, builds, checking, findings, fix_step, folders, hand_in, leads,
-               log, next_step, parked, paths, queue_file, queue_read, report_block, showing,
-               stages, starting, step_workers, steps, telling, write)
+from . import (briefing, builds, checking, findings, fix_step, folders, hand_in,
+               later_look, leads, log, next_step, parked, paths, queue_file, queue_read,
+               report_block, showing, stages, starting, step_workers, steps, telling, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, NoRound, Refused, RoundsError, UnfencedTest, Unmet
@@ -673,6 +673,9 @@ def after_finish(name: str, stage: str, *, by: str, settings=None, comms=telling
     (`starting.after_finish`, under `by`), then rows 3 to 6 of each round it read.
     Gives the self-start's `Start`s."""
     settings = own.load() if settings is None else settings
+    # The merge queue holds the finish lock here: the look's mark alone, for the
+    # landing's own look when it ends.
+    later_look.mark(env)
     started = starting.after_finish(name, stage, by=by, settings=settings, comms=comms,
                                     env=env, say=say)
     for one in dict.fromkeys([name, *(getattr(start, "name", None) for start in started)]):
@@ -1005,6 +1008,8 @@ def _drive_due(ended: Sequence[Mapping], *, settings, comms, start: bool, env=No
                 f"in ({errors[name]})")
         if name and name not in first:
             first.append(name)
+    # The look runs at every tick and pass, before any switch is read.
+    later_look.look(settings=settings, comms=comms, env=env, say=say)
     if not first and not _any_wanted(settings, start=start):
         return [], [], None
     now = time.time()

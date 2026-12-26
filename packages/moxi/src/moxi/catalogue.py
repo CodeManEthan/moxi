@@ -9,6 +9,12 @@ mistyped name never installs whatever the index holds under it.
 An entry may also say `unreleased = true`: the module is not on the package index yet,
 so `moxi install NAME` refuses it unless `--from` gives its source.
 
+An entry may say `requires`, the Moxi modules it needs outright besides the core, as a
+list of module names: `requires = ["sessions"]`. An entry without the key leaves them
+unknown (its `Entry.requires` is None), which `requires = []`, none, is not. A name the
+catalogue doesn't list is no error here: `brings` reads it as unknown. `brings` follows
+`requires` from one entry to say which modules installing it would add beside itself.
+
 `moxi modules --available --refresh` is the one command that fetches a newer copy, and
 only one a released core shipped, since the repository's main branch holds unreleased
 work. It lists the repository's core release tags, `moxi-v<version>` (`TAGS_URL`, no
@@ -55,34 +61,41 @@ class NotFound(CatalogueError):
 
 
 class Entry:
-    """One first-party module: its name, its distribution, its one line, and whether it
-    is still unreleased (not on the package index yet)."""
+    """One first-party module: its name, its distribution, its one line, whether it is
+    still unreleased (not on the package index yet), and the modules it requires outright
+    besides the core (`requires`, a tuple of names, or None when the entry doesn't say)."""
 
-    __slots__ = ("name", "distribution", "summary", "unreleased")
+    __slots__ = ("name", "distribution", "summary", "unreleased", "requires")
 
     def __init__(self, name: str, distribution: str, summary: str, *,
-                 unreleased: bool = False):
+                 unreleased: bool = False, requires: tuple[str, ...] | None = None):
         object.__setattr__(self, "name", name)
         object.__setattr__(self, "distribution", distribution)
         object.__setattr__(self, "summary", summary)
         object.__setattr__(self, "unreleased", unreleased)
+        object.__setattr__(self, "requires",
+                           None if requires is None else tuple(requires))
 
     def __setattr__(self, key, value):
         raise AttributeError(f"cannot assign to field {key!r}")
 
+    def _compared(self) -> tuple:
+        return (self.name, self.distribution, self.summary, self.unreleased, self.requires)
+
     def __eq__(self, other):
         if other.__class__ is not self.__class__:
             return NotImplemented
-        return (self.name, self.distribution, self.summary, self.unreleased) == (
-            other.name, other.distribution, other.summary, other.unreleased)
+        return self._compared() == other._compared()
 
     def __hash__(self):
-        return hash((self.name, self.distribution, self.summary, self.unreleased))
+        return hash(self._compared())
 
     def __repr__(self):
         return (f"Entry(name={self.name!r}, distribution={self.distribution!r}, "
                 f"summary={self.summary!r}"
-                + (", unreleased=True)" if self.unreleased else ")"))
+                + (", unreleased=True" if self.unreleased else "")
+                + (f", requires={self.requires!r}" if self.requires is not None else "")
+                + ")")
 
 
 class Catalogue:
@@ -110,6 +123,34 @@ class Catalogue:
         import difflib
 
         return difflib.get_close_matches(name, self.names(), n=3, cutoff=0.6)
+
+    def brings(self, name: str, installed) -> list[str] | None:
+        """The modules, sorted by name, that installing `name` would add beside itself,
+        given the names of the modules `installed` here; None when that is unknown.
+
+        It follows `requires` from `name`'s entry, step after step. An installed module
+        ends its branch: its entry is not followed, so what it requires doesn't count,
+        and `name` installed gives `[]`. The answer is None when the entry of `name`, or
+        of an absent module on the way, has no `requires`, or when the way reaches a name
+        this catalogue doesn't list. A loop ends at a module already seen.
+        """
+        have = set(installed)
+        if name in have:
+            return []
+        seen = {name}
+        found: set[str] = set()
+        todo = [name]
+        while todo:
+            entry = self.get(todo.pop())
+            if entry is None or entry.requires is None:
+                return None
+            for needed in entry.requires:
+                if needed in have or needed in seen:
+                    continue
+                seen.add(needed)
+                found.add(needed)
+                todo.append(needed)
+        return sorted(found)
 
 
 def parse(text: str | bytes, where: str = SHIPPED) -> Catalogue:
@@ -152,7 +193,18 @@ def parse(text: str | bytes, where: str = SHIPPED) -> Catalogue:
         unreleased = row.get("unreleased", False)
         if not isinstance(unreleased, bool):
             raise CatalogueError(f"{where}: {name}'s unreleased must be true or false")
-        entries.append(Entry(name, dist, summary.strip(), unreleased=unreleased))
+        requires = row.get("requires")
+        if requires is not None:
+            if not isinstance(requires, list) or not all(
+                    names.is_module_name(r) and not names.is_reserved(r) for r in requires):
+                raise CatalogueError(f"{where}: {name}'s requires must be a list of module "
+                                     f"names (it has {requires!r})")
+            if len(set(requires)) != len(requires):
+                raise CatalogueError(f"{where}: {name}'s requires names a module twice")
+            if name in requires:
+                raise CatalogueError(f"{where}: {name}'s requires names {name} itself")
+        entries.append(Entry(name, dist, summary.strip(), unreleased=unreleased,
+                             requires=None if requires is None else tuple(requires)))
     return Catalogue(version, tuple(entries), where)
 
 

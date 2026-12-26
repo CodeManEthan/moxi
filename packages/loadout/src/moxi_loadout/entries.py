@@ -55,9 +55,11 @@ and its item reads `blocked`, unless one entry of theirs, there or later, covers
 matches and so decides over the wildcard already. An allow that would put a `bash` of
 loadout's where a wildcard overrules a deny or ask in it, or that would lift a wildcard of
 loadout's own, reads `blocked` too (`opencode_rules.held_back`). A rule that a later, laxer
-one overrules is named in a note.
+one overrules reads `partly`, its reason naming both; where no row of the run says so, a
+note does.
 An item's own `bash` table is one entry per pattern, so it goes in the same order beside
-other items' rules. Of two items' rules for one key the stricter leads. Writing a rule
+other items' rules. Its table for another tool is one entry, kept in the order the item
+gives: in another order in the file it reads `stale`. Of two items' rules for one key the stricter leads. Writing a rule
 ends every other record of its key that says otherwise, so loadout takes a rule for its own
 only while it holds what loadout last wrote there. One the user had first is changed only
 by `--replace`, also when its item changes: until then it reads `blocked`.
@@ -73,7 +75,7 @@ written once (`moxi_loadout.harness.write`).
 
 Not yet confirmed by a run: that Codex reads `hooks.json` and `rules/loadout.rules` as
 written here, how Codex asks for a new hook's trust, and OpenCode's `opencode.json` shapes
-(taken from its published schema). `status` notes each (`UNCONFIRMED`) while loadout
+(taken from its published schema). `status` notes each (its row's `unconfirmed`) while loadout
 writes into that file. Where OpenCode reads its `AGENTS.md` is confirmed by a run
 (`moxi_loadout.harness`).
 """
@@ -91,7 +93,7 @@ from moxi.exit import ERROR, REFUSED
 
 from moxi_loadout import globalfile
 from moxi_loadout import harness as hz
-from moxi_loadout import opencode_rules
+from moxi_loadout import opencode_rules, takes
 from moxi_loadout.manifest import USER, expand, expand_command
 from moxi_loadout.opencode_rules import BASH, OPENCODE_RULE
 from moxi_loadout.planner import Row, Scope
@@ -113,14 +115,9 @@ GLOBAL = ("global", "global")
 #: of the would-commit check (`moxi_loadout.ignores`) and the opencode row in the core's
 #: harness table (`moxi_loadout.harness_row`).
 KEPT_ELSEWHERE = ("ignore-file", "harness-row")
-#: What loadout writes for a harness on facts no run of that harness has confirmed yet.
-UNCONFIRMED = {
-    "codex": "not yet confirmed by a run: that codex reads hooks.json and "
-             "rules/loadout.rules as loadout writes them, and how codex asks you to trust "
-             "a new hook",
-    "opencode": "not yet confirmed by a run: the opencode.json shapes loadout writes "
-                "(permission, mcp), which follow OpenCode's published schema",
-}
+#: Why a rule for OpenCode that stands as written still reads `stale`.
+OUT_OF_ORDER = ("out of order: OpenCode obeys the last rule that matches, so a laxer one can "
+                "undo a stricter one; install puts them in order")
 
 
 @dataclass
@@ -156,7 +153,9 @@ class Action:
     written. `cause` is the refusal's (`moxi.harnessfile.Refused`) on a `stand` whose
     `reason` is a refused file's line. `drops` is the key an older loadout wrote the entry
     under, taken out by the same write. `keeps_prior` marks an `update` that leaves the
-    entry's own value as it is, so its record's `prior` stays what it was."""
+    entry's own value as it is, so its record's `prior` stays what it was. `partly` says
+    which part of an entry that stands doesn't hold in its harness, and `mendable` whether
+    the person can mend that."""
 
     entry: Entry | None
     record: dict | None
@@ -172,6 +171,8 @@ class Action:
     cause: str | None = None
     drops: list | None = None
     keeps_prior: bool = False
+    partly: str = ""
+    mendable: bool = False
 
     @property
     def where(self) -> Entry | dict:
@@ -196,6 +197,9 @@ class Run:
     #: A line for each file in which loadout's rules for OpenCode stand in the wrong order,
     #: which an install puts right.
     unordered: list[str] = field(default_factory=list)
+    #: Each rule for OpenCode that won't hold in full once the run is carried out, as
+    #: `(file, line)`, for the runs whose rows don't say it (`shortfall_notes`).
+    shortfalls: list[tuple[str, str]] = field(default_factory=list)
     #: The notes on one item for one harness, for the page: `{kind, name, harness,
     #: code}`, `code` one of `NOTE_CODES`. Each stands beside a sentence in `notes`.
     item_notes: list = field(default_factory=list)
@@ -212,20 +216,22 @@ class Run:
 
 #: The codes of an item's notes: Codex runs a new hook only once trusted (`trust`),
 #: no run has confirmed the harness reads the entry as loadout writes it
-#: (`unconfirmed`), OpenCode takes no hooks (`no-hooks`), and loadout writes nothing
-#: for that harness (`writes-nothing`).
-NOTE_CODES = ("trust", "unconfirmed", "no-hooks", "writes-nothing")
+#: (`unconfirmed`), and loadout writes nothing for that harness, one of the user's own
+#: (`writes-nothing`).
+NOTE_CODES = ("trust", "unconfirmed", "writes-nothing")
 
 
 # -- what the manifest wants ---------------------------------------------------------------
 
-def wanted(manifest, loadout_dir, rows: dict, run: Run, records=()) -> tuple[list[Entry], set]:
+def wanted(manifest, loadout_dir, rows: dict, run: Run, records=(),
+           absent=frozenset()) -> tuple[list[Entry], set]:
     """Every entry the manifest wants, and the (item, harness) pairs it wants but can't
     build this run, whose records are carried as they stand. `records` are the ledger's
-    entries, which the global file's real-path rule reads."""
+    entries, which the global file's real-path rule reads. A harness in `absent` gets only
+    the items that name it."""
     out: list[Entry] = []
     carried: set = set()
-    every = [h for h in rows]
+    every = [h for h in rows if h not in absent]
     user = manifest.user
     for kind in ("hook", "permissions", "mcp"):
         for name in user.names(kind):
@@ -245,6 +251,11 @@ def wanted(manifest, loadout_dir, rows: dict, run: Run, records=()) -> tuple[lis
                     run.notes.append(f"{kind} {name}: loadout writes nothing for {h}")
                     run.note_item(item, h, "writes-nothing")
                     continue
+                how = takes.ROWS[h].kind(kind)
+                if how.form is None:
+                    run.rows.append(Row(USER, kind, name, h, "off", how.off,
+                                        unsupported=True))
+                    continue
                 try:
                     out += _build(kind, name, table, h, loadout_dir, run)
                 except (_Carry, _Reject) as exc:
@@ -259,22 +270,16 @@ def wanted(manifest, loadout_dir, rows: dict, run: Run, records=()) -> tuple[lis
         text = RULES_HEADER.format(hashlib.sha256(body.encode()).hexdigest()) + body
         out.append(Entry("permissions:*", "codex", str(hz.rules_file()), "rules", [], text,
                          by=tuple(sorted({e.ident()[1] for e in rules}))))
-    out += _global(manifest, rows, run, carried, records)
-    if any(e.harness == "codex" and e.kind in ("hook", "rules") for e in out):
-        run.notes.append(UNCONFIRMED["codex"])
-    if any(e.harness == "opencode" and e.file == str(hz.settings_file("opencode"))
-           for e in out):
-        run.notes.append(UNCONFIRMED["opencode"])
-    for e in out:
-        # What each UNCONFIRMED sentence names, per entry: a Codex hook, each item the
-        # Codex rules file holds, and each item with an entry in opencode.json.
-        if e.harness == "codex" and e.kind == "hook":
-            run.note_item(e.item, "codex", "unconfirmed")
-        elif e.harness == "codex" and e.kind == "rules":
-            for name in e.by:
-                run.note_item(f"permissions:{name}", "codex", "unconfirmed")
-        elif e.harness == "opencode" and e.file == str(hz.settings_file("opencode")):
-            run.note_item(e.item, "opencode", "unconfirmed")
+    out += _global(manifest, rows, every, run, carried, records)
+    # What each harness's `unconfirmed` line names, per entry: its item, or each item a
+    # whole file holds (the Codex rules file).
+    unconfirmed = [e for e in out if e.ident()[0] != "global"
+                   and not takes.ROWS[e.harness].kind(e.ident()[0]).confirmed]
+    run.notes += [row.unconfirmed for row in takes.ROWS.values()
+                  if any(e.harness == row.name for e in unconfirmed)]
+    for e in unconfirmed:
+        for item in [f"permissions:{name}" for name in e.by] or [e.item]:
+            run.note_item(item, e.harness, "unconfirmed")
     return out, carried
 
 
@@ -287,105 +292,130 @@ class _Reject(Exception):
 
 
 def _build(kind, name, table, h, loadout_dir, run) -> list[Entry]:
+    """The entries of one item for harness `h`, by the writer its row names, and the row's
+    note."""
     item = f"{kind}:{name}"
-    if h == "pi" and kind != "mcp":
-        run.notes.append(f"{kind} {name}: loadout writes no {kind} entry for pi")
-        run.note_item(item, h, "writes-nothing")
-        return []
-    if kind == "hook":
-        if h == "opencode":
-            run.notes.append(f"hook {name}: not for opencode, which extends by plugins")
-            run.note_item(item, h, "no-hooks")
-            return []
-        matcher = table.get("matcher")
-        handler = {"type": "command", "command": expand_command(table["command"], loadout_dir)}
-        if table.get("timeout") is not None:
-            handler["timeout"] = table["timeout"]
-        group = ({"matcher": matcher} if matcher else {}) | {"hooks": [handler]}
-        if h == "codex":
-            run.notes.append(f"hook {name}: codex runs a new hook only once you trust it "
-                             "in codex")
-            run.note_item(item, h, "trust")
-        return [Entry(item, h, str(hz.settings_file(h)), "hook",
-                      [table["event"], matcher or "", handler["command"]], group)]
-    if kind == "permissions":
-        return _permissions(item, name, table, h)
-    return [_mcp(item, name, table, h, loadout_dir, run)]
-
-
-def _permissions(item, name, table, h) -> list[Entry]:
-    out = []
-    native = table.get(h) or {}
-    if h == "claude":
-        path = str(hz.settings_file("claude"))
-        for lst in DECISIONS:
-            strings = [f"Bash({' '.join(r['shell'])}:*)" for r in table.get(lst, ())]
-            strings += list(native.get(lst, ()))
-            out += [Entry(item, h, path, "permission", ["permissions", lst, s], s)
-                    for s in strings]
-    elif h == "codex":
-        unknown = sorted(set(native) - {"rules"})
-        if unknown:
-            raise _Carry(f"permissions.{name}.codex: unknown key {unknown[0]}; it takes "
-                         "rules, a list of lines for the rules file")
-        for lst, (decision, _) in DECISIONS.items():
-            for r in table.get(lst, ()):
-                pattern = json.dumps(list(r["shell"]))
-                out.append(Entry(item, h, "", "rule-line", [],
-                                 f'prefix_rule(pattern={pattern}, decision="{decision}")'))
-        out += [Entry(item, h, "", "rule-line", [], str(line))
-                for line in native.get("rules", ())]
-    else:
-        path = str(hz.settings_file("opencode"))
-        for lst, (_, decision) in DECISIONS.items():
-            for r in table.get(lst, ()):
-                # OpenCode reads `curl *` as the command alone or with arguments. `curl*`,
-                # which an older loadout wrote, matches `curlish` too.
-                words = " ".join(r["shell"])
-                out.append(Entry(item, h, path, OPENCODE_RULE, [*BASH, f"{words} *"],
-                                 decision, was=[*BASH, f"{words}*"]))
-        for key, value in native.items():
-            if key == BASH[-1]:
-                out += [Entry(item, h, path, OPENCODE_RULE, [*BASH, pattern], action)
-                        for pattern, action in opencode_rules.patterns(value).items()]
-            else:
-                out.append(Entry(item, h, path, OPENCODE_RULE, ["permission", key], value))
+    how = takes.ROWS[h].kind(kind)
+    out = WRITERS[how.form](item, name, table, h, loadout_dir, run)
+    if how.note:
+        run.notes.append(how.note.format(name=name))
+        run.note_item(item, h, how.code)
     return out
 
 
-def _mcp(item, name, table, h, loadout_dir, run: Run) -> Entry:
+def _hook(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    matcher = table.get("matcher")
+    handler = {"type": "command", "command": expand_command(table["command"], loadout_dir)}
+    if table.get("timeout") is not None:
+        handler["timeout"] = table["timeout"]
+    group = ({"matcher": matcher} if matcher else {}) | {"hooks": [handler]}
+    return [Entry(item, h, str(hz.settings_file(h)), "hook",
+                  [table["event"], matcher or "", handler["command"]], group)]
+
+
+def _claude_permissions(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    path, native = str(hz.settings_file(h)), table.get(h) or {}
+    out = []
+    for lst in DECISIONS:
+        strings = [f"Bash({' '.join(r['shell'])}:*)" for r in table.get(lst, ())]
+        strings += list(native.get(lst, ()))
+        out += [Entry(item, h, path, "permission", ["permissions", lst, s], s)
+                for s in strings]
+    return out
+
+
+def _codex_permissions(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    native = table.get(h) or {}
+    unknown = sorted(set(native) - {"rules"})
+    if unknown:
+        raise _Carry(f"permissions.{name}.codex: unknown key {unknown[0]}; it takes "
+                     "rules, a list of lines for the rules file")
+    out = []
+    for lst, (decision, _) in DECISIONS.items():
+        for r in table.get(lst, ()):
+            pattern = json.dumps(list(r["shell"]))
+            out.append(Entry(item, h, "", "rule-line", [],
+                             f'prefix_rule(pattern={pattern}, decision="{decision}")'))
+    return out + [Entry(item, h, "", "rule-line", [], str(line))
+                  for line in native.get("rules", ())]
+
+
+def _opencode_permissions(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    path = str(hz.settings_file(h))
+    out = []
+    for lst, (_, decision) in DECISIONS.items():
+        for r in table.get(lst, ()):
+            # OpenCode reads `curl *` as the command alone or with arguments. `curl*`,
+            # which an older loadout wrote, matches `curlish` too.
+            words = " ".join(r["shell"])
+            out.append(Entry(item, h, path, OPENCODE_RULE, [*BASH, f"{words} *"],
+                             decision, was=[*BASH, f"{words}*"]))
+    for key, value in (table.get(h) or {}).items():
+        if key == BASH[-1]:
+            out += [Entry(item, h, path, OPENCODE_RULE, [*BASH, pattern], action)
+                    for pattern, action in opencode_rules.patterns(value).items()]
+        else:
+            out.append(Entry(item, h, path, OPENCODE_RULE, ["permission", key], value))
+    return out
+
+
+def _server(table, loadout_dir) -> tuple:
+    """An MCP item's command, arguments, environment, URL and headers, as written."""
     args = [expand(a, loadout_dir) for a in table.get("args", ())]
     env = {k: expand(v, loadout_dir) for k, v in (table.get("env") or {}).items()}
-    url, headers = table.get("url"), dict(table.get("headers") or {})
-    if h == "claude":
-        sent = ({"type": "http", "url": url} | ({"headers": headers} if headers else {})
-                if url else {"type": "stdio", "command": table["command"], "args": args,
-                             "env": env})
-        return Entry(item, h, str(hz.claude_json()), "mcp", ["mcpServers", name], None,
-                     sent)
-    if h == "codex":
-        if headers:
-            raise _Carry(f"mcp {name}: codex mcp add takes no headers; list it for "
-                         "claude and opencode only, or set harnesses")
-        sent = {"url": url} if url else {"command": table["command"], "args": args,
-                                         "env": env}
-        return Entry(item, h, str(hz.codex_home() / "config.toml"), "mcp",
-                     ["mcp_servers", name], None, sent)
-    if h == "pi":
-        if run.pi_mcp_names is None:
-            run.pi_mcp_names = _pi_mcp_names()
-        if (module := run.pi_mcp_names.get(name)) is not None:
-            raise _Reject(f"mcp {name}: Pi server {name!r} belongs to module {module!r} "
-                          "through turns; choose another name")
-        value = ({"url": url} | ({"headers": headers} if headers else {})
-                 if url else {"command": table["command"], "args": args, "env": env})
-        return Entry(item, h, str(hz.settings_file("pi")), "pi-mcp",
-                     ["mcpServers", name], value)
+    return (table.get("command"), args, env, table.get("url"),
+            dict(table.get("headers") or {}))
+
+
+def _claude_mcp(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    command, args, env, url, headers = _server(table, loadout_dir)
+    sent = ({"type": "http", "url": url} | ({"headers": headers} if headers else {})
+            if url else {"type": "stdio", "command": command, "args": args, "env": env})
+    return [Entry(item, h, str(hz.claude_json()), "mcp", ["mcpServers", name], None, sent)]
+
+
+def _codex_mcp(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    command, args, env, url, headers = _server(table, loadout_dir)
+    if headers:
+        raise _Carry(f"mcp {name}: codex mcp add takes no headers; list it for "
+                     "claude and opencode only, or set harnesses")
+    sent = {"url": url} if url else {"command": command, "args": args, "env": env}
+    return [Entry(item, h, str(hz.codex_home() / "config.toml"), "mcp",
+                  ["mcp_servers", name], None, sent)]
+
+
+def _pi_mcp(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    command, args, env, url, headers = _server(table, loadout_dir)
+    if run.pi_mcp_names is None:
+        run.pi_mcp_names = _pi_mcp_names()
+    if (module := run.pi_mcp_names.get(name)) is not None:
+        raise _Reject(f"mcp {name}: Pi server {name!r} belongs to module {module!r} "
+                      "through turns; choose another name")
+    value = ({"url": url} | ({"headers": headers} if headers else {})
+             if url else {"command": command, "args": args, "env": env})
+    return [Entry(item, h, str(hz.settings_file(h)), "pi-mcp", ["mcpServers", name], value)]
+
+
+def _opencode_mcp(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    command, args, env, url, headers = _server(table, loadout_dir)
     value = ({"type": "remote", "url": url} | ({"headers": headers} if headers else {})
-             if url else {"type": "local", "command": [table["command"], *args]}
+             if url else {"type": "local", "command": [command, *args]}
              | ({"environment": env} if env else {}))
-    return Entry(item, h, str(hz.settings_file("opencode")), "opencode-mcp", ["mcp", name],
-                 value)
+    return [Entry(item, h, str(hz.settings_file(h)), "opencode-mcp", ["mcp", name], value)]
+
+
+#: The writer of each form of hook, permissions item and MCP server, by the form's name in
+#: the table (`moxi_loadout.takes`): the entries of one item for one harness.
+WRITERS = {
+    "command-groups": _hook,
+    "claude-lists": _claude_permissions,
+    "codex-rules": _codex_permissions,
+    "opencode-patterns": _opencode_permissions,
+    "claude-cli": _claude_mcp,
+    "codex-cli": _codex_mcp,
+    "opencode-servers": _opencode_mcp,
+    "pi-servers": _pi_mcp,
+}
 
 
 def _pi_mcp_names() -> dict[str, str]:
@@ -409,14 +439,14 @@ def _pi_mcp_names() -> dict[str, str]:
             from None
 
 
-def _global(manifest, rows, run, carried, records=()) -> list[Entry]:
+def _global(manifest, rows, given, run, carried, records=()) -> list[Entry]:
     """The managed global file's entries; nothing for `off` and `if-absent` (the placer
     places that one). In every mode, a harness global file the real-path rule
     (`moxi_loadout.globalfile.crossed`) says not to edit is carried as it stands: in
     `managed` always, otherwise when loadout has a record in it to remove."""
     mode = manifest.global_mode
     path = manifest.global_file
-    every = [h for h in rows if h in hz.HARNESSES]
+    every = [h for h in given if h in hz.HARNESSES]
     if mode != "off" and path is not None:
         for p in globalfile.mistyped(path, rows):
             _say(run, "note", f"{p} is named like a part of the global file but isn't "
@@ -468,14 +498,14 @@ def _global(manifest, rows, run, carried, records=()) -> list[Entry]:
                 continue
             files.append(str(part))
         target = str(hz.global_file(h))
-        if h == "claude":
+        if takes.ROWS[h].global_form == "imports":
             # One `@` line per file, the shared one first: each is its own entry.
             out += [Entry("global:global", h, target, "global-line", [f"@{f}"], f"@{f}")
                     for f in files]
             run.claude_part = len(files) > 1
         else:
-            # Codex and OpenCode read no imports: one block of the assembled text in their
-            # own `AGENTS.md`. OpenCode's ends its reading of Claude's `CLAUDE.md`.
+            # The others read no imports: one block of the assembled text in their own
+            # `AGENTS.md`. OpenCode's ends its reading of Claude's `CLAUDE.md`.
             block = globalfile.block(files, globalfile.assemble(texts))
             out.append(Entry("global:global", h, target, "global-block", ["block"], block))
     return out
@@ -545,6 +575,11 @@ class _TomlView:
             self.data = {}
         except (OSError, ValueError) as exc:
             raise hz.Refused(f"{path} can't be read as TOML ({exc})") from None
+
+
+def _mcp_view(file: Path):
+    """The file a harness's own CLI writes its MCP servers in, as read."""
+    return _TomlView(file) if file.suffix == ".toml" else hz.Doc(file, "json")
 
 
 def _get(doc, kind: str, key: list):
@@ -621,6 +656,11 @@ def _delete(doc, kind: str, key: list) -> None:
         doc.data = ""
         return
     _prune(doc.data, key)
+
+
+def take_out(doc, record: dict) -> None:
+    """Take the entry `record` names out of `doc` as read; the file isn't written."""
+    _edit(doc, Action(None, record, "remove"))
 
 
 def _prune(node, key: list) -> None:
@@ -725,10 +765,13 @@ def _equal(kind: str, found, value) -> bool:
 
 # -- planning ------------------------------------------------------------------------------
 
-def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None) -> Run:
+def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None,
+         absent=frozenset()) -> Run:
     """Every entry the manifest wants planned against the harness files and the ledger's
     `entries`. Reads, writes nothing. `scope` is the one the run is to be applied in, a
-    whole run's when not given: which rules for OpenCode will hold depends on it."""
+    whole run's when not given: which rules for OpenCode will hold depends on it. A
+    harness in `absent` gets only the items that name it, and its other records stand
+    (`moxi_loadout.presence`)."""
     from moxi import place
 
     run = Run()
@@ -736,13 +779,15 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None) -> Run:
         run.notes.append("the global file is off: the manifest sets no [global] mode; "
                          "moxi loadout global mode MODE sets one")
     table, _ = place.harnesses()
-    table = dict(table)
-    table.setdefault("pi", None)
+    table = dict.fromkeys(takes.names(table))
     records = [r for r in data.get("entries", []) if isinstance(r, dict)
                and r.get("kind") not in KEPT_ELSEWHERE]
+    away = [r for r in records if _away(r, manifest, scope, absent)]
+    records = [r for r in records if not any(r is x for x in away)]
     records = _in_use(opencode_rules.by_pattern(records))
-    want, carried = wanted(manifest, loadout_dir, table, run, records)
+    want, carried = wanted(manifest, loadout_dir, table, run, records, absent)
     records, left = _apart(records, want)
+    left += away
     want = opencode_rules.strictest_first(want, records)
     _open_bash(run, want, records)
     claims = {} if claims is None else claims
@@ -820,6 +865,17 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None) -> Run:
     run.actions += [Action(None, r, "stand") for r in left]
     _check_order(run, Scope() if scope is None else scope)
     return run
+
+
+def _away(record: dict, manifest, scope, absent) -> bool:
+    """Whether `record` is of a harness that isn't present, and stands as it is."""
+    from moxi_loadout import presence
+
+    if record.get("harness") not in absent:
+        return False
+    kind, _, name = str(record.get("item")).partition(":")
+    return presence.stands(manifest, Scope() if scope is None else scope, USER, kind, name,
+                           record["harness"])
 
 
 def _in_use(records: list) -> list:
@@ -1028,6 +1084,13 @@ def _one_or_swap(e: Entry, rec, doc, records, want, *, claimed: bool) -> Action:
                           f"install writes {e.key[-1]}")
 
 
+def _reordered(e: Entry, found) -> bool:
+    """Whether `found`, equal to `e`'s table of actions for OpenCode, holds them in another
+    order: the last one that matches decides there."""
+    return e.kind == OPENCODE_RULE and isinstance(found, dict) and found == e.value \
+        and list(found) != list(e.value)
+
+
 def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
     value = e.sent if e.kind == "mcp" else e.value
     if e.kind in MEMBERS:
@@ -1065,6 +1128,8 @@ def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
     if rec is not None and found is not _MISSING and not theirs:
         if _holds(e.kind, found, rec.get("written")):
             old = rec.get("sent") if e.kind == "mcp" else rec.get("written")
+            if old == value and _reordered(e, found):
+                return Action(e, rec, "update", OUT_OF_ORDER)
             return Action(e, rec, "ok" if old == value else "update",
                           prior=rec.get("prior", False),
                           over=old != value and bool(rec.get("prior")))
@@ -1076,7 +1141,10 @@ def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
     if found is _MISSING:
         return Action(e, rec, "add")
     if _equal(e.kind, found, value):
-        return Action(e, rec, "ok", prior=_shared_prior(records, e))
+        prior = _shared_prior(records, e)
+        if not prior and _reordered(e, found):
+            return Action(e, rec, "update", OUT_OF_ORDER)
+        return Action(e, rec, "ok", prior=prior)
     if claimed:
         return Action(e, rec, "update", over=True)
     if e.kind == OPENCODE_RULE and any(
@@ -1201,8 +1269,8 @@ def _free_rules(run: Run, file: str, scope) -> set[tuple]:
 
 def _check_order(run: Run, scope) -> None:
     """Look at each file of rules as an install in `scope` leaves it. A rule that would lift
-    a limit isn't written, and one that a later, laxer rule overrules is named in a note.
-    Then make each rule of loadout's that stands in the wrong place now an `update`, so it
+    a limit isn't written, and one that a later, laxer rule overrules is kept for a note.
+    Then mark the rules overruled in the file as it stands (`_mark_partly`), and make each rule of loadout's that stands in the wrong place now an `update`, so it
     reads `stale`."""
     import copy
 
@@ -1238,13 +1306,9 @@ def _check_order(run: Run, scope) -> None:
                   and a.entry.kind == OPENCODE_RULE and a.entry.file == file
                   and _get(then, OPENCODE_RULE, a.entry.key) == a.entry.value}
         for rule, later in opencode_rules.overruled(permission, listed):
-            theirs = [r for r in later if r.key not in own]
-            names = " and ".join(("your " if r in theirs else "") + r.text for r in later)
-            run.notes.append(
-                f"{file}: {rule.text} doesn't hold in full: {names} "
-                f"{'stands' if len(later) == 1 else 'stand'} after it, and OpenCode goes by "
-                "the last rule that matches" + ("; move yours above it" if theirs else ""))
+            run.shortfalls.append((file, opencode_rules.shortfall(rule, later, own)))
         done = {id(a) for a in run.actions if a.op in ("ok", "end")}
+        _mark_partly(run, doc, file, done)
         now = copy.deepcopy(doc)
         for key in held:   # an allow there already goes, and what stays is put in order
             if _get(now, OPENCODE_RULE, list(key)) == "allow":
@@ -1260,8 +1324,35 @@ def _check_order(run: Run, scope) -> None:
             if a.op == "ok" and e is not None and e.kind == OPENCODE_RULE \
                     and e.file == file and {tuple(e.key), tuple(e.key[:2])} & wrong:
                 a.op, a.keeps_prior = "update", True
-                a.reason = ("out of order: OpenCode obeys the last rule that matches, so a "
-                            "laxer one can undo a stricter one; install puts them in order")
+                a.reason = OUT_OF_ORDER
+
+
+def _mark_partly(run: Run, doc, file: str, done: set[int]) -> None:
+    """Say on each action whose rule stands in `doc` whether a later, laxer one overrules it
+    there. The person can mend each: the laxer one is theirs or an item's. `done` are the
+    actions carried out, by `id`."""
+    here = [a for a in run.actions if a.entry is not None and a.entry.kind == OPENCODE_RULE
+            and a.entry.file == file]
+    permission = _get(doc, OPENCODE_RULE, BASH[:1])
+    permission = permission if isinstance(permission, dict) else {}
+    own = _own_rules(run, doc, file, done)
+    listed = {tuple(a.entry.key) for a in here
+              if _get(doc, OPENCODE_RULE, a.entry.key) == a.entry.value}
+    lines: dict[tuple, list[str]] = {}
+    for rule, later in opencode_rules.overruled(permission, listed):
+        lines.setdefault(rule.key, []).append(opencode_rules.shortfall(rule, later, own))
+    for a in here:
+        a.partly = ". ".join(lines.get(tuple(a.entry.key), ()))
+        a.mendable = bool(a.partly)
+
+
+def shortfall_notes(run: Run, scope) -> list[str]:
+    """A note for each rule that doesn't hold in full and that no `partly` row of a run in
+    `scope` names: its item is out of the scope, or its row reads another state."""
+    said = [(r.target, r.reason) for a in run.actions if covers(scope, a)
+            for r in [row(a)] if r.state == "partly"]
+    return [f"{file}: {line}" for file, line in run.shortfalls
+            if not any(file == at and line in reason for at, reason in said)]
 
 
 def _hold_back(run: Run, doc, file: str, key: list, reason: str) -> None:
@@ -1301,10 +1392,13 @@ def row(a: Action) -> Row:
         state, code = _PENDING[a.op]
         replaceable = a.op in ("modified", "blocked")
     reason = "" if a.done else a.reason
+    partly = state == "ok" and a.entry is not None and bool(a.partly)
+    if partly:
+        state, reason = "partly", a.partly
     if a.entry is None and a.op == "remove" and not a.done:
         reason = reason or "no longer wanted; install removes it"
     return Row(USER, kind, name, get("harness"), state, reason, get("file"), code,
-               replaceable)
+               replaceable, mendable=partly and a.mendable)
 
 
 def rows(run: Run) -> list[Row]:
@@ -1383,6 +1477,8 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
         if problem:
             run.lines.append(problem)
             continue
+        if file in rule_files:
+            _mark_partly(run, doc, file, done)
         for a in actions:
             a.done = True
             say(_said(a))
@@ -1520,7 +1616,7 @@ def _cli(a: Action, run: Run, keep: int, say, keeper) -> None:
         run.lines.append(f"{harness} mcp {name}: {exc}")
         return
     try:
-        view = _TomlView(file) if harness == "codex" else hz.Doc(file, "json")
+        view = _mcp_view(file)
         found = _get(view, "mcp", e.key if e else r.get("key"))
     except hz.Refused as exc:
         run.lines.append(f"{harness} mcp {name}: {exc}")
@@ -1556,7 +1652,7 @@ def mcp_there(record: dict) -> bool | None:
     can't be read."""
     file = Path(record.get("file", ""))
     try:
-        view = _TomlView(file) if record.get("harness") == "codex" else hz.Doc(file, "json")
+        view = _mcp_view(file)
     except hz.Refused:
         return None
     return _get(view, "mcp", record.get("key") or []) is not _MISSING
@@ -1689,4 +1785,5 @@ def named_by(text: str, a: Action) -> bool:
 
 __all__ = ["NOTE_CODES", "Entry", "Action", "Run", "wanted", "plan", "rows", "sourced_rows", "row",
            "covers", "apply",
+           "shortfall_notes",
            "preview", "server_entry", "named_by", "GLOBAL_KINDS", "CLI_SECONDS"]

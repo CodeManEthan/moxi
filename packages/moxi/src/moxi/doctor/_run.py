@@ -773,7 +773,7 @@ def _health_row(module: str, daemon: str, target: str | None) -> Row:
     outcome, value = _call(check, HEALTH_SECONDS, f"health {module}/{daemon}")
     if outcome != "ok":
         return Row(module, label, "fail", _failure(target, outcome, value, HEALTH_SECONDS))
-    return Row(module, label, value.state, value.detail, value.fix, needs=value.needs)
+    return value._replace(module=module, name=label)
 
 
 # -- 5. stores ---------------------------------------------------------------------------------
@@ -1033,8 +1033,6 @@ def _check_records(ctx: _Context) -> list[Row]:
             continue
         for key, record in sorted(held.items()):
             record = record if isinstance(record, dict) else {"text": str(record)}
-            clear = f"moxi doctor --clear {module} {_command_word(key)}"
-            fix = record.get("fix")
             at = record.get("at")
             if at:
                 from .. import times
@@ -1042,8 +1040,43 @@ def _check_records(ctx: _Context) -> list[Row]:
                 at = times.moment(at)
             rows.append(Row(module, f"record {key}", "fail",
                str(record.get("text", "")) + (f" (at {at})" if at else ""),  # noqa: MX7 -- at is shared-formatter output
-                            f"{fix}, then: {clear}" if fix else clear))
+                            **_record_fix(module, key, record)))
     return rows
+
+
+def _record_fix(module: str, key: str, record: Mapping) -> dict:
+    """A record's fix as the doctor's row gives it, ending with the command that clears
+    the record, and the record's `problem`. A stored value of the wrong kind is read as
+    not given. A ready-made `fix` (one that is not the record's words) stays, the clear
+    command after it in `_command_word`'s quoting; a fix in parts keeps its command as the
+    row's `fix_command` and names the clear command in its words."""
+    from ..terminal import pasted_line
+
+    problem = _stored_text(record.get("problem"))
+    words = _stored_text(record.get("fix_words"))
+    command = record.get("fix_command")
+    if not (isinstance(command, list) and command
+            and all(isinstance(word, str) for word in command)):
+        command = None
+    fix = record.get("fix")
+    clear = ["moxi", "doctor", "--clear", module, key]
+    out = {"problem": problem}
+    if command is None and fix and fix != words:
+        clear_line = f"moxi doctor --clear {module} {_command_word(key)}"
+        return {**out, "fix": f"{fix}, then: {clear_line}", "fix_words": words}
+    if command is None and words is None:
+        return {**out, "fix_command": clear}
+    clear_line = pasted_line(clear)
+    if words is None:
+        words = f"Clear this record afterwards: {clear_line}"
+    else:
+        words = f"{words}, then clear this record: {clear_line}"
+    return {**out, "fix_words": words, "fix_command": command}
+
+
+def _stored_text(value: object) -> str | None:
+    """A record's stored text, or None when it is not a non-empty string."""
+    return value if isinstance(value, str) and value else None
 
 
 def _check_refusals(ctx: _Context) -> list[Row]:
@@ -1908,16 +1941,21 @@ def main(argv: list[str]) -> int:
 
 
 def as_json(row: Row) -> dict:
-    """One row as `moxi doctor --json` prints it: `needs` only on a row that carries it."""
+    """One row as `moxi doctor --json` prints it: `needs`, `problem`, `fix_words` and
+    `fix_command` only on a row that carries them; `fix` always, null when there is
+    none."""
     out = row._asdict()
-    if out["needs"] is None:
-        del out["needs"]
+    for name in ("needs", "problem", "fix_words", "fix_command"):
+        if out[name] is None:
+            del out[name]
     return out
 
 
 def line(row: Row) -> str:
-    """One row as `moxi doctor` prints it: state, module, name, detail, then the fix."""
-    text = f"{row.state:<4}  {row.module}  {row.name}  {row.detail}"
+    """One row as `moxi doctor` prints it: state, module, name, the problem when there is
+    one that is not the detail itself, the detail, then the fix."""
+    problem = f"  {row.problem}" if row.problem and row.problem != row.detail else ""
+    text = f"{row.state:<4}  {row.module}  {row.name}{problem}  {row.detail}"
     return text + (f"  fix: {row.fix}" if row.fix else "")
 
 

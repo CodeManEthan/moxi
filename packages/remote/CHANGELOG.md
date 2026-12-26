@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Answer turns' start count: `moxi_remote.start:preview`, in the group
+  `moxi.turns.start_previews`, gives the start line the session's start would get and
+  changes nothing. It needs a turns of interface 16 and gives nothing without one.
+
 ## 0.1.1 (2026-12-24)
 
 - Stop a run before it unpacks its tree when the far disk would keep less free than the

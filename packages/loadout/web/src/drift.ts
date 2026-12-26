@@ -1,5 +1,6 @@
-// <moxi-loadout-drift>: how many of the user's items aren't ok for a harness (missing,
-// stale, modified, blocked, would-commit or a bad source), with a link to loadout's page.
+// <moxi-loadout-drift>: how many of the user's items need them for a harness (missing,
+// stale, modified, blocked, would-commit, a bad source, or one that holds partly and that
+// they can mend), with a link to loadout's page.
 // When the page's harness homes aren't the ones the user's own last run in a terminal
 // used, it shows that line too, never counted.
 //

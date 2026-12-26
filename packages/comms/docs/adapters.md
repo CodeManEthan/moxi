@@ -99,7 +99,14 @@ takes mail into it. Claude Code's headless host is that
    refused. `--config PATH` names another comms config file, checked whole, whose table
    that one launch reads as its roster instead (a wrapper checks a candidate file with
    `--config PATH --dry-run` before it replaces the box's); every other setting still
-   comes from the box's file. A register never starts a process.
+   comes from the box's file. A register never starts a process. A row's `steered_by`
+   (`anyone`, `director` or `nobody`) says who may steer that agent, as `--steered-by`
+   does on the `--name` form; any other value refuses the row, and `[codex.defaults]`
+   and `[opencode.defaults]` refuse the key. The row's `directors` lead it; a row with
+   `steered_by` and none of its own is led by the agent whose session ran the roster
+   launch, asked for the one row launched, never when a roster is read or config text
+   checked. An older comms refuses a row that carries `steered_by`, as any key it
+   doesn't know.
 3. **One environment stamp.** The agent's process gets its stamp from
    `stamped_env`, which scrubs every comms variable and sets them again, so authority
    can't leak in from whoever started the wrapper. The adapter is its session's claim
@@ -264,6 +271,13 @@ waited on, not put back: the text may already be in a turn. Codex can steer inte
 mail into a running turn. OpenCode's host offers no steer, so interrupt mail waits for
 idle with the rest.
 
+Before interrupt mail goes into a running turn, the adapter asks `directors.may_steer`
+about each message, by its launch's `--steered-by`, directors and lead
+(`claude_shim.lower_barred_interrupts`, which every port shares). A message that may not
+steer loses its interrupt mark in the queue: it is delivered at the turn's end with the
+rest, in order, once, and its frame line has no `[interrupt]`. The adapter's log says so in
+one line. A launch with no `--steered-by` asks nothing.
+
 ## Adding a harness
 
 A harness is a port on the base, in a kind of its own, plus the cache clock for that
@@ -407,6 +421,7 @@ is started for it.`
 
 ```text
 moxi comms claude --name NAME [--scope SCOPE | --global] [--director NAME]...
+                  [--steered-by WHO] [--lead NAME]
                   [--session-id UUID] --headless [--exit WHEN]...
                   (--brief TEXT | --brief-file F) [--dry-run] [-- CLAUDE FLAGS]
 ```
@@ -432,7 +447,9 @@ background subagent or monitor that a turn started runs on after the turn's answ
 its report comes as a turn of its own. While a run holds such work the host lists it
 (`agents`), and `done`, `cold`, `idle=` and a failed brief wait for it as for a Codex
 session's background terminals. Mail that arrives meanwhile goes into the same run as its
-next turn, and `--interrupt` mail into the running turn, by `steer`.
+next turn. `--interrupt` mail is handed to the running turn, by `steer`, but `claude -p`
+finishes that turn before it acts on it, so the session reads it at its next turn; a launch
+with `--steered-by` says `read at the next turn`.
 
 Refused with exit 2 before anything starts: what the Codex wrapper refuses of `--exit`,
 `--brief` and `--brief-file`; a resume that names no id (`--continue`, `-c`, `--resume`
@@ -456,7 +473,7 @@ runs `codex app-server` and its hooks and keeps the session's endpoint. Install 
 
 ```text
 moxi comms codex --name NAME [--scope SCOPE | --global] [--director NAME]...
-                 [--no-policy-directors]
+                 [--no-policy-directors] [--steered-by WHO] [--lead NAME]
                  [--model M] [--sandbox MODE | --permissions PROFILE]
                  [--option KEY=VALUE]... [--options-file F]
                  [--no-window] [--dry-run]
@@ -491,7 +508,8 @@ hands turns one digest with `deliver`, which starts a turn. Mail that arrives wh
 turn runs, yours or the one a digest started, waits for that turn's end and goes in as
 one digest then. Mail sent with `--interrupt` goes into the running turn at once, by
 turns' `steer`, with `[interrupt]` on its frame line so the model knows why it came
-mid-turn; if the turn ended in between, it goes by `deliver` instead, once. Every
+mid-turn; if the turn ended in between, it goes by `deliver` instead, once. A sender the
+launch's `--steered-by` keeps out waits for the turn's end, unmarked. Every
 digest, steered or not, carries `by="comms"` and its senders' names; a headless launch's
 brief carries neither. Each digest is acked when the turn that took it ends with an
 answer, and handed again otherwise. A hand-in whose answer never came is waited on, not
@@ -567,7 +585,8 @@ roster form keeps the free-model choice and opens a window by default:
 
 ```text
 moxi comms opencode --name NAME [--scope SCOPE | --global] [--director NAME]...
-                    [--no-policy-directors] [--model M] [--agent A]
+                    [--no-policy-directors] [--steered-by WHO] [--lead NAME]
+                    [--model M] [--agent A]
                     [--options-file F] [--instructions-file F]
                     [--instruction-file F]... [--auto-approve]
                     [--resume SESSION | --fork SESSION] [--no-window] [--dry-run]
@@ -604,7 +623,8 @@ host posts it into the idle session and reports the turn that took it. The diges
 handled when that turn answers and handed again on an error, abort, refusal or loss.
 Mail that arrives while a turn runs waits for its end. The OpenCode host offers no
 steer, so `--interrupt` mail waits too; `moxi comms agents --seats` says `interrupt
-delivers at idle` on the name's row.
+delivers at idle` on the name's row. A launch keeps its `--steered-by`, or its row's
+`steered_by`, all the same, and its printout says `takes no message mid-turn`.
 
 **Your configuration.** The session loads your own OpenCode setup, as it does when you
 run OpenCode yourself: your OpenCode config and sign-in, your `~/.claude/CLAUDE.md`, and
@@ -895,6 +915,17 @@ on the hosted body, `adapters/acp.py`.
 - **Delivery and stops.** Plain mail goes through turns' `deliver` at turn boundaries.
   Interrupt mail goes through `steer` where the session offers it, and otherwise waits for
   the turn's end. The adapter is the stop handler where the session offers `stop-handler`.
+- **Who may steer.** `--steered-by anyone|director|nobody` and `--lead NAME` are comms'
+  own options, as on the other wrappers, and neither goes to the host (nor into
+  `ACP_WRAPPER_FLAGS`). Without `--lead`, a launch with `--steered-by` and no declared
+  director typed in an agent's shell is led by that agent, asked before anything starts.
+  Both reach the adapter, the session's environment and the Windows adapter's spec, and
+  the hosted body asks `directors.may_steer` before a steer, as for Codex. turns' ACP
+  host offers `steer` where the harness's ACP profile has `steer` or `steer_prompt` set;
+  for every other harness interrupt mail waits for the turn's end, and the plan's
+  `steered by` line ends `takes no message mid-turn`. The line reads the profile, never
+  the harness's own host's capabilities: Claude Code and Codex on ACP say what their ACP
+  profile says. `--resume` keeps what its own launch line names; comms stores no launch.
 - **Kinds and cache.** `claude`, `codex` and `opencode` bind as the kinds they have
   (`claude-shim`, `codex`, `opencode`), and every other harness as a kind of its own name.
   cache has no clock for `copilot`, `muse`, `antigravity` and `grok`, so they read
@@ -929,7 +960,8 @@ moxi comms terminal --harness grok --name helper --scope my-project -- grok --mo
 Everything after `--` is the tool's own command line, passed to the host untouched; a
 launch with nothing after `--` is refused as a usage error. The options are `--harness`,
 `--name`, `--scope` or `--global`, `--project`, `--director`, `--no-policy-directors`,
-`--cwd`, `--instructions-file` and `--dry-run`. `--resume`, `--mode`, `--keep-stricter`,
+`--steered-by`, `--lead`, `--cwd`, `--instructions-file` and `--dry-run`, all before the
+`--`: a word after it that looks like one of them is the tool's. `--resume`, `--mode`, `--keep-stricter`,
 `--needs-guards`, `--model`, `--effort`, `--add-dir`, `--off-posture` and `--agent-arg`
 aren't offered here: a model or a folder goes in the tool's own command line. The wrapper is
 `adapters/acp_wrapper.py`, with the terminal host as its host, and the adapter
@@ -947,6 +979,11 @@ aren't offered here: a model or a folder goes in the tool's own command line. Th
 - **No comms tools.** The host adds no MCP server, so the launch stamps no tools address
   or token, and layer one, when the launch keeps it, goes in its command-line form by
   `--instructions-file`.
+- **Who may steer.** `--steered-by` and `--lead` are taken, checked and printed as on
+  `moxi comms acp`, and stamped into the session's environment. The adapter puts one
+  message at a time in and none into a running turn, so a message sent with
+  `--interrupt` goes in as any other; the setting is kept and decides nothing here, and
+  the plan's line ends `takes no message mid-turn`.
 - **The terminal is yours.** Nothing of comms writes to it once the tool has opened. The
   adapter runs in a session of its own, logs to the launch's log, outlives a Ctrl-C typed
   in the window and ends with the host.

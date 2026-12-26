@@ -1,6 +1,7 @@
 // What each session's row says on turns' panel, worked out with no DOM so the Node tests
 // can read it: the group it goes in, the order inside a group, its name, its since-time,
 // its problems and its news, each row's cells in the panel's table and its problem line,
+// what a session's open requests (`asks`, the oldest first) add to its state and its news,
 // and the counts of the summary line under the page's title. Every word here is
 // true in each case the wire value it reads can mean. Every string goes into the page as
 // text, never as markup. A time is worded by ui's shared formatter in the shown zone and
@@ -10,6 +11,8 @@
 
 import type { Times } from "/m/ui/client.js";
 
+import { askWords } from "./ask-words.ts";
+import type { Interaction } from "./ask-words.ts";
 import type { Agent, Session } from "./feed.ts";
 import { displayName } from "./harness-names.ts";
 
@@ -243,17 +246,22 @@ export function sinceWords(session: Session, now: number, times: Times): string 
 
 /** The State cell. Working, idle or waiting: its mark (running, idle, the `yours`
  * diamond) and `working since 18:52`, `idle since 17:35` or `waiting since 18:52`, the
- * word alone without a since-time; a waiting row's words at 600. A problem row: the failed
- * mark and the state it has (`idle since 17:35`, `working`), or `not known` without
- * facts. */
-export function stateCell(session: Session, group: Group, now: number, times: Times): StateCell {
+ * word alone without a since-time; a waiting row's words at 600, its time the oldest open
+ * request's in `asks`, and none while no request is read. A problem row: the failed mark
+ * and the state it has (`idle since 17:35`, `working`), or `not known` without facts. */
+export function stateCell(session: Session, group: Group, now: number, times: Times,
+                          asks: readonly Interaction[] = []): StateCell {
   const when = sinceWords(session, now, times);
   const worded = (word: string): string => (when === null ? word : `${word} ${when}`);
   if (group === "problem") {
     const state = stateOf(session);
     return { mark: MARKS.problem, words: state === null ? STATE_NOT_KNOWN : worded(state), need: false };
   }
-  return { mark: MARKS[group], words: worded(group), need: group === "waiting" };
+  if (group === "waiting") {
+    const words = asks.length === 0 ? group : `${group} since ${times.near(asks[0].opened_at, { now, words: true })}`;
+    return { mark: MARKS.waiting, words, need: true };
+  }
+  return { mark: MARKS[group], words: worded(group), need: false };
 }
 
 // --- the news -------------------------------------------------------------------------------
@@ -293,10 +301,13 @@ export function newsOf(session: Session): string[] {
   return news;
 }
 
-/** The News cell: the news, then `read every 30 s` while only the session's watch is
- * down, joined with ` · `; null with none. */
-export function newsCell(session: Session): string | null {
-  const phrases = [...newsOf(session), ...(isWatchAlone(session) ? [READ_ON_TIMER] : [])];
+/** The News cell: the words for the open requests in `asks` (`asks: git push`), the
+ * news, then `read every 30 s` while only the session's watch is down, joined with ` · `;
+ * null with none. */
+export function newsCell(session: Session, asks: readonly Interaction[] = []): string | null {
+  const asked = askWords(asks);
+  const phrases = [...(asked === null ? [] : [asked]), ...newsOf(session),
+                   ...(isWatchAlone(session) ? [READ_ON_TIMER] : [])];
   return phrases.length > 0 ? phrases.join(DOT) : null;
 }
 
@@ -331,14 +342,14 @@ export interface RowCells {
   note: string | null;
 }
 
-/** The row's cells and problem line. */
+/** The row's cells and problem line; `asks` are the session's open requests. */
 export function rowCells(session: Session, group: Group, now: number, times: Times,
-                         launch: Launch | null = null): RowCells {
+                         launch: Launch | null = null, asks: readonly Interaction[] = []): RowCells {
   return {
     name: nameOf(session, now, times, launch),
     where: launch?.where || null,
-    state: stateCell(session, group, now, times),
-    news: newsCell(session),
+    state: stateCell(session, group, now, times, asks),
+    news: newsCell(session, asks),
     harness: harnessName(session.harness),
     note: problemLine(session),
   };

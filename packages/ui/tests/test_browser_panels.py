@@ -16,6 +16,7 @@ import re
 import fixture_kit
 import pytest
 from moxi import modules
+from moxi_ui.testing import LANDING_PATH
 from moxi_ui.testing.browser import press, settled
 from playwright.sync_api import expect
 
@@ -24,9 +25,9 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread")]
 
 @pytest.fixture(scope="module")
 def ui_shell_options(fixture_site):
-    """The shell without launcher, whose tool boxes would turn Home's desk on: these tests
-    look at the column of Home's rows; `desk_shell` has the desk."""
-    return {"site": [fixture_site], "leave_out": ["launcher"]}
+    """The shell without launcher's desk or rounds' right section. These tests look at
+    Home's column of rows and supply their own sections. `desk_shell` has the desk."""
+    return {"site": [fixture_site], "leave_out": ["launcher", "rounds"]}
 
 _COLUMN = 680
 _DESK = 1120
@@ -442,6 +443,13 @@ def test_other_routes_draw_no_panels_and_a_box_address_does(ui_page):
     _open(ui_page, 1440)
     _seed(ui_page, 0)
     expect(ui_page.locator("#moxi-shell")).to_have_attribute("data-panels", "")
+    ui_page.locator("#moxi-pages").get_by_role("link", name="Fixture", exact=True).click()
+    expect(ui_page.locator("moxi-fixture-page")).to_be_visible()
+    _expect_plain(ui_page)
+    assert ui_page.evaluate(_OPEN, "needs") is False
+    ui_page.locator("#moxi-pages").get_by_role("link", name="Home").click()
+    expect(ui_page.locator("moxi-ui-home")).to_be_visible()
+    expect(ui_page.locator("#moxi-shell")).to_have_attribute("data-panels", "")
     ui_page.locator("#moxi-pages").get_by_role("link", name="Modules").click()
     expect(ui_page.locator("moxi-ui-modules")).to_be_visible()
     _expect_plain(ui_page)
@@ -814,6 +822,46 @@ def _same_number(page, number: int) -> None:
         return
     expect(_home_needs(page)).to_have_text(f"{number} need you" if number > 1 else "1 needs you")
     expect(page.locator(".moxi-panel-count")).to_have_text(str(number))
+
+
+@pytest.mark.parametrize("path", [LANDING_PATH, "/m/fixture/"])
+def test_a_page_away_from_home_leaves_the_rounds_panel_server_idle(
+        path, ui_shells, fixture_site, ui_contexts):
+    if not modules.present("rounds"):
+        pytest.skip("Rounds is not installed")
+    leave_out = [entry.name for entry in modules.installed() if entry.name not in {"rounds", "ui"}]
+    shell = ui_shells(site=[fixture_site], leave_out=leave_out)
+    page = ui_contexts(shell).pages[0]
+    page.goto(path)
+    name = "moxi-fixture-page" if path == "/m/fixture/" else "moxi-ui-page"
+    expect(page.locator(f"#moxi-panel > {name}")).to_be_attached()
+    settled(page, wait_ms=_FIRST_HOME_MS)
+    expect(page.locator(".moxi-panel-host")).to_have_count(0)
+    assert shell.server("rounds") is None
+
+
+def test_home_removes_a_panel_block_and_places_it_once_again_on_return(feed_shell, ui_contexts):
+    page = ui_contexts(feed_shell).pages[0]
+    _kept(page, right=380, left_open=False, right_open=True)
+    _open(page, 1440)
+    page.evaluate(_SEND, 0)
+    side = page.locator("#moxi-side-right")
+    live = side.locator('[data-tile="fixture:live"] .moxi-tile-figure')
+    block = page.locator("moxi-fixture-feed")
+    expect(live).to_have_text("2")
+    expect(block).to_have_count(1)
+    pages = page.locator("#moxi-pages")
+    pages.get_by_role("link", name="Fixture", exact=True).click()
+    expect(page.locator("moxi-fixture-page")).to_be_visible()
+    expect(block).to_have_count(0)
+    page.evaluate("""() => { window.moxiFixtureFeed = {
+      tiles: [{key: "live", label: "Live", count: 5, words: "builds", opens: "live"}]
+    }; }""")
+    pages.get_by_role("link", name="Home", exact=True).click()
+    expect(live).to_have_text("5")
+    expect(block).to_have_count(1)
+    expect(side).to_have_attribute("data-pose", "docked")
+    _expect_side(page, "right", 380)
 
 
 def test_a_right_section_shows_its_tile_and_its_feed_in_time_order(feed_shell, ui_contexts):

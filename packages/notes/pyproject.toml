@@ -19,8 +19,11 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Topic :: Software Development :: Documentation",
 ]
-# turns calls the start line and the snapshot trigger; repo's committer takes the
-# snapshots, reached only through moxi_repo.api; secrets' sets judge what they commit.
+# turns calls the start line and the snapshot trigger, and its start count reads notes'
+# preview in the group `moxi.turns.start_previews`, which no released turns carries yet:
+# an older turns reads no preview, and the start line is the same beside it; repo's
+# committer takes the snapshots, reached only through moxi_repo.api; secrets' sets judge
+# what they commit.
 dependencies = ["moxi>=0.1.16,<0.2", "moxi-repo>=0.1.4,<0.2", "moxi-secrets>=0.1.2,<0.2",
                 "moxi-turns>=0.2.13,<0.3"]
 
@@ -56,6 +59,11 @@ notes = "moxi_notes.module"
 # The start line and the snapshot trigger, called by turns in a session's endpoint process.
 [project.entry-points."moxi.turns.listeners"]
 notes = "moxi_notes.listeners"
+
+# The start line a launch would get, for turns' start count, read before the launch and
+# changing nothing.
+[project.entry-points."moxi.turns.start_previews"]
+notes = "moxi_notes.listener:preview"
 
 # One pass of the snapshot spec: run by the timer, and detached with --settle by the
 # snapshot trigger. Never typed; `moxi notes snapshot` is the verb.

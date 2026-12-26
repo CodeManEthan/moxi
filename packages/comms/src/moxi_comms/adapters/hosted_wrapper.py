@@ -54,6 +54,21 @@ class HostedLaunch:
     INSTRUCTIONS_NAME: ClassVar[str] = "instructions.md"
     BRIEF_NAME: ClassVar[str] = "brief.md"
 
+    def __post_init__(self) -> None:
+        # The agent carries whether its session gets comms' start text, so its adapter
+        # knows it in every process, the Windows one its spec starts included.
+        self.agent.without_start_text = not self.gets_start_text
+
+    @property
+    def gets_start_text(self) -> bool:
+        """Whether the session gets comms' start text (`context.gets_start_text`), by
+        what this wrapper writes and its harness: the agent's, else the launch's kind."""
+        from ..context import gets_start_text
+
+        return gets_start_text(off=self.start_text_off,
+                               harness=getattr(self.agent, "harness", None) or self.KIND,
+                               writes_layer_one=self.writes_layer_one)
+
     @property
     def headless(self) -> bool:
         return self.exit_rule is not None

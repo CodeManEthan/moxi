@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import loadout_kit as kit
 import pytest
 from moxi_dev.testing import console_script, timed_slack, toml_string
 
-from moxi_loadout import doctor, install
+from moxi import config
+from moxi_loadout import doctor, harness, install, planner
 
 
 @pytest.fixture
@@ -64,12 +67,41 @@ def test_a_harness_with_items_not_ok_warns(lo):
     assert rows["harness codex"].fix == "moxi loadout install"
 
 
+def test_a_rule_that_holds_partly_is_a_line_with_what_mends_it(lo):
+    config.add_item("moxi", "harnesses", {"name": "opencode",
+                                          "skills": "~/.config/opencode/skills",
+                                          "agents": "~/.config/opencode/agents"}, by="test")
+    path = harness.home("opencode") / "opencode.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"permission": {"bash": {"mine": "deny"}, "b*": "allow"}}))
+    kit.manifest(lo, '[user]\npermissions = ["push"]\n[permissions.push]\n'
+                     'deny = [{ shell = ["git", "push"] }]\nharnesses = ["claude", "opencode"]\n')
+    assert install.install().code == 0
+    rows = by_name(doctor.rows())
+    row = rows["harness opencode"]
+    assert row.state == "warn" and row.detail.startswith("1 partly: permissions push, ")
+    assert "move yours above it" in row.detail and row.fix == "mend it as its reason says"
+    assert rows["harness claude"].detail == "every item is ok or off"
+
+
+def test_an_item_that_holds_partly_and_cannot_be_mended_is_no_fault_and_is_named(lo):
+    kit.manifest(lo, '[user]\nskills = ["review"]\n[global]\nmode = "managed"\n')
+    outcome = SimpleNamespace(global_lines=[], rows=[
+        planner.Row("user", "skill", "review", "claude", "ok"),
+        planner.Row("user", "agent", "lead", "claude", "partly", "one tool stays on"),
+        planner.Row("user", "global", "global", "claude", "partly", "one part is cut")])
+    [row] = doctor._harnesses(outcome)
+    assert (row.state, row.fix) == ("ok", None)
+    assert row.detail == "nothing to mend; 1 partly: agent lead, one tool stays on"
+    from moxi_loadout import manifest
+
+    assert doctor._global(manifest.load(lo), outcome).state == "ok"
+
+
 def test_a_modified_entry_warns_for_its_harness(lo):
     kit.manifest(lo, '[user]\nhooks = ["guard"]\n[hook.guard]\nevent = "PreToolUse"\n'
                      'matcher = "Bash"\ncommand = "true"\nharnesses = ["claude"]\n')
     assert install.install().code == 0
-    import json
-
     path = kit.claude().parent / "settings.json"
     data = json.loads(path.read_text())
     data["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 99

@@ -88,12 +88,14 @@ def launch_stamp() -> str:
     return f"{os.getpid()}@{started}"  # noqa: MX7 -- a process id
 
 
-def plan_head(agent, roster, say, *, record: str) -> None:
+def plan_head(agent, roster, say, *, record: str, steers=None) -> None:
     """The head of a wrapper's plan: the identity, roster, cwd, `record` (the
     harness's own line for the thread or session it keeps), and the agent's directors
     when it has any, each policy director marked (`session.directors_line`), or that it
-    opted out of them."""
-    from .session import directors_line
+    opted out of them. A launch that says who may steer the agent gets its line too
+    (`session.steering_line`), by what the session makes of a message mid-turn:
+    `steers()`, asked only then, answers it (True, False, or None where it can't say)."""
+    from .session import directors_line, steering_line
 
     say(f"identity   {agent.qualified}")
     say(f"  roster     {roster.source}")
@@ -103,6 +105,13 @@ def plan_head(agent, roster, say, *, record: str) -> None:
                           opted_out=not getattr(agent, "takes_policy_directors", True))
     if said:
         say(f"  directors  {said}")
+    steered_by = getattr(agent, "steered_by", None)
+    steering = steering_line(steered_by, agent.directors,
+                             getattr(agent, "policy_directors", ()),
+                             lead=getattr(agent, "lead", None),
+                             steers=steers() if steered_by and steers else None)
+    if steering:
+        say(f"  steered by {steering}")
 
 
 def plan_comms(comms_path, say) -> None:
@@ -223,6 +232,11 @@ class HarnessAdapter:
         """The part of `agent.directors` only the box's `[policy] directors` gave, read at
         render as `agent.directors` is."""
         return tuple(getattr(self.agent, "policy_directors", None) or ())
+
+    def _without_start_text(self) -> bool:
+        """Whether the session never got comms' start text, as its agent says
+        (`without_start_text`); an agent that says nothing got it."""
+        return bool(getattr(self.agent, "without_start_text", False))
 
     # ------------------------------------------------------------------ the claim
     def _make_holder(self) -> None:
@@ -810,7 +824,8 @@ class HarnessAdapter:
         high = max(int(mid) for mid in ids)
         try:
             text = render_digest(batch, None, self.agent.directors, clock=self.clock,
-                                 policy=self._policy_directors())
+                                 policy=self._policy_directors(),
+                                 without_start_text=self._without_start_text())
             self._digests[str(high)] = ids
             self._batches[str(high)] = batch
             report = invocation_of(batch[0]) if batch else None

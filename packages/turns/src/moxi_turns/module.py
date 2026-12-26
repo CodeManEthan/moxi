@@ -26,6 +26,11 @@ read-only.
 #: open, said by `Session.put_in` with no text.
 #: Interface 15 adds `START_TEXT_OFF_ENV`, the per-launch list of start-list entries whose
 #: text a session goes without, its reader `start_text_off`, and `start_plan`'s `off`.
+#: Interface 16 adds the start count: `start_parts`, which asks the packages' start
+#: previews (`PreviewRequest`, `StartPart`, `StartParts`), `start_cost`, which counts them
+#: (`StartCost`, `StartCostRow`), and `rounded_tokens`.
+#: Interface 17 adds `StartCost.own_files`, the instruction files of the person's own a
+#: tool reads at each start (`OwnFiles`, an `OwnFile` each), outside the count's total.
 INTERFACES = frozenset({
     2,
     3,
@@ -41,6 +46,8 @@ INTERFACES = frozenset({
     13,
     14,
     15,
+    16,
+    17,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"
@@ -157,6 +164,11 @@ PAGE = "moxi_turns.page:PAGE"
 #: `session-facts`, which draws nothing either, tells Home whether each session turns can
 #: read is working or idle, by session claim, for the rows that draw sessions.
 COMPONENTS = {
+    "asks": {"script": "asks.js", "title": "Live sessions",
+             "doc": "The sessions that wait on you, each with what it asks and since when, "
+                    "for Home",
+             "contract": 1, "place": "block", "home": True, "home_as": "row",
+             "about": "session", "order": 90},
     "page": {"script": "page.js", "title": "Live sessions", "contract": 1, "place": "page",
              "group": "daily", "order": 25, "band_unless": ["sessions"],
              "doc": "Every running session turns can reach: its turn, its agents and its "
@@ -197,6 +209,8 @@ STORES = {
     "reports": {"root": "state", "path": "reports.jsonl", "kind": "jsonl",
                 "retention": "30d", "rebuildable": False, "lazy": True},
     "guards-seen": {"root": "state", "path": "guards-seen.json", "kind": "file",
+                    "retention": "keep", "rebuildable": True, "lazy": True},
+    "start-sizes": {"root": "state", "path": "start-sizes.json", "kind": "file",
                     "retention": "keep", "rebuildable": True, "lazy": True},
     "codex-terminal-shells": {"root": "state", "path": "codex-terminal-shells.json",
                               "kind": "file", "retention": "keep", "rebuildable": False,

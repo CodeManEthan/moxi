@@ -6,7 +6,9 @@ process. It runs on the shared hosted body (`HostedAdapter`): it binds the comms
 with the daemon, listens on the session's claim socket, finds the session's turns
 endpoint, becomes its stop handler where offered, watches its turn events, delivers mail
 through turns (`deliver`, and `steer` for interrupt mail where offered), and settles
-each digest from the turn's outcome.
+each digest from the turn's outcome. Where the launch says who may steer the agent
+(`AcpAgent.steered_by`, `lead`), the hosted body asks the rule before a steer; turns' ACP
+host offers `steer` where the harness's profile takes one.
 
 Interactions (permission prompts and questions) are never answered through comms: answers
 belong to the Sessions page and turns' own policy. When an interaction opens, comms'
@@ -115,12 +117,20 @@ class AcpAgent:
     session_id: str | None = None
     #: The session this launch resumes, or None for a fresh session.
     resume: str | None = None
+    #: Whether the session never got comms' start text (`context.gets_start_text`): its
+    #: delivered mail then says which messages are information (`delivered.INFO_LINE`).
+    without_start_text: bool = False
     #: The launch's base environment, for harness-specific cache paths.
     base_env: dict = field(default_factory=dict)
+    #: Who may steer this agent (`directors.STEERED_BY`), None for a launch with no
+    #: setting, and the launch's lead, qualified (`session.lead_for`). The hosted body
+    #: asks the rule with both (`HostedAdapter.flush_interrupt`).
+    steered_by: str | None = None
+    lead: str | None = None
 
     def env(self, base=None) -> dict:
         """The launch environment with comms' variables scrubbed and this identity
-        stamped (`session.stamped_env`)."""
+        stamped (`session.stamped_env`), who may steer it and its lead beside it."""
         from .session import stamped_env
 
         source = os.environ if base is None else base
@@ -128,7 +138,8 @@ class AcpAgent:
         return stamped_env(source, name=self.name, scope=self.scope,
                            global_=self.scope == GLOBAL, project=project,
                            directors=self.directors,
-                           policy_directors=self.policy_directors)
+                           policy_directors=self.policy_directors,
+                           steered_by=self.steered_by, lead=self.lead)
 
     def env_map(self) -> dict:
         return dict(self.base_env or os.environ)
