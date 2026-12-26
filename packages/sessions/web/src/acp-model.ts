@@ -1,7 +1,8 @@
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type RecordLike = Record<string, unknown>;
 
-export type InteractionOption = { option: string; name: string; kind: string };
+/** `name` is the agent's own, null on the phone. */
+export type InteractionOption = { option: string; name: string | null; kind: string };
 export type Interaction = {
   interaction: string;
   session_id: string | null;
@@ -39,6 +40,9 @@ export type ChatItem = {
   status: string | null;
   input: string | null;
   content: string | null;
+  /** The call's content as the agent gave it, where `content` leaves some out; null where it
+   * doesn't, on the phone, and from a turns that doesn't send it. */
+  whole_content: string | null;
   locations: string[];
   plan: string | null;
   interaction: Interaction | null;
@@ -106,6 +110,45 @@ const jsonValue = (value: unknown): value is Json => {
   return row !== null && Object.values(row).every(jsonValue);
 };
 
+/** The paths of a `locations` list, null when it isn't one. A path the gateway took out is
+ * null there, and is left out. */
+function parseLocations(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  const paths: string[] = [];
+  for (const one of value) {
+    const path = object(one)?.path;
+    if (path === null) continue;
+    if (typeof path !== "string") return null;
+    paths.push(path);
+  }
+  return paths;
+}
+
+/** What a tool call does in plain words, by its ACP kind, as turns' `CALL_WORDS` has them. */
+const CALL_WORDS = new Map([
+  ["read", "Read"], ["edit", "Edit"], ["delete", "Delete"], ["move", "Move"],
+  ["search", "Search"], ["execute", "Run a command"], ["think", "Think"], ["fetch", "Fetch"],
+  ["switch_mode", "Switch mode"],
+]);
+export const callWords = (kind: string | null): string => CALL_WORDS.get(kind ?? "") ?? "Use a tool";
+
+const ANSWER_WORDS = new Map([
+  ["allow_once", "Allow once"], ["reject_once", "Reject once"], ["reject_always", "Reject always"],
+]);
+export type PhoneAnswer = { option: string; words: string };
+/** A permission's answers as the phone offers them: each by its kind's words alone, since the
+ * agent's name can hold the command. `left` is true when an option is not among them: one that
+ * allows for good, since what it would allow is hidden there, one of an unknown kind, or two
+ * or more that would read the same. */
+export function phoneAnswers(options: readonly InteractionOption[]): { answers: PhoneAnswer[]; left: boolean } {
+  const answers = options.flatMap(({ option, kind }) => {
+    const words = ANSWER_WORDS.get(kind);
+    const alone = options.filter((one) => one.kind === kind).length === 1;
+    return words !== undefined && alone ? [{ option, words }] : [];
+  });
+  return { answers, left: answers.length < options.length };
+}
+
 export function parseInteraction(value: unknown): Interaction | null {
   const row = object(value);
   const detail = object(row?.detail);
@@ -115,17 +158,12 @@ export function parseInteraction(value: unknown): Interaction | null {
   const options: InteractionOption[] = [];
   for (const value of row.options) {
     const option = object(value);
-    if (option === null || typeof option.option !== "string" || typeof option.name !== "string"
-        || typeof option.kind !== "string") return null;
+    if (option === null || typeof option.option !== "string"
+        || (option.name !== null && typeof option.name !== "string") || typeof option.kind !== "string") return null;
     options.push({ option: option.option, name: option.name, kind: option.kind });
   }
-  const locations: string[] = [];
-  if (!Array.isArray(detail.locations)) return null;
-  for (const value of detail.locations) {
-    const location = object(value);
-    if (location === null || typeof location.path !== "string") return null;
-    locations.push(location.path);
-  }
+  const locations = parseLocations(detail.locations);
+  if (locations === null) return null;
   return {
     interaction: row.interaction,
     session_id: string(row.session_id),
@@ -208,13 +246,8 @@ function parseChatItem(value: unknown): ChatItem | null {
   const row = object(value);
   if (row === null || typeof row.id !== "string" || number(row.cursor) === null
       || typeof row.kind !== "string" || number(row.at) === null) return null;
-  const locations: string[] = [];
-  if (!Array.isArray(row.locations)) return null;
-  for (const value of row.locations) {
-    const location = object(value);
-    if (location === null || typeof location.path !== "string") return null;
-    locations.push(location.path);
-  }
+  const locations = parseLocations(row.locations);
+  if (locations === null) return null;
   const interaction = row.interaction === null ? null : parseInteraction(row.interaction);
   if (row.interaction !== null && interaction === null) return null;
   return {
@@ -224,7 +257,7 @@ function parseChatItem(value: unknown): ChatItem | null {
     turn_id: string(row.turn_id), delivery: string(row.delivery), event: string(row.event),
     title: string(row.title), tool_kind: string(row.tool_kind),
     status: string(row.status), input: string(row.input), content: string(row.content),
-    locations, plan: string(row.plan), interaction, collapsed: typeof row.collapsed === "boolean" ? row.collapsed : null,
+    whole_content: string(row.whole_content), locations, plan: string(row.plan), interaction, collapsed: typeof row.collapsed === "boolean" ? row.collapsed : null,
   };
 }
 

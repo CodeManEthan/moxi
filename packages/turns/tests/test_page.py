@@ -434,24 +434,24 @@ def _marks(shape: dict, prefix: str = "") -> dict[str, str]:
     return found
 
 
-def test_the_phone_shapes_redact_tool_input_and_handle_paths():
+def test_the_phone_shapes_redact_whatever_holds_a_tools_input():
     exported = loopback().export(page.PAGE)
     routes = {route["path"]: route for route in exported["routes"]}
     interaction = _marks(routes["/api/interactions"]["returns"])
     assert interaction == {
         "interactions[].title": "scrub",
-        "interactions[].detail.title": "scrub",
-        "interactions[].detail.locations[].path": "path",
+        "interactions[].detail.title": "redact",
+        "interactions[].detail.locations[].path": "redact",
         "interactions[].detail.rawInput": "redact",
-        "interactions[].options[].name": "scrub",
+        "interactions[].options[].name": "redact",
         "interactions[].schema": "scrub",
     }
     chat = _marks(routes["/api/chat"]["returns"])
-    assert chat["items[].input"] == "redact"
-    assert chat["items[].locations[].path"] == "path"
-    assert chat["items[].interaction.detail.rawInput"] == "redact"
-    assert chat["items[].interaction.detail.locations[].path"] == "path"
-    for key in ("text", "reason", "title", "content", "plan"):
+    for key in ("input", "title", "whole_content", "locations[].path",
+                "interaction.detail.rawInput", "interaction.detail.title",
+                "interaction.detail.locations[].path", "interaction.options[].name"):
+        assert chat[f"items[].{key}"] == "redact"
+    for key in ("text", "reason", "content", "plan"):
         assert chat[f"items[].{key}"] == "scrub"
     topics = routes["/api/events"]["topics"]
     assert topics["interactions"]["items"] == routes["/api/interactions"]["returns"][
