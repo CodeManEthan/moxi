@@ -310,15 +310,19 @@ def test_an_entry_off_keeps_its_row_and_the_others_share_its_room_without_a_new_
     assert without.used_chars <= without.room_chars
 
 
-def test_a_launch_no_start_text_reaches_counts_no_start_list_text(launch, turns_env):
-    start_targets.ANSWERS["alpha"] = "a" * 200
-    _set_up(launch, turns_env, ("alpha",))
+def test_a_launch_no_start_text_reaches_counts_no_text(launch, turns_env):
+    start_targets.ANSWERS.update({"alpha": "a" * 200, "beta": "b" * 200})
+    _set_up(launch, turns_env, ("alpha", "beta"), previews=("alpha",))
     launch["previews"].append(Preview("tools", lambda request: [
-        startcost.StartPart(kind="tools", text="Read", later_text="Read: reads a file")]))
+        startcost.StartPart(kind="tools", text="Read", later_text="Read: reads a file"),
+        startcost.StartPart(kind="text", text="put in", route="launch")]))
     cost = startcost.start_cost(startcost.start_parts(_request("codex")), reached=False)
     rows = _rows(cost)
     assert cost.reached is False and cost.used_chars == 0
     assert rows["alpha", "text", "start-list"].chars == 0
+    assert rows["beta", "text", "start-list"].chars == 0    # its size isn't known
+    assert rows["tools", "text", "launch"].chars == 0
+    assert not cost.at_least
     assert rows["tools", "tools", "start-list"].chars == len("Read")
     assert cost.total_chars == len("Read") and cost.as_dict()["reached"] is False
 
