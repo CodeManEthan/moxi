@@ -6,9 +6,10 @@ the width, a solid style, and a colour equal to a probe in the same root painted
 listed theme token. Non-surfaces (lines inside one row, menu and popover choices, popover
 layout, charts and small marks) read no edge. Every table draws a line under its header row
 and under each body row but the last, and Overview's, Windows', Sessions' and Projects'
-tables are drawn in the kit's table look; Token kinds' rows are divided the same way; the
-Prices tab's unpriced line is edged on three sides beside its warning bar; and every
-section divider, notice band, range menu, box, input, select, button, chip and status line
+tables, and Prices', a session's and Compare's, are drawn in the kit's table look, with no
+old table or button left; Token kinds' rows are divided the same way; the Prices tab's
+unpriced line is a notice in its own box; a session's and Compare's parts are boxed
+sections; and every section divider, notice band, range menu, box, input, select, button, chip and status line
 keeps its edge. The sessions table's sticky header and the bill's sticky Model column are
 read again after the rows scroll down and the bill sideways, from a 1 px screenshot clip of
 the line."""
@@ -234,7 +235,8 @@ def assert_kit_table(table, *, label: str, rows: int = 1, ends: bool = True, sor
 def assert_tables(view, *, label: str) -> int:
     """`assert_table` on every table of the page's own in `view` and every one in the kit's
     look; how many there were."""
-    tables = view.locator("table.tbl, table.moxi-table")
+    expect(view.locator("table.tbl, .btn")).to_have_count(0)
+    tables = view.locator("table.moxi-table")
     count = tables.count()
     for at in range(count):
         assert_table(tables.nth(at), label=f"{label} table {at}")
@@ -273,7 +275,8 @@ def line_under(page, cell, token: str, *, label: str) -> None:
     """The 1 px line at the bottom of `cell` on screen, across its middle, reads `token`.
     A cell laid out on a half pixel draws its line on the pixel row below its last whole
     one, so the two rows that can hold it are read and one must be the line throughout."""
-    cell.scroll_into_view_if_needed()
+    # In the middle of the screen, so that both rows read stand inside it.
+    cell.evaluate("(el) => el.scrollIntoView({block: 'center', inline: 'nearest'})")
     page.evaluate("() => window.scrollTo(0, Math.round(window.scrollY))")
     page.evaluate(FRAMES)
     box = cell.bounding_box()
@@ -317,7 +320,7 @@ def test_overview_tables_kinds_rows_and_groups(page):
         assert_edges(view.locator(".ov-cost").first, all_round("border-strong"), label=f"cost {label}")
         assert_edges(opened, {"top": ("1px", "border")}, label=f"opened working {label}")
         assert_edges(opened.locator(".r").first, {}, label=f"opened line {label}")
-        assert_edges(view.locator("[data-group=looks] .btn").first, all_round("border-strong"),
+        assert_edges(view.locator("[data-group=looks] [data-act=price-it]").first, all_round("border-strong"),
                      label=f"price-it {label}")
         assert_edges(view.locator(".grps").first, {}, label=f"groups {label}")
         assert_edges(view.locator(".grps > .grp").first, {}, label=f"group {label}")
@@ -413,6 +416,7 @@ def test_sessions_table_keeps_its_header_line_while_the_rows_scroll(page):
     tab.locator("[data-filter=range] button.pick").click()
     expect(menu).to_have_count(0)
     head = table.locator("thead th").first
+    page.mouse.move(0, 0)  # Scrolling the header can bring the chosen row under the resting pointer.
     for theme, mode, name, width in views():
         show(page, theme, mode, width)
         label = f"sessions {name}@{width}"
@@ -480,13 +484,19 @@ def test_prices_tables_unpriced_line_and_the_bills_model_column(page):
     for theme, mode, name, width in views():
         show(page, theme, mode, width)
         label = f"prices {name}@{width}"
-        assert_table(rates, label=f"rates {label}", rows=3)
-        assert_table(tab.locator("[data-part=models] table[data-part=table]"), label=f"models {label}", rows=3)
-        assert_table(bill, label=f"bill {label}", rows=3)
+        assert_kit_table(rates, label=f"rates {label}", rows=3)
+        assert_kit_table(tab.locator("[data-part=models] table[data-part=table]"), label=f"models {label}", rows=3)
+        assert_kit_table(bill, label=f"bill {label}", rows=3)
         assert_tables(tab, label=label)
-        assert_edges(unpriced, {"top": ("1px", "border"), "right": ("1px", "border"), "bottom": ("1px", "border"),
-                                "left": ("3px", "warn")}, label=f"unpriced {label}")
-        assert_edges(unpriced.locator(".btn").first, all_round("border-strong"), label=f"add-price {label}")
+        for part in ("rates", "models"):
+            assert_edges(tab.locator(f"[data-part={part}] > .moxi-box").first, all_round("border-strong"),
+                         label=f"{part} box {label}")
+        assert_edges(bill.locator("xpath=../.."), all_round("border-strong"), label=f"bill box {label}")
+        assert_edges(unpriced, {}, label=f"unpriced {label}")
+        assert_edges(unpriced.locator("moxi-ui-notice .box"), all_round("border-strong"), label=f"unpriced notice {label}")
+        assert_edges(unpriced.locator("[data-act=add-price]").first, all_round("border-strong"),
+                     label=f"add-price {label}")
+        assert_edges(tab.locator("[data-part=range]"), all_round("border-strong"), label=f"range {label}")
         scroll = bill.locator("xpath=..")
         scroll_to(page, scroll)
         model = bill.locator("tbody tr").first.locator("td").first
@@ -495,7 +505,7 @@ def test_prices_tables_unpriced_line_and_the_bills_model_column(page):
             scroll_to(page, scroll, left=40)
             assert scroll.evaluate("(el) => el.scrollLeft") >= 30, label
             line_under(page, model, "border", label=f"bill model {label} scrolled")
-            line_under(page, bill.locator("thead th").first, "border", label=f"bill head {label} scrolled")
+            line_under(page, bill.locator("thead th").first, "border-strong", label=f"bill head {label} scrolled")
         else:
             assert width == 1280, f"{label}: the bill does not scroll sideways at a phone's width"
     tab.get_by_role("button", name="Details").click()
@@ -503,7 +513,7 @@ def test_prices_tables_unpriced_line_and_the_bills_model_column(page):
     expect(details.locator("tbody tr").first).to_be_visible()
     for theme, mode, name, width in views():
         show(page, theme, mode, width)
-        assert_table(details, label=f"details {name}@{width}", rows=3)
+        assert_kit_table(details, label=f"details {name}@{width}", rows=3)
     tab.get_by_role("button", name="Find a model").click()
     find_input = tab.locator("[data-part=find] .find input")
     expect(find_input).to_be_visible()
@@ -534,13 +544,19 @@ def test_a_sessions_table_and_compare(page):
     for theme, mode, name, width in views():
         show(page, theme, mode, width)
         label = f"session {name}@{width}"
-        assert_table(table, label=label, rows=3)
-        assert_table(agent_table, label=f"{label} agent", rows=2)
+        assert_kit_table(table, label=label, rows=3)
+        assert_kit_table(agent_table, label=f"{label} agent", rows=2)
+        assert_tables(tab, label=label)
         assert_edges(tab.locator("[data-act=compare-with]"), all_round("border-strong"), label=f"{label} btn")
-        assert_edges(tab.locator("hr.shr"), {"top": ("1px", "border")}, label=f"{label} shr")
-        assert_edges(tab.locator("[data-part=session-acts]"), {"top": ("1px", "border")}, label=f"{label} sfoot")
+        expect(tab.locator("hr")).to_have_count(0)
+        for part in ("requests", "went", "agents", "opened-agent"):
+            assert_edges(tab.locator(f"[data-part={part}] > .moxi-box"), all_round("border-strong"),
+                         label=f"{label} {part} box")
+        assert_edges(tab.locator("[data-part=session-acts]"), {}, label=f"{label} sfoot")
+        assert_edges(tab.locator("[data-part=session-acts] [data-act=table]"), all_round("border-strong"),
+                     label=f"{label} table act")
         assert_edges(more, {"top": ("1px", "border")}, label=f"{label} more")
-        assert_edges(agent, {"top": ("1px", "border")}, label=f"{label} agent det")
+        assert_edges(agent, {}, label=f"{label} agent det")
         assert_edges(agent.locator(".r").first, {}, label=f"{label} agent line")
         assert_edges(tab.locator("[data-part=went] svg").first, {}, label=f"{label} went svg")
         assert_edges(tab.locator("svg.ch.ses-ch").first, {}, label=f"{label} chart")
@@ -576,21 +592,22 @@ def test_a_sessions_table_and_compare(page):
         label = f"pick {name}@{width}"
         assert_edges(tab.locator("[data-part=ended]"), all_round("border"), label=f"{label} ended line")
         if cache:
-            assert_edges(tab.locator("[data-part=cache]"), all_round("warn"), label=f"{label} cold line")
+            assert_edges(tab.locator("[data-part=cache]"), all_round("border"), label=f"{label} cold line")
         assert_edges(pick, all_round("border-strong"), label=f"{label} popover")
         assert_edges(pick.locator("h3"), {}, label=f"{label} heading")
         assert_edges(pick.locator("ul"), {}, label=f"{label} list")
         assert_edges(pick.locator("li button").first, {}, label=f"{label} choice")
     panel = open_tab(page, f"compare/claude/{DEAREST}/claude/{SECOND}")
-    rows = view_of(panel).locator("[data-part=compare] [data-part=one-scale] table.cmpt")
+    cmp = view_of(panel).locator("[data-part=compare]")
+    rows = cmp.locator("[data-part=one-scale] table.moxi-table")
     expect(rows.locator("tbody tr").first).to_be_visible()
     for theme, mode, name, width in views():
         show(page, theme, mode, width)
         label = f"compare {name}@{width}"
-        assert_edges(rows.locator("thead th").first, {}, label=f"{label} head")
-        body = rows.locator("tbody tr")
-        for at in range(body.count()):
-            assert_edges(body.nth(at).locator("td, th").first, {"top": ("1px", "border")}, label=f"{label} row {at}")
+        assert_table(rows, label=label, rows=5)
+        assert_tables(cmp, label=label)
+        for box in ('[data-side=a] > .moxi-box', '[data-side=b] > .moxi-box', '[data-part=one-scale] > .moxi-box'):
+            assert_edges(cmp.locator(box), all_round("border-strong"), label=f"{label} {box}")
 
 
 def test_limits_cost_and_first_run_surfaces(ui_shells, ui_shell_options, ui_contexts):
