@@ -215,6 +215,12 @@ right side is showing a section and opens it there.
 [docs/panels.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/docs/panels.md)
 has the widths, what is kept, and the call.
 
+While a module announces a kind of pin, the left side is there with a Pinned section at
+its top: the pins in their order, `Pin` to find more, Alt+Up and Alt+Down or a drag to put
+them in another order, and `Remove`. Each pin's row is drawn by its kind's block, and the
+closed side's strip shows an item for each pin with its state and its count. The section
+hears the pins on the push stream, and the phone reads them and changes none.
+
 ## The row of a list
 
 `<moxi-ui-row>` is the two-line row a list page draws: a name, where it is and a fact at
@@ -411,6 +417,7 @@ const { ok, text } = await pin("work-session", id, name);
 to check the pin before trying again. A refusal gives its words in `text`. `pins` gives
 the function that ends the subscription. The shell keeps the pins in its state directory
 and sends them as the topic `ui.pins`. No shipped module announces a kind yet.
+Home's Pinned section shows the pins of every kind announced.
 [docs/panels.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/docs/panels.md) has the file, the routes and declaring a kind.
 
 ## The Markdown reader
@@ -613,7 +620,7 @@ The theme's sizes: `--moxi-font-size-xs` (12px, labels and chips), `--moxi-font-
 stroke of `currentColor`, as inline SVG: no font and no fetch. `/m/ui/client.js` defines it
 and exports the set's names as `ICON_NAMES`: home, session, round, project, service, hook,
 mail, cache, usage, time, settings, secret, find, add, open, elsewhere, copy, reset,
-problem, about, done, remove, start and hold. It also draws `chevron`, the arrow of a
+problem, about, done, remove, start, hold and pin. It also draws `chevron`, the arrow of a
 disclosure, pointing down: a part of a control, which whoever places it turns.
 
 ```html

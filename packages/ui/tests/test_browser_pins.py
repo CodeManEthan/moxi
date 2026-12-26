@@ -1,11 +1,15 @@
-"""`<moxi-ui-pin>` and the calls `pins`, `pin` and `unpin` in a browser.
+"""`<moxi-ui-pin>`, the calls `pins`, `pin` and `unpin`, and Home's Pinned section in a
+browser.
 
-A copy of the fixture module announces the kind `round` with a block of its own, and its
-page draws rows, each with the control: `rows/<n>` draws n rows (3 for `rows`), `plain`
-the rows with no control, `lane` rows of the kind `lane`, which no module announces,
-`own` those rows carrying `own`, and `long` rows with long names. A second copy announces
-no kind. Each shell leaves out every installed module but ui, so nothing beside ui
-changes Home's layout."""
+A copy of the fixture module announces the kinds `round` and `note`, each with a block of
+its own, and its page draws rows, each with the control: `rows/<n>` draws n rows (3 for
+`rows`), `plain` the rows with no control, `lane` rows of the kind `lane`, which no module
+announces, `own` those rows carrying `own`, and `long` rows with long names. Both blocks
+serve their things from one list in the page (`_ROUNDS_JS`): with `key` a block draws that
+pin's row and sends `moxi-pin-state`, with `find` it sends `moxi-pin-options`, and it
+counts its reads. A second copy announces no kind, and a third announces none and fills
+the left side with a section of its own. Each shell leaves out every installed module but
+ui, so nothing beside ui changes Home's layout."""
 
 from __future__ import annotations
 
@@ -27,21 +31,137 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread")]
 # A new server's first page reads every module's scripts: 25 to 28 s on a Windows machine.
 _FIRST_PAGE_MS = 60_000
 
-#: The fixture's block for the kind `round`, and its page's script in place of its own.
+#: The fixture's blocks for the kinds `round` and `note`, and its page's script in place of
+#: its own.
 _ROUNDS = """
 COMPONENTS["page"]["script"] = "pins-page.js"
 COMPONENTS["rounds"] = {"script": "rounds.js", "title": "Fixture rounds", "doc": "A round's pin row",
                         "contract": 1, "place": "block", "pin_kind": "round", "icon": "start",
                         "attributes": {"key": {"type": "string", "doc": "the round's key"},
                                        "find": {"type": "string", "doc": "the text to find rounds by"}}}
+COMPONENTS["notes"] = {"script": "rounds.js", "title": "Fixture notes", "doc": "A note's pin row",
+                       "contract": 1, "place": "block", "pin_kind": "note", "icon": "mail",
+                       "attributes": {"key": {"type": "string", "doc": "the note's key"},
+                                      "find": {"type": "string", "doc": "the text to find notes by"}}}
 """
 _PLAIN = """
 COMPONENTS["page"]["script"] = "pins-page.js"
 """
+#: No kind, and a section of the fixture's own on the left side.
+_LEFT = _PLAIN + """
+COMPONENTS["left"] = {"script": "left.js", "title": "Fixture left", "doc": "A left section",
+                      "contract": 1, "place": "block", "panel": "left", "icon": "time"}
+"""
 
-_ROUNDS_JS = """customElements.define("moxi-fixture-rounds", class extends HTMLElement {
-  connectedCallback() { this.textContent = this.getAttribute("key") ?? ""; }
+_LEFT_JS = """customElements.define("moxi-fixture-left", class extends HTMLElement {
+  connectedCallback() {
+    const root = this.shadowRoot ?? this.attachShadow({ mode: "open" });
+    const line = document.createElement("p");
+    line.append(document.createTextNode("Two left rows"));
+    root.replaceChildren(line);
+    this.dispatchEvent(new CustomEvent("moxi-panel-section", {bubbles: true, composed: true,
+                                                              detail: {count: 2, needs: 0}}));
+  }
 });
+"""
+
+#: Both kinds' blocks. Their things are one list in the page, `window.moxiFixtureThings`
+#: (`{round: [...], note: [...]}`, each `{key, label, mark, count, waits, words, harness}`),
+#: which a test may set before the page loads, or change and then send `moxi-fixture-things`
+#: on the window. All of a kind's rows share one read of it: `window.moxiFixtureReads`
+#: counts the reads, `window.moxiFixtureFinds` the answers to `find`, and
+#: `window.moxiFixtureClicks` the clicks that reach a row. `window.moxiFixtureErrors[kind]`,
+#: when set, is the line a `find` answers with.
+_ROUNDS_JS = """const LONG = "a-name-that-runs-on-and-on-without-a-break-".repeat(6);
+const MARKS = ["running", "done", "yours", "failed", "idle", "held"];
+const made = {
+  round: Array.from({length: 60}, (_, n) => ({key: `r${n + 1}`, label: `Round ${n + 1}`, mark: MARKS[n % MARKS.length],
+                                               words: "in review"})),
+  note: Array.from({length: 4}, (_, n) => ({key: `n${n + 1}`, label: `Note ${n + 1}`, words: "a note"})),
+};
+made.round.push({key: "long", label: `Round long ${LONG}`, mark: "running", words: "a long one"});
+window.moxiFixtureReads = 0;
+window.moxiFixtureFinds = 0;
+window.moxiFixtureClicks = 0;
+let reading = null;
+const live = new Set();
+function read() {
+  reading ??= Promise.resolve().then(() => {
+    window.moxiFixtureReads += 1;
+    return window.moxiFixtureThings ?? made;
+  });
+  return reading;
+}
+addEventListener("moxi-fixture-things", () => {
+  reading = null;
+  for (const thing of live) void thing.update();
+});
+const sheet = new CSSStyleSheet();
+sheet.replaceSync(`
+  :host { display: block; color: var(--moxi-text); font-size: 14px; line-height: 20px; }
+  .name { overflow-wrap: anywhere; }
+  .fact { display: block; color: var(--moxi-text-dim); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+  moxi-ui-mark { margin-right: 6px; }
+`);
+function define(tag, kind) {
+  customElements.define(tag, class extends HTMLElement {
+    static get observedAttributes() { return ["key", "find"]; }
+    connectedCallback() {
+      live.add(this);
+      this.addEventListener("click", () => { window.moxiFixtureClicks += 1; });
+      void this.update();
+    }
+    disconnectedCallback() { live.delete(this); }
+    attributeChangedCallback() { if (this.isConnected) void this.update(); }
+    send(type, detail) { this.dispatchEvent(new CustomEvent(type, {bubbles: true, composed: true, detail})); }
+    async update() {
+      const things = (await read())[kind] ?? [];
+      const root = this.shadowRoot ?? this.attachShadow({mode: "open"});
+      root.adoptedStyleSheets = [sheet];
+      const key = this.getAttribute("key");
+      if (key === null) {
+        if (this.getAttribute("find") === null) return;
+        window.moxiFixtureFinds += 1;
+        const error = (window.moxiFixtureErrors ?? {})[kind];
+        if (error) this.send("moxi-pin-options", {items: [], error});
+        else this.send("moxi-pin-options", {items: things.map((thing) => ({
+          key: thing.key, label: thing.label, words: thing.words ?? "", mark: thing.mark ?? "", harness: thing.harness ?? ""}))});
+        return;
+      }
+      const thing = things.find((item) => item.key === key);
+      if (thing === undefined) {
+        root.replaceChildren();
+        this.send("moxi-pin-state", {gone: true});
+        return;
+      }
+      const parts = [];
+      if (thing.mark) {
+        const mark = document.createElement("moxi-ui-mark");
+        mark.setAttribute("plain", "");
+        mark.setAttribute("state", thing.mark);
+        parts.push(mark);
+      }
+      const name = document.createElement("span");
+      name.className = "name";
+      name.append(document.createTextNode(thing.label));
+      parts.push(name);
+      if (thing.harness) {
+        const chip = document.createElement("moxi-ui-harness");
+        chip.setAttribute("name", thing.harness);
+        parts.push(document.createTextNode(" "), chip);
+      }
+      const fact = document.createElement("span");
+      fact.className = "fact";
+      fact.append(document.createTextNode(thing.words ?? ""));
+      parts.push(fact);
+      root.replaceChildren(...parts);
+      this.send("moxi-pin-state", {label: thing.label, mark: thing.mark ?? "", count: thing.count ?? 0,
+                                   waits: thing.waits === true, words: thing.words ?? ""});
+    }
+  });
+}
+define("moxi-fixture-rounds", "round");
+define("moxi-fixture-notes", "note");
 """
 
 #: The page: a list of rows, each a name and, but at `plain`, the control. A press on a
@@ -131,6 +251,7 @@ def _site(tmp_path_factory, name: str, announce: str):
         fh.write(announce)
     (target / "web" / "pins-page.js").write_text(_PAGE_JS, encoding="utf-8")
     (target / "web" / "rounds.js").write_text(_ROUNDS_JS, encoding="utf-8")
+    (target / "web" / "left.js").write_text(_LEFT_JS, encoding="utf-8")
     return site
 
 
@@ -153,6 +274,12 @@ def pins_shell(ui_shells, pins_site):
 def plain_shell(ui_shells, tmp_path_factory):
     """A shell over a fixture with the same page that announces no kind."""
     return ui_shells(site=[_site(tmp_path_factory, "plain-site", _PLAIN)], leave_out=_others())
+
+
+@pytest.fixture(scope="module")
+def left_shell(ui_shells, tmp_path_factory):
+    """A shell over a fixture that announces no kind and has a left section."""
+    return ui_shells(site=[_site(tmp_path_factory, "left-site", _LEFT)], leave_out=_others())
 
 
 @pytest.fixture
@@ -248,6 +375,14 @@ def test_a_page_without_the_control_asks_for_no_pins(pins_shell, plain_shell, ui
         page.goto("/m/ui/")
         expect(page.locator("moxi-ui-home")).to_be_attached()
         settled(page, wait_ms=_FIRST_PAGE_MS)
+        page.wait_for_timeout(500)
+        # Home joins `ui.pins` for its Pinned section where a kind is announced, and asks
+        # for nothing else of the pins; with none announced it asks for nothing.
+        home = list(seen)
+        joined = [line for line in home if "/m/ui/api/push?" in line and "ui.pins" in line]
+        assert bool(joined) == (shell is pins_shell), home
+        assert not [line for line in home if "api/pin" in line], home
+        del seen[:]
         _open(page, "plain")
         expect(page.locator('li[data-key="r3"]')).to_be_visible()
         page.wait_for_timeout(1000)
@@ -596,4 +731,592 @@ def test_long_names_are_never_cut(shell, desk, ui_clip_check, mode):
     _theme(desk, mode)
     expect(desk.get_by_role("button", name=re.compile(r"^Pin Round 1 a-name"))).to_be_attached()
     expect(desk.get_by_role("button", name=re.compile(r"^Unpin Round 2 a-name"))).to_be_attached()
+    ui_clip_check(desk)
+
+
+# --- Home's Pinned section -------------------------------------------------------------------
+
+#: The words the section says with no pin, for the fixture's two kinds.
+_NOTHING = "Nothing pinned yet. Pin a note or a round to keep it here."
+
+
+def _home(page, width: int = 1280, height: int = 900) -> None:
+    """Home, `width` px wide, with its rows in the page and the section's rows placed."""
+    page.set_viewport_size({"width": width, "height": height})
+    page.goto("/m/ui/")
+    expect(page.locator("moxi-ui-home")).to_be_attached()
+    settled(page, wait_ms=_FIRST_PAGE_MS)
+
+
+def _add(shell, *pins: tuple[str, str, str]) -> None:
+    session = shell.session()
+    for kind, key, label in pins:
+        status, _ = session.post("/m/ui/api/pin", {"act": "add", "kind": kind, "key": key, "label": label})
+        assert status == 200
+
+
+def _rounds(*numbers: int) -> list[tuple[str, str, str]]:
+    return [("round", f"r{n}", f"Round {n}") for n in numbers]
+
+
+def _section(page):
+    return page.locator("#moxi-side-left .moxi-pinned")
+
+
+def _order(page) -> list[str]:
+    """The keys of the rows drawn, in order, hidden ones too."""
+    return page.locator("#moxi-side-left .moxi-pinned-row").evaluate_all(
+        "(rows) => rows.map((row) => JSON.parse(row.dataset.pin)[1])")
+
+
+def _expect_order(page, keys: list[str]) -> None:
+    deadline = time.monotonic() + WAIT_MS / 1000
+    while _order(page) != keys and time.monotonic() < deadline:
+        page.wait_for_timeout(50)
+    assert _order(page) == keys
+
+
+def _row(page, key: str):
+    return page.locator("#moxi-side-left .moxi-pinned-row").filter(
+        has=page.locator(f'[key="{key}"]'))
+
+
+def _pin_button(page):
+    return page.get_by_role("button", name="Pin something", exact=True)
+
+
+def _finder(page):
+    return page.get_by_role("dialog", name="Pin something")
+
+
+def _field(page):
+    return page.get_by_role("combobox", name="Find something to pin")
+
+
+def _strip(page):
+    return page.locator("#moxi-side-left .moxi-strip")
+
+
+def _strip_names(page) -> list[str]:
+    return _strip(page).locator("button").evaluate_all("(items) => items.map((item) => item.getAttribute('aria-label'))")
+
+
+def _close_left(page) -> None:
+    press(page.locator('.moxi-panel-toggle[data-side="left"]'))
+    expect(page.locator("#moxi-side-left")).to_have_attribute("data-pose", "strip")
+
+
+def _yours(page) -> str:
+    return page.evaluate("""() => {
+      const probe = document.createElement("span");
+      probe.style.color = "var(--moxi-state-yours)";
+      document.body.append(probe);
+      const colour = getComputedStyle(probe).color;
+      probe.remove();
+      return colour;
+    }""")
+
+
+def _pins_file(shell):
+    return shell.state_dir("ui") / "pins" / "pins.json"
+
+
+def test_with_no_kind_the_left_side_is_as_before_and_asks_for_no_pins(left_shell, ui_contexts):
+    page = ui_contexts(left_shell).pages[0]
+    seen = _requests(page)
+    _home(page)
+    side = page.locator("#moxi-side-left")
+    expect(side).to_have_attribute("data-pose", "docked")
+    expect(side.locator("moxi-fixture-left")).to_be_attached()
+    page.wait_for_timeout(500)
+    expect(page.locator(".moxi-pinned")).to_have_count(0)
+    expect(page.get_by_role("heading", name=re.compile("^Pinned"))).to_have_count(0)
+    # The side's words are its section's heading; the section's rows are in its shadow root.
+    assert side.locator(".moxi-open").inner_text().split() == ["Fixture", "left"]
+    assert side.evaluate("(el) => el.textContent") == "2Fixture left"
+    _close_left(page)
+    assert _strip_names(page) == ["Fixture left, 2"]
+    assert side.locator(".moxi-strip").inner_text().split() == ["2"]
+    assert side.evaluate("(el) => el.textContent") == "2Fixture left"
+    _open(page, "rows")
+    expect(page.locator("moxi-ui-pin")).to_have_count(3)
+    expect(page.get_by_role("button", name=re.compile(r"^(Un)?[Pp]in "))).to_have_count(0)
+    page.wait_for_timeout(500)
+    assert not [line for line in seen if "ui.pins" in line or "api/pin" in line], seen
+    _open(page, "own")
+    expect(_button(page, "Pin Round 1")).to_be_attached()
+
+
+def test_with_no_pin_the_section_says_so_and_offers_pin(shell, desk):
+    _home(desk)
+    section = _section(desk)
+    expect(section.get_by_role("heading", name="Pinned", exact=True)).to_be_visible()
+    expect(section.get_by_text(_NOTHING, exact=True)).to_be_visible()
+    expect(_pin_button(desk)).to_be_visible()
+    expect(section.get_by_role("button", name="Show pins")).to_have_attribute("aria-expanded", "true")
+    expect(section.get_by_role("list", name="Pinned")).to_be_hidden()
+
+
+def test_pin_from_the_finder_with_the_keyboard_alone(shell, desk):
+    _home(desk)
+    _pin_button(desk).focus()
+    desk.keyboard.press("Enter")
+    expect(_finder(desk)).to_be_visible()
+    field = _field(desk)
+    expect(field).to_be_focused()
+    expect(field).to_have_attribute("aria-expanded", "true")
+    listbox = desk.get_by_role("listbox", name="Things to pin")
+    expect(field).to_have_attribute("aria-controls", listbox.get_attribute("id") or "")
+    expect(_finder(desk).get_by_role("group", name="Fixture rounds")).to_be_visible()
+    expect(_finder(desk).get_by_role("group", name="Fixture notes")).to_be_visible()
+    expect(_finder(desk).get_by_text("11 more. Type to narrow.", exact=True)).to_be_visible()
+    expect(_finder(desk).get_by_text("Enter pins, Esc closes.", exact=True)).to_be_visible()
+    # The kinds stand by module, then block: the fixture's notes, then its rounds.
+    first = desk.get_by_role("option", name=re.compile("^Note 1 "))
+    expect(first).to_have_attribute("aria-selected", "true")
+    expect(field).to_have_attribute("aria-activedescendant", first.get_attribute("id") or "")
+    desk.keyboard.type("NOTE 3")
+    expect(desk.get_by_role("option")).to_have_count(1)
+    expect(_finder(desk).get_by_role("group", name="Fixture rounds").get_by_text("Nothing found.")).to_be_visible()
+    desk.keyboard.press("Backspace")
+    expect(desk.get_by_role("option")).to_have_count(4)
+    expect(desk.get_by_role("option", name=re.compile("^Note 1"))).to_have_attribute("aria-selected", "true")
+    # Up from the first wraps to the last, and Down from the last to the first.
+    desk.keyboard.press("ArrowUp")
+    desk.keyboard.press("ArrowDown")
+    expect(desk.get_by_role("option", name=re.compile("^Note 1"))).to_have_attribute("aria-selected", "true")
+    desk.keyboard.press("ArrowUp")
+    picked = desk.get_by_role("option", name=re.compile("^Note 4"))
+    expect(picked).to_have_attribute("aria-selected", "true")
+    desk.keyboard.press("Enter")
+    expect(_finder(desk)).to_have_count(0)
+    expect(_pin_button(desk)).to_be_focused()
+    expect(_toasts(desk).filter(has_text="Pinned Note 4.")).to_have_count(1)
+    assert _kept(shell) == ["note:n4"]
+    _expect_order(desk, ["n4"])
+    expect(_row(desk, "n4").get_by_role("button", name="Unpin Note 4")).to_be_attached()
+    # One pinned already says so, and Enter on it pins nothing.
+    desk.keyboard.press("Enter")
+    desk.keyboard.type("note 4")
+    option = desk.get_by_role("option", name=re.compile("^Note 4"))
+    expect(option).to_have_attribute("aria-disabled", "true")
+    expect(option).to_contain_text("Pinned")
+    desk.keyboard.press("Enter")
+    expect(_finder(desk)).to_be_visible()
+    desk.keyboard.press("Escape")
+    expect(_finder(desk)).to_have_count(0)
+    expect(_pin_button(desk)).to_be_focused()
+    assert _kept(shell) == ["note:n4"]
+
+
+def test_the_finder_reads_only_when_opened_says_reading_and_shows_an_error(shell, desk):
+    desk.add_init_script("window.moxiFixtureErrors = {note: 'The notes are not there.'}")
+    _home(desk)
+    assert desk.evaluate("window.moxiFixtureFinds ?? 0") == 0
+    press(_pin_button(desk))
+    expect(_finder(desk).get_by_text("The notes are not there.", exact=True)).to_be_visible()
+    expect(desk.get_by_role("option").first).to_be_visible()
+    assert desk.evaluate("window.moxiFixtureFinds") == 2
+    desk.keyboard.type("round 60")
+    expect(desk.get_by_role("option")).to_have_count(1)
+    desk.wait_for_timeout(500)
+    assert desk.evaluate("window.moxiFixtureFinds") == 4, "find is set again once typing stops"
+    assert desk.locator("moxi-fixture-rounds[find]").get_attribute("find") == "round 60"
+    press(desk.get_by_role("option", name=re.compile("^Round 60 ")))
+    expect(_finder(desk)).to_have_count(0)
+    expect(desk.locator("moxi-fixture-rounds[find]")).to_have_count(0)
+    assert _kept(shell) == ["round:r60"]
+
+
+def test_order_by_keys_and_by_dragging_unpin_and_the_order_after_a_reload(shell, desk):
+    _add(shell, *_rounds(1, 2, 3), ("note", "n1", "Note 1"))
+    _home(desk)
+    _expect_order(desk, ["r1", "r2", "r3", "n1"])
+    row = _row(desk, "r3")
+    expect(row).to_have_attribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown")
+    remove = row.get_by_role("button", name="Unpin Round 3")
+    remove.focus()
+    desk.keyboard.press("Alt+ArrowUp")
+    _expect_order(desk, ["r1", "r3", "r2", "n1"])
+    expect(remove).to_be_focused()
+    expect(desk.locator(".moxi-pinned-live")).to_have_text("Round 3, 2 of 4")
+    assert _kept(shell) == ["round:r1", "round:r3", "round:r2", "note:n1"]
+    _row(desk, "r1").focus()
+    desk.keyboard.press("Alt+ArrowUp")
+    desk.wait_for_timeout(300)
+    _expect_order(desk, ["r1", "r3", "r2", "n1"])
+    _row(desk, "n1").focus()
+    desk.keyboard.press("Alt+ArrowDown")
+    desk.wait_for_timeout(300)
+    _expect_order(desk, ["r1", "r3", "r2", "n1"])
+
+    # A drag with the mouse: a line shows where it lands, Escape cancels it and leaves the
+    # side open, and the click after a drag does nothing.
+    def centre(key: str) -> tuple[float, float]:
+        box = _row(desk, key).bounding_box()
+        assert box is not None
+        return box["x"] + box["width"] / 3, box["y"] + box["height"] / 2
+
+    x, y = centre("n1")
+    top = _row(desk, "r1").bounding_box()
+    assert top is not None
+    desk.mouse.move(x, y)
+    desk.mouse.down()
+    desk.mouse.move(x, y - 3)
+    expect(desk.locator(".moxi-pinned-line")).to_be_hidden()
+    desk.mouse.move(x, top["y"] + 2, steps=6)
+    expect(desk.locator(".moxi-pinned-line")).to_be_visible()
+    desk.keyboard.press("Escape")
+    expect(desk.locator(".moxi-pinned-line")).to_be_hidden()
+    desk.mouse.up()
+    expect(desk.locator("#moxi-side-left")).to_have_attribute("data-pose", "docked")
+    desk.wait_for_timeout(300)
+    _expect_order(desk, ["r1", "r3", "r2", "n1"])
+    clicks = desk.evaluate("window.moxiFixtureClicks")
+    desk.mouse.move(x, y)
+    desk.mouse.down()
+    desk.mouse.move(x, top["y"] + 2, steps=8)
+    desk.mouse.up()
+    _expect_order(desk, ["n1", "r1", "r3", "r2"])
+    assert desk.evaluate("window.moxiFixtureClicks") == clicks, "the click after a drag does nothing"
+    assert _kept(shell) == ["note:n1", "round:r1", "round:r3", "round:r2"]
+    x, y = centre("r1")
+    last = _row(desk, "r2").bounding_box()
+    assert last is not None
+    desk.mouse.move(x, y)
+    desk.mouse.down()
+    desk.mouse.move(x, last["y"] + last["height"] - 2, steps=8)
+    desk.mouse.up()
+    _expect_order(desk, ["n1", "r3", "r2", "r1"])
+    assert _kept(shell) == ["note:n1", "round:r3", "round:r2", "round:r1"]
+    # Unpin: the focus goes to the next row's Remove, and at the end to the one before.
+    press(_row(desk, "r3").get_by_role("button", name="Unpin Round 3"))
+    _expect_order(desk, ["n1", "r2", "r1"])
+    expect(_row(desk, "r2").get_by_role("button", name="Unpin Round 2")).to_be_focused()
+    press(_row(desk, "r1").get_by_role("button", name="Unpin Round 1"))
+    _expect_order(desk, ["n1", "r2"])
+    expect(_row(desk, "r2").get_by_role("button", name="Unpin Round 2")).to_be_focused()
+    desk.reload()
+    settled(desk, wait_ms=_FIRST_PAGE_MS)
+    _expect_order(desk, ["n1", "r2"])
+    press(_row(desk, "n1").get_by_role("button", name="Unpin Note 1"))
+    press(_row(desk, "r2").get_by_role("button", name="Unpin Round 2"))
+    expect(_pin_button(desk)).to_be_focused()
+    expect(_section(desk).get_by_text(_NOTHING, exact=True)).to_be_visible()
+
+
+def test_a_fold_is_kept_in_this_browser(shell, desk):
+    _add(shell, *_rounds(1))
+    _home(desk)
+    fold = _section(desk).get_by_role("button", name="Show pins")
+    press(fold)
+    expect(fold).to_have_attribute("aria-expanded", "false")
+    expect(desk.locator("#moxi-pinned-body")).to_be_hidden()
+    expect(fold).to_have_attribute("aria-controls", "moxi-pinned-body")
+    desk.reload()
+    settled(desk, wait_ms=_FIRST_PAGE_MS)
+    expect(_section(desk).get_by_role("button", name="Show pins")).to_have_attribute("aria-expanded", "false")
+    press(_section(desk).get_by_role("button", name="Show pins"))
+    expect(_row(desk, "r1")).to_be_visible()
+
+
+def test_a_pin_made_on_home_shows_in_a_second_tab_and_a_second_context(shell, ui_contexts):
+    first = ui_contexts(shell)
+    one, two = first.pages[0], first.new_page()
+    other = ui_contexts(shell).pages[0]
+    for page in (one, two, other):
+        _home(page)
+        expect(_section(page).get_by_text(_NOTHING, exact=True)).to_be_visible()
+    press(_pin_button(one))
+    press(one.get_by_role("option", name=re.compile("^Round 2 ")))
+    for page in (two, other):
+        expect(_row(page, "r2")).to_be_visible()
+        expect(_row(page, "r2").get_by_role("button", name="Unpin Round 2")).to_be_attached()
+        expect(_section(page).get_by_text(_NOTHING, exact=True)).to_be_hidden()
+    press(_row(other, "r2").get_by_role("button", name="Unpin Round 2"))
+    for page in (one, two):
+        expect(_row(page, "r2")).to_have_count(0)
+    # A row that joins after the first value says New, and the first value's rows don't.
+    _add(shell, *_rounds(4))
+    expect(_row(one, "r4").get_by_text("New", exact=True)).to_be_visible()
+    one.reload()
+    settled(one, wait_ms=_FIRST_PAGE_MS)
+    expect(_row(one, "r4")).to_be_visible()
+    expect(_row(one, "r4").get_by_text("New", exact=True)).to_be_hidden()
+
+
+def test_the_strip_shows_each_pins_mark_count_and_name_and_a_press_lands_on_it(shell, desk):
+    desk.add_init_script("""window.moxiFixtureThings = {
+      round: [
+        {key: "r1", label: "Round 1", mark: "running", words: "in review"},
+        {key: "r2", label: "Round 2", mark: "yours", count: 2, waits: true, words: "2 questions waiting on you"},
+        {key: "r3", label: "Round 3", mark: "done", count: 5, words: "5 steps"},
+      ],
+      note: [{key: "n1", label: "Note 1"}]}""")
+    _add(shell, *_rounds(1, 2, 3), ("note", "n1", "Note 1"), ("round", "gone", "Round gone"))
+    _home(desk)
+    expect(_row(desk, "gone").get_by_text("not found", exact=True)).to_be_visible()
+    expect(_row(desk, "gone").get_by_text("Round gone", exact=True)).to_be_visible()
+    _close_left(desk)
+    assert _strip_names(desk) == [
+        "Pinned, 1", "Pinned round Round 1, in review", "Pinned round Round 2, 2 questions waiting on you",
+        "Pinned round Round 3, 5 steps", "Pinned note Note 1", "Pinned round Round gone"]
+    strip = _strip(desk)
+    yours = _yours(desk)
+    head = strip.get_by_role("button", name="Pinned, 1")
+    assert head.locator(".moxi-strip-count").evaluate("(el) => getComputedStyle(el).backgroundColor") == yours
+    two = strip.get_by_role("button", name="Pinned round Round 2, 2 questions waiting on you")
+    expect(two.locator(".moxi-strip-count")).to_have_text("2")
+    assert two.locator(".moxi-strip-count").evaluate("(el) => getComputedStyle(el).backgroundColor") == yours
+    three = strip.get_by_role("button", name="Pinned round Round 3, 5 steps")
+    expect(three.locator(".moxi-strip-count")).to_have_text("5")
+    assert three.locator(".moxi-strip-count").evaluate("(el) => getComputedStyle(el).backgroundColor") != yours
+    assert [mark.get_attribute("state") for mark in strip.locator("moxi-ui-mark[plain]").all()] == [
+        "running", "yours", "done"]
+    expect(two.locator('moxi-ui-icon[name="start"]')).to_be_attached()
+    expect(strip.get_by_role("button", name="Pinned note Note 1").locator('moxi-ui-icon[name="mail"]')).to_be_attached()
+    box = two.bounding_box()
+    mark = two.locator("moxi-ui-mark").bounding_box()
+    assert box is not None and mark is not None
+    assert 9 <= mark["width"] <= 11 and 9 <= mark["height"] <= 11, mark
+    assert mark["y"] + mark["height"] <= box["y"] + box["height"], "the mark sits at the glyph's foot"
+    # One tab stop, the arrows walking it.
+    assert strip.locator('button[tabindex="0"]').count() == 1
+    press(three)
+    expect(desk.locator("#moxi-side-left")).to_have_attribute("data-pose", "docked")
+    expect(_row(desk, "r3")).to_be_focused()
+    _close_left(desk)
+    press(head)
+    expect(desk.locator("#moxi-side-left")).to_have_attribute("data-pose", "docked")
+    expect(_section(desk).get_by_role("heading", name=re.compile("^Pinned"))).to_be_focused()
+
+
+def test_pins_that_do_not_fit_the_strip_end_in_one_item_and_a_waiting_pin_past_12_counts(shell, desk):
+    desk.add_init_script("""window.moxiFixtureThings = {round: Array.from({length: 20}, (_, n) => (
+      {key: `r${n + 1}`, label: `Round ${n + 1}`, count: n === 13 ? 3 : 0, waits: n === 13}))}""")
+    _add(shell, *_rounds(*range(1, 21)))
+    _home(desk, height=420)
+    rows = desk.locator("#moxi-side-left .moxi-pinned-row")
+    expect(rows).to_have_count(20)
+    expect(desk.locator("#moxi-side-left .moxi-pinned-row:visible")).to_have_count(12)
+    _close_left(desk)
+    frame = desk.evaluate("document.querySelector('.moxi-body').clientHeight")
+    room = (frame - 20 + 6) // 38
+    names = _strip_names(desk)
+    shown = room - 2
+    assert names[0] == "Pinned, 1"
+    assert names[1:-1] == [f"Pinned round Round {n}" for n in range(1, shown + 1)], names
+    assert names[-1] == f"{20 - shown} more pins"
+    more = _strip(desk).get_by_role("button", name=f"{20 - shown} more pins")
+    expect(more).to_have_text(f"+{20 - shown}")
+    strip = _strip(desk).bounding_box()
+    last = more.bounding_box()
+    assert strip is not None and last is not None
+    assert last["y"] + last["height"] <= strip["y"] + strip["height"], "every item fits the strip"
+    # A taller window has room for more.
+    desk.set_viewport_size({"width": 1280, "height": 700})
+    deadline = time.monotonic() + WAIT_MS / 1000
+    while len(_strip_names(desk)) == len(names) and time.monotonic() < deadline:
+        desk.wait_for_timeout(50)
+    taller = desk.evaluate("document.querySelector('.moxi-body').clientHeight")
+    assert len(_strip_names(desk)) == (taller - 20 + 6) // 38
+    press(_strip(desk).locator('button[data-item="ui:pins-more"]'))
+    expect(_section(desk).get_by_role("heading", name=re.compile("^Pinned"))).to_be_focused()
+    # A press on a pin past the twelfth shows every row and lands on it.
+    _close_left(desk)
+    desk.set_viewport_size({"width": 1280, "height": 1400})
+    item = _strip(desk).get_by_role("button", name="Pinned round Round 14", exact=True)
+    press(item)
+    expect(_row(desk, "r14")).to_be_visible()
+    expect(_row(desk, "r14")).to_be_focused()
+    expect(desk.get_by_role("button", name="Show 12", exact=True)).to_be_visible()
+
+
+def test_thirty_pins_show_12_rows_and_ask_for_what_one_does(shell, ui_contexts):
+    made, streams, reads = [], [], []
+    for count in (1, 30):
+        _add(shell, *_rounds(*range(1, count + 1)))
+        page = ui_contexts(shell).pages[0]
+        seen = _requests(page)
+        _home(page)
+        rows = page.locator("#moxi-side-left .moxi-pinned-row")
+        expect(rows).to_have_count(count)
+        expect(page.locator("#moxi-side-left .moxi-pinned-row .moxi-pinned-host:visible")).to_have_count(min(count, 12))
+        page.wait_for_timeout(1000)
+        # The push stream opens anew as Home's topics join, the section's among them; it
+        # ends on the same topics for 1 pin and 30, and any other request is the same.
+        pushed = [line for line in seen if "/m/ui/api/push?" in line]
+        assert 1 <= len(pushed) <= 3 and "ui.pins" in pushed[-1], pushed
+        streams.append(pushed[-1])
+        made.append(collections.Counter(line for line in seen if line not in pushed))
+        reads.append(page.evaluate("window.moxiFixtureReads"))
+        if count == 30:
+            expect(_section(page).locator(".moxi-pinned-count")).to_have_text("30")
+            more = page.get_by_role("button", name="Show all 30", exact=True)
+            press(more)
+            expect(page.locator("#moxi-side-left .moxi-pinned-row:visible")).to_have_count(30)
+            press(page.get_by_role("button", name="Show 12", exact=True))
+            expect(page.locator("#moxi-side-left .moxi-pinned-row:visible")).to_have_count(12)
+    assert made[0] == made[1], (made[0], made[1])
+    assert streams[0] == streams[1]
+    assert reads == [1, 1], "one read for all of a module's rows"
+    assert not [line for line in made[1] if "api/pin" in line], "nothing is read per pin"
+
+
+def test_escape_in_the_finder_over_the_page_closes_the_finder_alone(shell, desk):
+    _home(desk, width=900)
+    press(desk.locator('.moxi-panel-toggle[data-side="left"]'))
+    side = desk.locator("#moxi-side-left")
+    expect(side).to_have_attribute("data-pose", "over")
+    press(_pin_button(desk))
+    expect(_finder(desk)).to_be_visible()
+    press(_finder(desk).get_by_text("Enter pins, Esc closes."))
+    expect(side).to_have_attribute("data-pose", "over")
+    expect(_finder(desk)).to_be_visible()
+    _field(desk).focus()
+    desk.keyboard.press("Escape")
+    expect(_finder(desk)).to_have_count(0)
+    expect(side).to_have_attribute("data-pose", "over")
+    expect(_pin_button(desk)).to_be_focused()
+    desk.keyboard.press("Escape")
+    expect(side).to_have_attribute("data-pose", "strip")
+
+
+def test_a_kind_no_module_announces_is_not_drawn_nor_counted_and_stays_in_the_file(shell, desk):
+    _add(shell, ("lane", "l1", "Lane 1"))
+    _home(desk)
+    expect(_section(desk).get_by_text(_NOTHING, exact=True)).to_be_visible()
+    expect(_section(desk).locator(".moxi-pinned-count")).to_be_hidden()
+    press(_pin_button(desk))
+    press(desk.get_by_role("option", name=re.compile("^Round 1 ")))
+    _expect_order(desk, ["r1"])
+    expect(_section(desk).locator(".moxi-pinned-count")).to_have_text("1")
+    assert _kept(shell) == ["lane:l1", "round:r1"]
+    _close_left(desk)
+    assert _strip_names(desk) == ["Pinned", "Pinned round Round 1, in review"]
+
+
+def test_an_unreadable_file_says_so_and_a_pin_sets_it_aside(shell, desk):
+    _pins_file(shell).write_bytes(b"not the pins")
+    status, value = shell.session().get("/m/ui/api/pins")
+    assert status == 200 and value["state"] == "unreadable"
+    _home(desk)
+    expect(_section(desk).get_by_text(
+        "The pins file can't be read. Your next pin starts a new list and keeps the old file beside it.",
+        exact=True)).to_be_visible()
+    press(_pin_button(desk))
+    press(desk.get_by_role("option", name=re.compile("^Round 1 ")))
+    expect(_section(desk).get_by_text(
+        "The old pins file couldn't be read. It is kept beside the new one as pins.unreadable.json.",
+        exact=True)).to_be_visible()
+    _expect_order(desk, ["r1"])
+
+
+def test_the_control_and_the_section_agree_and_a_refused_move_leaves_the_row(shell, ui_contexts):
+    context = ui_contexts(shell)
+    home, rows = context.pages[0], context.new_page()
+    _home(home)
+    _open(rows, "rows")
+    press(_button(rows, "Pin Round 1"))
+    _expect_order(home, ["r1"])
+    press(_pin_button(home))
+    press(home.get_by_role("option", name=re.compile("^Round 2 ")))
+    expect(_button(rows, "Unpin Round 2")).to_be_attached()
+    press(_row(home, "r1").get_by_role("button", name="Unpin Round 1"))
+    expect(_button(rows, "Pin Round 1")).to_be_attached()
+    _add(shell, *_rounds(3))
+    _expect_order(home, ["r2", "r3"])
+    refused = "The pins file can't be read or written. Nothing was changed."
+    home.route("**/m/ui/api/pin", lambda route: route.fulfill(
+        status=422, content_type="application/json", body='{"refused": "%s"}' % refused))
+    _row(home, "r3").focus()
+    home.keyboard.press("Alt+ArrowUp")
+    expect(_toasts(home).filter(has_text=refused)).to_have_count(1)
+    _expect_order(home, ["r2", "r3"])
+    expect(_row(home, "r3")).to_be_focused()
+    home.unroute("**/m/ui/api/pin")
+
+
+def test_a_move_answered_late_does_not_put_back_an_older_list(shell, desk):
+    _add(shell, *_rounds(1, 2))
+    _home(desk)
+    _expect_order(desk, ["r1", "r2"])
+    held = []
+    desk.route("**/m/ui/api/pin", lambda route: held.append((route, route.fetch(timeout=5_000))))
+    _row(desk, "r2").focus()
+    desk.keyboard.press("Alt+ArrowUp")
+    deadline = time.monotonic() + WAIT_MS / 1000
+    while not held and time.monotonic() < deadline:
+        desk.wait_for_timeout(50)
+    route, answer = held[0]
+    assert [item["key"] for item in answer.json()["pins"]] == ["r2", "r1"]
+    _add(shell, *_rounds(3))
+    _expect_order(desk, ["r2", "r1", "r3"])
+    route.fulfill(response=answer)
+    desk.wait_for_timeout(500)
+    _expect_order(desk, ["r2", "r1", "r3"])
+    desk.unroute("**/m/ui/api/pin")
+
+
+def test_on_the_phone_home_has_no_sides_at_390_and_the_gateway_only_reads_pins(shell, desk, phone_gw,
+                                                                               ui_browser):
+    _add(shell, *_rounds(1))
+    _home(desk, width=390)
+    expect(desk.locator(".moxi-side")).to_have_count(0)
+    expect(desk.locator(".moxi-pinned")).to_have_count(0)
+    _open(desk, "rows", width=390)
+    press(_button(desk, "Unpin Round 1"))
+    expect(_button(desk, "Pin Round 1")).to_be_attached()
+
+    gateway, bridge = phone_gw
+    _add(gateway, *_rounds(1, 2))
+    browser = bridge.launch(ui_browser.browser_type)
+    try:
+        context = browser.new_context(**PhoneBridge.context_args(ui_browser.browser_type.name))
+        context.set_default_timeout(WAIT_MS)
+        watch_loads(context)
+        page = pair_page(context, gateway)
+        page.set_viewport_size({"width": 1280, "height": 900})
+        page.goto(f"{ORIGIN}/m/ui/")
+        expect(page.locator("moxi-ui-home")).to_be_attached()
+        settled(page, wait_ms=_FIRST_PAGE_MS)
+        expect(_section(page)).to_be_visible()
+        _expect_order(page, ["r1", "r2"])
+        expect(_row(page, "r1").locator("moxi-fixture-rounds")).to_be_visible()
+        expect(page.get_by_role("button", name="Pin something")).to_have_count(0)
+        expect(page.get_by_role("button", name=re.compile("^Unpin "))).to_have_count(0)
+        expect(page.locator(".moxi-pinned-row[aria-keyshortcuts]")).to_have_count(0)
+        _row(page, "r2").focus()
+        page.keyboard.press("Alt+ArrowUp")
+        box = _row(page, "r2").bounding_box()
+        assert box is not None
+        page.mouse.move(box["x"] + 20, box["y"] + box["height"] / 2)
+        page.mouse.down()
+        page.mouse.move(box["x"] + 20, box["y"] - 40, steps=8)
+        page.mouse.up()
+        page.wait_for_timeout(500)
+        _expect_order(page, ["r1", "r2"])
+        assert _kept(gateway) == ["round:r1", "round:r2"], "the phone changes no pin"
+    finally:
+        browser.close()
+        for kind, key in (("round", "r1"), ("round", "r2")):
+            gateway.session().post("/m/ui/api/pin", {"act": "remove", "kind": kind, "key": key})
+
+
+@pytest.mark.timeout(300, method="thread")
+@pytest.mark.parametrize("mode", ["light", "dark"])
+def test_long_names_on_the_left_side_are_never_cut_open_or_as_a_strip(shell, desk, ui_clip_check, mode):
+    _add(shell, ("round", "long", "Round long"), *_rounds(1), ("round", "gone", "Round gone " + "x" * 150))
+    _home(desk)
+    _theme(desk, mode)
+    expect(_row(desk, "long").locator("moxi-fixture-rounds")).to_be_visible()
+    name = _row(desk, "long").get_by_role("button", name=re.compile("^Unpin Round long a-name"))
+    expect(name).to_be_attached()
+    text = _row(desk, "long").locator(".moxi-pinned-main").bounding_box()
+    remove = name.bounding_box()
+    assert text is not None and remove is not None
+    assert text["x"] + text["width"] <= remove["x"], "Remove never lies over the name"
+    ui_clip_check(desk)
+    desk.set_viewport_size({"width": 1280, "height": 900})
+    _close_left(desk)
     ui_clip_check(desk)

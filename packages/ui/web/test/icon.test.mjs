@@ -29,6 +29,7 @@ const NAMES = [
   "remove",
   "start",
   "hold",
+  "pin",
 ];
 
 /** The geometry each shape may carry; a shape sets no colour, so it draws in currentColor. */
@@ -74,7 +75,7 @@ test("no two names draw the same glyph, but for open, which is the chevron's arr
 });
 
 test("a name it doesn't know draws nothing", () => {
-  for (const name of [null, "", "Home", "home ", "pin", "constructor", "__proto__", "toString", "hasOwnProperty"]) {
+  for (const name of [null, "", "Home", "home ", "pins", "constructor", "__proto__", "toString", "hasOwnProperty"]) {
     assert.equal(iconShapes(name), null, String(name));
   }
 });

@@ -1021,15 +1021,65 @@ _RENDER_FEED_JS = """customElements.define("moxi-fixture-feed", class extends HT
 });
 """
 
+#: A kind of pin, `round`, whose block draws each pin's row from the things below; a key
+#: it doesn't have reports `gone`.
+_RENDER_PINS = '''
+COMPONENTS["pins"] = {"script": "pins.js", "title": "Fixture rounds", "doc": "A pinned round",
+                      "contract": 1, "place": "block", "pin_kind": "round", "icon": "round",
+                      "attributes": {"key": {"type": "string", "doc": "the round's key"},
+                                     "find": {"type": "string", "doc": "the text to find rounds by"}}}
+'''
+_LONG_ROUND = "moxi/" + "a-round-name-that-runs-on-without-a-break-" * 3
+#: Five pins: a mark of each state colour and a running one, a count waiting on you, one
+#: long name, and one the block can't find.
+_RENDER_ROUNDS = [
+    {"key": "acp", "label": "moxi/acp", "mark": "yours", "count": 2, "waits": True,
+     "words": "2 questions waiting on you"},
+    {"key": "panels", "label": "moxi/ui-panels", "mark": "running", "words": "building"},
+    {"key": "rail", "label": "moxi/rail", "mark": "done", "words": "landed"},
+    {"key": "long", "label": _LONG_ROUND, "mark": "failed", "words": "sent back"},
+]
+_RENDER_PINS_JS = """const things = %s;
+customElements.define("moxi-fixture-pins", class extends HTMLElement {
+  connectedCallback() {
+    const key = this.getAttribute("key");
+    const root = this.shadowRoot ?? this.attachShadow({mode: "open"});
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(`:host { display: block; font-size: 14px; line-height: 20px; }
+      .name { overflow-wrap: anywhere; } moxi-ui-mark { margin-right: 6px; }
+      .fact { display: block; color: var(--moxi-text-dim); font-size: 13px; line-height: 18px; }`);
+    root.adoptedStyleSheets = [sheet];
+    const thing = things.find((item) => item.key === key);
+    const send = (detail) => this.dispatchEvent(new CustomEvent("moxi-pin-state", {bubbles: true, composed: true, detail}));
+    if (key === null) return;
+    if (thing === undefined) {
+      send({gone: true});
+      return;
+    }
+    const mark = document.createElement("moxi-ui-mark");
+    mark.setAttribute("plain", "");
+    mark.setAttribute("state", thing.mark);
+    const name = document.createElement("span");
+    name.className = "name";
+    name.append(document.createTextNode(thing.label));
+    const fact = document.createElement("span");
+    fact.className = "fact";
+    fact.append(document.createTextNode(thing.words));
+    root.replaceChildren(mark, name, fact);
+    send(thing);
+  }
+});
+"""
+
 
 @pytest.fixture(scope="module")
 def render_shell(ui_shells, tmp_path_factory):
-    """The desk's sections filled: the tools figures, three questions at needs 20, and a
-    right section with its tile and items."""
+    """The desk's sections filled: the tools figures, three questions at needs 20, a right
+    section with its tile and items, and five pins of the fixture's kind on the left."""
     site = fixture_kit.install(tmp_path_factory.mktemp("render-site"), main=True)
     target = site / "moxi_fixture"
     with (target / "module.py").open("a") as fh:
-        fh.write(DESK.split('COMPONENTS["broken"]')[0] + _RENDER_FEED)
+        fh.write(DESK.split('COMPONENTS["broken"]')[0] + _RENDER_FEED + _RENDER_PINS)
     rows = target / "web" / "rows.js"
     reports = {"row-two": _QUESTIONS, "tools": _FIGURES}
     rows.write_text(f"window.moxiFixtureRows = {json.dumps(reports)};\n" + rows.read_text())
@@ -1037,7 +1087,14 @@ def render_shell(ui_shells, tmp_path_factory):
         (target / "web" / f"{name}.js").write_text(
             f'import {{ defineRow }} from "./rows.js";\n\ndefineRow("{name}");\n')
     (target / "web" / "feed.js").write_text(_RENDER_FEED_JS)
-    return ui_shells(site=[site], leave_out=_others())
+    (target / "web" / "pins.js").write_text(_RENDER_PINS_JS % json.dumps(_RENDER_ROUNDS))
+    shell = ui_shells(site=[site], leave_out=_others())
+    session = shell.session()
+    for thing in [*_RENDER_ROUNDS, {"key": "gone", "label": "moxi/an-old-round"}]:
+        status, _ = session.post("/m/ui/api/pin", {"act": "add", "kind": "round", "key": thing["key"],
+                                                   "label": thing["label"]})
+        assert status == 200
+    return shell
 
 
 @pytest.mark.render
@@ -1050,4 +1107,6 @@ def test_home_at_the_desk_with_its_count_its_sections_and_the_right_side(render_
     expect(_home(page).get_by_role("button", name="3 need you")).to_be_visible()
     expect(page.locator('#moxi-side-right .moxi-tile[data-tile="ui:needs"] .moxi-tile-figure')).to_have_text("3")
     expect(page.locator("#moxi-side-right .moxi-tile")).to_have_count(2)
+    expect(page.locator("#moxi-side-left .moxi-pinned-row")).to_have_count(5)
+    expect(page.locator("#moxi-side-left .moxi-pinned-row").get_by_text("not found", exact=True)).to_be_visible()
     ui_render(page, module="ui")
