@@ -40,9 +40,9 @@ disabled by that step; a clean step with the unit still down keeps it.
 Skills and the `moxi.installs` listeners come after the `finally`
 (`_later_steps`), in that order, so a listener sees the run's units and placements.
 Skills are placed by `moxi.place` in this process, its `apply` in a held span; the
-module's skills are asked about only while it has no placement, and a placement refused
-or failed makes the step exit 1, as does a skill whose folder name is not a skill name
-(`moxi-<name>`), which is not placed while the module's others are. They
+module's first placements are made only when the install was given `--skills`, and a
+placement refused or failed makes the step exit 1, as does a skill whose folder name is
+not a skill name (`moxi-<name>`), which is not placed while the module's others are. They
 run unless the move refused (other than for an old directory that is a link to a
 relative path), a `--set` value was refused, `SETUP` failed, or steps 1 to 3 raised; a
 unit the plan refused, or a start the `finally` couldn't make, leaves them to run and the
@@ -526,8 +526,8 @@ class Settle:
     #: The move refused in a way that leaves the rest of the step to run (an old
     #: directory that is a link to a relative path): the step goes on, and exits 1.
     moved: bool = True
-    #: The install's answer ahead to the skills question (`--skills` True,
-    #: `--no-skills` False), or None to ask.
+    #: Whether the install was given `--skills` (True) or `--no-skills` (False); None for
+    #: neither, which places nothing new.
     skills: bool | None = None
     #: The module's settings the install was given (`--set`), each a key and its value as
     #: typed, in the order given.
@@ -548,7 +548,8 @@ class Settle:
     #: `moxi install <module>`.
     again: str | None = None
     #: Whether a replace moves a placed skill's occupant aside though it differs from
-    #: the module's (`--accept-diff`); without it a terminal is asked and none refuses.
+    #: the module's (`--accept-diff`); without it a person at a terminal is asked, and
+    #: with nobody there it is refused.
     accept_diff: bool = False
     #: The units alone (`--units-only`): the timers are decided by `_decide`, and no
     #: daemon restarts for a version change.
@@ -915,17 +916,16 @@ def _current_line(module: str) -> str:
 
 
 def _switches(step: Settle, changes) -> bool:
-    """Each switched timer `plan` will write or keep: a new one is asked about (off with
-    nobody at the keyboard), a changed one is set off, an unchanged one is left. The
-    switch is written first and its `units.json` entry second. Only a run that passes
-    the person test (`moxi.terminal.person()`) is asked; any other leaves it off.
+    """Each switched timer `plan` will write or keep: a new or changed one is set off,
+    whoever runs the install and with nothing asked, and an unchanged one is left. The
+    switch is written first and its `units.json` entry second.
 
     A switch key another daemon or timer of the module also uses is never written here:
     writing it would turn that unit on or off too. The key is left as the file has it.
     While it reads off, the timer's entry is written and the timer installed, off; while
     it reads on, no entry is written, so `apply` holds the timer and says how it gets
     installed. One line names the key either way."""
-    from . import config, terminal
+    from . import config
     from .units import _apply
     from .units import _state as recorded
 
@@ -943,28 +943,20 @@ def _switches(step: Settle, changes) -> bool:
             ok = _shared(step, change, others) and ok
             continue
         turn_on = f"moxi config set {module} {switch} true"
-        on = False
         if before is None:
-            # Asked only of the person (`moxi.terminal.person()`): an agent's tool can
-            # hold a terminal of its own, and a run outside one may still be an agent's.
-            on = terminal.person() and _ask(f"{change.unit}: {_describe(change)}. Turn it on? "
-                                     f"[y/N] ")
-            if on:
-                _mark_person(change, change.digest)
-            line = None if on else f"{change.unit} is off; turn it on with: {turn_on}"
+            line = f"{change.unit} is off; turn it on with: {turn_on}"
         else:
             line = (f"{change.unit} changed (its schedule or command), so it is off "
                     f"again: {turn_on}")
         try:
             with held():
-                config.set_value(module, switch, on, by="moxi install")
+                config.set_value(module, switch, value=False, by="moxi install")
                 recorded.record(module, change.name, change.digest)
         except config.ConfigError as exc:
             say(f"{change.unit}: its switch {switch} was not written: {exc}", err=True)
             ok = False
             continue
-        if line:
-            say(line)
+        say(line)
     return ok
 
 
@@ -1427,16 +1419,15 @@ def _skills(step: Settle) -> bool:
     folder of its own (`moxi.place.Item(..., dest=...)`) keeps it through this step and
     every later one, and only its `TEARDOWN` and the uninstall's placement step remove
     it. When the module has none of its own placements (none
-    placed, and none handed over unless seeded), `skills_wanted` asks first, naming only
-    the skills the plan would place, and a no places nothing. When it has some, there is
-    no question: the plan updates, adds and removes them as the package's `SKILLS` say now,
-    so a module that drops a skill, or `SKILLS` altogether, has it removed. One handed
-    to another owner is skipped while any other owner places it; once none does, the
-    skill is placed again with no question. A seeded hand-over (`moxi.place.adopt(...,
-    seeded=True)`) is the user's choice for that one skill and never stands in for a yes
-    here: it is skipped while it stands, and counts as none of the module's own, so with
-    only seeded hand-overs the question is asked for the rest; once it has lapsed, its
-    skill is named in the question like any other it would place. A name in
+    placed, and none handed over unless seeded), only `--skills` places them
+    (`skills_wanted`); nothing is asked. When it has some, the plan updates, adds and
+    removes them as the package's `SKILLS` say now, so a module that drops a skill, or
+    `SKILLS` altogether, has it removed. One handed to another owner is skipped while any other owner places it; once none does, the
+    skill is placed again. A seeded hand-over (`moxi.place.adopt(...,
+    seeded=True)`) is the user's choice for that one skill and never stands in for
+    `--skills` here: it is skipped while it stands, and counts as none of the module's
+    own, so with only seeded hand-overs the rest wait for the flag; once it has lapsed,
+    its skill waits like any other. A name in
     `skills.harnesses` whose harness row is skipped or missing still makes its items:
     the placer refuses each (cause `harness`) with a line and keeps what was placed
     there, so a broken row never removes skills and never fails the step (the doctor
@@ -1444,7 +1435,7 @@ def _skills(step: Settle) -> bool:
     held span. Returns False when the skills can't be read or a placement was refused
     for another cause or failed, or when a skill's folder name is not a skill name
     (`moxi.names.is_skill_name`): that skill alone is not placed, and its line says so."""
-    from . import place
+    from . import place, terminal
 
     module, found = step.module, step.found
     try:
@@ -1465,7 +1456,6 @@ def _skills(step: Settle) -> bool:
         skills = [name for name in skills if name not in misnamed]
         # Every name, with a row or not: see above.
         harnesses = list(dict.fromkeys(place._core_settings()["skills.harnesses"]))
-        usable = place.chosen()[0] or harnesses  # the question names only working rows
         items = [place.Item(source / name, harness, name)
                  for name in skills for harness in harnesses]
         planned = place.plan(module, items)
@@ -1489,17 +1479,16 @@ def _skills(step: Settle) -> bool:
         str(s.target) in held_now or str(s.target) in given
         or (s.cause == "harness" and (s.item.harness, s.item.kind, s.item.name) in labels)
         for s in steps)
-    # The question names only the skills it would place: not one whose every target is
-    # skipped as handed over (a standing seeded hand-over, when nothing is the module's).
-    wanted = [name for name in skills
-              if any(s.action != "skip" for s in steps[:len(items)] if s.item.name == name)]
-    if not own and (not wanted or not skills_wanted(step, wanted, usable)):
+    # Nothing would be placed where every target is skipped as handed over (a standing
+    # seeded hand-over, when nothing is the module's).
+    wanted = any(s.action != "skip" for s in steps[:len(items)])
+    if not own and (not wanted or not skills_wanted(step)):
         return not misnamed
+    # Asked only about moving a file of the person's aside, which `--replace` alone does.
+    person = step.replace and terminal.person()
     with held():
-        stdin = sys.stdin
-        terminal = stdin is not None and stdin.isatty()
         done = place.apply(steps, replace=step.replace, accept_diff=step.accept_diff,
-                           ask=_ask if terminal else None,
+                           ask=_ask if person else None,
                            say=lambda line: say(f"{module}: {line}"))
     return _skills_report(module, steps, done, replace=step.replace) and not misnamed
 
@@ -1580,32 +1569,14 @@ def _skills_report(module: str, steps, done, *, replace: bool) -> bool:
     return ok
 
 
-def skills_wanted(step: Settle, skills: list[str], harnesses: list[str]) -> bool:
-    """Whether to place the module's skills `skills` for `harnesses`, asked when the
-    ledger holds none of its placements. `--skills` or `--no-skills` answers ahead; at
-    a terminal the question is asked, default no; with nobody at the keyboard the answer
-    is no, and one line says how to place them later. The install never waits here."""
-    module = step.module
-    if step.skills is not None:
-        return step.skills
-    stdin = sys.stdin
-    on = False
-    if stdin is not None and stdin.isatty():
-        count = f"{len(skills)} skill" + ("" if len(skills) == 1 else "s")
-        on = _ask(f"{module} ships {count} ({', '.join(skills)}). Place them for "
-                  f"{_and(harnesses)}? [y/N] ")
-    if not on:
-        say(f"{module}: skills not placed; place them with: moxi install {module} "
-            f"--skills")
-    return on
-
-
-def _and(items: list[str]) -> str:
-    """`a`, `a and b`, `a, b and c`."""
-    items = list(items)
-    if len(items) <= 1:
-        return "".join(items)
-    return f"{', '.join(items[:-1])} and {items[-1]}"
+def skills_wanted(step: Settle) -> bool:
+    """Whether to place the module's skills when the ledger holds none of its placements:
+    only when the install was given `--skills`. Without either flag one line says how to
+    place them later."""
+    if step.skills is None:
+        say(f"{step.module}: skills not placed; place them with: moxi install "
+            f"{step.module} --skills")
+    return bool(step.skills)
 
 
 #: The entry-point group of the install listeners.

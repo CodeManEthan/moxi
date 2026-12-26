@@ -1,4 +1,4 @@
-"""`moxi install`: install a module and its required modules, set them up, offer extras.
+"""`moxi install`: install a module and its required modules, and set them up.
 
     moxi install <module> [--with EXTRA,...] [--without EXTRA,...] [--all | --none]
                           [--from SPEC]... [--third-party] [--replace [--accept-diff]]
@@ -39,7 +39,8 @@
    units, with every daemon the move stopped started again however the step ends; then
    its skills and every `moxi.installs` listener. Its install choices (`QUESTIONS`) are
    settled before its `SETUP`, whoever runs the install, and none is asked about.
-   `--skills` and `--no-skills` answer the skills question ahead for each module;
+   `--skills` places each module's skills; without it a module's first placements are
+   not made, and one that has some has them updated;
    `--skills-form` sets the core's `skills.form` before the first settle step.
    `--set` gives a setting of a module this install sets up, the module named when it
    names none: that module's settle step writes it after the move and before `SETUP`
@@ -50,11 +51,14 @@
    install stops before a value was written, it names the value, and the command it
    prints to go on gives it again (`Installer._go_on`), so that following it never sets a
    module up on a default in the value's place.
-4. Offer each optional extra of the module not yet installed, one by one.
+4. Choose the module's extras: those `--with` and `--all` name. None is asked about; each
+   other one not installed prints how to add it.
 5. Install the chosen extras by step 2's route, and set up each new module.
 6. Report.
 
-A module already present skips step 2 and has its settle step run again.
+A module already present skips step 2 and has its settle step run again, after that of
+each module it requires whose setup hasn't finished here, as an install that was cut off
+leaves them (`Installer._unfinished`).
 
 From the catalogue check on, the install holds the core lock (`moxi.paths.core_lock()`),
 so two installs never interleave; a second waits for the first. Each settle child works
@@ -657,12 +661,12 @@ def _parser(prog: str):
                                "up, and offer each of its optional extras.")
     parser.add_argument("module", help="the module, by its name (comms, cache, ...)")
     parser.add_argument("--with", dest="with_", action="append", default=[],
-                        metavar="EXTRA,...", help="answer yes for these extras")
+                        metavar="EXTRA,...", help="install these extras too")
     parser.add_argument("--without", action="append", default=[], metavar="EXTRA,...",
-                        help="answer no for these extras")
+                        help="leave these extras out of --all")
     every = parser.add_mutually_exclusive_group()
-    every.add_argument("--all", action="store_true", help="answer yes for every extra")
-    every.add_argument("--none", action="store_true", help="answer no for every extra")
+    every.add_argument("--all", action="store_true", help="install every extra")
+    every.add_argument("--none", action="store_true", help="install no extra (the default)")
     parser.add_argument("--from", dest="from_", action="append", default=[],
                         metavar="SPEC",
                         help="a Moxi distribution's requirement with a URL, as "
@@ -677,13 +681,13 @@ def _parser(prog: str):
                              "of the way of the module's own (to DATA/moxi/displaced/)")
     parser.add_argument("--accept-diff", action="store_true",
                         help="with --replace, move a placed skill's occupant aside though "
-                             "its contents differ from the module's, without asking; at "
-                             "a terminal you are asked, and without one it is refused")
+                             "its contents differ from the module's, without asking; "
+                             "at your own terminal you are asked, else it is refused")
     answer = parser.add_mutually_exclusive_group()
     answer.add_argument("--skills", dest="skills", action="store_true", default=None,
-                        help="place each module's skills without asking")
+                        help="place each module's skills")
     answer.add_argument("--no-skills", dest="skills", action="store_false",
-                        help="place no module's skills, without asking")
+                        help="place no module's skills (the default where none is placed)")
     parser.add_argument("--skills-form", choices=("auto", "link", "copy"),
                         help="set how skills are placed (the core's skills.form) "
                              "before setting the modules up")
@@ -886,7 +890,7 @@ class Installer:
                   f"running its setup again.")
             self._check_answers(present[module])
             after = before
-            self._setup([present[module]])
+            self._setup(self._unfinished(present[module]))
         else:
             speakers = speakers_of(module)
             if speakers:
@@ -913,7 +917,9 @@ class Installer:
             self._check_answers(found)
             new = _new(before, after)
             self.installed += [m["name"] for m in new]
-            self._setup(_setup_order(new, module))
+            # `found` is new, so it and the modules it requires are all in one order.
+            unfinished = [item for item in self._unfinished(found) if item not in new]
+            self._setup(_setup_order([*unfinished, *new], module))
 
         # step 4 ----------------------------------------------------------------------
         target = _by_name(after)[module]
@@ -921,7 +927,7 @@ class Installer:
             print(f"{module} is {target['state']}: {target['reason']}", file=sys.stderr)
             self._report(after)
             return 1
-        chosen = self._ask(target)
+        chosen = self._chosen(target)
 
         # step 5 ----------------------------------------------------------------------
         if chosen:
@@ -946,6 +952,25 @@ class Installer:
         # step 6 ----------------------------------------------------------------------
         self._report(after)
         return 1 if self.setup_failed or self._unset() else 0
+
+    def _unfinished(self, item: dict) -> list[dict]:
+        """Module `item`, after each installed module it requires whose setup hasn't
+        finished here (`moxi.modules.setup_ran`), in the order a new install takes them:
+        an install that was cut off left them so, their packages already in."""
+        from . import modules
+
+        required: dict[str, dict] = {}
+        names_left = list(item.get("requires", ()))
+        while names_left:
+            name = names_left.pop()
+            other = self.here.get(name)
+            if other is None or name in required or name == item["name"]:
+                continue
+            required[name] = other
+            names_left += other.get("requires", ())
+        behind = [other for other in required.values() if other.get("state") == "present"
+                  and not modules.setup_ran(other["name"])]
+        return _setup_order([*behind, item], item["name"])
 
     # --setup-only ------------------------------------------------------------------
     def _setup_only(self, module: str) -> int:
@@ -1137,7 +1162,7 @@ class Installer:
 
     def _others(self, name: str) -> list[Given]:
         """The values of modules not installed here that a run of `moxi install NAME` may
-        set up, since it asks about its extras: every one for the module this install
+        set up, once it is given its extras: every one for the module this install
         names, and for another all of them when it offers one of their modules."""
         absent = self._absent()
         offered = {normalize(offer["extra"])
@@ -1197,7 +1222,7 @@ class Installer:
         pending = self._pending(only)
         commands = []
         if only is not None:
-            # An extra answered yes ahead is still to come in this run.
+            # An extra asked for is still to come in this run.
             others = [value for value in self._others(only) if self.every is not True
                       and normalize(value.module) not in self.yes]
             pending += others
@@ -1323,9 +1348,10 @@ class Installer:
             raise InstallError(f"{item['name']} declares no extra "
                                f"{', '.join(unknown)} (its extras: {have})")
 
-    def _ask(self, target: dict) -> list[str]:
+    def _chosen(self, target: dict) -> list[str]:
+        """The extras of `target` to install: those the flags name. None is asked about;
+        each other prints how to add it later."""
         chosen = []
-        interactive = sys.stdin is not None and sys.stdin.isatty()
         for offer in target.get("optional", ()):
             extra = offer["extra"]
             if offer["installed"]:
@@ -1337,9 +1363,6 @@ class Installer:
                 answer = False
             elif self.every is not None:
                 answer = self.every
-            elif interactive:
-                answer = _prompt(f"{target['name']} [{extra}]: {offer['sentence']}\n"
-                                 f"Install {extra}? [y/N] ")
             else:
                 answer = False
             if answer:
@@ -1399,15 +1422,6 @@ def _core_lock():
                 stack.enter_context(files.lock(path))
             yield
     return held()
-
-
-def _prompt(question: str) -> bool:
-    try:
-        answer = input(question)
-    except EOFError:
-        print()
-        return False
-    return answer.strip().lower() in ("y", "yes")
 
 
 def _installer_dir() -> Path:

@@ -1021,39 +1021,33 @@ def test_only_a_setup_child_gets_the_store_upgrade_answer(monkeypatch):
     assert _settle._child_env(setup, base)["KEPT"] == "yes"
 
 
-# -- the timer switches ------------------------------------------------------------------------
-
-def test_a_new_switched_timer_is_off_with_nobody_at_the_keyboard(w, capsys, monkeypatch):
+@pytest.mark.parametrize("there", ["a person", "no terminal", "an agent's terminal"])
+def test_a_new_switched_timer_is_off_whoever_runs_the_install(w, capsys, monkeypatch, there):
     w.module(TIMERS=TIMER)
+    if there == "a person":
+        at_terminal(monkeypatch)
+    if there == "an agent's terminal":
+        an_agent_at_a_terminal(monkeypatch)
+    monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
     code, out = settle(w, capsys, monkeypatch)
     assert code == 0, out
     assert ("demo/snapshot is off; turn it on with: moxi config set demo "
             "snapshot.enabled true") in out
-    assert "false" in moxi.paths.Layout("demo").config_file().read_text()
+    assert value("snapshot.enabled") == (False, "file")
     assert _state.recorded("demo", "snapshot") is not None
     assert (w.root / "moxi-demo-snapshot.timer").exists()
     assert units.written("demo", "snapshot").person is False
 
 
-def test_a_new_switched_timer_is_asked_at_a_terminal(w, capsys, monkeypatch):
-    w.module(TIMERS=TIMER)
-    asked = at_terminal(monkeypatch, "y")
+def test_an_install_choice_that_is_a_timer_s_switch_is_settled_off(w, capsys, monkeypatch):
+    """The timer's switch is written off after the choice is settled, by the install too,
+    so it still reads as nobody's answer."""
+    qmodule(w, {"snapshot.enabled": "Take snapshots"}, TIMERS=TIMER)
     code, out = settle(w, capsys, monkeypatch)
     assert code == 0, out
-    assert asked == ["demo/snapshot: take a snapshot, every 5 minutes. Turn it on? [y/N] "]
-    assert "true" in (moxi.paths.Layout("demo").config_file().read_text())
-
-
-@pytest.mark.parametrize("answer, approved", [("y", True), ("n", False)])
-def test_full_install_marks_only_a_persons_yes_to_turn_it_on(
-        w, capsys, monkeypatch, answer, approved):
-    w.module(TIMERS=TIMER)
-    at_terminal(monkeypatch, answer)
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: True)
-    code, out = settle(w, capsys, monkeypatch)
-    record = units.written("demo", "snapshot")
-    assert code == 0, out
-    assert record is not None and record.person is approved
+    assert value("snapshot.enabled") == (False, "file")
+    assert entries() == {"snapshot.enabled": False}
+    assert _settle.unanswered("demo", moxi.modules.load("demo")) == ["snapshot.enabled"]
 
 
 def test_a_changed_timer_is_switched_off_again_and_an_unchanged_one_left(w, capsys,
@@ -1070,22 +1064,6 @@ def test_a_changed_timer_is_switched_off_again_and_an_unchanged_one_left(w, caps
     assert ("demo/snapshot changed (its schedule or command), so it is off again: moxi "
             "config set demo snapshot.enabled true") in out
     assert "false" in moxi.paths.Layout("demo").config_file().read_text()
-
-
-def test_the_full_install_asks_no_timer_question_of_an_agent_holding_a_terminal(
-        w, capsys, monkeypatch):
-    w.module(TIMERS=TIMER)
-    monkeypatch.setattr(sys, "stdin", Tty())
-    monkeypatch.setattr("moxi.terminal.agent", lambda *a, **k: "claude")
-    monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
-    code, out = settle(w, capsys, monkeypatch)
-    assert code == 0, out
-    assert value("snapshot.enabled") == (False, "file")
-    assert "demo/snapshot is off; turn it on with" in out
-    # The skills question still asks at any terminal, through `_ask`.
-    asked = at_terminal(monkeypatch, "n")
-    assert _settle.skills_wanted(_step(), ["moxi-comms-send"], ["claude"]) is False
-    assert len(asked) == 1
 
 
 # -- the units alone (`moxi install MODULE --units-only`) ---------------------------------------
@@ -2490,31 +2468,15 @@ def _step(skills=None):
     return _settle.Settle("comms", None, skills=skills)
 
 
-def test_the_skills_question_is_answered_ahead_by_a_flag(capsys, monkeypatch):
+def test_only_the_skills_flag_places_a_module_s_first_skills(capsys, monkeypatch):
+    at_terminal(monkeypatch)
     monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
-    monkeypatch.setattr(sys, "stdin", Tty())
-    assert _settle.skills_wanted(_step(skills=True), ["moxi-comms-send"], ["claude"]) is True
-    assert _settle.skills_wanted(_step(skills=False), ["moxi-comms-send"], ["claude"]) is False
+    assert _settle.skills_wanted(_step(skills=True)) is True
+    assert _settle.skills_wanted(_step(skills=False)) is False
     assert capsys.readouterr().out == ""
-
-
-def test_the_skills_question_at_a_terminal_and_with_nobody_there(capsys, monkeypatch):
-    asked = at_terminal(monkeypatch, "y", "")
-    skills = ["moxi-comms-send", "moxi-comms-read"]
-    assert _settle.skills_wanted(_step(), skills, ["claude", "codex"]) is True
-    assert _settle.skills_wanted(_step(), ["moxi-comms-send"],
-                                 ["claude", "codex", "pi"]) is False
-    assert asked == [
-        "comms ships 2 skills (moxi-comms-send, moxi-comms-read). Place them for claude "
-        "and codex? [y/N] ",
-        "comms ships 1 skill (moxi-comms-send). Place them for claude, codex and pi? "
-        "[y/N] "]
-    line = "comms: skills not placed; place them with: moxi install comms --skills"
-    assert capsys.readouterr().out.count(line) == 1
-    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
-    monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
-    assert _settle.skills_wanted(_step(), skills, ["claude"]) is False
-    assert line in capsys.readouterr().out
+    assert _settle.skills_wanted(_step()) is False
+    assert (capsys.readouterr().out
+            == "comms: skills not placed; place them with: moxi install comms --skills\n")
 
 
 # -- step 4: the skills, placed ------------------------------------------------------------------
@@ -2572,13 +2534,19 @@ def owned(w, owner="demo") -> dict:
     return ledger.get(owner, {})
 
 
-def test_skills_are_not_placed_with_nobody_at_the_keyboard(sk, capsys, monkeypatch):
+@pytest.mark.parametrize("there", ["a person", "nobody"])
+def test_skills_are_not_placed_without_the_flag(sk, capsys, monkeypatch, there):
+    """Nor at a second install, whoever runs it."""
     sk.skills("moxi-demo-send")
+    if there == "a person":
+        at_terminal(monkeypatch)
     monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
-    code, out = place_settle(sk, capsys)
-    assert code == 0, out
-    assert "demo: skills not placed; place them with: moxi install demo --skills" in out
-    assert not os.path.lexists(sk.claude("moxi-demo-send")) and sk.place.status("demo") == []
+    for _ in range(2):
+        code, out = place_settle(sk, capsys)
+        assert code == 0, out
+        assert "demo: skills not placed; place them with: moxi install demo --skills" in out
+        assert not os.path.lexists(sk.claude("moxi-demo-send"))
+        assert sk.place.status("demo") == []
 
 
 def test_skills_flag_places_each_skill_for_each_harness_as_links(sk, capsys):
@@ -2593,13 +2561,10 @@ def test_skills_flag_places_each_skill_for_each_harness_as_links(sk, capsys):
     assert len(sk.place.status("demo")) == 4
 
 
-def test_a_yes_at_the_terminal_places_them_and_a_rerun_asks_nothing(sk, capsys, monkeypatch):
+def test_the_flag_places_them_and_a_rerun_without_it_keeps_them(sk, capsys, monkeypatch):
     sk.skills("moxi-demo-send")
-    asked = at_terminal(monkeypatch, "y")
-    code, out = place_settle(sk, capsys)
+    code, out = place_settle(sk, capsys, skills=True)
     assert code == 0, out
-    assert asked == ["demo ships 1 skill (moxi-demo-send). Place them for claude and codex? "
-                     "[y/N] "]
     monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
     code, out = place_settle(sk, capsys, skills=False)
     assert code == 0, out
@@ -2626,15 +2591,6 @@ def test_an_upgrade_adds_and_removes_skills_as_the_package_says_without_asking(
     assert code == 0, out
     assert sk.place.status("demo") == []
     assert not os.path.lexists(sk.claude("moxi-demo-send"))
-
-
-def test_with_none_placed_an_upgrade_asks_again(sk, capsys, monkeypatch):
-    sk.skills("moxi-demo-send")
-    place_settle(sk, capsys)                             # nobody there: not placed
-    asked = at_terminal(monkeypatch, "n")
-    code, out = place_settle(sk, capsys)
-    assert code == 0 and len(asked) == 1
-    assert sk.place.status("demo") == []
 
 
 def test_a_skill_handed_over_is_skipped_and_counts_as_placed(sk, capsys, monkeypatch):
@@ -2691,15 +2647,12 @@ def seed(w, name, *harnesses):
     place.adopt("demo", "loadout", done, seeded=True, say=lambda line: None)
 
 
-def test_with_only_seeded_hand_overs_the_question_is_asked_for_the_rest(sk, capsys,
+def test_with_only_seeded_hand_overs_the_flag_places_the_rest(sk, capsys,
                                                                          monkeypatch):
     sk.skills("moxi-demo-send", "moxi-demo-read")
     seed(sk, "moxi-demo-send", "claude", "codex")
-    asked = at_terminal(monkeypatch, "y")
-    code, out = place_settle(sk, capsys)
+    code, out = place_settle(sk, capsys, skills=True)
     assert code == 0, out
-    assert asked == ["demo ships 1 skill (moxi-demo-read). Place them for claude and codex? "
-                     "[y/N] "]
     assert "demo: moxi-demo-send was handed to loadout; skipped" in out
     assert sorted((p.name, p.harness) for p in sk.place.status("demo")) == [
         ("moxi-demo-read", "claude"), ("moxi-demo-read", "codex")]
@@ -2708,8 +2661,7 @@ def test_with_only_seeded_hand_overs_the_question_is_asked_for_the_rest(sk, caps
 
 
 def test_with_only_seeded_hand_overs_nobody_there_places_nothing(sk, capsys, monkeypatch):
-    """As on a clean machine: nobody at the keyboard, nothing placed and the line; an
-    upgrade asks again, and the flags answer ahead."""
+    """As on a clean machine: without the flag nothing is placed, and the line says so."""
     sk.skills("moxi-demo-send", "moxi-demo-read")
     seed(sk, "moxi-demo-send", "claude", "codex")
     handed = owned(sk)["handed"]
@@ -2721,25 +2673,18 @@ def test_with_only_seeded_hand_overs_nobody_there_places_nothing(sk, capsys, mon
         assert sk.place.status("demo") == [] and owned(sk)["handed"] == handed
     code, out = place_settle(sk, capsys, skills=False)
     assert code == 0 and sk.place.status("demo") == []
-    asked = at_terminal(monkeypatch, "n")
-    code, out = place_settle(sk, capsys)
-    assert code == 0 and len(asked) == 1 and sk.place.status("demo") == []
-    monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
     code, out = place_settle(sk, capsys, skills=True)
     assert code == 0, out
     assert sorted(p.name for p in sk.place.status("demo")) == ["moxi-demo-read"] * 2
     assert owned(sk)["handed"] == handed
 
 
-def test_a_seeded_hand_over_for_one_harness_leaves_the_skill_in_the_question(
+def test_a_seeded_hand_over_for_one_harness_leaves_the_other_to_the_flag(
         sk, capsys, monkeypatch):
     sk.skills("moxi-demo-send")
     seed(sk, "moxi-demo-send", "claude")
-    asked = at_terminal(monkeypatch, "y")
-    code, out = place_settle(sk, capsys)
+    code, out = place_settle(sk, capsys, skills=True)
     assert code == 0, out
-    assert asked == ["demo ships 1 skill (moxi-demo-send). Place them for claude and codex? "
-                     "[y/N] "]
     assert [p.harness for p in sk.place.status("demo")] == ["codex"]
 
 
@@ -2769,10 +2714,10 @@ def test_an_unseeded_hand_over_beside_a_seeded_one_counts_as_placed(sk, capsys,
     assert "skills not placed" not in out and sk.place.status("demo") == []
 
 
-def test_a_lapsed_seeded_hand_over_is_named_and_counted_in_the_question(sk, capsys,
+def test_a_lapsed_seeded_hand_over_waits_for_the_flag(sk, capsys,
                                                                        monkeypatch):
-    """The taker removed it, so the hand-over has lapsed: the skill plans `add` and is
-    asked about, never placed as the module's own without a yes."""
+    """The taker removed it, so the hand-over has lapsed: the skill plans `add`,
+    and is placed as the module's own only with the flag."""
     sk.skills("moxi-demo-send")
     seed(sk, "moxi-demo-send", "claude", "codex")
     sk.place.remove("loadout", say=lambda line: None)
@@ -2781,11 +2726,8 @@ def test_a_lapsed_seeded_hand_over_is_named_and_counted_in_the_question(sk, caps
     assert code == 0, out
     assert "demo: skills not placed; place them with: moxi install demo --skills" in out
     assert not os.path.lexists(sk.claude("moxi-demo-send"))
-    asked = at_terminal(monkeypatch, "y")
-    code, out = place_settle(sk, capsys)
+    code, out = place_settle(sk, capsys, skills=True)
     assert code == 0, out
-    assert asked == ["demo ships 1 skill (moxi-demo-send). Place them for claude and codex? "
-                     "[y/N] "]
     assert [p.state for p in sk.place.status("demo")] == ["ok", "ok"]
     assert not owned(sk)["handed"]
 
@@ -2824,15 +2766,12 @@ def test_a_broken_harness_row_keeps_its_placements_and_says_why(sk, capsys, monk
                                                        "harness table"]
 
 
-def test_the_skills_question_names_only_harnesses_with_a_working_row(sk, capsys,
+def test_the_flag_places_for_the_harnesses_with_a_working_row(sk, capsys,
                                                                        monkeypatch):
     sk.skills("moxi-demo-send")
     config.set_value("moxi", "skills.harnesses", ["claude", "cluade", "codex"], by="test")
-    asked = at_terminal(monkeypatch, "y")
-    code, out = place_settle(sk, capsys)
+    code, out = place_settle(sk, capsys, skills=True)
     assert code == 0, out
-    assert asked == ["demo ships 1 skill (moxi-demo-send). Place them for claude and codex? "
-                     "[y/N] "]
     assert "moxi-demo-send for cluade not placed: harness cluade has no row" in out
 
 
@@ -2883,10 +2822,8 @@ def test_a_reinstall_keeps_placements_the_module_did_not_make_from_its_package(
     before = dict(owned(sk)["placed"])
 
     sk.skills("moxi-demo-send")
-    asked = at_terminal(monkeypatch, "y")
-    code, out = place_settle(sk, capsys)
+    code, out = place_settle(sk, capsys, skills=True)
     assert code == 0, out
-    assert len(asked) == 1                    # none of its own yet: asked
     assert {str(p.path) for p in place.status("demo")} == keep | {
         str(sk.claude("moxi-demo-send")), str(sk.codex("moxi-demo-send"))}
     monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
@@ -2953,8 +2890,12 @@ def test_at_a_terminal_a_different_occupant_is_asked_about_once(sk, capsys, monk
     mine.mkdir(parents=True)
     (mine / "SKILL.md").write_text("# mine\n")
     asked = []
-    monkeypatch.setattr(_settle.sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(sys, "stdin", Tty())
     monkeypatch.setattr("builtins.input", lambda q: asked.append(q) or "n")
+    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: False)
+    code, out = place_settle(sk, capsys, skills=True, replace=True)
+    assert code == 1 and asked == []           # an agent's terminal is nobody
+    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: True)
     code, out = place_settle(sk, capsys, skills=True, replace=True)
     assert code == 1 and len(asked) == 1
     assert asked[0].startswith(f"{mine} differs from what would be placed")
@@ -2998,10 +2939,8 @@ RULE = ("'b' is not a Moxi skill name: a skill Moxi ships is named moxi-<name>, 
 def test_a_skill_not_named_moxi_name_is_not_placed_and_the_step_exits_1(sk, capsys,
                                                                        monkeypatch):
     sk.skills("moxi-a", "b")
-    asked = at_terminal(monkeypatch, "y")
-    code, out = place_settle(sk, capsys)
+    code, out = place_settle(sk, capsys, skills=True)
     assert code == 1, out
-    assert asked == ["demo ships 1 skill (moxi-a). Place them for claude and codex? [y/N] "]
     assert out.count(f"demo: skill b not placed: {RULE}") == 1
     assert is_link(sk.claude("moxi-a")) and is_link(sk.codex("moxi-a"))
     assert not os.path.lexists(sk.claude("b")) and not os.path.lexists(sk.codex("b"))
@@ -3102,16 +3041,14 @@ def test_the_skills_step_keeps_a_dest_copy_and_still_removes_a_dropped_skill(
     assert list(ledger) == [str(copying.dest)] and ledger[str(copying.dest)]["dest"] is True
 
 
-def test_a_dest_placement_alone_asks_no_skills_question(copying, capsys, monkeypatch):
+def test_a_dest_placement_alone_places_no_skill_without_the_flag(copying, capsys, monkeypatch):
     """A module whose only placement is a `dest` one has none of the step's own, so a
-    skill it ships later is asked about as for a first install."""
+    skill it ships later waits for the flag as on a first install."""
     copying.module(SETUP="'moxi_demo.placer:run'")
     place_settle(copying, capsys)
     copying.skills("moxi-demo-send", SETUP="'moxi_demo.placer:run'")
-    asked = at_terminal(monkeypatch, "n")
     code, out = place_settle(copying, capsys)
     assert code == 0, out
-    assert len(asked) == 1
     assert [p.path for p in copying.place.status("demo")] == [copying.dest]
 
 

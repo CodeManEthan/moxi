@@ -837,20 +837,6 @@ def test_ctrl_c_during_the_moves_stop_lets_the_stop_and_rename_finish(box, job):
     assert box.events("setup") == []
 
 
-def test_ctrl_c_at_the_timer_switch_prompt_writes_neither_switch_nor_entry(box, job):
-    box.installed(DAEMONS=ONE)
-    box.module(DAEMONS=ONE, TIMERS=TIMER)
-    box.legacy()
-    j = job("demo", "later")
-    j.shows("Turn it on? [y/N]")
-    j.type(b"\x03")
-    ended_interrupted(j, box, [SERVICE])
-    file = moxi.paths._layout("demo").config_file()
-    assert not file.exists() or "snapshot" not in file.read_text()
-    assert _state.recorded("demo", "snapshot") is None
-    assert box.events("setup", "end") != []
-
-
 def test_a_setup_that_catches_the_interrupt_stops_when_it_returns(box, job):
     box.installed(DAEMONS=ONE)
     box.legacy()
