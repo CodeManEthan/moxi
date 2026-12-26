@@ -5,7 +5,8 @@
 - Old sessions, those from before memory was set up on the machine, have a switch.
   `moxi memory old-sessions disable` leaves them out from then on, whatever starts a read;
   new sessions are still read. A read of old sessions that is running stops, as a rule
-  within seconds, and what was read stays searchable, through a rebuild too.
+  within seconds, and what was read stays searchable, through a rebuild too: one that can't
+  read the index in use, or finds that a newer memory wrote it, stops and leaves it as it is.
   `moxi memory old-sessions enable` reads everything left out, in the background. The
   switch is config `ingest.old_sessions`, on by default. While it is off, new turns in a
   Codex fork of an old thread are missing, as are those of a fork whose first thread can't

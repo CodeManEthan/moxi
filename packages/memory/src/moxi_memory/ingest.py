@@ -28,6 +28,9 @@ Work someone asked for (`--walk --asked`, `--all`, `--rebuild`, `--relabel`) is 
    run it. A rebuild starts that in place of its closing walk.
 4. A `--waiting` child records nothing: when it finds the lock held it exits, and the
    request stays for the holder to start on its way out.
+5. A rebuild that stopped because the index in use can't be read now ("Old sessions left
+   out", below) puts its request back once it freed the lock, so a later child runs it, and
+   starts none for it itself.
 
 A run killed after its take is not run again, since its request was cleared at the take;
 a killed rebuild is recorded for the doctor by the next child's tidy.
@@ -227,6 +230,13 @@ generation it replaces holds of the rest: the stored row of each line it met and
 (`Ingest._keep_left_out`), and everything of each source it neither read to its end nor
 chose not to read, but for one that is gone and gave no old line (`Ingest.copy_unread`).
 
+Where such a rebuild can't read the generation in use, at its start or later on, it stops
+and leaves it in use (`old_sessions.IndexStays`), since a switch would lose what that one
+holds of old sessions. Only one that is damaged or holds no index is replaced all the same.
+One that can't be read now (it is locked or busy, or its file may not be opened) may still
+take rows, so the child walks once before it ends, and its request waits again. One a newer
+memory wrote takes none and no later try can read it, so its request is not put back.
+
 **The switch, thrown during a read.** A child that reads old sessions looks at the switch
 before each harness and each source, and after each batch (`Ingest.stop_if_off`). Once it
 is off the child stops: what it wrote stays, a rebuild's new generation is dropped and the
@@ -245,7 +255,8 @@ import os
 import re
 import sys
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
@@ -2427,6 +2438,35 @@ TRIGGERS = ("turn", "gone", "walk")
 WAITING = "waiting"
 
 
+@contextmanager
+def _stays_while_busy(not_before: float | None) -> Iterator[None]:
+    """Raise `old_sessions.IndexStays` for an SQLite error in the block that says another
+    connection holds a database, in a rebuild with old lines left out (`not_before`)."""
+    import sqlite3
+
+    try:
+        yield
+    except sqlite3.OperationalError as exc:
+        if not_before is None or not old_sessions.is_busy(exc):
+            raise
+        raise old_sessions.IndexStays(str(exc), is_newer=False) from exc
+
+
+def _open_replaced(env, not_before: float | None) -> index.Reader | None:
+    """The generation a rebuild replaces, open to read; None when there is none it can
+    read. With old lines left out (`not_before`) it raises `old_sessions.IndexStays` for
+    one that still holds what the rebuild is to keep."""
+    try:
+        return index.open_read(env)
+    except (index.IndexMissing, index.IndexUnreadable, OSError) as exc:
+        stays = None if not_before is None else old_sessions.why_it_stays(exc, env)
+        if stays is not None:
+            raise stays from exc
+        if isinstance(exc, OSError):
+            raise
+        return None
+
+
 def _rebuild(w, *, env, relabel: bool, config, launcher, not_before: float | None,
              is_on: Callable[[], bool]) -> Report:
     """Build a new generation from every source of every folder that answers, under the
@@ -2449,6 +2489,10 @@ def _rebuild(w, *, env, relabel: bool, config, launcher, not_before: float | Non
     A rebuild that reads old sessions stops when they are turned off meanwhile (`is_on`):
     it drops the new generation, the one in use stays, and its report says so.
 
+    A rebuild with old lines left out raises `old_sessions.IndexStays`, before it switches,
+    when it can't read the generation in use, unless that one is damaged or holds no index
+    (the module's "Old sessions left out").
+
     Its steps, in order: it reads every folder `corpus` lists; it tests the folders again
     and decides which answered (`Ingest.walk`); for each harness with a folder that
     didn't answer, it lists and reads that harness once more and decides again
@@ -2462,15 +2506,13 @@ def _rebuild(w, *, env, relabel: bool, config, launcher, not_before: float | Non
     the session table, as it keeps every row of a harness config `harnesses` leaves
     out."""
     with w.rebuilding() as started:
-        try:
-            old = index.open_read(env)
-        except (index.IndexMissing, index.IndexUnreadable):
-            old = None
-        versioned = (old is not None and index.stored_redact_version(old.conn)
-                     < rows.redact_version())
-        replaced = index.stored_redact_version(old.conn) if versioned else None
+        old = _open_replaced(env, not_before)
         stopped = False
         try:
+            with _stays_while_busy(not_before):
+                versioned = (old is not None and index.stored_redact_version(old.conn)
+                             < rows.redact_version())
+                replaced = index.stored_redact_version(old.conn) if versioned else None
             n, conn = w.new_generation()
             sc = state.connect(env)
             try:
@@ -2483,13 +2525,14 @@ def _rebuild(w, *, env, relabel: bool, config, launcher, not_before: float | Non
                                  started=started, not_before=not_before,
                                  versioned=versioned, is_on=is_on)
                     try:
-                        job.walk(full=True)
-                        job.walk_again()
-                        job.take_out_broken()
-                        kept = (len(job.copy_unread()) if versioned else
-                                job.kept_old() if job.keeps_old else job.copy_kept())
-                        waiting = job.rebuild_waiting()
-                        job.stop_if_off()
+                        with _stays_while_busy(not_before):
+                            job.walk(full=True)
+                            job.walk_again()
+                            job.take_out_broken()
+                            kept = (len(job.copy_unread()) if versioned else
+                                    job.kept_old() if job.keeps_old else job.copy_kept())
+                            waiting = job.rebuild_waiting()
+                            job.stop_if_off()
                     except SwitchedOff:
                         stopped = True
                 finally:
@@ -2577,6 +2620,25 @@ def _take(env) -> state.Request | None:
         sc.close()
 
 
+def _walk_instead(w, **given) -> None:
+    """After a rebuild that left the index in use as it is: remove what it built, and read
+    what changed into the one in use, under the held writer lock `w`. An index that takes
+    no rows now either is left to a later walk."""
+    try:
+        w.remove_old()
+        _do(w, "walk", None, None, **given)
+    except Exception as exc:  # noqa: BLE001 - why the rebuild stopped is what the child says
+        _log.warning("the walk in place of a rebuild stopped: %s", exc)
+
+
+def _ask_again(env, request: state.Request) -> None:
+    sc = state.connect(env)
+    try:
+        state.ask(sc, request.kind, request.asked)
+    finally:
+        sc.close()
+
+
 def _after(env, then, *, walk: bool) -> None:
     """After the writer lock is freed: start a child for the waiting request, or, when
     none waits and `walk`, one walk."""
@@ -2607,6 +2669,9 @@ def run(mode: str, harness: str | None = None, session_id: str | None = None, *,
     `then(args)` (by default `moxi_memory.start.spawn`): the waiting request's, or, with
     none waiting, one walk after a rebuild that finished and after a read or a rebuild
     that stopped because old sessions were turned off meanwhile.
+
+    Raises `old_sessions.IndexStays` when a rebuild with old sessions off left the index
+    in use as it is; the request waits again unless a newer memory wrote that index.
     """
     if then is None:
         from .start import spawn as then
@@ -2633,28 +2698,35 @@ def run(mode: str, harness: str | None = None, session_id: str | None = None, *,
             state.ask(sc, kind)
         finally:
             sc.close()
-    held = False
+    given_on = {"env": env, "config": config, "launcher": launcher,
+                "not_before": not_before, "is_on": is_on}
+    held, taken = False, None
     try:
         with index.writer(env) as w:
             held = True
             if kind is None and mode != WAITING:
-                report = _do(w, mode, harness, session_id, env=env, config=config,
-                             launcher=launcher, not_before=not_before, is_on=is_on)
+                report = _do(w, mode, harness, session_id, **given_on)
             else:
                 taken = _take(env)
-                report = (Report(mode, idle=True) if taken is None else
-                          _do(w, taken.kind, None, None, env=env, config=config,
-                              launcher=launcher, not_before=not_before, is_on=is_on))
+                try:
+                    report = (Report(mode, idle=True) if taken is None else
+                              _do(w, taken.kind, None, None, **given_on))
+                except old_sessions.IndexStays as exc:
+                    if not exc.is_newer:
+                        _walk_instead(w, **given_on)
+                    raise
     except index.WriterBusy:
         if held:
             raise
         return Report(mode, busy=True)
-    except BaseException:
+    except BaseException as exc:
         if held:
             try:
                 _after(env, then, walk=False)
             except Exception:  # noqa: BLE001 - the error that stopped the child is raised
                 pass
+            if isinstance(exc, old_sessions.IndexStays) and not exc.is_newer:
+                _ask_again(env, taken)      # last, so this child starts none for it
         raise
     _after(env, then, walk=report.switched_off or (
         report.mode in ("rebuild", "relabel") and not report.idle))
@@ -2708,8 +2780,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         report = run(mode, harness, session_id, asked=args.asked)
     except Exception as exc:  # noqa: BLE001 - a failed child leaves a record and exits
+        fix = (old_sessions.UPDATE_LINE if isinstance(exc, old_sessions.IndexStays)
+               and exc.is_newer else "moxi memory ingest")
         doctor.record(settings.MODULE, f"an ingest ({mode}) stopped: {exc}", key=RECORD,
-                      fix="moxi memory ingest")
+                      fix=fix)
         print(f"moxi-memory-ingest: {exc}", file=sys.stderr)
         return 1
     if not report.busy:

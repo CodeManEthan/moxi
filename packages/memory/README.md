@@ -65,7 +65,8 @@ import done; 1 no index, or
 one that can't be read, no session table to list from, or one that can't be read, an agent
 name that didn't come in time, an export or import refused, an export whose commit or push
 failed, an ingest or reindex while the index came from an export or before memory was set
-up, and old sessions turned on whose read couldn't be started; 2 bad arguments, a
+up, a reindex that would lose old sessions from an index it can't read (Old sessions, below),
+and old sessions turned on whose read couldn't be started; 2 bad arguments, a
 setting memory can't use, or a list asked for with no option where comms gives no name and
 the folder is in no project; 3 a snapshot cut refused.
 
@@ -354,6 +355,20 @@ of its session. A copy is as old as what it was copied from, so while old sessio
 index holds from before it, whether or not the transcript is still there. A newer session
 whose transcript is gone leaves, as in any rebuild. An import brings the sessions its export
 holds, old ones too.
+
+Such a rebuild never replaces an index that it can't read, since what that index holds of
+old sessions would be lost:
+
+- **Locked, busy or not yours to open.** `reindex` starts nothing, says why and exits 1. A
+  rebuild that is running already stops, reads what changed into the index in use where that
+  one still takes it, and is tried again after each later ingest.
+- **Written by a newer memory,** when you went back to an older one. `reindex` starts nothing
+  here either, and this memory reads no new session into that index. Update memory again
+  (`moxi install memory`). Or run `moxi memory old-sessions enable`, then `moxi memory
+  reindex`, which reads every transcript there is; a session whose transcript is gone leaves.
+- **Damaged, or no index at all.** There is nothing to keep, so the rebuild replaces it, and
+  `reindex` says that what memory held from before the date goes with it. `enable` reads again
+  what still has a file.
 
 ### Status
 
@@ -1231,7 +1246,8 @@ reindex`, a deleted session's rows stay searchable, though `moxi sessions read` 
 longer open it.
 
 - **With old sessions off, a rebuild drops no old session.** Everything the index holds from
-  before memory was set up stays, its transcript gone or not (Old sessions, above).
+  before memory was set up stays, its transcript gone or not, unless the index is damaged
+  (Old sessions, above).
 
 - **A folder that doesn't answer keeps its harness's sessions.** While one folder of a
   harness is offline, or keeps an error such as a file memory may not read, no rebuild

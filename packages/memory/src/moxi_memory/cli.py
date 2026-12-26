@@ -64,7 +64,9 @@ is a version rebuild (`moxi_memory.ingest`), and `reindex` says first what it ke
 what still leaves. `--relabel` derives each session's project label again where its
 folder still exists. With old sessions off, both first say from when on sessions are read
 and name `old-sessions enable`, and `reindex` says that what memory holds from before then
-stays. Where memory was never set up they start nothing, say so and exit 1.
+stays. Where the index can't be read now, or a newer memory wrote it, `reindex` then starts
+nothing, says why and exits 1; where it is damaged or holds no index, it says that what it
+held is lost, and starts. Where memory was never set up they start nothing, say so and exit 1.
 
 `old-sessions disable` turns config `ingest.old_sessions` off and `enable` turns it on
 (`moxi_memory.old_sessions`). `disable` prints from when on sessions are read and how many
@@ -459,6 +461,25 @@ def _left_out_before() -> float | None:
     return None if old_sessions.is_on(settings.read()) else moment
 
 
+def _is_index_lost() -> bool:
+    """Whether the index in use is damaged or holds no index, so a rebuild with old sessions
+    off can keep nothing of it. Raises `_CantRead` when that rebuild would leave the index
+    as it is (`old_sessions.IndexStays`)."""
+    from . import index, old_sessions
+
+    try:
+        index.open_read().close()
+    except index.IndexMissing as exc:
+        stays, is_lost = old_sessions.why_it_stays(exc), False
+    except (index.IndexUnreadable, OSError) as exc:
+        stays, is_lost = old_sessions.why_it_stays(exc), True
+    else:
+        return False
+    if stays is not None:
+        raise _CantRead(f"nothing was started. {stays}")
+    return is_lost
+
+
 def _say_off(before: float, out) -> None:
     from .old_sessions import ENABLE_LINE
 
@@ -488,18 +509,23 @@ def _ingest(args, out, prog: str) -> int:
 
 def _reindex(args, out, prog: str) -> int:
     from . import start
+    from .old_sessions import ENABLE_LINE
 
     if _say_imported(out):
         return codes.ERROR
     try:
         before = _left_out_before()
+        is_lost = before is not None and _is_index_lost()
     except _CantRead as exc:
         print(f"{prog} reindex: {exc}", file=sys.stderr)
         return codes.ERROR
     behind = _redact_behind()
     if before is not None:
         _say_off(before, out)
-        print(f"What memory holds from before {show(before)} stays."
+        print(("The index in use is damaged or holds no index, so what memory held from "
+               f"before {show(before)} goes with it. {ENABLE_LINE} reads again what still "
+               "has a file."
+               if is_lost else f"What memory holds from before {show(before)} stays.")
               + ("" if behind is not None else
                  " A newer session whose file is gone leaves."), file=out)
     if behind is not None:

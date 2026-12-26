@@ -39,8 +39,9 @@ call tries again.
 **With the switch off** the ingest child reads as ever but for this: a line written before
 the moment gives no row (`rows.Policy.not_before`; the text of `moxi_memory.rows` says how
 a copied line and one with no time are judged), and folders are listed from the moment on.
-What the index already holds stays, through a rebuild too. Turned off while a child reads old
-sessions (`watch`), it stops that child within a batch.
+What the index already holds stays, through a rebuild too: one that can't read the index in
+use stops and leaves it, unless the file is damaged or holds no index (`why_it_stays`).
+Turned off while a child reads old sessions (`watch`), it stops that child within a batch.
 
 **The index's mark.** `meta` key `LEFT_OUT_KEY` holds the moment of a generation from which
 a child left old lines out; a child with the switch off writes it before it reads anything
@@ -54,6 +55,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable, Mapping
+from enum import Enum
 from typing import NamedTuple
 
 from . import index, settings, state
@@ -67,6 +69,39 @@ BY = "moxi memory setup"
 #: The commands that turn the switch.
 ENABLE_LINE = "moxi memory old-sessions enable"
 DISABLE_LINE = "moxi memory old-sessions disable"
+#: The command that builds a new index.
+REINDEX_LINE = "moxi memory reindex"
+#: The command that updates memory.
+UPDATE_LINE = "moxi install memory"
+
+
+class IndexStays(Exception):
+    """A rebuild with old sessions off can't read the index in use (`why`), so it leaves it
+    as it is. With `is_newer` a newer memory wrote that index, and trying again gives the
+    same; without it, it only can't be read now."""
+
+    def __init__(self, why: str, *, is_newer: bool):
+        self.is_newer = is_newer
+        again = (f"Update memory: {UPDATE_LINE}. Or build" if is_newer else
+                 "A rebuild works once it can be read again. If it never can, build")
+        super().__init__(
+            f"{why}. With old sessions off, a rebuild would lose what this index holds of "
+            f"them, so it stays as it is. {again} it again from every transcript there is, "
+            f"which loses each session whose transcript is gone: {ENABLE_LINE}, then "
+            f"{REINDEX_LINE}")
+
+
+class _Fault(Enum):
+    """What is wrong with a generation in use that `index.open_read` couldn't read."""
+
+    #: There is none, or its file is gone.
+    GONE = "gone"
+    #: Its file is damaged or holds no index.
+    DAMAGED = "damaged"
+    #: A newer memory wrote it.
+    NEWER = "newer"
+    #: Anything else: it is locked or busy, or can't be opened to tell.
+    NOW = "now"
 
 
 class _Index(NamedTuple):
@@ -241,29 +276,54 @@ def _seen_in_index(env) -> _Index:
         return _Index(is_sign=True, had_begun=False)
 
 
+def why_it_stays(exc: Exception, env: Mapping[str, str] | None = None) -> IndexStays | None:
+    """Why a rebuild with old sessions off leaves the index in use, which
+    `index.open_read` just refused with `exc`; None when nothing it holds can be kept: it is
+    gone, damaged or holds no index."""
+    fault = _fault(env)
+    if fault in (_Fault.GONE, _Fault.DAMAGED):
+        return None
+    return IndexStays(str(exc), is_newer=fault is _Fault.NEWER)
+
+
+def is_busy(exc: Exception) -> bool:
+    """Whether an SQLite error says that another connection holds the database."""
+    import sqlite3
+
+    return getattr(exc, "sqlite_errorcode", 0) & 0xFF in (sqlite3.SQLITE_BUSY,
+                                                          sqlite3.SQLITE_LOCKED)
+
+
 def _holds_no_index(env) -> bool:
     """Whether the generation in use, which `index.open_read` couldn't read, is a damaged
     file or holds no index. False for one that is only locked or busy, that a newer memory
     wrote, or that can't be opened to tell."""
+    return _fault(env) is _Fault.DAMAGED
+
+
+def _fault(env) -> _Fault:
     import sqlite3
 
     from moxi import store
 
     n = index.current(env)
     if n is None:
-        return False
+        return _Fault.GONE
     try:
         conn = store.connect_read_only(index.db_path(n, env))
     except store.StoreError:
-        return False
+        return _Fault.GONE
     except sqlite3.DatabaseError as exc:
-        return _is_damage(exc)
+        return _Fault.DAMAGED if _is_damage(exc) else _Fault.NOW
     try:
-        return index.schema_version(conn) < 1 or conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'"
-        ).fetchone() is None
+        version = index.schema_version(conn)
+        if version > len(index.SCHEMA):
+            return _Fault.NEWER
+        has_meta = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                                "AND name = 'meta'").fetchone() is not None
+        return _Fault.NOW if version >= 1 and has_meta else _Fault.DAMAGED
     except sqlite3.DatabaseError as exc:
-        return _is_damage(exc)
+        return _Fault.DAMAGED if _is_damage(exc) else _Fault.NOW
     finally:
         conn.close()
 
@@ -282,6 +342,7 @@ def _asked(sc) -> bool:
             or state.read_unfinished(sc) is not None)
 
 
-__all__ = ["BY", "DISABLE_LINE", "ENABLE_LINE", "KEY", "LEFT_OUT_KEY", "count_kept",
-           "has_begun", "is_marked", "is_on", "mark", "read_moment", "settle",
-           "settle_errors", "take_in_again", "watch"]
+__all__ = ["BY", "DISABLE_LINE", "ENABLE_LINE", "KEY", "LEFT_OUT_KEY", "REINDEX_LINE",
+           "UPDATE_LINE", "IndexStays", "count_kept", "has_begun", "is_busy", "is_marked",
+           "is_on", "mark", "read_moment", "settle", "settle_errors", "take_in_again",
+           "watch", "why_it_stays"]

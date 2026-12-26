@@ -11,6 +11,7 @@ import json
 import os
 import re
 import sqlite3
+import textwrap
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +22,7 @@ from moxi.config import ConfigError
 from moxi_sessions import api
 
 from moxi_memory import api as memory_api
+from moxi_memory import doctor as memory_doctor
 from moxi_memory import (cli, clock, importer, index, ingest, links, old_sessions, recalls,
                          roots, rows, settings, setup, start, state, table)
 
@@ -870,6 +872,277 @@ def test_a_rebuild_keeps_what_was_read_of_old_sessions(harness, rebuild, moment_
     assert held_words(*words) == words
 
 
+# -- a rebuild that can't read the index in use ---------------------------------------------
+
+@contextlib.contextmanager
+def damaged_now():
+    index.db_path(index.current()).write_bytes(b"no index at all" * 400)
+    yield
+
+
+@contextlib.contextmanager
+def held_by_another():
+    """The generation's lock, held by another process."""
+    from test_index import WAIT, Holder
+
+    holder = Holder("from moxi import files\n"
+                    f"with files.lock(index.lock_path({index.current()})):\n"
+                    + textwrap.indent(WAIT, "    "))
+    try:
+        yield
+    finally:
+        holder.release()
+
+
+CANT_READ = [held_by_another, held_by_sqlite, written_by_a_newer_memory]
+
+
+def old_gone_and_new(moment):
+    """An old session, one whose file is gone since it was read, and a new one, all read."""
+    old = Chat("claude", moment - 9000).say("oldword")
+    gone = Chat("claude", moment - 8000, serial=1).say("goneword")
+    new = Chat("claude", moment + 60, serial=2).say("newword")
+    run()
+    os.remove(gone.made.path)
+    return old, gone, new
+
+
+def waiting():
+    return state.peek()[0]
+
+
+def recorded():
+    return (settings.state_dir() / doctor.RECORDS_FILE).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("mode", ["rebuild", "relabel"])
+@pytest.mark.parametrize("cant_read", CANT_READ)
+def test_with_the_switch_off_a_rebuild_leaves_an_index_it_cant_read(
+        cant_read, mode, moment_past, spawned, capsys):
+    old_gone_and_new(moment_past)
+    turn_switch(on=False)
+    before, generation = held(), index.current()
+    with cant_read():
+        assert ingest.main([f"--{mode}"]) == 1
+        assert "it stays as it is" in capsys.readouterr().err
+        assert old_sessions.ENABLE_LINE in recorded()
+        assert index.current() == generation and index.generations() == [generation]
+    assert spawned == [] and held() == before
+    if cant_read is written_by_a_newer_memory:
+        assert waiting() is None and old_sessions.UPDATE_LINE in recorded()
+    else:
+        assert waiting().kind == mode
+
+
+@pytest.mark.parametrize("cant_read", [*CANT_READ, damaged_now])
+def test_with_the_switch_on_a_rebuild_replaces_an_index_it_cant_read(
+        cant_read, moment_past, spawned):
+    old_gone_and_new(moment_past)
+    generation = index.current()
+    with cant_read():
+        assert ingest.main(["--rebuild"]) == 0
+        assert index.current() > generation
+        assert held_words("oldword", "goneword", "newword") == {"oldword", "newword"}
+    assert waiting() is None
+
+
+def test_with_the_switch_off_a_rebuild_replaces_a_damaged_index(moment_past, spawned):
+    old_gone_and_new(moment_past)
+    turn_switch(on=False)
+    with damaged_now():
+        assert ingest.main(["--rebuild"]) == 0
+    assert held_words("oldword", "goneword", "newword") == {"newword"}
+    turn_switch(on=True)
+    run()
+    assert held_words("oldword", "goneword", "newword") == {"oldword", "newword"}
+
+
+def test_a_rebuild_stopped_by_a_lock_reads_what_is_new_and_runs_after_a_later_child(
+        moment_past):
+    old_gone_and_new(moment_past)
+    turn_switch(on=False)
+    generation, follow = index.current(), Followed()
+    Chat("claude", time.time() + 60, serial=3).say("laterword")
+    with lock_held():
+        with pytest.raises(old_sessions.IndexStays):
+            follow.run("rebuild")
+        assert follow.started == []
+        asked = waiting()
+        follow.run("turn", "claude", "0190b000-0000-7000-8000-00000000e1a2")
+        assert follow.started == [["--waiting"]]
+        with pytest.raises(old_sessions.IndexStays):
+            follow.run("waiting")
+        assert follow.started == [["--waiting"]] and waiting() == asked
+    words = {"oldword", "goneword", "newword", "laterword"}
+    assert index.current() == generation and held_words(*words) == words
+    follow.run("waiting")
+    assert index.current() > generation and held_words(*words) == words
+    assert waiting() is None and follow.started == [["--waiting"], ["--walk"]]
+
+
+def test_what_was_asked_while_a_rebuild_stopped_is_started(moment_past, monkeypatch):
+    old_gone_and_new(moment_past)
+    turn_switch(on=False)
+    follow, real = Followed(), old_sessions.why_it_stays
+
+    def asked_meanwhile(*args):
+        sc = state.connect()
+        state.ask(sc, "walk")
+        sc.close()
+        return real(*args)
+
+    monkeypatch.setattr(old_sessions, "why_it_stays", asked_meanwhile)
+    with lock_held(), pytest.raises(old_sessions.IndexStays):
+        follow.run("rebuild")
+    assert follow.started == [["--waiting"]] and waiting().kind == "rebuild"
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0,
+                    reason="a file's mode keeps nobody out here")
+@pytest.mark.parametrize("closed", [index.db_path, index.lock_path])
+def test_a_rebuild_leaves_an_index_it_may_not_open(closed, moment_past, spawned, capsys):
+    old_gone_and_new(moment_past)
+    turn_switch(on=False)
+    before, generation = held(), index.current()
+    path = closed(generation)
+    mode = path.stat().st_mode
+    path.chmod(0)
+    try:
+        assert memory(capsys, "reindex")[0] == 1 and spawned == []
+        assert ingest.main(["--rebuild"]) == 1
+    finally:
+        path.chmod(mode)
+    assert index.current() == generation and held() == before
+    assert waiting().kind == "rebuild"
+
+
+@pytest.mark.parametrize("step", ["_keep_left_out", "copy_unread", "rebuild_waiting"])
+def test_an_index_locked_while_a_rebuild_runs_stays(step, moment_past, monkeypatch, capsys,
+                                                    spawned):
+    """Another connection takes the file for itself between two reads of the old index."""
+    old, gone, _ = old_gone_and_new(moment_past)
+    old.say("afterword", moment_past + 90)      # so the rebuild opens it and meets old lines
+    run()
+    turn_switch(on=False)
+    before, generation = held(), index.current()
+    real = getattr(ingest.Ingest, step)
+
+    class Busy:
+        """The old index, whose next read finds the file held."""
+
+        def execute(self, *args):
+            exc = sqlite3.OperationalError("database is locked")
+            exc.sqlite_errorcode = sqlite3.SQLITE_BUSY
+            raise exc
+
+    def then_held(self, *args):
+        if self.rebuilding:
+            self.prior = Busy()
+            if step == "rebuild_waiting":
+                self.prior.execute()
+        return real(self, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ingest.Ingest, step, then_held)
+        assert ingest.main(["--rebuild"]) == 1
+    assert "database is locked" in capsys.readouterr().err
+    assert index.current() == generation and index.generations() == [generation]
+    assert held() == before and waiting().kind == "rebuild" and spawned == []
+    assert ingest.main(["--waiting"]) == 0
+    assert index.current() > generation and held() == before
+
+
+@pytest.mark.parametrize("began_on", [True, False])
+def test_the_switch_thrown_while_a_rebuild_of_a_locked_index_runs(began_on, moment_past,
+                                                                 monkeypatch):
+    old_gone_and_new(moment_past)
+    before, generation = held(), index.current()
+    turn_switch(on=began_on)
+    real = index.open_read
+
+    def thrown(*args, **kw):
+        turn_switch(on=not began_on)
+        return real(*args, **kw)
+
+    follow = Followed()
+    with lock_held(), monkeypatch.context() as patch:
+        patch.setattr(index, "open_read", thrown)
+        if began_on:
+            assert follow.run("rebuild").switched_off
+        else:
+            with pytest.raises(old_sessions.IndexStays):
+                follow.run("rebuild")
+    assert index.current() == generation and held() == before
+    assert (waiting() is None) is began_on
+    assert follow.started == ([["--walk"]] if began_on else [])
+
+
+@pytest.mark.parametrize("argv", [["reindex"], ["reindex", "--relabel"]], ids=" ".join)
+@pytest.mark.parametrize("cant_read", CANT_READ)
+def test_reindex_with_the_switch_off_starts_nothing_over_an_index_it_cant_read(
+        cant_read, argv, moment_past, spawned, capsys):
+    old_gone_and_new(moment_past)
+    is_newer = cant_read is written_by_a_newer_memory
+    with cant_read():
+        code, out, _ = memory(capsys, *argv)
+        assert code == 0 and len(spawned) == 1 and "stays." not in out
+        turn_switch(on=False)
+        code, out, err = memory(capsys, *argv)
+    assert code == 1 and len(spawned) == 1 and out == ""
+    assert "nothing was started" in err and "it stays as it is" in err
+    assert (old_sessions.UPDATE_LINE in err) is is_newer
+    assert ("once it can be read again" in err) is not is_newer
+    assert err.endswith(f"{old_sessions.ENABLE_LINE}, then {old_sessions.REINDEX_LINE}\n")
+
+
+def test_reindex_with_the_switch_off_says_what_a_damaged_index_loses(moment_past, spawned,
+                                                                    capsys):
+    old_gone_and_new(moment_past)
+    with damaged_now():
+        _, out, _ = memory(capsys, "reindex")
+        assert "damaged" not in out
+        turn_switch(on=False)
+        code, out, _ = memory(capsys, "reindex")
+    assert code == 0 and len(spawned) == 2
+    assert (f"what memory held from before {clock.show(moment_past)} goes with it. "
+            f"{old_sessions.ENABLE_LINE} reads again what still has a file.") in out
+    assert "stays." not in out
+
+
+def test_enable_and_then_reindex_replaces_an_index_a_newer_memory_wrote(moment_past, capsys,
+                                                                        monkeypatch):
+    """The way out that the refusal names."""
+    old_gone_and_new(moment_past)
+    turn_switch(on=False)
+    monkeypatch.setattr(start, "spawn", ingest.main)
+    with written_by_a_newer_memory():
+        assert memory(capsys, "reindex")[0] == 1
+        assert ingest.main(["--walk"]) == 1         # it takes no new session either
+        assert memory(capsys, "old-sessions", "enable")[0] == 0
+        assert memory(capsys, "reindex")[0] == 0
+    assert held_words("oldword", "goneword", "newword") == {"oldword", "newword"}
+
+
+@pytest.mark.parametrize("cant_read", [*CANT_READ, damaged_now])
+def test_the_doctor_names_no_rebuild_that_would_leave_the_index(cant_read, moment_past):
+    old_gone_and_new(moment_past)
+
+    def fixes():
+        return {row.name: row for row in memory_doctor.rows()
+                if row.name in ("index", "ingest")}
+
+    with cant_read():
+        on = fixes()
+        assert {row.fix for row in on.values()} == {memory_doctor.REINDEX}
+        assert "ld sessions" not in on["index"].detail
+        turn_switch(on=False)
+        off = fixes()
+    wanted = {damaged_now: memory_doctor.REINDEX,
+              written_by_a_newer_memory: old_sessions.UPDATE_LINE}.get(cant_read)
+    assert {row.fix for row in off.values()} == {wanted}
+    assert off["index"].state == "fail" and old_sessions.ENABLE_LINE in off["index"].detail
+
+
 def test_a_rebuild_drops_a_gone_session_only_when_nothing_in_it_is_old(moment_past):
     old = Chat("claude", moment_past - 9000).say("oldword")
     crosses = Chat("claude", moment_past - 60, serial=1).say("crossword")
@@ -1025,9 +1298,9 @@ class Followed:
     def __init__(self):
         self.started = []
 
-    def run(self, mode):
-        return ingest.run(mode, asked=mode == "walk", launcher=links.Link(links.NONE),
-                          then=self.started.append)
+    def run(self, mode, harness=None, sid=None):
+        return ingest.run(mode, harness, sid, asked=mode == "walk",
+                          launcher=links.Link(links.NONE), then=self.started.append)
 
 
 @contextlib.contextmanager

@@ -13,7 +13,9 @@
   sessions wait on a folder that didn't answer, which each walk reads again. The chat's
   `search_memory` leaves out every row with no writer. It says when the generation was
   made before memory kept delivered messages, so holds none for the sessions it read
-  until `moxi memory reindex`.
+  until `moxi memory reindex`. An index that can't be read is a `fail`, fixed by `moxi
+  memory reindex`; with old sessions off that command leaves an index that can't be read
+  now, or that a newer memory wrote, as it is, so the row says why and what to do instead.
 - ingest: each harness's last catch-up walk, the sources changed since it (behind, the
   same count as `moxi memory status`'s backlog), the compressed Codex rollouts memory
   can't read, and a request waiting for the writer lock. `warn` for a harness whose
@@ -115,6 +117,29 @@ def _plural(n: int, word: str) -> str:
 
 # -- index ------------------------------------------------------------------------------
 
+def _unreadable(exc: Exception) -> tuple[str, str | None]:
+    """What to say of an index that `index.open_read` refused with `exc`, and its fix: not a
+    rebuild where that would leave the index as it is (`old_sessions.IndexStays`)."""
+    from moxi.config import ConfigError
+
+    from . import old_sessions, settings
+    from .clock import show
+
+    try:
+        is_on = old_sessions.is_on(settings.read())
+    except ConfigError:
+        is_on = True
+    if is_on:
+        return str(exc), REINDEX
+    stays = old_sessions.why_it_stays(exc)
+    if stays is not None:
+        return str(stays), old_sessions.UPDATE_LINE if stays.is_newer else None
+    moment = old_sessions.read_moment()
+    since = "memory was set up here" if moment is None else show(moment)
+    return (f"{exc}. Old sessions are off, so what it held from before {since} goes with it; "  # noqa: MX7 -- since is clock.show
+            f"{old_sessions.ENABLE_LINE} reads again what still has a file"), REINDEX
+
+
 def _index() -> Row:
     import sqlite3
 
@@ -128,7 +153,8 @@ def _index() -> Row:
         return Row(MODULE, "index", "warn", "no index yet; the first ingest makes it",
                    REINDEX)
     except index.IndexUnreadable as exc:
-        return Row(MODULE, "index", "fail", f"the index can't be read: {exc}", REINDEX)
+        said, fix = _unreadable(exc)
+        return Row(MODULE, "index", "fail", f"the index can't be read: {said}", fix)
     with reader as r:
         conn = r.conn
         tiers = conn.execute("SELECT count(*) FROM rows").fetchone()[0]
@@ -228,10 +254,12 @@ def _ingest(harnesses) -> Row:
                f"{ingest.WHOLE_READ[h]}; update sessions" for h in old]
     try:
         reader = index.open_read()
-    except (index.IndexMissing, index.IndexUnreadable):
-        return Row(MODULE, "ingest", "warn", "; ".join(
-            ["no index yet, so nothing is ingested", *too_old, *waiting]),
-            f"{UPDATE_SESSIONS}; {REINDEX}" if old else REINDEX)
+    except (index.IndexMissing, index.IndexUnreadable) as exc:
+        fix = REINDEX if isinstance(exc, index.IndexMissing) else _unreadable(exc)[1]
+        said = ("no index yet, so nothing is ingested" if fix == REINDEX else
+                "the index can't be read, as its row says")
+        return Row(MODULE, "ingest", "warn", "; ".join([said, *too_old, *waiting]),
+                   "; ".join([UPDATE_SESSIONS] * bool(old) + [fix] * bool(fix)) or None)
     with reader as r:
         walks = {h: index.meta_get(r.conn, f"last_walk.{h}") for h in harnesses}
         compressed = ingest.not_read(r.conn)
