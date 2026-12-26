@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A Home fact may carry `yours: true` beside its `words`, to say the words are a need of
+  the person's. Home hands it on with the words of the component whose words it hands, and
+  leaves out any other value or a `yours` with no words.
 - `/m/ui/client.js` defines `<moxi-ui-toggle>`, an on/off switch: the element is the
   switch, with its state, its name from `label` and one tab stop; `disabled` and
   `tone="danger"` as the Settings page drew them; a click, or Space or Enter once a press,

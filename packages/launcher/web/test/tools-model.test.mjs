@@ -213,6 +213,43 @@ test("a line's state is the first that holds, each with a word and a mark", () =
   assert.deepEqual(state({}), { mark: "running", words: "running", heavy: false, title: "" });
 });
 
+test("a session that asks its person draws the claim's words as the words under its name, which still win", () => {
+  const claim = `claude/${SID}-r1`;
+  const asks = { [claim]: { mark: "working", words: "waiting on you", yours: true, since: before(MIN) } };
+  const state = (more, facts) => {
+    const entry = one(more);
+    return stateOf(entry, sessionFacts(entry, readFacts(facts)), TIMES);
+  };
+  const warm = { state: "warm", until: "2026-12-24T16:12:00Z", estimated: true };
+  const waits = { kind: "agents", count: 3 };
+  const yours = { mark: "yours", words: "waiting on you", heavy: true, title: "", kind: "asks" };
+  assert.deepEqual(state({}, asks), yours);
+  // Ahead of going cold and waiting.
+  assert.deepEqual(state({ waits, cache: warm }, asks), yours);
+  assert.deepEqual(state({ waits, cache: warm, covered: true }, asks), yours);
+  // The words under its name stay first.
+  assert.deepEqual(state({ identity: "lead" }, { ...asks, "@lead": { words: "has a question" } }),
+                   { mark: "yours", words: "has a question", heavy: true, title: "", kind: "named" });
+  // yours only as true, and only beside words; with no ask the line reads as before.
+  assert.deepEqual(state({}, { [claim]: { mark: "working", words: "working", yours: "yes" } }),
+                   { mark: "running", words: "working", heavy: false, title: "", kind: "rest" });
+  assert.deepEqual(state({}, { [claim]: { mark: "idle", yours: true } }),
+                   { mark: "idle", words: "idle", heavy: false, title: "", kind: "rest" });
+  assert.deepEqual(state({ waits, cache: warm }, {}).kind, "cold-soon");
+  // The session's fact under another claim is not this one's.
+  assert.equal(state({ session_id: "other" }, asks).kind, "rest");
+});
+
+test("the joined facts keep yours only beside the words it came with", () => {
+  const entry = one({ identity: "lead" });
+  const claim = `claude/${SID}-r1`;
+  const both = sessionFacts(entry, readFacts({ [claim]: { words: "waiting on you", yours: true },
+                                               "@lead": { words: "has a question" } }));
+  assert.deepEqual([both.joined.words, both.joined.yours], ["has a question", undefined]);
+  const alone = sessionFacts(entry, readFacts({ [claim]: { words: "waiting on you", yours: true } }));
+  assert.deepEqual([alone.joined.words, alone.joined.yours], ["waiting on you", true]);
+});
+
 // --- lines ---------------------------------------------------------------------------------
 
 test("a running line is named by its facts, links to its place and says New for a launch made here", () => {
@@ -284,6 +321,31 @@ test("lines stand New and starting first, then waiting on you, waiting, going co
   assert.deepEqual(desk.boxes[0].lines.map((line) => line.key),
                    ["s1", "fresh", "you", "wait", "sooner", "later", "work", "recent", "old", "none"]);
   assert.equal(orderedLines([]).length, 0);
+});
+
+test("a session that asks stands with the words under a name, after New and before waiting and going cold", () => {
+  const facts = readFacts({
+    "@lead": { words: "waiting on you" },
+    [`claude/${SID}-asks`]: { mark: "idle", words: "waiting on you", yours: true, since: before(MIN) },
+    [`claude/${SID}-work`]: { mark: "working" },
+  });
+  const cold = { cache: { state: "warm", until: "2026-12-24T16:10:00Z", estimated: false }, waits: { kind: "agents", count: 1 } };
+  const value = running([
+    entry("work"), entry("sooner", cold),
+    entry("wait", { waits: { kind: "agents", count: 1 }, cache: { state: "warm", until: null, estimated: false }, covered: true }),
+    entry("asks", { started_at: before(30 * MIN) }), entry("you", { identity: "lead", started_at: before(40 * MIN) }),
+    entry("fresh", { started_at: before(2 * MIN) }),
+  ]);
+  const desk = deskOf(value, null, null, context({ facts, fresh: { fresh: NOW - 2 * MIN } }));
+  const lines = desk.boxes[0].lines;
+  assert.deepEqual(lines.map((line) => line.key), ["fresh", "asks", "you", "wait", "sooner", "work"]);
+  assert.deepEqual(lines.slice(1, 3).map(({ state }) => [state.mark, state.words, state.heavy]),
+                   [["yours", "waiting on you", true], ["yours", "waiting on you", true]]);
+  // Once it is answered the line goes back to its own state and place.
+  const answered = readFacts({ ...facts, [`claude/${SID}-asks`]: { mark: "idle", since: before(MIN) } });
+  const after = deskOf(value, null, null, context({ facts: answered, fresh: { fresh: NOW - 2 * MIN } })).boxes[0].lines;
+  assert.deepEqual(after.map((line) => line.key), ["fresh", "you", "wait", "sooner", "work", "asks"]);
+  assert.deepEqual(after.at(-1).state, { mark: "idle", words: "idle", heavy: false, title: "", kind: "rest" });
 });
 
 // --- boxes ---------------------------------------------------------------------------------

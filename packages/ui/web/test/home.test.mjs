@@ -243,6 +243,28 @@ test("facts are merged by key, the lower order winning each field, and only of t
   assert.equal(handedFacts(tie, "session", []).s1.name, "first");
 });
 
+test("a fact's yours is kept only as true beside its words", () => {
+  assert.deepEqual(readFacts({ facts: [
+    { key: "s1", mark: "idle", words: "waiting on you", yours: true }, { key: "s2", words: "idle", yours: "yes" },
+    { key: "s3", mark: "working", yours: true }, { key: "s4", yours: true }, { key: "s5", words: "", yours: true },
+  ] }), [{ key: "s1", mark: "idle", words: "waiting on you", yours: true }, { key: "s2", words: "idle" },
+         { key: "s3", mark: "working" }]);
+});
+
+test("yours goes with the words of the source they come from, never from another", () => {
+  const asks = source("session", 20, readFacts({ facts: [{ key: "s1", mark: "idle", words: "waiting on you", yours: true }] }));
+  const plain = source("session", 10, readFacts({ facts: [{ key: "s1", words: "in a turn" }] }));
+  const later = source("session", 30, readFacts({ facts: [{ key: "s1", words: "quiet" }] }));
+  assert.deepEqual({ ...handedFacts([asks], "session", []) }, { s1: { mark: "idle", words: "waiting on you", yours: true } });
+  // Words from a source ahead of the one that asks take no yours of its.
+  assert.deepEqual({ ...handedFacts([asks, plain], "session", []) }, { s1: { mark: "idle", words: "in a turn" } });
+  // The asking source's words win over a later one's, and keep their yours.
+  assert.deepEqual({ ...handedFacts([later, asks], "session", []) }, { s1: { mark: "idle", words: "waiting on you", yours: true } });
+  // A yours with no words, from a source a facts component made by hand, is no yours.
+  const bare = source("session", 5, [{ key: "s1", yours: true }]);
+  assert.deepEqual({ ...handedFacts([bare, later], "session", []) }, { s1: { words: "quiet" } });
+});
+
 test("a harness takes every figure that names it, in the reports' order, and a session takes none", () => {
   const reports = [
     readReport({ parts: [], figures: [{ label: "Codex weekly", value: 92, unit: "%", max: 100, harness: "codex" },

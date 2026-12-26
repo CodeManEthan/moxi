@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Home's tool boxes and Agents row draw a session whose fact marks its words `yours`
+  (turns' `waiting on you` for a session that asks you something) as they draw words under
+  `@<name>`: the amber diamond, heavy in the box, and ranked with them, after New and
+  before waiting and going cold. The Agents row keeps its order.
 - A launch or a fork whose caller gives `stamps` refuses `MOXI_COMMS_OPERATOR`, the
   operator's own stamp in comms: comms now lists it so that every launch removes it, and
   no session may hold it.

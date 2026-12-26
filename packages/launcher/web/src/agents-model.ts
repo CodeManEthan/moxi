@@ -59,6 +59,8 @@ export interface Agents {
 export interface Fact {
   mark?: "working" | "idle";
   words?: string;
+  /** `true` when `words` say the session waits on its person. */
+  yours?: true;
 }
 
 type Fields = Record<string, unknown>;
@@ -152,15 +154,20 @@ export function placeWords(agent: Agent): string {
 }
 
 /** The words Home's facts hold under the agent's name, `@<name>` (a session waiting on its
- * person, `waiting on you`), while it runs; null for none. */
+ * person, `waiting on you`), while it runs; else the words of its newest session's facts
+ * when they come with `yours` (the session asks its person something); null for none. */
 function namedWords(agent: Agent, facts: Readonly<Record<string, Fact>>): string | null {
   if (agent.running === 0 || agent.folder_missing) return null;
-  return facts[`@${agent.name}`]?.words?.trim() || null;
+  const named = facts[`@${agent.name}`]?.words?.trim();
+  if (named) return named;
+  const fact = agent.session === null ? undefined : facts[agent.session];
+  return fact?.yours === true ? fact.words?.trim() || null : null;
 }
 
 /** The agent's state word, as the tool boxes word its session's line: `folder missing`;
- * while it runs, the words Home's facts hold under its name (`@<name>`) first, then the word
- * its session's facts give, `running`, `2 running`; or `not running`. */
+ * while it runs, the words Home's facts hold under its name (`@<name>`) first, then the
+ * words its newest session's facts give with `yours`, then the word they give otherwise,
+ * `running`, `2 running`; or `not running`. */
 export function stateWord(agent: Agent, facts: Readonly<Record<string, Fact>>): string {
   if (agent.folder_missing) return "folder missing";
   if (agent.running === 0) return "not running";
@@ -171,7 +178,8 @@ export function stateWord(agent: Agent, facts: Readonly<Record<string, Fact>>): 
 }
 
 /** The mark of the agent's state while it runs: `yours` while Home's facts hold words under
- * its name, else the mark its newest session's facts give; null for none. */
+ * its name, or words with `yours` for its newest session, else the mark its newest
+ * session's facts give; null for none. */
 export function markOf(agent: Agent, facts: Readonly<Record<string, Fact>>): "working" | "idle" | "yours" | null {
   if (agent.running === 0 || agent.folder_missing) return null;
   if (namedWords(agent, facts) !== null) return "yours";

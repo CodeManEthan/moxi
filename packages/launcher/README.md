@@ -5144,14 +5144,16 @@ work on their own lines in a box under 380 px. Nothing on it is cut: a long name
   (`billing-export B3`); else the first line of the last message, dim, cut at a word with
   the whole of it in the tooltip, led by `you: ` for the user's own; else nothing.
 - **State**, the first that holds: words a fact gives under `@<name>` (comms' `waiting on
-  you`, with the amber diamond); `goes cold 4:12 PM` for a session that waits with nothing
+  you`, with the amber diamond); the words of the session's own fact when it marks them
+  `yours` (turns' `waiting on you` for a session that asks you something), the same way;
+  `goes cold 4:12 PM` for a session that waits with nothing
   keeping it warm (the tooltip says what it waits on); `waiting` for one that waits
   otherwise (`kept warm` in its tooltip when covered); turns' `working` or `idle`, or its
   words; `cold` when its cache has gone cold; else `running`. A launch that is starting
   has a line with `now`, its name, its folder's name and `starting`.
 
 A box lists New and starting sessions first, the newest launch first; then those with
-words under `@<name>`; then those `waiting`; then those that go cold, soonest first; then
+words under `@<name>` or words marked `yours`; then those `waiting`; then those that go cold, soonest first; then
 the rest by the time since their last turn, working ones first and those with no time
 last.
 
@@ -5354,7 +5356,8 @@ anyone started by name. Running agents come first, newest start first, then the 
 their last start, as many as fit the row, then `All N agents` and `New agent`. Each tile
 has the agent's name, where it works and its state (`running`, the word Home's facts give
 its session, `not running` or `folder missing`; words a fact gives under `@<name>`, comms'
-`waiting on you`, come first while the agent runs, with ui's amber diamond), with `Open` (its newest launch,
+`waiting on you`, come first while the agent runs, with ui's amber diamond, and so do the
+words its newest session's fact marks `yours`), with `Open` (its newest launch,
 `#launch-<request id>`), `Start` (Home's box on `/m/ui/box/name/<name>`) or `Edit`.
 `All N agents`, or `#agents` (`/m/ui/#agents`), opens All agents in place: search, the
 filters All, Running, Own folder and In a project, a row per agent with where its settings
