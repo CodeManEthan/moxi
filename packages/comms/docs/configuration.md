@@ -234,6 +234,8 @@ nothing. You don't set these by hand, except to drive a test identity from a she
 | `MOXI_COMMS_GLOBAL` | `1` for a global identity |
 | `MOXI_COMMS_DIRECTORS` | the identity's directors, qualified, comma-separated: its launch's own, then the box's policy directors it takes |
 | `MOXI_COMMS_POLICY_DIRECTORS` | the part of `MOXI_COMMS_DIRECTORS` only `[policy] directors` gave |
+| `MOXI_COMMS_STEERED_BY` | whose `--interrupt` mail goes into the session's running turn, as the launch's `--steered-by` said: `anyone`, `director` or `nobody`. Unset when it said nothing, and then every sender's does |
+| `MOXI_COMMS_LEAD` | the session's lead, qualified, from `--lead` or the agent whose session ran the launch command; unset when there is none, or when the launch declared a director. It counts for steering alone |
 | `MOXI_COMMS_PROJECT` | the project key the wrapper computed; also an override of it |
 
 A Claude session's adapter states the session id the launch named to `claude` from the

@@ -29,8 +29,9 @@ from ..scoping import GLOBAL, NAME_RE, qualify
 from . import headless as headless_mod
 from . import hosted_wrapper
 from .pi_adapter import PiAdapter, PiAgent
-from .session import (MINTED_AT_LAUNCH, Session, additions_for, directors_line,
-                      split_passthrough, stamp_tools, tools_endpoint, tools_off)
+from .session import (MINTED_AT_LAUNCH, Session, add_steering_flags, additions_for,
+                      directors_line, lead_for, split_passthrough, stamp_tools,
+                      steering_line, tools_endpoint, tools_off)
 from .word import FAILED, teller
 
 PROG = "moxi-comms-pi"
@@ -51,6 +52,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                     help="declare a director for this session (repeatable)")
     ap.add_argument("--no-policy-directors", action="store_true",
                     help="take none of the box's policy directors for this session")
+    add_steering_flags(ap)
     ap.add_argument("--session-id", help="the session id this launch names to pi")
     ap.add_argument("--pi", default="pi", help="the pi binary")
     ap.add_argument("--dry-run", action="store_true",
@@ -168,7 +170,9 @@ def main(argv=None, prog: str = PROG) -> int:
                           global_=args.global_, project=args.project,
                           directors=full, policy_directors=policy,
                           comms=own_comms(),
-                          exit_rule=exit_rule, brief=brief, harness="pi")
+                          exit_rule=exit_rule, brief=brief, harness="pi",
+                          steered_by=args.steered_by,
+                          lead=lead_for(args.steered_by, args.lead, full, policy))
     except directors_mod.BadDirector as exc:
         print(f"{prog}: {exc}", file=sys.stderr)
         return 2
@@ -200,6 +204,10 @@ def main(argv=None, prog: str = PROG) -> int:
                           opted_out=args.no_policy_directors)
     if said:
         print(f"  directors  {said}")
+    steering = steering_line("pi", session.steered_by, session.directors,
+                             session.policy_directors, lead=session.lead)
+    if steering:
+        print(f"  steered by {steering}")
     print(f"  claim      {session.claim_socket}")
     print(f"  adapter    log {session.log_path()}")
     print("  launch     " + " ".join(cmd))
@@ -215,7 +223,8 @@ def main(argv=None, prog: str = PROG) -> int:
     sys.stderr.flush()
     agent = PiAgent(qualified=own_name, name=args.name, scope=session.scope,
                     cwd=os.getcwd(), directors=list(full),
-                    policy_directors=list(policy), session_id=session_id,
+                    policy_directors=list(policy), steered_by=session.steered_by,
+                    lead=session.lead, session_id=session_id,
                     resume=resume_of(passthrough),
                     env=dict(env))
     return hosted_wrapper.launch(

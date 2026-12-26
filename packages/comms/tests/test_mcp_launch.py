@@ -151,14 +151,15 @@ def test_a_launch_without_the_pair_gets_no_comms_entry(tmp_path):
 # ------------------------------------------------------------------- the env lists
 
 def test_the_stamps_are_comms_session_and_internal_variables():
-    assert set(announcement.SESSION_ENV) == set(STAMPS)
+    steering = {"MOXI_COMMS_STEERED_BY", "MOXI_COMMS_LEAD"}
+    assert set(announcement.SESSION_ENV) == set(STAMPS) | steering
     assert set(STAMPS) <= set(announcement.INTERNAL_ENV)
     assert contributor.STAMPS == STAMPS
     from moxi import modules
 
     found = modules.load("comms")
     assert found.state == "present", found.reason
-    assert set(found.session_env) == set(STAMPS)
+    assert set(found.session_env) == set(STAMPS) | steering
 
 
 def test_the_wrapper_scrubs_each_inherited_stamp():

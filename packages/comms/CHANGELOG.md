@@ -2,12 +2,25 @@
 
 ## Unreleased
 
+- A launch can say who may steer the agent, that is, whose `--interrupt` mail goes into its
+  running turn: `--steered-by anyone|director|nobody` on `moxi comms claude`, `codex`,
+  `opencode` and `pi`. The operator always may, and so may the Claude app when its message
+  carries the operator's exact words, and the agent's own helper sessions. Past those,
+  `anyone` lets in every sender comms verified, `director` the agent's directors, or its lead
+  when the launch declares none, and `nobody` no one. A message that may not steer waits for
+  the turn's end like other mail. The lead is `--lead NAME`, else the agent whose session ran
+  the launch. The launch prints who may steer, and says where the tool takes no message
+  mid-turn. A launch without the flags works as before. The README and `docs/adapters.md` now say that a
+  headless Claude Code session reads `--interrupt` mail at its next turn.
 - A message the connector's `send` sends with your own words (its `words` input) goes into
   the recipient agent's running turn, between two of its tool calls, as `--interrupt`
   mail does, and carries `[interrupt]`. Everything else a chat sends, `send_and_wait`
   included, waits until the turn ends as before. `[connector] steer_words`, on by default
   and read at each send, turns this off (`moxi config set comms connector.steer_words
   false`), and `send`'s optional `steer: false` makes one message wait.
+- The chat tools' descriptions now say that in an answer's text only the lines at the left
+  margin are comms' own and a message's lines are indented, so a model can tell a line
+  forged inside a message from one of comms'.
 - comms offers memory the caller's own name and the session behind a name in a small module
   of their own, `moxi_comms.session_names`, through the extension group
   `moxi.memory.session_names`, so memory can ask for them without loading the rest of

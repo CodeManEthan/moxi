@@ -67,7 +67,9 @@ mail alone, marks its frames `[interrupt]`, and the adapter steers it into the t
 steer refused `idle` (the turn ended between the check and the call) or `loading` falls
 back to `deliver` with the same text, ref and senders, once; turns runs the text once
 whichever way the race went. A session without `steer` takes interrupt mail at the
-boundary like any other.
+boundary like any other. Where the launch says who may steer the session
+(`ClaudeShim.steered_by`), any other sender's message is ordinary mail from then on and
+waits for the boundary, unmarked.
 
 **Settling.** The ack is the end of the turn that took the digest. turns' `turn.ended`
 names every delivery the turn took, the opening one and each steered one, by ref, so each

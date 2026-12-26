@@ -90,6 +90,7 @@ is a rendering choice, not a protocol one.
 from __future__ import annotations
 
 import calendar
+import functools
 import inspect
 import logging
 import os
@@ -509,6 +510,41 @@ def first_hand(batch: list) -> tuple[list, list]:
     return take, rest
 
 
+def lower_barred_interrupts(queue, steered_by: str | None, *, directors=(), policy=(),
+                            lead: str | None = None) -> None:
+    """Take the interrupt mark off each queued payload that may not go into the running
+    turn (`directors.may_steer`, by the launch's setting `steered_by`, its directors and
+    its `lead`). It is ordinary mail from then on: it waits for the turn's end, its frame
+    line carries no `[interrupt]`, and nothing asks about it again. A launch with no
+    setting keeps every mark.
+
+    `from_helper` is the payload's invocation: only the daemon writes one, on a granted
+    send, once the grant's credential proved the sender (`invocation_of`)."""
+    if steered_by is None:
+        return
+    for payload in queue:
+        if payload.get("interrupt") and not _is_let_in(
+                payload, steered_by, directors=directors, policy=policy, lead=lead):
+            payload["interrupt"] = False
+            log.info("message %s asked to interrupt and waits for the turn's end: this "
+                     "session's setting doesn't let its sender in",
+                     payload.get("message_id"))
+
+
+def _is_let_in(payload: dict, steered_by: str, *, directors, policy, lead) -> bool:
+    """`directors.may_steer` on one payload. Whether it carries the operator's exact
+    words is read from comms' config and binding history, so only when nothing else lets
+    it in."""
+    may_steer = functools.partial(
+        directors_mod.may_steer, payload.get("author"), steered_by, directors=directors,
+        policy=policy, lead=lead, from_helper=invocation_of(payload) is not None)
+    if may_steer():
+        return True
+    from .. import words_rights
+
+    return words_rights.from_connector(payload) and may_steer(has_operator_words=True)
+
+
 def takes_report(fn) -> bool:
     """Whether `fn` accepts `report`, by that name or by `**kwargs`."""
     try:
@@ -594,7 +630,7 @@ class ClaudeShim:
                  projects_root=None, work_dir=None,
                  claim_key=None, claim_socket=None, claim_roots=None,
                  listen_claims: bool = False, claim_proc=None, policy_directors=(),
-                 headless_exit=None):
+                 headless_exit=None, steered_by=None, lead=None):
         #: The live Claude session behind this shim, the latest it has been told. It
         #: starts from the environment Claude
         #: Code spawned the shim with, which is right at spawn and goes stale after a
@@ -639,6 +675,10 @@ class ClaudeShim:
         # whole list, and the part of it only the box's `[policy] directors` gave
         self.directors = tuple(directors or ())
         self.policy_directors = tuple(policy_directors or ())
+        #: Who may steer this session (`directors.STEERED_BY`), None for a launch with no
+        #: setting, and the launch's lead, qualified. `flush_interrupt` reads both.
+        self.steered_by = steered_by
+        self.lead = lead
         self.injector = injector or (lambda text: None)
         #: `handover(text, digest, *, steer, senders)`: when set, a flush hands its
         #: digest here instead of to `injector`, with the digest's id, so the caller can
@@ -1624,13 +1664,15 @@ class ClaudeShim:
         return text
 
     def has_interrupt(self) -> bool:
-        """Whether a queued message carries the sender's interrupt mark."""
+        """Whether a queued message carries the sender's interrupt mark. A message
+        `flush_interrupt` turned down no longer does."""
         with self._lock:
             return any(p.get("interrupt") for p in self.queue)
 
     def flush_interrupt(self) -> str | None:
         """Interrupt mail into the running turn: one digest of the queued messages whose
-        sender asked to interrupt, and only those, rendered with `[interrupt]` on their
+        sender asked to interrupt and may steer this session
+        (`lower_barred_interrupts`), and only those, rendered with `[interrupt]` on their
         frame lines and handed with `steer`. The rest of the queue waits for the
         boundary. Returns the digest text, or None when nothing went. Like `_flush`, it
         holds while the shim is offline, and the next tick after a reconnect sends it.
@@ -1640,6 +1682,9 @@ class ClaudeShim:
         with self._lock:
             if self.offline or self.delivery_hold:
                 return None
+            lower_barred_interrupts(self.queue, self.steered_by,
+                                    directors=self.directors,
+                                    policy=self.policy_directors, lead=self.lead)
             batch = [p for p in self.queue if p.get("interrupt")]
             if not batch:
                 return None
