@@ -7,6 +7,7 @@ import importlib
 import json
 import logging
 import os
+import platform
 import subprocess
 import sys
 from pathlib import Path
@@ -259,9 +260,32 @@ def no_start(monkeypatch):
         raise AssertionError("the preview started a process")
 
     monkeypatch.setattr(subprocess, "Popen", refused)
-    for name in ("system", "popen", "posix_spawn", "posix_spawnp", "spawnv", "startfile"):
-        if hasattr(os, name):
+    for name in dir(os):
+        if (name in {"fork", "forkpty", "popen", "startfile", "system"}
+                or name.startswith(("exec", "posix_spawn", "spawn"))):
             monkeypatch.setattr(os, name, refused)
+
+
+def test_the_windows_preview_starts_nothing_with_a_cold_platform_cache(monkeypatch, no_start):
+    write_record(RECORD)
+    request = _request()
+    expected = start.text(api.machines(), here="Windows")
+
+    def wmi_unavailable(*_keys):
+        raise OSError("WMI is disabled")
+
+    with monkeypatch.context() as windows:
+        windows.setattr(sys, "platform", "win32")
+        windows.delattr(os, "uname", raising=False)
+        if not hasattr(sys, "getwindowsversion"):
+            windows.setattr(sys, "getwindowsversion", lambda: (10, 0, 22631), raising=False)
+        windows.setattr(platform, "_wmi_query", wmi_unavailable)
+        windows.setattr(platform, "_uname_cache", None)
+        parts = start.preview(request)
+        answer = _answered()
+
+    assert len(parts) == 1
+    assert parts[0].text == answer == expected
 
 
 @pytest.mark.parametrize("text", [RECORD, UNREADABLE_RECORD, ""],

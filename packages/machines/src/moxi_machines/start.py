@@ -26,6 +26,7 @@ It takes `StartPart` from turns, loaded at the call through `moxi.modules` at in
 from __future__ import annotations
 
 import platform
+import sys
 from collections.abc import Mapping
 
 #: The most machines the line lists; past that, one line counts the rest.
@@ -51,6 +52,9 @@ _PLATFORMS = {"Linux": "linux", "Darwin": "macos", "Windows": "windows"}
 def here_system() -> str:
     """This machine's system as the line names it: Linux, macOS, Windows, or the name the
     platform gives."""
+    # On Windows, platform.system() can run ver to find a version we don't need.
+    if sys.platform == "win32":
+        return SYSTEMS["windows"]
     name = platform.system()
     return SYSTEMS.get(_PLATFORMS.get(name, ""), name or "an unknown system")
 
