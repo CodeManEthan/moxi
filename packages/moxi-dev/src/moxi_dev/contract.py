@@ -132,6 +132,7 @@ CORE_MODULES = frozenset({
     "aio",
     "archives",
     "catalogue",
+    "choices",
     "cli",
     "code",
     "config",

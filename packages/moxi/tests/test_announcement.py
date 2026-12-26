@@ -69,7 +69,7 @@ def test_known_holds_every_name_once_in_order():
     assert list(modules.KNOWN)[:11] == [
         "ANNOUNCES", "INTERFACES", "API", "CLI", "SUMMARY", "OPTIONAL", "GATED",
         "INTERNAL_ENV", "SETTINGS", "SETUP", "SEGMENT"]
-    assert len(modules.KNOWN) == 29
+    assert len(modules.KNOWN) == 30
     assert isinstance(modules.KNOWN, MappingProxyType)
     found_fields = set(modules.Found._fields)
     for name in modules.KNOWN:
@@ -85,7 +85,7 @@ def test_today_s_ten_names_load_with_every_new_field_empty(site):
                  "session_env", "config_tables", "questions"):
         assert dict(getattr(found, attr)) == {}, attr
     for attr in ("units_from", "doctor", "skills", "page", "teardown", "config_check",
-                 "config_fence"):
+                 "config_fence", "choices"):
         assert getattr(found, attr) is None, attr
     assert found.reserved_names == () and found.questions_yes == ()
 

@@ -57,6 +57,8 @@ is checked. A failed check makes the module `broken`, with the reason.
     QUESTIONS       {settings key: one line}: the switches `moxi install` settles, asking
                     nothing
     QUESTIONS_YES   [settings key]: the `QUESTIONS` keys a new install turns on
+    CHOICES         target, `fn(env) -> list[moxi.choices.Choice]`: the module's own lines
+                    in the list an install ends with and `moxi modules --choices` shows
 
 A "target" is "package.module:function". An inner key of a `DAEMONS`, `TIMERS` or
 `STORES` entry that this moxi does not know makes the module broken: a new inner key comes
@@ -166,6 +168,7 @@ KNOWN: Mapping[str, object] = MappingProxyType({
     "CONFIG_FENCE": None,
     "QUESTIONS": _EMPTY,
     "QUESTIONS_YES": (),
+    "CHOICES": None,
 })
 
 #: The `Found` field each announcement name is read into.
@@ -374,7 +377,7 @@ class Found(_Frozen):
         "internal_env", "settings", "setup", "segment", "daemons", "timers", "units_from",
         "health", "doctor", "stores", "budgets", "skills", "page", "components",
         "reserved_names", "teardown", "session_env", "config_check", "config_tables",
-        "config_fence", "questions", "questions_yes")
+        "config_fence", "questions", "questions_yes", "choices")
     _defaults = MappingProxyType({
         "reason": "", "distribution": None, "version": None, "target": None,
         "package": None, "api": None,
@@ -425,8 +428,10 @@ class Found(_Frozen):
     #: The `CONFIG_FENCE` target; imported only by `moxi.config`.
     config_fence: str | None
     questions: Mapping[str, str]
-    #: The `QUESTIONS` keys asked `[Y/n]`, an empty answer meaning yes.
+    #: The `QUESTIONS` keys a new install turns on.
     questions_yes: tuple[str, ...]
+    #: The `CHOICES` target; imported only by `moxi.choices`.
+    choices: str | None
 
     @property
     def ok(self) -> bool:
@@ -1634,6 +1639,7 @@ _CHECKS = {
     "CONFIG_FENCE": _target,
     "QUESTIONS": _questions,
     "QUESTIONS_YES": _questions_yes,
+    "CHOICES": _target,
 }
 
 

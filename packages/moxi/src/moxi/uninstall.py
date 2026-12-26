@@ -23,7 +23,7 @@
    broken module has no teardown to run.
 3. Every `moxi.installs` listener's `on_uninstall(module)`, the module's own included.
 4. Its units (`moxi.units.remove`, which also unwraps every foreign timer it wrapped and
-   drops its `units.json` entries), and its install questions' record.
+   drops its `units.json` entries), and its install choices' record.
 5. Its placements (`_placements`).
 6. The package: in a uv tool environment, `uv tool install` run again from the receipt
    without `moxi-<module>` and without any extra named `<module>` on another
@@ -68,6 +68,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from . import names
@@ -115,6 +116,42 @@ def main(argv: list[str] | None = None, prog: str = "moxi uninstall") -> int:
     except InstallError as exc:
         print(f"moxi uninstall: {exc}", file=sys.stderr)
         return exc.exit_code
+
+
+def required_here(scanned: Iterable) -> dict[str, list[str]]:
+    """The installed modules each of `scanned` (`Found`s) requires outright, by name."""
+    from . import cli
+
+    by_dist = cli._module_of_distribution()
+    return {found.name: cli.required_modules(found.distribution, by_dist)
+            if found.distribution else [] for found in scanned}
+
+
+def requirers_of(module: str, required: Mapping[str, list[str]]) -> list[str]:
+    """The modules that require `module`, by `required_here`'s table. `moxi uninstall`
+    refuses a module that has one."""
+    return [name for name, needs in required.items() if name != module and module in needs]
+
+
+def order_out(module: str, required: Mapping[str, list[str]]) -> list[str] | None:
+    """The order in which `moxi uninstall` takes `module` out with every module that
+    needs it, `module` last. None when none goes through, since modules that require each
+    other can't be uninstalled one at a time."""
+    wanted, left = [], [module]
+    while left:
+        name = left.pop()
+        if name not in wanted:
+            wanted.append(name)
+            left += requirers_of(name, required)
+    order: list[str] = []
+    while len(order) < len(wanted):
+        rest = {name: needs for name, needs in required.items() if name not in order}
+        ready = sorted(name for name in wanted
+                       if name not in order and not requirers_of(name, rest))
+        if not ready:
+            return None
+        order.append(ready[0])
+    return order
 
 
 class Uninstaller:
@@ -193,16 +230,13 @@ class Uninstaller:
     def _target(self, module: str):
         """Step 1: the module's `Found`, which must be present or broken, and no
         installed module requiring it."""
-        from . import cli, modules
+        from . import modules
 
         scanned = {found.name: found for found in modules.scan()}
         target = scanned.get(module)
         if target is None:
             raise InstallError(f"{module} is not installed here", exit_code=REFUSED)
-        by_dist = cli._module_of_distribution()
-        requirers = [found.name for found in scanned.values()
-                     if found.name != module and found.distribution
-                     and module in cli.required_modules(found.distribution, by_dist)]
+        requirers = requirers_of(module, required_here(scanned.values()))
         if requirers:
             raise InstallError(f"{', '.join(requirers)} "
                                f"{'requires' if len(requirers) == 1 else 'require'} "
@@ -355,7 +389,7 @@ class Uninstaller:
         try:
             _questions.forget(module)
         except OSError as exc:
-            say(f"{module}: the install questions' record was not dropped: {exc}",
+            say(f"{module}: the install choices' record was not dropped: {exc}",
                 err=True)
             if "units" not in self.failed:
                 self.failed.append("units")
