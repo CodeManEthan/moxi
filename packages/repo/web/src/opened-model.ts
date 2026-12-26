@@ -5,6 +5,8 @@
 import type { Times } from "/m/ui/client.js";
 
 import type { Command, Offered, PieceRow, RecordRow, RepoRow, SpecRow } from "./feed.ts";
+import { historyLine, isTaken, pieceRefusals, takenBy, tally } from "./history-model.ts";
+import type { HistoryLine } from "./history-model.ts";
 import type { Item } from "./items-model.ts";
 import { runOrder, shownNames, specNews } from "./rows-model.ts";
 import {
@@ -41,13 +43,9 @@ export interface EventView {
 }
 
 /** One line of `Today`. */
-export interface TodayLine {
-  record: RecordRow;
-  time: string;
-  /** `prose-check broke`, `the auto-commit was refused`, `the push to origin failed`. */
-  what: string;
-  /** The record's first line. */
-  first: string;
+export interface TodayLine extends HistoryLine {
+  /** The open doctor record, with its text behind Show. */
+  record: RecordRow | null;
 }
 
 /** One auto-commit. */
@@ -159,18 +157,32 @@ export function recordWhat(record: RecordRow, repo: Pick<RepoRow, "specs">, name
   return "the auto-commit said something";
 }
 
-/** The repo's open records whose `at` is today, newest first. A record whose `at` doesn't
- * read is not one of them. */
-export function todayLines(repo: Pick<RepoRow, "records" | "specs" | "pieces">, today: string | null,
+/** Today's history and open doctor records in one list, newest first. */
+export function todayLines(repo: Pick<RepoRow, "records" | "specs" | "pieces" | "history">, today: string | null,
                            times: Times): TodayLine[] {
   if (today === null) return [];
-  const names = shownNames(repo.pieces);
-  return repo.records
-    .map((record) => ({ record, at: recordSeconds(record.at) }))
-    .filter((one): one is { record: RecordRow; at: number } => one.at !== null && times.day(one.at) === today)
-    .sort((a, b) => b.at - a.at)
-    .map(({ record, at }) => ({ record, time: times.clock(at), what: recordWhat(record, repo, names),
-                                first: firstLine(record.text) }));
+  const history = repo.history;
+  const names = shownNames([...repo.pieces, ...(history?.counts ?? []).map((row) => ({ id: row.piece }))]);
+  const full = history?.full_at != null;
+  const lines: TodayLine[] = [];
+  for (const record of repo.records) {
+    const own = recordSeconds(record.at);
+    const ended = record.kind === "piece" ? "broke" : "refused";
+    const { count, newest } = tally(history?.counts.filter((row) => takenBy(row, ended, record)) ?? [], ended);
+    if (!count && (own === null || times.day(own) !== today)) continue;
+    const at = full ? own : count ? Math.max(own ?? -Infinity, newest[0]) : own;
+    let what = recordWhat(record, repo, names);
+    if (count) {
+      if (ended === "refused") what = `refused the auto-commit ${record.spec}`;
+      what += `, ${full ? "at least " : ""}${counted(count, "time")}`;
+    }
+    lines.push({ record, at: at ?? newest[0], time: at === null ? "" : whenWord(at, today, times),
+                 what, first: firstLine(record.text) });
+  }
+  for (const entry of history?.entries ?? []) {
+    if (!isTaken(repo, entry, entry.ended)) lines.push({ ...historyLine(entry, full, names, times), record: null });
+  }
+  return lines.sort((a, b) => b.at - a.at);
 }
 
 /** The Services page's route to a timer's row: `row/<module>/<name>`, or `row/<name>` for
@@ -254,6 +266,7 @@ export function openedView(repo: RepoRow, items: readonly Item[], offered: reado
 export interface TurnOffView {
   title: string;
   stops: string | null;
+  refusals: string | null;
   stays: string;
   toggle: Command;
   remove: Command;
@@ -262,12 +275,13 @@ export interface TurnOffView {
 
 export const TURN_OFF_NOTE = "Taking a check away is done at your terminal. This page adds checks and turns them on.";
 
-export function turnOffView(line: PieceLine, repo: Pick<RepoRow, "project" | "root">, offered: readonly Offered[],
-                            home: string | null = null): TurnOffView {
+export function turnOffView(line: PieceLine, repo: Pick<RepoRow, "project" | "root" | "history">,
+                            offered: readonly Offered[], home: string | null = null, times?: Times): TurnOffView {
   const doc = offered.find((one) => one.id === line.piece.id)?.doc ?? "";
   return {
     title: `Turn ${line.name} off in ${repoName(repo, home)}?`,
     stops: doc === "" ? null : `Stops: ${doc}`,
+    refusals: times === undefined ? null : pieceRefusals(repo.history, line.piece.id, times),
     stays: "Stays: its place and settings · Turn on brings it back as it was",
     toggle: line.piece.toggle, remove: line.piece.remove, note: TURN_OFF_NOTE,
   };

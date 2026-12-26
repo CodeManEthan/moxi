@@ -14,6 +14,7 @@ import json
 import logging
 import time
 from types import SimpleNamespace
+from urllib.parse import urlencode
 
 import pytest
 
@@ -53,12 +54,13 @@ def served():
     return lb.guard(inner, lambda: profile)
 
 
-async def _get(app, path: str) -> tuple[int, dict | None]:
+async def _get(app, path: str, **query: str) -> tuple[int, dict | None]:
     scope = {
         "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
         "http_version": "1.1", "server": ("127.0.0.1", PORT),
         "client": ("127.0.0.1", 50000), "scheme": "http", "method": "GET",
-        "root_path": "", "path": path, "raw_path": path.encode("ascii"), "query_string": b"",
+        "root_path": "", "path": path, "raw_path": path.encode("ascii"),
+        "query_string": urlencode(query).encode("ascii"),
         "headers": [(b"host", b"127.0.0.1:%d" % PORT), (b"x-moxi-token", TOKEN.encode())],
         "state": {},
     }
@@ -147,10 +149,35 @@ def test_every_value_that_can_hold_a_path_carries_a_mark():
             "repos[].specs[].doc",
             "repos[].specs[].push_failed[].error", "repos[].specs[].run.command",
             "repos[].specs[].forget.command", "repos[].records[].text",
-            "repos[].records[].fix", "repos[].rules[]", "offered[].doc", "refused[].why"]
+            "repos[].records[].fix", "repos[].rules[]", "offered[].doc", "refused[].why",
+            "repos[].history.entries[].line", "repos[].history.entries[].reason"]
     assert marks == {"home": "path", "repos[].root": "path", "repos[].events[].hook": "path",
                      "repos[].events[].existing_hook": "path", "unindexed[].root": "path",
+                     "repos[].history.entries[].file": "path",
                      **dict.fromkeys(said, "redact")}
+
+
+def test_earlier_history_is_page_only_and_marks_its_detail():
+    route = next(route for route in loopback().export(page.PAGE)["routes"]
+                 if route["path"] == "/api/history")
+    assert (route["kind"], route["gateway"], route["stream"]) == ("read", False, False)
+    assert _marks(route["returns"]["history"], "history") == {
+        "history.days[].entries[].file": "path",
+        "history.days[].entries[].line": "redact",
+        "history.days[].entries[].reason": "redact",
+    }
+
+
+def test_the_history_route_accepts_only_a_listed_root_and_writes_nothing(demo):
+    repo = demo.repo("listed first")
+    unlisted = demo.repo("unlisted")
+    api.add(repo, ["demo/gate"])
+    before = {file: file.read_bytes() for file in repo.rglob("*") if file.is_file()}
+    status, body = asyncio.run(_get(served(), "/api/history", root=str(repo)))
+    assert (status, body) == (200, {"history": {"days": [], "more": False}})
+    assert {file: file.read_bytes() for file in repo.rglob("*") if file.is_file()} == before
+    status, body = asyncio.run(_get(served(), "/api/history", root=str(unlisted)))
+    assert status == 422 and "refused" in body
 
 
 def test_the_announcement_offers_the_page_and_nothing_imports_it():

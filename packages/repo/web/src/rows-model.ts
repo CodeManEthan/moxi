@@ -5,6 +5,7 @@
 import type { Times } from "/m/ui/client.js";
 
 import type { PieceRow, RepoRow, Repos, SpecRow, Unindexed } from "./feed.ts";
+import { historyLatest } from "./history-model.ts";
 import { type Item, itemOrder, leadOrder, repoItems, stopsEvery, type Verdict, type Weight } from "./items-model.ts";
 import {
   byGitOrder, canRefuse, counted, eventWords, pieceName, recordSeconds, refuseWord, repoName, whenWord,
@@ -38,6 +39,8 @@ export interface RowView {
   state: StateView;
   /** The Latest cell: the news of no need, joined ` · `, or null. */
   latest: string | null;
+  /** The latest includes news from today's hook history. */
+  hasHistoryNews: boolean;
   /** The problem line under the row: the news of a need, joined ` · `, or null. */
   note: string | null;
   /** The row has `Open`. */
@@ -108,10 +111,11 @@ export function runOrder(pieces: readonly PieceRow[]): PieceRow[] {
 /** Each piece's shown name: its name, or its id where two shown pieces share a name. */
 export function shownNames(pieces: readonly Pick<PieceRow, "id">[]): Map<string, string> {
   const count = new Map<string, number>();
-  for (const piece of pieces) count.set(pieceName(piece.id), (count.get(pieceName(piece.id)) ?? 0) + 1);
-  return new Map(pieces.map((piece) => {
-    const name = pieceName(piece.id);
-    return [piece.id, (count.get(name) ?? 0) > 1 ? piece.id : name];
+  const ids = [...new Set(pieces.map((piece) => piece.id))];
+  for (const id of ids) count.set(pieceName(id), (count.get(pieceName(id)) ?? 0) + 1);
+  return new Map(ids.map((id) => {
+    const name = pieceName(id);
+    return [id, (count.get(name) ?? 0) > 1 ? id : name];
   }));
 }
 
@@ -253,11 +257,15 @@ export function repoRow(repo: RepoRow, { home = null, today = null, times }:
   { home?: string | null; today?: string | null; times: Times }): RowView {
   const items = repoItems(repo, { home, today, times }).sort(itemOrder);
   const { fact, heavy } = factOf(repo, items);
-  const news = weighedNews(repo, shownNames(repo.pieces), today, times, items);
+  const names = shownNames([...runOrder(repo.pieces), ...(repo.history?.counts ?? []).map((row) => ({ id: row.piece }))]);
+  const news = weighedNews(repo, names, today, times, items);
+  const history = historyLatest(repo, names, today, times);
+  const latest = news.filter((one) => !one.need).map((one) => one.text);
+  if (history !== null) latest.unshift(history);
   const gone = repo.problems.some((problem) => problem.code === "gone");
   return {
     key: repo.root, repo, unindexed: null, name: repoName(repo, home), where: whereLine(repo), fact, factHeavy: heavy,
-    state: stateOf(fact, heavy, repo.pieces), latest: joined(news.filter((one) => !one.need).map((one) => one.text)),
+    state: stateOf(fact, heavy, repo.pieces), latest: joined(latest), hasHistoryNews: history !== null,
     note: joined(news.filter((one) => one.need).map((one) => one.text)), open: true,
     refresh: items.some((item) => item.fix?.refresh === true), add: fact === "not in the list",
     addPiece: fact === "no hooks", gone, items,
@@ -267,14 +275,15 @@ export function repoRow(repo: RepoRow, { home = null, today = null, times }:
 /** A project's repo with no hooks, drawn as a row of its own. */
 export function unindexedRow(project: Unindexed): RowView {
   return { key: project.root, repo: null, unindexed: project, name: project.project, where: "", fact: "no hooks",
-           factHeavy: false, state: stateOf("no hooks", false, []), latest: null, note: null, open: false,
+           factHeavy: false, state: stateOf("no hooks", false, []), latest: null, hasHistoryNews: false, note: null, open: false,
            refresh: false, add: true, addPiece: false, gone: false, items: [] };
 }
 
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-/** Repos with a need first, by their first item; then the rest, project keys A to Z, then
- * `~` folders A to Z; a gone repo last. */
+/** Repos with a need first, then those with today's history, then quiet ones.
+ * Within each of the last two groups: project keys A to Z, then folders A to Z.
+ * A gone repo comes last. */
 export function rowOrder(a: RowView, b: RowView): number {
   const gone = Number(a.gone) - Number(b.gone);
   if (gone !== 0) return gone;
@@ -283,7 +292,7 @@ export function rowOrder(a: RowView, b: RowView): number {
   if (needA !== undefined && needB !== undefined) return itemOrder(needA, needB);
   if (needA !== undefined || needB !== undefined) return needA !== undefined ? -1 : 1;
   const folder = (row: RowView): number => Number(row.unindexed === null && row.repo?.project === null);
-  return folder(a) - folder(b) || compare(a.name, b.name);
+  return Number(b.hasHistoryNews) - Number(a.hasHistoryNews) || folder(a) - folder(b) || compare(a.name, b.name);
 }
 
 /** The `Repos` table: a row per listed repo in `rowOrder`, then the projects with no hooks,

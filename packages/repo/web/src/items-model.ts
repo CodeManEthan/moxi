@@ -11,6 +11,7 @@
 import type { Times } from "/m/ui/client.js";
 
 import type { EventRow, ProblemRow, RecordRow, RepoRow, Repos, SpecRow } from "./feed.ts";
+import { pieceBreaks } from "./history-model.ts";
 import {
   canRefuse, counted, eventWords, firstLine, homeForm, moduleOf, pieceName, recordSeconds,
   refuseWord, repoName, whenWord,
@@ -137,7 +138,9 @@ function problemItem(ctx: Context, problem: ProblemRow): Item | null {
     const left = leftWords(ctx, problem);
     const why = left ?? "no installed module declares it";
     const dim = [refusing ? why : `${why}, so it doesn't run`];
-    if (record !== null) dim.push(broke === null ? "it broke" : `it broke at ${at(ctx, broke)}`); // noqa: MX7 -- whenWord calls times.near
+    const breaks = problem.piece === null ? null : pieceBreaks(ctx.repo.history, problem.piece, ctx.times);
+    if (breaks !== null) dim.push(breaks);
+    else if (record !== null) dim.push(broke === null ? "it broke" : `it broke at ${at(ctx, broke)}`); // noqa: MX7 -- whenWord calls times.near
     const title = refusing ? `${ctx.name} refuses every ${refuseWord(event)}: ${piece} has no module`
       : `${ctx.name}: ${piece} has no module`;
     // Left by a module that was uninstalled, the piece has had no module since then.

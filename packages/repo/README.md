@@ -814,10 +814,16 @@ row's chevron or its line opens it in place: each git event with its pieces in t
 they run, today's records, the auto-commit's last pass, commit and pushes, the repo's
 rules, git's version and mode, and its commands. On a phone a row is a card. `Pieces`
 lists every piece the installed modules offer, where each is in use, and what happens
-when one breaks. The page reads the same facts as `moxi repo git-hooks list
---json` and `moxi repo specs --json`. Its times, and "today", follow the core time zone
+when one breaks. The page gets hook and spec facts from the same reads as
+`moxi repo git-hooks list --json` and `moxi repo specs --json`. Its times follow the core time zone
 and clock settings (`moxi config moxi`), as do the times `moxi repo specs`, the doctor's
 rows and the committer's records show; `--json` keeps epoch seconds.
+
+`Latest` lists today's refusals and breaks. An open doctor record carries its
+matching history under `Today`, with `Show` for the record's text. Open `30 days`
+to see earlier days. When a UTC history file filled up, a day it touches shows
+counts as lower bounds and says when the file filled. `Turn off` includes all
+of the piece's refusals today, including refusals carried by an open record.
 
 An auto-commit says whether it still pushes: a push that keeps failing is an item timed
 `since` the first failure in the row, with `last pushed <time>`, and the repo's row ends

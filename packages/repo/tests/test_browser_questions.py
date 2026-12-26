@@ -7,8 +7,8 @@ server, on five repos made inside the shell's anchor folder (`repo_page_kit.seed
 3. Where is a piece on, and where isn't it? `Pieces`' where, and each row's.
 4. What does commit-rules check here? `Rules`, with no Commit-Check line, and no object
    written to the repo by reading it.
-5. Did a gate refuse anything today? Moxi keeps no refusal, so none is drawn; a piece
-   that broke twice shows its last break.
+5. Did a gate refuse anything today? The refusal is in Latest and Today. A piece
+   that broke twice still has one open problem with its last break.
 6. Will the pieces run under the git I use? Each repo's `Git` line.
 7. Did the auto-commit commit and push? A refused pass, a throttled one after it, and a
    failed push, with the shas under the opened `Auto-commit` row.
@@ -197,7 +197,7 @@ def test_rules_say_what_commit_rules_checks_and_reading_them_writes_nothing(cast
     ui_times.check(panel)
 
 
-def test_a_refusal_leaves_no_line_and_a_break_shows_its_last_time(
+def test_a_refusal_is_news_and_two_breaks_make_one_open_problem(
         ui_shells, ui_shell_options, ui_contexts, ui_times, hook_env):
     shell = kit.own_shell(ui_shells, ui_shell_options)
     # Set first, so every text the commits write is in the arrangement's zone and clock.
@@ -207,7 +207,7 @@ def test_a_refusal_leaves_no_line_and_a_break_shows_its_last_time(
     refused = kit.commit(shell, atlas, "a.md", {"DEMO_GATE": "refuse"})
     assert refused.returncode != 0 and "gate says no" in refused.stderr
     assert kit.commit(shell, atlas, "b.md", {"DEMO_LINT": "raise"}).returncode == 0
-    # The first break is put two hours back, so the page's time tells the two apart.
+    # Backdate the first doctor record so the next break has a different time.
     store = kit.records_file(shell)
     records = json.loads(store.read_text(encoding="utf-8"))
     (key,) = records
@@ -229,11 +229,15 @@ def test_a_refusal_leaves_no_line_and_a_break_shows_its_last_time(
     expect(broke.locator("[data-line=time]")).to_have_text(when)
     row = kit.row(panel, atlas)
     expect(row).to_have_attribute("note", f"lint broke at {when}")
+    expect(kit.cell(row, "latest")).to_have_text(re.compile(r"^1 refused today: gate \d"))
     opened = kit.opened(panel, atlas)
-    expect(opened.locator("[data-line=today]")).to_have_count(1)
+    today = opened.locator("[data-line=today]")
+    expect(today).to_have_count(2)
+    expect(today.filter(has_text="lint broke, 2 times")).to_have_count(1)
+    expect(today.filter(has_text="gate refused a commit")).to_have_count(1)
     for text in ("says no", "refused"):
         expect(hooks).not_to_contain_text(text)
-        expect(panel.locator("[data-group=repos]")).not_to_contain_text(text)
+    expect(opened).not_to_contain_text("gate says no")
     ui_times.check(panel)
 
 
