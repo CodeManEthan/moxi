@@ -193,12 +193,17 @@ it: on systemd the environment wherever it is set (`Environment`, `EnvironmentFi
 on launchd any other plist key. The row reads changed since approved, they are told once
 of it (naming `PATH`, `PYTHONPATH`, `LD_PRELOAD`, an environment file, another command
 and the like), and approving it covers it. A put-back that leaves such a change tells of
-both in one message. On Task Scheduler only the program is compared, since the task
+both in one message, and where the page offers it the message names its Put it back
+("Approving on the page", below), which puts every such change back for them. A row whose
+approval stands but whose files couldn't be read reads not known, and the watch tells
+nothing of it. On Task Scheduler only the program is compared, since the task
 Windows gives back holds more than Moxi wrote. A change approved as it stood that goes
 again is told the same way, as a version not approved, unless `moxi install` wrote the
 unit since. A change `moxi install` wrote keeps the approval when every unit of the
 switch is the one its declaration asks for and was among those the approval covered, and
-they are told; a unit an upgrade takes away leaves the approval going on. An approval
+the approval held no change of the operator's own, and they are told; an approval that
+held one is for that version alone, so the install's message lists that daemon as
+changed and not approved, with its request; a unit an upgrade takes away leaves the approval going on. An approval
 covers the units its block showed, so an upgrade that adds a daemon under an approved
 switch (a renamed one counts as new) leaves the approval as it was given: the row reads
 changed since approved, both daemons run, they are told once that `moxi install` added
@@ -592,6 +597,29 @@ first while one fails, and its `Services` link opens this page filtered to the p
   pauses an approval, and removing an approved row tells you. **A paired phone with your
   mark shows the whole command line of the block it approves**, though the phone sees
   no command line elsewhere: a yes must be to the block as it is.
+- **Putting a daemon back.** A module daemon's row that reads changed since approved,
+  whose approval stands, and whose files differ from what Moxi wrote (the core's
+  `moxi.units.differs`), shows on a page with your mark every line that goes, by file,
+  and `Put it back` beside Approve. A line the approved block held too is marked "you
+  approved this": it goes as well. Files the act can't change are named as set outside
+  the unit. The press (`POST /api/put-back`, with the digest the page drew; on the
+  phone through the confirmed route) reads the row again and does nothing when it has
+  changed since it was drawn, its approval has ended, or nothing differs, and the row is
+  drawn again. Otherwise every daemon of the switch that differs is put back whole: each
+  file is copied first into a folder of its own under `put-back` in services' state,
+  whose name ends in `-whole`, then the unit is written as recorded (on systemd the
+  drop-ins added for it are removed and the user manager reloaded). It approves nothing
+  and sends no message; a request or a told change for a version the row no longer is
+  goes, so the same change made again is told again. The answer names each file's copy
+  and says how the row stands: approved again when it is the approved version, "You
+  approved another version." when a change you approved went too (the row reads changed
+  since approved, with Approve), or what still differs. The running process isn't
+  stopped: the change is gone from its next start, with Restart beside it. On macOS the
+  loaded job may keep the change until it is restarted there or you log in again, and
+  `/api/row`'s `restarted` gives how a restart run apart from the page went; one that
+  failed reads so on the row and the watch tells it once. A press cut off before the
+  row was settled is finished and told once by the next watch pass. A page without your
+  mark has no button, and an agent can't do it; there is no command for it.
 
 ## Uninstalling
 

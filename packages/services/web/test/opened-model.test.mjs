@@ -4,7 +4,7 @@ import test from "node:test";
 import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 
 import {
-  APPROVAL_WORDS, approving, BLOCK_LONG, BLOCK_UNREAD, footLinks, KNOWN, NO_MARK, lengthWords, needsIt, NOT_KNOWN, openedLines, runWords, TASK_JUDGED, TASK_KNOWN, TASK_NOT_KNOWN,
+  APPROVAL_WORDS, approving, BLOCK_LONG, puttingBack, BLOCK_UNREAD, footLinks, KNOWN, NO_MARK, lengthWords, needsIt, NOT_KNOWN, openedLines, runWords, TASK_JUDGED, TASK_KNOWN, TASK_NOT_KNOWN,
 } from "../src/opened-model.ts";
 import { moduleRow, row, timer, triggered } from "./fixtures.mjs";
 
@@ -169,4 +169,21 @@ test("the approve part: the block whole with its code, or why there is no Approv
   assert.equal(approving(waiting, NO_BLOCK("approved")), null);
   assert.equal(approving(waiting, null), null);
   assert.equal(approving(timer(), BLOCK), null);
+});
+
+test("the put-back part: the lines that go and come back, by file, the approved ones marked, and the notes", () => {
+  const changed = moduleRow({ approval: { state: "changed since approved", reason: null, request: null, digest: "d".repeat(64) } });
+  const drawn = { digest: "e".repeat(64), notes: ["a note"], why: null, lines: [
+    { file: "/u/a.service", text: "Environment=MODE=fast", goes: true, approved: true },
+    { file: "/u/a.service", text: "Environment=MODE=slow", goes: false, approved: false },
+    { file: "/u/a.service.d/limit.conf", text: "MemoryMax=1G", goes: true, approved: false },
+  ] };
+  assert.deepEqual(puttingBack(changed, drawn), { notes: ["a note"], files: [
+    { file: "/u/a.service", goes: [{ text: "Environment=MODE=fast", approved: true }], back: ["Environment=MODE=slow"] },
+    { file: "/u/a.service.d/limit.conf", goes: [{ text: "MemoryMax=1G", approved: false }], back: [] },
+  ] });
+  // No mark (the approve part says why), nothing to put back, no approval of its own.
+  assert.equal(puttingBack(changed, { digest: null, lines: null, notes: [], why: "mark" }), null);
+  assert.equal(puttingBack(changed, null), null);
+  assert.equal(puttingBack(moduleRow(), drawn), null);
 });

@@ -11,6 +11,7 @@ import asyncio
 import json
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -508,3 +509,93 @@ def test_each_changing_act_runs_the_watchs_steps_around_it(fake, monkeypatch):
     assert seen == [True, False]
     assert ended(accepted(act("run", "nightly", OTHER_JOB)))["state"] == "done"
     assert seen == [True, False]
+
+
+DROP_IN = "/home/you/.config/systemd/user/moxi-jotter-relay.service.d/mine.conf"
+
+
+def a_changed_relay(fake, relay):
+    """Module daemon `relay`, approved as Moxi wrote it, then given a drop-in of the
+    operator's own that sets a limit."""
+    import moxi.units
+
+    fake.with_differs()
+    entry = moxi.units.declarations("jotter").daemons["relay"]
+    ref = fake.ids("jotter", "relay", "daemon")[-1]
+    program = ("/opt/moxi/bin/moxi-jotter-relay",)
+    fake.records[("jotter", "relay")] = moxi.units.Written(
+        "jotter", "relay", "daemon", "", moxi.units.digest(entry), program,
+        "2020-01-01T00:00:00Z", files=((Path(ref), "[Service]\n"),))
+    fake.programs[ref] = program
+    row = acts.resolve(relay)
+    approvals.record(row, approvals.read_digest(row).value, way="terminal", pointer=None,
+                     by=approvals.BY_PERSON, block=approvals.read_digest(row).block)
+    fake.differences[("jotter", "relay")] = moxi.units.Difference(
+        "jotter", "relay", "systemd", files=(moxi.units.DiffFile(
+            Path(DROP_IN), ("[Service]", "MemoryMax=1G"), None),))
+    return row
+
+
+@pytest.mark.parametrize("route", ["/api/act", "/api/put-back"])
+def test_put_it_back_shows_what_goes_and_puts_it_back(fake, relay, route):
+    row = a_changed_relay(fake, relay)
+    shown = get("/api/row", f"id={relay}")[1]["put_back"]
+    assert shown["why"] is None and shown["digest"] == approvals.read_digest(row).value
+    assert {"file": str(Path(DROP_IN)), "text": "MemoryMax=1G", "goes": True,
+            "approved": False} in shown["lines"]
+    if route == "/api/act":
+        answer = act("put_back", relay, digest=shown["digest"])
+    else:
+        answer = post(route, {"id": relay, "digest": shown["digest"]}, key=KEY)
+    found = ended(accepted(answer))
+    assert found["state"] == "done", found
+    assert ("put_back_whole", "jotter", "relay") in fake.calls
+    assert get("/api/row", f"id={relay}")[1]["put_back"] is None
+
+
+@pytest.mark.parametrize(("approved", "shown"), [
+    ("/a:/b", "/a"), ("/a", "/a:/b"), ("/a ", "/a"),
+])
+def test_put_it_back_marks_only_the_whole_approved_value(approved, shown):
+    block = f"  its environment now: PATH={approved}"
+    assert pagehandlers._approved(f'Environment="PATH={approved}"', block)
+    assert not pagehandlers._approved(f'Environment="PATH={shown}"', block)
+
+
+def test_put_it_back_does_not_mark_part_of_older_approval_words():
+    assert not pagehandlers._approved('Environment="PATH=/a"',
+                                      "  its environment now sets PATH=/a:/b")
+    assert not pagehandlers._approved("Environment=", "")
+
+
+def test_put_it_back_marks_a_file_line_as_approved_for_its_path():
+    path = str(Path(DROP_IN))
+    line = "  MemoryMax=1G "
+    block = f"  its file {path} now has: {line}"
+    assert pagehandlers._approved(line, block, path=path)
+    assert not pagehandlers._approved(line.rstrip(), block, path=path)
+    assert not pagehandlers._approved(line, block, path=str(Path(DROP_IN).with_name("other.conf")))
+
+
+def test_put_it_back_goes_with_the_mark_and_the_drawn_digest_only(fake, relay,
+                                                                  monkeypatch):
+    row = a_changed_relay(fake, relay)
+    drawn = approvals.read_digest(row).value
+    assert refused(act("put_back", relay)) == pagehandlers.DIGEST_NEEDED
+    assert refused(act("put_back", relay, request="r",
+                       digest=drawn)) == pagehandlers.REQUEST_APPROVAL_ONLY
+    found = ended(accepted(act("put_back", relay, digest="0" * 64)))
+    assert found["state"] == "refused" and "not as the page showed it" in found["lines"][0]
+    unmarked(monkeypatch)
+    assert get("/api/row", f"id={relay}")[1]["put_back"] == {
+        "digest": None, "lines": None, "notes": [], "why": pagehandlers.NO_PUT_BACK_MARK}
+    assert refused(act("put_back", relay, OTHER_JOB, digest=drawn)) == pagehandlers.NO_MARK
+    assert refused(post("/api/put-back", {"id": relay, "digest": drawn},
+                        key=KEY)) == pagehandlers.NO_MARK
+    assert not [c for c in fake.calls if c[0] == "put_back_whole"]
+
+
+def test_a_core_without_differs_gives_no_put_back(fake, relay):
+    a_changed_relay(fake, relay)
+    del fake.differs
+    assert get("/api/row", f"id={relay}")[1]["put_back"] is None

@@ -80,7 +80,8 @@ import { NO_SUCH_ADDRESS, NOTHING_OPEN, parseRoute, pathToWrite, resolve } from 
 import type { Address } from "./address.ts";
 
 import {
-  actsOf, APPROVED_OFF, approvalActs, jobSaid, phoneActs, phoneRoute, phoneSheet, removeConfirm, runningFact, SHELL, SHELL_RESTART, slotsConfirm,
+  actsOf, APPROVED_OFF, approvalActs, jobSaid, phoneActs, phoneRoute, phoneSheet, putBackActs, removeConfirm, runningFact, SHELL,
+  SHELL_RESTART, slotsConfirm,
   STOP_LASTS, transportSaid, usageConfirm, warned,
 } from "./acts-model.ts";
 import type { Act as RowAct, Confirm, Ends, Sends } from "./acts-model.ts";
@@ -93,8 +94,8 @@ import {
   WHAT_A_SERVICE_IS, YOURS,
 } from "./list-model.ts";
 import type { HeaderSummary, KindFilter, ListShape, PageState, RowView, TileView } from "./list-model.ts";
-import { approving, footLinks, openedLines } from "./opened-model.ts";
-import type { Approve, Line, One, Opened } from "./opened-model.ts";
+import { approving, footLinks, openedLines, PUT_BACK_ASK, puttingBack, YOU_APPROVED } from "./opened-model.ts";
+import type { Approve, Line, One, Opened, PutBack, Restarted } from "./opened-model.ts";
 import { outcomeSaid, statusLost, statusSaid } from "./views.ts";
 import type { Said } from "./views.ts";
 import { PANEL_WIDTH_PX } from "./panel.ts";
@@ -335,7 +336,7 @@ function mintJob(): string {
 }
 
 /** Acts whose foot button is in the text colour; the rest are dim. */
-const PLAIN_ACTS: ReadonlySet<string> = new Set(["approve", "decline", "start", "stop", "restart", "run"]);
+const PLAIN_ACTS: ReadonlySet<string> = new Set(["approve", "decline", "put_back", "start", "stop", "restart", "run"]);
 
 /** Keeps a 12-hour clock time (such as `11:30 PM`) together on one line when its cell wraps. */
 const TIME_12 = /(\b\d{1,2}:\d{2}(?::\d{2})? [AP]M\b)/g;
@@ -1135,7 +1136,8 @@ export class ServicesPage extends LitElement {
     return html`<div class="det" data-part="opened">
       ${lines.map((line) => line.label === "Details" ? this.#details(line)
         : line.label === "State" && ended !== null ? html`${this.#line(line)}${this.#endedPart(row, ended)}` : this.#line(line))}
-      ${answered ? this.#approvePart(row, reads.one.value?.approve ?? null) : nothing}
+      ${answered ? this.#approvePart(row, reads.one.value?.approve ?? null, reads.one.value?.put_back ?? null) : nothing}
+      ${answered ? this.#restartedPart(reads.one.value?.restarted ?? null) : nothing}
       ${answered ? this.#foot(row) : nothing}
       ${this.#asking?.where === row.id && !this.#phone ? this.#confirmPart(row, this.#asking) : nothing}
       ${answered && links.length ? html`<div class="links" data-part="links">${links.map((link) =>
@@ -1187,22 +1189,42 @@ export class ServicesPage extends LitElement {
   }
 
   /** The opened row's approval part, once its read has answered: the block a press
-   * approves, whole, with its code, then Approve and Decline (on the phone only where it
-   * runs acts); or why there is no Approve. */
-  #approvePart(row: Row, approve: Approve | null) {
+   * approves, whole, with its code, then what Put it back changes, then Approve, Decline
+   * and Put it back (on the phone only where it runs acts); or why there is no Approve. */
+  #approvePart(row: Row, approve: Approve | null, putBack: PutBack | null) {
     const shown = approving(row, approve);
-    if (shown === null) return nothing;
-    const acts = this.#phone && !gatewayActs() ? [] : approvalActs(row, approve);
-    return html`<div class="ap" data-part="approve">
+    const back = puttingBack(row, putBack);
+    if (shown === null && back === null) return nothing;
+    const acts = this.#phone && !gatewayActs() ? [] : [...approvalActs(row, approve), ...putBackActs(row, putBack)];
+    return html`<div class="ap" data-part="approve">${shown === null ? nothing : html`
       ${shown.block !== null ? html`<div class="r" data-line="Asked"><span class="k">Asked</span><div class="f">
         <pre class="blk" data-line="block">${shown.block.join("\n")}</pre>${shown.code !== null
           ? html`<p class="d" data-line="code">Code ${shown.code}</p>` : nothing}</div></div>` : nothing}
       ${shown.note !== null ? html`<div class="r" data-line="approve-note"><span class="k"></span><div class="f">
         <p class="d" data-line="note">${shown.note}</p></div></div>` : nothing}
-      ${shown.command !== null ? this.#line({ label: "", text: null, mono: shown.command, copy: true }) : nothing}
+      ${shown.command !== null ? this.#line({ label: "", text: null, mono: shown.command, copy: true }) : nothing}`}
+      ${back !== null ? html`<div class="r" data-part="put-back"><span class="k">Put back</span><div class="f">
+        <p class="d" data-line="put-back-ask">${PUT_BACK_ASK}</p>
+        ${back.files.map((file) => html`<div data-line="put-back-file" data-file=${file.file}>
+          <p><code data-line="path">${file.file}</code></p>
+          ${file.goes.map((line) => html`<p data-line="goes" data-approved=${line.approved ? "true" : "false"}>goes:
+            <code>${line.text}</code>${line.approved ? html`<span class="d" data-line="you-approved"> · ${YOU_APPROVED}</span>`
+              : nothing}</p>`)}
+          ${file.back.map((line) => html`<p class="d" data-line="back">comes back: <code>${line}</code></p>`)}
+        </div>`)}
+        ${back.notes.map((note) => html`<p class="d" data-line="put-back-note">${note}</p>`)}
+      </div></div>` : nothing}
       ${acts.length ? html`<div class="foot" data-part="approve-acts">${acts.map((a) => this.#button(row, a, "foot"))}</div>`
         : nothing}
     </div>`;
+  }
+
+  /** How a launchd daemon's last detached restart went: dim when it loaded the plist
+   * again; else what it said. It stands just above the foot, whose Restart tries again. */
+  #restartedPart(restarted: Restarted | null) {
+    if (restarted === null) return nothing;
+    return html`<div class="r" data-line="restarted" data-ok=${restarted.ok ? "true" : "false"}>
+      <span class="k">Restarted</span><div class="f"><p class=${restarted.ok ? "d" : ""}>${restarted.line}</p></div></div>`;
   }
 
   /** The opened row's foot: its acts, the word for the user's daemon beside Stop, and the

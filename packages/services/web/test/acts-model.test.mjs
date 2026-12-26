@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  actsOf, addAgain, approvalActs, APPROVE_SHEET, inUse, jobSaid, phoneActs, phoneRoute, phoneSheet, removeConfirm,
+  actsOf, addAgain, approvalActs, APPROVE_SHEET, inUse, jobSaid, phoneActs, phoneRoute, phoneSheet, PUT_BACK_SHEET,
+  putBackActs, removeConfirm,
   runningFact, SHELL_RESTART, shellWord, slotsConfirm, transportSaid, UNREAD, usageConfirm, warned, WRAPPED_OFF_REMOVE,
   WRAPPED_REMOVE,
 } from "../src/acts-model.ts";
@@ -220,4 +221,25 @@ test("Approve and Decline send the request and digest drawn, on the desk and thr
   assert.deepEqual(jobSaid(decline, "failed"), { heavy: "Not declined.", again: null, reread: true });
   assert.equal(jobSaid(approve, "done"), null);
   assert.deepEqual([runningFact(approve), runningFact(decline)], ["approving", "declining"]);
+});
+
+test("Put it back sends the digest drawn, on the desk and through the phone's route, and says how it went", () => {
+  const changed = moduleRow({ approval: { state: "changed since approved", reason: null, request: null, digest: "d".repeat(64) } });
+  const drawn = { digest: "e".repeat(64), notes: [], why: null,
+                  lines: [{ file: "/u/env.conf", text: "Environment=MODE=fast", goes: true, approved: false }] };
+  const [back] = putBackActs(changed, drawn);
+  assert.equal(back.label, "Put it back");
+  assert.deepEqual(back.body, { act: "put_back", id: changed.id, digest: drawn.digest });
+  assert.deepEqual(phoneRoute(back), { path: "api/put-back", body: { id: changed.id, digest: drawn.digest } });
+  assert.deepEqual(phoneSheet(changed, back, null), [`Put it back ${changed.name}.`, PUT_BACK_SHEET]);
+  // Nothing drawn, no button: no person mark, nothing to put back, a row with no approval.
+  assert.deepEqual(putBackActs(changed, { digest: null, lines: null, notes: [], why: "mark" }), []);
+  assert.deepEqual(putBackActs(changed, null), []);
+  assert.deepEqual(putBackActs(moduleRow(), drawn), []);
+  // Done stays on the row, for its answer names where each copy is kept.
+  assert.deepEqual(jobSaid(back, "done"), { heavy: "Put back.", again: null, reread: true });
+  assert.deepEqual(jobSaid(back, "refused"), { heavy: "Not put back.", again: null, reread: true });
+  assert.deepEqual(jobSaid(back, "failed"), { heavy: "Not all of it was put back.", again: null, reread: true });
+  assert.equal(jobSaid(back, "running"), null);
+  assert.equal(runningFact(back), "putting it back");
 });
