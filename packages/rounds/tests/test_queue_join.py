@@ -282,7 +282,7 @@ def test_leave_accepts_a_held_member_and_next_names_both_exits(ready, round_log)
         queue_file.LEFT)
 
 
-def test_next_says_a_stage_on_hold_and_its_held_member_each_in_its_own_words(
+def test_next_says_a_parked_stage_and_its_held_member_each_in_its_own_words(
         ready, round_log):
     tree = ready()
     hold_member(tree, round_log)
@@ -290,9 +290,9 @@ def test_next_says_a_stage_on_hold_and_its_held_member_each_in_its_own_words(
 
     said = next_step.as_text(next_step.read(ROUND)).splitlines()
 
-    assert "on hold: level parked, record comms:12" in said
+    assert "parked: level parked, record comms:12" in said
     assert "held: not compared; other builds keep landing" in said
-    assert sum("on hold" in line for line in said) == 1
+    assert sum(line.startswith("parked:") for line in said) == 1
 
 
 def test_finish_leave_of_a_held_member_starts_the_lander(

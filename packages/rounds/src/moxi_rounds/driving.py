@@ -12,7 +12,7 @@ matches and whose conditions all hold acts; none matching does nothing.
 | 5 | `verify-build` ready with a build verdict | `brief --role check --report R` (the newest verdict's report), then `mark --step verify-build --queued` | `drive` |
 | 6 | `finish` ready | the repo's merge queue not paused: `mark --step finish --queued`, with no brief: the queue runs `land_command` | `land_command` |
 
-Rows 3 to 6 also need the stage in the plan and not on hold, the queue read (a launcher
+Rows 3 to 6 also need the stage in the plan and not parked, the queue read (a launcher
 that is not installed, too old, busy or in error leaves them all declined), and the
 step free: no open queue job carries it, its newest worker record is nobody's or the
 driver's, and no claim of the build since its commission holds it. The driver writes no build
@@ -90,7 +90,7 @@ from pathlib import Path
 from moxi import files, times
 
 from . import (briefing, builds, checking, findings, fix_step, folders, hand_in, leads,
-               log, next_step, paths, queue_file, queue_read, report_block, showing,
+               log, next_step, parked, paths, queue_file, queue_read, report_block, showing,
                stages, starting, step_workers, steps, telling, write)
 from . import settings as own
 from . import state as states
@@ -402,7 +402,7 @@ def _one(ctx: _Round, group: Mapping, row: int) -> Decision:
     if group["state"] != steps.READY or group.get("waits"):
         return declined(f"{step} reads {group['state']}")
     if group.get("on_hold") is not None:
-        return declined(f"{stage} is on hold")
+        return declined(f"{stage} is {parked.WORDS}")
     build = builds.current(state, stage)
     if build is None or build.ended is not None:
         return declined(f"{stage} has no open build")

@@ -1519,7 +1519,7 @@ def test_next_line_refuses_what_check_due_refuses(round_dir, capsys):
         next_step.next_line(ROUND)
 
 
-# -- a build's level and how a stage on hold is released ---------------------------------
+# -- a build's level and how a parked stage is released -----------------------------------
 
 def groups_by_stage(found: dict) -> dict[str, list[dict]]:
     by_stage: dict[str, list[dict]] = {}
@@ -1565,7 +1565,7 @@ def test_next_says_a_level_below_the_head_and_nothing_for_a_plain_build(
 
 def test_next_says_how_a_stage_on_hold_is_released_and_each_release_works(
         leveled_next, capsys):
-    from moxi_rounds import on_hold
+    from moxi_rounds import parked
     from test_show import A, set_level
 
     round_dir = leveled_next()
@@ -1584,13 +1584,13 @@ def test_next_says_how_a_stage_on_hold_is_released_and_each_release_works(
     text = next_step.as_text(found).splitlines()
     one = text.index(next_step._head(found, by_stage["B1"][0]))
     assert text[one + 1:one + 3] == [
-        "on hold: level parked, kind backlog",
+        "parked: level parked, kind backlog",
         f"release: moxi rounds mark {A} B1 --level LEVEL --reason TEXT"]
     assert "level" not in by_stage["B1"][0]
     two = text.index(next_step._head(found, by_stage["B2"][0]))
     assert text[two + 1:two + 4] == [
         "level: priority (kind ruled, rank 1)",
-        "on hold: project's mark, record comms:40",
+        "parked: project's mark, record comms:40",
         f"release: moxi rounds mark {A} B2 --release --record PTR"]
     assert by_stage["B2"][0]["release"] == f"moxi rounds mark {A} B2 --release --record PTR"
     assert "release" not in by_stage["B3"][0]
@@ -1605,8 +1605,8 @@ def test_next_says_how_a_stage_on_hold_is_released_and_each_release_works(
     capsys.readouterr()
     state = states.fold(log.read(log.round_log(round_dir)))
     register = states.fold(log.read(log.project_log(round_dir.parent)))
-    assert on_hold.of(state, register, "B1") is None
-    assert on_hold.of(state, register, "B2") is None
+    assert parked.of(state, register, "B1") is None
+    assert parked.of(state, register, "B2") is None
     after = groups_by_stage(next_step.read(A, run_trial=False))
     assert "on_hold" not in after["B1"][0] and "release" not in after["B2"][0]
 
@@ -1629,11 +1629,11 @@ def test_a_stage_parked_by_its_own_mark_says_the_mark_and_its_release(
     text = next_step.as_text(found).splitlines()
     one = text.index(next_step._head(found, by_stage["B1"][0]))
     assert text[one + 1:one + 3] == [
-        "on hold: level parked, record comms:43",
+        "parked: level parked, record comms:43",
         f"release: moxi rounds mark {A} B1 --level LEVEL --reason TEXT"]
     two = text.index(next_step._head(found, by_stage["B2"][0]))
     assert text[two + 1:two + 4] == [
-        "level: priority (kind ruled)", "on hold: stage's mark, record comms:44",
+        "level: priority (kind ruled)", "parked: own mark, record comms:44",
         f"release: moxi rounds mark {A} B2 --release --record PTR"]
 
 

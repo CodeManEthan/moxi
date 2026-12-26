@@ -275,7 +275,7 @@ unit = "minutes"
 [defaults.ready_notice_days]
 type = "int"
 default = 7
-doc = "Days a stage of an open round may read ready with nobody on it, and not on hold, before the round notice pass names it, once, in a list to the queue owner and to the round's lead, at most one list a day to each. From 0 through 90; 0 sends no list, and moxi rounds list still shows each such stage."
+doc = "Days a stage of an open round may read ready with nobody on it, and not parked, before the round notice pass names it, once, in a list to the queue owner and to the round's lead, at most one list a day to each. From 0 through 90; 0 sends no list, and moxi rounds list still shows each such stage."
 read = "use"
 label = "Ready stage list after"
 line = "0 sends no list; the list of rounds still shows each such stage."

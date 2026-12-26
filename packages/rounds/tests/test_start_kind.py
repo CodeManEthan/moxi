@@ -16,7 +16,7 @@ from test_self_start import (  # noqa: F401 -- fixtures
     folded, kill_once, planned, places_expand, repo, start)
 
 from moxi_rounds import (briefing, commissioning, levels, log, marking, notice_timer,
-                         on_hold, opening, queue_file, ruling, settings, showing,
+                         opening, parked, queue_file, ruling, settings, showing,
                          start_kinds, starting, step_workers)
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
@@ -572,7 +572,9 @@ def test_a_kind_that_parks_is_told_once_and_queued_only_after_its_release(
         f"ahead; {change()}")
     assert not (done.block.parent / starting.DONE_FILE).exists()
     [again] = starting.start_ready(by="timer", comms=comms)
-    assert again.outcome == on_hold.WORDS
+    # Passed over is not parked by its kind: neither leaves the file behind.
+    assert again.outcome == starting.PASSED_OVER != done.outcome
+    assert not (done.block.parent / starting.DONE_FILE).exists()
     assert list(comms.told) == [key] and len(comms.calls) == 2
 
     marking.set_level(ROUND, "B2", kind="work", reason="go", by=OPERATOR)
@@ -583,6 +585,7 @@ def test_a_kind_that_parks_is_told_once_and_queued_only_after_its_release(
     told = comms.told[(starting.STARTED, ROUND, "B2", made["build"])]
     assert told.text == (f"{ROUND} B2 is commissioned and queued: brief {released.brief}; "
                          "it stands at normal now, kind work")
+    assert (done.block.parent / starting.DONE_FILE).exists()
     assert starting.start_ready(by="timer", comms=comms) == []
 
 
@@ -599,7 +602,7 @@ def test_a_parked_start_cut_off_before_its_tell_is_told_by_the_next_pass(
     [done] = starting.start_ready(by="timer", comms=comms)
 
     [made] = events(own_dir, "build.commissioned")
-    assert done.outcome == on_hold.WORDS
+    assert done.outcome == starting.PASSED_OVER
     [key] = comms.told
     assert key == (starting.STARTED, ROUND, "B2", made["build"], starting.PARKED_KEY)
     assert "is commissioned and parked" in comms.told[key].text
