@@ -15,15 +15,21 @@ came from.
   every row whose identity is the identifier. With no such project, more than one that names the
   identifier, or no projects module, this half is left out.
 * At most `SHOWN` lines: `HALF` of each, and what one half lacks goes to the other. Each
-  line says whose it is and gives the id `read_session` opens: `yours: <id>, <time>`, or
-  `<project>: <id>, <time>, <agent or harness>`. Times go through `moxi.times`.
+  line says whose it is and gives the id `read_session` opens: `yours: <id>, <time>`,
+  with `, <line>` after it where sessions keeps a line for that session
+  (`listing.read_descriptions`), or `<project>: <id>, <time>, <agent or harness>`. Times
+  go through `moxi.times`.
 * Every line passes the provider's chat redaction, removing the characters the
-  connector's scrub removes between its two passes; a line that comes back unscanned is
-  dropped and counted.
+  connector's scrub removes between its two passes, a session's kept line within its own
+  row's line. An own row with its kept line that comes back unscanned is redacted again
+  without it, and shown so when that passes; a line that comes back unscanned is dropped
+  and counted.
 * The state store is opened read-only, and every step has the start listener's cap
   (`listener.ROW_WAIT` to open, `listener.QUERY_WAIT` for each query and for the projects
-  lookup). That is five waits of 0.25 seconds, 1.25 seconds at worst, under the 1.5 that
-  `startup` waits; past those, `startup` shows the section as late.
+  lookup). That is five waits of 0.25 seconds, 1.25 seconds at worst. The kept lines are
+  waited for `DESCRIPTIONS_WAIT_S` at most, and never past `DESCRIPTIONS_END_S` from the
+  call's first line, under the 1.5 that `startup` waits; past those, `startup` shows the
+  section as late. A line that is missing or late is left out of its row.
 * The reading is `off`, showing nothing, before the provider has started, while the
   redaction can't run, with no store, with a store another version of memory wrote, with
   a store that didn't answer in time, and with no rows to show.
@@ -36,6 +42,7 @@ and the time shows it.
 from __future__ import annotations
 
 import threading
+import time
 import unicodedata
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -49,6 +56,10 @@ TITLE = "Recent sessions"
 #: The most lines the section shows, and each half's share before the other fills up.
 SHOWN = 4
 HALF = 2
+#: The most the section waits for the kept lines of the chat's own sessions, and the time
+#: from the call's first line past which it doesn't wait for them, in seconds.
+DESCRIPTIONS_WAIT_S = 0.2
+DESCRIPTIONS_END_S = 1.4
 #: The key the lists leave out: a chat has no session in the table, and no row has an
 #: empty harness and id, so this one matches none.
 NOBODY = ("", "")
@@ -119,6 +130,7 @@ class Recent:
         self.projects = projects
 
     def __call__(self, identifier: str) -> Any:
+        started = time.monotonic()
         env = self.env()
         if env is None:
             return self.reading(state="off", why=WHY_NOT_STARTED)
@@ -134,13 +146,29 @@ class Recent:
         theirs_n = min(len(theirs), SHOWN - own_n)
         if not own_n and not theirs_n:
             return self.reading(state="off", why=WHY_NO_ROWS)
+        from .. import listing
         from ..clock import show
 
-        texts = [f"yours: {r.session_id}, {show(r.newest)}" for r in own[:own_n]]
-        texts += [f"{label}: {r.session_id}, {show(r.newest)}, {r.identity or r.harness}"
-                  for r in theirs[:theirs_n]]
+        descriptions: Mapping[tuple[str, str], str] = {}
+        wait_s = min(DESCRIPTIONS_WAIT_S, started + DESCRIPTIONS_END_S - time.monotonic())
+        if own_n and wait_s > 0:
+            descriptions = listing.read_descriptions(
+                [(r.harness, r.session_id) for r in own[:own_n]], timeout_s=wait_s)
+        # Each line, and for an own row with a kept line the line without it.
+        texts: list[tuple[str, str | None]] = []
+        for r in own[:own_n]:
+            bare = f"yours: {r.session_id}, {show(r.newest)}"
+            line = descriptions.get((r.harness, r.session_id))
+            texts.append((f"{bare}, {line}", bare) if line else (bare, None))
+        texts += [(f"{label}: {r.session_id}, {show(r.newest)}, {r.identity or r.harness}",
+                   None) for r in theirs[:theirs_n]]
         try:
-            shown = [redact(text, between=_visible) for text in texts]
+            shown = []
+            for text, bare in texts:
+                got = redact(text, between=_visible)
+                if got == UNSCANNED and bare is not None:
+                    got = redact(bare, between=_visible)
+                shown.append(got)
         except Exception:  # noqa: BLE001 - a redaction that fails shows nothing
             return self.reading(state="off", why=WHY_REDACTION)
         kept = tuple(line for line in shown if line != UNSCANNED)
@@ -194,6 +222,7 @@ class Recent:
             conn.close()
 
 
-__all__ = ["HALF", "KIND", "NOBODY", "Recent", "SHOWN", "TITLE", "WHY_LATE",
+__all__ = ["DESCRIPTIONS_END_S", "DESCRIPTIONS_WAIT_S", "HALF", "KIND", "NOBODY", "Recent",
+           "SHOWN", "TITLE", "WHY_LATE",
            "WHY_NOT_STARTED", "WHY_NO_ROWS", "WHY_NO_STORE", "WHY_OTHER_VERSION",
            "WHY_REDACTION", "project_label"]
