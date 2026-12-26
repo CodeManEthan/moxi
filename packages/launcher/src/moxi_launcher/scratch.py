@@ -695,9 +695,11 @@ def _open_stores(env: Mapping[str, str] | None = None
 # -- D1: place check ---------------------------------------------------------------------
 
 
-def _check_place(place: Path, real_root: Path, root_dev: int) -> Kept | None:
+def _check_place(place: Path, real_root: Path, root_dev: int, *,
+                 mounts: Sequence[str] | None = None) -> Kept | None:
     """D1: `place` is a real directory directly under `real_root`, on `root_dev`, not a
-    link or reparse point, with no nested mount, other-device entry or junction."""
+    link or reparse point, with no nested mount, other-device entry or junction. `mounts`
+    is the mount table where a listing has read it once for all its folders."""
     if place.parent != real_root:
         return Kept(place, D1, f"it is not directly under {real_root}")
     try:
@@ -712,7 +714,7 @@ def _check_place(place: Path, real_root: Path, root_dev: int) -> Kept | None:
         return Kept(place, D1, "it is not a directory")
     if found.st_dev != root_dev:
         return Kept(place, D1, "it is on another device than the scratch root")
-    problem = owned.tree_problem(place, root_dev)
+    problem = owned.tree_problem(place, root_dev, mounts=mounts)
     return Kept(place, D1, problem) if problem is not None else None
 
 
@@ -1189,6 +1191,8 @@ def _run_sweep(cfg: Settings, *, env: Mapping[str, str] | None, now: float | Non
 
     entries: list[Entry] = []
     processes = owned.Processes()
+    # A sweep that removes reads the mount table anew for each folder.
+    mounts = None if removing else owned.mount_table()
     with _open_stores(env) as (conn, store_error):
         for name in names:
             place = real_root / name
@@ -1201,7 +1205,7 @@ def _run_sweep(cfg: Settings, *, env: Mapping[str, str] | None, now: float | Non
             judged = _judge_entry(
                 conn, place, raw_place, real_root, root_dev, cfg, processes,
                 now=moment, include_owner_gone=include_owner_gone,
-                expected_host=expected_host)
+                expected_host=expected_host, mounts=mounts)
             if judged.fate != REMOVABLE or not removing:
                 entries.append(judged)
             elif (_monotonic() - began) > TIME_LIMIT_S:
@@ -1225,9 +1229,10 @@ def _run_sweep(cfg: Settings, *, env: Mapping[str, str] | None, now: float | Non
 def _judge_entry(conn: sqlite3.Connection, place: Path, raw_place: Path,
                  real_root: Path, root_dev: int, cfg: Settings,
                  processes: owned.Processes, *, now: float,
-                 include_owner_gone: bool, expected_host: str | None) -> Entry:
+                 include_owner_gone: bool, expected_host: str | None,
+                 mounts: Sequence[str] | None = None) -> Entry:
     """Run D1 through D6 in order for one entry directly under `real_root`."""
-    d1 = _check_place(place, real_root, root_dev)
+    d1 = _check_place(place, real_root, root_dev, mounts=mounts)
     if d1 is not None:
         return Entry(name=place.name, path=place, fate=KEPT,
                      owner_state=STATE_NOT_OURS, kept=d1, not_ours=True)
