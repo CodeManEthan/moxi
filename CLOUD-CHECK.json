@@ -1,0 +1,26 @@
+{
+  "tip": "ccbf0b1ed0b04fa17b0693b6c9e7e6948a0e0839",
+  "base": "8a352e0c7491acd8c75de3f7cbf18062265da27a",
+  "command": "uv run --locked moxi-dev check --base 8a352e0c7491acd8c75de3f7cbf18062265da27a",
+  "exit": 1,
+  "packages": {
+    "launcher": "failed",
+    "projects": "passed"
+  },
+  "failed_ids": [
+    "tests/test_browser_title.py::test_an_empty_title_gives_the_name_back_and_escape_keeps_nothing",
+    "tests/test_browser_title.py::test_rename_with_only_invisible_characters_gives_the_name_back"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 9,
+    "projects": 7
+  },
+  "duration_s": 1946,
+  "failure_text": {
+    "tests/test_browser_title.py::test_an_empty_title_gives_the_name_back_and_escape_keeps_nothing": "E       AssertionError: Locator expected to have text ''\nE       Actual value: plan \nE       Call log:\nE         - Expect \"to_have_text\" locator(\"#moxi-panel > moxi-ui-page moxi-ui-home\").locator(\"moxi-launcher-tools\").locator(\"section.box[data-tool='claude']\").locator(\"li[data-request='tools-4233d00a']\").locator(\".n a\") with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-ui-page moxi-ui-home\").locator(\"moxi-launcher-tools\").locator(\"section.box[data-tool='claude']\").locator(\"li[data-request='tools-4233d00a']\").locator(\".n a\")\nE           - locator resolved to <a href=\"/m/sessions/claude/fa1d81b8-31a9-4ad6-be3a-15a484f34326\" title=\"20261225-2010-plan \u00b7 launch tools-4233d00a \u00b7 opus \u00b7 slot 3 \u00b7 kestrel\">\u2026</a>\nE           - unexpected value \"billing export\"\nE           42 \u00d7 locator resolved to <a href=\"/m/sessions/claude/fa1d81b8-31a9-4ad6-be3a-15a484f34326\" title=\"20261225-2010-plan \u00b7 launch tools-4233d00a \u00b7 opus \u00b7 slot 3 \u00b7 kestrel\">\u2026</a>\nE              - unexpected value \"plan\"\nE       \nE       Aria snapshot:\nE       - link \"plan\":\nE         - /url: /m/sessions/claude/fa1d81b8-31a9-4ad6-be3a-15a484f34326\n\ntests/test_browser_title.py:111: AssertionError",
+    "tests/test_browser_title.py::test_rename_with_only_invisible_characters_gives_the_name_back": "        expect(line.locator(\".n a\")).to_have_text(\"Kept title\")\n        _rename(page, \"claude\", claude, \"\\u200d\")\n>       expect(line.locator(\".n a\")).to_have_text(name)\nE       AssertionError: Locator expected to have text ''\nE       Actual value: plan \nE       Call log:\nE         - Expect \"to_have_text\" locator(\"#moxi-panel > moxi-ui-page moxi-ui-home\").locator(\"moxi-launcher-tools\").locator(\"section.box[data-tool='claude']\").locator(\"li[data-request='tools-9236cfe7']\").locator(\".n a\") with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-ui-page moxi-ui-home\").locator(\"moxi-launcher-tools\").locator(\"section.box[data-tool='claude']\").locator(\"li[data-request='tools-9236cfe7']\").locator(\".n a\")\nE           43 \u00d7 locator resolved to <a href=\"/m/sessions/claude/363edb9a-01a4-4e42-9823-a4e97d035fa3\" title=\"20261225-2010-plan \u00b7 launch tools-9236cfe7 \u00b7 opus \u00b7 slot 3 \u00b7 kestrel\">\u2026</a>\nE              - unexpected value \"plan\"\nE       \nE       Aria snapshot:\nE       - link \"plan\":\nE         - /url: /m/sessions/claude/363edb9a-01a4-4e42-9823-a4e97d035fa3\n\n\ntests/test_browser_title.py:157: AssertionError"
+  },
+  "notes": "git 2.43.0 (ppa blocked); no old-git failures. Both launcher failures failed again alone: the name read before renaming was '' while the row shows 'plan'. Playwright chromium 1248 symlinked to preinstalled 1243."
+}
