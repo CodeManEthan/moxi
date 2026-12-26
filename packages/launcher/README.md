@@ -5099,8 +5099,8 @@ relaunch takes its launch's title over; a fork or a child is another session and
 with none.
 
 `POST /api/title` with `{request, title}` trims and keeps up to 80 characters of
-one-line Unicode text without control characters, including emoji. An empty title
-clears it. The route answers
+one-line Unicode text, including emoji. It refuses control characters and explicit
+directional formatting. An empty or invisible title clears it. The route answers
 `{refused: null, title}` with the title kept (null for none), or a `refused` with the code
 `bad-title` or, for a request id the log doesn't hold, `unknown-launch`, each with words
 the line shows. It takes the same checks as the launcher's other page acts and tells the

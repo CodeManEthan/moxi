@@ -133,6 +133,71 @@ def test_rename_keeps_emoji_sequences(ui_shell, ui_contexts, seeded):
     assert _kept(ui_shell, claude) == title
 
 
+def test_rename_keeps_the_tags_in_englands_flag(ui_shell, ui_contexts, seeded):
+    claude, _ = seeded.run("claude", name="20261225-2010-plan", slot=3)
+    _count(ui_shell, 1)
+    page = ui_contexts(ui_shell, viewport=WIDE).pages[0]
+    _open(page)
+    flag = "🏴\U000e0067\U000e0062\U000e0065\U000e006e\U000e0067\U000e007f"
+    _rename(page, "claude", claude, flag)
+    expect(_line(page, "claude", claude).locator(".n a")).to_have_text(flag)
+    assert _kept(ui_shell, claude) == flag
+
+
+def test_rename_with_only_invisible_characters_gives_the_name_back(ui_shell, ui_contexts, seeded):
+    claude, _ = seeded.run("claude", name="20261225-2010-plan", slot=3)
+    _count(ui_shell, 1)
+    page = ui_contexts(ui_shell, viewport=WIDE).pages[0]
+    _open(page)
+    line = _line(page, "claude", claude)
+    name = line.locator(".n a").inner_text()
+    _rename(page, "claude", claude, "Kept title")
+    expect(line.locator(".n a")).to_have_text("Kept title")
+    _rename(page, "claude", claude, "\u200d")
+    expect(line.locator(".n a")).to_have_text(name)
+    assert _kept(ui_shell, claude) is None
+
+
+def test_rename_shows_the_refusal_for_directional_formatting(ui_shell, ui_contexts, seeded):
+    claude, _ = seeded.run("claude", name="20261225-2010-plan", slot=3)
+    _count(ui_shell, 1)
+    page = ui_contexts(ui_shell, viewport=WIDE).pages[0]
+    _open(page)
+    _rename(page, "claude", claude, "Kept title")
+    line = _line(page, "claude", claude)
+    expect(line.locator(".n a")).to_have_text("Kept title")
+    for title in ("a\u202eb", "\u2066"):
+        _rename(page, "claude", claude, title)
+        expect(line.get_by_role("alert")).to_have_text(
+            "Remove directional formatting characters from the title.")
+        expect(line.locator(".n a")).to_have_text("Kept title")
+        assert _kept(ui_shell, claude) == "Kept title"
+
+
+def test_rename_shows_the_servers_refusal_for_an_unpaired_surrogate(ui_shell, ui_contexts, seeded):
+    claude, _ = seeded.run("claude", name="20261225-2010-plan", slot=3)
+    _count(ui_shell, 1)
+    page = ui_contexts(ui_shell, viewport=WIDE).pages[0]
+    _open(page)
+    _rename(page, "claude", claude, "Kept title")
+    line = _line(page, "claude", claude)
+    expect(line.locator(".n a")).to_have_text("Kept title")
+    line.hover()
+    line.get_by_role("button", name="Rename Kept title").click()
+    field = line.get_by_role("textbox", name="Title for Kept title")
+    expect(field).to_be_focused()
+    # Create the lone UTF-16 unit in the page so Playwright's transport does not replace it.
+    field.evaluate(r"field => { field.value = '\ud800'; field.dispatchEvent(new Event('input')); }")
+    with page.expect_response("**/api/title") as response:
+        field.press("Enter")
+    refusal = response.value.json()["refused"]
+    assert refusal["code"] == "bad-title"
+    assert refusal["problem"] == "A title must use valid Unicode text."
+    expect(line.get_by_role("alert")).to_have_text(refusal["problem"])
+    expect(line.locator(".n a")).to_have_text("Kept title")
+    assert _kept(ui_shell, claude) == "Kept title"
+
+
 def test_rename_shows_the_refusal_for_a_control_or_line_separator(ui_shell, ui_contexts, seeded):
     claude, _ = seeded.run("claude", name="20261225-2010-plan", slot=3)
     _count(ui_shell, 1)

@@ -69,6 +69,36 @@ def test_a_title_can_include_emoji_sequences(conn):
     assert store.get(conn, "r1").title == title
 
 
+def test_a_title_keeps_the_tags_in_englands_flag(conn):
+    launched(conn, "r1")
+    flag = "🏴\U000e0067\U000e0062\U000e0065\U000e006e\U000e0067\U000e007f"
+    status, said = post("/api/title", {"request": "r1", "title": flag})
+    assert status == 200 and said == {"refused": None, "title": flag}
+    assert store.get(conn, "r1").title == flag
+
+
+@pytest.mark.parametrize("title", ["\u200d", " \u200b\u200d \ufe0f\U000e0067 ", "\u3164"])
+def test_a_title_made_only_of_invisible_characters_clears_it(conn, title):
+    launched(conn, "r1")
+    post("/api/title", {"request": "r1", "title": "kept"})
+    status, said = post("/api/title", {"request": "r1", "title": title})
+    assert status == 200 and said == {"refused": None, "title": None}
+    assert store.get(conn, "r1").title is None
+
+
+@pytest.mark.parametrize("codepoint", [*range(0x202A, 0x202F), *range(0x2066, 0x206A)])
+def test_a_title_with_directional_formatting_leaves_the_previous_title(conn, codepoint):
+    launched(conn, "r1")
+    post("/api/title", {"request": "r1", "title": "kept"})
+    mark = chr(codepoint)
+    for title in (mark, f"a{mark}b"):
+        status, said = post("/api/title", {"request": "r1", "title": title})
+        assert status == 200 and said["title"] is None
+        assert said["refused"]["code"] == "bad-title"
+        assert said["refused"]["problem"] == "Remove directional formatting characters from the title."
+        assert store.get(conn, "r1").title == "kept"
+
+
 @pytest.mark.parametrize("title", [
     "two\nlines", "a\rb", "tab\there", "bell\x07", "line\u2028separator", "a\u2029b",
 ])
@@ -153,6 +183,11 @@ def test_an_invalid_title_raises_a_value_error(text):
         names.title(text)
 
 
-def test_a_title_with_an_unpaired_surrogate_is_refused():
-    with pytest.raises(ValueError, match="valid Unicode text"):
-        names.title("a\ud800b")
+def test_a_title_with_an_unpaired_surrogate_is_refused(conn):
+    launched(conn, "r1")
+    post("/api/title", {"request": "r1", "title": "kept"})
+    status, said = post("/api/title", {"request": "r1", "title": "a\ud800b"})
+    assert status == 200 and said["title"] is None
+    assert said["refused"]["code"] == "bad-title"
+    assert said["refused"]["problem"] == "A title must use valid Unicode text."
+    assert store.get(conn, "r1").title == "kept"
