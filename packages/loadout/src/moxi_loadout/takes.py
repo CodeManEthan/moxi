@@ -50,16 +50,17 @@ class Tool:
     have it only when its source allows each of those.
 
     `denied_by` is the key that takes it away in an agent file of the harness's; empty when
-    nothing in the file does. `hook_name` is the tool name a hook reads of a call, empty
-    when no call was seen to reach one; `as_claude` says that the call arrives under
-    Claude's name and with Claude's fields. `shown` is False for a tool the harness's own
+    nothing in the file does. `hook_names` are the names a hook's matcher finds a call by,
+    first the one the hook then reads, none when no call was seen to reach a hook;
+    `hook_gap` says what such a hook doesn't get as in Claude, empty when the call arrives
+    whole, under Claude's name and with Claude's fields. `shown` is False for a tool the harness's own
     text names and no run has offered."""
 
     names: tuple[str, ...]
     claude: tuple[str, ...] = ()
     denied_by: str = ""
-    hook_name: str = ""
-    as_claude: bool = False
+    hook_names: tuple[str, ...] = ()
+    hook_gap: str = ""
     shown: bool = True
 
 
@@ -119,22 +120,25 @@ OPENCODE_TOOLS = (
 #: Codex's tools, as runs of 0.172.0 offered them to three models and to a subagent. No
 #: key of an agent file takes one away: in those runs a subagent had every tool of its
 #: session and the session's own sandbox, whatever its file's `sandbox_mode`,
-#: `default_permissions`, `web_search` and `mcp_servers` said. Files are read, listed and
-#: searched through the shell. Left out: `exec` and `wait`, by which some models call the
-#: others, and `tool_search`, which finds them.
+#: `default_permissions`, `web_search` and `mcp_servers` said. Left out: `exec` and `wait`,
+#: by which some models call the others, and `tool_search`, which finds them.
 CODEX_TOOLS = (
-    Tool(("exec_command", "write_stdin"), ("Bash",), hook_name="Bash", as_claude=True),
-    Tool(("apply_patch",), ("Edit", "Write"), hook_name="apply_patch"),
-    Tool(("view_image",), ("Read",), hook_name="view_image"),
+    Tool(("exec_command", "write_stdin"), ("Bash",), hook_names=("Bash",),
+         hook_gap="text typed into a shell that is already running doesn't reach it"),
+    Tool(("apply_patch",), ("Edit", "Write"), hook_names=("apply_patch", "Edit", "Write"),
+         hook_gap="an edit reaches it as one patch in command, with no file_path"),
+    Tool(("view_image",), ("Read",), hook_names=("view_image",)),
     Tool(("web_search",), ("WebSearch", "WebFetch")),
     Tool(("spawn_agent", "send_input", "wait_agent", "resume_agent", "close_agent",
           "send_message", "followup_task", "interrupt_agent", "list_agents"),
-         ("Agent",), hook_name="spawn_agent"),
+         ("Agent",), hook_names=("spawn_agent", "Agent"),
+         hook_gap="an agent's start reaches it as spawn_agent, with agent_type in place of "
+                  "subagent_type"),
     Tool(("request_user_input",), ("AskUserQuestion",)),
-    Tool(("create_goal", "get_goal", "update_goal"), hook_name="create_goal"),
+    Tool(("create_goal", "get_goal", "update_goal"), hook_names=("create_goal",)),
     Tool(("image_generation",), shown=False),
     Tool(("mcp__<server>__<tool>", "list_mcp_resources", "list_mcp_resource_templates",
-          "read_mcp_resource"), (MCP,), hook_name=MCP, as_claude=True),
+          "read_mcp_resource"), (MCP,), hook_names=(MCP,)),
 )
 
 
@@ -160,8 +164,13 @@ class Takes:
     gets only the items that name it. None named: it gets every item with no list.
 
     `tools` is every tool the harness gives an agent, for a harness that gets a file made
-    from Claude's. `events` are the hook events, by Claude's names, that a run has shown to
-    start a hook there, and `other_events` those it reads and no run has shown."""
+    from Claude's, and `by_shell` those of Claude's whose work it does through its shell.
+
+    `events` are the hook events, by Claude's names, that a run has shown to start a hook
+    there; none where hooks are Claude's own. `event_values` holds, for an event whose
+    matcher is asked of a value, the values shown, where they aren't all of Claude's;
+    `hook_limits` the seconds after which it stops an event's hook whatever the item asks.
+    `hook_trust` says that it skips a hook until the person has trusted it."""
 
     name: str
     settings_name: str
@@ -177,8 +186,11 @@ class Takes:
     source_suffixes: Mapping[str, str] = field(default_factory=dict)
     presence_dirs: tuple[str, ...] = ()
     tools: tuple[Tool, ...] = ()
+    by_shell: tuple[str, ...] = ()
     events: tuple[str, ...] = ()
-    other_events: tuple[str, ...] = ()
+    event_values: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    hook_limits: Mapping[str, int] = field(default_factory=dict)
+    hook_trust: bool = False
 
     def kind(self, kind: str) -> Kind:
         """How it takes `kind`: `agent`, `hook`, `permissions` or `mcp`."""
@@ -208,10 +220,13 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
                       "to trust a new hook",
           source_suffixes={"agent": ".toml"},
           tools=CODEX_TOOLS,
-          events=("PermissionRequest", "PostToolUse", "PreToolUse", "SessionEnd",
-                  "SessionStart", "Stop", "SubagentStart", "SubagentStop",
-                  "UserPromptSubmit"),
-          other_events=("PostCompact", "PreCompact")),
+          by_shell=("Read", "Grep", "Glob"),
+          events=("PermissionRequest", "PostCompact", "PostToolUse", "PreCompact",
+                  "PreToolUse", "SessionEnd", "SessionStart", "Stop", "SubagentStart",
+                  "SubagentStop", "UserPromptSubmit"),
+          event_values={"SessionEnd": ("other",)},
+          hook_limits={"SessionEnd": 3},
+          hook_trust=True),
     Takes("opencode", "opencode.json", "AGENTS.md",
           agent=Kind("opencode-markdown", own_keys=()),
           hook=Kind(None, "OpenCode takes no hooks; it extends by plugins"),

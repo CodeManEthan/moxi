@@ -123,6 +123,10 @@ out of the harness. This package is turns' whole public API, the announcement's
                                          # (moxi-turns-codex-host exits 1), or None
     lookup = turns.codex_command_lookup(env)   # the model-command shell and its one
                                          # absolute bare-moxi application path, or None
+    turns.codex_hook_trust(file, event, group, handler=0, env=None)
+                                         # whether Codex runs one hook of the user's, from
+                                         # its files: trusted, untrusted, modified,
+                                         # disabled, hooks-off or missing
     turns.claude_host_refusal(argv, *, env=None)   # why moxi-turns-claude-host would
                                          # refuse these flags (exit 2), or None
     lim = turns.codex_rate_limits(timeout=3.0)   # CodexLimits(payload, received_at, via)
@@ -309,6 +313,7 @@ _WHERE = {
     **dict.fromkeys(("codex_extra_installed", "codex_host_available",
                      "codex_host_refusal"), "codex_host"),
     "codex_command_lookup": "codex_shell",
+    "codex_hook_trust": "codex_user",
     "claude_host_refusal": "claude_host",
     **dict.fromkeys(("cloud_guards", "CloudGuards", "CloudGuardsError", "CarriedFile",
                      "CarriedSetting", "cloud_hook", "CloudHook"), "claude_cloud"),
@@ -374,6 +379,7 @@ __all__ = [
     "codex_host_available", "claude_host_refusal",
     "codex_host_refusal",
     "codex_command_lookup",
+    "codex_hook_trust",
     "grok_points",
     "OLD_CODE_LINE_ENV",
     "opencode",

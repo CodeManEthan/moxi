@@ -65,7 +65,12 @@ def test_shelf_leads_with_needs_and_groups_every_source(world):
     expect(needs.locator('[data-line="others"]')).to_have_text(
         re.compile(r"^The other \d+ are placed as you chose$"))
     expect(needs.locator('[data-line="counts"]')).to_have_count(0)
-    expect(needs.locator(".prob")).to_have_count(2)
+    expect(needs.locator(".prob")).to_have_count(3)
+    # Codex runs a hook only once the person has trusted it there.
+    hook = needs.locator('.prob[data-word="holds partly"]')
+    expect(hook.locator('[data-line="sentence"]')).to_have_text(
+        "The hook guard-rm is in place and holds only partly")
+    expect(hook.locator('[data-line="fix"]')).to_contain_text("type /hooks and trust it there")
     expect(panel.get_by_role("heading", name="Yours")).to_be_visible()
     expect(panel.get_by_role("heading", name=re.compile("Held by projects"))).to_be_visible()
     expect(kit.shelf_row(panel, "tidy-notes")).to_contain_text("A skill.")
@@ -92,7 +97,8 @@ def test_an_item_that_holds_partly_says_so_and_what_mends_it(world):
     path.write_text(json.dumps(config), encoding="utf-8")
     kit.moxi(world.shell, "loadout", "install", "--user", check=False)
     panel = kit.open_page(world.page)
-    problem = panel.locator('[data-group="placed"] .prob[data-word="holds partly"]')
+    problem = panel.locator('[data-group="placed"] .prob[data-word="holds partly"]').filter(
+        has_text="no-push")
     expect(problem.locator('[data-line="sentence"]')).to_have_text(
         "The permission rule no-push is in place and holds only partly")
     expect(problem.locator('[data-line="fix"]')).to_contain_text("move yours above it")
@@ -646,7 +652,7 @@ def test_no_text_is_cut_with_long_names_and_with_the_pane_open(world, ui_clip_ch
     panel = kit.open_page(world.page)
     expect(kit.shelf_row(panel, LONG).locator(".c-does")).to_have_text(LONG_DOES)
     expect(panel.locator(f'[data-unlisted*="{UNLISTED}"]')).to_have_count(1)
-    expect(panel.locator('[data-group="placed"] .prob')).to_have_count(3)
+    expect(panel.locator('[data-group="placed"] .prob')).to_have_count(4)
     ui_clip_check(world.page)
     # With the long skill open, at the desk's widths: in a phone's pane the kit's four
     # `Read it as` tabs scroll sideways, as the kit's tabs do.

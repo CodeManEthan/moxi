@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 import fake_codex
+import moxi_turns
 from conftest import SHELL_GUARD, write_config
 from moxi import paths as core_paths
 from moxi import files as core_files
@@ -457,6 +458,80 @@ def no_opencode(monkeypatch):
     from moxi_turns import opencode
 
     monkeypatch.setattr(opencode, "resolve_binary", lambda path=None: None)
+
+
+# -- any hook of the user's -----------------------------------------------------------------
+
+ECHO = {"type": "command", "command": "echo x"}
+
+
+@pytest.mark.parametrize("event, group, wanted", [
+    ("PreToolUse", {"hooks": [ECHO]},
+     "0401ee65c964c5b4a38014ed3dc84f5c12cbf172ccc68fea10e464081faffb83"),
+    ("PreToolUse", {"matcher": "*", "hooks": [ECHO]},
+     "6e041d787d7b37a11a7e74d1362b0f34779235f15427d69262cd12c33c90129d"),
+    ("PreToolUse", {"hooks": [ECHO | {"statusMessage": "look"}]},
+     "70a3823777d2335689867db5314968633ef0a9b0990c7d5f4cc469e1fb280a59"),
+    ("PreToolUse", {"hooks": [ECHO | {"timeout": 0}]},
+     "d9f358e5bcb1df75f81eb9d532db04e66104c6d905c2a2c5e8daa15ff25a9270"),
+    ("PreToolUse", {"hooks": [ECHO | {"async": True}]},
+     "0ea86ea0293d6c96d89cf6775f5b7d682d3575b470cab477538419bda2850d17"),
+    ("PreToolUse", {"hooks": [ECHO | {"additionalContextLimit": 5}]},
+     "1ef9373840c1b5b7199656b5b2c9038332e22c8db37cc8eeb6fb9e5f060f220b"),
+    ("SessionEnd", {"hooks": [ECHO]},
+     "30cf55c57f69bb37ca54777183d789082488aeb02fedd70032fcd863456db6ea"),
+    ("SessionEnd", {"matcher": "exit", "hooks": [ECHO | {"timeout": 2}]},
+     "ec7806808790f3a2fdd3dc65a6b98dac0d07c5928793b377540913731231aa55"),
+    ("SessionEnd", {"hooks": [ECHO | {"timeout": 9}]},
+     "37b81d612fa3709782ae3e64a58549b6db0354230b4a2c2365f1d463db060e03"),
+])
+def test_a_hooks_hash_is_codexs_own(event, group, wanted):
+    """The hashes Codex 0.172.0 gave for these in its `hooks/list`."""
+    assert codex_user.hook_hash(event, group) == f"sha256:{wanted}"
+
+
+@pytest.mark.parametrize("event", ["Stop", "UserPromptSubmit"])
+def test_a_matcher_codex_drops_is_no_part_of_the_hash(event):
+    bare = {"hooks": [ECHO]}
+    assert codex_user.hook_hash(event, bare | {"matcher": "x"}) == codex_user.hook_hash(
+        event, bare)
+    assert codex_user.hook_hash("SessionStart", bare | {"matcher": "x"}) != \
+        codex_user.hook_hash("SessionStart", bare)
+
+
+def test_any_hooks_trust_is_read_from_the_files():
+    path = config_dir() / HOOKS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    groups = [user_group("a"), user_group("b"), user_group("c"), user_group("d")]
+    start = {"hooks": [ECHO, ECHO | {"command": "echo y"}]}
+    path.write_text(json.dumps({"hooks": {"PreToolUse": groups, "SessionStart": [start]}}))
+    ask = moxi_turns.codex_hook_trust
+    assert ask(path, "PreToolUse", 0) == "untrusted"   # no config.toml at all
+    key = toml_string(codex_user.trust_key(path, 0, 1, "SessionStart"))
+    trust = (entry_line(path, 1, codex_user.group_hash(groups[1]))
+             + entry_line(path, 2, codex_user.group_hash(groups[1]))
+             + entry_line(path, 3, codex_user.group_hash(groups[3]), enabled=False)
+             + f"[hooks.state.{key}]\ntrusted_hash = "
+               f"{json.dumps(codex_user.hook_hash('SessionStart', start, 1))}\n")
+    (config_dir() / CONFIG_FILE).write_text(trust)
+    assert [ask(path, "PreToolUse", n) for n in range(5)] == [
+        "untrusted", "trusted", "modified", "disabled", "missing"]
+    assert [ask(path, "SessionStart", 0, n) for n in range(3)] == [
+        "untrusted", "trusted", "missing"]
+    assert ask(path, "Stop", 0) == "missing"
+    (config_dir() / CONFIG_FILE).write_text(trust + "[features]\nhooks = false\n")
+    assert ask(path, "PreToolUse", 1) == "hooks-off"
+
+
+def test_a_hooks_trust_that_cant_be_read_raises(tmp_path):
+    path = config_dir() / HOOKS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"hooks": {"PreToolUse": [user_group("a")]}}))
+    (config_dir() / CONFIG_FILE).write_text("not toml")
+    with pytest.raises(codex_user.CodexConfigError):
+        moxi_turns.codex_hook_trust(path, "PreToolUse", 0)
+    with pytest.raises(ValueError, match="is not a hooks file"):
+        moxi_turns.codex_hook_trust(tmp_path / "hooks.json", "PreToolUse", 0)
 
 
 def test_setup_and_teardown_place_and_remove_the_hook(some_codex, capsys):

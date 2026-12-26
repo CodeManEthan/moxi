@@ -8,6 +8,7 @@ import os
 import stat
 import textwrap
 from pathlib import Path
+from types import SimpleNamespace
 
 import loadout_kit as kit
 import pytest
@@ -156,10 +157,10 @@ def test_hooks_and_permissions_go_to_each_harness_one_write_per_file(lo, monkeyp
     again = install.install()
     assert again.code == 0 and writes == []
     after = states(install.status())
-    # Pi takes neither kind.
-    assert {key for key, state in after.items() if state != "ok"} == {
-        ("hook", "guard-rm", "pi"), ("permissions", "git-reads", "pi")}
-    assert set(after.values()) == {"ok", "off"}
+    # Pi takes neither kind, and Codex runs a hook only once it is trusted.
+    assert {key: state for key, state in after.items() if state != "ok"} == {
+        ("hook", "guard-rm", "pi"): "off", ("permissions", "git-reads", "pi"): "off",
+        ("hook", "guard-rm", "codex"): "partly"}
 
 
 def test_a_raised_timeout_is_modified_and_replace_rewrites_it(lo):
@@ -603,3 +604,99 @@ def test_a_gone_hook_is_not_taken_for_an_edit_of_another_items_group(lo):
     write(lo, '[user]\nhooks = ["b"]\n' + hooks)
     assert install.install().code == 0
     assert [r["item"] for r in ledger.read()["entries"]] == ["hook:b"]
+
+
+# -- a hook's trust in Codex ---------------------------------------------------------------
+
+def hook_rows(outcome) -> dict:
+    return {r.name: (r.state, r.reason, r.mendable) for r in outcome.rows
+            if (r.kind, r.harness) == ("hook", "codex")}
+
+
+def trust(*places: tuple[str, int]) -> None:
+    """Trust Codex's hooks at `places`, each an event and a group's number, as they stand."""
+    from moxi_turns import codex_user
+
+    path = codex_user.codex_dir() / "hooks.json"
+    held = json.loads(path.read_text(encoding="utf-8"))["hooks"]
+    (path.parent / "config.toml").write_text("".join(
+        f"[hooks.state.{toml_string(codex_user.trust_key(path, n, event=event))}]\n"
+        f'trusted_hash = "{codex_user.hook_hash(event, held[event][n])}"\n'
+        for event, n in places), encoding="utf-8")
+
+
+def mcp_hook(name: str, command: str = "true") -> str:
+    return (f'[hook.{name}]\nevent = "PreToolUse"\nmatcher = "mcp__probe__.*"\n'
+            f'command = "{command}"\n')
+
+
+def test_a_codex_hook_is_ok_only_once_trusted_and_whole(lo):
+    pytest.importorskip("moxi_turns")
+    write(lo, '[user]\nhooks = ["a", "guard-rm", "note", "read"]\n' + mcp_hook("a") + HOOK
+          + '[hook.note]\nevent = "Notification"\ncommand = "true"\n'
+            '[hook.read]\nevent = "PreToolUse"\nmatcher = "Read"\ncommand = "true"\n')
+    done = hook_rows(install.install())
+    state, reason, mendable = done["a"]
+    assert (state, mendable) == ("partly", True)
+    assert reason == ("codex skips it until you trust it: start codex in a terminal, type "
+                      "/hooks and trust it there")
+    state, reason, mendable = done["guard-rm"]
+    assert (state, mendable) == ("partly", True)
+    assert reason.endswith("; text typed into a shell that is already running doesn't reach it")
+    assert done["note"][:2] == ("off", "codex starts no hook on Notification")
+    assert done["read"][0] == "off"
+    held = json.loads((harness.home("codex") / "hooks.json").read_text())["hooks"]
+    assert list(held) == ["PreToolUse"] and len(held["PreToolUse"]) == 2
+    trust(("PreToolUse", 0), ("PreToolUse", 1))
+    after = install.status()
+    assert after.code == 0 and hook_rows(after)["a"] == ("ok", "", False)
+    assert hook_rows(after)["guard-rm"] == (
+        "partly", "text typed into a shell that is already running doesn't reach it", False)
+
+
+def test_a_hook_that_changes_or_moves_up_is_no_longer_trusted(lo):
+    pytest.importorskip("moxi_turns")
+    write(lo, '[user]\nhooks = ["a", "b"]\n' + mcp_hook("a") + mcp_hook("b", "false"))
+    install.install()
+    trust(("PreToolUse", 0), ("PreToolUse", 1))
+    assert {s for s, *_ in hook_rows(install.status()).values()} == {"ok"}
+    config = harness.home("codex") / "config.toml"
+    before = config.read_bytes()
+    write(lo, '[user]\nhooks = ["b"]\n' + mcp_hook("b", "false"))
+    done = hook_rows(install.install())   # b takes a's place
+    assert done["b"][0] == "partly" and "what you trusted at its place" in done["b"][1]
+    assert config.read_bytes() == before   # loadout writes no trust
+    trust(("PreToolUse", 0))
+    config.write_text(config.read_text() + "enabled = false\n")
+    assert "it is switched off in codex" in hook_rows(install.status())["b"][1]
+    trust(("PreToolUse", 0))
+    config.write_text(config.read_text() + "[features]\nhooks = false\n")
+    assert "every hook is off in codex" in hook_rows(install.status())["b"][1]
+    config.write_text("not toml")
+    state, reason, mendable = hook_rows(install.status())["b"]
+    assert state == "partly" and "can't tell whether codex trusts it (" in reason and mendable
+
+
+@pytest.mark.parametrize("found, needs", [
+    (SimpleNamespace(ok=False, api=None), "without Moxi's turns module"),
+    (SimpleNamespace(ok=True, api=SimpleNamespace()),
+     "without a newer version of Moxi's turns module"),
+])
+def test_without_turns_a_codex_hooks_trust_cant_be_told(lo, monkeypatch, found, needs):
+    from moxi import modules
+
+    write(lo, '[user]\nhooks = ["a"]\n' + mcp_hook("a"))
+    load = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, *a, **k: found if name == "turns"
+                        else load(name, *a, **k))
+    state, reason, mendable = hook_rows(install.install())["a"]
+    assert (state, mendable) == ("partly", True) and needs in reason
+
+
+def test_a_hook_that_reaches_nothing_any_more_goes_from_the_file(lo):
+    write(lo, '[user]\nhooks = ["a"]\n' + mcp_hook("a"))
+    install.install()
+    write(lo, '[user]\nhooks = ["a"]\n' + mcp_hook("a").replace("mcp__probe__.*", "Read"))
+    assert hook_rows(install.install())["a"][0] == "off"
+    path = harness.home("codex") / "hooks.json"
+    assert not path.exists() or "hooks" not in json.loads(path.read_text())

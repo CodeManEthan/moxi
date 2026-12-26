@@ -93,7 +93,7 @@ from moxi.exit import ERROR, REFUSED
 
 from moxi_loadout import globalfile
 from moxi_loadout import harness as hz
-from moxi_loadout import opencode_rules, takes
+from moxi_loadout import hook_reach, opencode_rules, takes
 from moxi_loadout.manifest import USER, expand, expand_command
 from moxi_loadout.opencode_rules import BASH, OPENCODE_RULE
 from moxi_loadout.planner import Row, Scope
@@ -134,6 +134,7 @@ class Entry:
     sent: object = None
     by: tuple = ()   # the items' names behind a whole-file entry (the Codex rules file)
     was: list | None = None   # the key an older loadout wrote this entry under
+    partly: str = ""   # what of it doesn't hold in its harness however well it stands
 
     def ident(self) -> tuple[str, str]:
         kind, _, name = self.item.partition(":")
@@ -256,6 +257,9 @@ def wanted(manifest, loadout_dir, rows: dict, run: Run, records=(),
                     run.rows.append(Row(USER, kind, name, h, "off", how.off,
                                         unsupported=True))
                     continue
+                if kind == "hook" and (off := hook_reach.reach(h, table).off):
+                    run.rows.append(Row(USER, kind, name, h, "off", off, unsupported=True))
+                    continue
                 try:
                     out += _build(kind, name, table, h, loadout_dir, run)
                 except (_Carry, _Reject) as exc:
@@ -310,7 +314,8 @@ def _hook(item, name, table, h, loadout_dir, run) -> list[Entry]:
         handler["timeout"] = table["timeout"]
     group = ({"matcher": matcher} if matcher else {}) | {"hooks": [handler]}
     return [Entry(item, h, str(hz.settings_file(h)), "hook",
-                  [table["event"], matcher or "", handler["command"]], group)]
+                  [table["event"], matcher or "", handler["command"]], group,
+                  partly=hook_reach.reach(h, table).partly)]
 
 
 def _claude_permissions(item, name, table, h, loadout_dir, run) -> list[Entry]:
@@ -863,6 +868,7 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None,
             )
         )
     run.actions += [Action(None, r, "stand") for r in left]
+    _mark_hooks(run)
     _check_order(run, Scope() if scope is None else scope)
     return run
 
@@ -1346,6 +1352,58 @@ def _mark_partly(run: Run, doc, file: str, done: set[int]) -> None:
         a.mendable = bool(a.partly)
 
 
+def _mark_hooks(run: Run, file: str | None = None) -> None:
+    """Say on each hook that stands, in `file` or in any, what doesn't hold: its harness
+    skips it until the person trusts it, which they can mend, and what of its calls doesn't
+    reach it, which they can't."""
+    for a in run.actions:
+        e = a.entry
+        if e is None or e.kind != "hook" or file not in (None, e.file):
+            continue
+        groups = _groups(run.docs[e.file], e.key) if e.file in run.docs else []
+        untrusted = _untrusted(e, groups.index(e.value)) \
+            if takes.ROWS[e.harness].hook_trust and e.value in groups else ""
+        a.partly = "; ".join(filter(None, (untrusted, e.partly)))
+        a.mendable = bool(untrusted)
+
+
+#: Why a hook of each state of `moxi_turns.codex_hook_trust` doesn't run, and what mends it.
+_UNTRUSTED = {
+    "untrusted": "{0} skips it until you trust it: start {0} in a terminal, type /hooks and "
+                 "trust it there",
+    "modified": "{0} skips it, since what you trusted at its place was another hook or this "
+                "one before a change: start {0} in a terminal, type /hooks and trust it there",
+    "disabled": "it is switched off in {0}: start {0} in a terminal, type /hooks and switch "
+                "it on there",
+    "hooks-off": "every hook is off in {0}: hooks = false stands under [features] in its "
+                 "config.toml",
+}
+
+
+def _untrusted(e: Entry, index: int) -> str:
+    """Why `e.harness` skips the hook `e`, group number `index` of its event; empty when it
+    is trusted. The rule is turns', an optional dependency loaded only here. Nothing is
+    started for it, and what can't be read is said and never raised."""
+    from moxi import modules
+
+    found = modules.load("turns")
+    ask = getattr(found.api, "codex_hook_trust", None) if found.ok else None
+    if ask is None:
+        needs = "a newer version of Moxi's turns module" if found.ok else \
+            "Moxi's turns module"
+        return (f"loadout can't tell without {needs} whether {e.harness} trusts it, and it "
+                "is skipped until it does")
+    try:
+        state = ask(e.file, e.key[0], index)
+    except (LookupError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        return f"loadout can't tell whether {e.harness} trusts it ({exc})"
+    if state == "trusted":
+        return ""
+    said = _UNTRUSTED.get(state)
+    return said.format(e.harness) if said else \
+        f"loadout can't tell whether {e.harness} trusts it"
+
+
 def shortfall_notes(run: Run, scope) -> list[str]:
     """A note for each rule that doesn't hold in full and that no `partly` row of a run in
     `scope` names: its item is out of the scope, or its row reads another state."""
@@ -1479,6 +1537,7 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
             continue
         if file in rule_files:
             _mark_partly(run, doc, file, done)
+        _mark_hooks(run, file)
         for a in actions:
             a.done = True
             say(_said(a))

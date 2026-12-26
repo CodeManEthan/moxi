@@ -81,13 +81,8 @@ def test_a_tools_names_in_claude_are_the_ones_the_table_uses():
         for tool in row.tools:
             assert not set(tool.claude) & (
                 set(takes.CLAUDE_ALIASES) | set(takes.CLAUDE_PARTS) | takes.CLAUDE_ONLY), tool
-            # A call that arrives as in Claude reaches a hook, under a name of Claude's.
-            assert not tool.as_claude or tool.hook_name in tool.claude, tool
-
-
-def test_an_event_is_shown_or_not():
-    for row in takes.ROWS.values():
-        assert not set(row.events) & set(row.other_events), row.name
+            # Only a call that reaches a hook can arrive otherwise than in Claude.
+            assert tool.hook_names or not tool.hook_gap, tool
 
 
 #: Where a harness's name stands in a tuple, list, set or dict outside the table, by file
