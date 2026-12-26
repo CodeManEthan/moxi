@@ -229,6 +229,16 @@ def stamped_env(base=None, **claim) -> dict:
     return env
 
 
+def stamp_command(env: dict, comms: str | None, path_class: str | None) -> None:
+    """Stamp the comms command layer one names, `MOXI_COMMS_COMMAND`, and the class of the
+    agent shell's bare lookup beside it, `MOXI_COMMS_PATH_CLASS`, into `env`; nothing for
+    no command, and no class for none."""
+    if comms:
+        env[COMMAND_ENV] = comms
+        if path_class:
+            env[PATH_CLASS_ENV] = path_class
+
+
 def identity_env(*, name=None, scope=None, global_=False,
                  project=None, directors=(), policy_directors=(),
                  steered_by=None, lead=None) -> dict:
@@ -323,10 +333,7 @@ class Session:
                           policy_directors=self.policy_directors,
                           steered_by=self.steered_by, lead=self.lead)
         env[CLAIM_SOCKET_ENV] = str(self.claim_socket)   # scrubbed above; this session's
-        if self.comms:
-            env[COMMAND_ENV] = self.comms                # scrubbed above too
-            if self.path_class:
-                env[PATH_CLASS_ENV] = self.path_class
+        stamp_command(env, self.comms, self.path_class)  # scrubbed above too
         return env
 
     def write(self) -> Path:
@@ -566,13 +573,21 @@ def tools_endpoint(socket_path=None, timeout: float = ENDPOINT_WAIT
     except Exception:                                            # noqa: BLE001
         return None, "comms' daemon isn't running"
     try:
-        if "mcp" not in client.capabilities:
-            return None, "comms' daemon is a comms without them"
-        answer = client.call("mcp_endpoint")
+        return endpoint_answer(client)
     except Exception as exc:                                       # noqa: BLE001
         return None, f"comms' daemon didn't say whether it serves them: {exc}"
     finally:
         client.close()
+
+
+def endpoint_answer(client, *, timeout_s: float | None = None) -> tuple[str | None, str]:
+    """(the URL comms' tools answer at, why not) from the daemon's `mcp_endpoint` read on
+    `client`, a connected `DaemonClient`: None, with the reason, when the daemon is a comms
+    without them or doesn't serve them. `timeout_s` bounds the read (None: the client's
+    own). Raises what `DaemonClient.call` raises."""
+    if "mcp" not in client.capabilities:
+        return None, "comms' daemon is a comms without them"
+    answer = client.call("mcp_endpoint", timeout=timeout_s)
     url = answer.get("url") if isinstance(answer, dict) else None
     if isinstance(answer, dict) and answer.get("served") and isinstance(url, str) and url:
         return url, ""

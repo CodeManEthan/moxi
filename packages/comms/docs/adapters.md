@@ -327,6 +327,29 @@ the new model, so mail to it is held. A send to anything comms cannot read is re
 these reports, a reverted or forked Codex thread, an OpenCode session with a revert
 pending, and a rollout or row comms does not recognise.
 
+## What a start gives
+
+A named session reads two things of comms at its start: a block on how to use its mail
+with the roster (layer one), and comms' six message tools where its launch carries them.
+Each tool gets them its own way:
+
+| tool, as launched | the block | the tools |
+|---|---|---|
+| Claude Code, on any host | comms' listener answers it through turns' start list | the launch's MCP server, `mcp__comms__send` and the rest |
+| Codex, OpenCode | the wrapper writes it into the session's instructions | the launch's MCP server (Codex lists `mcp__comms` alone at a thread's start) |
+| Pi | none | the launch's MCP server |
+| another tool with an adapter, on the ACP host | the wrapper writes it into the session's instructions | the launch's MCP server |
+| Grok or Muse on turns' terminal host | the wrapper writes it, in the command line form | none |
+
+The block takes the tools form while the daemon serves the tools and the launch carries
+them, and the form for a shell that can't reach comms where the sandbox shuts it out
+(Codex read-only, or workspace-write with the network off; Antigravity's `auto` mode).
+turns' start count asks comms the same before a launch (`moxi_comms.start_preview`): it
+builds the block with the code the start runs and reads the daemon's roster and tools
+within 1.2 s, and writes, binds and starts nothing. On Codex and OpenCode the one sentence
+that names which comms to run can differ from the start's, since the wrapper asks the
+agent's own shell and the count looks the command up on the launch's `PATH`.
+
 ## A launch binds before its harness starts
 
 The Claude, Codex, OpenCode and Pi wrappers start no harness under a name they don't

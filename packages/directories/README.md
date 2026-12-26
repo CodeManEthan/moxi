@@ -339,6 +339,10 @@ yourself (`moxi config set turns start.order '[...]'` replaces the whole list). 
 doctor tells you: its `start list: directories` row warns while directories is installed
 and off your list.
 
+turns' start count asks directories for the line a launch in a folder would get, before
+the launch; it tests no archive folder and takes each as answering, so where an archive is
+offline the start's line is a little longer than the count said.
+
 ## Doctor
 
 `moxi doctor directories` shows these rows. It walks each root at most once and takes no
