@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- rounds answers turns' start count (the group `moxi.turns.start_previews`, turns'
+  interface 16): `moxi_rounds.start_preview` gives a launch's start lines, read as a
+  start reads them less git, the seat's handoff and `start_skipped`, with each round's
+  short line from the index and counted from the last day, and the `moxi-rounds`
+  skill's line where it is placed for the agent's tool. A read late at the bound or
+  failing makes rounds unknown in the count. `start_lines.preview` and
+  `start_lines.listed` serve it; what a start gives is the same.
 - A stage that waits on purpose is called parked in every view: `next` prints `parked:
   own mark, record PTR` (a stage's own mark is `own mark`, the project's stays
   `project's mark`), and the list, `show`, the self-start's line, the driver and the

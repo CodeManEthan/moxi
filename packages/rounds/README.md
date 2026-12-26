@@ -52,6 +52,9 @@ checkers: when a design needs another pass, which tier does which step, when a d
 is major, how to cut slices, how to write a ruling or a question that reads cold, how
 to search past rulings and judge a design's searches, and what a re-check reads. The commands themselves come from `next`, the refusals and
 `--help`.
+Every agent that has the skill reads its line, `- moxi-rounds: <description>` from the
+front matter of the `SKILL.md` placed for its tool, at its start; turns' start count
+counts that line (see The start lines, under Notes).
 
 This version does not yet do:
 
@@ -6912,6 +6915,21 @@ whose handoff or queue read is late gets `queue: not read in time`; where whethe
 is the tender isn't read in time, no queue line is given. Without the launcher, comms or
 a readable log, each line that needs it is left out or says so; a session's start never
 fails for them.
+
+turns' start count (turns' README, The start count) asks rounds what a launch's agent
+would get before the launch starts (`moxi_rounds.start_preview`), and gets up to two
+parts. The lines are read as a start reads them, by the same functions and within the
+same bound, for the request's name where comms is installed, else the comms name in its
+environment, and only while `rounds` is on turns' `start.order` in the request's
+environment; a headless launch gets none. Three reads are left out: the count runs no
+git, so each round shown has its short line from the index; it reads no seat handoff, so
+landings, failures and notices are counted from the last day (`in the last day`); and it
+asks nothing about a launch that doesn't exist yet. A read not done by the bound, or one
+that fails where a start logs and goes on, makes rounds unknown in the count. The skill's
+line counts where `moxi-rounds/SKILL.md` stands in the skills folder of the agent's tool
+(for OpenCode also `~/.claude/skills`, unless OpenCode's own switches turn that off) and
+the launch's `skills` setting keeps it. The count writes nothing, starts no program and
+logs nothing.
 
 ## Install
 
