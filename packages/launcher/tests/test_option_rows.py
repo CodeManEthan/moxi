@@ -204,3 +204,29 @@ def test_the_subconscious_rows_are_retired_with_a_user_preset_remedy(name, flag,
     assert caught.value.code == "retired" and caught.value.hint == row.retired
     assert catalog.drop_retired("claude", {name: value, "model": "opus"}) == (
         {"model": "opus"}, [])
+
+
+def test_the_box_draws_a_tools_chip_for_exactly_the_harnesses_a_tool_limit_composes(monkeypatch):
+    """The page's list of harnesses with a tools chip, and the rows a limit composes on each,
+    equal what `tool_limit` composes on every catalog harness."""
+    import re
+    from pathlib import Path
+
+    from moxi_launcher import tool_limit
+
+    turns = pytest.importorskip("moxi_turns")
+    monkeypatch.setattr(tool_limit, "_turns", lambda: turns)
+    composable = {}
+    for harness in catalog.HARNESSES:
+        try:
+            tool_limit.composed(harness, {"tool_limit": "read-only"})
+        except tool_limit.ToolListRefused:
+            continue
+        composable[harness] = tuple(tool_limit.COMPOSED[harness])
+    source = (Path(__file__).parents[1] / "web" / "src" / "perm-words-model.ts").read_text(encoding="utf-8")
+    block = re.search(r"LIMIT_COMPOSES[^=]*=\s*\{(.*?)\};", source, re.S)
+    assert block is not None
+    page = {name: tuple(re.findall(r'"([a-z_]+)"', rows))
+            for name, rows in re.findall(r"(\w+):\s*\[(.*?)\]", block.group(1))}
+    assert page == composable
+    assert set(page) == {"claude", "pi"}

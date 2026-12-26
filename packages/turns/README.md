@@ -1638,6 +1638,82 @@ asked. On Claude Code (interactive runner and headless host) both events carry i
 and Pi give it on `turn` from the turn's answer; OpenCode gives none. On a row naming
 neither `after-tool` nor `turn`, `reply_text` is ignored and the doctor names it.
 
+## The start count
+
+At a session's start turns asks the start list (`start.order`, below), shares the room
+out over the answers and hands the result to the agent. How long a listener's answer is
+shows only when it runs, and running it does work, so a launch can't see beforehand what
+its start will cost. The start count asks each package what it would give instead, and
+counts it without starting anything.
+
+A package says what it would give through the group `moxi.turns.start_previews`: an entry
+named by its module, whose target is a function that takes a `PreviewRequest` (`harness`,
+`cwd`, which may not exist yet, the agent's `name` or None, the launch's `settings` and
+`env`) and returns a list of `StartPart`s, or None:
+
+```toml
+[project.entry-points."moxi.turns.start_previews"]
+mymod = "moxi_mymod.start:preview"
+```
+
+```python
+from moxi_turns import StartPart
+
+def preview(request):
+    return [StartPart(kind="text", text=start_text(request.env),  # what the start row gives
+                      note="open notes", if_off="the open notes"),
+            StartPart(kind="tools", text="notes_find, notes_add",
+                      later_text=tool_definitions(), note="its MCP tools")]
+```
+
+A preview has no side effect and answers fast: it starts no process, writes no file, logs
+nothing and uses no network. It builds its text by the same function its `start` row
+uses, so the count is the start's. A part's `kind` is `text`, `tools` (`text` the names
+as the tool lists them, `later_text` the full definitions) or `skill`. Its `route` is
+`start-list`, the default, for text that comes through the start list: it counts only
+while the module is on `start.order`, and it is shared and cut as the start shares and
+cuts. `launch` is for text the package puts in another way: it counts in the total, takes
+no room and doesn't depend on the list. `kept` marks text the start row answers as
+`KeptText`; `most_chars` is the most it grows to. turns' own preview is its session id
+line, with an id of the usual length.
+
+```python
+parts = turns.start_parts(turns.PreviewRequest("claude", cwd, env=env))
+cost = turns.start_cost(parts, off=("notes",))     # count again with another off: no new ask
+cost.as_dict()
+```
+
+`start_parts` asks every package at once, each in a thread of its own, and waits 2 s
+(`wait_s`) for them together; it reads the start list from turns' config of the request's
+environment and the list's files as a start reads them. `start_cost` gives one count: a
+row for each package's part of each kind and route (the start list's order first, then by
+name), the total in characters and in rounded tokens (4 characters to a token, to the
+nearest 5 under 100 and the nearest 10 from there; `rounded_tokens`), the room and how
+much of it the start-list text uses, and what comes later. `off` names entries whose text
+the launch goes without, as `start_plan`'s does: their rows stay, with what the agent
+misses, and the rest share their room. `reached=False` counts a launch no start text
+reaches: the start list's text counts nothing then, what a package puts in another way
+still does. Tools count by the agent's tool: on Codex the names count and the definitions
+come later; on OpenCode and Pi the definitions count; on Claude Code as on Codex while its
+tool search is on and as on OpenCode while it is off. turns reads that from the launch's
+environment, the `env` part of Claude Code's settings files and the model, and calls it
+unknown when they disagree or point elsewhere than Anthropic's API.
+
+What the count doesn't say: what isn't known is unknown, never 0, and the total is then a
+lower bound (`at_least`). A preview that raises, is late, doesn't load or answers
+something else is unknown with a short reason, and spoils no other row. A module with a
+`start` row and no preview, and a run entry, take the size their answer had at the last
+real start (`sized_at`, and `sized_elsewhere` when that start was in another folder), and
+are unknown with none on record. The answer holds sizes, names and short notes, never a
+text. The count starts no agent, calls no listener, runs no program, writes no file, logs
+nothing and uses no network.
+
+At the end of each start, turns records for the harness and each entry that answered how
+many characters it had before any cut and how many were kept text, the time and the
+folder, never the text, in `start-sizes.json` in turns' state folder. It writes on a
+thread of its own once the start's answer is ready and waits at most a second for the
+file's lock; a record that can't be written is logged once and costs the start nothing.
+
 ## Settings
 
 `moxi config turns` shows every key and its value; `moxi config set turns <key> <value>`
@@ -1765,7 +1841,10 @@ the live list of every running session turns can reach, and each row opens its s
 The panel itself sends nothing: sending or queueing a message, interrupting or
 cancelling a turn, answering an interaction, changing an offered option and releasing
 a self-started turn are on the Sessions page's live chat, each shown only when the
-session offers it. Its page server finds sessions by rescanning turns'
+session offers it. Through the phone gateway, turns sends open requests and the live chat
+without anything that holds a tool's input: a permission request comes as its kind of call
+and its options' kinds, a tool call as its kind, status and output text, and a question
+whole. Its page server finds sessions by rescanning turns'
 runtime directory every 2 s and holds one watch per session; turns adds no daemon for it.
 With `moxi-sessions` installed, the Sessions page shows each running session's state from
 this list, and `Live sessions` leaves the shell's band of pages; `/m/turns/` still opens

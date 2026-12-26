@@ -20,8 +20,8 @@ The line stays in the body, where the reader sees it; line zero (`machine_line.p
 stripped. Only structured inputs write one: the `words` and `asked` of `api.send`,
 `api.check`, the connector's `send` tool and a session's `send` and `reply` tools, and
 the page's send box (`quotes`); a line typed into a message's text is refused. What it
-is worth depends on who sent the message, which `moxi_comms.api.operator_words`
-decides.
+is worth depends on who sent the message, which `words_rights` decides, for
+`moxi_comms.api.operator_words` and for a session's adapter.
 """
 
 from __future__ import annotations

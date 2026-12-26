@@ -327,8 +327,10 @@ class CloudPlace:
         return check_line.holder(turn) is None and all(
             one.dead for one in check_line.tickets(turn))
 
-    def go(self, choice: check_places.Choice, ticket: Path, *, wait: bool) -> None:
-        """Send the check to the cloud, its `ticket` taking no machine meanwhile. Returns
+    def go(self, choice: check_places.Choice, ticket: Path, *, wait: bool,
+           tag: str | None = None) -> None:
+        """Send the check to the cloud, its `ticket` taking no machine meanwhile, while it
+        is the wait's own by its tag `tag` (`check_line.own_ticket`). Returns
         where the cloud takes nothing now, where it is full (`NoRoom`, and nothing was
         recorded unless a place had looked free), with `wait` false where another check
         has the turn, or where the cloud is out for the rest of the command
@@ -340,7 +342,7 @@ class CloudPlace:
             raise self._already(self.step.run)
         if self.sends and not self.has_room():
             return
-        check_line.rewrite_takes(self.lock_path, ticket, ())
+        check_line.rewrite_takes(self.lock_path, ticket, (), tag=tag)
         one = self.checked
         try:
             if self.sends:
@@ -376,7 +378,7 @@ class CloudPlace:
             raise checking.ReadAgain
         self._why, self._until_s = found.why, _monotonic() + found.left_s
         self.takes_nothing = True
-        check_line.rewrite_takes(self.lock_path, ticket, (), for_cloud=self.sends)
+        check_line.rewrite_takes(self.lock_path, ticket, (), for_cloud=self.sends, tag=tag)
         self._nothing(choice, found)
 
     def _asked(self, request: Mapping, *, made: bool) -> cloud_check.CloudChecked:

@@ -162,7 +162,9 @@ def stamped_env(agent, base=None) -> dict:
                  global_=agent.scope == GLOBAL,
                  project=None if agent.scope == GLOBAL else agent.scope,
                  directors=agent.directors,
-                 policy_directors=getattr(agent, "policy_directors", ()))
+                 policy_directors=getattr(agent, "policy_directors", ()),
+                 steered_by=getattr(agent, "steered_by", None),
+                 lead=getattr(agent, "lead", None))
 
 
 __all__ = ["Roster", "RowHead", "check_defaults", "parse_directors", "parse_head",

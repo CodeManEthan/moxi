@@ -2,7 +2,8 @@
 Codex session with a comms identity, through turns' Codex host.
 
     moxi comms codex --name NAME [--scope SCOPE | --global] [--director NAME]...
-                     [--no-policy-directors] [--model M] [--sandbox MODE | --permissions PROFILE]
+                     [--no-policy-directors] [--steered-by WHO] [--lead NAME]
+                     [--model M] [--sandbox MODE | --permissions PROFILE]
                      [--option KEY=VALUE]... [--options-file F]
                      [--resume THREAD_ID] [--no-window] [--dry-run]
     moxi comms codex --name NAME [--scope SCOPE | --global] [--director NAME]...
@@ -139,7 +140,8 @@ from . import hosted_wrapper
 from .cmdline import batch_refusal
 from .harness import plan_comms, plan_head
 from .hosted_wrapper import _open_log
-from .session import stamp_tools, tools_endpoint, tools_off
+from .session import (add_steering_flags, lead_for, stamp_tools, tools_endpoint,
+                      tools_off)
 from .word import BOUND, FAILED, await_word, exit_of, teller, word_for
 
 PROG = "moxi-comms-codex"
@@ -336,7 +338,8 @@ def settings_flags(args) -> list[str]:
 
 
 def _named_agent(args, cwd: str) -> codex_roster.CodexAgent:
-    """The `--name` form's identity as a row: the name, its scope and its directors."""
+    """The `--name` form's identity as a row: the name, its scope, its directors, who may
+    steer it and its lead."""
     from ..config import load
 
     if not NAME_RE.match(args.name):
@@ -355,13 +358,14 @@ def _named_agent(args, cwd: str) -> codex_roster.CodexAgent:
         # The box's policy directors join the launch's own here, once (`effective`).
         directors, policy = directors_mod.effective(args.director, cfg, own=qualified,
                                                     use_policy=takes)
+        lead = lead_for(args.steered_by, args.lead, directors, policy)
     except (ConfigError, directors_mod.BadDirector) as exc:
         raise Refused(str(exc)) from None
     return codex_roster.CodexAgent(
         qualified=qualified, name=args.name, scope=scope, cwd=cwd,
         thread_file=codex_threads_dir() / f"{qualified}.json", sandbox=None,
         directors=list(directors), policy_directors=list(policy),
-        takes_policy_directors=takes)
+        takes_policy_directors=takes, steered_by=args.steered_by, lead=lead)
 
 
 def headless_plan(args) -> tuple:
@@ -403,6 +407,7 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
             ("--scope", args.scope), ("--global", args.global_ or None),
             ("--director", args.director or None),
             ("--no-policy-directors", args.no_policy_directors or None),
+            ("--steered-by", args.steered_by), ("--lead", args.lead),
             ("--model", args.model),
             ("--sandbox", args.sandbox), ("--permissions", args.permissions),
             ("--option", args.option or None), ("--options-file", args.options_file),
@@ -467,7 +472,7 @@ def print_plan(launch: Launch, host_line: list, out=None) -> None:
     agent, options = launch.agent, launch.options
     thread = (f"resumes thread {launch.resume}" if launch.resume is not None
               else "a new thread at this launch")
-    plan_head(agent, SimpleNamespace(source=launch.source), say,
+    plan_head(agent, SimpleNamespace(source=launch.source), say, harness="codex",
               record=f"  thread     {codex_threads_dir() / (agent.qualified + '.json')} "
                      f"({thread})")
     settings = (options.get("config") or {}).get("sandbox_workspace_write") or {}
@@ -522,6 +527,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                     help="take none of the box's policy directors ([policy] directors in "
                          "comms' config) for THIS session (with --name); --director still "
                          "declares")
+    add_steering_flags(ap)
     host = ap.add_argument_group("settings", "turns' Codex host's own flags")
     host.add_argument("--model", help="the model the thread runs")
     choice = host.add_mutually_exclusive_group()

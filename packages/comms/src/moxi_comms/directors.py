@@ -36,6 +36,14 @@ holders' rules (`name_holders`) don't refuse, so the box's setting grants nothin
 the name is provisioned. Operator-tier messages are ALWAYS directives, declared or
 not. No transitivity: one hop, fixed at launch, dead with the session.
 
+**Who may steer.** The same grant says whose message may go into the session's running
+turn. `may_steer` is the whole rule: a launch's setting (`--steered-by`: `anyone`,
+`director`, `nobody`), the message's verified author, the directors and the lead. The lead
+(`--lead`, else the agent whose session made the launch) counts where the launch declared
+no director; it steers and nothing more, so its messages stay information. Both are
+stamped beside the directors (`steer_stamp`). A session with no such stamp is steered by
+any sender.
+
 Truth in labeling: this is authority CALIBRATION, not access control. A
 model can ignore its director or obey a stranger; what this fixes is the default.
 """
@@ -45,12 +53,19 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .attribution import TIER_OPERATOR, TIER_STANDING, VERIFIED
-from .constants import DIRECTORS_ENV, POLICY_DIRECTORS_ENV
+from .constants import (DIRECTORS_ENV, LEAD_ENV, POLICY_DIRECTORS_ENV, STEERED_BY,
+                        STEERED_BY_ENV)
 from .scoping import NAME_RE, identity_of, split_tag
 
 SEPARATOR = ","
 
 DIRECTIVE, INFORMATION = "directive", "information"
+
+#: The setting's values: any verified sender, the directors and the lead, or no agent.
+ANYONE, DIRECTOR, NOBODY = STEERED_BY
+
+#: What a launch prints where no agent may steer.
+_OPERATOR_ONLY = "nobody but the operator"
 
 _DIRECTOR_NOTE = "your director"
 #: The one place a deviation still needs a sentence rather than a mark: `(unverified)`
@@ -73,8 +88,9 @@ class BadDirector(ValueError):
 
 # --------------------------------------------------------------------- the declaration
 
-def qualify_director(tag) -> str:
-    """Qualify ONE declared director by the one rule every name reads by.
+def qualify_director(tag, *, what: str = "director") -> str:
+    """Qualify ONE declared director by the one rule every name reads by. `what` is the
+    word its refusal uses (a launch's lead is qualified here too).
 
     A bare name is the global identity, `name@scope` is explicit, and a global identity
     renders bare (`name@global` -> `name`). The declaring session's scope plays no part.
@@ -83,13 +99,13 @@ def qualify_director(tag) -> str:
     that could never match.
     """
     if not isinstance(tag, str):
-        raise BadDirector(f"director {tag!r} is not a name")
+        raise BadDirector(f"{what} {tag!r} is not a name")
     name, at = split_tag(tag.strip())
     if not NAME_RE.match(name or ""):
-        raise BadDirector(f"director {tag!r} is not a name "
+        raise BadDirector(f"{what} {tag!r} is not a name "
                           "(expected `name` or `name@scope`)")
     if at is not None and not NAME_RE.match(at):
-        raise BadDirector(f"director {tag!r} has no usable scope after '@'")
+        raise BadDirector(f"{what} {tag!r} has no usable scope after '@'")
     return identity_of(tag.strip())
 
 
@@ -183,6 +199,35 @@ def describe(directors, policy=(), held=None, *, opted_out: bool = False) -> str
     nothing to say. Each policy name is marked `(policy)`, or `(policy, not provisioned)`
     when `held` (the names holding a standing row now, `directory.provisioned`) is known
     and lacks it. `opted_out` says the launch takes no policy directors."""
+    names = _marked(directors, policy, held)
+    if not names and not opted_out:
+        return None
+    text = (", ".join(names) + "; verified messages from these render as directives"
+            if names else "none")
+    return f"{text}; policy directors: opted out" if opted_out else text
+
+
+def describe_steering(steered_by, directors=(), policy=(), held=None, *,
+                      lead: str | None = None) -> str | None:
+    """The launch prints' line on who may steer the agent, after `steered by `, or None
+    when the launch says nothing of it. `director` is followed by the names it comes to:
+    the launch's directors and the box's, marked as `describe` marks them, and the lead
+    where it counts (`lead_beside`)."""
+    if not steered_by:
+        return None
+    if steered_by == ANYONE:
+        return f"{ANYONE}; verified messages only"
+    if steered_by == NOBODY:
+        return _OPERATOR_ONLY
+    lead = lead_beside(lead, directors, policy)
+    names = _marked([name for name in directors if name != lead], policy, held)
+    if lead is not None:
+        names.insert(0, f"{lead} (lead)")
+    return f"{steered_by}: {', '.join(names) or _OPERATOR_ONLY}"
+
+
+def _marked(directors, policy, held) -> list[str]:
+    """The directors as a launch prints them, each policy name marked."""
     policy = set(policy or ())
     names = []
     for name in directors or ():
@@ -192,11 +237,7 @@ def describe(directors, policy=(), held=None, *, opted_out: bool = False) -> str
             names.append(f"{name} (policy, not provisioned)")
         else:
             names.append(f"{name} (policy)")
-    if not names and not opted_out:
-        return None
-    text = (", ".join(names) + "; verified messages from these render as directives"
-            if names else "none")
-    return f"{text}; policy directors: opted out" if opted_out else text
+    return names
 
 
 # ----------------------------------------------------------------------- the rendering
@@ -245,6 +286,107 @@ def standing_of(author: dict, directors=(), *, policy=()) -> Standing:
     return Standing(INFORMATION, "from", None)
 
 
-__all__ = ["DIRECTORS_ENV", "POLICY_DIRECTORS_ENV", "SEPARATOR", "DIRECTIVE", "INFORMATION",
-           "BadDirector", "Standing", "declare", "describe", "effective", "from_env", "launch_declared",
-           "policy_from_env", "qualify_director", "stamp", "standing_of", "validated"]
+# ------------------------------------------------------------------------ the steering
+
+def may_steer(author: dict, steered_by: str | None, *, directors=(), policy=(),
+              lead: str | None = None, from_helper: bool = False,
+              has_operator_words: bool = False) -> bool:
+    """Whether a message from `author` whose sender asked for the running turn may go
+    into it. The whole rule, on plain values: it reads nothing by itself. A message it
+    turns down waits for the turn's end like any other mail.
+
+    `steered_by` is the launch's setting (`STEERED_BY`), or None for a session with none,
+    which anyone steers, verified or not. With one, whatever its value:
+
+      * the operator steers;
+      * a message comms can't verify never does;
+      * `from_helper` does: a granted sender's message, from a helper session the
+        agent's own setup turned on;
+      * `has_operator_words` does: the operator's exact words from one of the connector's
+        names (`words_rights.from_connector`).
+
+    Past those, `anyone` lets every verified sender in and `nobody` none. `director` lets
+    in what reads as a directive (`standing_of`, so one test decides both) and the
+    launch's `lead`, which counts only where the launch declared no director
+    (`lead_beside`)."""
+    if steered_by is None:
+        return True
+    author = author or {}
+    if author.get("tier") == TIER_OPERATOR:
+        return True
+    if author.get("attribution") != VERIFIED:
+        return False
+    if from_helper or has_operator_words or steered_by == ANYONE:
+        return True
+    if steered_by != DIRECTOR:
+        return False
+    lead = lead_beside(lead, directors, policy)
+    return (standing_of(author, directors, policy=policy).directive
+            or (lead is not None and author.get("name") == lead))
+
+
+def lead_beside(lead: str | None, directors=(), policy=()) -> str | None:
+    """`lead` where it counts, else None: a launch that declared a director is led by
+    its directors alone. The box's policy directors take nothing from it."""
+    return None if launch_declared(directors, policy) else (lead or None)
+
+
+def steer_stamp(steered_by: str | None, lead: str | None = None) -> dict:
+    """The env stamps of who may steer the session; what isn't given stamps nothing."""
+    out = {STEERED_BY_ENV: steered_by} if steered_by else {}
+    if lead:
+        out[LEAD_ENV] = lead
+    return out
+
+
+def steered_by_from_env(env=None) -> str | None:
+    """Read the setting's stamp back; None when the session carries none. A value this
+    comms doesn't know was still set to limit who steers, so it reads as `director`."""
+    import os
+
+    value = ((os.environ if env is None else env).get(STEERED_BY_ENV) or "").strip()
+    if not value:
+        return None
+    return value if value in STEERED_BY else DIRECTOR
+
+
+def lead_from_env(env=None) -> str | None:
+    """Read the lead's stamp back, already qualified; None when there is none."""
+    import os
+
+    return ((os.environ if env is None else env).get(LEAD_ENV) or "").strip() or None
+
+
+__all__ = [
+    # keep-sorted start
+    "ANYONE",
+    "BadDirector",
+    "DIRECTIVE",
+    "DIRECTOR",
+    "DIRECTORS_ENV",
+    "INFORMATION",
+    "LEAD_ENV",
+    "NOBODY",
+    "POLICY_DIRECTORS_ENV",
+    "SEPARATOR",
+    "STEERED_BY",
+    "STEERED_BY_ENV",
+    "Standing",
+    "declare",
+    "describe",
+    "describe_steering",
+    "effective",
+    "from_env",
+    "launch_declared",
+    "lead_beside",
+    "lead_from_env",
+    "may_steer",
+    "policy_from_env",
+    "qualify_director",
+    "stamp",
+    "standing_of",
+    "steer_stamp",
+    "steered_by_from_env",
+    "validated",
+    # keep-sorted end
+]

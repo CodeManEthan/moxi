@@ -73,7 +73,7 @@ written once (`moxi_loadout.harness.write`).
 
 Not yet confirmed by a run: that Codex reads `hooks.json` and `rules/loadout.rules` as
 written here, how Codex asks for a new hook's trust, and OpenCode's `opencode.json` shapes
-(taken from its published schema). `status` notes each (`UNCONFIRMED`) while loadout
+(taken from its published schema). `status` notes each (its row's `unconfirmed`) while loadout
 writes into that file. Where OpenCode reads its `AGENTS.md` is confirmed by a run
 (`moxi_loadout.harness`).
 """
@@ -91,7 +91,7 @@ from moxi.exit import ERROR, REFUSED
 
 from moxi_loadout import globalfile
 from moxi_loadout import harness as hz
-from moxi_loadout import opencode_rules
+from moxi_loadout import opencode_rules, takes
 from moxi_loadout.manifest import USER, expand, expand_command
 from moxi_loadout.opencode_rules import BASH, OPENCODE_RULE
 from moxi_loadout.planner import Row, Scope
@@ -113,14 +113,6 @@ GLOBAL = ("global", "global")
 #: of the would-commit check (`moxi_loadout.ignores`) and the opencode row in the core's
 #: harness table (`moxi_loadout.harness_row`).
 KEPT_ELSEWHERE = ("ignore-file", "harness-row")
-#: What loadout writes for a harness on facts no run of that harness has confirmed yet.
-UNCONFIRMED = {
-    "codex": "not yet confirmed by a run: that codex reads hooks.json and "
-             "rules/loadout.rules as loadout writes them, and how codex asks you to trust "
-             "a new hook",
-    "opencode": "not yet confirmed by a run: the opencode.json shapes loadout writes "
-                "(permission, mcp), which follow OpenCode's published schema",
-}
 
 
 @dataclass
@@ -260,21 +252,15 @@ def wanted(manifest, loadout_dir, rows: dict, run: Run, records=()) -> tuple[lis
         out.append(Entry("permissions:*", "codex", str(hz.rules_file()), "rules", [], text,
                          by=tuple(sorted({e.ident()[1] for e in rules}))))
     out += _global(manifest, rows, run, carried, records)
-    if any(e.harness == "codex" and e.kind in ("hook", "rules") for e in out):
-        run.notes.append(UNCONFIRMED["codex"])
-    if any(e.harness == "opencode" and e.file == str(hz.settings_file("opencode"))
-           for e in out):
-        run.notes.append(UNCONFIRMED["opencode"])
-    for e in out:
-        # What each UNCONFIRMED sentence names, per entry: a Codex hook, each item the
-        # Codex rules file holds, and each item with an entry in opencode.json.
-        if e.harness == "codex" and e.kind == "hook":
-            run.note_item(e.item, "codex", "unconfirmed")
-        elif e.harness == "codex" and e.kind == "rules":
-            for name in e.by:
-                run.note_item(f"permissions:{name}", "codex", "unconfirmed")
-        elif e.harness == "opencode" and e.file == str(hz.settings_file("opencode")):
-            run.note_item(e.item, "opencode", "unconfirmed")
+    # What each harness's `unconfirmed` line names, per entry: its item, or each item a
+    # whole file holds (the Codex rules file).
+    unconfirmed = [e for e in out if e.ident()[0] != "global"
+                   and not takes.ROWS[e.harness].kind(e.ident()[0]).confirmed]
+    run.notes += [row.unconfirmed for row in takes.ROWS.values()
+                  if any(e.harness == row.name for e in unconfirmed)]
+    for e in unconfirmed:
+        for item in [f"permissions:{name}" for name in e.by] or [e.item]:
+            run.note_item(item, e.harness, "unconfirmed")
     return out, carried
 
 
@@ -287,105 +273,130 @@ class _Reject(Exception):
 
 
 def _build(kind, name, table, h, loadout_dir, run) -> list[Entry]:
+    """The entries of one item for harness `h`, by the writer its row names; none, and the
+    row's note, for a kind it doesn't take."""
     item = f"{kind}:{name}"
-    if h == "pi" and kind != "mcp":
-        run.notes.append(f"{kind} {name}: loadout writes no {kind} entry for pi")
-        run.note_item(item, h, "writes-nothing")
-        return []
-    if kind == "hook":
-        if h == "opencode":
-            run.notes.append(f"hook {name}: not for opencode, which extends by plugins")
-            run.note_item(item, h, "no-hooks")
-            return []
-        matcher = table.get("matcher")
-        handler = {"type": "command", "command": expand_command(table["command"], loadout_dir)}
-        if table.get("timeout") is not None:
-            handler["timeout"] = table["timeout"]
-        group = ({"matcher": matcher} if matcher else {}) | {"hooks": [handler]}
-        if h == "codex":
-            run.notes.append(f"hook {name}: codex runs a new hook only once you trust it "
-                             "in codex")
-            run.note_item(item, h, "trust")
-        return [Entry(item, h, str(hz.settings_file(h)), "hook",
-                      [table["event"], matcher or "", handler["command"]], group)]
-    if kind == "permissions":
-        return _permissions(item, name, table, h)
-    return [_mcp(item, name, table, h, loadout_dir, run)]
-
-
-def _permissions(item, name, table, h) -> list[Entry]:
-    out = []
-    native = table.get(h) or {}
-    if h == "claude":
-        path = str(hz.settings_file("claude"))
-        for lst in DECISIONS:
-            strings = [f"Bash({' '.join(r['shell'])}:*)" for r in table.get(lst, ())]
-            strings += list(native.get(lst, ()))
-            out += [Entry(item, h, path, "permission", ["permissions", lst, s], s)
-                    for s in strings]
-    elif h == "codex":
-        unknown = sorted(set(native) - {"rules"})
-        if unknown:
-            raise _Carry(f"permissions.{name}.codex: unknown key {unknown[0]}; it takes "
-                         "rules, a list of lines for the rules file")
-        for lst, (decision, _) in DECISIONS.items():
-            for r in table.get(lst, ()):
-                pattern = json.dumps(list(r["shell"]))
-                out.append(Entry(item, h, "", "rule-line", [],
-                                 f'prefix_rule(pattern={pattern}, decision="{decision}")'))
-        out += [Entry(item, h, "", "rule-line", [], str(line))
-                for line in native.get("rules", ())]
-    else:
-        path = str(hz.settings_file("opencode"))
-        for lst, (_, decision) in DECISIONS.items():
-            for r in table.get(lst, ()):
-                # OpenCode reads `curl *` as the command alone or with arguments. `curl*`,
-                # which an older loadout wrote, matches `curlish` too.
-                words = " ".join(r["shell"])
-                out.append(Entry(item, h, path, OPENCODE_RULE, [*BASH, f"{words} *"],
-                                 decision, was=[*BASH, f"{words}*"]))
-        for key, value in native.items():
-            if key == BASH[-1]:
-                out += [Entry(item, h, path, OPENCODE_RULE, [*BASH, pattern], action)
-                        for pattern, action in opencode_rules.patterns(value).items()]
-            else:
-                out.append(Entry(item, h, path, OPENCODE_RULE, ["permission", key], value))
+    how = takes.ROWS[h].kind(kind)
+    out = [] if how.form is None else WRITERS[how.form](item, name, table, h, loadout_dir, run)
+    if how.note:
+        run.notes.append(how.note.format(name=name))
+        run.note_item(item, h, how.code)
     return out
 
 
-def _mcp(item, name, table, h, loadout_dir, run: Run) -> Entry:
+def _hook(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    matcher = table.get("matcher")
+    handler = {"type": "command", "command": expand_command(table["command"], loadout_dir)}
+    if table.get("timeout") is not None:
+        handler["timeout"] = table["timeout"]
+    group = ({"matcher": matcher} if matcher else {}) | {"hooks": [handler]}
+    return [Entry(item, h, str(hz.settings_file(h)), "hook",
+                  [table["event"], matcher or "", handler["command"]], group)]
+
+
+def _claude_permissions(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    path, native = str(hz.settings_file(h)), table.get(h) or {}
+    out = []
+    for lst in DECISIONS:
+        strings = [f"Bash({' '.join(r['shell'])}:*)" for r in table.get(lst, ())]
+        strings += list(native.get(lst, ()))
+        out += [Entry(item, h, path, "permission", ["permissions", lst, s], s)
+                for s in strings]
+    return out
+
+
+def _codex_permissions(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    native = table.get(h) or {}
+    unknown = sorted(set(native) - {"rules"})
+    if unknown:
+        raise _Carry(f"permissions.{name}.codex: unknown key {unknown[0]}; it takes "
+                     "rules, a list of lines for the rules file")
+    out = []
+    for lst, (decision, _) in DECISIONS.items():
+        for r in table.get(lst, ()):
+            pattern = json.dumps(list(r["shell"]))
+            out.append(Entry(item, h, "", "rule-line", [],
+                             f'prefix_rule(pattern={pattern}, decision="{decision}")'))
+    return out + [Entry(item, h, "", "rule-line", [], str(line))
+                  for line in native.get("rules", ())]
+
+
+def _opencode_permissions(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    path = str(hz.settings_file(h))
+    out = []
+    for lst, (_, decision) in DECISIONS.items():
+        for r in table.get(lst, ()):
+            # OpenCode reads `curl *` as the command alone or with arguments. `curl*`,
+            # which an older loadout wrote, matches `curlish` too.
+            words = " ".join(r["shell"])
+            out.append(Entry(item, h, path, OPENCODE_RULE, [*BASH, f"{words} *"],
+                             decision, was=[*BASH, f"{words}*"]))
+    for key, value in (table.get(h) or {}).items():
+        if key == BASH[-1]:
+            out += [Entry(item, h, path, OPENCODE_RULE, [*BASH, pattern], action)
+                    for pattern, action in opencode_rules.patterns(value).items()]
+        else:
+            out.append(Entry(item, h, path, OPENCODE_RULE, ["permission", key], value))
+    return out
+
+
+def _server(table, loadout_dir) -> tuple:
+    """An MCP item's command, arguments, environment, URL and headers, as written."""
     args = [expand(a, loadout_dir) for a in table.get("args", ())]
     env = {k: expand(v, loadout_dir) for k, v in (table.get("env") or {}).items()}
-    url, headers = table.get("url"), dict(table.get("headers") or {})
-    if h == "claude":
-        sent = ({"type": "http", "url": url} | ({"headers": headers} if headers else {})
-                if url else {"type": "stdio", "command": table["command"], "args": args,
-                             "env": env})
-        return Entry(item, h, str(hz.claude_json()), "mcp", ["mcpServers", name], None,
-                     sent)
-    if h == "codex":
-        if headers:
-            raise _Carry(f"mcp {name}: codex mcp add takes no headers; list it for "
-                         "claude and opencode only, or set harnesses")
-        sent = {"url": url} if url else {"command": table["command"], "args": args,
-                                         "env": env}
-        return Entry(item, h, str(hz.codex_home() / "config.toml"), "mcp",
-                     ["mcp_servers", name], None, sent)
-    if h == "pi":
-        if run.pi_mcp_names is None:
-            run.pi_mcp_names = _pi_mcp_names()
-        if (module := run.pi_mcp_names.get(name)) is not None:
-            raise _Reject(f"mcp {name}: Pi server {name!r} belongs to module {module!r} "
-                          "through turns; choose another name")
-        value = ({"url": url} | ({"headers": headers} if headers else {})
-                 if url else {"command": table["command"], "args": args, "env": env})
-        return Entry(item, h, str(hz.settings_file("pi")), "pi-mcp",
-                     ["mcpServers", name], value)
+    return (table.get("command"), args, env, table.get("url"),
+            dict(table.get("headers") or {}))
+
+
+def _claude_mcp(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    command, args, env, url, headers = _server(table, loadout_dir)
+    sent = ({"type": "http", "url": url} | ({"headers": headers} if headers else {})
+            if url else {"type": "stdio", "command": command, "args": args, "env": env})
+    return [Entry(item, h, str(hz.claude_json()), "mcp", ["mcpServers", name], None, sent)]
+
+
+def _codex_mcp(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    command, args, env, url, headers = _server(table, loadout_dir)
+    if headers:
+        raise _Carry(f"mcp {name}: codex mcp add takes no headers; list it for "
+                     "claude and opencode only, or set harnesses")
+    sent = {"url": url} if url else {"command": command, "args": args, "env": env}
+    return [Entry(item, h, str(hz.codex_home() / "config.toml"), "mcp",
+                  ["mcp_servers", name], None, sent)]
+
+
+def _pi_mcp(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    command, args, env, url, headers = _server(table, loadout_dir)
+    if run.pi_mcp_names is None:
+        run.pi_mcp_names = _pi_mcp_names()
+    if (module := run.pi_mcp_names.get(name)) is not None:
+        raise _Reject(f"mcp {name}: Pi server {name!r} belongs to module {module!r} "
+                      "through turns; choose another name")
+    value = ({"url": url} | ({"headers": headers} if headers else {})
+             if url else {"command": command, "args": args, "env": env})
+    return [Entry(item, h, str(hz.settings_file(h)), "pi-mcp", ["mcpServers", name], value)]
+
+
+def _opencode_mcp(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    command, args, env, url, headers = _server(table, loadout_dir)
     value = ({"type": "remote", "url": url} | ({"headers": headers} if headers else {})
-             if url else {"type": "local", "command": [table["command"], *args]}
+             if url else {"type": "local", "command": [command, *args]}
              | ({"environment": env} if env else {}))
-    return Entry(item, h, str(hz.settings_file("opencode")), "opencode-mcp", ["mcp", name],
-                 value)
+    return [Entry(item, h, str(hz.settings_file(h)), "opencode-mcp", ["mcp", name], value)]
+
+
+#: The writer of each form of hook, permissions item and MCP server, by the form's name in
+#: the table (`moxi_loadout.takes`): the entries of one item for one harness.
+WRITERS = {
+    "command-groups": _hook,
+    "claude-lists": _claude_permissions,
+    "codex-rules": _codex_permissions,
+    "opencode-patterns": _opencode_permissions,
+    "claude-cli": _claude_mcp,
+    "codex-cli": _codex_mcp,
+    "opencode-servers": _opencode_mcp,
+    "pi-servers": _pi_mcp,
+}
 
 
 def _pi_mcp_names() -> dict[str, str]:
@@ -468,14 +479,14 @@ def _global(manifest, rows, run, carried, records=()) -> list[Entry]:
                 continue
             files.append(str(part))
         target = str(hz.global_file(h))
-        if h == "claude":
+        if takes.ROWS[h].global_form == "imports":
             # One `@` line per file, the shared one first: each is its own entry.
             out += [Entry("global:global", h, target, "global-line", [f"@{f}"], f"@{f}")
                     for f in files]
             run.claude_part = len(files) > 1
         else:
-            # Codex and OpenCode read no imports: one block of the assembled text in their
-            # own `AGENTS.md`. OpenCode's ends its reading of Claude's `CLAUDE.md`.
+            # The others read no imports: one block of the assembled text in their own
+            # `AGENTS.md`. OpenCode's ends its reading of Claude's `CLAUDE.md`.
             block = globalfile.block(files, globalfile.assemble(texts))
             out.append(Entry("global:global", h, target, "global-block", ["block"], block))
     return out
@@ -545,6 +556,11 @@ class _TomlView:
             self.data = {}
         except (OSError, ValueError) as exc:
             raise hz.Refused(f"{path} can't be read as TOML ({exc})") from None
+
+
+def _mcp_view(file: Path):
+    """The file a harness's own CLI writes its MCP servers in, as read."""
+    return _TomlView(file) if file.suffix == ".toml" else hz.Doc(file, "json")
 
 
 def _get(doc, kind: str, key: list):
@@ -736,8 +752,7 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None) -> Run:
         run.notes.append("the global file is off: the manifest sets no [global] mode; "
                          "moxi loadout global mode MODE sets one")
     table, _ = place.harnesses()
-    table = dict(table)
-    table.setdefault("pi", None)
+    table = dict.fromkeys(takes.names(table))
     records = [r for r in data.get("entries", []) if isinstance(r, dict)
                and r.get("kind") not in KEPT_ELSEWHERE]
     records = _in_use(opencode_rules.by_pattern(records))
@@ -1520,7 +1535,7 @@ def _cli(a: Action, run: Run, keep: int, say, keeper) -> None:
         run.lines.append(f"{harness} mcp {name}: {exc}")
         return
     try:
-        view = _TomlView(file) if harness == "codex" else hz.Doc(file, "json")
+        view = _mcp_view(file)
         found = _get(view, "mcp", e.key if e else r.get("key"))
     except hz.Refused as exc:
         run.lines.append(f"{harness} mcp {name}: {exc}")
@@ -1556,7 +1571,7 @@ def mcp_there(record: dict) -> bool | None:
     can't be read."""
     file = Path(record.get("file", ""))
     try:
-        view = _TomlView(file) if record.get("harness") == "codex" else hz.Doc(file, "json")
+        view = _mcp_view(file)
     except hz.Refused:
         return None
     return _get(view, "mcp", record.get("key") or []) is not _MISSING

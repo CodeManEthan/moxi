@@ -101,7 +101,9 @@ The parser change landed; the suite is green.
   get past the cache hold: a held recipient gets it at a release point like any other
   mail. `--interrupt` writes it; with `--held` it is a usage error. A message the
   connector's `send` sends with the operator's words carries it too, while `[connector]
-  steer_words` is on and the call doesn't pass `steer: false`.
+  steer_words` is on and the call doesn't pass `steer: false`. The recipient's launch
+  may let only some senders in (`--steered-by`); from any other the mark counts for nothing
+  there, and the message waits for the turn's end.
 - `[expires:<t>]`: a Unix second after which the message is never handed to a model. A
   row still waiting then is dropped, and the sender is told nothing; `moxi comms explain`
   says `expired`. A line without it never expires. The verb writes it from `--expires`
@@ -265,6 +267,16 @@ standing row, which only provisioning writes (the author's tier reads `standing`
 then its messages are information, and the frame line says `policy director, not
 provisioned`. The operator's messages always do.
 
+Who may steer a session is the recipient's side's to say as well, at launch
+(`--steered-by` and `--lead` on `moxi comms claude`, `codex`, `opencode` and `pi`), and
+nothing on the wire carries it. The session's adapter decides, by `directors.may_steer`, when
+it would put the message into the running turn. With no value every sender steers. With one,
+the operator does, and so does a verified message that carries the operator's exact words
+from one of the connector's names, or that a helper session of the agent's own setup sent
+under its grant. Past those, `anyone` lets every verified sender in, `director` the names
+whose messages render as directives and the launch's lead, and `nobody` none. An unverified
+message never steers a session with a value.
+
 The first thing a Claude session is shown at start is the agent context block
 (`context.CONTEXT_BLOCK`, with `context.DIRECTOR_LINE` after it for a session whose
 launch declared a director; a policy director changes standing, not who the agent
@@ -299,9 +311,11 @@ is in [adapters.md](adapters.md).
    counts as standing at a boundary. Mail released from the queue never goes into a
    running turn. The one exception is `[interrupt]` mail to a session whose turns
    endpoint can steer: it goes into the running turn at once, and its frame line says
-   `[interrupt]`. A digest is acked when the turn that took it ends with an answer;
-   interrupted (Esc), errored, refused or lost, it is handed again, and the agent may see
-   it twice.
+   `[interrupt]`. Where the session's launch says who may steer it, `[interrupt]` mail
+   from anyone else is ordinary mail: it comes once, at the turn's end, in its place in
+   the queue, without `[interrupt]` on its frame line. A digest is acked when the turn
+   that took it ends with an answer; interrupted (Esc), errored, refused or lost, it is
+   handed again, and the agent may see it twice.
 3. **Catch-up on bind is the name's rows.** When a name binds, the daemon hands it the
    rows waiting for it, by id, at most 64 not yet in a digest at a time, and tops that up
    as the adapter opens digests. Nothing is replayed from the record: a message with no

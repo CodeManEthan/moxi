@@ -254,6 +254,7 @@ def test_internal_env_is_the_wrapper_wiring_the_secrets_step_and_the_test_seam()
         "MOXI_COMMS_PROJECT", "MOXI_COMMS_OPERATOR", "MOXI_COMMS_SECRET_",
         "MOXI_COMMS_MOCK_BACKEND", "MOXI_COMMS_MCP_TOKEN", "MOXI_COMMS_MCP_URL",
         "MOXI_COMMS_PATH_CLASS", "MOXI_COMMS_SHELL_REACH",
+        "MOXI_COMMS_STEERED_BY", "MOXI_COMMS_LEAD",
     }
     assert all(why.strip() for why in module.INTERNAL_ENV.values())
 

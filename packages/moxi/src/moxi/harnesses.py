@@ -8,6 +8,7 @@ own folder and tool marks.
                                      can't be read; never raises
     display_name(name, env=None)     the name a person knows a harness by
     own_dir(name, env=None)          a harness's own folder in `env`
+    config_dir(name, env=None)       the folder a harness reads a person's files from
     install_place(name, env=None)    where a harness's own installer puts its program
     binary(name, env=None)           a harness's program: on PATH, else at its install
                                      place
@@ -18,9 +19,9 @@ adds a harness with every key below. A row whose name a shipped row has gives th
 harness its skills and agents folders (the placer's, `moxi.place`), and may widen it,
 never narrow it: it may set `display_name` and add `programs` and `tool_marks`, which join
 the shipped ones. Its `own_dir_env` and `own_dir` are not read, nor are the shipped
-facts `accounts` and `signin_status`, which no setting row gives (a harness of yours has
-neither), and an empty `programs`
-or `tool_marks` removes nothing, so no row makes the agent test name fewer harnesses.
+facts `config_dir`, `accounts` and `signin_status`, which no setting row gives (a harness
+of yours reads your files from its own folder and has neither of the others), and an
+empty `programs` or `tool_marks` removes nothing, so no row makes the agent test name fewer harnesses.
 
 A row's keys, each optional but `name`:
 
@@ -79,10 +80,12 @@ class Facts:
     """One harness's row: its `name` in Moxi, the `display_name` a person knows it by, the
     `programs` the agent test reads, its home variable `own_dir_env` and default folder
     `own_dir` ("" for none; the folder as written, `~` not placed), its `tool_marks`, and
-    whether the core ships it (`built_in`). `accounts` says whether its home variable
+    whether the core ships it (`built_in`). `config_dir` is the folder it reads a person's
+    own files from, as written ("" where that is its own folder; the function `config_dir`
+    places it). `accounts` says whether its home variable
     moves both its transcripts and its sign-in, so the core setting `accounts` may list
     several accounts of it; `signin_status` is the command that reads its sign-in, or
-    None. Both come from the shipped row alone."""
+    None. These three come from the shipped row alone."""
 
     name: str
     display_name: str
@@ -91,6 +94,7 @@ class Facts:
     own_dir: str
     tool_marks: tuple[str, ...]
     built_in: bool = field(default=False, kw_only=True)
+    config_dir: str = field(default="", kw_only=True)
     accounts: bool = field(default=False, kw_only=True)
     signin_status: SigninStatus | None = field(default=None, kw_only=True)
 
@@ -99,7 +103,8 @@ def built_in() -> dict[str, Facts]:
     """The rows the core ships, by name, in order. Reads no config."""
     return {row["name"]: Facts(row["name"], row["display_name"], tuple(row["programs"]),
                                row["own_dir_env"], row["own_dir"], tuple(row["tool_marks"]),
-                               built_in=True, accounts=row["accounts"],
+                               built_in=True, config_dir=row["config_dir"],
+                               accounts=row["accounts"],
                                signin_status=_signin_status(row["signin_status"]))
             for row in _harness_rows.ROWS}
 
@@ -139,8 +144,8 @@ def table(env: Mapping[str, str] | None = None, *, settings=None
             for key in bad:
                 lines.append(f"harnesses row {number} ({name}): its {key} is "
                              f"{_PROBLEMS[key]}, so it is not read")
-            for key in ("own_dir_env", "own_dir"):
-                if key in given and given[key]:
+            for key in ("own_dir_env", "own_dir", "config_dir"):
+                if (row if key == "config_dir" else given).get(key):
                     lines.append(f"harnesses row {number} ({name}): its {key} is not read, "
                                  f"since {rows[name].display_name}'s comes with Moxi")
         elif bad:
@@ -154,7 +159,8 @@ def table(env: Mapping[str, str] | None = None, *, settings=None
             rows[name] = Facts(
                 name, given.get("display_name") or facts.display_name,
                 _joined(facts.programs, programs), facts.own_dir_env, facts.own_dir,
-                _joined(facts.tool_marks, marks), built_in=True, accounts=facts.accounts,
+                _joined(facts.tool_marks, marks), built_in=True,
+                config_dir=facts.config_dir, accounts=facts.accounts,
                 signin_status=facts.signin_status)
         else:
             rows[name] = Facts(name, given.get("display_name") or name, programs,
@@ -193,6 +199,31 @@ def own_dir(name: str, env: Mapping[str, str] | None = None) -> Path | None:
     if facts is None:
         return None
     return paths._own_dir(facts.own_dir_env, facts.own_dir, env)
+
+
+#: What a row's `config_dir` starts with when the folder is in the user's config folder.
+_IN_CONFIG_HOME = "$XDG_CONFIG_HOME/"
+
+
+def config_dir(name: str, env: Mapping[str, str] | None = None) -> Path | None:
+    """The folder harness `name` reads a person's own files from in `env` (`os.environ`
+    without one): its row's `config_dir`, else its own folder (`own_dir`, its variable
+    included). A leading `$XDG_CONFIG_HOME/` is that variable's folder, taken as given,
+    when it is set and not empty, else `~/.config`, on Windows too; a leading `~` is
+    placed under `env`'s home (`moxi.paths.home`). None when no row has that name, or it
+    has neither folder. A shipped name reads no config. Raises `LookupError` as `own_dir`
+    does."""
+    facts = built_in().get(name)
+    written = facts.config_dir if facts is not None else ""
+    if not written:
+        return own_dir(name, env)
+    if written.startswith(_IN_CONFIG_HOME):
+        rest = written.removeprefix(_IN_CONFIG_HOME)
+        given = (os.environ if env is None else env).get("XDG_CONFIG_HOME")
+        if given:
+            return Path(given) / rest
+        written = f"~/.config/{rest}"
+    return paths._own_dir("", written, env)
 
 
 #: Where a harness's own installer puts its program, as parts under the home: Claude
@@ -316,6 +347,7 @@ __all__ = [
     "SigninStatus",
     "binary",
     "built_in",
+    "config_dir",
     "display_name",
     "install_place",
     "known",

@@ -15,7 +15,7 @@ from test_check import PY, ROUND, build, ran, repo  # noqa: F401 -- fixtures
 from test_lane_check import Lanes, lanes, release_after_line  # noqa: F401 -- fixture
 
 from moxi_rounds import check_line, check_wait, checking, doctor, sending, write
-from moxi_rounds.errors import Refused
+from moxi_rounds.errors import Refused, RoundsError, Unmet
 
 
 def lock() -> Path:
@@ -507,6 +507,158 @@ def test_a_no_wait_cycle_keeps_the_line_it_read_between_its_own_tries(
     tries = coordinate(monkeypatch, tmp_path, answers=[None, None], step=to_tick,
                        one_cycle=True)
     assert tries == [(0.0, False, False), (0.5, True, False), (1.0, True, True)]
+
+
+# -- a check's own ticket -----------------------------------------------------------------
+
+ALONE = check_line.Limits(at_once=1, need_mib=0)
+
+
+class Ended(Exception):
+    """How a test ends a run or a wait it no longer needs."""
+
+
+def later_ticket(kind: str) -> Path:
+    """A later check's ticket: a coordinated check's, a plain one, or one written by an
+    older rounds, with no field a newer one adds."""
+    if kind == "coordinated":
+        return check_line.take(lock(), fields("p/later", ["far"]))
+    if kind == "plain":
+        return check_line.take(lock(), fields("p/later"))
+    return old_take(fields("p/later"))
+
+
+def run_here(monkeypatch, tmp_path, *, lanes: tuple[str, ...], ends: str,
+             during) -> None:
+    """Run `_coordinated_choose` for a check alone in the line, which takes its place
+    here at its first try and runs no far machine. `during` is called once the place is
+    held: while the check runs, or, where it `ends` "refused", as the place is taken and
+    the run is refused before it starts. Else it `ends` with an exit of 0 or 1 ("passes",
+    "fails"), an error ("raises") or a signal ("signal")."""
+    monkeypatch.setattr(checking, "_sleep", lambda _wait_s: pytest.fail("it waited"))
+
+    def run(*_args, **_kwargs):
+        during()
+        if ends == "raises":
+            raise RoundsError("the run could not go on", "run it again")
+        if ends == "signal":
+            raise KeyboardInterrupt
+        return (1 if ends == "fails" else 0), 0.0
+
+    def refuse() -> None:
+        during()
+        raise Refused([Unmet("refused before it ran", "run it again")])
+    monkeypatch.setattr(checking, "run_held", run)
+    found = checking._Look(unmet=[], worktree=tmp_path, scratch=tmp_path, argv=["true"],
+                           timeout_s=1.0, lanes=lanes)
+    held = checking._Held(name="p/lane", step="check", limits=lambda: ALONE,
+                          on_held=refuse if ends == "refused" else None)
+    with ExitStack() as keep:
+        checking._coordinated_choose(found, "fix", held=held, keep=keep, settings={},
+                                     initial_why=[], one_cycle=False)
+
+
+@pytest.mark.parametrize("ends", ["passes", "fails", "raises", "signal", "refused"])
+@pytest.mark.parametrize("later", ["coordinated", "plain", "older"])
+@pytest.mark.parametrize("lanes", [("far",), ()], ids=["with lanes", "with none"])
+def test_a_check_that_ends_leaves_a_ticket_taken_at_its_number_alone(
+        fenced, monkeypatch, tmp_path, lanes, later, ends):
+    joined: list[Path] = []
+
+    def during() -> None:
+        assert check_line.tickets(lock()) == []
+        joined.append(later_ticket(later))
+    raised = {"raises": RoundsError, "signal": KeyboardInterrupt,
+              "refused": Refused}.get(ends)
+    if raised is None:
+        run_here(monkeypatch, tmp_path, lanes=lanes, ends=ends, during=during)
+    else:
+        with pytest.raises(raised):
+            run_here(monkeypatch, tmp_path, lanes=lanes, ends=ends, during=during)
+
+    [ticket_b] = joined
+    assert ticket_b.name == f"{1:012d}.json"
+    assert check_line.ticket_at(ticket_b) is not None
+    assert [one.path for one in check_line.remove_dead(lock())] == [ticket_b]
+    assert check_line.holder(lock()) is None
+
+
+@pytest.mark.parametrize("taken_again", [False, True],
+                         ids=["its number free", "its number taken"])
+def test_a_coordinated_waiter_whose_ticket_is_gone_takes_one_where_it_stood(
+        fenced, monkeypatch, tmp_path, taken_again):
+    """It stands where it stood, ahead of a check that came after it, with the level and
+    rank it waits at and the priority raised by hand while it waited; a ticket another
+    check took at its number stays as it is."""
+    clock = [0.0]
+    said: list[str] = []
+    level = {"level_order": -1, "rank": 2}
+    first = check_line.take(lock(), {**fields("p/first"), "level_order": -2})
+    seen: dict = {}
+    passes = iter(range(100))
+
+    def mine() -> list[check_line.Ticket]:
+        return [one for one in check_line.tickets(lock())
+                if one.fields[write.ROUND] == "p/lane"]
+
+    def step(_now: float, until: float) -> float:
+        at = next(passes)
+        if at == 0:
+            with check_line.changing(lock()):
+                [raised] = mine()
+                files.atomic_write(raised.path, json.dumps(
+                    {**raised.fields, "priority": 1, "priority_by": "planner"}))
+        elif at == 1:
+            later = {**fields("p/later", ["far"]), **level, "priority": 1}
+            if not taken_again:
+                seen["later"] = check_line.take(lock(), later)
+            [seen["old"]] = mine()
+            check_line.remove(seen["old"].path)
+            if taken_again:
+                seen["other"] = check_line.take(lock(), {**fields("p/other"), **level,
+                                                         "priority": 1})
+                seen["other_fields"] = ticket(seen["other"]).fields
+                seen["later"] = check_line.take(lock(), later)
+        elif at == 3:
+            seen["line"] = [one.path for one in
+                            sorted(check_line.tickets(lock()), key=check_line.order)]
+            [seen["new"]] = mine()
+            raise Ended
+        return until
+
+    for module in (checking, check_line):
+        monkeypatch.setattr(module, "_monotonic", lambda: clock[0])
+        monkeypatch.setattr(module, "_sleep", lambda wait_s: clock.__setitem__(
+            0, clock[0] + wait_s))
+    monkeypatch.setattr(sending, "PollSession", Busy(clock, iter([]), step))
+    monkeypatch.setattr(checking, "_lane_request", lambda *_args, **_kwargs: (
+        {}, [], {"host": "far-test", "connect_timeout_s": 1}))
+    found = checking._Look(unmet=[], worktree=tmp_path, scratch=tmp_path, argv=["true"],
+                           timeout_s=1.0, lanes=("far",))
+    held = checking._Held(name="p/lane", step="check", limits=lambda: ALONE,
+                          standing=level, say=said.append)
+    with pytest.raises(Ended), ExitStack() as keep:
+        checking._coordinated_choose(found, "fix", held=held, keep=keep, settings={},
+                                     initial_why=[], one_cycle=False)
+
+    old, new = seen["old"], seen["new"]
+    if taken_again:
+        assert seen["other"] == old.path
+        assert seen["line"] == [first, old.path, new.path, seen["later"]]
+        assert ticket(old.path).fields == seen["other_fields"]
+    else:
+        assert seen["line"] == [first, new.path, seen["later"]]
+        assert check_line.ticket_at(old.path) is None
+    assert new.path != old.path
+    assert {key: new.fields.get(key) for key in (
+        "level_order", "rank", "priority", "priority_by", "line_n", "wait",
+        check_line.TICKET_TAG)} == {
+        "level_order": -1, "rank": 2, "priority": 1, "priority_by": "planner",
+        "line_n": old.n, "wait": old.fields["wait"],
+        check_line.TICKET_TAG: old.fields[check_line.TICKET_TAG]}
+    assert said.count(check_line.lost_words(old.path)) == 1
+    assert check_line.ticket_at(new.path) is None
+    assert check_line.ticket_at(seen["later"]) is not None
 
 
 # --- the places a ticket takes ----------------------------------------------------------

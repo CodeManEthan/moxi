@@ -6,8 +6,10 @@ write outside it. Here, for every test:
 
 - git reads a scratch global config (`GIT_CONFIG_GLOBAL`) and no system one
   (`GIT_CONFIG_NOSYSTEM=1`);
-- fake `claude` and `codex` programs come first on `PATH`; each appends its arguments to
-  `calls.log` beside it and exits 0, so no test runs a real harness CLI;
+- a stand-in for every program the core's harness rows name comes first on `PATH`, and a
+  test that starts one fails, whatever loadout does with the exit code, so no test runs a
+  real harness (`loadout_kit.StandIns`). A test that means loadout to run `claude` or
+  `codex` puts a fake of its own before them;
 - `OPENCODE_CONFIG_DIR` is unset, so OpenCode's home follows the kit's `XDG_CONFIG_HOME`;
 - every harness home is asserted to be under the test's tmp before the test runs.
 
@@ -22,51 +24,45 @@ import sys
 import textwrap
 from pathlib import Path
 
+import loadout_kit as kit
 import pytest
-from moxi_dev.testing import console_script
 
 import moxi.modules
 
 #: The variables that place a harness's home.
 HARNESS_HOMES = ("HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME",
                  "OPENCODE_CONFIG_DIR", "PI_CODING_AGENT_DIR")
-FAKE_CLIS = ("claude", "codex")
+
+
+@pytest.fixture(scope="session")
+def stand_ins(tmp_path_factory) -> kit.StandIns:
+    """The run's folder of stand-ins, one for each program a harness goes by."""
+    return kit.stand_ins(tmp_path_factory)
 
 
 @pytest.fixture(autouse=True)
-def _loadout_fence(tmp_path, monkeypatch, fence):
-    """Git kept off the real config, fake harness CLIs on PATH, harness homes in tmp."""
+def _loadout_fence(tmp_path, monkeypatch, fence, stand_ins):
+    """Git kept off the real config, a stand-in for every harness's program on PATH,
+    harness homes in tmp; then no stand-in started."""
     gitconfig = tmp_path / "gitconfig"
     gitconfig.write_text("[user]\n\tname = sample-user\n\temail = user@example.invalid\n"
                          "[init]\n\tdefaultBranch = main\n", encoding="utf-8")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    bin_dir = tmp_path / "fake-bin"
-    bin_dir.mkdir()
-    for name in FAKE_CLIS:
-        fake_cli(bin_dir, name)
-    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setenv("PATH", str(stand_ins.path) + os.pathsep + os.environ.get("PATH", ""))
     monkeypatch.delenv("OPENCODE_CONFIG_DIR", raising=False)
     for key in HARNESS_HOMES:
         value = os.environ.get(key)
         if value:
             assert under(value, fence.roots), f"{key}={value} is outside the test's tmp"
+    yield
+    stand_ins.check()
 
 
 def under(path: str | os.PathLike, roots) -> bool:
     real = os.path.realpath(path)
     return any(real == str(r) or real.startswith(str(r).rstrip(os.sep) + os.sep)
                for r in roots)
-
-
-def fake_cli(bin_dir: Path, name: str) -> Path:
-    """A program `name` in `bin_dir` that appends its name and arguments to
-    `bin_dir/calls.log` and exits 0."""
-    log = bin_dir / "calls.log"
-    return console_script(bin_dir, name, (
-        "import sys\n"
-        f"with open({str(log)!r}, 'a', encoding='utf-8') as log:\n"
-        f"    log.write(' '.join([{name!r}, *sys.argv[1:]]) + '\\n')\n"))
 
 
 @pytest.fixture

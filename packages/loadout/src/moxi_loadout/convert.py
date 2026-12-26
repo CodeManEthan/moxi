@@ -29,14 +29,12 @@ import re
 from collections.abc import Mapping
 from pathlib import Path
 
-#: The harnesses an agent file is converted for, and each one's file suffix.
-SUFFIX = {"codex": ".toml", "opencode": ".md"}
+from moxi_loadout import takes
+
 #: The suffix of the agent file Claude reads, and loadout's source form.
 SOURCE_SUFFIX = ".md"
-#: The harness a `.toml` agent source is placed for, the only one that reads one, and its
-#: suffix.
-TOML_HARNESS = "codex"
-TOML_SUFFIX = SUFFIX[TOML_HARNESS]
+#: The suffix of the agent source only `takes.TOML_HARNESS` reads.
+TOML_SUFFIX = takes.ROWS[takes.TOML_HARNESS].agent_suffix
 #: The suffixes an agent source may have, Markdown first.
 SOURCE_FORMS = (SOURCE_SUFFIX, TOML_SUFFIX)
 
@@ -174,7 +172,21 @@ def opencode(name: str, fields: Mapping, body: str,
     return f"---\n{head}---\n\n{body}", notes
 
 
-CONVERTERS = {"codex": codex, "opencode": opencode}
+#: The converter that makes each form of agent file but the source's own, by the form's
+#: name in the table (`moxi_loadout.takes`).
+CONVERTERS = {"codex-toml": codex, "opencode-markdown": opencode}
+
+
+def converter(harness: str):
+    """What makes `harness`'s agent file from a Markdown one; None when it reads the
+    source as it is, as a harness of the user's own does."""
+    row = takes.ROWS.get(harness)
+    return None if row is None else CONVERTERS.get(row.agent.form)
+
+
+def suffix(harness: str) -> str:
+    """What the name of an agent file made from a Markdown one ends in for `harness`."""
+    return SOURCE_SUFFIX if converter(harness) is None else takes.ROWS[harness].agent_suffix
 
 
 # -- the header ----------------------------------------------------------------------------
@@ -250,6 +262,6 @@ def _first_line(exc) -> str:
     return str(exc).splitlines()[0] if str(exc) else type(exc).__name__
 
 
-__all__ = ["SUFFIX", "SOURCE_SUFFIX", "TOML_HARNESS", "TOML_SUFFIX", "SOURCE_FORMS",
-           "CONVERTERS", "FrontmatterError", "read", "is_toml", "read_codex", "codex_overlay",
+__all__ = ["SOURCE_SUFFIX", "TOML_SUFFIX", "SOURCE_FORMS", "CONVERTERS", "converter",
+           "suffix", "FrontmatterError", "read", "is_toml", "read_codex", "codex_overlay",
            "codex", "opencode", "with_header", "state", "state_of"]
