@@ -13,7 +13,11 @@ caller's `ref`, and the session gone. A delivery can name the module that asked 
 names its text speaks for, and its end carries the turn's final text. A caller can also
 read the session's subagents, teammates and Codex background terminals; the list says
 `complete` false when turns could not read it whole. On Claude Code a subagent listed
-`waiting` that has sat an hour with nothing it owns writing reads `idle`. The judgment
+`waiting` that has sat an hour with nothing it owns writing reads `idle`. A Claude Code
+session's open permission prompts and questions can be read too, while each waits on the
+person, but not answered: each is answered in Claude Code's own window. Its runner hears
+the waits through Claude Code's `session.state` event, so on a version without it none
+opens. The judgment
 reads the session's transcript, which turns keeps across a plugin reload and otherwise
 finds by session id, and the list says `judged` false when it had none to read. A holder
 can be asked at each Stop before the turn ends. Before that handler, a registered module
@@ -1960,6 +1964,10 @@ session. Besides its harness, ids, folder and state, an entry carries:
   the page server's environment places it; null when there is none, the record is of
   another session, or the name was not typed (made from the folder, written by the model,
   changed to tell it from another session's, or set by a hook). It is marked `redact`.
+- `asks`: the ids of the session's open interactions, a Claude Code permission prompt or
+  question too, as `/api/asks` gives them; null for a session without the `interactions`
+  capability. It is marked `redact`, so the phone always gets null, as a page also reads
+  it from a turns from before the field.
 - `ended_at`: while no turn is open, when the last turn ended: the endpoint's own time
   (`facts.ended_at`), else the time the page server's watch saw it end; null otherwise.
 - `facts.draft`: true for a draft in the prompt box, false for an empty box, null when the
@@ -1973,6 +1981,15 @@ session. Besides its harness, ids, folder and state, an entry carries:
   closed during the read`, `the session is ending`, `it speaks another version of turns`,
   `it refused the read`, `its answer could not be read`, or `the read failed`. While only
   the watch is down it says the session is read on a timer.
+
+### The interactions and asks routes
+
+`/m/turns/api/interactions` holds the open interactions Moxi can answer, each with options
+or a schema, across the live sessions; its topic and the phone hold the same. A Claude
+Code permission prompt or question is answered only in Claude Code's own window, so it is
+never there, and a Claude Code session's `facts.interactions` stays null.
+`/m/turns/api/asks` holds every open interaction, those too, each with its whole record. It
+is a desk-only read and is not exposed through the phone gateway.
 
 ### The shell tails route
 

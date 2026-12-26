@@ -3,13 +3,15 @@ and agent projects, joined by name and written nowhere."""
 
 from __future__ import annotations
 
+import re
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from test_page import get, write_presets
 
-from moxi_launcher import agents_read, api, first, pagehandlers, presets, slots, store
+from moxi_launcher import agents_read, api, first, page, pagehandlers, presets, slots, store
 
 
 @pytest.fixture(autouse=True)
@@ -224,6 +226,13 @@ def test_a_seat_with_no_identity_has_its_own_place_when_alone():
     row = named(agents())["drafter"]
     assert (row["seat"], row["seats"], row["works"], row["cwd"]) == (
         "drafter", ["drafter"], "folder", "/work/drafts")
+
+
+def test_the_page_widens_its_read_no_further_than_the_route_takes():
+    model = Path(__file__).resolve().parents[1] / "web" / "src" / "agents-model.ts"
+    said = re.search(r"^export const AGENTS_MAX = ([\d_]+);", model.read_text(encoding="utf-8"), re.M)
+    assert said is not None
+    assert int(said.group(1).replace("_", "")) == page.AGENTS_MAX
 
 
 def test_a_negative_limit_counts_as_none(log):

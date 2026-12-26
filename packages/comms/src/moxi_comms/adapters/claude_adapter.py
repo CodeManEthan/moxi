@@ -447,7 +447,7 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
             self._learn_session(facts.session_id or s.session_id)
             if facts.turn_number > 0:
                 self.shim.note_turned()
-            self.shim.notify_endpoint(present=True)
+            self.shim.notify_endpoint(present=True, takes_steer=self.takes_steer())
             self._judge_carried(facts.turn.turn_id if facts.turn is not None else None)
         threading.Thread(target=self._watch, args=(watch, generation), daemon=True,
                          name="comms-claude-watch").start()
@@ -604,13 +604,27 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
             self.shim.note_session(session_id)
 
     def _can_steer(self) -> bool:
+        return self._offers_steer() is True
+
+    def _offers_steer(self) -> bool | None:
+        """Whether the found session offers `steer`; None with no session, or where its
+        capabilities can't be read."""
         s = self.session
         if s is None:
-            return False
+            return None
         try:
             return "steer" in s.capabilities
         except self.turns.TurnsError:
+            return None
+
+    def takes_steer(self) -> bool | None:
+        """What the shim tells the daemon of the found session (`ClaudeShim.takes_steer`):
+        whether it takes a message mid-turn. A headless run takes a steer but reads it at
+        its next turn (`headless.reads_steer_at_next_turn`), so it says false; else it is
+        `_can_steer`'s answer, None where that can't be read."""
+        if headless_mod.reads_steer_at_next_turn(headless=self.exit_rule is not None):
             return False
+        return self._offers_steer()
 
     # ------------------------------------------------------------------ events
     def _watch(self, watch, generation: int) -> None:

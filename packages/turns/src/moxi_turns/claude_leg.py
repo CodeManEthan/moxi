@@ -284,6 +284,13 @@ own count from 1 for this load, and `kind`:
                                                     `shells: {stopped: [id], left: [{id,
                                                     why}], complete}`, sent once the
                                                     stop is done
+    asks           {asks: [{ask, kind, title, detail: {kind, rawInput}, agent_id,
+                    opened_at}]}
+                                                    the whole set of the session's open
+                                                    permission prompts and questions,
+                                                    each time it changes: the endpoint
+                                                    opens an interaction for each id that
+                                                    is new and closes each one gone
 
 The endpoint caches report responses by `seq`; a resend gets the same decision without
 checking or placing the answer twice. Reports are keyed by their window's delivery: an
@@ -297,7 +304,10 @@ A report is applied once, in `seq` order. One whose `seq` the endpoint has alrea
 applied is answered `ok` and changes nothing, so the runner may send a report again when
 its answer missed the runner's bound. A `seq` past the next one expected means a report
 was lost: the endpoint fails the open submit window (its delivery reads `Lost`, reason
-`untied: …`) rather than tie a delivery from a partial record, then applies it. Answer:
+`untied: …`) rather than tie a delivery from a partial record, and closes every open ask,
+since a lost `asks` may have changed the set; then it applies the report. The runner
+sends `asks` again with the whole set after any report it drops, so what is open comes
+back with it. A new session id (`/clear`) closes every ask of the old one. Answer:
 `{"ok": true}`.
 
 `/live` — `{ask, agents, draft, box}` (or `{ask, error}`), the answer to a `live` line.
@@ -541,9 +551,10 @@ R_APPEND_DONE, R_APPEND_FAILED, R_APPEND_HELD = "append.done", "append.failed", 
 R_COMMAND_DONE = "command.done"
 R_FORK_STARTED, R_FORK_DONE, R_FORK_RELEASED, R_FORK_LOST = (
     "fork.started", "fork.done", "fork.released", "fork.lost")
+R_ASKS = "asks"
 REPORTS = (R_SESSION, R_TURN_START, R_TURN_COMPLETE, R_TURN_UNCARRIED, R_SUBMIT_CLOSE,
            R_SUBMIT_BOUND, R_APPEND_DONE, R_APPEND_FAILED, R_APPEND_HELD, R_COMMAND_DONE,
-           R_FORK_STARTED, R_FORK_DONE, R_FORK_RELEASED, R_FORK_LOST)
+           R_FORK_STARTED, R_FORK_DONE, R_FORK_RELEASED, R_FORK_LOST, R_ASKS)
 
 #: A submit window's ends: the three of every submit, and a held steer's `carried`.
 END_RESOLVE, END_DROP, END_FAIL, END_CARRIED = "resolve", "drop", "fail", "carried"
@@ -781,6 +792,6 @@ __all__ = ["LEG", "STOP_AFTER_CLEAR", "NOT_STOPPED_AFTER_CLEAR", "LINE_HELLO", "
            "PATHS", "R_SESSION",
            "R_TURN_START", "R_TURN_COMPLETE", "R_TURN_UNCARRIED", "R_SUBMIT_CLOSE", "R_SUBMIT_BOUND", "R_APPEND_DONE",
            "R_APPEND_FAILED", "R_APPEND_HELD",
-           "R_COMMAND_DONE", "R_FORK_STARTED", "R_FORK_DONE", "R_FORK_RELEASED", "R_FORK_LOST", "REPORTS", "END_RESOLVE", "END_DROP", "END_FAIL", "END_CARRIED", "ENDS",
+           "R_COMMAND_DONE", "R_FORK_STARTED", "R_FORK_DONE", "R_FORK_RELEASED", "R_FORK_LOST", "R_ASKS", "REPORTS", "END_RESOLVE", "END_DROP", "END_FAIL", "END_CARRIED", "ENDS",
            "GATE_CODES", "NONCE_LINE", "LATE", "MAX_BODY", "NO_UNIX_SOCKETS",
            "BadRequest", "LineWriter", "LegServer", "serves"]

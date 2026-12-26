@@ -511,6 +511,31 @@ def test_add_prints_the_id_what_it_waits_for_and_who_hears(lists, capsys):
                                     "  hears of it when due: kestrel (its owner)"]
 
 
+def test_add_says_where_the_notice_goes_if_the_round_closes(lists, looked, capsys):
+    code, out, _ = run(capsys, "later", "add", f"{PROJ}/x", "tidy it", "--until", "3d",
+                       "--as", "scout")
+    assert code == 0
+    assert "lead-x (its round's lead) while the round is open" in out
+    assert "otherwise the project's lead or comms' queue owner" in out
+
+
+@pytest.mark.parametrize(("wait", "reason", "fix"), [
+    ("proj-a/x:N9", "has no switch N9; its switches are N1", "show proj-a/x"),
+    ("proj-a/x:Q9", "has no question Q9; its questions are Q1", "show proj-a/x"),
+    ("proj-a:P9", "has no question P9", "list proj-a --questions"),
+])
+def test_unknown_records_name_what_exists_and_where_to_look(lists, capsys, wait, reason, fix):
+    from moxi_rounds import switches
+
+    switches.record(f"{PROJ}/x", what="the cache", how="turn on the cache",
+                    needs="lead", by="planner")
+    assert run(capsys, "ask", f"{PROJ}/x", "Use the cache?", "--from", "comms:11",
+               "--as", "scout")[0] == 0
+    code, _, err = run(capsys, "later", "add", f"{PROJ}/x", "tidy it", "--until", wait)
+    assert code == 3
+    assert reason in err and f"moxi rounds {fix}" in err
+
+
 def test_add_says_when_installed_means_no_more_than_finished(lists, capsys):
     code, out, _ = run(capsys, "later", "add", PROJ, "tidy it", "--until",
                        "installed:proj-a/x:B3", "--as", "scout")
@@ -597,9 +622,33 @@ def test_next_ends_with_a_line_for_each_due_item(lists, capsys):
                                      "reason": "it can never come"}, log=write.PROJECT))
     said = next_step.read(f"{PROJ}/x")
     assert [one["id"] for one in said["later"]] == ["D1", "D2"]
+    assert said["later_waiting"] == 1
     text = next_step.as_text(said)
+    assert "later: 1 waiting" in text
     assert "later: proj-a D1 due 0 min: it can never come; tidy the cache reader" in text
     assert "later: proj-a D2 due" in text and "D3" not in text
+
+
+def test_show_lists_only_the_rounds_due_and_waiting_items(lists, capsys):
+    import json
+
+    put("still waiting", until=("B2",))
+    put("now due")
+    put("of the project", target=PROJ, until=("round:proj-a/x",))
+    put("ended", until=("B1",))
+    later.done(PROJ, "D4", record="comms:12", by="scout")
+    path = log.project_log(lists.parent.parent)
+    log.append(path, later.DUE, {"id": "D2", "why": later.COME, "reason": "B3 finished"},
+               by="look")
+
+    code, out, _ = run(capsys, "show", f"{PROJ}/x")
+    assert code == 0
+    assert out.index("D2   due") < out.index("D1   waiting")
+    assert "of the project" not in out and "D4" not in out
+    code, out, _ = run(capsys, "show", f"{PROJ}/x", "--json")
+    assert code == 0
+    assert [(one["id"], one["state"]) for one in json.loads(out)["later"]] == [
+        ("D2", later.DUE_STATE), ("D1", later.WAITING)]
 
 
 # -- the look ----------------------------------------------------------------------------
@@ -652,10 +701,10 @@ def looked(lists):
     leads.mark(f"{PROJ}/x", "lead-x", by="planner")
     said = []
     now_s = time.time()
+    look = later_look.look
 
     def run(comms, *, after_s=0.0, machine=HERE):
-        later_look.look(comms=comms, now_s=now_s + after_s, machine=machine,
-                        say=said.append)
+        look(comms=comms, now_s=now_s + after_s, machine=machine, say=said.append)
         return said
 
     return run
@@ -667,6 +716,111 @@ def finish(path, stage="B3"):
 
 def item_of(item_id="D1"):
     return later.read(PROJ)[1].find(item_id)
+
+
+def test_marking_a_switch_notices_its_item_and_a_close_keeps_both(
+        lists, looked, capsys, monkeypatch):
+    from moxi_rounds import later_look, switches
+
+    name = f"{PROJ}/x"
+    switches.record(name, what="the cache", how="turn on the cache", needs="lead",
+                    stage="B3", by="planner")
+    put(until=(f"{name}:N1",))
+    put("another task", until=("3d",))
+    comms = Comms()
+    looked(comms)
+    assert not comms.calls
+    for stage in ("B1", "B2", "B3"):
+        finish(lists, stage)
+    monkeypatch.setattr(later_look, "look",
+                        lambda **options: looked(comms))
+    monkeypatch.setattr(later, "_queue_owner", lambda: "keeper")
+    code, out, _ = run(capsys, "mark", name, "N1", "--done", "--record", "comms:12",
+                       "--as", "planner")
+    assert code == 0
+    assert f"closed {name}:" in out
+    assert "put-off work stays open: D1, D2" in out
+    [call] = comms.calls
+    assert call["to"] == ["keeper"]
+    assert "N1 was turned on" in call["text"]
+    assert item_of().state == later.DUE_STATE
+    assert item_of("D2").state == later.WAITING
+
+
+@pytest.mark.parametrize(("kind", "fields", "reason"), [
+    ("ruling.recorded", {"id": "C1", "rules": "N1=off", "kind": "act",
+                         "record": "comms:21"}, "was ruled off"),
+    ("ruling.recorded", {"id": "C1", "rules": "unstage:B3", "kind": "act",
+                         "record": "comms:21"}, "stage B3 left its plan"),
+    ("verdict.recorded", {"stage": "B3", "switches": [
+        {"id": "N1", "key": "rounds:notices.timer", "needs": "none"}]}, "is not a switch"),
+])
+def test_a_switch_wait_ends_with_its_own_reason(lists, looked, kind, fields, reason):
+    name = f"{PROJ}/x"
+    log.append(lists, "switch.recorded", {"id": "N1", "key": "rounds:notices.timer",
+                                          "stage": "B3", "needs": "lead",
+                                          "how": "turn on the timer"}, by="planner")
+    put(until=(f"{name}:N1", "3d"))
+    comms = Comms()
+    looked(comms)
+    assert not comms.calls
+    log.append(lists, kind, fields, by="planner")
+    looked(comms)
+    assert item_of().why == later.NEVER
+    assert reason in item_of().reason and reason in comms.calls[0]["text"]
+
+
+@pytest.mark.parametrize(("target", "record"), [(PROJ, "P1"), (f"{PROJ}/x", "Q1")])
+def test_withdrawing_a_question_ends_its_wait(lists, looked, capsys, target, record):
+    assert run(capsys, "ask", target, "Use the cache?", "--from", "comms:11",
+               "--as", "scout")[0] == 0
+    put(until=(f"{target}:{record}",))
+    comms = Comms()
+    looked(comms)
+    assert not comms.calls
+    assert run(capsys, "rule", target, f"withdraw:{record}", "--record", "comms:12",
+               "--as", "planner")[0] == 0
+    looked(comms)
+    assert item_of().why == later.NEVER
+    assert f"{target}:{record} was withdrawn" in comms.calls[0]["text"]
+
+
+def test_moved_question_wakes_on_a_change_to_the_destination_log(lists, looked, capsys):
+    name = f"{PROJ}/x"
+    assert run(capsys, "ask", name, "Use the cache?", "--from", "comms:11",
+               "--as", "scout")[0] == 0
+    put(until=(f"{name}:Q1",))
+    comms = Comms()
+    looked(comms)
+    assert run(capsys, "ask", PROJ, "--move", f"{name}:Q1", "--record", "comms:12",
+               "--as", "planner")[0] == 0
+    looked(comms)
+    assert run(capsys, "ask", name, "--adopt", "P1", "--as", "planner")[0] == 0
+    looked(comms)
+    assert run(capsys, "ask", PROJ, "--move", f"{name}:Q2", "--record", "comms:13",
+               "--as", "planner")[0] == 0
+    looked(comms)
+    assert not comms.calls
+    assert run(capsys, "rule", PROJ, "P2", "--record", "comms:14",
+               "--text", "Use it.", "--said", "Use it.", "--as", "planner")[0] == 0
+    looked(comms)
+    assert item_of().why == later.COME
+    assert f"{PROJ}:P2 was ruled" in comms.calls[0]["text"]
+
+
+def test_the_look_rereads_an_old_project_row_without_later_items(lists, looked):
+    put()
+    comms = Comms()
+    looked(comms)
+    with index._writing(None) as conn:
+        conn.execute("DELETE FROM items WHERE project = ? AND kind = ?", (PROJ, index.LATER))
+        conn.execute("UPDATE logs SET derived = 44 WHERE project = ?", (PROJ,))
+    assert index.holding(index.LATER) == []
+    finish(lists)
+    looked(comms)
+    assert index.holding(index.LATER) == [PROJ]
+    assert item_of().state == later.DUE_STATE
+    assert len(comms.calls) == 1
 
 
 def test_a_landed_build_brings_one_message_to_the_rounds_lead_and_no_second(lists, looked):

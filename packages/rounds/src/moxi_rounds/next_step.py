@@ -1175,6 +1175,7 @@ def read(name: str, *, settings=None, run_trial: bool = True,
                                 run_trial=run_trial)
     made = _groups(found, settings["models"], seen, settings)
     unread = _queue_jobs(found, made, jobs_read)
+    due, waiting = later.for_next(found.name, found.register, settings=settings)
     return {**said, "status": found.state.status, "flow": found.state.flow,
             "groups": made,
             **({} if unread is None else {"queue_unread": unread}),
@@ -1184,7 +1185,7 @@ def read(name: str, *, settings=None, run_trial: bool = True,
                           ratify=closing.ratify_of(settings, found.name), seen=seen))}),
             "warnings": _warnings(found, seen),
             "stalls": notices.stalled_rows(found.name, settings=settings),
-            "later": later.due_for(found.name, settings=settings)}
+            "later": due, "later_waiting": waiting}
 
 
 def groups_of(found: showing.Shown, *, settings,
@@ -1544,6 +1545,8 @@ def as_text(said: dict) -> str:
             for one in stall.get("delivery") or ()) or "delivery pending"
         lines.append(f"stalled: {stall.get('scope')} step {stall.get('step')} since "
                      f"{times.moment(stall.get('since'))}; {delivery}")
+    if said.get("later_waiting"):
+        lines.append(f"later: {said['later_waiting']} waiting")
     for due in said.get("later", ()):
         lines.append(due["line"])
     if said["notice"] is not None:

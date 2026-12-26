@@ -1,4 +1,4 @@
-"""comms' interfaces 2 through 13: the module other code reaches (`moxi_comms.api`).
+"""comms' interfaces 2 through 14: the module other code reaches (`moxi_comms.api`).
 Interface 3 is interface 2 plus scoped senders and rings, and interface 4 is interface 3
 plus granted senders and the teller (all below). Interfaces 5 through 7 add the queue
 owner route, alert heads-ups and the operator tell. Interface 8 adds the linked-chat
@@ -8,7 +8,9 @@ person mark: `attributed`'s `person` and `keeps_person_mark()`. Interface 12 is
 interfaces 10 and 11 together plus the ACP wrapper's host options: `ACP_WRAPPER_FLAGS`.
 Interface 13 is interface 12 plus a send-only name's message that takes replies:
 `replies_until` on `send_as`, `send_under` and `tell`, `end_replies()`,
-`keeps_marked_replies()` and `replies_to`'s `person`. A module for which comms is optional
+`keeps_marked_replies()` and `replies_to`'s `person`. Interface 14 is interface 13 plus
+what a send that asks to steer is told: `Recipient.steers`, and `steered_by`, `lead` and
+`takes_steer` on `Agent` and `RosterRow`. A module for which comms is optional
 loads the interface it needs to tell an older comms without it.
 
 Everything named here is public and pinned by comms' own tests; anything else in
@@ -39,6 +41,12 @@ objects here; comms offers that module to memory in the extension group
   `message_id`, `recipients` (one `Recipient` per resolved name, its `delivery` one of
   `DELIVERIES`), `refusal` (a `Refusal`, `code` and `text`, when nothing was posted),
   `notes`, and `lines()`, the verb's text. Branch on the data, never on the text.
+* A send with `interrupt=True` asks whether it can steer each recipient. Where it can't
+  (the recipient's setting doesn't let this sender in, or its session takes no message
+  mid-turn), a NOTE says so and that `Recipient.steers` is False; where the daemon says
+  it can and the message is delivered now, `steers` is True, which is no receipt: the
+  recipient's adapter decides when the message comes. Every other `steers` is None, on
+  every send without `interrupt` too (interface 14).
 * `send`, `check`, `send_as`, `send_under`, `send_scoped` and `delete` each close the
   record they opened before they return, so no connection to it outlives the call.
 
@@ -350,8 +358,8 @@ from .operator import OperatorTell, tell_operator
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
-#: The newest interface this module is (it offers 2 through 13).
-INTERFACE = 13
+#: The newest interface this module is (it offers 2 through 14).
+INTERFACE = 14
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
@@ -1033,7 +1041,10 @@ class Agent:
     """A bound name: its binding as the daemon holds it, the directors its session runs
     with, and the part of them only the box's `[policy] directors` gave. `seat_mark` is a
     `SeatMark` (`seat`, `reason`) when the name is a seat's and its bind showed no launch
-    of that seat, else None."""
+    of that seat, else None. `steered_by` (`anyone`, `director`, `nobody`), `lead` (where
+    it counts) and `takes_steer` (whether its session takes a message mid-turn) are what
+    its adapter told the daemon (interface 14), each None where it told nothing; a
+    `steered_by` of None is also a launch that set none, which any sender steers."""
 
     qualified: str
     name: str
@@ -1043,6 +1054,9 @@ class Agent:
     directors: tuple = ()
     policy_directors: tuple = ()
     seat_mark: _name_holders.SeatMark | None = None
+    steered_by: str | None = None
+    lead: str | None = None
+    takes_steer: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -1155,7 +1169,8 @@ def roster(*, timeout_s: float = READ_DEADLINE) -> Roster:
                         tier=b.get("tier"), adapter=b.get("adapter"),
                         directors=directors.get(b["qualified"], ((), ()))[0],
                         policy_directors=directors.get(b["qualified"], ((), ()))[1],
-                        seat_mark=_name_holders.mark_of(b.get("seat_mark")))
+                        seat_mark=_name_holders.mark_of(b.get("seat_mark")),
+                        **_steering_of(b))
                   for b in answer.get("bindings") or ())
     standing = tuple(Standing(qualified=s["qualified"], name=s.get("name"),
                               scope=s.get("scope"), kind=s.get("kind"),
@@ -1164,6 +1179,16 @@ def roster(*, timeout_s: float = READ_DEADLINE) -> Roster:
     waiting = tuple(Waiting(qualified=q, count=w.get("count"), oldest=w.get("oldest"))
                     for q, w in (answer.get("waiting") or {}).items())
     return Roster(bound=bound, standing=standing, waiting=waiting)
+
+
+def _steering_of(binding: dict) -> dict:
+    """`steered_by`, `lead` and `takes_steer` as an `agents` row gives them, each None
+    where the daemon gave none or another type."""
+    steered_by, lead = binding.get("steered_by"), binding.get("lead")
+    takes = binding.get("takes_steer")
+    return {"steered_by": steered_by if isinstance(steered_by, str) else None,
+            "lead": lead if isinstance(lead, str) else None,
+            "takes_steer": takes if isinstance(takes, bool) else None}
 
 
 #: The kind a reserved name reads as in `roster().standing`.
@@ -1254,7 +1279,9 @@ class RosterRow:
     for what a live row's binding is when its adapter kind says so: `a chat app,
     through the connector` for the connector's kind while the connector module is
     installed; None for every other row. `seat_mark` is a live row's `Agent.seat_mark`:
-    why a seat's name is bound with no launch of that seat; None for every other row."""
+    why a seat's name is bound with no launch of that seat; None for every other row.
+    `steered_by`, `lead` and `takes_steer` are a live row's `Agent`'s, None for every
+    other row (interface 14)."""
 
     qualified: str
     name: str
@@ -1273,6 +1300,9 @@ class RosterRow:
     via: str | None = None
     policy_directors: tuple = ()
     seat_mark: _name_holders.SeatMark | None = None
+    steered_by: str | None = None
+    lead: str | None = None
+    takes_steer: bool | None = None
 
 
 #: The module that hosts comms' tools in the Claude apps, which bind as the connector kind.
@@ -1324,7 +1354,10 @@ def roster_rows(*, timeout_s: float = READ_DEADLINE, with_roster: bool = False):
             holder=getattr(kept, "holder", None) if kept else None,
             via=_via(agent.adapter),
             policy_directors=tuple(getattr(agent, "policy_directors", ()) or ()),
-            seat_mark=getattr(agent, "seat_mark", None)))
+            seat_mark=getattr(agent, "seat_mark", None),
+            steered_by=getattr(agent, "steered_by", None),
+            lead=getattr(agent, "lead", None),
+            takes_steer=getattr(agent, "takes_steer", None)))
     for row in standing.values():
         rows.append(RosterRow(
             qualified=row.qualified, name=row.name, scope=row.scope, live=False,

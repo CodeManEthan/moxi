@@ -3,11 +3,12 @@
     POST /api/answer        answer one interaction from the desk
     POST /api/answer-phone  answer one interaction through the phone's confirmed act
     GET  /api/answer-status the result of a confirmed phone answer
+    GET  /api/asks          every open interaction, those Moxi can't answer too
     POST /api/cancel        cancel one running ACP turn
     GET  /api/chat          one live ACP session's in-memory chat changes
     GET  /api/events        the sessions, interactions and open-chat stream
     GET  /api/hooks         kept OpenCode hook results for one session
-    GET  /api/interactions  open interactions across live sessions
+    GET  /api/interactions  open interactions Moxi can answer, across live sessions
     POST /api/interrupt     cancel, then deliver a message for the next turn
     POST /api/next          deliver a message for the next turn
     GET  /api/options       one ACP agent's picker definitions
@@ -22,6 +23,9 @@ Every act goes through turns' endpoint, so turns remains the one way into a sess
 The state routes answer from the live list `moxi_turns.pagereader` keeps in the page
 server's process; `pagehandlers` starts it on the page's first read or subscribe. The
 phone reaches the stream, chat and interactions reads and only the confirmed answer act.
+`/api/interactions`, its topic and the chat hold only the interactions Moxi can answer;
+`/api/asks`, which the phone doesn't reach, holds every open one, a Claude Code permission
+prompt or question too, whose text the endpoint keeps only in its memory.
 `cwd` and `home` are marked `path`; text the agent or the person writes is marked `scrub`
 or `redact` according to its shape. Whatever holds or repeats a tool's input or output is
 marked `redact`: the input itself, a call's title, paths and content, and the names of a
@@ -149,6 +153,11 @@ SHELLS_QUERY = {
 #: can't read (an OpenCode window's). `unread_since` is
 #: the page server's wall-clock time when a run of unread readings began (a facts or
 #: agents read failed, or the facts reading has `agents` null), null when none runs.
+#: `asks` is the ids of the session's open interactions, those Moxi can't answer too (a
+#: Claude Code permission prompt or question), as `/api/asks` gives them; it changes at
+#: every open and close. It is null on a session whose capabilities lack `interactions`,
+#: and marked `redact`, so the phone always gets null, as it would from a turns without
+#: the field.
 SESSION = lb.Out("table", items={
     "key": _TEXT,
     "harness": _TEXT,
@@ -168,6 +177,7 @@ SESSION = lb.Out("table", items={
     "has_box": _FLAG,
     "unread_since": _MAYBE_WHEN,
     "typed_name": lb.Out("string", mark="redact", nullable=True),
+    "asks": lb.Out("list", items=_TEXT, mark="redact", nullable=True),
 })
 
 #: The list. `listed` is false until the page server's first scan for sessions has
@@ -309,6 +319,8 @@ PAGE = lb.Page(
         lb.Route("/api/answer-status", "read", _target("answer_status"),
                  query={"job": lb.Field("string", max=64)},
                  returns={"taken": lb.Out("bool", nullable=True)}, gateway=True),
+        lb.Route("/api/asks", "read", _target("asks"),
+                 returns={"asks": lb.Out("list", items=INTERACTION)}),
         lb.Route("/api/cancel", "act", _target("cancel"), body=SESSION_BODY,
                  returns={"result": _TEXT}),
         lb.Route("/api/chat", "read", _target("chat"),

@@ -122,7 +122,7 @@ history: 1 event
                            "versions",
                            "standing", "trace", "threads",
                            "register_unreadable", "builder_queue_unread", "builds",
-                           "waits", "switches",
+                           "waits", "later", "switches",
                            "decisions",
                            "questions",
                            "rulings", "verdicts", "repairs", "history"]

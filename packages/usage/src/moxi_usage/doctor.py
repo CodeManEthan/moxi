@@ -490,9 +490,11 @@ def points_row(found: IndexOpen, *, env: Mapping[str, str] | None = None) -> Row
     requests = 0
     if found.conn is not None:
         try:
+            # The stored claims, not the `claimed` view, which numbers every request of
+            # the index first. `+won` keeps SQLite on each file's primary key.
             requests = found.conn.execute(
-                "SELECT count(*) FROM claimed WHERE usage_account_id IS NOT NULL"
-            ).fetchone()[0]
+                "SELECT count(*) FROM files f CROSS JOIN requests r ON r.file_id = f.id "
+                "WHERE f.usage_account_id IS NOT NULL AND +r.won = 1").fetchone()[0]
         except sqlite3.Error as exc:
             return Row(MODULE, "points", "warn",
                        f"the account-attributed token evidence cannot be read: {exc}",

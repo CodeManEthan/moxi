@@ -242,7 +242,9 @@ commands:
 - `moxi paths <module>` prints where a module keeps its files: its data, state, cache,
   config and runtime directories, its config file and each store it declares.
 - `moxi doctor [<module>...]` checks the modules, their settings, daemons, timers and
-  stores, and exits 1 when a row fails. `--json` prints the rows as JSON, each with its
+  stores, and exits 1 when a row fails. A module's own check has 10 seconds: one that runs
+  past them keeps the rows it gave in time, and a failed row says how many came and that
+  the rest was not looked at. `--json` prints the rows as JSON, each with its
   `module`, `name`, `state`, `detail` and `fix`; an `off` row about a part that is not
   installed adds `needs`, naming it: a module (`projects`) or `<module>[<extra>]`
   (`ui[gateway]`). A row that carries them adds `problem`, one plain sentence saying what

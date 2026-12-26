@@ -86,6 +86,7 @@ build read from git for the steps whose state git says.
 from __future__ import annotations
 
 import json
+import time
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -95,7 +96,7 @@ from moxi import store, times
 
 from . import (answering, builds, checking, checklist, ci, closing, decisions,
                done_when, drift, findings, finish_actions, folders, hand_in,
-               index, leads, levels, log, needs, numbers,
+               index, later, leads, levels, log, needs, numbers,
                open_builds, parked, places, queue_file, queue_log, queue_read, questions, sizing,
                skips, small_fixes, step_workers,
                steps, switches, tracing, versions, waits, workers)
@@ -1452,9 +1453,22 @@ def _decision_lines(listed: list) -> list[str]:
     return lines
 
 
+def _later(found: Shown) -> list[dict]:
+    if found.register is None:
+        return []
+    now_s = time.time()
+    return [{**later.data(one, found.project, now_s), "line": later.line(one, now_s)}
+            for one in later.listing_of(found.register).of_round(found.name)]
+
+
+def _later_lines(listed: list) -> list[str]:
+    return ["put-off work:", *(f"  {one['line']}" for one in listed)] if listed else []
+
+
 SECTIONS: tuple[Section, ...] = (
     Section("builds", _builds, _build_lines),
     Section("waits", _waits, _wait_lines),
+    Section("later", _later, _later_lines),
     Section("switches", _switches, _switch_lines),
     Section("decisions", _decisions, _decision_lines),
     Section("questions", _questions, _question_lines),
@@ -1842,7 +1856,9 @@ def as_text(found: Shown) -> str:
                      f"the round's trace cannot be checked: "
                      f"{found.register_unreadable.reason}")
     for section in SECTIONS:
-        lines += ["", *section.lines(shown_as[section.key])]
+        body = section.lines(shown_as[section.key])
+        if body:
+            lines += ["", *body]
         unread = shown_as["builder_queue_unread"]
         if (section.key == "builds" and unread is not None
                 and unread != queue_read.NOT_INSTALLED_WORDS):

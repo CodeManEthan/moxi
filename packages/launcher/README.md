@@ -4822,12 +4822,13 @@ dry run says each tell comms doesn't already hold.
 
 With the UI shell installed (`moxi install launcher --with ui`), the launcher works on the
 shell's Home and has no page of its own: the band shows no Launcher entry. It gives the
-shell ten pieces: the box on Home that starts a session, the tool boxes on Home's desk,
+shell eleven pieces: the box on Home that starts a session, the tool boxes on Home's desk,
 the phone's Sessions row, the Queue row, the Launches section last on Home, the Agents row
 on Home's desk, a launched session's state, red when it
 needs a look, a block under the launcher's Components on the Modules page listing each
 running launched session with its state, a block there listing the run queue's jobs with
-their state (see "The run queue"), and its facts on the Projects page.
+their state (see "The run queue"), its facts on the Projects page, and the names of its
+running launches, which it gives Home (see "The names it gives Home").
 
 - **Launch** from Home's box (below): the place, a seat or a project preset, the harness
   and model chip, `Options` with every other row of the catalog, and a preview with every
@@ -5148,14 +5149,16 @@ work on their own lines in a box under 380 px. Nothing on it is cut: a long name
   (`billing-export B3`); else the first line of the last message, dim, cut at a word with
   the whole of it in the tooltip, led by `you: ` for the user's own; else nothing.
 - **State**, the first that holds: words a fact gives under `@<name>` (comms' `waiting on
-  you`, with the amber diamond); `goes cold 4:12 PM` for a session that waits with nothing
+  you`, with the amber diamond); the words of the session's own fact when it marks them
+  `yours` (turns' `waiting on you` for a session that asks you something), the same way;
+  `goes cold 4:12 PM` for a session that waits with nothing
   keeping it warm (the tooltip says what it waits on); `waiting` for one that waits
   otherwise (`kept warm` in its tooltip when covered); turns' `working` or `idle`, or its
   words; `cold` when its cache has gone cold; else `running`. A launch that is starting
   has a line with `now`, its name, its folder's name and `starting`.
 
 A box lists New and starting sessions first, the newest launch first; then those with
-words under `@<name>`; then those `waiting`; then those that go cold, soonest first; then
+words under `@<name>` or words marked `yours`; then those `waiting`; then those that go cold, soonest first; then
 the rest by the time since their last turn, working ones first and those with no time
 last.
 
@@ -5177,9 +5180,9 @@ field in the name's place, with `12/80 · Enter keeps · Esc leaves` beside it. 
 the title on the launch's row, and an empty one takes the session's name back; Escape
 leaves the field with nothing kept. The line shows the title once the page server has kept
 it: until then it keeps its name with `Saving` under it, and a refusal's words there
-after one. The title then names the session wherever Home lists it, before the name a
-fact gives and the launcher's own: on its line, on the phone's Sessions row (which shows
-it, with no `Rename`), and on its row in Launches. It is the same for every tool, and
+after one. Home uses the saved title first, the name typed in the harness second and
+the launch's own name third. The title also appears in Launches and on the phone's
+Sessions row. It is the same for every tool, and
 nothing is written into the tool or its files. The launch's name, its comms identity and
 its request id stay as they were: the tooltips still name the launch in full, and nothing
 that finds, wakes, messages or relaunches a session reads the title. A resume or a
@@ -5258,13 +5261,42 @@ row contract") also carries `items` and `figures`:
 **Facts from other modules.** The row reads only the launcher's own routes; what other
 modules know of a session reaches it as facts Home hands it (the `facts` property), looked
 up by the session's claim, `<harness>/<session id>`. A launch whose session id the
-launcher hasn't learned yet gets none. A fact's `name`, a name typed for the session in
-its harness, wins over the launcher's own on the row and in the session's item; the item's
+launcher hasn't learned yet gets none. The row and its item use the saved title, then
+the typed name from Home, then the launch's own name. The item's
 `key` stays the request id. A fact's `mark`, `working` or `idle`, is drawn as ui's
 `<moxi-ui-mark>` beside the harness mark, only on a session with no state of the
 launcher's own, so a session that waits, is kept warm or has gone cold keeps its own. The
 line counts the sessions a fact says are working: `3 running · 2 working`. With no facts
 the row draws what it draws without them.
+
+**The names it gives Home.** The `launch-names` component (`home_as: "facts"`, `about:
+"session"`, `order` 50) tells Home what each running launch is called, so that another
+module's row can name a launched session. It draws nothing. It sends what ui's
+`docs/home.md` asks of a facts component, a `moxi-home-facts` event: one fact for each
+running launch, keyed by its session's claim, with `name` its comms identity, else its
+recorded launch name without the date and time it leads with:
+
+```json
+{"facts": [{"key": "claude/<session id>", "name": "hd-draft"}]}
+```
+
+`/api/running` and its `running` topic carry `has_recorded_name` on each launch. The
+component uses it to tell a recorded name from the folder and start time the launcher
+generates. A launch gives no name when it has neither a comms identity nor a recorded
+name, when its session id is unknown, or when another running launch holds that session.
+The `session-titles` component gives Home each saved title by the same claim at
+`order` 25, ahead of typed names from sessions (30) and launch names (50).
+
+When a session has no saved title, the desk tool boxes and the phone's Sessions row use
+their own running entry if Home hands them a name or title the launcher reported for that
+session while the page was open. If you type a name that exactly matches one of those
+reports, the row shows its launch's own name.
+
+Both launcher facts share a read of `/api/running` when placed, when the page is shown again and every
+30 seconds while shown. At the desk it also follows the `running` topic. Hiding the page
+stops the feed, including pending retries and queued reads. A read that fails or is
+refused, or an answer in `state` `error`, reports null. The phone gets the same name facts
+and the `has_recorded_name` field through the gateway route.
 
 The count and the names come from the launch log and are never more than a few seconds
 behind it. The cache, the latest message and what a session waits on are read by the page
@@ -5354,19 +5386,36 @@ no needs. The phone's gateway reaches none of those routes: there the component 
 nothing and reports nothing, so the phone's Home shows no Launches list.
 
 **The Agents row on Home.** On Home's desk, the `agents` component is one row of agents:
-anyone started by name. Running agents come first, newest start first, then the rest by
-their last start, as many as fit the row, then `All N agents` and `New agent`. Each tile
+anyone started by name. Pinned agents come first, in the order they were pinned; then
+running agents, newest start first, then the rest by their last start, as many as fit the
+row, then `All N agents` and `New agent`. A pin is ui's: of the kind `agent`, its key and
+label the agent's name, kept with the shell's other pins and heard on the topic `ui.pins`,
+so a pin made in another tab moves the tiles at once with no other request; a pin whose
+agent the read doesn't hold draws nothing and stays. The first tiles wait for the pins at
+most 500 ms after the row's own read, so they don't change places as the page opens. When
+a pinned name is one of the names only the log knows that the read left out, the row reads
+once more with a `limit` that takes them all in, and keeps it, once for each set of pins.
+A tile carries no pin control. Each tile
 has the agent's name, where it works and its state (`running`, the word Home's facts give
 its session, `not running` or `folder missing`; words a fact gives under `@<name>`, comms'
-`waiting on you`, come first while the agent runs, with ui's amber diamond), with `Open` (its newest launch,
+`waiting on you`, come first while the agent runs, with ui's amber diamond, and so do the
+words its newest session's fact marks `yours`), with `Open` (its newest launch,
 `#launch-<request id>`), `Start` (Home's box on `/m/ui/box/name/<name>`) or `Edit`.
 `All N agents`, or `#agents` (`/m/ui/#agents`), opens All agents in place: search, the
 filters All, Running, Own folder and In a project, a row per agent with where its settings
 come from when two sources hold its name, and the helpers (child presets) at its foot.
+Each agent's row has ui's `<moxi-ui-pin>` beside its name, `Pin` or `Pinned`, named `Pin
+<name>` or `Unpin <name>`; `Pin` shows while the row is hovered or holds the focus, and
+always on a device without hover. Pinning changes the row on Home, not All agents' order;
+the helpers have no pin.
 `#agents?project=<key>` opens it on the agents that work in that project only, with
 `In <key>` and `Show all` beside the filters; a key no agent works in shows none.
 `New agent` saves a seat preset under the name, its comms name the same, in its own
-folder, in one of your projects or with no set place. `Its own folder`, offered and picked
+folder, in one of your projects or with no set place. `Pin it to Home`, ticked as the form
+opens, pins the agent once the save is answered as saved, also when the form was closed
+meanwhile; a refused save, or one whose outcome isn't known, pins nothing. When the pin is
+refused or not answered, the line under the row says the agent was saved, then what the pin
+came to. `Its own folder`, offered and picked
 while projects can make one and its agents folder is set and can be used, makes a folder
 with the agent's name in the agents folder, adds it to projects as a project of kind
 `agent`, and saves the seat preset that starts there, in one press; when any of the three

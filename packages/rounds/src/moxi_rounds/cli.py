@@ -485,9 +485,9 @@ def _warn_of(failed, prog: str, verb: str) -> None:
 def _say_closed(writes, out) -> None:
     """Say, in a line, each round a write of the verb closed, then a line for each
     decision of a finished build it left open, with whether the project's `ratify`
-    setting puts it to the operator. No verb closes a round, so the verb's own lines never say
-    it: whichever write left the close nothing to wait for did."""
-    from . import closing, decisions
+    setting puts it to the operator. The close line names the round's open put-off
+    items."""
+    from . import closing, decisions, later
     from . import settings as own
     from . import state as states
 
@@ -495,7 +495,11 @@ def _say_closed(writes, out) -> None:
         if written.closed is None:
             continue
         name = f"{written.where.project}/{written.where.slug}"
-        print(f"closed {name}: nothing is left for its close to wait for", file=out)
+        items = later.fold(written.project_events).of_round(name)
+        remains = ("; put-off work stays open: " + ", ".join(one.id for one in items)
+                   if items else "")
+        print(f"closed {name}: nothing is left for its close to wait for{remains}",
+              file=out)
         try:
             setting = closing.ratify_of(own.load(), name)
         except ConfigError:
@@ -1379,7 +1383,7 @@ LATER_WHICH_LIST = (
 def _declare_later(verbs) -> None:
     said = ("For work that has to wait for something: put it on its project's list with "
             "what it waits for, and when that has come, can never come or can't be read "
-            "for a day, its owner is told, or else its round's lead, the project's lead "
+            "for a day, its owner is told, or else its open round's lead, the project's lead "
             "or comms' queue owner. " + LATER_WHICH_LIST + " A later said only in a chat "
             "or a report is not caught: write the item.")
     parser = verbs.add_parser("later", help=said, description=said)
@@ -1446,7 +1450,9 @@ def _until(parser) -> None:
                         help="what it waits for; given again, it waits for all: a build "
                              "<project>/<slug>:B<n> (B<n> alone in the item's round), "
                              "installed:<project>/<slug>:B<n> for a build installed here, "
-                             "round:<project>/<slug> for a round's close, or a date "
+                             "round:<project>/<slug> for a round's close, a switch "
+                             "(<project>/<slug>:N<n>), a question "
+                             "(<project>/<slug>:Q<n> or <project>:P<n>), or a date "
                              "(2027-01-15, 2027-01-15T09:00 in local time, 3d, 12h). What "
                              "code can't read goes in the words, with the date to ask "
                              "again")
@@ -1473,7 +1479,7 @@ def _later(args, out) -> int:
         item = done.item
         print(f"added: {done.project} {item.id}, waiting for {later.waits_said(item)}",
               file=out)
-        print(f"  hears of it when due: {later.hears(item, done.project)}", file=out)
+        print(f"  hears of it when due: {later.hears_at_add(item, done.project)}", file=out)
         if any(one.startswith("installed:") for one in item.until) \
                 and not later.installs_seen(done.project):
             print(f"  installed: here means no more than finished, since no install of "
@@ -4550,7 +4556,8 @@ def _declare_show(verbs) -> None:
     said = ("Show one round: what it is for, its status, its flow and the steps "
             "recorded for it, the step it is at and what its close waits for, its "
             "design, its stages and builds with their checks, verdicts, findings, "
-            "waiting items and decisions, each open build's level and what the merge "
+            "waiting items and decisions, the round's open put-off work, "
+            "each open build's level and what the merge "
             "queue and the launcher's queue hold of it, its questions by state, its "
             "rulings, its history and, once it has "
             "ended, its numbers. Nothing is recorded. A project's rounds are listed "

@@ -237,7 +237,7 @@ def home(project: str, settings) -> folders.Home:
 _ABSENT: Stamp = (-1, -1, -1)
 
 
-def _stamp(path: Path) -> Stamp | None:
+def stamp(path: Path) -> Stamp | None:
     """The file's size, modification time and id; `_ABSENT` when there is no file, and
     None when it can't be stat'ed."""
     try:
@@ -258,16 +258,16 @@ def _once(block: _Block, table: dict, key, path: Path, make: Callable[[], Any], 
     The answers the read used (`kept_rows.recorded`) are kept beside it and handed to
     every block a kept read is given to (`kept_rows.hand`)."""
     with block.key_lock((id(table), key)):
-        stamp = _stamp(path)
+        current = stamp(path)
         with block.lock:
             had = table.get(key)
-        if had is not None and stamp is not None and had[0] == stamp:
+        if had is not None and current is not None and had[0] == current:
             kept_rows.hand(had[2])
             return had[1]
         made, answers = kept_rows.recorded(make)
-        if stamp is not None and keeps(made):
+        if current is not None and keeps(made):
             with block.lock:
-                table[key] = (stamp, made, answers)
+                table[key] = (current, made, answers)
         return made
 
 

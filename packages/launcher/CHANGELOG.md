@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- The launcher's `session-titles` component gives Home saved titles by session claim
+  so rows such as Waiting on you can use them ahead of typed and launch names.
+- Home's launcher rows keep their own launch names when the running list and the name
+  facts update at different times after a resume.
+- Home recognises recorded launch names that look like folder and clock text, and pauses
+  queued name reads and retries while the page is hidden.
+- The launcher's new `launch-names` component gives Home the name of each running launch by
+  its session: its comms identity, else its launch name without its date and time. Home
+  ranks saved session titles first, names typed in the harness second, and launch names third.
+- Home's Agents row puts the pinned agents first, in the order they were pinned, then the
+  rest as before; the pins are ui's (kind `agent`, the name as key and label), heard on
+  `ui.pins` with no request of their own. All agents has `<moxi-ui-pin>` beside each
+  agent's name, and New agent's `Pin it to Home`, ticked as it opens, pins the agent it
+  saves. A pinned name past the names one read gives is read once more with a wider
+  `limit`, no wider than the route takes, one such read at a time.
 - A queued job whose rounds line or round step names the role `judge` is counted among
   those that never commit: it ends `done` with no commit and no notice, and a commit it
   made is told "where none is expected".
@@ -16,6 +31,10 @@
 - On Home, a launch's row stays where it is first shown while the agents, projects and tool
   boxes above it fill in: the Agents row reports to Home only once its first read is
   answered, and the address of a launch brings it into view when Home shows the section.
+- Home's tool boxes and Agents row draw a session whose fact marks its words `yours`
+  (turns' `waiting on you` for a session that asks you something) as they draw words under
+  `@<name>`: the amber diamond, heavy in the box, and ranked with them, after New and
+  before waiting and going cold. The Agents row keeps its order.
 - A launch or a fork whose caller gives `stamps` refuses `MOXI_COMMS_OPERATOR`, the
   operator's own stamp in comms: comms now lists it so that every launch removes it, and
   no session may hold it.

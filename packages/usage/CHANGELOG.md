@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The doctor's `points` row counts the requests with an account from the stored claims, in
+  under a second on an index of millions of requests, where it took longer than the doctor
+  waits and usage showed no rows. Its number and words are the same.
 - Prices, a session's tab and Compare are drawn with the kit too: each part a heading over
   a box and each table in the kit's look. Prices' models with no price are one notice, its
   `Add a price` buttons under it, and a refused price is a failure notice. A session's tab

@@ -26,6 +26,7 @@ import threading
 import time
 import urllib.parse
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -51,7 +52,7 @@ LIVE_S = 30.0
 
 SESSION_KEYS = ["key", "harness", "pid", "session_id", "cwd", "started", "capabilities",
                 "endpoint_version", "mod_version", "transport", "trouble", "facts", "agents",
-                "read_error", "ended_at", "has_box", "unread_since", "typed_name"]
+                "read_error", "ended_at", "has_box", "unread_since", "typed_name", "asks"]
 
 
 #: The reader's own reach, before `fresh_reader` puts a stand-in in its place.
@@ -367,6 +368,7 @@ def test_the_page_routes_are_sorted_and_only_the_phone_reaches_the_gateway():
         "/api/answer": "act",
         "/api/answer-phone": "act",
         "/api/answer-status": "read",
+        "/api/asks": "read",
         "/api/cancel": "act",
         "/api/chat": "read",
         "/api/events": "read",
@@ -509,7 +511,7 @@ def test_each_session_carries_the_declared_fields_and_cwd_is_a_path():
     assert list(page.SESSION.items) == SESSION_KEYS
     assert page.SESSION.items["cwd"].mark == "path"
     marked = {key for key, out in page.SESSION.items.items() if out.mark is not None}
-    assert marked == {"cwd", "trouble", "typed_name"}
+    assert marked == {"asks", "cwd", "trouble", "typed_name"}
     assert page.SESSION.items["typed_name"].mark == "redact"
     assert page.LIST["home"].mark == "path"
     assert list(page.FACTS.items) == ["session_id", "turn_number", "turn_open",
@@ -1685,6 +1687,35 @@ def test_a_stale_reading_is_read_again_up_to_three_times(stale, calls, kept_stal
     assert pagereader.STALE_REREADS == 3
     assert held.session.calls == calls and facts.n == calls
     assert facts.stale is kept_stale
+
+
+@pytest.mark.parametrize("closed", [False, True], ids=["open-wins", "close-wins"])
+def test_a_watch_change_during_an_asks_read_wins_on_both_desk_routes(monkeypatch, *, closed):
+    reader = pagereader.Reader()
+    held = pagereader._Held(
+        reader, "claude-ask",
+        SimpleNamespace(info=info(), _capabilities=("interactions",)),
+    )
+    reader._held[held.key] = held
+    reader._listed.set()
+    held.first.set()
+    monkeypatch.setattr(pagehandlers, "_reader", lambda: reader)
+    record = {"interaction": "claude:one", "session_id": "s-odd", "kind": "permission",
+              "title": "git fetch", "options": [], "closed_at": None}
+    other = dict(record, interaction="claude:other")
+    if closed:
+        reader._on_interaction(held, record, closed=False)
+
+    def read():
+        snapshot = [*held.interactions, other]
+        reader._on_interaction(held, record, closed=closed)
+        return snapshot
+
+    held._read("interactions", read, lambda rows: [dict(row) for row in rows])
+    asks = pagehandlers.asks(None)["asks"]
+    [session] = pagehandlers.sessions(None)["sessions"]
+    expected = ["claude:other"] if closed else ["claude:one", "claude:other"]
+    assert ([row["interaction"] for row in asks], sorted(session["asks"])) == (expected, expected)
 
 
 # --- without the UI -------------------------------------------------------------------------

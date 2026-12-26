@@ -15,9 +15,9 @@ from moxi_dev.testing import time_settings
 from moxi_sessions import resume as resume_module
 from moxi_sessions.catalog import Catalog, Gathered
 from moxi_sessions.lists import (DAY_ROWS, EARLIER, FOUND, MORE_ROWS, RECENT, RECENT_ROWS,
-                                 SUBAGENTS_MAX, UNDATED, list_work_dirs, list_sessions,
-                                 shown_day, more_sessions, newest_sessions, open_session,
-                                 parse_position, position)
+                                 SUBAGENTS_MAX, TYPED, UNDATED, list_work_dirs,
+                                 list_projects, list_sessions, shown_day, more_sessions,
+                                 newest_sessions, open_session, parse_position, position)
 from moxi_sessions.resume import resume
 from moxi_sessions.shape import CLAUDE, CODEX, OPENCODE, PI
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb, PiSession
@@ -744,6 +744,149 @@ def test_a_group_or_kind_that_is_not_one_is_refused(roots):
             ask(**bad)
     assert ask(group="2026-11-08") == {"group": "2026-11-08", "kind": "main",
                                        "rows": [], "before": None}
+
+
+# --- prompt matches ---------------------------------------------------------------------------
+
+def line(n: int) -> tuple[float, str]:
+    return (NOW - n, f"the line of prompt {n}")
+
+
+def typed_root(roots):
+    """Sessions `find=alpha` meets: by folder (1), by folder and by a prompt (2), by a
+    prompt alone (3, 4 and Codex's 5), and not at all (6); and the prompt matches,
+    with one for a session no root holds."""
+    claude(roots, 1, NOW - 10, cwd="/work/alpha", project="-work-alpha")
+    claude(roots, 2, NOW - 2 * DAY, cwd="/work/alpha", project="-work-alpha")
+    claude(roots, 3, NOW - 20, cwd="/work/beta", project="-work-beta")
+    claude(roots, 4, NOW - 3 * DAY, program=True, cwd="/work/gamma",
+           project="-work-gamma")
+    codex(roots, 5, NOW - 4 * DAY, cwd="/work/beta")
+    claude(roots, 6, NOW - 30, cwd="/work/delta", project="-work-delta")
+    return {(CLAUDE, sid(2)): line(2), (CLAUDE, sid(3)): line(3), (CLAUDE, sid(4)): line(4),
+            (CODEX, tid(5)): line(5), (CLAUDE, sid(99)): line(99)}
+
+
+def test_prompt_matches_are_a_second_group_after_found_and_count_in_the_totals(roots):
+    typed = typed_root(roots)
+
+    answer = listed(roots, find="alpha", typed=typed)
+
+    assert keys(answer) == [FOUND, TYPED]
+    found, by_prompt = group(answer, FOUND), group(answer, TYPED)
+    assert set(found) == set(by_prompt) == {"key", "count", "rows", "before"}
+    assert ids(found["rows"]) == [sid(1), sid(2)] and found["count"] == 2
+    assert [row["typed"] for row in found["rows"]] == [
+        None, {"at": NOW - 2, "text": "the line of prompt 2"}]
+    assert ids(by_prompt["rows"]) == [sid(3), sid(4), tid(5)]
+    assert by_prompt["count"] == 3 and by_prompt["before"] is None
+    assert by_prompt["rows"][0]["typed"] == {"at": NOW - 3, "text": "the line of prompt 3"}
+    assert answer["total"] == found["count"] + by_prompt["count"] == 5
+    assert answer["all"] == 6
+    assert answer["harnesses"] == [{"harness": CLAUDE, "count": 4},
+                                   {"harness": CODEX, "count": 1},
+                                   {"harness": OPENCODE, "count": 0}]
+
+
+def test_not_asked_for_is_todays_answer_and_asked_for_with_none_found_is_an_empty_group(
+        roots):
+    typed_root(roots)
+    cat = catalog(roots)
+
+    def ask(**kw):
+        return list_sessions(cat, recent_s=HOUR, now=NOW, **kw)
+
+    today = ask(find="alpha")
+    assert keys(today) == [FOUND] and today["total"] == 2
+    assert all("typed" not in row for row in group(today, FOUND)["rows"])
+
+    empty = ask(find="alpha", typed={})
+    assert keys(empty) == [FOUND, TYPED] and empty["total"] == 2
+    assert group(empty, TYPED) == {"key": TYPED, "count": 0, "rows": [], "before": None}
+    assert all(row["typed"] is None for row in group(empty, FOUND)["rows"])
+    assert {**group(empty, FOUND), "rows": None} == {**group(today, FOUND), "rows": None}
+
+    # Without `find` the groups are today's; each row carries its `typed`.
+    plain, with_typed = ask(), ask(typed={(CLAUDE, sid(1)): line(1)})
+    assert keys(with_typed) == keys(plain)
+    assert {row["session"]: row["typed"] for g in with_typed["groups"]
+            for row in g.get("rows", ())}[sid(1)] == {"at": NOW - 1,
+                                                       "text": "the line of prompt 1"}
+    assert with_typed["total"] == plain["total"] == 6
+
+
+def test_the_filters_and_the_counts_work_on_prompt_matches_alike(roots):
+    typed = typed_root(roots)
+    cat = catalog(roots)
+
+    def asked(**kw):
+        answer = list_sessions(cat, recent_s=HOUR, now=NOW, find="alpha", typed=typed,
+                               **kw)
+        return ids(group(answer, FOUND)["rows"]), ids(group(answer, TYPED)["rows"])
+
+    assert asked(harness=CODEX) == ([], [tid(5)])
+    assert asked(since=NOW - HOUR) == ([sid(1)], [sid(3)])
+    assert asked(until=NOW - HOUR) == ([sid(2)], [sid(4), tid(5)])
+    assert asked(work_dir="/work/beta") == ([], [sid(3), tid(5)])
+    beta = {"/work/beta": "beta"}
+    assert asked(project="beta", for_paths=lambda paths: {p: beta.get(p) for p in paths}
+                 ) == ([], [sid(3), tid(5)])
+
+    assert list_work_dirs(cat, find="alpha", typed=typed)["folders"] == [
+        {"folder": "/work/alpha", "count": 2, "changed": NOW - 10},
+        {"folder": "/work/beta", "count": 2, "changed": NOW - 20},
+        {"folder": "/work/gamma", "count": 1, "changed": NOW - 3 * DAY}]
+    assert list_work_dirs(cat, find="alpha")["folders"] == [
+        {"folder": "/work/alpha", "count": 2, "changed": NOW - 10}]
+    held = {"/work/alpha": "one", "/work/beta": "one", "/work/gamma": "two"}
+    assert list_projects(cat, for_paths=lambda paths: {p: held.get(p) for p in paths},
+                         find="alpha", typed=typed) == [
+        {"key": "one", "count": 4, "changed": NOW - 10},
+        {"key": "two", "count": 1, "changed": NOW - 3 * DAY}]
+
+
+def test_more_pages_the_typed_group_and_each_session_stands_in_one_group(roots):
+    typed = {}
+    for n in range(1, 41):
+        claude(roots, n, NOW - n * HOUR, cwd=f"/work/other-{n % 3}",
+               project=f"-work-other-{n % 3}")
+        typed[(CLAUDE, sid(n))] = line(n)
+    claude(roots, 50, NOW - 30, cwd="/work/alpha", project="-work-alpha")
+    typed[(CLAUDE, sid(50))] = line(50)
+    cat = catalog(roots)
+
+    answer = list_sessions(cat, recent_s=HOUR, now=NOW, find="alpha", typed=typed)
+    found, by_prompt = group(answer, FOUND), group(answer, TYPED)
+
+    assert ids(found["rows"]) == [sid(50)] and found["before"] is None
+    assert by_prompt["count"] == 40 and len(by_prompt["rows"]) == 30
+    seen = page_through(cat, by_prompt["rows"], by_prompt["before"], group=TYPED,
+                        find="alpha", typed=typed)
+    assert seen == [sid(n) for n in range(1, 41)]
+    more = more_sessions(cat, group=TYPED, before=by_prompt["before"], recent_s=HOUR,
+                         now=NOW, find="alpha", typed=typed)
+    assert more["kind"] is None and more["rows"][0]["typed"] == {
+        "at": NOW - 31, "text": "the line of prompt 31"}
+    assert ids(more_sessions(cat, group=FOUND, recent_s=HOUR, now=NOW, find="alpha",
+                             typed=typed)["rows"]) == [sid(50)]
+
+
+def test_the_typed_group_is_refused_without_find_and_without_matches(roots):
+    cat = catalog(roots)
+
+    def ask(**kw):
+        return more_sessions(cat, recent_s=HOUR, now=NOW, **kw)
+
+    with pytest.raises(ValueError, match="groups of a list with `find`"):
+        ask(group=TYPED, typed={})
+    with pytest.raises(ValueError, match="groups of a list with `find`"):
+        ask(group=RECENT, find="alpha", typed={})
+    with pytest.raises(ValueError, match="group is"):
+        ask(group=TYPED, find="alpha")
+    with pytest.raises(ValueError, match="typed is a mapping"):
+        ask(group=FOUND, find="alpha", typed=["not", "a", "mapping"])
+    assert ask(group=RECENT, typed={}) == {"group": RECENT, "kind": "main", "rows": [],
+                                           "before": None}
 
 
 # --- one session, opened --------------------------------------------------------------------

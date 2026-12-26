@@ -148,7 +148,7 @@ CAPABILITIES = {
     "fork": (True, False, False),
     "guards": (True, True, False),
     "interaction-guards": (False, False, False),
-    "interactions": (False, False, False),
+    "interactions": (True, False, False),
     "keep": (True, True, True),
     "mcp-token": (False, True, False),
     "only-if-idle": (True, True, True),

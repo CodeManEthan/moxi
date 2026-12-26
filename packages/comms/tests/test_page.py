@@ -220,10 +220,12 @@ def test_no_route_but_the_mail_is_the_gateways():
 
 
 def test_a_row_is_the_reads_fields_and_no_shape_carries_a_path_or_a_token():
-    # Every field of `api.RosterRow`, and `harness`, which the page server adds.
+    # Every field of `api.RosterRow` but who may steer it, which the page doesn't show,
+    # and `harness`, which the page server adds.
     assert "harness" not in api.RosterRow.__dataclass_fields__
-    assert [key for key in page.ROW.items if key != "harness"] == list(
-        api.RosterRow.__dataclass_fields__)
+    assert [key for key in page.ROW.items if key != "harness"] == [
+        key for key in api.RosterRow.__dataclass_fields__
+        if key not in ("steered_by", "lead", "takes_steer")]
     keys = set(page.ROW.items) | set(page.ROSTER)
     assert not keys & {"cache_source", "cache_kind", "path", "socket", "token", "pid"}
 
