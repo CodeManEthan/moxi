@@ -4,9 +4,9 @@ Home is the shell's first page, at `/m/ui/`. `/m/ui/box/<state>/<id>` opens the 
 page, for the states `resume`, `name`, `project`, `seat`, `preset`, `again`, `edit-seat`,
 `edit-preset` and `edit-helper`, and so do `/m/ui/box/new/project-preset`,
 `/m/ui/box/new/helper` and `/m/ui/box/new/helper/<id>`. The main piece reads which one.
-When an id needs escaping, the address carries it as `?id=<id>` after the state, with
-an optional `&name=<name>` for a project preset. A helper copy takes `?from=<id>` after
-`/m/ui/box/new/helper`. Other box addresses show "Nothing is here". Home has one main spot and, under it, a list of
+An id uses a tilde and two hex digits per escaped UTF-8 byte. In a project preset address a bare
+colon separates the id and the optional comms name, as in `/m/ui/box/preset/crew:ops~3A2`.
+Other box addresses show "Nothing is here". Home has one main spot and, under it, a list of
 rows: one line per module that has something to say right now. A module gets onto Home by
 announcing a component for it; the shell names no module.
 

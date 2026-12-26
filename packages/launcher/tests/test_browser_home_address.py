@@ -235,7 +235,8 @@ def test_a_terminal_session_copies_the_resume_and_sends_the_box(context, shell, 
     ui_times.check(piece)
 
 
-def test_a_name_address_followed_in_the_document_fills_that_name_and_applies_no_preset(page):
+@pytest.mark.parametrize(("segment", "name"), [("planner", "planner"), ("ops%3A2%2Fcaf%C3%A9", "ops:2/café")])
+def test_a_name_address_followed_in_the_document_fills_that_name_and_applies_no_preset(page, segment, name):
     kit.open_home(page)
     page.evaluate("""(route) => {
       const link = document.createElement("a");
@@ -244,8 +245,9 @@ def test_a_name_address_followed_in_the_document_fills_that_name_and_applies_no_
       link.dataset.route = route;
       link.textContent = "Open the box";
       document.getElementById("moxi-shell").append(link);
-      link.click();
-    }""", "box/name/planner")
+    }""", f"box/name/{segment}")
+    page.get_by_role("link", name="Open the box").click()
+    expect(page).to_have_url(re.compile(rf"/m/ui/box/name/{re.escape(segment)}$"))
     piece = kit.home_prompt(page)
     expect(piece.locator("[data-box=name]")).to_be_visible()
     expect(page.locator("#moxi-pages-button")).to_contain_text("Home")
@@ -256,12 +258,12 @@ def test_a_name_address_followed_in_the_document_fills_that_name_and_applies_no_
     piece.get_by_role("button", name=re.compile(r"^Options")).click()
     panel = piece.get_by_role("complementary", name="Options")
     panel.get_by_role("textbox", name="Find an option").fill("identity")
-    expect(panel.locator('[data-row="identity"] [data-control="identity"]')).to_have_value("planner")
+    expect(panel.locator('[data-row="identity"] [data-control="identity"]')).to_have_value(name)
     panel.get_by_role("button", name="Close").click()
     with page.expect_request(lambda request: request.url.endswith(PREVIEW)) as posted:
         piece.locator(".go").click()
     body = json.loads(posted.value.post_data)
-    assert body["values"]["identity"] == "planner", body
+    assert body["values"]["identity"] == name, body
     assert "seat" not in body and "project_preset" not in body, body
     expect(page.locator('#moxi-pages a[aria-current="page"]')).to_have_text("Home")
 
@@ -443,11 +445,12 @@ def test_a_project_presets_address_without_a_name_takes_the_next_free_one(page, 
 
 
 @pytest.mark.parametrize(("route", "name"), [
-    ("preset/crew:ops:2", "ops:2"),
-    ("preset?id=crew&name=ops%2F2", "ops/2"),
-    ("preset?id=crew&name=ops+2", "ops 2"),
-    ("preset?id=crew&name=ops%252", "ops%2"),
-    ("preset?id=crew&name=caf%C3%A9", "café"),
+    ("preset/crew:ops~3A2", "ops:2"),
+    ("preset/crew:ops~2F2", "ops/2"),
+    ("preset/crew:ops~202", "ops 2"),
+    ("preset/crew:ops~252", "ops%2"),
+    ("preset/crew:ops~7E3A", "ops~3A"),
+    ("preset/crew:caf~C3~A9", "café"),
 ])
 def test_a_project_presets_address_with_a_name_takes_that_name_on_load_and_reload(page, seats, route, name):
     give_next_names(page)
@@ -463,7 +466,21 @@ def test_a_project_presets_address_with_a_name_takes_that_name_on_load_and_reloa
         assert body["project_preset"] == "crew" and body["values"]["identity"] == name, body
 
 
-@pytest.mark.parametrize("route", ["preset/crew:", "preset/:ops", "new/helper//", "preset?id=crew&name="])
+@pytest.mark.parametrize(("route", "kind"), [
+    ("seat/ops~3A~2F~20~7E~25~C3~A9", "seat"),
+    ("preset/ops~3A~2F~20~7E~25~C3~A9:planner", "project"),
+])
+def test_an_encoded_preset_id_is_read_on_load_and_reload(page, seats, route, kind):
+    # Preset keys accept letters, digits, dots, underscores and hyphens.
+    piece = opened(page, f"/m/ui/box/{route}")
+    line = piece.locator('[data-line="address"]')
+    words = f"No {kind} preset is named ops:/ ~%é."
+    expect(line).to_have_text(words)
+    assert page.reload().status == 200
+    expect(line).to_have_text(words)
+
+
+@pytest.mark.parametrize("route", ["preset/crew:", "preset/:ops", "new/helper//", "preset/crew:~FF"])
 def test_malformed_box_addresses_show_the_unknown_page(page, route):
     assert page.goto(f"/m/ui/box/{route}").status == 200
     expect(page.get_by_role("heading", name="Nothing is here")).to_be_visible()

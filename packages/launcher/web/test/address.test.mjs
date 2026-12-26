@@ -11,14 +11,14 @@ import { timesFor } from "../../../ui/web/src/times.ts";
 const TIMES = timesFor({ zone: "UTC", clock: "24-hour" });
 
 
-test("an address is a path under Home, escaping values in the query", () => {
+test("an address is a path under Home with tilde escapes", () => {
   assert.deepEqual(boxAddress("/m/ui/box/resume/sess-1"), { state: "resume", id: "sess-1" });
   assert.deepEqual(boxAddress("/m/ui/box/name/planner"), { state: "name", id: "planner" });
   assert.deepEqual(boxAddress("/m/ui/box/project/billing-export/"), { state: "project", id: "billing-export" });
   const slashed = boxPath("resume", "a/b");
-  assert.equal(slashed, "/m/ui/box/resume?id=a%2Fb");
+  assert.equal(slashed, "/m/ui/box/resume/a~2Fb");
   assert.deepEqual(boxAddress(slashed), { state: "resume", id: "a/b" });
-  assert.equal(boxRoute("name", "a b"), "box/name?id=a+b");
+  assert.equal(boxRoute("name", "a b"), "box/name/a~20b");
   assert.equal(boxAddress("/m/ui/"), null);
   assert.equal(boxAddress("/m/ui/box/resume"), null);
   assert.equal(boxAddress("/m/ui/box/other/sess-1"), null);
@@ -83,23 +83,40 @@ test("every state parses and builds back to the same address", () => {
   assert.equal(boxRoute("seat", "planner", "ignored"), "box/seat/planner");
 });
 
-test("an id with a slash, a colon or a space survives, and a preset's name may hold a colon", () => {
-  for (const state of ["again", "seat", "edit-helper"]) {
-    for (const id of ["a/b", "a:b", "a b", "a%b", "café", ".."]) {
-      assert.deepEqual(boxAddress(boxPath(state, id)), { state, id }, `${state} ${id}`);
-    }
+test("each part of a box address escapes UTF-8 bytes and round-trips", () => {
+  const id = "A_Z-9.0:/ ~%é";
+  const escaped = "A_Z-9.0~3A~2F~20~7E~25~C3~A9";
+  const seat = boxPath("seat", id);
+  assert.equal(seat, `/m/ui/box/seat/${escaped}`);
+  assert.deepEqual(boxAddress(seat), { state: "seat", id });
+  const preset = boxPath("preset", id, "ops:2 ~3A");
+  assert.equal(preset, `/m/ui/box/preset/${escaped}:ops~3A2~20~7E3A`);
+  assert.deepEqual(boxAddress(preset), { state: "preset", id, name: "ops:2 ~3A" });
+  assert.deepEqual(boxAddress(boxPath("preset", id)), { state: "preset", id });
+  const copy = boxPath("new", "helper", id);
+  assert.equal(copy, `/m/ui/box/new/helper/${escaped}`);
+  assert.deepEqual(boxAddress(copy), { state: "new", id: "helper", from: id });
+  assert.equal(boxRoute("name", "!'()*"), "box/name/~21~27~28~29~2A");
+  for (const dot of [".", ".."]) {
+    const path = new URL(boxPath("seat", dot), "http://localhost").pathname;
+    assert.deepEqual(boxAddress(path), { state: "seat", id: dot });
   }
-  assert.deepEqual(boxAddress(boxPath("preset", "crew", "ops:2 a/b")), { state: "preset", id: "crew", name: "ops:2 a/b" });
-  assert.deepEqual(boxAddress("/m/ui/box/preset/crew%3Aops%3A2"), { state: "preset", id: "crew", name: "ops:2" });
-  assert.deepEqual(boxAddress("/m/ui/box/preset/crew"), { state: "preset", id: "crew" });
-  assert.deepEqual(boxAddress(boxPath("new", "helper", "a/b c")), { state: "new", id: "helper", from: "a/b c" });
+});
+
+test("box addresses read legacy percent escapes and a tilde without two hex digits", () => {
+  for (const state of ["name", "project", "resume"]) {
+    assert.deepEqual(boxAddress(`/m/ui/box/${state}/caf%C3%A9%2Fa~xy`), { state, id: "café/a~xy" });
+  }
+  assert.deepEqual(boxAddress("/m/ui/box/preset/crew:ops%3A2"), { state: "preset", id: "crew", name: "ops:2" });
+  assert.deepEqual(boxAddress("/m/ui/box/preset/crew:ops:2"), { state: "preset", id: "crew", name: "ops:2" });
 });
 
 test("an address that does not decode, or is cut wrong, is no address", () => {
   for (const path of ["/m/ui/box/seat/%", "/m/ui/box/again/%E0%A4%A", "/m/ui/box/new/helper/%",
                       "/m/ui/box/seat", "/m/ui/box/seat/a/b", "/m/ui/box/new/seat", "/m/ui/box/new/project-preset/x",
-                      "/m/ui/box/new", "/m/ui/box/new/helper//", "/m/ui/box/seat?id=%E0%A4%A",
-                      "/m/ui/box/seat?id=a&id=b", "/m/ui/box/preset?id=crew&name=", "/m/ui/box/preset/:x", "/m/ui/box/preset/crew:", "/m/ui/box/nope/x"]) {
+                      "/m/ui/box/new", "/m/ui/box/new/helper//", "/m/ui/box/seat/~FF",
+                      "/m/ui/box/preset/crew:~C3", "/m/ui/box/new/helper/~C0~AF", "/m/ui/box/seat?id=a",
+                      "/m/ui/box/preset/:x", "/m/ui/box/preset/crew:", "/m/ui/box/nope/x"]) {
     assert.equal(boxAddress(path), null, path);
   }
 });

@@ -5005,8 +5005,8 @@ name. `/m/ui/box/project/<key>` puts the line on that project.
 name; a seat that sets no `identity` fills its own name as the comms name.
 `/m/ui/box/preset/<project preset>` puts that project preset and its place on, and the
 launch takes the project's next free name; `/m/ui/box/preset/<project preset>:<name>`
-fills `<name>` as the comms name instead (a preset's name holds no `:`, so the segment is
-split at its first). A preset that isn't there says so in one line in the box (`No seat
+fills `<name>` as the comms name instead. A bare colon separates the preset key from the
+comms name. A preset that isn't there says so in one line in the box (`No seat
 preset is named planner.`, `No project preset is named crew.`), and the rest of the box is
 as on Home; when the presets file can't be read, the line says that, with the problem's
 words, and the address is followed once a later read works, unless something was picked
@@ -5038,11 +5038,11 @@ tidy.`), as does a helper name two modules ship and a copy of the user's own hel
 (`Only a helper that comes with a module can be copied.`). The address stays when the
 sheet is closed or saved.
 
-An id that needs URL escaping goes in the query string, as in
-`/m/ui/box/name?id=ops%2F2`. For a project preset with a comms name, write both
-`id` and `name` there. For a helper copy, use `/m/ui/box/new/helper?from=<helper>`.
-Keep a literal colon in a comms name when the name fits in the path. These addresses
-need the moxi-ui released with this launcher.
+In box addresses, ASCII letters, digits, dots, underscores and hyphens can be written
+as they are. A whole `.` or `..` segment uses `~2E` for each dot. Write other characters
+as one tilde and two uppercase hex digits per UTF-8 byte, as in
+`/m/ui/box/preset/crew:ops~3A2` for the preset `crew` and the comms name `ops:2`.
+These addresses need the moxi-ui released with this launcher.
 
 `Preview`, the last entry of the button's menu, previews the launch the button would
 start where it points, without starting it, and shows the whole preview under the

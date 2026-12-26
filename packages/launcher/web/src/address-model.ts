@@ -1,7 +1,7 @@
 // The address that opens Home's box in one state, worked out with no DOM so the Node tests
 // can drive it. prompt.ts reads it when the piece connects.
 //
-// An address under Home, with values that need escaping in the query string. `resume` is the box on one
+// An address under Home, with tilde escapes in the path. `resume` is the box on one
 // past session, its text the brief a press of the button sends. `name` fills the box with
 // a comms name, or opens the seat whose identity that name is, with its preset. `project`
 // puts the box on a project. `seat` and `preset` put that seat or project preset on, and
@@ -33,7 +33,7 @@ import { fileProblems } from "./preset-model.ts";
 import { ACP, SESSIONS_PAGE, placeTime, tilde } from "./prompt-model.ts";
 import type { Listed, Pick } from "./prompt-model.ts";
 
-/** Reads the path and query of an address under Home. */
+/** Reads the path of an address under Home. */
 export function boxAddress(address: string): BoxAddress | null {
   const prefix = "/m/ui/";
   return address.startsWith(prefix) ? readBoxRoute(address.slice(prefix.length)) : null;

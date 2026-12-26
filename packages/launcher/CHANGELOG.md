@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Home's box addresses escape names and ids in the path, so a copied address opens on a fresh load.
 - Home's preset addresses and Run again wait for another press if the launch changes.
   Run again shows its model on the card.
 - Home's box opens on more addresses: `/m/ui/box/seat/<seat preset>` and

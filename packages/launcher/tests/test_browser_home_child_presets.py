@@ -511,6 +511,15 @@ def test_a_helpers_address_whose_helper_is_gone_says_so_and_opens_no_sheet(ui_pa
     expect(piece.locator("aside.panel")).to_have_count(0)
 
 
+def test_an_encoded_helper_copy_id_is_read_on_load_and_reload(ui_page, preset_file):
+    # The catalog accepts helper keys made of letters, digits, dots, underscores and hyphens.
+    piece = opened_after_presets(ui_page, "/m/ui/box/new/helper/tidy~3A~2F~20~7E~25~C3~A9")
+    line = piece.locator('[data-line="address"]')
+    expect(line).to_have_text("No helper is named tidy:/ ~%é.")
+    assert ui_page.reload().status == 200
+    expect(line).to_have_text("No helper is named tidy:/ ~%é.")
+
+
 @pytest.mark.parametrize("address", [f"edit-helper/{CHILD}", "new/helper", f"new/helper/{CHILD}"])
 def test_each_helpers_sheet_opened_by_its_address_fits_a_narrow_window(ui_page, preset_file, address):
     ui_page.set_viewport_size({"width": 390, "height": 844})

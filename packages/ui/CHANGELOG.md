@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Home's box addresses put values that need URL escaping in the query string.
-  They work on a fresh load and reload. Malformed box addresses show "Nothing is here".
+- Home's box paths use tilde escapes so addresses with spaces or punctuation work on a
+  fresh load and reload. Malformed box addresses show "Nothing is here".
 - More addresses open Home: `/m/ui/box/<state>/<id>` for the states `seat`, `preset`,
   `again`, `edit-seat`, `edit-preset` and `edit-helper`, and `/m/ui/box/new/project-preset`,
   `/m/ui/box/new/helper` and `/m/ui/box/new/helper/<id>`, beside `resume`, `name` and

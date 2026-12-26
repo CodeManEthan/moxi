@@ -99,12 +99,9 @@ export interface ShellDeps {
 }
 
 /** The module and route the URL path names, and whether it is the window form
- * (`/w/<module>/<route>`); null for a path outside `/m/<module>/` and `/w/<module>/`.
- * For a box address the route includes its query. */
-export function where(pathname: string, search = ""): { module: string; route: string; windowed: boolean } | null {
-  const at = whereIn(pathname);
-  if (at?.module === "ui" && at.route.startsWith("box/")) at.route += search;
-  return at;
+ * (`/w/<module>/<route>`); null for a path outside `/m/<module>/` and `/w/<module>/`. */
+export function where(pathname: string): { module: string; route: string; windowed: boolean } | null {
+  return whereIn(pathname);
 }
 
 /** The `localStorage` item that holds the person's choice for the band wider than a
@@ -387,7 +384,7 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
   }
 
   function onHome(): boolean {
-    const at = where(location.pathname, location.search);
+    const at = where(location.pathname);
     return at !== null && !at.windowed && isHomeRoute(at.route);
   }
 
@@ -909,7 +906,7 @@ export function boot(deps: ShellDeps): void {
   const { gate } = deps;
 
   const signature = (): string => {
-    const at = where(location.pathname, location.search);
+    const at = where(location.pathname);
     return panelSignature(at, deps.modules(), at !== null && deps.installed(at.module),
                           at !== null && deps.known(at.module));
   };
@@ -924,7 +921,7 @@ export function boot(deps: ShellDeps): void {
   };
 
   /** Whether the URL names the window form. */
-  const inWindowForm = (): boolean => where(location.pathname, location.search)?.windowed === true;
+  const inWindowForm = (): boolean => where(location.pathname)?.windowed === true;
 
   /** The top line's name for the page, with its caret; `Pages` when none is shown. In the
    * window form, the line naming the page and the item. */
@@ -945,7 +942,7 @@ export function boot(deps: ShellDeps): void {
   windowDrawn = () => name(pageTitle);
 
   const showStatus = (): void => {
-    const at = where(location.pathname, location.search);
+    const at = where(location.pathname);
     const state = at === null ? null : deps.state(at.module);
     if (state !== null && state.state === "down" && at !== null) {
       status.textContent = `${at.module}'s page server is down${state.detail ? `: ${state.detail}` : ""}.`;
@@ -997,14 +994,14 @@ export function boot(deps: ShellDeps): void {
     waiting = true;
     seq += 1;
     panel.replaceChildren();
-    name(topName(deps.gateway, where(location.pathname, location.search), deps.modules()));
+    name(topName(deps.gateway, where(location.pathname), deps.modules()));
   };
 
   const drawPanel = async (): Promise<void> => {
     shown = signature();
     gate.markDrawn();
     showStatus();
-    const at = where(location.pathname, location.search);
+    const at = where(location.pathname);
     if (at === null) {
       say("Nothing is here", "Open a page from the top line.");
       return;
@@ -1038,7 +1035,7 @@ export function boot(deps: ShellDeps): void {
   };
 
   const renderBand = (): void => {
-    const at = where(location.pathname, location.search);
+    const at = where(location.pathname);
     const entries = bandEntries(deps.modules());
     const groups = GROUPS.map((group) => entries.filter((entry) => entry.group === group))
       .filter((items) => items.length > 0).map((items) => {
@@ -1103,9 +1100,7 @@ export function boot(deps: ShellDeps): void {
     event.preventDefault();
     const picked = band.contains(link);
     gate.move(() => {
-      const search = link.pathname.startsWith("/m/ui/box/") ? link.search : "";
-      const address = link.pathname + search;
-      if (address !== location.pathname + location.search) history.pushState(null, "", address);
+      if (link.pathname !== location.pathname) history.pushState(null, "", link.pathname);
       go();
       // The band is drawn again, so the picked name is gone: the picked page's new name
       // takes the focus, or, where the move hid the band, the button that opened it.
@@ -1130,7 +1125,7 @@ export function boot(deps: ShellDeps): void {
   });
   back.textContent = BACK_INTO;
   back.addEventListener("click", () => {
-    const at = where(location.pathname, location.search);
+    const at = where(location.pathname);
     if (at === null || !at.windowed) return;
     gate.move(() => {
       const opener = window.opener as Window | null;
@@ -1146,7 +1141,7 @@ export function boot(deps: ShellDeps): void {
           // An opener of another origin: open the page here.
         }
       }
-      location.assign(pagePathOf(location.pathname + location.search));
+      location.assign(pagePathOf(location.pathname));
     });
   });
   // At a phone's width the opened band closes on Escape, which hands the focus back to its
@@ -1235,7 +1230,7 @@ export function boot(deps: ShellDeps): void {
   });
   // The phone's every page says, first under the top line, that it only reads there.
   reads.hidden = !deps.gateway;
-  name(topName(deps.gateway, where(location.pathname, location.search), deps.modules()));
+  name(topName(deps.gateway, where(location.pathname), deps.modules()));
   settle();
   renderBand();
   void showReview();

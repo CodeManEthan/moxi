@@ -1829,7 +1829,7 @@ export class LauncherPrompt extends LitElement {
     // Which seats run follows the launches running now.
     this.#stops.push(subscribe("launcher", "running", (data) => this.#takeRunning(data)));
     this.#lastQuery = undefined;
-    this.#address = boxAddress(location.pathname + location.search);
+    this.#address = boxAddress(location.pathname);
     // A project address sets the place before the read returns, so the one opened on is
     // that project, and no preset is applied. A name address leaves the place to the read,
     // or to the seat it names.
