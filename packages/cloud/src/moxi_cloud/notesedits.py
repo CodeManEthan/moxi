@@ -146,6 +146,14 @@ def read_line(raw: bytes) -> Line:
     return Line(old, new, message, "loose", loose=True)
 
 
+def _follow(commit: str | None, joined: dict[str, str]) -> str | None:
+    """The commit that `commit` ended in, through each one that `joined` it."""
+    left = dict(joined)
+    while commit in left:
+        commit = left.pop(commit)
+    return commit
+
+
 def _digest(line: bytes) -> str:
     return hashlib.sha256(line).hexdigest()
 
@@ -1118,6 +1126,8 @@ class _Judge:
         `until`. None when that can't be known. Git carries an open edit only between commits
         that have the same text of the note: over any other move a stash brought it."""
         text, position = self._last(note), self.was.head
+        if until is None and self._is_untaken(note):
+            text = self.clone.texts(position).get(note)     # what threw the edit away put it there
         for line in self.steps:
             if line.old != position:            # git moved with no line, to another commit
                 text = self.clone.texts(line.old).get(note)
@@ -1136,9 +1146,7 @@ class _Judge:
             elif old != new and text is not None:
                 text = _UNKNOWN
         if until is not None:
-            if any(self.clone.stash_holds(entry, note)
-                   and self.clone.is_ancestor(self.clone.stashed(entry)[2], until.old)
-                   for entry in self.added):
+            if self._is_added(note, until):
                 return self.clone.texts(until.old).get(note)
         elif self._is_added(note) or position != self.look.head:
             return self.head.get(note)
@@ -1154,8 +1162,12 @@ class _Judge:
             (self.clone.texts(line.new).get(note), line.new))]
         return self.home.texts[copies[0][0]] if copies[0] and copies[0] == copies[1] else None
 
-    def _is_added(self, note: str) -> bool:
-        return any(self.clone.stash_holds(entry, note) for entry in self.added)
+    def _is_added(self, note: str, until: Line | None = None) -> bool:
+        """Whether this look added a stash entry that holds a change of `note`; with `until`,
+        one made before that commit's line."""
+        return any(self.clone.stash_holds(entry, note) and (
+            until is None or self.clone.is_ancestor(self.clone.stashed(entry)[2], until.old))
+                   for entry in self.added)
 
     def _went_on(self, until: Line | None = None) -> bool:
         """Whether the branch only went on, up to the line `until`, so that the last look's
@@ -1177,16 +1189,16 @@ class _Judge:
 
     def _is_untaken(self, note: str) -> bool:
         """Whether the last look saw an open edit of `note` in a stopped rebase that has gone
-        on since and stands open still, and no commit and no `--continue` took it. git begins
-        no step over an open edit, so it was gone before the next one."""
-        if not self.rebase or self._last(note) == self.clone.texts(self.was.head).get(note):
+        on or ended since, and no commit and no `--continue` took it. git begins no step over
+        an open edit and doesn't end a rebase over one, so it was gone before that."""
+        if not self.was.rebase or self._last(note) == self.clone.texts(self.was.head).get(note):
             return False
         for line in self.look.lines:
             old, new = (self.clone.texts(side).get(note) for side in (line.old, line.new))
             if line.kind == "commit" and old != new:
                 return False
-            if line.step:
-                return line.step != "continue" or old == new
+            if line.step:       # a skipped fixup's line says `continue` too, but changes nothing
+                return line.step != "abort" and (line.step != "continue" or old == new)
         return False
 
     def _made_from(self, note: str) -> tuple[list[str | None], str | None]:
@@ -1204,17 +1216,27 @@ class _Judge:
                 texts += self._by_sides(note, [self.look.head, *self.look.brings])
         texts += self._popped_into(note)
         texts += [self.popping[note]] if note in self.popping else []
-        # A change that was popped and stashed again in this look isn't in the file.
-        for entry in [] if self._is_added(note) else self.popped:
-            stashed, before, stood = self.clone.stashed(entry)
-            if before.get(note) == self.head.get(note) or self.clone.is_on_line(
-                    stood, self.look.head, self.look.branch):
-                texts.append(stashed.get(note))
+        texts += self._popped_back(note)
         # In a stopped merge the file may have the other side's text, made in its history.
         sides = (self.look.head,
                  *(self.look.brings[:1] if "MERGE_HEAD" in self.look.opens else ()))
         return texts, next((side for side in sides if put_there is not None
                             and put_there == self.clone.texts(side).get(note)), None)
+
+    def _popped_back(self, note: str, until: Line | None = None) -> list[str | None]:
+        """What the stash entries that went away have of `note`, for the file's text or for
+        the commit of the line `until`: those git can have joined to what stood there. When in
+        the look an entry went, git doesn't tell."""
+        if self._is_added(note, until):     # popped and stashed again: it isn't in the file
+            return []
+        stood_on, made = (until.old, until.new) if until else (self.look.head, self.look.head)
+        texts = []
+        for entry in self.popped:
+            stashed, before, commit = self.clone.stashed(entry)
+            if before.get(note) == self.clone.texts(stood_on).get(note) or self.clone.is_on_line(
+                    commit, made, self.look.branch):
+                texts.append(stashed.get(note))
+        return texts
 
     def _is_begun_over(self, note: str) -> bool:
         """Whether a merge or a pick that changes `note` has stopped since the last look. git
@@ -1293,8 +1315,15 @@ class _Judge:
         fresh = [tip for tip in tips if tip in by_line and tip not in fresh] + fresh
         # A commit that a rebase's later step joined with its own is read as that one alone,
         # and one that was amended before the one in its place, whose text has its own in it.
-        joined = {line.old for line in self.look.lines if self.clone.is_joined(line)}
-        amended = {line.new: line.old for line in self.look.lines if line.amends}
+        # An earlier look may have seen that line, while the rebase stood open.
+        lines = [read_line(line) for line in self.clone.log_lines() or ()]
+        joined = {line.old: line.new for line in lines
+                  if line.old in fresh and self.clone.is_joined(line)}
+        amended = {line.new: line.old for line in lines if line.new in fresh and line.amends}
+        # What a joined one was made from, the one that joined it was too.
+        went_on_to = _follow(self.went_on_to, joined)
+        within = {_follow(commit, joined): stood
+                  for commit, stood in reversed(self.within.items())} | self.within
         for new, old in amended.items():
             if old in fresh and new in fresh and fresh.index(old) > fresh.index(new):
                 fresh.remove(old)
@@ -1328,10 +1357,11 @@ class _Judge:
                         there = self._put_there(note, line)
                         made_from = [self._last(note) if self._went_on(line) else None, there,
                                      *(before if len(parents) > 1 else ()),
-                                     self.clone.texts(self.within.get(commit)).get(note),
-                                     *self._popped_into(note, line)]
+                                     self.clone.texts(within.get(commit)).get(note),
+                                     *self._popped_into(note, line),
+                                     *self._popped_back(note, line)]
                         stood = {there}
-                    if commit == self.went_on_to:
+                    if commit == went_on_to and not self._is_untaken(note):
                         made_from.append(self._last(note))
                     if len(parents) > 1 or old_tip or self._popped_into(note, line):
                         made_from += self._by_sides(note, [*parents, old_tip])
@@ -1449,6 +1479,9 @@ class _Judge:
                 # The text of a commit read before and not sent then: git put it there, over
                 # whatever the file had. An open rebase's commits aren't read yet.
                 texts, made_on = [], self.look.head
+            elif state == self.clone.texts(self.was.head).get(note) != self._last(note):
+                # HEAD had this text before the open edit was made, so it has nothing of it.
+                texts, made_on = [state], None
             self._put(note, state, [texts], made_on)
             self._note_seen(note, state)
             self.unborn.add(note)

@@ -264,6 +264,21 @@ TWO_STOPS = ["write b.md mb", COMMIT, "write a.md ma", COMMIT, "write k.md mk", 
              "upstream a=newa/up b=ub k=uk", REBASE, "look"]
 AMEND = "git commit -qa --amend --no-edit"
 SETTLE_B = ["write b.md mb", "git add -A", "git commit -qm s"]
+SKIP, GO_ON = "git rebase --skip", "git rebase --continue"
+#: Commits of two notes, and origin's change of the first.
+TWO_NOTES = ["write a.md ma", COMMIT, "look", "write k.md mk", COMMIT, "look",
+             "upstream a=newa/up", "git fetch -q"]
+#: Two fixups of a note, the second with another note's change that clashes.
+CLASHING_FIXUP = ["write a.md m1", "git commit -qam one", "look", "write a.md m2",
+                  "git commit -qam 'fixup! one'", "look", "write a.md m3", "write k.md mk",
+                  "git commit -qam 'fixup! one'", "look", "upstream a=newa/up k=uk",
+                  "git fetch -q", "git rebase -q -i --autosquash origin/main", "look"]
+
+
+def rebase_list(change):
+    """A rebase whose list of steps `change`, a sed command, rewrites."""
+    return f"git -c 'sequence.editor=sed -i.bak \"{change}\"' rebase -q -i origin/main"
+
 
 MOVES = [
     case("an older branch and back", [*HOME_EDIT, TO_OLDER, "look", TO_MAIN], {"a.md": "mine"}),
@@ -2155,6 +2170,62 @@ NEAR_MISSES = [
            [MINE, COMMIT, "write a.md later", COMMIT, "look",
             f"git reset -q --soft HEAD~{count}", COMMIT, "write a.md last"], {"a.md": "last"})
       for count in (1, 2)),
+    *(case(f"an edit where a rebase stopped for one, thrown away by --skip, {name}",
+           [*TWO_NOTES, rebase_list(change), "write a.md mine up", "look",
+            {"a.md": "up/mine", "k.md": "mk"}, SKIP, *steps],
+           {"a.md": "up/mine", "a.copy-2.md": f"up/{beside}", "k.md": "mk"})
+      for name, change, steps, beside in (
+          ("which stops again", "s/^pick/edit/", [], "ma"),
+          ("to its end", "1s/^pick/edit/", [], "ma"),
+          ("and another edit in that look", "1s/^pick/edit/", ["write a.md later up"], "later"))),
+    *(case(f"an edit in the look a rebase stops at another note, thrown away by {how}",
+           ["write a.md ma", COMMIT, "write b.md mb", COMMIT, "write k.md mk", COMMIT, "look",
+            "upstream a=newa/up b=ub k=uk", REBASE, "write a.md mine up", "look", how],
+           {"a.md": "up/mine", "a.copy-2.md": "up/ma", "b.md": "mb", "k.md": "mk"})
+      for how in (SKIP, HARD)),
+    case("an edit at a second fixup that clashes, thrown away by --skip",
+         [*CLASHING_FIXUP, "write a.md mine up", "look", SKIP],
+         {"a.md": "up/mine", "a.copy-2.md": "up/m2", "k.md": "mk"}),
+    case("an edit at a second fixup that clashes, taken by --continue",
+         [*CLASHING_FIXUP, "write a.md mine up", "look", "write k.md mk", "git add -A", GO_ON],
+         {"a.md": "up/mine", "k.md": "mk"}),
+    case("an edit at a clash, edited on and taken by --continue, a squash after it",
+         ["write b.md mb", COMMIT, "look", "write k.md mk", COMMIT, "look", "upstream b=ub",
+          "git fetch -q", rebase_list("2s/^pick/squash/"), "look", MINE, "look",
+          "write a.md later", "write b.md mb", "git add -A", GO_ON],
+         {"a.md": "later", "b.md": "mb", "k.md": "mk"}),
+    case("an edit amended where a rebase stopped, a look before its end",
+         ["write a.md ma", COMMIT, "look", "write k.md mk", COMMIT, "look",
+          "upstream a=newa/up k=uk", "git fetch -q", rebase_list("1s/^pick/edit/"),
+          "write a.md mine up", "look", AMEND, "look", GO_ON, "look", "write a.md later up",
+          "write k.md mk", "git add -A", GO_ON], {"a.md": "up/later", "k.md": "mk"}),
+    *(case(f"a stash, {name}, then its pop and a commit in one look",
+           [*before, MINE, "look", STASH, "look", "upstream a=newa/top", pull, *between,
+            POP, COMMIT], {"a.md": "top/mine", **more})
+      for name, before, pull, between, more in (
+          ("a pull", [], "git pull -q", ["look"], {}),
+          ("a pull in that look too", [], "git pull -q", [], {}),
+          ("a rebase", ["write b.md mb", COMMIT, "look"], REBASE, ["look"], {"b.md": "mb"}))),
+    *(case(f"a stash popped, edited on and committed in one look, {name}",
+           ["write b.md mb", COMMIT, MINE, "look", STASH, "look", *steps],
+           {"a.md": "later", "b.md": b})
+      for name, steps, b in (
+          ("by a commit", [POP, "write a.md later", COMMIT], "mb"),
+          ("by an amend", [POP, "write a.md later", AMEND], "mb"),
+          ("after another commit", ["write b.md mc", COMMIT, POP, "write a.md later", COMMIT],
+           "mc"),
+          ("then rebased", ["upstream z=uz", POP, "write a.md later", COMMIT, REBASE],
+           "mb"),
+          ("its branch left", ["git checkout -q -b x", POP, "write a.md later", COMMIT,
+                               TO_MAIN], "mb"))),
+    *(case(f"a commit, then a pop of home's edit on another branch, {name}",
+           [MINE, "look", STASH, "look", "write a.md later", COMMIT,
+            "git checkout -q -b x HEAD~1", POP, *steps],
+           {"a.md": "mine", "a.copy-2.md": "later"})
+      for name, steps in (("left open", []), ("committed", [COMMIT]))),
+    case("a stash popped and stashed again, then another edit committed",
+         [MINE, "look", STASH, "look", POP, STASH, "write a.md later", COMMIT],
+         {"a.md": "mine", "a.copy-2.md": "later"}),
     case("two fixups joined over origin's change of the note",
          ["write a.md m1", "git commit -qam one", "write a.md m2", "git commit -qam 'fixup! one'",
           "write a.md m3", "git commit -qam 'fixup! one'", "look", "upstream a=newa/up",
