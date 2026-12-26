@@ -21,8 +21,8 @@ from moxi.config import ConfigError
 from moxi_sessions import api
 
 from moxi_memory import api as memory_api
-from moxi_memory import (importer, index, ingest, links, old_sessions, recalls, roots, rows,
-                         settings, setup, start, state, table)
+from moxi_memory import (cli, clock, importer, index, ingest, links, old_sessions, recalls,
+                         roots, rows, settings, setup, start, state, table)
 
 T = api.testing
 
@@ -1165,3 +1165,190 @@ def test_with_the_switch_on_a_read_leaves_no_mark(moment_past):
     with index.open_read() as reader:
         assert not old_sessions.is_marked(reader.conn)
     assert table_sessions() == {chat.sid for chat in chats}
+
+
+# -- the commands ---------------------------------------------------------------------------
+
+@pytest.fixture
+def spawned(monkeypatch):
+    calls = []
+    monkeypatch.setattr(start, "spawn", lambda args: calls.append(args) or 4242)
+    return calls
+
+
+def memory(capsys, *argv):
+    code = cli.main(list(argv))
+    said = capsys.readouterr()
+    return code, said.out, said.err
+
+
+def test_disable_keeps_what_was_read_and_enable_reads_what_was_left_out(
+        moment_past, monkeypatch, capsys):
+    monkeypatch.setattr(start, "spawn", ingest.main)
+    Chat("claude", moment_past - 9000).say("oldword")
+    run()
+    code, out, _ = memory(capsys, "old-sessions", "disable")
+    assert code == 0 and switch() == (False, config.FILE)
+    assert out == (f"Old sessions are off: nothing from before {clock.show(moment_past)} is "
+                   "read from now on. 1 session read earlier can still be searched.\n")
+    Chat("claude", moment_past - 8000, serial=1).say("otherword")
+    Chat("codex", moment_past - 8000, serial=2).say("codexword")
+    Chat("claude", moment_past + 60, serial=3).say("newword")
+    words = ("oldword", "otherword", "codexword", "newword")
+    assert memory(capsys, "ingest", "--all")[0] == 0
+    assert held_words(*words) == {"oldword", "newword"}
+    code, out, _ = memory(capsys, "old-sessions", "enable")
+    assert code == 0 and switch() == (True, config.FILE)
+    assert ("Old sessions are on. Memory reads them in the background. See how far it is: "
+            "moxi memory status\n") in out
+    assert held_words(*words) == set(words)
+    assert [line["by"] for line in config.history("memory", old_sessions.KEY)] == [
+        "moxi memory old-sessions"] * 2
+
+
+def test_disable_counts_each_session_with_an_old_line_once(moment_past, spawned, capsys):
+    Chat("claude", moment_past - 9000).say("one").say("two")
+    Chat("codex", moment_past - 60, serial=1).say("three").say("four", moment_past + 60)
+    Chat("claude", moment_past + 60, serial=2).say("five")
+    run()
+    assert old_sessions.count_kept(moment_past) == 2
+    _, out, _ = memory(capsys, "old-sessions", "disable")
+    assert " 2 sessions read earlier can still be searched." in out and spawned == []
+
+
+def test_disable_says_nothing_of_earlier_reads_where_there_are_none(moment_past, spawned,
+                                                                    capsys):
+    code, out, _ = memory(capsys, "old-sessions", "disable")
+    assert code == 0 and "read earlier" not in out and spawned == []
+
+
+def test_disable_says_what_stays_though_the_index_cant_be_read_now(moment_past, capsys):
+    index_with(first_read=1)
+    with lock_held():
+        code, out, _ = memory(capsys, "old-sessions", "disable")
+    assert code == 0 and "What was read earlier stays." in out
+    assert switch() == (False, config.FILE)
+
+
+@pytest.mark.parametrize("verb, value", [("enable", True), ("disable", False)])
+def test_the_commands_before_setup_set_the_switch_and_name_no_date(verb, value, spawned,
+                                                                   capsys):
+    code, out, _ = memory(capsys, "old-sessions", verb)
+    assert code == 0 and switch() == (value, config.FILE)
+    assert "Memory isn't set up yet" in out and setup.SETUP_LINE in out
+    assert not re.search(r"\d", out)
+    assert spawned == [] and moment() is None
+    assert by_setup() is not None and switch() == (value, config.FILE)
+
+
+@pytest.mark.parametrize("verb, value", [("enable", True), ("disable", False)])
+def test_the_commands_on_an_imported_index_start_nothing(verb, value, spawned, capsys):
+    config.set_value("memory", importer.FROM_KEY, "/exports/a", by="test")
+    code, out, _ = memory(capsys, "old-sessions", verb)
+    assert code == 0 and switch() == (value, config.FILE)
+    assert "came from the export in" in out and setup.UNSET_IMPORT_LINE in out
+    assert ("Old sessions are on" in out) is value
+    assert ("from before memory was set up here are left out" in out) is not value
+    assert spawned == [] and moment() is None
+
+
+@pytest.mark.parametrize("verb, value", [("enable", True), ("disable", False)])
+def test_the_commands_where_the_moment_cant_be_settled_now_say_so(verb, value, spawned,
+                                                                  capsys):
+    setup_ran()
+    index_with(first_read=1)
+    with lock_held():
+        code, out, err = memory(capsys, "old-sessions", verb)
+    assert code == (1 if value else 0) and switch() == (value, config.FILE)
+    assert "can't tell when it was set up here" in out + err
+    assert spawned == [] and moment() is None
+
+
+def test_enable_whose_read_doesnt_start_says_how_to_start_it(moment_past, monkeypatch,
+                                                             capsys):
+    def refused(args):
+        raise OSError("no room for a process")
+
+    monkeypatch.setattr(start, "spawn", refused)
+    code, _, err = memory(capsys, "old-sessions", "enable")
+    assert code == 1 and "no room for a process" in err and "moxi memory ingest" in err
+    assert switch() == (True, config.FILE)
+
+
+ASKS = [["ingest"], ["ingest", "--all"], ["reindex"], ["reindex", "--relabel"]]
+
+
+@pytest.mark.parametrize("argv", ASKS, ids=" ".join)
+def test_asking_for_a_read_with_the_switch_off_says_what_is_left_out(argv, moment_past,
+                                                                     spawned, capsys):
+    index_with(first_read=1)
+    said = f"reads only sessions from {clock.show(moment_past)} on"
+    _, out, _ = memory(capsys, *argv)
+    assert said not in out and "Old sessions" not in out
+    turn_switch(on=False)
+    code, out, _ = memory(capsys, *argv)
+    assert code == 0 and len(spawned) == 2
+    assert said in out and old_sessions.ENABLE_LINE in out
+    assert "every source from its start" not in out
+    stays = f"What memory holds from before {clock.show(moment_past)} stays."
+    assert (stays in out) is (argv[0] == "reindex")
+    assert ("A newer session whose file is gone leaves." in out) is (argv[0] == "reindex")
+    assert "drops each session whose transcript is gone" not in out
+
+
+def test_a_rebuild_after_a_redact_change_with_the_switch_off_says_it_drops_none(
+        moment_past, spawned, capsys):
+    index_with(first_read=1, **{index.REDACT_VERSION_KEY: 1})
+    turn_switch(on=False)
+    code, out, _ = memory(capsys, "reindex")
+    assert code == 0 and "stays.\n" in out and "It drops no session" in out
+    assert "A newer session whose file is gone leaves" not in out
+    assert "reads every transcript" not in out
+    assert "drops today: each newer session" in out
+
+
+@pytest.mark.parametrize("argv", ASKS, ids=" ".join)
+def test_asking_for_a_read_before_setup_starts_nothing(argv, spawned, capsys):
+    code, out, err = memory(capsys, *argv)
+    assert code == 1 and out == "" and spawned == []
+    assert "Memory isn't set up yet" in err and setup.SETUP_LINE in err
+
+
+@pytest.mark.parametrize("argv", ASKS, ids=" ".join)
+def test_asking_for_a_read_after_an_update_settles_first(argv, spawned, capsys):
+    """An update that turns the switch off does so before the command says what it reads."""
+    setup_ran()
+    code, out, _ = memory(capsys, *argv)
+    assert code == 0 and len(spawned) == 1 and switch() == (False, config.FILE)
+    assert "Old sessions are off" in out and clock.show(moment()) in out
+
+
+@pytest.mark.parametrize("argv", ASKS, ids=" ".join)
+def test_asking_for_a_read_of_an_imported_index_names_the_switch_only_when_off(
+        argv, moment_past, spawned, capsys):
+    config.set_value("memory", importer.FROM_KEY, "/exports/a", by="test")
+    code, out, _ = memory(capsys, *argv)
+    assert code == 1 and "Old sessions" not in out
+    turn_switch(on=False)
+    code, out, _ = memory(capsys, *argv)
+    assert code == 1 and spawned == []
+    assert clock.show(moment_past) in out and old_sessions.ENABLE_LINE in out
+
+
+def test_an_index_with_the_mark_shows_no_read_begun(moment_past):
+    index_with(first_read=1, listed__claude=3)
+    assert old_sessions.has_begun()
+    index_with(**{old_sessions.LEFT_OUT_KEY: moment_past})
+    assert not old_sessions.has_begun()
+
+
+def test_a_rebuild_keeps_the_sessions_of_a_root_config_no_longer_names(moment_past,
+                                                                         monkeypatch):
+    """What `roots.lines` says of such a folder while old sessions are off."""
+    chat = Chat("claude", moment_past - 9000).say("oldword")
+    run()
+    turn_switch(on=False)
+    assert Path(api.root("claude")).exists() and chat.sid in table_sessions()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(Path(api.root("claude")).parent / "other"))
+    run("rebuild")
+    assert held_words("oldword") == {"oldword"} and chat.sid in table_sessions()

@@ -34,6 +34,10 @@ moxi memory status
 moxi doctor memory
 ```
 
+At a terminal, `moxi install memory` asks whether to read the sessions you already have;
+after a no, or with `moxi memory old-sessions disable`, memory reads only sessions from its
+setup on (Old sessions, below).
+
 ## Commands
 
 | Command | Does |
@@ -43,6 +47,8 @@ moxi doctor memory
 | `moxi memory weigh [TEXT] [--project P] [--session ID] [--scratch] [--forks] [--subagents] [--json]` | print the short memory note for a prompt (below) |
 | `moxi memory ingest [--all]` | ask for a catch-up walk in the background, or with `--all` a read of every transcript from its start, and return at once |
 | `moxi memory reindex [--relabel]` | ask for a rebuild of the index in the background, and return at once (below) |
+| `moxi memory old-sessions enable` | read sessions from before memory was set up too, starting in the background now (below) |
+| `moxi memory old-sessions disable` | leave sessions from before memory was set up out from now on; what was read stays (below) |
 | `moxi memory status [--json]` | print the index's state (below) |
 | `moxi memory export [--root DIR] [--to DIR] [--no-push]` | write one project's past sessions, redacted again, to its export folder, and commit and push it (below) |
 | `moxi memory import DIR` | build the index from a project's export instead of from transcripts (below) |
@@ -54,10 +60,12 @@ moxi doctor memory
 | `moxi memory snapshot remove NAME [--force]` | remove a memory snapshot's folder with its runs (below) |
 
 Exit codes: 0 a search that ran, with or without a hit, a list that was read, an ingest or
-rebuild asked for, a status with an index, and an export or import done; 1 no index, or
+rebuild asked for, a status with an index, old sessions turned on or off, and an export or
+import done; 1 no index, or
 one that can't be read, no session table to list from, or one that can't be read, an agent
 name that didn't come in time, an export or import refused, an export whose commit or push
-failed, and an ingest or reindex while the index came from an export; 2 bad arguments, a
+failed, an ingest or reindex while the index came from an export or before memory was set
+up, and old sessions turned on whose read couldn't be started; 2 bad arguments, a
 setting memory can't use, or a list asked for with no option where comms gives no name and
 the folder is in no project; 3 a snapshot cut refused.
 
@@ -249,14 +257,17 @@ given time and runs when it ends, or that it runs now or, if an ingest holds mem
 writer lock, as soon as that ingest ends; and `watch it with: moxi memory status`, which
 shows a request still waiting.
 
+With old sessions off (below), both first say from when on sessions are read. Before memory
+was set up they start nothing, and name the command that sets it up.
+
 `moxi memory reindex` builds a new index from every transcript in every folder that
 answers. Before it asks it says that a rebuild drops a session only when its transcript is
 gone from every folder of its harness and every one of those folders answered the
 rebuild, and that those sessions stay searchable until the rebuild ends. It names each
 folder that didn't answer the last run, and why, whose harness's sessions will be kept if
 it still doesn't answer; each folder walked before that sessions' config no longer
-names, whose sessions will leave unless another folder holds them (a misspelt archive key
-shows here); and each folder the last rebuild didn't read, with the advice to run
+names, whose sessions will leave unless another folder holds them or old sessions are off
+(a misspelt archive key shows here); and each folder the last rebuild didn't read, with the advice to run
 `reindex` again once it answers. Searches keep reading the old index while it runs. When
 it ends it switches to the new index, removes the dropped sessions from the session table,
 records how many it dropped and how many it kept, and starts one catch-up walk for what
@@ -301,6 +312,48 @@ source it can't read to its end, keeps those rows redacted again and trimmed at 
 stored cuts, that a row of a source it reads to its end which the source no longer gives
 still leaves (unless its session has a source it can't read), and that a later
 `reindex` drops what a rebuild drops. The version rebuild is described under Redaction.
+
+### Old sessions
+
+Old sessions are those from before memory was set up on this machine. memory reads them
+unless you turn them off; new sessions are read either way.
+
+```sh
+moxi memory old-sessions disable
+moxi memory old-sessions enable
+```
+
+**The date.** memory records when its setup first ran and never moves that date: a rebuild,
+an update and a deleted index keep it. On a machine where memory was in use before it
+recorded the date, it is the day of the update that brought it.
+
+**`disable`** leaves out every line written before that date, whatever starts a read: an
+ended session, the timer, `ingest --all`, `reindex`. A session that crosses the date is
+read from it on. A read of old sessions that is running stops by itself, as a rule within
+seconds; a rebuild that is running is dropped, and the index in use stays. What was read
+earlier stays and can still be searched, and `disable` says how many sessions that is.
+
+**`enable`** starts a walk in the background that reads everything left out. Setting
+`ingest.old_sessions` with `moxi config set` turns the same switch, but starts nothing: the
+next walk reads them.
+
+**An update** never starts a read of old sessions that you hadn't started. Where none had
+begun, it turns them off and setup says so; where one had begun, they stay on.
+
+**What counts as old.** A line goes by its own time, and a line with no time by the start
+of its session. A copy is as old as what it was copied from, so while old sessions are off:
+
+- New turns in a Codex fork of an old thread are missing, since the fork's file holds copies
+  of the old lines that can't be told from its own. So are those of a fork whose first
+  thread can't be found, or can't be read.
+- A tool call that an OpenCode fork copied counts as old when the message it stands in is.
+
+`enable` reads all of these.
+
+**A rebuild with old sessions off** reads the sessions from the date on and keeps what the
+index holds from before it, whether or not the transcript is still there. A newer session
+whose transcript is gone leaves, as in any rebuild. An import brings the sessions its export
+holds, old ones too.
 
 ### Status
 
@@ -419,10 +472,11 @@ lock as a rebuild does. It refuses an export whose format it doesn't read, or wh
 were stored or redacted under a newer secrets `redact`; a line it can't read stops it and
 leaves the index as it was. It sets `import.from` to the folder, and while that is set
 memory reads no transcripts there: the ingest child does nothing whatever starts it, and
-`moxi memory ingest` and `reindex` say why and exit 1. Search, the start lists, status and
+`moxi memory ingest` and `reindex` say why and exit 1; `moxi memory old-sessions enable` and
+`disable` set the switch and start nothing. Search, the start lists, status and
 the doctor work on the imported index as on any. `moxi config unset memory import.from`
 turns ingest back on; `moxi memory reindex` then builds the index from the machine's own
-transcripts.
+transcripts, those from before memory was set up only with old sessions on.
 
 Export, import, ingest, search and the doctor run on Linux, macOS and Windows.
 
@@ -895,7 +949,11 @@ runs that work doesn't run it again; a killed rebuild shows in the doctor's `ind
   cloud session: memory's entry point in sessions' `moxi.sessions.stored` group starts a
   catch-up walk, which reads sessions' own stores as it reads every root and marks their
   rows `uploaded` or `cloud`.
-- `moxi memory ingest`, `moxi memory reindex`, and setup's offer of the first full read.
+- `moxi memory ingest`, `moxi memory reindex`, `moxi memory old-sessions enable`, and
+  setup's offer of the first full read.
+
+Before memory's setup has run, none of these reads anything. With old sessions off, each
+leaves out what was written before that setup (Old sessions, above).
 
 Cloud sessions whose transcripts sessions pulls (`moxi sessions cloud`) are indexed with
 the rest, redacted the same way, from sessions' store of copies. A copy's lines carry the
@@ -1112,7 +1170,8 @@ call's input (`{\"key\": \"...\"}`) is redacted, the backslashes left in place.
 **Rows stored under an older `redact`.** Rows already in the index were redacted by the
 `redact` installed when they were stored. The rebuild a typed `moxi memory reindex` runs
 over an index whose `redact` version is below the installed secrets' redacts every row
-again. It reads every source from its start, as any rebuild does, so a source it reads to
+again. It reads every source from its start, as any rebuild does (with old sessions off,
+only what is from memory's setup on; the rest it keeps, redacted again), so a source it reads to
 its end gives its rows afresh. Then, source by source, it keeps everything of each source
 it didn't read to its end: a deleted transcript or subagent file, a file in a folder that
 didn't answer, a compressed rollout, a harness `harnesses` leaves out, subagents' files
@@ -1151,9 +1210,9 @@ that response's outputs gives a tail.
 `/` or `+`, such as an AWS secret access key, but about 2 in 100 random 40-character
 base64 runs pass it by chance (secrets' README gives the rule). Rows stored before
 secrets had that rule keep such a run as it was until the next `moxi memory reindex`,
-which reads every transcript again from its start; a session the rebuild keeps without
-reading it (one in a folder that didn't answer, or a compressed Codex rollout) keeps its
-rows as they were stored. Your own names and personal data are not redacted by default;
+which reads every transcript again from its start. What the rebuild keeps without reading
+it (a session in a folder that didn't answer, a compressed Codex rollout, or, with old
+sessions off, an old session) has its stored text redacted again. Your own names and personal data are not redacted by default;
 the `private-names` and `personal-data` sets are a `redact.sets` change away.
 
 `moxi sessions read`, which opens a session, reads the transcript itself, not the index,
@@ -1170,6 +1229,9 @@ transcripts, and a session leaves it at the first rebuild that finds its transcr
 folder of its harness while every one of them answers: until you run `moxi memory
 reindex`, a deleted session's rows stay searchable, though `moxi sessions read` can no
 longer open it.
+
+- **With old sessions off, a rebuild drops no old session.** Everything the index holds from
+  before memory was set up stays, its transcript gone or not (Old sessions, above).
 
 - **A folder that doesn't answer keeps its harness's sessions.** While one folder of a
   harness is offline, or keeps an error such as a file memory may not read, no rebuild
@@ -1319,8 +1381,8 @@ day old.
 ## Setup
 
 `moxi install memory` brings turns, sessions and secrets, which memory requires, runs
-memory's setup and asks about its timer, then offers the comms and launcher extras. At a terminal setup asks two
-questions, each answered no unless you type yes; with nobody at the keyboard it asks
+memory's setup and asks about its timer, then offers the comms and launcher extras. At a terminal setup asks at most
+two questions, each answered no unless you type yes; with nobody at the keyboard it asks
 nothing, changes nothing, and prints the command for each. Run `moxi install memory` again
 to see it again. In order, it:
 
@@ -1341,9 +1403,16 @@ to see it again. In order, it:
    memory is already off it says nothing. Skipped when `harnesses` leaves out `claude`,
    and on a machine with no Claude Code, where neither its settings file nor its folder
    exists.
-4. **Offers the first full read**, every transcript from its start, in the background,
-   asked for as `moxi memory ingest --all` asks, with `moxi memory status` to watch it;
-   or prints `moxi memory ingest --all`.
+4. **Records when memory was set up here**, the first time only. Where that can't be
+   recorded it says why, reads nothing and exits 1.
+5. **Offers the first full read**, every transcript from its start, in the background,
+   asked for as `moxi memory ingest --all` asks, with `moxi memory status` to watch it.
+   A no turns old sessions off, which it says before it asks: memory then reads only
+   sessions from its setup on, until `moxi memory old-sessions enable`. With nobody at the
+   keyboard it prints `moxi memory ingest --all` and turns nothing off, so old sessions are
+   read at the next walk. It asks nothing, and says why, when old sessions are off
+   already, when a read of them has begun, when your config has them on (it prints the line
+   that starts the read), and while the index comes from an export.
 
 Right after setup, `moxi install` asks whether to turn the `ingest` timer on, default no
 (sessions that run no turns hooks, such as Claude Desktop's Cowork sessions, are searched
@@ -1369,6 +1438,7 @@ effect at the next read.
 | `export.dirs` | `{}` | each project's root folder, mapped to its export folder, a clone of a private repo; both absolute or starting with `~` |
 | `export.sets` | `["credentials", "broad", "private-names"]` | the secrets sets an export redacts every text and name with again; at least one |
 | `import.from` | none | the export folder `moxi memory import` built the index from; set by the import, and while it is set memory reads no transcripts |
+| `ingest.old_sessions` | `true` | read sessions from before memory was set up on this machine too; `moxi memory old-sessions enable` and `disable` set it, and setup and an update can turn it off (Old sessions, above) |
 | `weigh.glue` | none | a UTF-8 file of glue words, one per line, used in place of the packaged English list |
 | `prompt_note.enabled` | `false` | add the prompt note in place of the reminder for every session |
 | `prompt_note.identities` | `[]` | comms identities whose sessions get the prompt note while the global switch is off |

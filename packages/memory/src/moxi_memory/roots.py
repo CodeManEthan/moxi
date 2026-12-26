@@ -192,7 +192,7 @@ def lines(records) -> list[str]:
             if not rec.in_config:
                 out.append(f"{where}: walked before, and sessions' config no longer "
                              "names it; its sessions leave at the next rebuild unless "
-                             "another folder holds them")
+                             "another folder holds them or old sessions are off")
                 continue
             if rec.run_at is None:
                 out.append(f"{where}: no walk has listed it yet")

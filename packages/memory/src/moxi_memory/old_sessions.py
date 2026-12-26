@@ -2,18 +2,20 @@
 which they are.
 
 **The switch** is config `ingest.old_sessions` (`KEY`), on by default and read at each use.
+`moxi memory old-sessions enable` and `disable` set it, and so does setup on a no.
 
 **The moment** is when memory was set up on this machine. It is kept in the state store
 (`state.first_setup`), written once and never moved, so a rebuild, a deleted index and an
 update keep it. On a machine where memory was in use before it kept the moment, it is the
 time of the first setup or ingest child since.
 
-**`settle()`** is the one place that writes the moment. Setup calls it, and so does every
-ingest child before it records or reads anything. In one write transaction on the state
-store it returns the moment if there is one, and otherwise:
+**`settle()`** is the one place that writes the moment. Setup calls it, and so do every
+ingest child before it records or reads anything and the commands that ask for a read or
+turn the switch, so what they print is what the child will do. In one write transaction
+on the state store it returns the moment if there is one, and otherwise:
 
-- With no sign of an earlier memory, setup writes the moment. A child writes nothing and
-  gets None: setup hasn't run yet, so it reads nothing.
+- With no sign of an earlier memory, setup writes the moment. Any other caller writes
+  nothing and gets None: setup hasn't run yet, so it reads nothing.
 - With a sign, and the switch set in the person's config, the moment is written and the
   switch stays as it is.
 - With a sign, and a read of old sessions that had begun, the moment is written and the
@@ -26,7 +28,8 @@ store held a session when it gained the moment's table, or there is an index tha
 import built. A read had begun when the index in use was ever listed for one (`listed.*`)
 or read whole (`first_read`), or when a request or a rebuild is waiting, running or was
 cut off. An import writes `first_read` itself, so on an imported index only a listing
-counts. A damaged index file, or one that holds no index, shows no read.
+counts. A damaged index file, one that holds no index, and one with the mark (below)
+show no read.
 
 An index that can't be read just now (its lock stayed held, SQLite is busy) or that a newer
 memory wrote says nothing of a read, so nothing is settled from it. Nor is anything when the
@@ -59,8 +62,11 @@ from . import index, settings, state
 KEY = "ingest.old_sessions"
 #: The `meta` key of a generation from which a child left old lines out: the moment.
 LEFT_OUT_KEY = "left_out_before"
-#: Who the config's history names when `settle` turns the switch off.
+#: Who the config's history names when setup, or `settle` for it, turns the switch off.
 BY = "moxi memory setup"
+#: The commands that turn the switch.
+ENABLE_LINE = "moxi memory old-sessions enable"
+DISABLE_LINE = "moxi memory old-sessions disable"
 
 
 class _Index(NamedTuple):
@@ -92,8 +98,8 @@ def watch(env: Mapping[str, str] | None = None) -> Callable[[], bool]:
 
 def settle(env: Mapping[str, str] | None = None, *, from_setup: bool = False) -> float | None:
     """The moment (seconds since the epoch), settled now if it wasn't (the module's
-    text). None only for a child (`from_setup` false) on a machine where memory was never
-    set up. Raises, with no moment written, `moxi.config.ConfigError` or `OSError` when the
+    text). None only for a caller other than setup (`from_setup` false) on a machine where
+    memory was never set up. Raises, with no moment written, `moxi.config.ConfigError` or `OSError` when the
     config can't be read or the switch can't be written, and `index.IndexUnreadable` or
     `sqlite3.Error` when the index or the state store can't be read now."""
     from moxi import config, modules, store
@@ -117,6 +123,59 @@ def settle(env: Mapping[str, str] | None = None, *, from_setup: bool = False) ->
             return moment
     finally:
         sc.close()
+
+
+def settle_errors() -> tuple[type[Exception], ...]:
+    """What `settle` raises when it can't settle the moment now."""
+    import sqlite3
+
+    from moxi.config import ConfigError
+    from moxi.store import StoreError
+
+    return (ConfigError, OSError, StoreError, sqlite3.Error, state.Late,
+            index.IndexUnreadable)
+
+
+def read_moment(env: Mapping[str, str] | None = None) -> float | None:
+    """The moment as it stands: None where it isn't settled, or there is no state store.
+    Settles nothing."""
+    from moxi.store import StoreError
+
+    try:
+        sc = state.connect(env, create=False)
+    except StoreError:
+        return None
+    try:
+        return state.read_first_setup(sc).moment
+    finally:
+        sc.close()
+
+
+def has_begun(env: Mapping[str, str] | None = None) -> bool:
+    """Whether a read of old sessions had begun here (the module's text). Raises as
+    `settle` does when the index or the state store can't be read now."""
+    sc = state.connect(env)
+    try:
+        return _seen_in_index(env).had_begun or _asked(sc)
+    finally:
+        sc.close()
+
+
+def count_kept(moment: float, env: Mapping[str, str] | None = None) -> int:
+    """How many sessions the index in use holds a line of from before `moment`: 0 with no
+    index. Raises `index.IndexUnreadable` when it can't be read now."""
+    try:
+        reader = index.open_read(env)
+    except index.IndexMissing:
+        return 0
+    with reader:
+        return reader.conn.execute(
+            "SELECT count(*) FROM (SELECT harness, session_id FROM rows UNION "
+            "SELECT harness, session_id FROM tails) AS held WHERE EXISTS ("
+            "SELECT 1 FROM rows WHERE harness = held.harness "
+            "AND session_id = held.session_id AND +time < ?) OR EXISTS ("
+            "SELECT 1 FROM tails WHERE harness = held.harness "
+            "AND session_id = held.session_id AND +time < ?)", (moment, moment)).fetchone()[0]
 
 
 def mark(conn, moment: float) -> None:
@@ -172,6 +231,8 @@ def _seen_in_index(env) -> _Index:
                 "SELECT 1 FROM meta WHERE key GLOB 'listed.*' LIMIT 1").fetchone() is not None
             if index.meta_get(reader.conn, IMPORTED_KEY) is not None:
                 return _Index(is_sign=was_listed, had_begun=was_listed)
+            if is_marked(reader.conn):
+                return _Index(is_sign=True, had_begun=False)
             return _Index(is_sign=True, had_begun=was_listed or index.meta_get(
                 reader.conn, "first_read") == "1")
     except sqlite3.DatabaseError as exc:
@@ -221,5 +282,6 @@ def _asked(sc) -> bool:
             or state.read_unfinished(sc) is not None)
 
 
-__all__ = ["BY", "KEY", "LEFT_OUT_KEY", "is_marked", "is_on", "mark", "settle",
-           "take_in_again", "watch"]
+__all__ = ["BY", "DISABLE_LINE", "ENABLE_LINE", "KEY", "LEFT_OUT_KEY", "count_kept",
+           "has_begun", "is_marked", "is_on", "mark", "read_moment", "settle",
+           "settle_errors", "take_in_again", "watch"]

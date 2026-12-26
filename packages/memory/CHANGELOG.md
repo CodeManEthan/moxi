@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- Old sessions, those from before memory was set up on the machine, have a switch.
+  `moxi memory old-sessions disable` leaves them out from then on, whatever starts a read;
+  new sessions are still read. A read of old sessions that is running stops, as a rule
+  within seconds, and what was read stays searchable, through a rebuild too.
+  `moxi memory old-sessions enable` reads everything left out, in the background. The
+  switch is config `ingest.old_sessions`, on by default. While it is off, new turns in a
+  Codex fork of an old thread are missing, as are those of a fork whose first thread can't
+  be found.
+- An update starts no read of old sessions that you hadn't started: where none had begun,
+  it turns `ingest.old_sessions` off, and setup says so and names the command that turns it
+  on. Where one had begun it stays on.
+- Setup's question about the first full read says what a no does: it turns old sessions
+  off. Setup asks it only while old sessions are on, none have been read yet and your
+  config doesn't set the switch, so an update no longer asks again.
+- `moxi memory ingest` and `reindex` say from when on sessions are read while old sessions
+  are off. Before memory's setup has run nothing is read, and both say so and exit 1.
+- A transcript of more than 8 MiB whose read was cut off is read on at the next walk. It
+  counted as read to its end until it grew.
+
 - `moxi memory export` reads a relative local remote address, one with a leading dot or a
   bare name such as `proj-remote.git`, from the folder git reads it from, the top of its
   work tree, on the project's side and the export folder's, so a relative `origin` of the

@@ -276,7 +276,7 @@ LIVE_FIX = ("a live root answers again once a session lands there; to stop readi
             "harness, take it out of memory's `harnesses`")
 #: The fix for an archive folder that lists nothing, though seen holding something.
 EMPTIED_FIX = ("an archive folder emptied on purpose: take it off sessions' config, and its "
-               "sessions leave at the next `moxi memory reindex`")
+               "sessions leave at the next `moxi memory reindex`, unless old sessions are off")
 #: The fix for a folder walked before that sessions' config no longer names.
 REMOVED_FIX = "put it back in sessions' config, or let them go"
 
