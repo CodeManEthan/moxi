@@ -1695,14 +1695,22 @@ def test_the_announcement_names_the_page_server_and_the_ui_link():
 def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_no_panel():
     from moxi_launcher import module
 
-    assert set(module.COMPONENTS) == {"agents", "prompt", "running", "launch-names", "launches",
-                                      "queue", "queue-row", "sessions", "state",
-                                      "project-facts", "tools"}
     # No panel: the launcher's work is on Home, so nothing of it sits in the band.
-    assert {name: decl["place"] for name, decl in module.COMPONENTS.items()} == {
-        "agents": "block", "prompt": "block", "running": "block", "launch-names": "block",
-        "launches": "block", "queue": "block", "queue-row": "block", "sessions": "block", "state": "inline",
-        "project-facts": "inline", "tools": "block"}
+    places = {
+        "agents": "block",
+        "launch-names": "block",
+        "launches": "block",
+        "project-facts": "inline",
+        "prompt": "block",
+        "queue": "block",
+        "queue-row": "block",
+        "running": "block",
+        "session-titles": "block",
+        "sessions": "block",
+        "state": "inline",
+        "tools": "block",
+    }
+    assert {name: decl["place"] for name, decl in module.COMPONENTS.items()} == places
     facts = module.COMPONENTS["project-facts"]
     assert facts["script"] == "project-facts.js" and "home" not in facts
     assert {name: attr["type"] for name, attr in facts["attributes"].items()} == {
@@ -1716,14 +1724,24 @@ def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_
     assert running["attributes"]["open"]["type"] == "bool"
     # The phone's Sessions row alone has `open`.
     assert set(running["attributes"]) == {"open"}
-    # It, the Agents section and the tool boxes take Home's facts; `launch-names` gives some.
+    # Running, Agents and the tool boxes take Home's facts. The two name components give facts.
     assert {name for name, decl in module.COMPONENTS.items() if "about" in decl} == {
-        "agents", "launch-names", "running", "tools"}
+        "agents",
+        "launch-names",
+        "running",
+        "session-titles",
+        "tools",
+    }
     names = module.COMPONENTS["launch-names"]
     assert (names["home"], names["home_as"], names["about"]) == (True, "facts", "session")
     assert "attributes" not in names
     # sessions gives the name typed in the harness at `order` 30, and the lower order wins.
     assert names["order"] > 30
+    titles = module.COMPONENTS["session-titles"]
+    assert (titles["home"], titles["home_as"], titles["about"], titles["order"]) == (
+        True, "facts", "session", 25)
+    assert titles["script"] == names["script"] == "launch-names.js"
+    assert "attributes" not in titles
     assert running["about"] == "session"
     # The tool boxes turn Home's desk layout on, and take facts of sessions and of harnesses.
     assert module.COMPONENTS["tools"] == {
@@ -1755,10 +1773,7 @@ def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_
         assert decl["contract"] == 1
         assert decl["title"].strip() and "\n" not in decl["doc"]
     found = modules.load("launcher")
-    assert found.ok and set(found.components) == {"agents", "prompt", "running",
-                                                  "launch-names", "launches", "queue",
-                                                  "queue-row", "sessions", "state",
-                                                  "project-facts", "tools"}
+    assert found.ok and set(found.components) == set(places)
 
 
 def test_each_components_script_is_a_built_asset_that_defines_its_element():
@@ -1777,7 +1792,7 @@ def test_each_components_script_is_a_built_asset_that_defines_its_element():
         assert re.search(r"\bimport\s*\(", text) is None
         assert f'"moxi-launcher-{name}"' in text and "customElements.get(" in text
         # Its own Lit, with Lit's licence kept at the end, in each that draws.
-        if name not in ("launch-names", "project-facts"):
+        if decl["script"] not in ("launch-names.js", "project-facts.js"):
             assert "lit-html" in text and "SPDX-License-Identifier: BSD-3-Clause" in text
 
 
