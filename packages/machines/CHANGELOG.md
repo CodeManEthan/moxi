@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Answer turns' start count: `moxi_machines.start:preview`, in the group
+  `moxi.turns.start_previews`, gives the start line the session's start would get, with a
+  note counting the record's machines, and changes nothing. It needs a turns of interface
+  16 and gives nothing without one.
+
 ## 0.1.1 (2026-12-24)
 
 - On Linux and macOS a session from `ssh_argv` starts ssh with SIGHUP ignored, so a

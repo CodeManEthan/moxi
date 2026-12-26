@@ -14,6 +14,13 @@ record's order, at most `MOST_LISTED`.
 
 With no machine recorded there is no line (None), so a user with none pays nothing. A
 record that can't be read is said in one line.
+
+`preview(request)` answers turns' start count (the group `moxi.turns.start_previews`)
+with the line `answer` would give for the same environment, as one `StartPart`, and a
+note that counts the record's machines. It reads the record once and nothing else: it
+writes nothing, starts no program, logs nothing and asks no machine whether it answers.
+It takes `StartPart` from turns, loaded at the call through `moxi.modules` at interface
+`TURNS_INTERFACE`, and gives None where that turns isn't there.
 """
 
 from __future__ import annotations
@@ -30,6 +37,12 @@ WAIT = ("Record a check as waiting for a machine only when that machine doesn't 
         "(moxi machines check NAME), and say so in the wait.")
 NO_TEST = ("None is a test machine reached from here (role test), so run nothing there "
            "unless the user asks.")
+#: The interface of turns that carries `StartPart`, which `preview` answers in.
+TURNS_INTERFACE = 16
+#: The preview's note for a record that can't be read.
+UNREADABLE_NOTE = "your machines record can't be read"
+#: What the agent misses without the line, as the preview says it.
+IF_OFF = "it won't know your machines, or where to run a check for another system"
 #: Each system's name in the line, in the order the check sentence names them.
 SYSTEMS = {"linux": "Linux", "macos": "macOS", "windows": "Windows"}
 _PLATFORMS = {"Linux": "linux", "Darwin": "macos", "Windows": "windows"}
@@ -110,22 +123,52 @@ def text(machines, here: str | None = None) -> str | None:
     return "\n".join(lines)
 
 
-def start_line(env: Mapping[str, str] | None = None) -> str | None:
-    """The start line for the record in `env`'s config root (this process's when None)."""
+def _read(env: Mapping[str, str] | None) -> tuple[int | None, str | None]:
+    """One read of the record in `env`'s config root (this process's when None): how many
+    machines it holds, None when it can't be read, and the start line."""
     from . import record, settings
 
     try:
         machines = settings.read(env)
     except record.RecordError as exc:
-        return (f"Your machines record can't be read ({exc.problem}); moxi config "
-                "machines check names the fix.")
-    return text(machines)
+        return None, (f"Your machines record can't be read ({exc.problem}); moxi config "
+                      "machines check names the fix.")
+    return len(machines), text(machines)
+
+
+def _session_env(env: Mapping[str, str] | None) -> Mapping[str, str] | None:
+    """The environment a session's record is read in: `env`, or this process's (None)
+    where it is missing or empty."""
+    return env or None
+
+
+def start_line(env: Mapping[str, str] | None = None) -> str | None:
+    """The start line for the record in `env`'s config root (this process's when None)."""
+    return _read(env)[1]
 
 
 def answer(event) -> str | None:
     """turns' `start` row: the start line, read in the session's environment."""
-    return start_line(getattr(event, "env", None) or None)
+    return start_line(_session_env(getattr(event, "env", None)))
+
+
+def preview(request) -> list | None:
+    """turns' start preview: the line `answer` gives for `request.env`, as one
+    `StartPart`, or None for no line or no turns at `TURNS_INTERFACE`. Reads the record
+    and changes nothing."""
+    from moxi import modules
+
+    turns = modules.load("turns", interface=TURNS_INTERFACE)
+    if not turns.ok:
+        return None
+    count, line = _read(_session_env(request.env))
+    if line is None:
+        return None
+    note = (UNREADABLE_NOTE if count is None
+            else f"your {count} machine{'' if count == 1 else 's'}")
+    return [turns.api.StartPart(kind="text", text=line, note=note, if_off=IF_OFF)]
 
 
 __all__ = ["MOST_LISTED", "OPENING", "USER_REQUIRED", "WAIT", "NO_TEST", "SYSTEMS",
-           "here_system", "check_sentence", "machine_line", "text", "start_line", "answer"]
+           "TURNS_INTERFACE", "UNREADABLE_NOTE", "IF_OFF", "here_system", "check_sentence",
+           "machine_line", "text", "start_line", "answer", "preview"]
