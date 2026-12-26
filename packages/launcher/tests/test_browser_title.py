@@ -207,7 +207,17 @@ def test_rename_shows_the_refusal_for_a_control_or_line_separator(ui_shell, ui_c
     line = _line(page, "claude", claude)
     expect(line.locator(".n a")).to_have_text("Kept title")
     for title in ("a\x07b", "a\u2028b"):
-        _rename(page, "claude", claude, title)
+        line.hover()
+        line.get_by_role("button", name="Rename Kept title").click()
+        field = line.get_by_role("textbox", name="Title for Kept title")
+        expect(field).to_be_focused()
+        # Set in the page: Playwright's `fill` drops a control character in Firefox, so
+        # the page would never see it.
+        field.evaluate("(field, title) => { field.value = title; "
+                       "field.dispatchEvent(new Event('input')); }", title)
+        assert field.input_value() == title
+        field.press("Enter")
+        expect(field).to_have_count(0)
         expect(line.get_by_role("alert")).to_have_text(
             "Use one line of text without control characters.")
         expect(line.locator(".n a")).to_have_text("Kept title")
