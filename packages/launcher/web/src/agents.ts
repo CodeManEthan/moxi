@@ -8,7 +8,9 @@
 // tiles wait for the pins, at most `PINS_WAIT_MS` after the row's own read; after that a
 // change of the pins moves the tiles at once, and the focus stays where it was. A pinned
 // name the answer left out while `more` is above 0 makes one more read with a `limit` that
-// takes in the rest, kept for later reads, once for each set of pins. A tile has no pin.
+// takes in the rest, as far as the server's most, kept for later reads unless the server
+// refuses it, once for each set of pins and one at a time; an answer to a read sent before
+// the one shown is dropped. A tile has no pin.
 // A tile shows its tool's mark, the name, where it works, its state and Open (a running
 // agent, to its newest launch on Home's Launches list) or Start. Start opens Home's box on the name: a seat's name opens the seat
 // with its preset, any other name fills the box's comms name. An agent whose folder is gone
@@ -216,10 +218,17 @@ export class LauncherAgents extends LitElement {
   /** How long New agent waits for each of its two reads, in ms. */
   readLimitMs = READ_LIMIT_MS;
   #limit = PAGE;
+  /** How many reads of `/api/agents` were sent, and which of them `value` or `failed` is
+   * the answer of: an answer older than that one is dropped. */
+  #sent = 0;
+  #heard = 0;
+  /** The `limit` the read `value` answers was sent with. */
+  #heardLimit = PAGE;
   /** The mark of the pins a wider read was asked for, so it is asked for once. */
   #widened: string | null = null;
-  /** Whether a wider read for a pinned name is out. */
-  #widening = false;
+  /** Which read was the last wider one, and the `limit` it widened from. */
+  #wide = 0;
+  #wideFrom = PAGE;
   #drawLater: ReturnType<typeof setTimeout> | undefined;
   #stopPins: (() => void) | null = null;
   /** Which opening of New agent the reads under way belong to. */
@@ -302,18 +311,30 @@ export class LauncherAgents extends LitElement {
     }, wait);
   }
 
+  /** Whether the last wider read is out, with no answer to it or to a read after it. */
+  get #widening(): boolean {
+    return this.#wide > this.#heard;
+  }
+
   async #read(): Promise<void> {
     this.#last = Date.now();
-    const answer = await api("launcher", `api/agents?limit=${this.#limit}`);
-    if (!this.isConnected) return;
-    this.#widening = false;
+    const sent = ++this.#sent;
+    const limit = this.#limit;
+    const answer = await api("launcher", `api/agents?limit=${limit}`);
+    if (!this.isConnected || sent < this.#heard) return;
+    this.#heard = sent;
     const value = answer.status === 200 ? parseAgents(answer.data) : null;
     if (value === null) {
+      // A wider read the server refused leaves the reads after it the limit it widened from.
+      if (sent === this.#wide && answer.status >= 400 && answer.status < 500 && this.#limit === limit) {
+        this.#limit = this.#wideFrom;
+      }
       this.failed = true;
       return;
     }
     this.failed = false;
     this.value = value;
+    this.#heardLimit = limit;
     this.#widen();
     if (this.#drawLater === undefined && !this.drawn) {
       this.#drawLater = setTimeout(() => {
@@ -324,16 +345,20 @@ export class LauncherAgents extends LitElement {
   }
 
   /** Reads once more with a wider limit when a pinned agent isn't in the answer while names
-   * were left out, at most once for a set of pins; the limit is kept for later reads. */
+   * were left out, at most once for a set of pins; the limit is kept for later reads. One
+   * wider read is out at a time, and it widens only an answer read with today's limit: while
+   * a read with a newer limit is out, its answer decides. */
   #widen(): void {
-    if (this.value === null || this.pinned === null || this.#widening) return;
+    if (this.value === null || this.pinned === null || this.#widening || this.#heardLimit !== this.#limit) return;
     const wider = widerRead(this.value, this.pinned, this.#limit, this.#widened);
     if (wider === null) return;
     this.#widened = wider.pins;
+    this.#wideFrom = this.#limit;
     this.#limit = wider.limit;
-    this.#widening = true;
     this.#last = 0;
     void this.#read();
+    // `#read` counts its read before it waits for the answer.
+    this.#wide = this.#sent;
   }
 
   /** Draws the tiles once both the agents and the pins are heard and no wider read is out. */

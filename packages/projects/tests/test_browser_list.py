@@ -5,7 +5,8 @@ without them), and the folder that doesn't exist, with `Change folder`. The page
 the fixture's `project-facts` in a hidden host with every project and the opened one's
 key, and draws its report; a failed read draws the list without the fixture's parts. Each
 row's pin control, by mouse and by keyboard, neither opens nor closes the row; the earlier
-projects' rows have it, and the rows that are no project and a removed project's line don't.
+projects' rows have it, and the rows that are no project and a removed project's line don't;
+a project whose key is too long for a pin has none and still opens.
 """
 
 from __future__ import annotations
@@ -362,6 +363,11 @@ def shown(control) -> str:
     return control.evaluate("(button) => getComputedStyle(button).opacity")
 
 
+def tab(page) -> None:
+    """Moves the focus on by the key ui's test kit presses for the page's engine and system."""
+    pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").tab(page)
+
+
 def count_toggles(panel) -> None:
     panel.locator("moxi-ui-row").evaluate_all("""rows => {
       window.__toggles = 0;
@@ -403,7 +409,7 @@ def test_a_project_is_pinned_and_unpinned_by_mouse_and_by_keyboard_and_its_row_s
     # unpins, and the focus stays on it.
     row(panel, "lumen-docs").get_by_role("button", name="Open lumen-docs").focus()
     expect(pin_control(orbit, "Unpin", "orbit-cli")).not_to_be_focused()
-    pins_page.keyboard.press("Tab")
+    tab(pins_page)
     expect(pin_control(orbit, "Unpin", "orbit-cli")).to_be_focused()
     pins_page.keyboard.press("Enter")
     expect(pin_control(orbit, "Pin", "orbit-cli")).to_be_focused()
@@ -411,7 +417,7 @@ def test_a_project_is_pinned_and_unpinned_by_mouse_and_by_keyboard_and_its_row_s
     assert kept(small_shell) == []
     harbor = row(panel, "harbor-infra")
     row(panel, "atlas-api").get_by_role("button", name="Open atlas-api").focus()
-    pins_page.keyboard.press("Tab")
+    tab(pins_page)
     expect(pin_control(harbor, "Pin", "harbor-infra")).to_be_focused()
     pins_page.keyboard.press(" ")
     expect(pin_control(harbor, "Unpin", "harbor-infra")).to_be_focused()
@@ -425,6 +431,26 @@ def test_a_project_is_pinned_and_unpinned_by_mouse_and_by_keyboard_and_its_row_s
     expect(pin_control(harbor, "Pin", "harbor-infra")).to_be_focused()
     assert kept(small_shell) == []
     assert toggles(panel) == 0
+
+
+#: A valid project key longer than the 300 characters a pin's key may hold.
+LONG_KEY = "long-" * 60 + "key"
+
+
+def test_a_project_whose_key_is_too_long_to_pin_has_no_control_and_still_opens(small_shell, pins_page):
+    assert len(LONG_KEY) > 300
+    kit.seed(small_shell, kit.SEVEN + (kit.Row(LONG_KEY, "code/long-key", "project", None, (), "notes/code/long-key"),),
+             with_notes=False)
+    panel = open_list(pins_page)
+    count_toggles(panel)
+    item = row(panel, LONG_KEY)
+    item.locator('[data-line="folder"]').hover()
+    expect(item.get_by_role("button", name=re.compile("^(Pin|Unpin) "))).to_have_count(0)
+    expect(pin_control(row(panel, "orbit-cli"), "Pin", "orbit-cli")).to_be_attached()
+    item.get_by_role("button", name=f"Open {LONG_KEY}").click()
+    expect(item).to_have_attribute("open", "")
+    assert toggles(panel) == 1
+    assert kept(small_shell) == []
 
 
 def test_a_removed_projects_line_has_no_control(small_shell, pins_page):

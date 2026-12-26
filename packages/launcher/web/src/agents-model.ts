@@ -158,18 +158,23 @@ export interface WiderRead {
   pins: string;
 }
 
-/** The read to make again when an agent pinned isn't in `value` while names are left out
- * (`more`): `limit` widened to take in every name left out, for the pins' mark. Null when
- * none is missing, none is left out, or a wider read was already asked for these pins
- * (`asked`, the mark a last one gave), so a name nobody has any more is read for once. */
+/** The most names one read of `/api/agents` gives: the `limit` the server takes at most,
+ * its `AGENTS_MAX` in moxi_launcher's page. */
+export const AGENTS_MAX = 100_000;
+
+/** The read to make again when an agent pinned isn't in `value`, read with `limit`, while
+ * names are left out (`more`): `limit` widened to take in every name left out, never past
+ * `AGENTS_MAX`, for the pins' mark. Null when none is missing, none is left out, `limit` is
+ * already the most, or a wider read was already asked for these pins (`asked`, the mark a
+ * last one gave), so a name nobody has any more is read for once. */
 export function widerRead(value: Agents, pins: readonly PinOf[], limit: number, asked: string | null): WiderRead | null {
-  if (value.more <= 0) return null;
+  if (value.more <= 0 || limit >= AGENTS_MAX) return null;
   const names = pinnedNames(pins);
   const held = new Set(value.agents.map((agent) => agent.name));
   if (names.every((name) => held.has(name))) return null;
   const mark = JSON.stringify([...names].sort());
   if (mark === asked) return null;
-  return { limit: limit + value.more, pins: mark };
+  return { limit: Math.min(limit + value.more, AGENTS_MAX), pins: mark };
 }
 
 /** How many tiles of `tile` px, `gap` px apart, fit a row `width` px wide beside what

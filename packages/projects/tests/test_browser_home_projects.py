@@ -20,7 +20,8 @@ tests verify:
 - no text is clipped at 390, 1280, 1440 or 1920 px;
 - a `@pytest.mark.render` test shoots the Projects page with data;
 - a project pinned in the list stands first on the row, after a reload and from another
-  tab, a pin of a removed project draws nothing, Home asks for no pin route, the list with
+  tab, a pin of a removed project draws nothing, Home asks for no pin route, a change of
+  the pins with Home open asks none of the row's routes, the list with
   a long name clips no text, and the phone shows no control.
 """
 
@@ -810,6 +811,11 @@ def pins_page(desk_shell, ui_contexts):
     _seed_timed(desk_shell)
 
 
+def tab(page) -> None:
+    """Moves the focus on by the key ui's test kit presses for the page's engine and system."""
+    pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").tab(page)
+
+
 def _list_row(page, key: str):
     return page.locator(f'#moxi-panel > moxi-projects-page moxi-ui-row[data-key="{key}"]')
 
@@ -829,7 +835,7 @@ def test_a_project_pinned_in_the_list_stands_first_on_home_after_a_reload(desk_s
     zebra = _list_row(page, "zebra-mid")
     _list_row(page, "long-project-name-that-wraps-cleanly-across-narrow-widths").get_by_role(
         "button", name=re.compile("^Open long-project")).focus()
-    page.keyboard.press("Tab")
+    tab(page)
     expect(zebra.get_by_role("button", name="Pin zebra-mid", exact=True)).to_be_focused()
     page.keyboard.press("Enter")
     expect(zebra.get_by_role("button", name="Unpin zebra-mid", exact=True)).to_be_focused()
@@ -896,8 +902,23 @@ def _topics(line: str) -> list[str]:
     return sorted(",".join(query.get("topics", [])).split(","))
 
 
-def test_home_makes_as_many_requests_with_five_pins_as_with_none(desk_shell, pins_page, ui_contexts):
-    made, streams = [], []
+#: The row's own routes: its read of the projects, and its two optional reads of launcher.
+ROW_ROUTES = re.compile(r"^GET \S*/m/(projects/api/projects|launcher/api/running|launcher/api/launches)(?:\?|$)")
+
+
+def _row_calls(lines: list[str]) -> collections.Counter:
+    """How often each of the row's routes was asked, by route."""
+    return collections.Counter(found.group(1) for found in map(ROW_ROUTES.match, lines) if found)
+
+
+def test_home_opened_with_five_pins_asks_no_pin_route_and_calls_the_row_as_often(
+        desk_shell, pins_page, ui_contexts):
+    """Home opened with no pin and with five: no request to ui's pin routes; the same set of
+    request paths; each of the row's routes asked as often; and the last push stream asks
+    for the same topics, `ui.pins` once. Home's other rows and the push stream itself open
+    again on their own timing, so their counts aren't compared here; a change of the pins
+    with Home open is counted whole below, with launcher's routes too."""
+    made, rows, streams = [], [], []
     for keys in ((), tuple(TODAY[::-1])):
         _pin(desk_shell, *keys)
         page = ui_contexts(desk_shell, viewport={"width": 1440, "height": 900}).pages[0]
@@ -906,19 +927,44 @@ def test_home_makes_as_many_requests_with_five_pins_as_with_none(desk_shell, pin
         _expect_tiles(page, list(keys[:4]) or TODAY[:4])
         page.wait_for_timeout(1500)
         assert not [line for line in seen if "/m/ui/api/pin" in line], seen
-        # The push stream opens again as the page's components join their topics, as often
-        # as their timing makes it; the topics it ends with carry the pins, once.
         pushed = [line for line in seen if "/m/ui/api/push" in line]
         assert pushed and _topics(pushed[-1]).count("ui.pins") == 1, pushed
         streams.append(_topics(pushed[-1]))
-        made.append(collections.Counter(line.split("?")[0] for line in seen if line not in pushed))
+        made.append({line.split("?")[0] for line in seen if line not in pushed})
+        rows.append(_row_calls(seen))
         page.close()
-    # Home's other rows read again on their topics as their timing makes them, so the same
-    # requests are made, and the row's own read as often.
-    assert set(made[0]) == set(made[1]), made
-    row_read = next(line for line in made[0] if line.endswith("/m/projects/api/projects"))
-    assert made[0][row_read] == made[1][row_read], made
+    assert made[0] == made[1], made
+    assert rows[0]["projects/api/projects"] >= 1 and rows[0] == rows[1], rows
     assert streams[0] == streams[1], streams
+
+
+def test_a_change_of_the_pins_with_home_open_calls_none_of_the_rows_routes(launcher_desk_shell, ui_contexts):
+    """With launcher installed, five pins made while Home is open and quiet move the tiles,
+    and in that time the page asks none of the row's routes, no pin route, and opens no
+    push stream."""
+    shell = launcher_desk_shell
+    _seed_timed(shell)
+    _unpin_all(shell)
+    try:
+        page = ui_contexts(shell, viewport={"width": 1440, "height": 900}).pages[0]
+        seen = _requests(page)
+        page.goto("/m/ui/")
+        expect(_row_section(page).locator("a.pj").first).to_be_visible()
+        settled = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").settled
+        settled(page)
+        page.wait_for_timeout(1500)
+        before = len(seen)
+        assert _row_calls(seen)["projects/api/projects"] >= 1, seen
+        assert _row_calls(seen)["launcher/api/running"] >= 1, seen
+        keys = tuple(TODAY[::-1])
+        _pin(shell, *keys)
+        _expect_tiles(page, list(keys[:4]))
+        page.wait_for_timeout(1500)
+        after = seen[before:]
+        assert not _row_calls(after), after
+        assert not [line for line in after if "/m/ui/api/pin" in line or "/m/ui/api/push" in line], after
+    finally:
+        _unpin_all(shell)
 
 
 #: A new gateway server's first page reads every module's scripts: as ui's own phone tests

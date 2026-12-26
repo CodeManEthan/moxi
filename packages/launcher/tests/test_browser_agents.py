@@ -12,9 +12,10 @@ agents folder set in projects' settings, makes the agent its own folder in one p
 
 Pins: an agent pinned in All agents, by mouse or keyboard, stands first in the row in the
 order pinned, after a reload too and in another tab with no reload, the focus staying on
-its tile; New agent's `Pin it to Home` pins what it saves; Home asks for no pin route; and
-a second shell whose log alone knows more names than one read gives shows a pinned name
-past them.
+its tile; New agent's `Pin it to Home` pins what it saves; Home asks for no pin route, and
+a change of the pins with Home open asks none of the row's routes; and a second shell whose
+log alone knows more names than one read gives shows a pinned name past them, an older read
+that answers late never hides it, and a wider read asks for no more than the server gives.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from __future__ import annotations
 import collections
 import json
 import re
+import time
 import tomllib
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -397,11 +399,11 @@ def test_the_keyboard_alone_gets_through_the_form(desk, ui_contexts, set_agents_
     expect(form.get_by_label("Name")).to_be_focused()
     expect(form.get_by_role("button", name="Save agent")).to_be_enabled()
     page.keyboard.type("keyed")
-    page.keyboard.press("Tab")
+    tab(page)
     expect(form.get_by_label("Its own folder")).to_be_focused()
-    page.keyboard.press("Tab")
+    tab(page)
     expect(form.get_by_label("Pin it to Home")).to_be_focused()
-    page.keyboard.press("Tab")
+    tab(page)
     expect(form.get_by_role("button", name="Save agent")).to_be_focused()
     with page.expect_response(lambda answer: answer.url.endswith(NEW_AGENT)):
         page.keyboard.press("Enter")
@@ -522,6 +524,10 @@ def _kept(shell) -> list[tuple[str, str]]:
     status, value = kit.session(shell).get(PINS)
     assert status == 200, value
     return [(item["kind"], item["key"]) for item in value["pins"]]
+
+
+def _pin(shell, name: str) -> None:
+    kit.session(shell).post(PIN_ACT, {"act": "add", "kind": "agent", "key": name, "label": name})
 
 
 @pytest.fixture(autouse=True)
@@ -742,12 +748,26 @@ def _topics(line: str) -> list[str]:
     return sorted(",".join(query.get("topics", [])).split(","))
 
 
-def test_home_makes_as_many_requests_with_five_pins_as_with_none(no_pins, ui_contexts):
-    made, streams = [], []
+#: The row's own routes: its read of the agents, and All agents' and New agent's reads.
+ROW_ROUTES = re.compile(r"^GET \S*/m/launcher/api/(agents(?=\?limit=)|agents-dir$|places$|presets$)")
+
+
+def _row_calls(lines: list[str]) -> collections.Counter:
+    """How often each of the row's routes was asked, by route."""
+    return collections.Counter(found.group(1) for found in map(ROW_ROUTES.match, lines) if found)
+
+
+def test_home_opened_with_five_pins_asks_no_pin_route_and_calls_the_row_as_often(no_pins, ui_contexts):
+    """Home opened with no pin and with five: no request to ui's pin routes; the same set of
+    request paths; each of the row's routes asked as often; and the last push stream asks
+    for the same topics, `ui.pins` once. Home's other rows and the push stream itself open
+    again on their own timing, so their counts aren't compared here; a change of the pins
+    with Home open is counted whole below."""
+    made, rows, streams = [], [], []
     for count in (0, 5):
         if count:
             for name in ENDED:
-                kit.session(no_pins).post(PIN_ACT, {"act": "add", "kind": "agent", "key": name, "label": name})
+                _pin(no_pins, name)
         page = ui_contexts(no_pins).pages[0]
         page.set_viewport_size({"width": 1440, "height": 900})
         seen = _requests(page)
@@ -758,19 +778,36 @@ def test_home_makes_as_many_requests_with_five_pins_as_with_none(no_pins, ui_con
         settled(page)
         page.wait_for_timeout(1500)
         assert not [line for line in seen if "/m/ui/api/pin" in line], seen
-        # The push stream opens again as the page's components join their topics, as often
-        # as their timing makes it; the topics it ends with carry the pins, once.
         pushed = [line for line in seen if "/m/ui/api/push" in line]
         assert pushed and _topics(pushed[-1]).count("ui.pins") == 1, pushed
         streams.append(_topics(pushed[-1]))
-        made.append(collections.Counter(line.split("?")[0] for line in seen if line not in pushed))
+        made.append({line.split("?")[0] for line in seen if line not in pushed})
+        rows.append(_row_calls(seen))
         page.close()
-    # Home's other rows read again on their topics as their timing makes them, so the same
-    # requests are made, and the row's own read as often.
-    assert set(made[0]) == set(made[1]), made
-    row_read = next(line for line in made[0] if line.endswith("/m/launcher/api/agents"))
-    assert made[0][row_read] == made[1][row_read], made
+    assert made[0] == made[1], made
+    assert rows[0]["agents"] >= 1 and rows[0] == rows[1], rows
     assert streams[0] == streams[1], streams
+
+
+def test_a_change_of_the_pins_with_home_open_calls_none_of_the_rows_routes(no_pins, ui_contexts):
+    """Five pins made while Home is open and quiet move the tiles, and in that time the page
+    asks none of the row's routes, no pin route, and opens no push stream."""
+    page = ui_contexts(no_pins).pages[0]
+    page.set_viewport_size({"width": 1440, "height": 900})
+    seen = _requests(page)
+    page.goto("/m/ui/")
+    expect(_agents(page).locator(".tile").first).to_be_visible()
+    settled(page)
+    page.wait_for_timeout(1500)
+    before = len(seen)
+    assert _row_calls(seen)["agents"] >= 1, seen
+    for name in ENDED:
+        _pin(no_pins, name)
+    _expect_tiles(page, list(ENDED[:2]))
+    page.wait_for_timeout(1500)
+    after = seen[before:]
+    assert not _row_calls(after), after
+    assert not [line for line in after if "/m/ui/api/pin" in line or "/m/ui/api/push" in line], after
 
 
 # --- a pinned name past the first 200 the log alone knows ----------------------------------
@@ -814,6 +851,114 @@ def test_a_pinned_name_past_the_first_read_is_read_once_more_and_stands_first(fa
     view = _all_view(page)
     expect(view.locator("tbody tr[data-agent]")).to_have_count(len(FAR) + 1)
     expect(view.locator("[data-more]")).to_have_count(0)
+    _unpin_all(far_desk)
+
+
+def _held_reads(page) -> list:
+    """The row's reads of `/api/agents` from now on, held until the test lets each through."""
+    held = []
+    page.route(re.compile(r"/m/launcher/api/agents\?"), lambda route: held.append(route))
+    return held
+
+
+def _limit(route) -> int:
+    return int(parse_qs(urlsplit(route.request.url).query)["limit"][0])
+
+
+def _wait_held(page, held: list, count: int, wait_ms: int = 15_000) -> None:
+    """Waits until `count` reads are held; a routine read comes 5 s after the last one."""
+    deadline = time.monotonic() + wait_ms / 1000
+    while len(held) < count:
+        assert time.monotonic() < deadline, [_limit(route) for route in held]
+        page.wait_for_timeout(50)
+
+
+def _let(page, route, change=None, status: int | None = None) -> None:
+    """`route` answered as the server answers it, its data changed by `change`, or with
+    `status` and no read of the server; returns once the page has the answer and a
+    moment more to take it in (other reads are held, so the page never settles)."""
+    with page.expect_response(lambda answer: answer.request == route.request):
+        if status is not None:
+            route.fulfill(status=status, content_type="application/json",
+                          body=json.dumps({"state": "error", "detail": "refused"}))
+        elif change is None:
+            route.fulfill(response=route.fetch())
+        else:
+            answer = route.fetch()
+            route.fulfill(response=answer, body=json.dumps(change(answer.json())))
+    page.wait_for_timeout(200)
+
+
+def _routine_read(page) -> None:
+    """The row's next routine read: the document shown again."""
+    page.evaluate("() => document.dispatchEvent(new Event('visibilitychange'))")
+
+
+@pytest.mark.parametrize("first", ["wider", "older"])
+def test_an_older_read_that_answers_late_neither_hides_a_pinned_name_nor_widens_again(
+        far_desk, ui_contexts, first):
+    _unpin_all(far_desk)
+    page = ui_contexts(far_desk).pages[0]
+    page.set_viewport_size({"width": 1440, "height": 900})
+    held = _held_reads(page)
+    page.goto("/m/ui/")
+    _wait_held(page, held, 1)
+    _let(page, held[0])
+    expect(_agents(page).locator(".tile").first).to_be_visible()
+    # A routine read goes out and is held; a pin of a name past the first read then asks
+    # for one wider read, out beside it.
+    _routine_read(page)
+    _wait_held(page, held, 2)
+    _pin(far_desk, FAR[0])
+    _wait_held(page, held, 3)
+    wide = len(FAR) + 1
+    assert [_limit(route) for route in held] == [200, 200, wide]
+    # The pins change while the wider read is out: the row takes them, and asks for no
+    # second wider read.
+    _pin(far_desk, FAR[1])
+    _pin(far_desk, FAR[-1])
+    _expect_tiles(page, [FAR[-1]])
+    if first == "wider":
+        _let(page, held[2])
+        _expect_tiles(page, [FAR[0], FAR[1], FAR[-1]])
+        _let(page, held[1])
+    else:
+        _let(page, held[1])
+        page.wait_for_timeout(500)
+        assert [_limit(route) for route in held] == [200, 200, wide]
+        _let(page, held[2])
+    page.wait_for_timeout(500)
+    # The wider answer stands, whichever came first, and nothing more was read.
+    _expect_tiles(page, [FAR[0], FAR[1], FAR[-1]])
+    assert [_limit(route) for route in held] == [200, 200, wide]
+    page.unroute(re.compile(r"/m/launcher/api/agents\?"))
+    _unpin_all(far_desk)
+
+
+def test_a_wider_read_asks_for_no_more_than_the_server_gives_and_a_refused_one_isnt_kept(
+        far_desk, ui_contexts):
+    _unpin_all(far_desk)
+    _pin(far_desk, "nobody-has-this-name")
+    page = ui_contexts(far_desk).pages[0]
+    page.set_viewport_size({"width": 1440, "height": 900})
+    held = _held_reads(page)
+    page.goto("/m/ui/")
+    _wait_held(page, held, 1)
+    # The first read says a hundred thousand more names are left out.
+    _let(page, held[0], change=lambda data: {**data, "more": 100_000, "total": len(data["agents"]) + 100_000})
+    _wait_held(page, held, 2)
+    # The wider read asks for the most the server gives, no more.
+    assert [_limit(route) for route in held] == [200, 100_000]
+    # Refused, it isn't the limit of the next read.
+    _let(page, held[1], status=400)
+    _routine_read(page)
+    _wait_held(page, held, 3)
+    assert [_limit(route) for route in held] == [200, 100_000, 200]
+    # The same pins aren't read for again, though the name is still missing.
+    _let(page, held[2], change=lambda data: {**data, "more": 100_000})
+    page.wait_for_timeout(500)
+    assert len(held) == 3, [_limit(route) for route in held]
+    page.unroute(re.compile(r"/m/launcher/api/agents\?"))
     _unpin_all(far_desk)
 
 

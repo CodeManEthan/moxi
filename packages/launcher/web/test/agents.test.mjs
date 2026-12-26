@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  actOf, allLabel, bounded, NAME_ONLY, editable, filtered, firstWhere, fitting, folderProblem, helpersOf, lateWords, markOf,
+  actOf, AGENTS_MAX, allLabel, bounded, NAME_ONLY, editable, filtered, firstWhere, fitting, folderProblem, helpersOf, lateWords, markOf,
   nameProblem, newAgentBody, newAgentOutcome, newAgentPost, ordered, parseAgents, parseAgentsDir, PIN_IT, PIN_KIND,
   pinFailedWords, placeWords, presetOutcome, projectChoices, rowOrder, rowReport, savingWords, stateWord, twinLines,
   WHERE_LABELS, whereChoices, whereLine, whereWords, widerRead,
@@ -97,6 +97,16 @@ test("a pinned name the read left out asks for one wider read that takes in ever
   assert.equal(widerRead(read, [pinOf("far"), pinOf("planner")], 500, wider.pins), null);
   // A new set of pins may ask once more.
   assert.equal(widerRead(read, [pinOf("planner"), pinOf("far"), pinOf("farther")], 500, wider.pins).limit, 800);
+});
+
+test("a wider read never asks for more names than the server gives in one read", () => {
+  assert.equal(AGENTS_MAX, 100_000);
+  const read = parseAgents(answer([agent("planner")], { total: 100_200, more: 100_000 }));
+  // Widened past the most, the limit is the most.
+  assert.equal(widerRead(read, [pinOf("far")], 200, null).limit, AGENTS_MAX);
+  // Read with the most already, a missing name asks for no wider read, for any pins.
+  assert.equal(widerRead(read, [pinOf("far")], AGENTS_MAX, null), null);
+  assert.equal(widerRead(read, [pinOf("farther")], AGENTS_MAX, "[\"far\"]"), null);
 });
 
 test("as many tiles fit as the row's width holds beside All agents and New agent", () => {

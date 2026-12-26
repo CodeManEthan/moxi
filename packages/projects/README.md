@@ -205,7 +205,9 @@ would run in a terminal, and refuses where that command refuses, before it makes
   which pins the project to the front of Home's Projects row; `Pin` shows while the row is
   hovered or holds the focus, and always on a device without hover. A press on it neither
   opens nor closes the row. Pinning changes Home's row, not the list's order; the folders
-  that are no project and a removed project's line have none.
+  that are no project and a removed project's line have none. A pin's key is the project's
+  key, and ui's pins hold keys of at most 300 characters, so a project whose key is longer
+  can't be pinned: its row has no control and works as any other.
 - **Reading.** The page reads its list when it opens, when its tab is shown again, after
   each change and on `moxi-projects-changed`; a read still out after 400 ms shows
   `Reading…`. While the page server isn't answering, the last list stays, dim and with
