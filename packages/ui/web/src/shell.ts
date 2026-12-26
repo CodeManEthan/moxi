@@ -389,7 +389,7 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
 
   function onHome(): boolean {
     const at = where(location.pathname);
-    return at !== null && !at.windowed && isHomeRoute(at.route);
+    return at !== null && at.module === "ui" && !at.windowed && isHomeRoute(at.route);
   }
 
   function toggleButton(side: Side): HTMLButtonElement {

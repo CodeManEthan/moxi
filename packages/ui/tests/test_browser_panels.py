@@ -442,6 +442,13 @@ def test_other_routes_draw_no_panels_and_a_box_address_does(ui_page):
     _open(ui_page, 1440)
     _seed(ui_page, 0)
     expect(ui_page.locator("#moxi-shell")).to_have_attribute("data-panels", "")
+    ui_page.locator("#moxi-pages").get_by_role("link", name="Fixture", exact=True).click()
+    expect(ui_page.locator("moxi-fixture-page")).to_be_visible()
+    _expect_plain(ui_page)
+    assert ui_page.evaluate(_OPEN, "needs") is False
+    ui_page.locator("#moxi-pages").get_by_role("link", name="Home").click()
+    expect(ui_page.locator("moxi-ui-home")).to_be_visible()
+    expect(ui_page.locator("#moxi-shell")).to_have_attribute("data-panels", "")
     ui_page.locator("#moxi-pages").get_by_role("link", name="Modules").click()
     expect(ui_page.locator("moxi-ui-modules")).to_be_visible()
     _expect_plain(ui_page)

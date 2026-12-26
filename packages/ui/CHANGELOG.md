@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Home's side panels stay off other modules' pages, giving those pages their full width.
 - On Home's desk layout the column narrows to the room beside a main piece's side panel, so
   the panel covers none of it, and on the phone a `log` section's component is a row.
 - Home reads up to 12 figures from a row's report, up from 6, so a tools section's job
