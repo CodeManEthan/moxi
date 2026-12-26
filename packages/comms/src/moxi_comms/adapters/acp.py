@@ -115,6 +115,9 @@ class AcpAgent:
     session_id: str | None = None
     #: The session this launch resumes, or None for a fresh session.
     resume: str | None = None
+    #: Whether the session never got comms' start text (`context.gets_start_text`): its
+    #: delivered mail then says which messages are information (`delivered.INFO_LINE`).
+    without_start_text: bool = False
     #: The launch's base environment, for harness-specific cache paths.
     base_env: dict = field(default_factory=dict)
 

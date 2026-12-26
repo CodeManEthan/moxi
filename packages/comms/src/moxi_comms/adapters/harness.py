@@ -230,6 +230,11 @@ class HarnessAdapter:
         render as `agent.directors` is."""
         return tuple(getattr(self.agent, "policy_directors", None) or ())
 
+    def _without_start_text(self) -> bool:
+        """Whether the session never got comms' start text, as its agent says
+        (`without_start_text`); an agent that says nothing got it."""
+        return bool(getattr(self.agent, "without_start_text", False))
+
     # ------------------------------------------------------------------ the claim
     def _make_holder(self) -> None:
         """This adapter is its session's top process and its claim holder. Its claim
@@ -816,7 +821,8 @@ class HarnessAdapter:
         high = max(int(mid) for mid in ids)
         try:
             text = render_digest(batch, None, self.agent.directors, clock=self.clock,
-                                 policy=self._policy_directors())
+                                 policy=self._policy_directors(),
+                                 without_start_text=self._without_start_text())
             self._digests[str(high)] = ids
             self._batches[str(high)] = batch
             report = invocation_of(batch[0]) if batch else None
