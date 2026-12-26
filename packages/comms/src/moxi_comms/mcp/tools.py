@@ -344,11 +344,6 @@ class Tools:
                 "history": history, "remove": delete}
 
 
-def adder(daemon):
-    """What adds comms' tools to the endpoint's server, for `daemon`."""
-    return Tools(daemon).add
-
-
 def _args(params: dict, *, reply_to=None, message_id=None,
           work_dir=None) -> SimpleNamespace:
     """The verb's fields for a tool's send or reply, as `api.send` builds them: the
@@ -506,4 +501,4 @@ def _state(m, gone: dict, *, waiting: bool) -> str:
 
 
 __all__ = ["DEADLINE", "INPUTS", "NAMES_OF_TOOLS", "OUTPUTS", "RECONNECTING", "Tools",
-           "adder", "descriptions", "refused"]
+           "descriptions", "refused"]

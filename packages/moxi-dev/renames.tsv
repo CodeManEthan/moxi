@@ -576,9 +576,9 @@ comms	packages/comms/src/moxi_comms/mcp/tokens.py	Registry	name	check_ended	revo
 comms	packages/comms/src/moxi_comms/mcp/tokens.py	Registry	name	released	on_released
 comms	packages/comms/src/moxi_comms/mcp/tokens.py	Registry._revoke	name	e	exc
 comms	packages/comms/src/moxi_comms/mcp/tokens.py	Registry.load	name	e	exc
-comms	packages/comms/src/moxi_comms/mcp/tools.py	"adder", "descriptions", "refused"]	keep	refused	refused
 comms	packages/comms/src/moxi_comms/mcp/tools.py	"delivered": list(result.delivered), "expired": list(result.expired)}	keep	delivered	delivered
 comms	packages/comms/src/moxi_comms/mcp/tools.py	"delivered": list(result.delivered), "expired": list(result.expired)}	keep	expired	expired
+comms	packages/comms/src/moxi_comms/mcp/tools.py	"descriptions", "refused"]	keep	refused	refused
 comms	packages/comms/src/moxi_comms/mcp/tools.py	"enum": ["delivered", "waiting", "expired", "withdrawn",	keep	delivered	delivered
 comms	packages/comms/src/moxi_comms/mcp/tools.py	"enum": ["delivered", "waiting", "expired", "withdrawn",	keep	expired	expired
 comms	packages/comms/src/moxi_comms/mcp/tools.py	"remove": _object({"message_id": _STR, "withdrawn": _STRS, "delivered": _STRS,	keep	delivered	delivered
