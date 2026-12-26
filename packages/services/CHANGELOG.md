@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- An active timer with unknown enablement shows its known future run in the Services
+  list, alongside `can't tell`, while the timer is on and its last run did not fail.
 - The Services page says since when a down daemon is down and the code its last process
   exited with (`down since 18:31`, `It exited with code 1 and is not running.`), and when
   an armed timer runs next (`last ran 19:00 · next 20:00`); a timer whose last run failed

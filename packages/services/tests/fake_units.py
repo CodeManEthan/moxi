@@ -321,7 +321,7 @@ class FakeUnits:
             return UnitState(module, name, unit.kind, self.supervisor, "unknown",
                              detail="systemctl show failed")
         if unit.kind == "timer":
-            st = "active" if unit.enabled and not unit.stopped else "inactive"
+            st = "active" if (unit.enabled or unit.active) and not unit.stopped else "inactive"
         else:
             st = "active" if unit.active else ("failed" if unit.failed else "inactive")
         triggers = None

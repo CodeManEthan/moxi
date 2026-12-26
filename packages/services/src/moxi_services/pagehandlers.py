@@ -388,6 +388,10 @@ def row_value(view: verdict.View, *, settings: frozenset[str] = frozenset(),
     row, st = view.row, view.st
     user = row if isinstance(row, UserRow) else None
     last = verdict.last_run(st) if row.kind == "timer" else None
+    next_run = getattr(st, "next_run", None)
+    # A verdict can be unknown before it reaches the pause check.
+    if view.verdict.unknown and getattr(st, "pause", None) is not None:
+        next_run = None
     return {
         "id": row.id, "module": row.module, "name": row.name, "form": row.form,
         "kind": row.kind, "doc": row.doc or "",
@@ -403,7 +407,7 @@ def row_value(view: verdict.View, *, settings: frozenset[str] = frozenset(),
         # An older core's state has no `ended`, `exit` or `next_run`: each is then null.
         "ended": _iso(getattr(st, "ended", None)),
         "exit": getattr(st, "exit", None),
-        "next_run": _iso(_steady_next_run(row.id, getattr(st, "next_run", None))),
+        "next_run": _iso(_steady_next_run(row.id, next_run)),
         "detail": (st.detail or None) if st is not None else None,
         "last_run": None if last is None else {"failed": last.failed, "text": last.text,
                                                "at": last.at, "exit": last.exit},

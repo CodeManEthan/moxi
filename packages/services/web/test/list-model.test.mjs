@@ -9,7 +9,7 @@ import {
   nextRunWords, NO_PROJECT, noServiceBelongs, NO_SUPERVISOR, NOT_ANSWERING, NOTHING_ADDED, NOTHING_DOWN, noticeOf, OTHER,
   pageState,
   problemLines, projectKeys, READING, READING_AFTER_MS, risen, rowFact, rowMark, servicesLabel, STORE_UNREAD,
-  systemWord, tileOf, tilesOf, timingWords, whatOf, whereOf, YOURS,
+  rowView, systemWord, tileOf, tilesOf, timingWords, whatOf, whereOf, YOURS,
 } from "../src/list-model.ts";
 import { moduleRow, row, rows, timer, triggered } from "./fixtures.mjs";
 
@@ -546,16 +546,36 @@ test("an armed timer reads its last run and its next one, the next only when kno
   assert.equal(rowFact(armedTimer({ next_run: next }), twelve).fact, "last ran 10:00 AM · next 1:00 PM");
 });
 
+test("an active timer with unknown enablement keeps its warning and shows a known future run", () => {
+  const next = "2026-11-03T13:00:00Z";
+  const unknown = timer({ state: "active", enabled: null, verdict: verdict("warn", "unknown"), next_run: next });
+  const view = (row) => rowView(row, { projects: false, risen: true }, WHEN);
+  const shown = view(unknown);
+  assert.equal(shown.fact, "can't tell · next 13:00");
+  assert.equal(shown.line, "the reason");
+  assert.equal(shown.mark, "idle");
+  for (const next_run of [null, "not a time", "2026-11-03T11:59:00Z", "2026-11-03T12:00:00Z"]) {
+    assert.equal(view({ ...unknown, next_run }).fact, "can't tell");
+  }
+  assert.equal(view({ ...unknown, flag: false }).fact, "can't tell");
+  assert.equal(view({ ...unknown, flag: null }).fact, "can't tell");
+  assert.equal(view({ ...unknown, state: "inactive" }).fact, "can't tell");
+  assert.equal(view({ ...unknown, last_run: { ...unknown.last_run, failed: true } }).fact, "can't tell");
+  const disabled = { ...unknown, enabled: false, verdict: verdict("fail", "not-armed") };
+  assert.equal(view(disabled).fact, "not scheduled");
+});
+
 test("a timer that is off, paused or failing shows no next run in the list", () => {
   const next = "2026-11-03T13:00:00Z";
   for (const [cause, state] of [["off", "off"], ["switched-off", "off"], ["paused", "off"], ["paused", "warn"],
                                 ["armed-off", "warn"]]) {
-    const fact = rowFact(timer({ verdict: verdict(state, cause), next_run: next }), WHEN).fact;
+    const row = timer({ verdict: verdict(state, cause), next_run: next });
+    const { fact } = rowView(row, { projects: false, risen: true }, WHEN);
     assert.equal(fact.includes("next"), false, `${cause} ${state}`);
   }
   const failing = timer({ verdict: verdict("warn", "last-run"), next_run: next,
                           last_run: { failed: true, text: "exit 1", at: "2026-11-03T02:00:00Z", exit: 1 } });
-  assert.equal(rowFact(failing, WHEN).fact, "last run failed at 02:00");
+  assert.equal(rowView(failing, { projects: false, risen: true }, WHEN).fact, "last run failed at 02:00");
 });
 
 test("the failed rows rise by when they went down, the oldest first, those with no time after them by name", () => {

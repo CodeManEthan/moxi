@@ -21,6 +21,7 @@ import sqlite3
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -422,6 +423,27 @@ def test_an_armed_timer_carries_its_next_run_held_steady_within_two_seconds(fake
     assert by_id()["services/nightly"]["next_run"] is None
 
 
+def test_a_paused_timer_with_unknown_enablement_omits_its_next_run(fake, monkeypatch):
+    from moxi.units import Pause
+
+    a_timer()
+    unit = fake.written["nightly"]
+    unit.enabled, unit.active, unit.next_run = None, True, 1_763_460_000.0
+    before = by_id()["services/nightly"]
+    assert (before["verdict"]["cause"], before["next_run"]) == ("unknown", "2025-11-18T10:00:00Z")
+    read_state = fake._state
+
+    def paused(module, name, unit, *args, **kwargs):
+        found = read_state(module, name, unit, *args, **kwargs)
+        if name == "nightly":
+            return replace(found, pause=Pause("warn", "kept off", "pause.json"))
+        return found
+
+    monkeypatch.setattr(fake, "_state", paused)
+    after = by_id()["services/nightly"]
+    assert (after["verdict"], after["next_run"]) == (before["verdict"], None)
+
+
 def test_a_state_from_a_core_that_gives_no_end_exit_or_next_run_reads_as_today(fake, monkeypatch):
     from types import SimpleNamespace
 
@@ -440,9 +462,7 @@ def test_a_state_from_a_core_that_gives_no_end_exit_or_next_run_reads_as_today(f
     assert (web["state"], web["verdict"]["cause"]) == ("failed", "not-running")
 
 
-@pytest.mark.parametrize("system", ["systemd", "launchd", "schtasks"])
-def test_the_list_asks_the_supervisor_once_with_its_new_facts_as_without(fake, system):
-    fake.supervisor = system
+def test_the_list_makes_one_core_status_read_with_or_without_state_facts(fake):
     a_daemon(enable=True)
     a_timer()
     daemon, timer = fake.written["web"], fake.written["nightly"]

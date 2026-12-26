@@ -88,6 +88,11 @@ export function nextRunWords(row: Row, when: When): string | null {
   return at === null || at <= when.now ? null : whenWord(at, when.now, when.times);
 }
 
+function withNextRun(text: string, row: Row, when: When): string {
+  const next = nextRunWords(row, when);
+  return next === null ? text : `${text}${JOIN}next ${next}`;
+}
+
 /** Line two of a down daemon: the code its last process exited with, when known. */
 function downLine(row: Row): string {
   if (row.exit !== null) return `It exited with code ${row.exit} and is not running.`;
@@ -98,8 +103,7 @@ function downLine(row: Row): string {
  * known. */
 function armed(row: Row, when: When): string {
   const ran = row.last_run === null ? "no run yet" : clause("last ran", "", timeWords(row.last_run.at, when));
-  const next = nextRunWords(row, when);
-  return next === null ? ran : `${ran}${JOIN}next ${next}`;
+  return withNextRun(ran, row, when);
 }
 
 /** The fact a timer's last run failed reads: `last run failed at <time>`. */
@@ -489,9 +493,12 @@ export interface ListShape {
 export function rowView(row: Row, options: { projects: boolean; risen: boolean }, when: When): RowView {
   const found = rowFact(row, when);
   const { mark, need } = rowMark(row, when);
+  const unknownEnablement = found.rise === "unknown" && row.kind === "timer" && row.flag === true
+    && row.state === "active" && row.enabled === null && row.last_run?.failed !== true;
   return {
     row, name: row.name, mark, need, what: whatOf(row, options), kind: kindOf(row, when),
-    where: whereOf(row, options, when), fact: found.fact, weight: found.weight,
+    where: whereOf(row, options, when),
+    fact: unknownEnablement ? withNextRun(found.fact, row, when) : found.fact, weight: found.weight,
     line: options.risen ? found.line : null,
   };
 }

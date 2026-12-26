@@ -8,21 +8,25 @@ knows beside a running row.
 from __future__ import annotations
 
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from playwright.sync_api import expect
 
-from browser_kit import MARKS, fake_site, seed, written
+from browser_kit import MARKS, fake_site, moxi, seed, written
 
 _copying = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
 press = _copying.press
 
 pytestmark = MARKS
 
-#: The shell starts a few seconds after this; every time below is a while before or after
-#: it, so the page's fixed clock in a shot reads each the same way.
+#: The list fixture and shots use times around the real date. Audit fires just after
+#: midnight, and its opened-row assertion fixes the clock just before it.
 NOW = time.time()
+MIDNIGHT = datetime.fromtimestamp(NOW, timezone.utc).replace(
+    hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+CLOCK_AT = MIDNIGHT - timedelta(minutes=15)
+AUDIT_NEXT = (MIDNIGHT + timedelta(minutes=15)).timestamp()
 
 
 def _utc(seconds: float) -> str:
@@ -42,8 +46,9 @@ UNITS = {"modules": {SHELL: {"kind": "daemon", "enabled": True, "active": True}}
     "nightly": {"kind": "timer", "enabled": True, "next_run": NOW + 40 * 60,
                 "runs": [{"at": _utc(NOW - 20 * 60), "result": "ran", "exit": 0, "seconds": 2.0}]},
     "fresh": {"kind": "timer", "enabled": True, "next_run": NOW + 3 * 3600},
-    "report": {"kind": "timer", "enabled": False, "next_run": NOW + 3600},
-    "audit": {"kind": "timer", "enabled": True, "next_run": NOW + 30 * 60,
+    "static": {"kind": "timer", "enabled": None, "active": True, "next_run": NOW + 3600},
+    "report": {"kind": "timer", "enabled": False, "active": True, "next_run": NOW + 3600},
+    "audit": {"kind": "timer", "enabled": True, "next_run": AUDIT_NEXT,
               "runs": [{"at": _utc(NOW - 30 * 60), "result": "ran", "exit": 1, "seconds": 1.0}]},
 }}
 
@@ -52,12 +57,15 @@ UNITS = {"modules": {SHELL: {"kind": "daemon", "enabled": True, "active": True}}
 def shell(ui_shells, tmp_path_factory):
     """A shell over `UNITS`, with a row of the store for each."""
     found = ui_shells(site=[str(fake_site(tmp_path_factory.mktemp("state-facts"), UNITS))])
+    moxi(found, "config", "set", "moxi", "time.zone", "UTC")
+    moxi(found, "config", "set", "moxi", "time.clock", "24-hour")
     seed(found,
          written("web", doc="serves the docs"),
          written("crashed", doc="takes the uploads"),
          written("dropped", doc="sends the mail"),
          written("nightly", kind="timer", every="1h", argv=["/usr/bin/true"]),
          written("fresh", kind="timer", every="6h", argv=["/usr/bin/true"]),
+         written("static", kind="timer", every="1h", argv=["/usr/bin/true"]),
          written("report", kind="timer", every="1h", argv=["/usr/bin/true"], enabled=False),
          written("audit", kind="timer", every="1h", argv=["/usr/bin/false"]))
     return found
@@ -65,7 +73,9 @@ def shell(ui_shells, tmp_path_factory):
 
 @pytest.fixture
 def desk(shell, ui_contexts):
-    return ui_contexts(shell).pages[0]
+    page = ui_contexts(shell).pages[0]
+    page.clock.set_fixed_time(datetime.fromtimestamp(NOW, timezone.utc))
+    return page
 
 
 def panel_of(page):
@@ -90,6 +100,7 @@ def test_down_since_its_exit_code_and_next_run_each_show_only_when_known(desk, u
     expect(item(panel, "nightly")).to_contain_text("last ran")
     expect(item(panel, "nightly")).to_contain_text(" · next ")
     expect(item(panel, "fresh")).to_contain_text("no run yet · next ")
+    expect(item(panel, "static")).to_contain_text("can't tell · next ")
     expect(item(panel, "report")).to_contain_text("off")
     expect(item(panel, "report")).not_to_contain_text("next")
     expect(item(panel, "web")).to_contain_text("running since")
@@ -98,8 +109,9 @@ def test_down_since_its_exit_code_and_next_run_each_show_only_when_known(desk, u
     expect(risen).to_have_count(2)
     assert [risen.nth(i).get_attribute("data-id") for i in range(2)] == [
         "services/crashed", "services/dropped"]
+    desk.clock.set_fixed_time(CLOCK_AT)
     one = item(panel, "audit")
     press(one.get_by_role("button", name="Open audit", exact=True))
-    expect(one.locator('[data-part="opened"]')).to_contain_text("It runs again at")
+    expect(one.locator('[data-part="opened"]')).to_contain_text("It runs again tomorrow 00:15.")
     ui_render(desk, module="services", route="row/crashed")
     ui_render(desk, module="services", route="row/audit")
