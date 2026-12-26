@@ -35,7 +35,15 @@ ENV = {NAME_ENV: f"{LEAD}@home"}
 HELD_BOUND_S = 1.0
 #: The bound of a preview that is meant to run out.
 SHORT_BOUND_S = 0.3
+#: The bound of every other preview here, so a slow machine's first reads fit in it.
+ROOMY_BOUND_S = 60.0
 SKILL_DIR = Path(start_preview.__file__).parent / "skills" / start_preview.SKILL
+
+
+@pytest.fixture(autouse=True)
+def roomy_bound(monkeypatch):
+    """No test runs out of a start's own bound by chance; one about the bound sets its own."""
+    monkeypatch.setattr(start_lines, "_bound_s", lambda: ROOMY_BOUND_S)
 
 
 @pytest.fixture
