@@ -30,7 +30,10 @@ classifiers = [
 # `corpus`, interface 7, with `writer` and `opening`, and interface 12, with the cut list,
 # all in released versions, and interface 14, with the strict `named_under`, `changed_env`
 # and `find_loopback` the snapshot-read guard reads, which no released version carries yet:
-# the release that ships both raises this floor); secrets' sets redact every text memory
+# the release that ships both raises this floor; and interface 22, with `descriptions`,
+# the line kept for a session that the lists show, which no released version carries yet
+# either: with an older sessions no line shows, and the release that ships it raises this
+# floor); secrets' sets redact every text memory
 # stores. The core's floor is the release with `moxi.times`, which every time memory shows
 # goes through.
 dependencies = ["moxi>=0.1.16,<0.2", "moxi-turns>=0.2.13,<0.3", "moxi-sessions>=0.2.13,<0.3",

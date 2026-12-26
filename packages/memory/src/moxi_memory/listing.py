@@ -21,7 +21,19 @@ The rows are `table.agent_sessions`' and `table.project_sessions`': subagents, s
 fork launches and sessions memory hasn't read an answer of are never in them. `total`
 counts them up to `COUNT_CAP`, or one past the limit when that is more.
 
-`lines` gives the rows as text. Standard library only at import.
+`lines` gives the rows as text, each own session's with its line where it has one.
+
+**The lines** (`read_descriptions`) are the one line sessions keeps for a session
+(`moxi_sessions.api.descriptions`, interface 22), cut and redacted there. The start lists,
+`moxi memory list` and the connector's `Recent sessions` section all read them here. A line
+that is missing, late or unreadable costs only itself: the answer is `{}`, with an older
+sessions, with no pairs or no time, and for any exception. One read runs at a time in a
+process: `read_descriptions` asks sessions from a daemon thread of its own, which holds
+`_READING` from its start to its end, and gives sessions `READ_HOLD_S` as its time, so that
+thread ends only when sessions' read has ended or that time is up. The caller waits its own
+`timeout_s` at most; an ask while the lock is held answers `{}` at once and starts nothing.
+
+Standard library only at import.
 """
 
 from __future__ import annotations
@@ -34,6 +46,8 @@ from typing import NamedTuple
 
 from . import table
 
+#: sessions' interface that keeps a line for a session (`descriptions`).
+SESSIONS_INTERFACE = 22
 #: How many sessions a list shows when the caller names no number.
 LIMIT = 20
 #: The most the caller's name and live session id are waited for, together. Loading comms
@@ -46,6 +60,11 @@ CALLER_WAIT_S = 0.75
 COUNT_CAP = 1000
 #: The most a list waits for a locked state store.
 STORE_WAIT_S = 0.5
+#: The most `moxi memory list` waits for the lines of the sessions it shows.
+DESCRIPTIONS_WAIT_S = 0.25
+#: The time sessions' read of the lines is given, in its own thread: a caller stops waiting
+#: much sooner, and no other read starts in this process while this one runs on.
+READ_HOLD_S = 30.0
 #: The largest number SQLite takes as a limit.
 _LIMIT_MAX = 2**63 - 2
 
@@ -251,14 +270,65 @@ def _read_table(agent: str | None, project: str | None, leave_out, limit: int,
         conn.close()
 
 
+# -- the lines ---------------------------------------------------------------------------
+
+#: Held by the thread of the one read of the lines that runs in this process.
+_READING = threading.Lock()
+
+
+def read_descriptions(keys, *, timeout_s: float) -> dict[tuple[str, str], str]:
+    """The line sessions keeps for each `(harness, session id)` pair of `keys` that has one,
+    by pair, waited for `timeout_s` at most; `{}` for no pairs, no time, an older sessions,
+    any exception, and while an earlier read of this process still runs (module doc)."""
+    pairs = list(dict.fromkeys(keys or ()))
+    if not pairs or timeout_s <= 0:
+        return {}
+    if not _READING.acquire(blocking=False):
+        return {}
+    answer: list[dict] = []
+    done = threading.Event()
+
+    def run() -> None:
+        try:
+            answer.append(_ask_sessions(pairs))
+        except Exception:  # noqa: BLE001 - a line that can't be read costs only itself
+            pass
+        finally:
+            _READING.release()
+            done.set()
+
+    try:
+        threading.Thread(target=run, name="memory-descriptions", daemon=True).start()
+    except RuntimeError:  # no more threads, or the interpreter is ending
+        _READING.release()
+        return {}
+    if not done.wait(timeout_s) or not answer:
+        return {}
+    return answer[0]
+
+
+def _ask_sessions(pairs: list[tuple[str, str]]) -> dict[tuple[str, str], str]:
+    from moxi import modules
+
+    found = modules.load("sessions", interface=SESSIONS_INTERFACE)
+    if found.api is None:
+        return {}
+    got = found.api.descriptions(pairs, timeout_s=READ_HOLD_S)
+    if not isinstance(got, Mapping):
+        return {}
+    return {key: line for key, line in got.items()
+            if key in pairs and isinstance(line, str) and line}
+
+
 # -- the text ----------------------------------------------------------------------------
 
 def lines(listing: Listing,
           descriptions: Mapping[tuple[str, str], str] | None = None) -> list[str]:
     """`listing` as text: its note, then a line per session (the time of its newest
-    record, its harness, its id and, in a project's list, the agent that ran it), then how
-    many there are when the list doesn't show them all. `descriptions` holds one line of
-    text per (harness, session id), put at the end of that session's line; a session it
+    record, its harness, its id, in a project's list the agent that ran it, and the
+    session's own line where it has one), then how many there are when the list doesn't
+    show them all. `descriptions` holds one line of text per (harness, session id), as
+    `read_descriptions` gives them, put at the end of that session's line; a session it
     doesn't hold gets nothing there."""
     from .clock import show
 
@@ -288,16 +358,20 @@ __all__ = [
     "CALLER_WAIT_S",
     "COUNT_CAP",
     "Caller",
+    "DESCRIPTIONS_WAIT_S",
     "LIMIT",
     "ListRefused",
     "Listing",
     "NameLate",
     "NobodyNamed",
+    "READ_HOLD_S",
+    "SESSIONS_INTERFACE",
     "STORE_WAIT_S",
     "TableMissing",
     "TableUnreadable",
     "ask_caller",
     "lines",
     "read",
+    "read_descriptions",
     # keep-sorted end
 ]
