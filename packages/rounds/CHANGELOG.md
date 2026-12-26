@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `moxi rounds later add ROUND B7` puts off a build: once its waits came and the stage
+  is all planned, its brief given ahead, the queue's next tick starts it with the
+  self-start's own steps, also with `start_when_ready` off. Only the tick starts it, up to
+  `drive.per_tick`; a parked stage starts nothing until its release, and what is missing
+  is told once. `later wait PROJECT D4 --here` moves such an item to this machine. A
+  question parked until a stage that left its plan, or until a round that was dropped,
+  now reads as open.
 - Put-off work can be delivered after a machine takes over a pending send. Batches fit
   in a Comms message and carry excess items to the next look. The all-project list
   includes items written on other machines, unreadable-log alerts retry until delivery,

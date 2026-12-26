@@ -971,9 +971,10 @@ def drive_due(ended: Sequence[Mapping] = (), *, settings=None,
     its round, a claim that run made no longer holding it; then drive the other due
     rounds, the sweep's included, up to `drive.per_tick` rounds. Gives, for each job, `{job, run, round, answer, reason}`:
     `answer` `driven` where its round's drive ran to its end in this call, else `put
-    back` with the reason (`lock`, `per-tick`, or the error)."""
+    back` with the reason (`lock`, `per-tick`, or the error). This call is the queue's
+    tick: its look alone starts the builds put-off items name."""
     settings = own.load() if settings is None else settings
-    return _drive_due(ended, settings=settings, comms=comms, start=True)[0]
+    return _drive_due(ended, settings=settings, comms=comms, start=True, tick=True)[0]
 
 
 def drive_rounds(*, settings=None, comms=telling.LOAD) -> list[Driven]:
@@ -985,7 +986,7 @@ def drive_rounds(*, settings=None, comms=telling.LOAD) -> list[Driven]:
 
 
 def _drive_due(ended: Sequence[Mapping], *, settings, comms, start: bool, env=None,
-               say: Callable[[str], None] | None = None
+               say: Callable[[str], None] | None = None, tick: bool = False
                ) -> tuple[list[dict], list[Driven], str | None]:
     """`drive_due`'s work: the answers, each round taken up, and the call's own fault:
     for a round put back with an error that no other round's drive went through beside,
@@ -1008,8 +1009,9 @@ def _drive_due(ended: Sequence[Mapping], *, settings, comms, start: bool, env=No
                 f"in ({errors[name]})")
         if name and name not in first:
             first.append(name)
-    # The look runs at every tick and pass, before any switch is read.
-    later_look.look(settings=settings, comms=comms, env=env, say=say)
+    # The look runs at every tick and pass, before any switch is read; only the queue's
+    # tick (`tick`) lets it start a build an item names.
+    later_look.look(settings=settings, comms=comms, env=env, say=say, tick=tick)
     if not first and not _any_wanted(settings, start=start):
         return [], [], None
     now = time.time()

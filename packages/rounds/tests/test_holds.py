@@ -109,9 +109,9 @@ ROWS = {
     "one parked until a stage holds its stages again once that stage is finished": (
         [(ask, "B1,B2"), (rule, "park:Q1", {"until": "B3"}), (finish, "B3")],
         {"B1": ["Q1"], "B2": ["Q1"], "B3": []}, ["Q1"]),
-    "one parked until a stage that left the plan stays parked": (
+    "one parked until a stage that left the plan holds its stages again": (
         [(ask, "B1,B2"), (rule, "park:Q1", {"until": "B3"}), (remove, "B3")],
-        NO_STAGE, ["Q1"]),
+        {"B1": ["Q1"], "B2": ["Q1"], "B3": []}, ["Q1"]),
     "a reopened one holds what it held": (
         [(ask, "B2"), (rule, "park:Q1"), (reopen, "Q1")],
         {"B1": [], "B2": ["Q1"], "B3": []}, ["Q1"]),

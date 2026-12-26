@@ -183,3 +183,12 @@ extra pass the brake counts.
 Each open finding of a build report `goes`: `fix` when a fixer can make it plainly;
 `design` when it changes the design; `question` when only the operator can say;
 `later` for after the build, never a blocker or a major.
+
+## Putting work off
+
+A "later" said in a chat or a report is lost. Before you say that something waits, write
+the item (`moxi rounds later add`) and quote its id. A build that waits is named by its
+stage, with its brief given ahead. A small fault never goes on the put-off list, also
+when it has to wait for a build: put it on the project's small-fix list (`moxi rounds fix
+add`, with `--after` for the build), or where the project keeps its small faults. If it
+keeps no such list, mend the fault now.
