@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `/m/ui/client.js` defines `<moxi-ui-toggle>`, an on/off switch: the element is the
+  switch, with its state, its name from `label` and one tab stop; `disabled` and
+  `tone="danger"` as the Settings page drew them; a click, or Space or Enter once a press,
+  sends `moxi-toggle-change` with `{on}`, and the page sets `on`. The Settings page draws a
+  `bool` and each entry of a switch table as one, looking and working as before. The
+  README's "The popover and the switch" has its attributes and its event.
 - Pinning accepts long names and shortens their stored labels. The shell refuses invalid
   UTF-8 pin text, the control keeps newer updates over delayed act replies, and uncertain
   replies ask you to check the pin before retrying.
