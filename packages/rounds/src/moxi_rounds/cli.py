@@ -2537,6 +2537,8 @@ def _refuse_commission_without_kind(args) -> None:
         home = needs.home(project, settings)
         state = needs.round_state(log.round_log(home.round_dir(slug)))
         suggestion = commissioning.suggested_kind(state, settings=settings, kinds=kinds)
+    except UnfencedTest:
+        raise
     except Exception:
         # The optional suggestion can fail at any point without losing the refusal.
         pass
