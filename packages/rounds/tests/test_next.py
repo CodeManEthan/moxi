@@ -777,7 +777,7 @@ def test_commission_waits_on_a_design_edited_since_it_was_frozen_as_the_verb_doe
     assert said(printed, "waits:") == ["design.md changed since v1 was frozen"]
     assert said(printed, "fix:")[0] == f"moxi rounds fold {ROUND}"
     assert group(capsys)["state"] == "waiting"
-    assert main(["commission", ROUND, "B1", "--builder", "coder"]) != 0
+    assert main(["commission", ROUND, "B1", "--builder", "coder", "--kind", "work"]) != 0
     assert "design.md changed since v1 was frozen" in capsys.readouterr().err
 
 

@@ -10,11 +10,11 @@
     moxi rounds fix off PROJECT NAME --reason TEXT [--as NAME]
     moxi rounds fold ROUND [--records-only --record PTR] [--as NAME]
     moxi rounds verdict ROUND REPORT.md [--as NAME]
-    moxi rounds commission ROUND STAGE --builder NAME [--record PTR] [--existing]
-                           [--kind KIND [--rank N] [--unblocks REF] [--reason TEXT]]
-    moxi rounds commission ROUND --repo KEY --branch NAME --builder NAME
+    moxi rounds commission ROUND STAGE --builder NAME --kind KIND [--record PTR] [--existing]
+                           [--rank N] [--unblocks REF] [--reason TEXT]
+    moxi rounds commission ROUND --repo KEY --branch NAME --builder NAME --kind KIND
                            [--slice ID=TEXT --minutes N]... [--record PTR] [--existing]
-                           [--kind KIND [--rank N] [--unblocks REF] [--reason TEXT]]
+                           [--rank N] [--unblocks REF] [--reason TEXT]
                            [--as NAME]
     moxi rounds brief ROUND STAGE --role build|fix|merge|check [--slices FILE]
                       [--report FILE] [--base-read PATH]... [--note TEXT] [--out FILE]
@@ -2455,10 +2455,10 @@ def _declare_commission(verbs) -> None:
                              "open build (a branch inside or around one is taken), or "
                              "came onto the target by another build's finish")
     parser.add_argument("--kind", metavar="KIND",
-                        help="optional; the build's kind, a configured one; it sets the "
-                             "level the build goes in at, after its guards run; a level "
+                        help="required; the build's kind, a configured one. It sets the "
+                             "level the build goes in at, after its guards run. A level "
                              "that asks the operator first puts the question on the "
-                             "round's record. Left out, the build has no kind. A kind "
+                             "round's record. A kind "
                              "whose level differs from the level the round's kind goes "
                              "in at needs --reason; the round's own kind needs none")
     parser.add_argument("--rank", metavar="N",
@@ -2478,6 +2478,8 @@ def _declare_commission(verbs) -> None:
 def _commission(args, out) -> int:
     from . import commissioning, sizing
 
+    if args.kind is None:
+        _refuse_commission_without_kind(args)
     if len(args.slices) != len(args.minutes):
         raise BadArgument(f"{len(args.slices)} --slice and {len(args.minutes)} "
                           "--minutes are given, and each slice has its minutes",
@@ -2521,6 +2523,29 @@ def _commission(args, out) -> int:
     if made.act_line is not None:
         print(made.act_line, file=out, flush=True)
     return codes.OK
+
+
+def _refuse_commission_without_kind(args) -> None:
+    from . import commissioning, kind_guards, showing
+    from . import settings as own
+    from . import state as states
+
+    settings = own.load()
+    try:
+        found = showing.show(args.round, settings=settings, refresh=False)
+        state = found.state
+    except RoundsError:
+        state = None
+    told = commissioning.printed_kind(state if state is not None else states.State(),
+                                      settings=settings, stage=args.stage, repo=args.repo)
+    kind_words = told.words
+    if args.unblocks is not None:
+        kind_words = kind_words.removesuffix(f" --unblocks {commissioning.UNBLOCKS_WORD}")
+    kinds = kind_guards.listed(kind_guards.configured(settings))
+    reason = "give --kind for the build"
+    if kinds:
+        reason += f". Configured kinds: {kinds}"
+    raise BadArgument(reason, f"{args.prog} {shlex.join(args.commission_argv)} {kind_words}")
 
 
 # -- brief -------------------------------------------------------------------------------
@@ -4613,6 +4638,8 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi rounds") -> int
         args = parser.parse_args(words)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else codes.USAGE
+    if args.verb == "commission":
+        args.commission_argv = words
     if command is not None or not hasattr(args, "command"):
         # `line`'s command after `--`; a verb that parses its own (quiet) keeps it.
         args.command = command

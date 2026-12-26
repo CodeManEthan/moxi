@@ -16,7 +16,7 @@ from test_queue_join import (  # noqa: F401 -- fixtures
     ROUND, configure, events, no_lander_process, read_state, repo, round_log)
 
 from moxi_rounds import (briefing, commissioning, dropping, finishing, joining, levels, log,
-                         marking, on_hold, queue_file, ruling)
+                         marking, on_hold, places, queue_file, ruling)
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
@@ -81,12 +81,61 @@ def no_branch(repo, branch: str = "work-b1") -> bool:
 
 # -- no kind, and the kind's line ------------------------------------------------------------
 
+@pytest.mark.parametrize("planned", [True, False])
+def test_cli_needs_a_kind_and_prints_a_retry_before_writing(
+        repo, declare, round_log, capsys, planned):
+    if planned:
+        declare(round_log)
+        form = ["B1"]
+    else:
+        form = ["--repo", "proj-a", "--branch", "work-b1",
+                "--slice", "1a=a heading with spaces", "--minutes", "10"]
+    before = round_log.read_bytes()
+    worktrees = repo.git("worktree", "list", "--porcelain")
+    argv = ["commission", ROUND, *form, "--builder", "coder", "--as", "lead"]
+    capsys.readouterr()
+
+    assert main(argv) == 2
+
+    said = capsys.readouterr().err
+    assert "give --kind for the build" in said
+    assert "work (normal):" in said and "red-main (critical):" in said
+    assert round_log.read_bytes() == before
+    assert no_branch(repo)
+    assert repo.git("worktree", "list", "--porcelain") == worktrees
+    assert not places.scratch_root().exists()
+    retry = shlex.split(said.split("  fix: ", 1)[1])
+    assert retry == ["moxi", "rounds", *argv, "--kind", "KIND"]
+    assert main([*retry[2:-1], "work"]) == 0
+    assert made(round_log)[0]["level"] == "normal"
+
+
+def test_cli_lists_custom_kinds_and_names_the_rounds_kind_in_the_retry(
+        repo, declare, round_log, configure, capsys):
+    configure('[kinds.tidy]\nlevel = "normal"\ndoc = "Routine cleanup."\n')
+    declare(round_log)
+    give_kind("tidy")
+    capsys.readouterr()
+
+    assert main(["commission", ROUND, "B1", "--builder", "coder"]) == 2
+
+    reason, fix = capsys.readouterr().err.splitlines()
+    assert "tidy (normal): Routine cleanup." in reason
+    assert "work (normal)" not in reason
+    assert "red-main" not in reason
+    retry = shlex.split(fix.removeprefix("  fix: "))
+    assert retry[-2:] == ["--kind", "tidy"]
+    assert main(retry[2:]) == 0
+    assert made(round_log)[0]["kind"] == "tidy"
+
+
 def test_no_kind_writes_no_field_no_level_line_and_no_block_line(repo, declare, round_log):
     declare(round_log)
     done = commission()
     assert done.level is None and done.notes == ()
     assert not {"kind", "level", "rank", "as_set"} & set(made(round_log)[0])
     assert lines(round_log) == []
+    assert levels.plain_facts(levels.of_build(states.fold(log.read(round_log)), "B1"))
     assert not any(line.startswith("level:") for line in done.block.lines)
     assert briefing.block_lines(ROUND, "B1") == list(done.block.lines)
 

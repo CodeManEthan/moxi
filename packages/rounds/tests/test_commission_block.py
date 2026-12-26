@@ -69,7 +69,7 @@ def fold(round_dir, *rows):
 
 
 def commission(capsys) -> str:
-    assert main(["commission", ROUND, "B1", "--builder", "coder"]) == 0
+    assert main(["commission", ROUND, "B1", "--builder", "coder", "--kind", "work"]) == 0
     return capsys.readouterr().out
 
 
@@ -100,11 +100,12 @@ def test_the_block_says_the_build_its_dirs_commands_and_who_finishes_after_what(
     said = commission(capsys).splitlines()
 
     base = repo.rev("main")[:7]
-    assert said[:2] == [f"round {ROUND}   stage B1   flow full",
-                        f"repo proj-a   branch work   base {base}   target main"]
-    assert said[4] == ("         (logs and probes only: rounds removes it when the build "
+    assert said[:3] == [f"round {ROUND}   stage B1   flow full",
+                        f"repo proj-a   branch work   base {base}   target main",
+                        "level: normal, kind work, rank 0"]
+    assert said[5] == ("         (logs and probes only: rounds removes it when the build "
                        "ends; never remove it yourself)")
-    assert said[5:] [:8] == [
+    assert said[6:14] == [
         "you run three commands, from the worktree: moxi rounds claim (first), moxi rounds "
         "next, moxi rounds finish",
         "a question for the operator: tell your lead",
@@ -495,7 +496,8 @@ def fix_round(repo, tmp_path, capsys):
 
 def commission_fix(capsys) -> str:
     assert main(["commission", "proj-a/a-fix", "--repo", "proj-a", "--branch", "work",
-                 "--builder", "coder", "--slice", "1a=the log", "--minutes", "30"]) == 0
+                 "--builder", "coder", "--kind", "work", "--slice", "1a=the log",
+                 "--minutes", "30"]) == 0
     return capsys.readouterr().out
 
 
