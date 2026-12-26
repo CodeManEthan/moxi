@@ -224,10 +224,16 @@ def test_rename_shows_the_refusal_for_a_control_or_line_separator(ui_shell, ui_c
         assert _kept(ui_shell, claude) == "Kept title"
 
 
-_BOXES = """li => [...li.querySelectorAll(':scope > span')].map((cell) => {
-  const box = cell.getBoundingClientRect();
-  return [Math.round(box.left), Math.round(box.top), Math.round(box.width), Math.round(box.height)];
-})"""
+# Hover can scroll the row into view, so measure positions from the row's own origin.
+_BOXES = """li => {
+  const row = li.getBoundingClientRect();
+  const boxes = [...li.querySelectorAll(':scope > span, button.rename')].map((element) => {
+    const box = element.getBoundingClientRect();
+    return [Math.round(box.left - row.left), Math.round(box.top - row.top),
+            Math.round(box.width), Math.round(box.height)];
+  });
+  return {size: [Math.round(row.width), Math.round(row.height)], boxes};
+}"""
 
 
 def test_rename_takes_its_room_before_it_shows_so_nothing_moves(ui_shell, ui_contexts, seeded):
