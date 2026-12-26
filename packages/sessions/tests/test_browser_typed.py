@@ -16,7 +16,7 @@ from test_browser_running import LauncherStub, launch
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread")]
 
-HINT = "Find a session by its name, id, folder or your prompts"
+HINT = "Find by name, id, folder or your prompts"
 OLD_HINT = "Find a session by its name, id or folder"
 SCOPE = "Searches the sessions in this list, not archived ones"
 MARKUP = "Recheck checkout and RÉcho, then save <b> &amp; <script>plain text</script> with the notes."

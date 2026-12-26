@@ -1344,7 +1344,7 @@ export function listView(state: ListState, { times, launcher = false, running = 
 // -- the find field and the filter line -----------------------------------------------------
 
 export const FIND_PLACEHOLDER = "Find a session by its name, id or folder";
-export const TYPED_FIND_PLACEHOLDER = "Find a session by its name, id, folder or your prompts";
+export const TYPED_FIND_PLACEHOLDER = "Find by name, id, folder or your prompts";
 export const TYPED_FIND_SCOPE = "Searches the sessions in this list, not archived ones";
 export const FIND_LABEL = "Find a session";
 export const CLEAR = "Clear";
