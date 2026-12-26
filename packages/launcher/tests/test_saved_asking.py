@@ -24,6 +24,9 @@ from moxi_launcher.compose import claude_sandbox
 
 from moxi_launcher.saved_asking import SavedFile, SavedRule, SavedUnread, SavedValue
 
+#: The systems where a harness's place isn't confirmed, which `every_place_confirmed`
+#: empties.
+UNCONFIRMED = saved_asking.UNCONFIRMED
 #: The registry's own reader, which the `registry` fixture stands in for.
 REGISTRY_TEXT = saved_asking._registry_text
 
@@ -56,6 +59,12 @@ def managed(tmp_path, monkeypatch) -> dict[str, Path]:
     codex = tmp_path / "codex-managed"
     monkeypatch.setattr(saved_asking, "_codex_managed", lambda env: codex)
     return {"claude": claude, "codex": codex, "opencode": opencode}
+
+
+@pytest.fixture(autouse=True)
+def every_place_confirmed(monkeypatch):
+    """Muse's file is read on macOS too, so that its cases hold wherever they run."""
+    monkeypatch.setattr(saved_asking, "UNCONFIRMED", {})
 
 
 @pytest.fixture(autouse=True)
@@ -596,6 +605,7 @@ def test_muse_on_macos_and_an_unknown_harness_are_not_known(home, env, monkeypat
     assert saved_asking.saved_asking("muse", None, env).values
     assert saved_asking.saved_asking("nobody", home, env) == saved_asking.SavedReading(
         "nobody", known=False)
+    monkeypatch.setattr(saved_asking, "UNCONFIRMED", UNCONFIRMED)
     monkeypatch.setattr(saved_asking.sys, "platform", "darwin")
     assert saved_asking.saved_asking("muse", None, env) == saved_asking.SavedReading(
         "muse", known=False)

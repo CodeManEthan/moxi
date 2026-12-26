@@ -47,6 +47,13 @@ def no_managed_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(saved_asking, "_registry_text", _no_registry_value)
 
 
+@pytest.fixture(autouse=True)
+def every_place_confirmed(monkeypatch):
+    """Muse's file is read on macOS too, so that its cases hold wherever they run; the
+    doctor's own exception for macOS stands."""
+    monkeypatch.setattr(saved_asking, "UNCONFIRMED", {})
+
+
 def _no_registry_value(place: str) -> str:
     raise FileNotFoundError(place)
 
