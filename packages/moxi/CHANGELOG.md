@@ -16,6 +16,13 @@
   access violation: Python asked WMI on a thread it then left running. The core's import
   now has every such question answered without WMI in Moxi's own programs, whoever asks,
   a library included. A program of yours that imports the core is left as it was.
+- `moxi.place.Item` takes `form="copy"`: that one item is copied, a folder or a file, on
+  every system, whatever `skills.form` says. An item without it is placed as before.
+- `moxi.harnesses.config_dir`, new: the folder a harness reads your own files from, such as
+  skills, agents and rules. For OpenCode, Muse and Antigravity that is not the harness's
+  own folder. Antigravity's own folder, `~/.gemini/antigravity-cli`, is in the harness
+  table too, so `moxi.harnesses.own_dir` gives it. A test run that would write into your
+  own Muse or Antigravity config folder is refused, as for the other harnesses.
 - `moxi.modules.extensions` takes `module`, the name of one module: it then reads the
   group's entries from that module's own distribution and opens no other, as
   `moxi.modules.load` does. A command that wants one module's entry starts quicker with it.

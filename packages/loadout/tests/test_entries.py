@@ -88,6 +88,7 @@ path.write_text("\n".join(out) + "\n")
 @pytest.fixture
 def lo(loadout_dir, tmp_path, monkeypatch):
     kit.configure(loadout_dir)
+    # These tests mean loadout to run these two, so fakes come before the stand-ins.
     bin_dir = tmp_path / "fake-mcp-bin"
     bin_dir.mkdir()
     for name, body in (("claude", FAKE_CLAUDE), ("codex", FAKE_CODEX)):

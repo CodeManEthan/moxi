@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Which harnesses loadout writes for, and what each one takes, is now one table in its code,
+  and the folders come from the core's harness table. Every file, state and note stays as it
+  was.
 - Fixed: a hook, rule or global line you had in an account's own file before loadout wrote
   the same one for another account could be removed with its item, once the other account's
   file was a link to yours. It now stays.
