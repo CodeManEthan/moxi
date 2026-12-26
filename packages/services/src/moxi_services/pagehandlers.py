@@ -301,6 +301,30 @@ def _list(value) -> list[str] | None:
     return None if value is None else list(value)
 
 
+#: How far a timer's next run may move between reads and still be the one kept: the core
+#: works a systemd monotonic next run out anew at each read, so it moves by a part of a
+#: second, and a row that changed by that alone would be published again for nothing.
+_NEXT_RUN_STEADY_S = 2.0
+
+#: Each timer's next run as last given, by row id.
+_next_runs: dict[str, float] = {}
+_next_runs_lock = threading.Lock()
+
+
+def _steady_next_run(ident: str, seconds: float | None) -> float | None:
+    """Row `ident`'s next run, `seconds`, or the one last given for it while the two
+    differ by less than `_NEXT_RUN_STEADY_S`. None forgets it."""
+    with _next_runs_lock:
+        if seconds is None:
+            _next_runs.pop(ident, None)
+            return None
+        kept = _next_runs.get(ident)
+        if kept is not None and abs(seconds - kept) < _NEXT_RUN_STEADY_S:
+            return kept
+        _next_runs[ident] = seconds
+        return seconds
+
+
 def _timing(row) -> dict[str, Any] | None:
     """A timer's schedule as declared: a written row's from the store, a module timer's
     from its declaration. None for a daemon and an adopted timer."""
@@ -364,6 +388,10 @@ def row_value(view: verdict.View, *, settings: frozenset[str] = frozenset(),
     row, st = view.row, view.st
     user = row if isinstance(row, UserRow) else None
     last = verdict.last_run(st) if row.kind == "timer" else None
+    next_run = getattr(st, "next_run", None)
+    # A verdict can be unknown before it reaches the pause check.
+    if view.verdict.unknown and getattr(st, "pause", None) is not None:
+        next_run = None
     return {
         "id": row.id, "module": row.module, "name": row.name, "form": row.form,
         "kind": row.kind, "doc": row.doc or "",
@@ -376,6 +404,10 @@ def row_value(view: verdict.View, *, settings: frozenset[str] = frozenset(),
         "enabled": None if st is None else st.enabled,
         "pid": None if st is None else st.pid,
         "since": None if st is None else _iso(st.since),
+        # An older core's state has no `ended`, `exit` or `next_run`: each is then null.
+        "ended": _iso(getattr(st, "ended", None)),
+        "exit": getattr(st, "exit", None),
+        "next_run": _iso(_steady_next_run(row.id, next_run)),
         "detail": (st.detail or None) if st is not None else None,
         "last_run": None if last is None else {"failed": last.failed, "text": last.text,
                                                "at": last.at, "exit": last.exit},

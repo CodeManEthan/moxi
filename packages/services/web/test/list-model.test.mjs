@@ -6,9 +6,10 @@ import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 import {
   BUCKETS, bucketOf, COLUMNS, commandWords, counts, countsLine, FACTS, FALLBACK, filtered, grouped, headerOf,
   kindCounts, kindOf, lastReadLine, lastRunLine, listShape, matchesFind, matchesKind, MOXI, named, narrowRows,
-  NO_PROJECT, noServiceBelongs, NO_SUPERVISOR, NOT_ANSWERING, NOTHING_ADDED, NOTHING_DOWN, noticeOf, OTHER, pageState,
+  nextRunWords, NO_PROJECT, noServiceBelongs, NO_SUPERVISOR, NOT_ANSWERING, NOTHING_ADDED, NOTHING_DOWN, noticeOf, OTHER,
+  pageState,
   problemLines, projectKeys, READING, READING_AFTER_MS, risen, rowFact, rowMark, servicesLabel, STORE_UNREAD,
-  systemWord, tileOf, tilesOf, timingWords, whatOf, whereOf, YOURS,
+  rowView, systemWord, tileOf, tilesOf, timingWords, whatOf, whereOf, YOURS,
 } from "../src/list-model.ts";
 import { moduleRow, row, rows, timer, triggered } from "./fixtures.mjs";
 
@@ -503,4 +504,99 @@ test("notices by page state", () => {
     kind: "failure", state: "unread", summary: NO_SUPERVISOR, cause: "supervisor stuck",
   });
   assert.deepEqual(noticeOf(pageState(read(null, { gone: true }), 0, false, WHEN))?.state, "gone");
+});
+
+// -- down since, the exit code and a timer's next run ------------------------------------
+
+const down = (fields = {}) => of("not-running", "fail", { state: "failed", pid: null, since: null, ...fields });
+const armedTimer = (fields = {}) => timer({ verdict: verdict("ok", "armed"), state: "active", ...fields });
+
+test("a down daemon reads down since when it ended, and line two its exit code, each only when known", () => {
+  const both = rowFact(down({ ended: "2026-11-03T08:19:00Z", exit: 1 }), WHEN);
+  assert.deepEqual([both.fact, both.line], ["down since 08:19", "It exited with code 1 and is not running."]);
+  const signal = rowFact(down({ ended: "2026-11-02T22:10:00Z", exit: 137 }), WHEN);
+  assert.deepEqual([signal.fact, signal.line], ["down since yesterday 22:10", "It exited with code 137 and is not running."]);
+  const codeOnly = rowFact(down({ exit: 0, state: "inactive" }), WHEN);
+  assert.deepEqual([codeOnly.fact, codeOnly.line], ["down", "It exited with code 0 and is not running."]);
+  const timeOnly = rowFact(down({ ended: "2026-11-03T08:19:00Z" }), WHEN);
+  assert.deepEqual([timeOnly.fact, timeOnly.line], ["down since 08:19", "It failed and is not running."]);
+  const neither = rowFact(down({ state: "inactive" }), WHEN);
+  assert.deepEqual([neither.fact, neither.line], ["down", "It is not running."]);
+  const unparsed = rowFact(down({ ended: "not a time" }), WHEN);
+  assert.equal(unparsed.fact, "down");
+});
+
+test("a down daemon's time follows the clock setting and the zone", () => {
+  const twelve = { ...WHEN, times: timesFor({ zone: "America/Chicago", clock: "12-hour" }) };
+  assert.equal(rowFact(down({ ended: "2026-11-03T08:19:00Z" }), twelve).fact, "down since 2:19 AM");
+  noRawTimes(rowFact(down({ ended: "2026-11-03T08:19:00Z" }), twelve).fact, "12-hour");
+});
+
+test("an armed timer reads its last run and its next one, the next only when known and still ahead", () => {
+  const next = "2026-11-03T13:00:00Z";
+  assert.equal(rowFact(armedTimer({ next_run: next }), WHEN).fact, "last ran 10:00 · next 13:00");
+  assert.equal(rowFact(armedTimer({ last_run: null, next_run: next }), WHEN).fact, "no run yet · next 13:00");
+  assert.equal(rowFact(armedTimer({ next_run: "2026-11-04T03:15:00Z" }), WHEN).fact, "last ran 10:00 · next tomorrow 03:15");
+  assert.equal(rowFact(armedTimer({ next_run: null }), WHEN).fact, "last ran 10:00");
+  assert.equal(rowFact(armedTimer({ last_run: null, next_run: null }), WHEN).fact, "no run yet");
+  // A next run that has passed is not drawn, and none is made up in its place.
+  assert.equal(rowFact(armedTimer({ next_run: "2026-11-03T11:59:00Z" }), WHEN).fact, "last ran 10:00");
+  assert.equal(nextRunWords(armedTimer({ next_run: "2026-11-03T12:00:00Z" }), WHEN), null);
+  const twelve = { ...WHEN, times: timesFor({ zone: "UTC", clock: "12-hour" }) };
+  assert.equal(rowFact(armedTimer({ next_run: next }), twelve).fact, "last ran 10:00 AM · next 1:00 PM");
+});
+
+test("an active timer with unknown enablement keeps its warning and shows a known future run", () => {
+  const next = "2026-11-03T13:00:00Z";
+  const unknown = timer({ state: "active", enabled: null, verdict: verdict("warn", "unknown"), next_run: next });
+  const view = (row) => rowView(row, { projects: false, risen: true }, WHEN);
+  const shown = view(unknown);
+  assert.equal(shown.fact, "can't tell · next 13:00");
+  assert.equal(shown.line, "the reason");
+  assert.equal(shown.mark, "idle");
+  for (const next_run of [null, "not a time", "2026-11-03T11:59:00Z", "2026-11-03T12:00:00Z"]) {
+    assert.equal(view({ ...unknown, next_run }).fact, "can't tell");
+  }
+  assert.equal(view({ ...unknown, flag: false }).fact, "can't tell");
+  assert.equal(view({ ...unknown, flag: null }).fact, "can't tell");
+  assert.equal(view({ ...unknown, state: "inactive" }).fact, "can't tell");
+  assert.equal(view({ ...unknown, last_run: { ...unknown.last_run, failed: true } }).fact, "can't tell");
+  const disabled = { ...unknown, enabled: false, verdict: verdict("fail", "not-armed") };
+  assert.equal(view(disabled).fact, "not scheduled");
+});
+
+test("a timer that is off, paused or failing shows no next run in the list", () => {
+  const next = "2026-11-03T13:00:00Z";
+  for (const [cause, state] of [["off", "off"], ["switched-off", "off"], ["paused", "off"], ["paused", "warn"],
+                                ["armed-off", "warn"]]) {
+    const row = timer({ verdict: verdict(state, cause), next_run: next });
+    const { fact } = rowView(row, { projects: false, risen: true }, WHEN);
+    assert.equal(fact.includes("next"), false, `${cause} ${state}`);
+  }
+  const failing = timer({ verdict: verdict("warn", "last-run"), next_run: next,
+                          last_run: { failed: true, text: "exit 1", at: "2026-11-03T02:00:00Z", exit: 1 } });
+  assert.equal(rowView(failing, { projects: false, risen: true }, WHEN).fact, "last run failed at 02:00");
+});
+
+test("the failed rows rise by when they went down, the oldest first, those with no time after them by name", () => {
+  const list = [
+    down({ id: "services/late", name: "late", ended: "2026-11-03T09:00:00Z" }),
+    of("missing", "fail", { id: "services/gone", name: "gone" }),
+    down({ id: "services/early", name: "early", ended: "2026-11-02T09:00:00Z" }),
+    down({ id: "services/also-late", name: "also-late", ended: "2026-11-03T09:00:00Z" }),
+    down({ id: "services/blank", name: "blank" }),
+    timer({ id: "services/run", name: "run", verdict: verdict("warn", "last-run"),
+            last_run: { failed: true, text: "exit 1", at: "2026-11-01T09:00:00Z", exit: 1 } }),
+  ];
+  assert.deepEqual(risen(list, WHEN).map((r) => r.name), ["early", "also-late", "late", "blank", "gone", "run"]);
+});
+
+test("an open row keeps the place it had when it opened, whatever its time of going down", () => {
+  const opened = down({ id: "services/b", name: "b", ended: "2026-11-03T09:00:00Z" });
+  const older = down({ id: "services/a", name: "a", ended: "2026-11-03T08:00:00Z" });
+  const before = of("running", "ok", { id: "services/b", name: "b", since: SINCE });
+  const { risen: up, groups } = grouped([opened, older], false, WHEN, false, before);
+  assert.deepEqual(up.map((r) => r.name), ["a"]);
+  assert.deepEqual(groups[0].rows.map((r) => r.name), ["b"]);
+  assert.deepEqual(grouped([opened, older], false, WHEN).risen.map((r) => r.name), ["a", "b"]);
 });

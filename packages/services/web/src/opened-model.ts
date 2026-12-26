@@ -6,7 +6,7 @@ import type { Ends } from "./acts-model.ts";
 import { actsOf, inUse, SHELL, SHELL_STOP, SHELL_STOP_COMMAND } from "./acts-model.ts";
 import type { When } from "./facts.ts";
 import type { Row } from "./feed.ts";
-import { JOIN, rowFact, timeWords, timingWords } from "./list-model.ts";
+import { JOIN, nextRunWords, rowFact, timeWords, timingWords } from "./list-model.ts";
 
 /** One run line of `/api/row`: when, its result, its exit code and how long it took. */
 export interface Run {
@@ -161,6 +161,12 @@ function fixIsAct(row: Row, fix: string): boolean {
   return actsOf(row).foot.some((a) => a.body.act === verb);
 }
 
+/** A failed timer's next run as a sentence: `It runs again at 00:00.` today, `It runs
+ * again tomorrow 00:00.` on another day. */
+export function runsAgain(next: string): string {
+  return /^\d/.test(next) ? `It runs again at ${next}.` : `It runs again ${next}.`;
+}
+
 function stateLine(row: Row, one: One | null, when: When): Line {
   const found = rowFact(row, when);
   const text = found.line !== null && found.rise === "fail" ? found.line : sentence(found.fact);
@@ -171,6 +177,8 @@ function stateLine(row: Row, one: One | null, when: When): Line {
     more.push(checked.state === "ok" ? `healthy: ${checked.line}${at ? `, checked ${at}` : ""}` : checked.line);
   }
   if (row.kind === "timer") {
+    const next = found.rise === "last-run" ? nextRunWords(row, when) : null;
+    if (next !== null) more.push(runsAgain(next));
     const timing = timingWords(row.timing, when);
     if (timing !== null) more.push(`On schedule: ${timing}`);
     const today = one?.today ?? null;

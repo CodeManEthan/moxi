@@ -258,3 +258,16 @@ test("how a daemon's last detached restart went parses, and a wrong field refuse
     assert.equal(parseOne({ ...value, restarted: { ...restarted, ...bad } }), null, JSON.stringify(bad));
   }
 });
+
+test("a row's end, exit code and next run parse; a row without them reads them as null, and a wrong one is no row", () => {
+  const known = row({ state: "failed", ended: "2026-11-03T08:19:00Z", exit: 137, next_run: null });
+  assert.deepEqual(parseRow(known), known);
+  const armed = timer({ next_run: "2026-11-03T13:00:00Z" });
+  assert.equal(parseRow(armed).next_run, "2026-11-03T13:00:00Z");
+  const { ended: _e, exit: _x, next_run: _n, ...older } = row();
+  const parsed = parseRow(older);
+  assert.deepEqual([parsed.ended, parsed.exit, parsed.next_run], [null, null, null]);
+  assert.equal(parseRow(row({ exit: 1.5 })), null);
+  assert.equal(parseRow(row({ ended: 1700000000 })), null);
+  assert.equal(parseRow(row({ next_run: false })), null);
+});
