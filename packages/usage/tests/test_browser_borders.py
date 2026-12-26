@@ -416,6 +416,7 @@ def test_sessions_table_keeps_its_header_line_while_the_rows_scroll(page):
     tab.locator("[data-filter=range] button.pick").click()
     expect(menu).to_have_count(0)
     head = table.locator("thead th").first
+    page.mouse.move(0, 0)  # Scrolling the header can bring the chosen row under the resting pointer.
     for theme, mode, name, width in views():
         show(page, theme, mode, width)
         label = f"sessions {name}@{width}"
