@@ -19,7 +19,7 @@ Standard library only at import; secrets and the config are imported where they'
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 #: The sets every judge scans with.
 SETS = ("credentials", "private-names")
@@ -35,11 +35,13 @@ MIB = 1024 * 1024
 @dataclass(frozen=True)
 class Finding:
     """One reason a file holds a secret: `rule` is `<set>/<rule id>`, `line` is 1-based
-    (None for a whole-file finding)."""
+    (None for a whole-file finding). `whole` says the hit spans the whole text scanned,
+    as a rule that reads only the path gives; it takes no part in comparing findings."""
 
     rule: str
     line: int | None = None
     note: str = ""
+    whole: bool = field(default=False, compare=False, repr=False)
 
     def words(self) -> str:
         """`credentials/github-pat line 12`, or the rule and its note."""
@@ -54,8 +56,11 @@ def too_large(size: int, max_bytes: int) -> Finding:
     return Finding(TOO_LARGE, None, f"{mb} MiB, over max_mib {cap}; raise max_mib to judge it")
 
 
-def of_hit(hit) -> Finding:
-    return Finding(f"{hit.set}/{hit.rule}", hit.line)
+def of_hit(hit, size: int | None = None) -> Finding:
+    """The finding of a secrets hit; with `size`, the length of the text scanned, it says
+    whether the hit spans all of it."""
+    whole = size is not None and hit.start == 0 and hit.end == size
+    return Finding(f"{hit.set}/{hit.rule}", hit.line, whole=whole)
 
 
 def words(findings) -> str:
@@ -133,7 +138,8 @@ def scan(text: str, path: str, allow, sets=SETS) -> list[Finding]:
     Raises `moxi_secrets.SetUnavailable`."""
     import moxi_secrets
 
-    return [of_hit(h) for h in moxi_secrets.scan(text, sets, path=path, allow=allow)]
+    return [of_hit(h, len(text))
+            for h in moxi_secrets.scan(text, sets, path=path, allow=allow)]
 
 
 def judge(entries, git, *, cap: int, allow, sets=SETS) -> dict[str, list[Finding]]:

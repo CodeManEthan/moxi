@@ -26,6 +26,11 @@ The piece first reads the clean and public flags; registered in a repo with neit
 refuses, since whoever registered it meant the repo to be guarded. A public repo always
 keeps clean history, so the public flag alone is enough.
 
+Each refusal names the key of one of the piece's declared reasons, the first refused
+line's on a refusal of lines, for the git hooks' history, and hands over no line, since
+that would quote the message. `no_flag` names `no-flag`, which each piece that calls it
+declares.
+
 Standard library only at import; secrets and the rules load when the piece runs.
 """
 
@@ -44,6 +49,13 @@ MESSAGE = {
     "doc": "In a clean or public repo, drop the trailers you name and refuse a message "
            "holding a credential, a private name or a provenance pointer.",
     "settings": {"drop-trailer": "multi", "pass-trailer": "multi"},
+    "reasons": {
+        "credential": "a line of the message holds a credential",
+        "no-flag": "the repo is marked neither clean nor public",
+        "private-name": "a line of the message holds a private name",
+        "provenance": "a line of the message holds a provenance pointer",
+        "unchecked": "the message could not be checked",
+    },
 }
 
 PIECE_ID = "publishing/message"
@@ -83,12 +95,15 @@ def above_scissors(text: str, comment: str) -> list[str]:
 class Judged:
     """What the piece made of one message: `text`, the message with the dropped lines
     gone; `dropped`, the keys it dropped in the spelling of their first line, in order;
-    `refusals`, `(line number, line to print)` in line order."""
+    `refusals`, `(line number, line to print)` in line order; `reasons`, the key of the
+    piece's declared reason for each refusal, in the same order."""
 
-    __slots__ = ("text", "dropped", "refusals")
+    __slots__ = ("text", "dropped", "refusals", "reasons")
 
-    def __init__(self, text: str, dropped: list[str], refusals: list[tuple[int, str]]):
+    def __init__(self, text: str, dropped: list[str], refusals: list[tuple[int, str]],
+                 reasons: list[str] | None = None):
         self.text, self.dropped, self.refusals = text, dropped, refusals
+        self.reasons = list(reasons) if reasons is not None else []
 
 
 def judge(text: str, *, drop=(), passed=(), comment: str = "#", rules=None,
@@ -127,22 +142,25 @@ def judge(text: str, *, drop=(), passed=(), comment: str = "#", rules=None,
         kept.append((index + 1, bare))
     from moxi_publishing.content import masked
 
-    refusals: list[tuple[int, str]] = []
+    found: list[tuple[int, str, str]] = []
     for number, line in kept:
         key = trailer_key(line)
         if key is not None and key.lower() in passed_keys:
             continue
         for rule, _ in _rules.hits(line, _rules.MESSAGES, names):
             shown = _shown(masked(line, sets))
-            refusals.append((number, f"line {number}, {rule}: {shown}"))
+            found.append((number, f"line {number}, {rule}: {shown}", "provenance"))
     if sets:
         from moxi_secrets import scan_lines
 
         for hit in scan_lines([(None, number, line) for number, line in kept], sets):
-            refusals.append((hit.line, f"line {hit.line}, {hit.hit.set}/{hit.hit.rule}"))
-    refusals.sort(key=lambda item: item[0])
+            reason = "private-name" if hit.hit.set == "private-names" else "credential"
+            found.append((hit.line, f"line {hit.line}, {hit.hit.set}/{hit.hit.rule}",
+                          reason))
+    found.sort(key=lambda item: item[0])
     out = "\n".join(line for index, line in enumerate(lines) if index not in gone)
-    return Judged(out, dropped, refusals)
+    return Judged(out, dropped, [(number, line) for number, line, _ in found],
+                  [reason for _, _, reason in found])
 
 
 def _shown(line: str) -> str:
@@ -168,7 +186,8 @@ def keeps_clean(ctx) -> bool:
 
 def no_flag(ctx, piece_id: str, *, clean: bool = False):
     """The refusal of a piece registered in a repo without its flag: the public flag, or
-    with `clean` the clean or public flag."""
+    with `clean` the clean or public flag. Its reason is `no-flag`, which the piece that
+    calls this declares."""
     from moxi_repo.api import Outcome, quote_arg
 
     root = quote_arg(ctx.root or ".")
@@ -178,11 +197,12 @@ def no_flag(ctx, piece_id: str, *, clean: bool = False):
             "public (moxi-publishing.clean, moxi-publishing.public); keep its history "
             f"clean with: moxi publishing clean-history enable {root}, or mark it "
             f"public with: moxi publishing enable {root}; or take the pieces out "
-            f"with: moxi publishing clean-history disable {root}")
+            f"with: moxi publishing clean-history disable {root}", reason="no-flag")
     return Outcome.refuse(
         f"{piece_id} is registered here but the repo isn't marked public "
         "(moxi-publishing.public); guard it with: moxi publishing enable "
-        f"{root}, or take the pieces out with: moxi publishing disable {root}")
+        f"{root}, or take the pieces out with: moxi publishing disable {root}",
+        reason="no-flag")
 
 
 def _next_step(ctx) -> str:
@@ -211,12 +231,14 @@ def commit_msg(ctx):
                        passed=ctx.settings.get(PASS_TRAILER, ()),
                        comment=comment_prefix(ctx))
     except Exception as exc:  # noqa: BLE001 - every failure to judge refuses, named
-        return Outcome.refuse(f"the message can't be checked, so it is refused: {exc}")
+        return Outcome.refuse(f"the message can't be checked, so it is refused: {exc}",
+                              reason="unchecked")
     if judged.refusals:
         return Outcome.refuse(
             "this repo keeps a clean history, and these lines of the message can't be "
             "published:",
-            *(line for _, line in judged.refusals), _next_step(ctx))
+            *(line for _, line in judged.refusals), _next_step(ctx),
+            reason=judged.reasons[0])
     if judged.dropped:
         from moxi.files import atomic_write
 

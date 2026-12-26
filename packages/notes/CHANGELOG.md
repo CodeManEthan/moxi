@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Both gates name a declared reason for each refusal, which repo's git hooks' history
+  keeps; a secret in one file's content also keeps the file and the rule's name, and
+  nothing kept holds a secret, a private name or a file's text.
 - notes answers turns' start count (the `moxi.turns.start_previews` group) with its
   start line for a launch's folder and environment, built by the function its start
   row uses (`start_line`), before the launch and changing nothing. A folder not made

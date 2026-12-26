@@ -266,6 +266,12 @@ touch key, a name and password), up to four times when it doesn't answer, with a
 end it while it checks, nothing has been sent. An address that doesn't answer refuses the
 push, unless every ref pushed moves on from a tip this repo holds.
 
+A refusal of either gate is kept in repo's git hooks' history with the key of the reason
+it names (`secret`, `unreadable`, `config` and the like). When the secret is in the content
+of exactly one file whose name holds no credential and no private name, the record also
+names that file and the rule, as `plan.md adds a credentials/github-pat`; it never holds
+a secret, a private name, a message's words or a line of a file.
+
 ### Redaction, and what it costs you
 
 With `action = redact`, a git clean filter puts the redacted text in the index at
