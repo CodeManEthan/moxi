@@ -264,8 +264,10 @@ def asked() -> list[queue_store.Demand]:
 
 
 def make_version_11(conn) -> None:
-    """Put the current test log's two base tables back in their version 11 shape."""
+    """Put the current test log's two base tables back in their version 11 shape, and
+    take off the launch log's later column that no step before it rebuilds."""
     conn.executescript("""
+        ALTER TABLE launches DROP COLUMN title;
         CREATE TABLE queue_bases_old (
           id INTEGER PRIMARY KEY AUTOINCREMENT, entry TEXT NOT NULL, work TEXT NOT NULL,
           common_dir TEXT NOT NULL, generation TEXT NOT NULL, oid TEXT NOT NULL,

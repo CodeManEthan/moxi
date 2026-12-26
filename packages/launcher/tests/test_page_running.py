@@ -26,7 +26,7 @@ REAL_FOUND = pagehandlers._found
 ENTRY = ["request_id", "harness", "harness_name", "session_id", "name", "has_recorded_name",
          "identity", "seat", "where", "started_at",
          "model", "effort", "cache", "waits", "covered", "activity",
-         "next_keep_alive_at", "round_step", "warn_at"]
+         "next_keep_alive_at", "round_step", "warn_at", "title"]
 
 
 @pytest.fixture(autouse=True)

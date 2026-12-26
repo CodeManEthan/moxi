@@ -1,9 +1,8 @@
-// What the launcher's `launch-names` component reports to Home, as plain data, so the Node
-// tests check it directly. ui's `docs/home.md`, "Facts about another module's things", is
-// the contract it fills.
+// What the launcher's `launch-names` and `session-titles` components report to Home,
+// as plain data. ui's `docs/home.md`, "Facts about another module's things", is their contract.
 //
 // Every fact comes from `/api/running`: by claim, `<harness>/<session id>`, the comms
-// identity or recorded name of each running launch.
+// identity or recorded name of each running launch, or the title the user gave it.
 // A launch gives none when it has no such name, when the launcher hasn't learned its
 // session, or when another running launch holds the same session, since Home could not tell
 // whose name it is. A read that failed or was refused, and an answer in another `state`
@@ -36,12 +35,21 @@ function givenName(entry: RunningEntry): string {
  * a fact for each running launch that has a name and its session to itself, in the
  * answer's order. */
 export function launchNames(running: Running | null): NamesReport | null {
+  return namesFor(running, givenName);
+}
+
+/** The titles of running launches that know and hold their session alone. */
+export function sessionTitles(running: Running | null): NamesReport | null {
+  return namesFor(running, (entry) => entry.title ?? "");
+}
+
+function namesFor(running: Running | null, nameOf: (entry: RunningEntry) => string): NamesReport | null {
   if (running === null || running.state !== "up") return null;
   const held = new Map<string, number>();
   for (const entry of running.sessions) held.set(claimOf(entry), (held.get(claimOf(entry)) ?? 0) + 1);
   const facts = running.sessions
     .filter((entry) => knowsSession(entry) && held.get(claimOf(entry)) === 1)
-    .map((entry) => ({ key: claimOf(entry), name: givenName(entry) }))
+    .map((entry) => ({ key: claimOf(entry), name: nameOf(entry) }))
     .filter((fact) => fact.name !== "");
   return { facts };
 }

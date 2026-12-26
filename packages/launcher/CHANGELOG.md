@@ -7,8 +7,8 @@
 - Home recognises recorded launch names that look like folder and clock text, and pauses
   queued name reads and retries while the page is hidden.
 - The launcher's new `launch-names` component gives Home the name of each running launch by
-  its session: its comms identity, else its launch name without its date and time. A name
-  typed in the harness still comes first, and the launcher's own rows read as before.
+  its session: its comms identity, else its launch name without its date and time. Home
+  ranks saved session titles first, names typed in the harness second, and launch names third.
 - A launch or a fork whose caller gives `stamps` refuses `MOXI_COMMS_OPERATOR`, the
   operator's own stamp in comms: comms now lists it so that every launch removes it, and
   no session may hold it.
@@ -48,6 +48,14 @@
   Beside the harness and model, a `Permissions` chip says whether the agent asks before
   acting and a `Tools` chip which tools it may use (Claude Code and Pi), each with a menu
   that sets them. The Options panel's group summaries wrap where they were cut.
+- Session titles accept one-line emoji sequences. `moxi launcher log --json` includes
+  `title` on each launch, with `null` when no title is set.
+- A running session can be given a title on its line in Home's tool boxes: `Rename` opens a
+  field, Enter keeps the title and Escape leaves it. The title names the session on its
+  line, on the phone's Sessions row and in Launches, for every tool, and carries over to a
+  resume or a relaunch. `POST /api/title` keeps it, and `/api/running` and
+  `/api/launches` carry `title`. The launch log gains a `title` column; an older launcher
+  refuses the newer log as it refuses any newer one.
 - More names nothing called are gone from the Python modules:
   `catalog.PASSTHROUGH_CLASSES` and `native_windows`, `store.set_run_job` and
   `entries_log`, and `fork_base_for` of a rotation entry, whose `fork_bases_for` gives

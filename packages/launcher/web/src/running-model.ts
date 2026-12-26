@@ -15,9 +15,10 @@
 // a count per harness.
 //
 // Home may hand the row facts about sessions, by each session's claim
-// (`<harness>/<session id>`): a name typed in the harness, which wins over the launcher's
-// own (`launch-names-model.ts` gives that one to Home too), and whether the session is in a turn, `working` or `idle`, drawn as a mark on a
-// session with no state of the launcher's own and counted on the line.
+// (`<harness>/<session id>`): a name, and whether the session is in a turn, `working`
+// or `idle`. A saved title comes first, then the name typed in the harness, then the
+// launcher's own. The turn state marks a session with no state of the launcher's own
+// and contributes to the working count.
 //
 // Every string here goes into the page as text.
 
@@ -95,6 +96,9 @@ export interface RunningEntry {
   round_step: RoundStep | null;
   /** Its warning mark as its row records it (`1x`, `1.5x`, `2x`, `30%`, `off`); null for none. */
   warn_at: string | null;
+  /** The title the user gave its session on its row; null for none, and from a launcher
+   * that sends none. */
+  title: string | null;
 }
 
 /** The value of `/api/running` and of the topic `running`. */
@@ -244,6 +248,7 @@ function parseEntry(value: unknown): RunningEntry | null {
     activity: parseActivity(value.activity),
     round_step: parseRoundStep(value.round_step),
     warn_at: text(value.warn_at) || null,
+    title: text(value.title) || null,
   };
 }
 
@@ -422,12 +427,26 @@ export function namingOf(entry: RunningEntry): Naming {
   return { name: entry.name, identity: entry.identity, folder: entry.where.folder, started_at: entry.started_at };
 }
 
-/** A handed name counts as typed unless the launcher reported it for this claim. A
- * launcher fact and this running entry can come from different launches of the session. */
+/** The longest title a session is given on its row, in characters: the page server's
+ * own limit (`names.TITLE_MAX_CHARS`), which the field holds too. */
+export const TITLE_MAX_CHARS = 80;
+
+/** What a session is called wherever Home lists it, its running row and its launch alike:
+ * the title the user gave it (`title`); else the name typed for it in its harness (`typed`),
+ * when one is known; else `shownName`. */
+export function titledName(title: string | null, typed: string | undefined, naming: Naming,
+                           times: Times): string {
+  if (title) return title;
+  if (typed !== undefined) return typed;
+  return shownName(naming, times);
+}
+
+/** What a running session is called on its row (`titledName`). A handed name counts
+ * as typed unless the launcher reported it for this claim, possibly for an earlier launch. */
 export function sessionName(entry: RunningEntry, times: Times, fact?: SessionFact): string {
   const name = fact?.name;
-  if (name !== undefined && !hasReportedLaunchName(claimOf(entry), name)) return name;
-  return shownName(namingOf(entry), times);
+  const typed = name !== undefined && !hasReportedLaunchName(claimOf(entry), name) ? name : undefined;
+  return titledName(entry.title, typed, namingOf(entry), times);
 }
 
 /** The last segment of a folder's path, either separator; "" for none. */

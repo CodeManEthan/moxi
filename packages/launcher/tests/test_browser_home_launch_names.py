@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 import sys
+import time
 import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -23,6 +24,7 @@ from moxi_dev.testing import wait_for
 from playwright.sync_api import expect
 
 import launcher_page_kit as kit
+from moxi_launcher import store
 
 pytest.importorskip("moxi_sessions.api", reason="sessions is not installed")
 # ui is the launcher's optional module: its test kit is taken only where it is installed.
@@ -141,6 +143,41 @@ def test_home_hands_each_launchs_name_on_after_a_typed_one_and_the_boxes_read_th
     _count(ui_shell, 5)
     handed({**named, twins: "first twin"})
     expect(lines).to_have_count(5)
+
+
+def test_a_running_sessions_title_also_names_its_open_question(ui_shell, ui_contexts, running):
+    if "asks" not in modules.announced("turns").components:
+        pytest.skip("turns' Home asks row is not installed")
+    request_id, claim = running("planner")
+    _typed(ui_shell, claim, "typed planner")
+    with kit.launch_log(ui_shell) as conn:
+        store.set_title(conn, request_id, "Review release notes")
+    kit.published(ui_shell, "running", lambda data: any(
+        row["title"] == "Review release notes" for row in data["sessions"]))
+
+    # The shell serves the real turns row. Give it one endpoint with an open question.
+    session_id = claim.split("/")[1]
+    key = "claude-endpoint"
+    page = ui_contexts(ui_shell, viewport={"width": 1440, "height": 900}).pages[0]
+    page.route("**/m/ui/api/push?*", lambda route: route.fulfill(
+        content_type="text/event-stream", body=""))
+    page.route("**/m/turns/api/sessions", lambda route: route.fulfill(json={
+        "listed": True, "now": time.time(),
+        "sessions": [{"key": key, "session_id": session_id, "harness": "claude",
+                      "cwd": "/work/kestrel", "started": None, "typed_name": None}],
+    }))
+    page.route("**/m/turns/api/interactions", lambda route: route.fulfill(json={
+        "interactions": [{"interaction": "review", "session_key": key, "session_id": session_id,
+                          "title": "Review the draft?", "opened_at": time.time() - 5}],
+    }))
+    page.goto("/m/ui/")
+    tools = page.locator("moxi-launcher-tools")
+    expect(tools.get_by_role("link", name="Review release notes")).to_be_visible()
+    home = page.locator("moxi-ui-home-count")
+    home.get_by_role("button", name="1 needs you").click()
+    question = home.get_by_test_id("needs").locator(".item")
+    expect(question.get_by_text("Review release notes", exact=True)).to_be_visible()
+    expect(question.get_by_text("Review the draft?", exact=False)).to_be_visible()
 
 
 @pytest.mark.parametrize("first", ["row", "facts"])

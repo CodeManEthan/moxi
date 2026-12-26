@@ -4,20 +4,21 @@ import test from "node:test";
 import { handedFacts, readFacts } from "../../../ui/web/src/home-model.ts";
 import { timesFor } from "../../../ui/web/src/times.ts";
 import { stateWord } from "../src/agents-model.ts";
-import { HOME_FACTS_EVENT, launchNames, READ_MS } from "../src/launch-names-model.ts";
+import { HOME_FACTS_EVENT, launchNames, READ_MS, sessionTitles } from "../src/launch-names-model.ts";
 import { recordLaunchName } from "../src/reported-launch-names.ts";
 import { claimOf, factFor, parseRunning, readHanded, rowAttrs, rowReport, sessionName } from "../src/running-model.ts";
 import { deskOf, readFacts as readToolFacts } from "../src/tools-model.ts";
 
 const TIMES = timesFor({ zone: "UTC", clock: "24-hour" });
 /** sessions' `order` for its facts, and the launcher's for these. */
+const TITLED = 25;
 const TYPED = 30;
 const LAUNCHED = 50;
 
 /** One launch as `/api/running` sends it, its session its own. */
 const entry = (request, more = {}) => ({
   request_id: request, harness: "claude", harness_name: "Claude Code", session_id: `${request}-sid`,
-  name: `${request}-name`, has_recorded_name: true, identity: null,
+  name: `${request}-name`, has_recorded_name: true, identity: null, title: null,
   where: { target: "slot", slot: "3", project_key: "moxi", folder: "moxi" },
   started_at: "2026-03-01T10:00:00.000000Z", cache: null, waits: null, covered: false, activity: null, ...more,
 });
@@ -69,12 +70,16 @@ test("nothing read, and a read the launcher couldn't make, report null; nothing 
   assert.deepEqual(launchNames(answer([])), { facts: [] });
 });
 
-/** What Home hands on when sessions gives `typed` and the launcher the names of `value`. */
+/** What Home hands on when sessions gives `typed` and the launcher gives its names and titles. */
 const handed = (value, typed = []) => {
-  const report = launchNames(value);
-  for (const { key, name } of report?.facts ?? []) recordLaunchName(key, name);
+  const names = launchNames(value);
+  const titles = sessionTitles(value);
+  for (const report of [names, titles]) {
+    for (const { key, name } of report?.facts ?? []) recordLaunchName(key, name);
+  }
   return handedFacts([
-    { about: ["session"], order: LAUNCHED, facts: readFacts(report) },
+    { about: ["session"], order: LAUNCHED, facts: readFacts(names) },
+    { about: ["session"], order: TITLED, facts: readFacts(titles) },
     { about: ["session"], order: TYPED, facts: readFacts({ facts: typed }) },
   ], "session", []);
 };
@@ -83,6 +88,47 @@ test("Home takes every fact, and a name typed in the harness wins", () => {
   const value = answer([entry("r1", { identity: "planner" }), entry("r2")]);
   const got = handed(value, [{ key: "claude/r1-sid", name: "typed planner" }]);
   assert.deepEqual({ ...got }, { "claude/r1-sid": { name: "typed planner" }, "claude/r2-sid": { name: "r2-name" } });
+});
+
+test("Home ranks a saved title, a typed name and a launch name in that order", () => {
+  const key = "claude/orders-sid";
+  const named = entry("orders", { name: "planner" });
+  const titled = { ...named, title: "Review release notes" };
+  for (const [launch, typed, want] of [
+    [titled, [{ key, name: "typed name" }], "Review release notes"],
+    [titled, [], "Review release notes"],
+    [named, [{ key, name: "typed name" }], "typed name"],
+    [named, [], "planner"],
+  ]) {
+    assert.equal(handed(answer([launch]), typed)[key].name, want);
+  }
+});
+
+test("a title requires a known claim held by exactly one running launch", () => {
+  const title = "Review release notes";
+  const titled = entry("one", { title });
+  assert.equal(sessionTitles(null), null);
+  assert.equal(sessionTitles(answer([], { state: "error" })), null);
+  assert.deepEqual(sessionTitles(answer([
+    entry("unknown", { session_id: null, title }),
+    titled, entry("two", { session_id: titled.session_id }),
+    entry("three", { has_recorded_name: false, title }),
+  ])).facts, [{ key: "claude/three-sid", name: title }]);
+});
+
+test("clearing a title lets the running row use its typed or launch name", () => {
+  const key = "claude/cleared-sid";
+  const named = entry("cleared", { name: "planner" });
+  const titled = answer([{ ...named, title: "Review release notes" }]);
+  const untitled = answer([named]);
+  const running = untitled.sessions[0];
+  const stale = factFor(running, handed(titled));
+  assert.equal(stale.name, "Review release notes");
+  assert.equal(sessionName(running, TIMES, stale), "planner");
+  assert.equal(sessionName(running, TIMES, factFor(running, handed(untitled))), "planner");
+  assert.equal(sessionName(running, TIMES, factFor(running, handed(
+    untitled, [{ key, name: "typed name" }],
+  ))), "typed name");
 });
 
 test("an unnamed resume keeps its folder and time while the earlier launch's name is handed back", () => {
@@ -113,6 +159,18 @@ test("a typed name matching an earlier report for this claim gives way to the ro
   const newTitle = handed(resumed, [{ key: typed[0].key, name: "release notes" }]);
   const one = resumed.sessions[0];
   assert.equal(sessionName(one, TIMES, factFor(one, newTitle)), "release notes");
+});
+
+test("the running row shows a saved title over a typed name and a reported launch name", () => {
+  const old = answer([entry("old", { session_id: "titled-resume", name: "planner" })]);
+  const resumed = answer([entry("new", {
+    session_id: "titled-resume", name: "reviewer", title: "Review release notes",
+  })]).sessions[0];
+  for (const typed of [[], [{ key: claimOf(resumed), name: "typed name" }]]) {
+    const fact = factFor(resumed, handed(old, typed));
+    assert.equal(fact.name, typed[0]?.name ?? "planner");
+    assert.equal(rowAttrs(resumed, TIMES, false, fact).name, "Review release notes");
+  }
 });
 
 const warmUntil = { state: "warm", until: "2026-03-01T10:50:00Z", estimated: false };

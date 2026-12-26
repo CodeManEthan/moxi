@@ -1929,11 +1929,41 @@ async def tick_queue(call: Any) -> dict[str, Any]:
             "lines": list(done.lines)}
 
 
+async def set_title(call: Any) -> dict[str, Any]:
+    """`POST /api/title`: keep the title of a launch's session, shown over its name, or
+    clear it with an empty title. Refused for a title `names.title` refuses and for a
+    launch the log doesn't hold; the title is kept on the launch's row alone."""
+    request_id = str(call.body["request"])
+    try:
+        title = names.title(str(call.body["title"]))
+    except ValueError as exc:
+        return {"refused": {"code": "bad-title", "row": None, "problem": str(exc),
+                            "hint": "edit the title and try again"}, "title": None}
+    with call.busy("title"):
+        try:
+            row = await aio.offload(lambda: _keep_title(request_id, title))
+        except Exception as exc:
+            return {"refused": _unexpected(exc, "keeping a title failed"), "title": None}
+    if row is None:
+        return {"refused": {"code": "unknown-launch", "row": None,
+                            "problem": "This session is not in the launch log.",
+                            "hint": "reload the page to see the sessions running now"},
+                "title": None}
+    await _notify_changed()
+    return {"refused": None, "title": row.title}
+
+
+def _keep_title(request_id: str, title: str | None) -> store.LaunchRow | None:
+    with _store() as conn:
+        return None if conn is None else store.set_title(conn, request_id, title)
+
+
 def running_entry(found: api.Running, known: dict[str, str] | None = None) -> dict[str, Any]:
     """A launch running now as `/api/running` sends it, with nothing joined: its folder
     is the last segment of its directory, and the directory itself is not sent; `known`
-    as `harness_name` takes it. `round_step` (`{round, stage, step}`, its `role` left out)
-    and `warn_at` are the values its launch row records, each null where it records none."""
+    as `harness_name` takes it. `round_step` (`{round, stage, step}`, its `role` left out),
+    `warn_at` and `title` are the values its launch row records, each null where it
+    records none."""
     return {"request_id": found.request_id, "harness": found.harness,
             "harness_name": harness_name(found.harness, known),
             "session_id": found.session_id, "name": found.name,
@@ -1944,7 +1974,7 @@ def running_entry(found: api.Running, known: dict[str, str] | None = None) -> di
             "started_at": found.created_at, "model": found.model, "effort": found.effort,
             **UNJOINED,
             "round_step": None if found.round_step is None else dict(found.round_step),
-            "warn_at": found.warn_at}
+            "warn_at": found.warn_at, "title": found.title}
 
 
 _installed_lock = threading.Lock()

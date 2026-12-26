@@ -23,7 +23,8 @@ const SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f";
 /** One entry as `/api/running` sends it, with nothing joined unless `more` says. */
 const entry = (request, more = {}) => ({
   request_id: request, harness: "claude", harness_name: "Claude Code", session_id: `${SID}-${request}`,
-  name: `${request}-name`, identity: null, where: { target: "slot", slot: "3", project_key: "kestrel", folder: "kestrel" },
+  name: `${request}-name`, has_recorded_name: false, identity: null, title: null,
+  where: { target: "slot", slot: "3", project_key: "kestrel", folder: "kestrel" },
   started_at: before(HOUR), model: "opus", effort: null, cache: null, waits: null, covered: false, activity: null,
   round_step: null, warn_at: null, ...more,
 });
@@ -224,6 +225,17 @@ test("a running line is named by its facts, links to its place and says New for 
   assert.equal(line.isNew, true);
   // With sessions not installed the name goes to its launch in the Launches list.
   assert.equal(sessionLine(one(), context({ sessions: false })).href, "/m/ui/#launch-r1");
+});
+
+test("a kept title names a running line over its facts and opens its edit, and a starting line has none", () => {
+  const facts = readFacts({ [`claude/${SID}-r1`]: { name: "billing run" } });
+  const titled = sessionLine(one({ title: "Fix the login page" }), context({ facts }));
+  assert.deepEqual([titled.name, titled.rename], ["Fix the login page", "Fix the login page"]);
+  assert.equal(titled.title, "r1-name · launch r1 · opus · slot 3 · kestrel", "the tooltip keeps the launch's name");
+  assert.equal(sessionLine(one(), context({ facts })).rename, "");
+  const desk = deskOf(running([]), null, launches([launch("s1", { title: "Draft" })]), context());
+  const [starting] = desk.boxes[0].lines;
+  assert.deepEqual([starting.name, starting.rename], ["Draft", null]);
 });
 
 test("New lasts ten minutes from the launch, and broken storage is none", () => {
