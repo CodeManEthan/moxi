@@ -263,7 +263,10 @@ export class LauncherAgents extends LitElement {
     this.value = value;
   }
 
+  /** Tells Home the row's line, from the first answer on: Home shows what is under this row
+   * once it has reported. */
   #report(): void {
+    if (!gateway() && this.value === null && !this.failed) return;
     this.dispatchEvent(new CustomEvent("moxi-home-row", {
       detail: gateway() ? null : rowReport(this.failed ? "failed" : this.value === null ? "pending" : "up", this.value),
       bubbles: true, composed: true,
