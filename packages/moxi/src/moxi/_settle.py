@@ -989,9 +989,13 @@ def _switches(step: Settle, changes) -> bool:
     it reads on, no entry is written, so `apply` holds the timer and says how it gets
     installed. One line names the key either way.
 
+    An off written here is never a person's answer: where the switch is one of the
+    module's install choices it is recorded as settled off. A person's answer stands only
+    where it was off already.
+
     A new timer set off is left for the list the install ends with. A changed one is said
     here too, and noted for the list where it was on."""
-    from . import config
+    from . import _questions, config
     from ._choice_list import note
     from .units import _apply
     from .units import _state as recorded
@@ -1010,10 +1014,12 @@ def _switches(step: Settle, changes) -> bool:
             ok = _shared(step, change, others) and ok
             continue
         try:
-            was_on = before is not None and bool(
-                config.load(module, config.schema_for(step.found))[switch])
+            on = bool(config.load(module, config.schema_for(step.found))[switch])
             with held():
                 config.set_value(module, switch, value=False, by="moxi install")
+                if switch in step.found.questions and (
+                        on or switch not in _questions.recorded(module)):
+                    _questions.record(module, switch, settled=False)
                 recorded.record(module, change.name, change.digest)
         except config.ConfigError as exc:
             say(f"{change.unit}: its switch {switch} was not written: {exc}", err=True)
@@ -1022,7 +1028,7 @@ def _switches(step: Settle, changes) -> bool:
         if before is not None:
             say(f"{change.unit} changed (its schedule or command), so it is off again: "
                 f"moxi config set {module} {switch} true")
-        if was_on:
+        if on and before is not None:
             note("set_off", module, switch)
     return ok
 

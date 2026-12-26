@@ -1107,6 +1107,53 @@ def test_an_install_choice_that_is_a_timer_s_switch_is_settled_off(w, capsys, mo
     assert _settle.unanswered("demo", moxi.modules.load("demo")) == ["snapshot.enabled"]
 
 
+def test_a_choice_a_new_install_turns_on_and_its_timer_sets_off_is_settled_off(
+        w, capsys, monkeypatch):
+    qmodule(w, {"snapshot.enabled": "Take snapshots"}, TIMERS=TIMER,
+            QUESTIONS_YES="('snapshot.enabled',)")
+    code, out = settle(w, capsys, monkeypatch)
+    assert code == 0, out
+    assert value("snapshot.enabled") == (False, "file")
+    assert entries() == {"snapshot.enabled": False}
+
+
+@pytest.mark.parametrize("person, by_hand, after", [
+    ("true", False, False), ("false", False, "answered"), (None, True, False)],
+    ids=["on", "off", "on by hand"])
+def test_a_changed_timer_set_off_leaves_no_answer_of_the_install_s_own(
+        w, capsys, monkeypatch, person, by_hand, after):
+    from moxi import cli
+
+    qmodule(w, {"snapshot.enabled": "Take snapshots"}, TIMERS=TIMER)
+    settle(w, capsys, monkeypatch)
+    if by_hand:
+        config.set_value("demo", "snapshot.enabled", value=True, by="test")
+    else:
+        monkeypatch.setattr("moxi.units._turn_on.refusal", lambda *a, **k: None)
+        assert cli.main(["config", "set", "demo", "snapshot.enabled", person]) == 0
+        assert entries() == {"snapshot.enabled": "answered"}
+    qmodule(w, {"snapshot.enabled": "Take snapshots"}, TIMERS=TIMER.replace("5m", "10m"))
+    code, out = settle(w, capsys, monkeypatch)
+    assert code == 0, out
+    assert value("snapshot.enabled") == (False, "file")
+    assert entries() == {"snapshot.enabled": after}
+    mark = shown(capsys)["snapshot.enabled"]["install"]
+    assert (mark["answered"], mark["settled"]) == (after == "answered", after is False)
+
+
+def test_a_new_timer_set_off_over_a_switch_already_on_leaves_no_answer(w, capsys,
+                                                                       monkeypatch):
+    qmodule(w, {"snapshot.enabled": "Take snapshots"})
+    config.set_value("demo", "snapshot.enabled", value=True, by="test")
+    settle(w, capsys, monkeypatch)
+    assert entries() == {"snapshot.enabled": "answered"}
+    qmodule(w, {"snapshot.enabled": "Take snapshots"}, TIMERS=TIMER)
+    code, out = settle(w, capsys, monkeypatch)
+    assert code == 0, out
+    assert value("snapshot.enabled") == (False, "file")
+    assert entries() == {"snapshot.enabled": False}
+
+
 def test_a_changed_timer_is_switched_off_again_and_an_unchanged_one_left(w, capsys,
                                                                        monkeypatch):
     w.module(TIMERS=TIMER)

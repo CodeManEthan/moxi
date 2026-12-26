@@ -2,13 +2,14 @@
 
 `STATE/moxi/questions.json` holds `{"<module>": {"<key>": {"at": <UTC>}}}`, written with
 `moxi.files.update`, beside `units.json`. An entry with `"settled": true` or `false` is
-the install's own: it settled the key at that value and nobody was asked. An entry
+the install's own: it settled the key at that value and nobody was asked, or it set a
+timer off whose switch the key is, whatever was recorded before. An entry
 without `settled` is a person's answer, whatever the key holds: `moxi config set`,
 `unset` and `answer` write one, and so does an install that finds the key set in the
 config file or was given it with `--set`. The settle step records a key after it has
 written the key's setting, so an install cut short between the two leaves the value in
-the file, and the next run finds the key set and records it. A recorded key is never
-reset by an install, so an upgrade settles only the keys it adds. `moxi uninstall` drops
+the file, and the next run finds the key set and records it. But for such a timer, a
+recorded key is never reset by an install, so an upgrade settles only the keys it adds. `moxi uninstall` drops
 the module's record.
 """
 

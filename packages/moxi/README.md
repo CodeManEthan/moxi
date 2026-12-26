@@ -223,7 +223,8 @@ commands:
   value), `suggested` (a new install turns it on) and `settled` (it stands as an install
   left it, and nobody has chosen). `moxi config set`, `unset` and `answer` count as
   choosing, also where the value stays the same, and so do `--set` and a value written
-  into the config file by hand. `show` itself records nothing. `moxi config answer
+  into the config file by hand. A timer's switch that an install sets off is settled
+  again, whoever had chosen. `show` itself records nothing. `moxi config answer
   <module> <key> on|off` sets one as `moxi config set` does. A key that is not an install
   choice is refused (exit 3).
 - A module may keep one TOML table of rows in a file of its own, which it reads, checks
