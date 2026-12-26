@@ -30,6 +30,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 WAIT_S = 30
 #: How long Home holds a section back for the ones above it (`FILL_MS` in ui's home.ts).
 LIMIT_MS = 1000
+#: How long Agents waits for pins after the first read (`PINS_WAIT_MS` in agents.ts).
+PINS_WAIT_MS = 500
 #: What the sections above the launches read, top first. A module that isn't installed
 #: draws no section and reads nothing.
 AGENTS, PROJECTS = "/m/launcher/api/agents?", "/m/projects/api/projects"
@@ -101,11 +103,13 @@ def _hold_clock(page) -> None:
     page.clock.pause_at(now + timedelta(seconds=1))
 
 
-def _until(page, done, what: str) -> None:
-    """Wait until `done()`, moving the page's clock 1 ms a look: enough for its timers of no
-    delay, and far from Home's limit."""
+def _until(page, done, what: str, *, advance_ms: int | None = None) -> None:
+    """Run the page's timers 1 ms at a time while waiting, up to `advance_ms` if set."""
     def look() -> bool:
-        page.clock.run_for(1)
+        nonlocal advance_ms
+        page.clock.run_for(0 if advance_ms == 0 else 1)
+        if advance_ms:
+            advance_ms -= 1
         return done()
     wait_for(look, WAIT_S, what=what)
 
@@ -168,8 +172,12 @@ def test_launches_wait_for_the_agent_tiles_with_a_pinned_name(ui_shell, page, ro
         page.route(f"**{AGENTS}limit=200", first_read)
         _hold_clock(page)
         page.goto("/m/ui/")
-        _until(page, lambda: bool(held.waiting[wider]), "the pinned agent's wider read")
-        _until(page, lambda: _box_drawn(page) and row.count() == 1, "the box and the launches, drawn")
+        _until(
+            page,
+            lambda: held.waiting[wider] and _box_drawn(page) and row.count() == 1,
+            "the pinned agent's wider read, the box and the launches",
+            advance_ms=LIMIT_MS - PINS_WAIT_MS - 1,
+        )
         expect(row).to_be_hidden(timeout=1_000)
 
         tile = page.locator(f"moxi-launcher-agents .tile[data-agent='{pinned}']")
@@ -179,7 +187,9 @@ def test_launches_wait_for_the_agent_tiles_with_a_pinned_name(ui_shell, page, ro
             expect(page.locator("moxi-launcher-agents .tile").first).to_have_attribute("data-agent", pinned)
             _until(page, row.is_visible, "the launches, shown")
         else:
-            page.clock.run_for(LIMIT_MS)
+            # The first read has answered. Let Agents draw with the wider read still held
+            # and Home's own limit still ahead.
+            page.clock.run_for(PINS_WAIT_MS)
             expect(row).to_be_visible()
             expect(tile).to_have_count(0)
     finally:
