@@ -515,8 +515,11 @@ CONTEXT_HANDOFFS_DEFAULT = 3
 #: The roles of rounds' fixed line whose jobs commit once for each slice: they spend one
 #: only for a run with no known commit, and several commits are as expected.
 COMMITTING_ROLES = ("build", "fix")
-#: A round step's own roles (rounds' `by` for the step) whose job checks and never commits.
-CHECKING_STEP_ROLES = ("check", "checker")
+#: The roles of rounds' fixed line whose job checks or judges and never commits.
+CHECKING_ROLES = ("check", "judge")
+#: A round step's own roles (rounds' `by` for the step) whose job checks or judges and
+#: never commits.
+CHECKING_STEP_ROLES = ("check", "checker", "judge")
 #: How many runs a fix job has in total: one that would continue after them fails.
 FIX_SESSIONS = 10
 #: The bounds and default of `queue.marked_runs`, a build job's runs in total; 0 is none.
@@ -4679,7 +4682,7 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         # Told only where git counted the commits; a run outside a repository counts none,
         # and a run whose commits git gave no answer for leaves the count unknown.
         # A build or fix brief asks for a commit for each slice: several are as expected.
-        # A check never commits: none is as expected, and any is told.
+        # A check or a judge never commits: none is as expected, and any is told.
         made = job_commits(runs)
         checks = _checks(job)
         if (bool(made) if checks else
@@ -5002,14 +5005,14 @@ def _brief_role(job: queue_store.Job) -> str | None:
 
 
 def _checks(job: queue_store.Job) -> bool:
-    """Whether `job` is a check, which never commits: its brief's rounds fixed line names
-    the role check, or, for a brief without the line, its round step's own role is one
-    of `CHECKING_STEP_ROLES`. A command job is none."""
+    """Whether `job` checks or judges, and so never commits: its brief's rounds fixed line
+    names a role of `CHECKING_ROLES`, or, for a brief without the line, its round step's
+    own role is one of `CHECKING_STEP_ROLES`. A command job is none."""
     if job.is_command:
         return False
     found = round_step.brief_round(job.brief)
     if found is not None:
-        return found.role == "check"
+        return found.role in CHECKING_ROLES
     step = job.settings.get(round_step.ROUND_STEP)
     return isinstance(step, Mapping) and step.get("role") in CHECKING_STEP_ROLES
 
@@ -6105,8 +6108,9 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
     installed rounds when left out, once the launch log is closed), its rank,
     continuations before waiting jobs, each urgent first, then by `queue first`'s order
     and added order; a held job by the group it waits in; that order merged project by
-    project (`queue_store.shared_order`, the projects read once, `share.read`). Writes
-    nothing."""
+    project (`queue_store.shared_order`, the projects read once, `share.read`). Only the
+    jobs not ended and the last `LIST_ENDED` ended ones are read (`queue_store.jobs`,
+    `queue_store.last_ended`). Writes nothing."""
     lines: list[str] = ["entries:"]
     entries_data: list[dict[str, Any]] = []
     presets_error: str | None = None
@@ -6133,9 +6137,8 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
             if isinstance(exc, core_store.StoreTooNew):
                 raise
             conn = None
-        jobs = [] if conn is None else queue_store.jobs(conn)
-        ended = sorted((j for j in jobs if j.ended), key=lambda j: j.ended_at or "",
-                       reverse=True)[:LIST_ENDED]
+        jobs = [] if conn is None else queue_store.jobs(conn, queue_store.OPEN)
+        ended = [] if conn is None else queue_store.last_ended(conn, LIST_ENDED)
         for item in items:
             checked = (rotation.check_entry(item, found, check_rule=checker)
                        if found is not None else [])

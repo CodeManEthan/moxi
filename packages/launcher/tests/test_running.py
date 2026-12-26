@@ -17,7 +17,7 @@ from moxi_dev.testing import time_settings
 from moxi import store as core_store
 
 import launcher_page_kit as kit
-from moxi_launcher import api, names, store
+from moxi_launcher import api, live, names, store
 
 #: `launcher_page_kit.seed` takes a shell for its environment; the test's own is the fence's.
 HERE = SimpleNamespace(env=None)
@@ -191,3 +191,124 @@ def test_interface_2_offers_the_read():
         assert [r.request_id for r in found.api.running()] == ["r-live"]
     finally:
         modules.reset()
+
+
+# -- what the read reads ---------------------------------------------------------------------
+
+
+def _ended_pids(count: int) -> list[int]:
+    """`count` pids no process has now: past the highest the system lists."""
+    import psutil
+
+    top = max(psutil.pids())
+    return [top + 1000 + 4 * n for n in range(count)]
+
+
+def mixed() -> None:
+    """Live, ended and failed launches; one with an endpoint and no pid, one with no start
+    time, one whose endpoint can't be read, and one that learned a newer session id."""
+    kit.seed(HERE, "r-live-old", live=True)
+    kit.learned(HERE, "r-live-old", "clear")
+    kit.seed(HERE, "r-ended", live=False)
+    kit.seed(HERE, "r-failed", live=True)
+    kit.seed(HERE, "r-endpoint", claimed=True)
+    kit.seed(HERE, "r-no-start", live=True)
+    kit.seed(HERE, "r-unreadable", live=False)
+    kit.seed(HERE, "r-live-new", live=True, values={"round_step": {
+        "round": "proj/r", "stage": "B1", "step": "build"}, "warn_at": "1x"})
+    with kit.launch_log(HERE) as conn:
+        store.set_state(conn, "r-failed", "failed", reason="test")
+        conn.execute("UPDATE launches SET pid = NULL, pid_started = NULL "
+                     "WHERE request_id IN ('r-endpoint', 'r-unreadable')")
+        conn.execute("UPDATE launches SET endpoint = 'not an endpoint' "
+                     "WHERE request_id = 'r-unreadable'")
+        conn.execute("UPDATE launches SET pid_started = NULL WHERE request_id = 'r-no-start'")
+        conn.execute("UPDATE launches SET pid = ? WHERE request_id = 'r-ended'",
+                     (_ended_pids(1)[0],))
+
+
+def running_as_read_whole(*, live_only: bool = True, limit: int = 200) -> list[api.Running]:
+    """`api.running`'s values as a read of every whole row makes them, newest first."""
+    found: list[api.Running] = []
+    with kit.launch_log(HERE) as conn:
+        for row in store.log(conn):
+            if row.harness == "command" or row.state == "failed" \
+                    or (row.pid is None and row.endpoint is None):
+                continue
+            if len(found) >= limit:
+                break
+            is_live = live.alive(row)
+            if live_only and not is_live:
+                continue
+            known = store.session_ids(conn, row.request_id)
+            values = row.values
+            found.append(api.Running(
+                request_id=row.request_id, harness=row.harness,
+                session_id=known[-1][0] if known else row.session_id, target=row.target,
+                slot=row.slot, project_key=row.project_key, cwd=row.cwd,
+                name=names.shown(row), identity=row.identity, created_at=row.created_at,
+                live=is_live, model=api._spelled(values.get("model")),
+                effort=api._spelled(values.get("effort")),
+                seat=row.preset_name if row.preset_kind == "seat" else None,
+                round_step=api._round_step(values.get("round_step")),
+                warn_at=api._spelled(values.get("warn_at")), title=row.title))
+    return found
+
+
+@pytest.mark.parametrize(("live_only", "limit"), [
+    (True, 200), (False, 200), (True, 2), (False, 3), (True, 0), (False, 0)])
+def test_the_values_are_those_a_read_of_every_whole_row_makes(live_only, limit):
+    mixed()
+    found = api.running(live_only=live_only, limit=limit)
+    assert list(found) == running_as_read_whole(live_only=live_only, limit=limit)
+    if live_only and limit == 200:
+        assert [r.request_id for r in found] == [
+            "r-live-new", "r-no-start", "r-endpoint", "r-live-old"]
+        assert found[0].round_step == {"round": "proj/r", "stage": "B1", "step": "build"}
+
+
+def counted_rows(monkeypatch) -> list[str]:
+    """The request id of every launch row `store` makes whole, as it makes them."""
+    real = store._row
+    made: list[str] = []
+
+    def counted(cursor, values, **extra):
+        row = real(cursor, values, **extra)
+        if row is not None:
+            made.append(row.request_id)
+        return row
+
+    monkeypatch.setattr(store, "_row", counted)
+    return made
+
+
+def test_only_the_rows_of_the_launches_given_are_read_whole(monkeypatch):
+    with kit.launch_log(HERE) as conn:
+        for n, pid in enumerate(_ended_pids(50)):
+            store.insert(conn, request_id=f"r-ended-{n}", by="alice", harness="claude",
+                         target="headless", cwd="/work", values={}, argv=["claude"],
+                         env={}, posture="operator", session_id=f"session-ended-{n}")
+            store.set_state(conn, f"r-ended-{n}", "started", pid=pid, pid_started=1.0)
+    kit.seed(HERE, "r-live-1", live=True)
+    kit.seed(HERE, "r-live-2", live=True)
+    made = counted_rows(monkeypatch)
+    assert [r.request_id for r in api.running()] == ["r-live-2", "r-live-1"]
+    assert sorted(made) == ["r-live-1", "r-live-2"]
+    made.clear()
+    assert len(api.running(live_only=False, limit=5)) == 5
+    assert len(made) == 5
+
+
+def test_with_live_only_the_look_stops_at_the_limit(monkeypatch):
+    for n in range(4):
+        kit.seed(HERE, f"r{n}", live=True)
+    asked: list[int] = []
+    real = proc.alive
+
+    def alive(one):
+        asked.append(one.pid)
+        return real(one)
+
+    monkeypatch.setattr(proc, "alive", alive)
+    assert [r.request_id for r in api.running(limit=2)] == ["r3", "r2"]
+    assert len(asked) == 2

@@ -519,7 +519,7 @@ def test_the_poller_outlives_a_gather_and_a_version_read_that_raise(conn, monkey
     quick(monkeypatch, regather=0.1)
     gathers, reads = [], []
 
-    def gather():
+    def gather(live_rows=None):
         gathers.append(1)
         if len(gathers) <= 2:
             raise RuntimeError("the gather broke")
