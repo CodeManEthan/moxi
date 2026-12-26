@@ -206,16 +206,22 @@ const STYLES = css`
   .grps .moxi-section-head h2 { display: inline-flex; align-items: center; gap: 8px; }
   .grps .moxi-section-head moxi-ui-icon { color: var(--moxi-text-dim); flex: none; }
 
-  /* The Projects table: Project, Folder, Kind, Status, Last active, Act (plus chevron).
+  /* The Project column gives short names and the pin room side by side in every state.
      Under 960 px of box Kind goes first, then Folder under 800 px. */
-  .projects-table { --moxi-row-columns: minmax(0, 1.05fr) minmax(0, 1.2fr) 116px minmax(0, 1.85fr) 162px 114px; }
+  .projects-table {
+    --project-column-min: 180px;
+    --moxi-row-columns: minmax(var(--project-column-min), 1.05fr)
+      minmax(0, 1.2fr) 116px minmax(0, 1.85fr) 162px 114px;
+  }
   @media (min-width: 721px) {
     @container (max-width: 959px) {
-      .projects-table { --moxi-row-columns: minmax(0, 1.05fr) minmax(0, 1.2fr) minmax(0, 1.85fr) 162px 114px; }
+      .projects-table { --moxi-row-columns: minmax(var(--project-column-min), 1.05fr)
+        minmax(0, 1.2fr) minmax(0, 1.85fr) 162px 114px; }
       .projects-table .c-kind { display: none; }
     }
     @container (max-width: 799px) {
-      .projects-table { --moxi-row-columns: minmax(0, 1.2fr) minmax(0, 2fr) 162px 114px; }
+      .projects-table { --moxi-row-columns: minmax(var(--project-column-min), 1.2fr)
+        minmax(0, 2fr) 162px 114px; }
       .projects-table .c-folder { display: none; }
     }
   }
@@ -228,8 +234,8 @@ const STYLES = css`
   .projects-table .c-act, .folders-table .c-act { display: flex; justify-content: flex-end; align-items: center; }
   .projects-table [slot="cell"] .moxi-button, .folders-table [slot="cell"] .moxi-button { white-space: nowrap; }
   .projects-table moxi-ui-row[open] { background: var(--moxi-bg); }
-  /* The project's cell: its mark and name, which wrap, and its pin beside them; Pin shows
-     while the row is hovered or holds the focus. */
+  /* The project's cell: its mark and name, with the pin beside them. On a device with
+     hover, Pin shows while the row is hovered or holds the focus. */
   .projects-table .c-project { display: flex; align-items: center; gap: 4px; }
   .projects-table .c-project .moxi-state { flex: 0 1 auto; min-width: 0; }
   .projects-table .c-project moxi-ui-pin { margin-left: auto; }

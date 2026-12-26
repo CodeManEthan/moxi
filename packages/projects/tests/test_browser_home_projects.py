@@ -18,7 +18,7 @@ tests verify:
   a good read arrives;
 - without a `tools` component, Home keeps its rows frame unchanged;
 - no text is clipped at 390, 1280, 1440 or 1920 px;
-- a `@pytest.mark.render` test shoots the Projects page with data;
+- render tests shoot the Projects page and Home with a pinned project;
 - a project pinned in the list stands first on the row, after a reload and from another
   tab, a pin of a removed project draws nothing, Home asks for no pin route, a change of
   the pins with Home open asks none of the row's routes, the list with
@@ -1030,13 +1030,66 @@ def test_the_list_with_a_long_name_and_a_pin_cuts_off_no_text(desk_shell, pins_p
     ui_clip_check(page, widths=(390, 1280, 1920))
 
 
-# --- render test of the Projects page with data -------------------------------------------
+def _name_layout(item, control) -> tuple[list[float], float, float]:
+    """The name's text lines, the space before the button, and the row's height."""
+    rects = item.locator('[data-line="name"]').evaluate("""name => {
+        const range = document.createRange();
+        range.selectNodeContents(name);
+        return Array.from(range.getClientRects(), ({top, right}) => ({top, right}));
+    }""")
+    button_box = control.bounding_box()
+    row_box = item.bounding_box()
+    assert button_box is not None and row_box is not None
+    lines = sorted({rect["top"] - row_box["y"] for rect in rects})
+    gap = button_box["x"] - max(rect["right"] for rect in rects)
+    return lines, gap, row_box["height"]
+
+
+@pytest.mark.parametrize("width", [1280, 1440, 1920])
+def test_short_project_names_stay_on_one_line_as_the_pin_shows(desk_shell, pins_page, width):
+    _seed_timed(desk_shell, rows=(*SEED_ROWS, ("empty-proj", "code/empty", "2026-12-20T12:00:00Z")))
+    _pin(desk_shell, "zebra-mid")
+    page = pins_page
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto("/m/projects/open/Beta_1.2")
+    for key, word in (("delta.web", "Pin"), ("empty-proj", "Pin"), ("zebra-mid", "Unpin")):
+        item = _list_row(page, key)
+        control = item.get_by_role("button", name=f"{word} {key}", exact=True)
+        expect(control).to_be_attached()
+        page.mouse.move(1, 1)
+        expect(control).to_have_css("opacity", "0" if word == "Pin" else "1")
+        idle = _name_layout(item, control)
+        item.locator('[data-line="name"]').hover()
+        expect(control).to_have_css("opacity", "1")
+        hovered = _name_layout(item, control)
+        page.mouse.move(1, 1)
+        control.focus()
+        expect(control).to_be_focused()
+        expect(control).to_have_css("opacity", "1")
+        focused = _name_layout(item, control)
+        assert len(idle[0]) == 1, (key, width, idle)
+        assert idle == hovered == focused, (key, width, idle, hovered, focused)
+        assert focused[1] >= 3, (key, width, focused)
+
+
+def test_project_pin_shows_without_hover_and_clears_the_name(desk_shell, ui_contexts):
+    page = ui_contexts(desk_shell, has_touch=True, viewport={"width": 390, "height": 844}).pages[0]
+    page.goto("/m/projects/")
+    item = _list_row(page, "delta.web")
+    control = item.get_by_role("button", name="Pin delta.web", exact=True)
+    assert page.evaluate('matchMedia("(hover: none)").matches')
+    expect(control).to_have_css("opacity", "1")
+    lines, gap, _ = _name_layout(item, control)
+    assert len(lines) == 1 and gap >= 3, (lines, gap)
+
+
+# --- render tests with data ---------------------------------------------------------------
 
 RENDER_ROWS = (
     kit.Row("atlas", "code/atlas", "project", "builder-1", ("planner", "reviewer"),
             "notes/atlas"),
     kit.Row("kestrel", "code/kestrel", "project", "builder-2", ("reviewer",), "notes/kestrel"),
-    kit.Row("orbit", "code/orbit", "project", "planner", (), "notes/orbit"),
+    kit.Row("empty-proj", "code/empty-proj", "project", "planner", (), "notes/empty-proj"),
     kit.Row("quill", "code/quill", "project", "builder-2", (), "notes/quill"),
 )
 
@@ -1056,3 +1109,13 @@ def test_the_projects_page_with_data_cuts_off_no_text(ui_shells, ui_contexts, ui
     expect(panel.locator("moxi-ui-row")).to_have_count(len(RENDER_ROWS))
     expect(panel.get_by_role("button", name="Unpin kestrel", exact=True)).to_be_attached()
     ui_render(page, module="projects")
+
+
+@pytest.mark.render
+def test_home_with_a_pinned_project_cuts_off_no_text(desk_shell, pins_page, ui_render):
+    long_key = TODAY[3]
+    _pin(desk_shell, long_key)
+    page = pins_page
+    page.goto("/m/ui/#projects")
+    _expect_tiles(page, [long_key, *TODAY[:3]])
+    ui_render(page, module="ui", route="#projects")

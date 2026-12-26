@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The Projects table keeps short project names on one line beside the pin, including
+  when the pin appears on hover or keyboard focus.
 - Home's Projects row puts the pinned projects first, in the order they were pinned, then
   the rest by last activity as before; the pins are ui's (kind `project`, the key as key
   and label), heard on `ui.pins` with no request of their own. Each row of the Projects
