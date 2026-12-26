@@ -1,0 +1,19 @@
+{
+  "tip": "0efc3b9e69d74cac39060da0b3718877eeb238ad",
+  "base": "da5c1c2927b5e7ad3dc65faf9569efd374fdb1fa",
+  "command": "uv run --locked moxi-dev check --base da5c1c2927b5e7ad3dc65faf9569efd374fdb1fa",
+  "exit": 0,
+  "packages": {
+    "launcher": "passed",
+    "projects": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 9,
+    "projects": 7
+  },
+  "duration_s": 1440.5,
+  "notes": "All static steps and both suites passed (launcher 14090 passed, projects 1000 passed). git 2.43.0 (git-core PPA blocked by proxy); Playwright Chromium 1248 symlinked to preinstalled 1243; memory not capped (no systemd user manager)."
+}
