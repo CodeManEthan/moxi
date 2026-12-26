@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Sessions find includes matches from your typed prompts when they can be searched.
+  Matching rows show an excerpt with the matched words in bold.
 - Waiting on you cards omit the session link and show the subagent ID when two live
   sessions share an ID. Live chat also uses the subagent ID in that case.
 - Sessions keeps the Waiting on you cards and row summaries in sync after an ACP request

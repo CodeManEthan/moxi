@@ -107,6 +107,65 @@ function reader(fake, search = "", opened = []) {
 
 const groupOf = (list, key) => list.state.groups.find((group) => group.key === key);
 
+test("a late list or page draws its answer and gets exactly one extra list read", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const firstLate of ["list", "more"]) {
+    const fake = server();
+    const read = async (path) => {
+      const answer = await fake.read(path);
+      const late = path.startsWith(`api/${firstLate}`) || fake.asked.length > 1;
+      return { ...answer, data: { ...answer.data, typed_late: late } };
+    };
+    const { list } = reader({ read });
+    await settle();
+    if (firstLate === "more") {
+      list.showMore("recent");
+      await settle();
+      assert.equal(groupOf(list, "recent").rows.length, 35);
+    }
+    assert.notEqual(list.state, null);
+    const before = fake.asked.length;
+    t.mock.timers.tick(999);
+    await settle();
+    assert.equal(fake.asked.length, before);
+    t.mock.timers.tick(1);
+    await settle();
+    assert.deepEqual(fake.asked.slice(before), ["api/list"]);
+    t.mock.timers.tick(5000);
+    await settle();
+    assert.deepEqual(fake.asked.slice(before), ["api/list"]);
+    list.close();
+  }
+});
+
+test("a late find keeps its shared prompt depth until the extra read can restore it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let lists = 0;
+  const more = [];
+  const read = async (path) => {
+    if (path.startsWith("api/more")) {
+      more.push(path);
+      return { status: 200, data: { shape: 1, group: "typed", kind: null, rows: [row("p2")], before: null } };
+    }
+    lists += 1;
+    return { status: 200, data: { shape: 1, now: NOW + lists, today: TODAY, all: 2, total: lists === 1 ? 0 : 2,
+      roots: [], harnesses: [], finds_typed: true, typed_late: lists === 1,
+      groups: [{ key: "found", rows: [], count: 0, before: null },
+               lists === 1 ? { key: "typed", rows: [], count: 0, before: null }
+                 : { key: "typed", rows: [row("p1")], count: 2, before: "p:1" }] } };
+  };
+  const query = "?find=checkout&more=typed:1";
+  const { list, written } = reader({ read }, query);
+  await settle();
+  assert.deepEqual(written, []);
+  assert.equal(list.address(), null);
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(more.length, 1);
+  assert.equal(list.address(), query);
+  list.close();
+});
+
 // -- the depth a list shows, and the plan -------------------------------------------------------
 
 test("the plan reads one page at a time in list order, and the depth read off the list is the depth reached", async () => {

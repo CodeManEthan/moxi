@@ -432,7 +432,9 @@ def test_a_filter_keeps_the_launches_its_list_holds_and_find_draws_no_group(full
     view.locator('[data-menu="harness"]').get_by_role("menuitemradio", name="Claude Code").click()
     expect(button).to_have_class(re.compile(r"(?:^|\s)set(?:\s|$)"))
     expect(labels(view)).to_have_text(["Running", "Active recently"])
-    expect(running(view).locator("moxi-ui-row")).to_have_attribute("data-request", "r-1")
+    matching = running(view).locator("moxi-ui-row")
+    expect(matching).to_have_count(1)
+    expect(matching).to_have_attribute("data-request", "r-1")
     view.get_by_role("button", name="Clear").click()
     expect(labels(view)).to_have_text(["Running", "Active recently"])
 

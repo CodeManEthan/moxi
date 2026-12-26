@@ -36,6 +36,8 @@ export interface Answered {
   data: unknown;
 }
 
+const TYPED_RETRY_MS = 1000;
+
 // -- the depth a list shows, and the plan toward a target --------------------------------------
 
 /** The depth `state` shows: each group's pages past the list answer, `Earlier`'s, and
@@ -273,6 +275,8 @@ export class ListReader {
   #pending = 0;
   #standing: Depth = NO_DEPTH;
   #closed = false;
+  #typedTimer: ReturnType<typeof setTimeout> | null = null;
+  #retriedTyped = false;
 
   constructor({ read, onChange, times, wait = sleep }: ReaderOptions) {
     this.#read = read;
@@ -297,6 +301,7 @@ export class ListReader {
   close(): void {
     this.#closed = true;
     this.list.close();
+    this.#cancelTypedRetry();
   }
 
   /** The query the filters make now. `When` is in days of the server's `today`, so it is
@@ -323,7 +328,24 @@ export class ListReader {
   }
 
   readList(): void {
+    this.#cancelTypedRetry();
+    this.#retriedTyped = false;
     if (!this.#closed) void this.list.refresh();
+  }
+
+  #cancelTypedRetry(): void {
+    if (this.#typedTimer !== null) clearTimeout(this.#typedTimer);
+    this.#typedTimer = null;
+  }
+
+  /** Give a late answer one extra list read, shared by the list and its pages. */
+  #retryTyped(): void {
+    if (this.#retriedTyped) return;
+    this.#retriedTyped = true;
+    this.#typedTimer = setTimeout(() => {
+      this.#typedTimer = null;
+      void this.list.refresh();
+    }, TYPED_RETRY_MS);
   }
 
   // -- the user's acts ---------------------------------------------------------------------
@@ -407,7 +429,16 @@ export class ListReader {
   #take(asked: Asked): void {
     const restart = this.#shown !== asked.generation;
     const kept = this.state === null ? null : { ...this.state, opened: this.state.opened };
-    const { state, reads } = refresh(kept, asked.answer, asked.query, { restart });
+    const rereadFindPages = this.#retriedTyped && this.#typedTimer === null && asked.query.find !== null;
+    if (asked.answer.typed_late === true) this.#retryTyped();
+    // A late list may lose the prompt group until the extra read. Keep its depth as a
+    // target in the meantime, just as for an address read before that group is available.
+    if (!restart && kept !== null && this.restore === null && this.#typedTimer !== null
+        && asked.answer.typed_late === true) {
+      const target = depthOf(kept);
+      if (target.more.some((item) => item.group === "typed")) this.restore = { target, reads: 0, failed: false };
+    }
+    const { state, reads } = refresh(kept, asked.answer, asked.query, { restart, rereadFindPages });
     this.state = this.#opened.length > 0 && kept === null ? { ...state, opened: this.#opened } : state;
     this.#opened = [];
     this.#shown = asked.generation;
@@ -473,10 +504,11 @@ export class ListReader {
         this.#onChange(null);
         return;
       }
-      if (!this.#current(generation, restore)) {
+      if (!this.#current(generation, restore) || asked.now !== this.state.now) {
         this.#capped(restore);
         return;
       }
+      if (feed.value.typed_late === true) this.#retryTyped();
       const added = addMore(this.state, asked, feed.value);
       this.state = added.state;
       this.moreStatus = null;
@@ -504,6 +536,7 @@ export class ListReader {
     }
     const planned = nextRead(state, restore.target);
     if (planned === null) {
+      if (this.#typedTimer !== null) return;
       this.#letGo();
       return;
     }

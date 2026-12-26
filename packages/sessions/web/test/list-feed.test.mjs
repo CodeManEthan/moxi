@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseFolders, parseList, parseMore, parseSession } from "../src/list-feed.ts";
+import { parseFolders, parseList, parseMore, parseSession, readWithTyped } from "../src/list-feed.ts";
 
 const ROW = {
   harness: "claude", session: "s1", path: "/root/s1.jsonl", changed: 1000, size: 10, subagents: 2,
@@ -30,6 +30,40 @@ test("a list answer of shape 1 is read with its three kinds of group", () => {
   assert.equal(parseList({ ...LIST, shape: 2 }), null);
   assert.equal(parseList(null), null);
   assert.equal(parseList([]), null);
+});
+
+test("the prompt fields are optional and checked on a new answer", () => {
+  const row = { ...ROW, typed: { at: null, text: "Écho and <b>" } };
+  const groups = [{ key: "found", count: 0, rows: [], before: null },
+                  { key: "typed", count: 1, rows: [row], before: null }];
+  const list = { ...LIST, groups, finds_typed: true, typed_late: false };
+  assert.deepEqual(parseList(list), list);
+  assert.equal(parseList({ ...list, finds_typed: "yes" }), null);
+  assert.equal(parseList({ ...list, typed_late: null }), null);
+  const more = { shape: 1, group: "typed", kind: null, rows: [row], before: null, typed_late: true };
+  assert.deepEqual(parseMore(more), more);
+  assert.equal(parseMore({ ...more, rows: [{ ...row, typed: { at: 0, text: 7 } }] }), null);
+  const folders = { shape: 1, folders: [], more: 0, projects: null, projects_detail: null, typed_late: false };
+  assert.deepEqual(parseFolders(folders), folders);
+  assert.equal(parseFolders({ ...folders, typed_late: 0 }), null);
+});
+
+test("only a 400 for an unknown typed key retries each route without it", async () => {
+  const old = { status: 400, data: { error: "unknown key: typed" } };
+  const bad = { status: 400, data: { error: "over its max length: find" } };
+  const good = { status: 200, data: LIST };
+  for (const path of ["api/list", "api/more?group=found&find=atlas", "api/folders?find=atlas"]) {
+    for (const [first, result] of [[old, good], [bad, bad], [good, good]]) {
+      const asked = [];
+      const answer = await readWithTyped(async (sent) => {
+        asked.push(sent);
+        return asked.length === 1 ? first : good;
+      }, path);
+      const typed = path + (path.includes("?") ? "&" : "?") + "typed=1";
+      assert.deepEqual(asked, first === old ? [typed, path] : [typed]);
+      assert.equal(answer, result);
+    }
+  }
 });
 
 test("a list answer is read with a harness missing, a failed root and a root listed in part", () => {
