@@ -25,7 +25,7 @@ from moxi.cli import main as moxi_main
 from moxi.doctor import Row
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 
-from moxi_rounds import check_line, checking, doctor, frames, paths, sending, serving
+from moxi_rounds import check_line, checking, doctor, frames, paths, sending, serving, sweeping
 
 from lane_record import MachinesRecord
 
@@ -441,11 +441,89 @@ def test_a_late_lane_that_answers_before_the_deadline_gives_its_row(two_lanes,
     monkeypatch.setattr(doctor, "LANES_DEADLINE_S", 2.0)
     go["second"].set()
     rows, names = doctor.rows(), []
-    while "leftovers" not in names:
+    while "private files" not in names:
         names.append(next(rows).name)
 
     assert "lane first" not in names
     go["first"].set()
+    [row] = [row for row in rows if row.name == "lane first"]
+    assert row.detail == "lane first is down"
+
+
+@pytest.fixture
+def one_ready_lane(two_lanes, monkeypatch):
+    _, go = two_lanes
+    asked = doctor._ask_lanes()
+    go["second"].set()
+    assert asked[1].row().name == "lane second"
+    monkeypatch.setattr(doctor, "_ask_lanes", lambda: asked)
+    monkeypatch.setattr(doctor, "LANES_WAIT_S", 0.0)
+    monkeypatch.setattr(doctor, "LANES_DEADLINE_S", 0.0)
+    return asked, go
+
+
+def test_all_other_rows_come_while_the_leftovers_scan_is_blocked(one_ready_lane, monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+    caller = threading.current_thread()
+
+    def scan(*, settings):
+        assert threading.current_thread() is not caller
+        started.set()
+        assert release.wait(PROC_WAIT_S)
+        return Mock(clear=True)
+
+    monkeypatch.setattr(sweeping, "account", scan)
+    monkeypatch.setattr(doctor, "_legacy", lambda: iter([Row("rounds", "bookkeeping", "ok", "")]))
+    monkeypatch.setattr(doctor, "_small_fixes", lambda: iter([Row("rounds", "small fixes", "ok", "")]))
+    rows = doctor.rows()
+    try:
+        while next(rows).name != "check lock":
+            pass
+        assert not started.is_set()
+
+        assert [next(rows).name for _ in range(4)] == [
+            "lane second", "bookkeeping", "private files", "small fixes"]
+        late = next(rows)
+        assert late.name == "lane first"
+        assert late.state == "warn" and "had not answered yet" in late.detail
+        assert started.wait(PROC_WAIT_S)
+    finally:
+        release.set()
+
+    assert [row.name for row in rows] == ["leftovers"]
+
+
+def test_the_leftovers_scan_error_comes_after_the_late_lane(one_ready_lane, monkeypatch):
+    monkeypatch.setattr(sweeping, "account", Mock(side_effect=ValueError("scan broke")))
+    rows = doctor.rows()
+    while next(rows).name != "check lock":
+        pass
+
+    assert [next(rows).name for _ in range(3)] == ["lane second", "private files", "lane first"]
+    with pytest.raises(ValueError, match="scan broke"):
+        next(rows)
+
+
+def test_a_small_fixes_error_comes_after_the_rows_already_read(one_ready_lane, monkeypatch):
+    monkeypatch.setattr(doctor, "_small_fixes", Mock(side_effect=ValueError("small fixes broke")))
+    rows = doctor.rows()
+    while next(rows).name != "check lock":
+        pass
+
+    assert [next(rows).name for _ in range(2)] == ["lane second", "private files"]
+    with pytest.raises(ValueError, match="small fixes broke"):
+        next(rows)
+
+
+def test_a_lane_answer_after_the_deadline_is_used_if_its_row_is_still_unread(one_ready_lane):
+    asked, go = one_ready_lane
+    rows = doctor.rows()
+    while next(rows).name != "private files":
+        pass
+
+    go["first"].set()
+    asked[0].row()
     [row] = [row for row in rows if row.name == "lane first"]
     assert row.detail == "lane first is down"
 
@@ -479,7 +557,7 @@ def test_the_core_doctor_keeps_rounds_rows_with_an_unanswered_lane(
     for name in ("git", "rounds folders", "logs", "index", "finish locks", "check lock",
                  "private files", "leftovers", "lane slow", "lane failed"):
         assert names.count(name) == 1, rows
-    assert names[-1] == "lane slow"
+    assert names.index("lane slow") > names.index("private files")
     slow, failed = doctor_rows["lane slow"], doctor_rows["lane failed"]
     assert slow["state"] == failed["state"] == "warn"
     assert "had not answered yet" in slow["detail"]

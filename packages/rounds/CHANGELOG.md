@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Rounds' doctor starts the leftovers scan after the check lock row and gives local
+  checks and lane answers while the scan runs. After the lane wait ends, an answer
+  already present still gives its lane's result.
 - `moxi doctor` asks the lanes of whole checks side by side, from the start of rounds'
   rows on. Lanes that answer within 6 seconds of being asked stand after the check lock
   row. Slower lanes stand after rounds' other rows. If a lane has yet to answer 8.5
