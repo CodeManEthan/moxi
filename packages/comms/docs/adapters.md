@@ -346,7 +346,12 @@ pending, and a rollout or row comms does not recognise.
 
 A named session reads two things of comms at its start: a block on how to use its mail
 with the roster (layer one), and comms' six message tools where its launch carries them.
-Each tool gets them its own way:
+A launch carries them where the daemon serves them (served) and its wrapper gives them
+(given): the launch asks with `--comms-tools`, its agent's shell can't send under the
+settings it runs with, or that can't be told (`moxi_comms.adapters.shell_send`; the
+README's *Which sessions get comms' tools* has the table). An agent served and not given
+them sends from its shell, and its block is the command line form. Each tool gets them
+its own way:
 
 | tool, as launched | the block | the tools |
 |---|---|---|
@@ -356,12 +361,17 @@ Each tool gets them its own way:
 | another tool with an adapter, on the ACP host | the wrapper writes it into the session's instructions | the launch's MCP server |
 | Grok or Muse on turns' terminal host | the wrapper writes it, in the command line form | none |
 
-The block takes the tools form while the daemon serves the tools and the launch carries
-them, and the form for a shell that can't reach comms where the sandbox shuts it out
+The block takes the tools form while the daemon serves the tools and the launch is
+given them, and the form for a shell that can't reach comms where the sandbox shuts it out
 (Codex read-only, or workspace-write with the network off; Antigravity's `auto` mode).
 turns' start count asks comms the same before a launch (`moxi_comms.start_preview`): it
 builds the block with the code the start runs and reads the daemon's roster and tools
-within 1.2 s, and writes, binds and starts nothing. On Codex and OpenCode the one sentence
+within 1.2 s, and writes, binds and starts nothing. It asks whether the tools are given
+with the wrappers' own test, from the rows of its request (Claude Code's
+`permission_mode`, `settings`, `tools` and `disallowed_tools`; Codex's `sandbox` and
+`config`; OpenCode's `agent`, `permission` and `config`; each one's `extra_flags` and
+`target`); `comms_tools` true gives them. With the daemon off, the tools part needs
+`[mcp] enabled` and the tools given. On Codex and OpenCode the one sentence
 that names which comms to run can differ from the start's, since the wrapper asks the
 agent's own shell and the count looks the command up on the launch's `PATH`.
 

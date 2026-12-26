@@ -926,3 +926,25 @@ def test_another_harness_s_call_is_read_as_given():
 
     assert view("codex", "apply_patch", {"command": "x"}) == ("apply_patch", {"command": "x"})
     assert view("claude", "bash", {"command": "x"}) == ("bash", {"command": "x"})
+
+
+def test_a_words_file_is_written_only_where_asked_and_only_under_a_handoff_root(tmp_path):
+    p = build_tree(tmp_path)
+    words = os.path.join(p["NOTES"], "words.json")
+
+    def write(path, **kw):
+        return allowed("Write", {"file_path": path, "content": "x"}, p["CWD"],
+                       handoff_roots=[p["NOTES"]], work_roots=[p["WORK"]], home=p["HOME"],
+                       **kw)
+
+    assert write(words, words_files=True) == (True, "")
+    ok, reason = write(words)
+    assert not ok and "a hand-off file must end in .md" in reason
+    assert "words file" not in reason
+    ok, reason = write(os.path.join(p["WORK"], "words.json"), words_files=True)
+    assert not ok and reason
+    ok, reason = write(os.path.join(p["NOTES"], "words.yaml"), words_files=True)
+    assert not ok and "a words file for `moxi comms send --message-file`" in reason
+    edit = allowed("Edit", {"file_path": words, "old_string": "a", "new_string": "b"},
+                   p["CWD"], handoff_roots=[p["NOTES"]], home=p["HOME"], words_files=True)
+    assert edit[0] is False

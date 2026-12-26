@@ -274,6 +274,12 @@ every other refusal and comms' `unknown` end the send.
 * `WRAPPERS`: a frozenset of harness names, `{"codex", "opencode"}`: the harnesses
   whose comms wrapper takes `--name`, scope and director flags, and turns' host flags.
   A launcher treats a comms without it as offering only the Codex wrapper.
+* `COMMS_TOOLS_WRAPPERS`: a frozenset of wrapper names, the word after `moxi comms`:
+  `{"acp", "claude", "codex", "opencode", "pi"}`, the wrappers that take `--comms-tools`,
+  which gives the agent comms' six message tools although its shell can send. Without
+  the flag such a wrapper gives them only to an agent whose shell can't be shown to send
+  with `moxi comms send` and a words file. A roster launch refuses the flag. A comms
+  without the set gives the tools to every launch its daemon serves them to.
 * `STEERED_BY_WRAPPERS`: a frozenset of wrapper names, the word after `moxi comms`,
   not harness names: `{"acp", "claude", "codex", "opencode", "pi", "terminal"}`, the
   wrappers that take `--steered-by`, who may steer the session in the middle of its
@@ -343,7 +349,8 @@ from .. import words as _words
 from .. import words_rights as _words_rights
 from ..adapters.headless import HEADLESS, parse_exit
 from ..claimhold import ClaimServer
-from ..constants import (BACKEND_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, DIRECTORS_ENV,
+from ..constants import (BACKEND_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, COMMS_TOOLS_WRAPPERS,
+                         DIRECTORS_ENV,
                          GLOBAL_ENV, LEAD_ENV, MOCK_BACKEND_ENV, NAME_ENV, OPERATOR_ENV,
                          POLICY_DIRECTORS_ENV, PROJECT_ENV, SCOPE_ENV, SECRET_PREFIX_ENV, SHELL_REACH_ENV,
                          SHIM_SOCKET_ENV, STEERED_BY, STEERED_BY_ENV, STEERED_BY_WRAPPERS,
@@ -1613,6 +1620,7 @@ __all__ = [
     "STEERED_BY",
     "STEERED_BY_ENV",
     "STEERED_BY_WRAPPERS",
+    "COMMS_TOOLS_WRAPPERS",
     "effective", "POLICY_DIRECTORS_ENV",
     "DaemonError", "DaemonOffline", "BACKEND_ENV", "CLAIM_SOCKET_ENV", "COMMAND_ENV",
     "DIRECTORS_ENV", "GLOBAL_ENV", "MOCK_BACKEND_ENV", "NAME_ENV", "OPERATOR_ENV",
