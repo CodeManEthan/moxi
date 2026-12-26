@@ -773,7 +773,7 @@ def _removal_words(moment: float, n: int, lost: int, untold: int) -> list[str]:
     if lost:
         words.append(("It has" if n == 1 else
                       f"{lost} of them {'has' if lost == 1 else 'have'}")
-                     + " no file memory can read any more, so what goes "
+                     + " no file memory can read now; unless that changes, what goes "
                      f"{'of it' if n == 1 else 'of those'} can't be read again.")
     if untold:
         words.append(f"{untold} newer Codex session{'' if untold == 1 else 's'} "

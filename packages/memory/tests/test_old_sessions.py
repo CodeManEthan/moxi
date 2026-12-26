@@ -2506,7 +2506,7 @@ def test_a_yes_takes_old_sessions_out(remove, moment_past, monkeypatch, at_a_ter
     assert asked == [
         f"Take everything from before {clock.show(moment_past)} out of memory? That is 2 "
         "sessions, some only in part. Your session files stay. 1 of them has no file memory "
-        "can read any more, so what goes of those can't be read again. [y/N] "] * 2
+        "can read now; unless that changes, what goes of those can't be read again. [y/N] "] * 2
     assert held_words("oldword", "goneword", "newword") == {"newword"}
     assert removal() is None and os.path.exists(old.made.path)
 
@@ -2685,6 +2685,84 @@ def test_it_says_which_old_sessions_cant_be_read_again(harness, moment_past, spa
             assert reader.conn.execute("SELECT count(*) FROM sources WHERE reuse IS NOT NULL "
                                        "AND source LIKE '%.zst'").fetchone()[0] == 1
         assert says_no_file()
+
+
+NO_MODES = pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0,
+                              reason="a file's mode keeps nobody out here")
+
+
+@contextlib.contextmanager
+def closed(path, tmp_path):
+    mode = path.stat().st_mode
+    path.chmod(0)
+    try:
+        yield
+    finally:
+        path.chmod(mode)
+
+
+def closed_root(path, tmp_path):
+    return closed(Path(api.root("codex" if "rollout" in path.name else "claude")), tmp_path)
+
+
+def closed_dir(path, tmp_path):
+    return closed(path.parent, tmp_path)
+
+
+@contextlib.contextmanager
+def dir_in_its_place(path, tmp_path):
+    """What no program can open as a file, on any system."""
+    path.rename(tmp_path / path.name)
+    path.mkdir()
+    try:
+        yield
+    finally:
+        path.rmdir()
+        (tmp_path / path.name).rename(path)
+
+
+@pytest.mark.parametrize("cant_open", [
+    pytest.param(closed, marks=NO_MODES), pytest.param(closed_dir, marks=NO_MODES),
+    pytest.param(closed_root, marks=NO_MODES), dir_in_its_place])
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_a_file_memory_cant_open_counts_as_one_it_cant_read(
+        harness, cant_open, moment_past, spawned, capsys, tmp_path):
+    """The removal takes the whole old session and a newer Codex one's line of unknown age,
+    and the question says so."""
+    if harness == "claude":
+        path = Path(Chat(harness, moment_past - 9000).say("oldword").made.path)
+        words = ("oldword",)
+        said = "It has no file memory can read now"
+    else:
+        path = Path(copied_thread(moment_past + 9060).path)     # nothing in it is old
+        words = ("untoldword",)
+        said = "1 newer Codex session loses lines too"
+    run()
+    turn_switch(on=False)
+    assert said not in memory(capsys, "old-sessions", "remove")[1]
+    with cant_open(path, tmp_path):
+        disabled = memory(capsys, "old-sessions", "disable")[1]
+        assert said in memory(capsys, "old-sessions", "remove")[1]
+        assert (" 1 session read earlier" in disabled) is (harness == "claude")
+        ask_removal()
+        assert run("waiting").removed_old
+        assert held_words(*words) == set()
+
+
+def test_a_file_under_an_archive_no_longer_read_counts_as_one_it_cant_read(
+        moment_past, spawned, capsys, tmp_path):
+    path = Path(Chat("claude", moment_past - 9000).say("oldword").made.path)
+    archive = tmp_path / "archive"
+    moved = archive / path.relative_to(api.root("claude"))
+    moved.parent.mkdir(parents=True)
+    path.rename(moved)
+    config.set_value("sessions", "claude.archives", [str(archive)], by="test")
+    run()
+    turn_switch(on=False)
+    said = "It has no file memory can read now"
+    assert said not in memory(capsys, "old-sessions", "remove")[1]
+    config.set_value("sessions", "claude.archives", [], by="test")
+    assert said in memory(capsys, "old-sessions", "remove")[1]
 
 
 def test_it_names_the_snapshots_and_exports_that_hold_old_sessions(moment_past, spawned,

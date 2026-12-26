@@ -342,8 +342,9 @@ earlier stays and can still be searched, and `disable` says how many sessions th
 **`remove`** takes what was read of old sessions out of memory. It works only while they are
 off; `disable --remove` turns them off and takes them out. Your session files stay as they
 are. It first says how many sessions hold something old, and how many of those have no file
-memory can read any more, so that `enable` couldn't bring them back. Then it asks. Where no
-person is at a terminal it needs `--yes`.
+memory can read now (it is gone, compressed, or in a folder that doesn't answer or that
+memory may not open), so that `enable` couldn't bring them back while that is so. Then it
+asks. Where no person is at a terminal it needs `--yes`.
 
 It builds a new index in the background from your newer sessions and switches to it. Until
 then a search still finds the old ones, and `moxi memory status` shows how far it is. If the

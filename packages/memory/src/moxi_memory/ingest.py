@@ -2376,6 +2376,54 @@ def is_gone(harness: str, skey: str) -> bool:
     return False
 
 
+def readable_now() -> Callable[[str, str], bool]:
+    """What tells, by a harness and a source key, whether a rebuild started now could read
+    the file the key names: the file lies under a folder sessions reads for the harness, each
+    folder down to it can be listed, and it can be opened. It reads nothing of the file, and
+    asks each folder once. False for a key that isn't a file (an OpenCode
+    `<database>#<session>`)."""
+    api = _api()
+    listed: dict[str, bool] = {}
+    root_dirs: dict[str, list[str]] = {}
+
+    def can_list(at_dir: str) -> bool:
+        if at_dir not in listed:
+            try:
+                os.scandir(at_dir).close()
+                listed[at_dir] = True
+            except OSError:
+                listed[at_dir] = False
+        return listed[at_dir]
+
+    def answering(harness: str) -> list[str]:
+        if harness not in root_dirs:
+            roots_now = api.roots(harness)
+            archive_dirs = [str(r.path) for r in roots_now if r.held_in == "archive"]
+            answers = api.archive_answers(archive_dirs) if archive_dirs else {}
+            root_dirs[harness] = [
+                str(r.path) for r in roots_now
+                if r.held_in != "archive" or answers[str(r.path)].ok]
+        return root_dirs[harness]
+
+    def is_readable(harness: str, skey: str) -> bool:
+        path = _key_path(harness, skey)
+        root = _longest(answering(harness), path)
+        if root is None:
+            return False
+        at_dir, below = os.path.dirname(path), path
+        while len(at_dir) >= len(root) and at_dir != below:
+            if not can_list(at_dir):
+                return False
+            at_dir, below = os.path.dirname(at_dir), at_dir
+        try:
+            with open(path, "rb"):
+                return True
+        except OSError:
+            return False
+
+    return is_readable
+
+
 def _writer_column(conn) -> str:
     """What a copy selects for a row's writer from the generation it replaces: the
     column, or NULL from a generation at a schema before it."""
@@ -2933,4 +2981,4 @@ def main(argv: list[str] | None = None) -> int:
 __all__ = ["MAX_BYTES", "RECORD", "REPLACED_KEY", "TRIGGERS", "WAITING", "WHOLE_READ", "Report",
            "Role", "Ingest", "Writerless", "is_gone", "key_range", "reader_is_right", "source_key",
            "split_key",
-           "imported", "not_read", "writerless", "rebuild", "run", "main"]
+           "imported", "not_read", "readable_now", "writerless", "rebuild", "run", "main"]

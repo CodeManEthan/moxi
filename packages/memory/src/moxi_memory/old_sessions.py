@@ -313,20 +313,23 @@ def _old_in(conn, moment: float) -> tuple[set[tuple[str, str]], set[tuple[str, s
 
 def without_file(sessions: Iterable[tuple[str, str]], conn) -> set[tuple[str, str]]:
     """Those of `sessions` the index `conn` opens has rows of and no file memory can read
-    now gives again: each file is gone, compressed or in a folder that doesn't answer."""
+    now gives again: each file is gone, compressed, or can't be read by a rebuild now
+    (`ingest.readable_now`)."""
     from moxi_sessions import api
 
-    from .ingest import COMPRESSED, is_gone
+    from .ingest import COMPRESSED, readable_now, source_key
 
     compressed = json.dumps(COMPRESSED)
+    is_readable = readable_now()
 
     def has_file(harness: str, session_id: str) -> bool:
         own = conn.execute("SELECT source, reuse FROM sources WHERE harness = ? "
                            "AND session_id = ?", (harness, session_id)).fetchall()
-        if any(reuse != compressed and not is_gone(harness, source) for source, reuse in own):
+        if any(reuse != compressed and is_readable(harness, source) for source, reuse in own):
             return True
         found = api.find(harness, session_id, include_archives=True)
-        return any(not hit.compressed for hit in found.hits)
+        return any(not hit.compressed and (harness == "opencode" or is_readable(
+            harness, source_key(hit.source))) for hit in found.hits)
 
     return {key for key in sessions if not has_file(*key)}
 
