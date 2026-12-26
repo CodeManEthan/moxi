@@ -949,6 +949,7 @@ def test_the_list_without_find_asks_the_empty_text_and_more_and_work_dirs_ask_no
 
 def test_no_entry_answers_the_empty_group_and_finds_typed_false(roots, memory):
     seed(roots)
+    typedfind.reset(wait_s=LIMIT_S)     # the group is read on the ask's own thread
 
     answer = read("/api/list", "find=fix&typed=1")
 
