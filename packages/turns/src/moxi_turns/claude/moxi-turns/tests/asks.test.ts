@@ -3,6 +3,7 @@
 // the `asks` report sent again after a report is dropped.
 
 import { describe, expect, test } from 'claude-code/testing'
+import type { TestOptions } from 'claude-code/testing'
 import { world as kit } from './world'
 import type { World } from './world'
 import type { On } from 'claude-code'
@@ -24,12 +25,25 @@ const permission = ($: E, command: string, fields: Json = {}) => $.classic.Permi
 /** A Bash call the test holds open until it lets go of `hold:<name>`. */
 const call = ($: E, id: string, name: string, agentId?: string) => $.tool.call({ tool: 'Bash', tool_use_id: id, command: `hold:${name}`, ...(agentId === undefined ? {} : { agentId }) })
 
-/** The kit, with the engine beneath Claude Code's state, which only this file hears. */
+/**
+ * The kit, with the engine beneath Claude Code's state, which only this file hears. It
+ * hears the state as the runner does, through `session.*` under a `status` matcher, since a
+ * Claude Code before `session.state` refuses a module that names it.
+ */
 function world(on: On): World {
   const w = kit(on)
-  on('session.state', async ($, e) => ({ status: e.status }) as never)
+  on('session.*', { status: ['busy', 'waiting', 'idle'] } as never, (async (_$: E, e: Json) => ({ status: e.status })) as never)
   return w
 }
+
+/**
+ * A case that sends Claude Code's state. A Claude Code before `session.state` sends none,
+ * and the runner opens nothing there, so on it the case has nothing to run.
+ */
+const stated = (name: string, body: ($: E, on: On) => Promise<void>, options: TestOptions = {}) => test(name, options, async ($: E, on: On) => {
+  if (typeof $.session.state !== 'function') return
+  await body($, on)
+})
 
 async function attached($: E, w: World, table: Json[] = []): Promise<void> {
   await start($)
@@ -46,7 +60,7 @@ const last = (w: World): string[] => sets(w).at(-1) ?? []
 const ever = (w: World, title: string): boolean => sets(w).some(s => s.includes(title))
 
 describe('what finishes a request', () => {
-  test('allowed, answered, refused or Esc: the ask opens with its wait and closes when the wait ends', async ($: E, on) => {
+  stated('allowed, answered, refused or Esc: the ask opens with its wait and closes when the wait ends', async ($: E, on) => {
     const w = world(on)
     await attached($, w)
     await permission($, 'git push')
@@ -61,7 +75,7 @@ describe('what finishes a request', () => {
     expect(sets(w)).toEqual([['git push'], []])
   })
 
-  test('answered while a hook beneath still ran: the wait ends it, and the late answer opens nothing', async ($: E, on) => {
+  stated('answered while a hook beneath still ran: the wait ends it, and the late answer opens nothing', async ($: E, on) => {
     const w = world(on)
     await attached($, w)
     let answer: (v: Json) => void = () => {}
@@ -76,7 +90,7 @@ describe('what finishes a request', () => {
     expect(ever(w, 'git push')).toBe(false)
   })
 
-  test('one of several refused: its own call returns, and the other stays', async ($: E, on) => {
+  stated('one of several refused: its own call returns, and the other stays', async ($: E, on) => {
     const w = world(on)
     await attached($, w)
     const one = call($, 'c1', 'a')
@@ -94,7 +108,7 @@ describe('what finishes a request', () => {
     expect(last(w)).toEqual([])
   })
 
-  test('a request is tied to the call of equal input, not the first of its tool', async ($: E, on) => {
+  stated('a request is tied to the call of equal input, not the first of its tool', async ($: E, on) => {
     const w = world(on)
     await attached($, w)
     const one = call($, 'c1', 'a')
@@ -110,7 +124,7 @@ describe('what finishes a request', () => {
     expect(last(w)).toEqual([])
   })
 
-  test('one ask answered and the next there at once: the second waiting ends the first', async ($: E, on) => {
+  stated('one ask answered and the next there at once: the second waiting ends the first', async ($: E, on) => {
     const w = world(on)
     await attached($, w)
     await permission($, 'git push')
@@ -123,7 +137,7 @@ describe('what finishes a request', () => {
     expect(last(w)).toEqual([])
   })
 
-  test('the turn aborted: an ask whose call outlives the abort closes when its call returns', async ($: E, on) => {
+  stated('the turn aborted: an ask whose call outlives the abort closes when its call returns', async ($: E, on) => {
     const w = world(on)
     await attached($, w)
     await turnStart($, 't1')
@@ -139,7 +153,7 @@ describe('what finishes a request', () => {
     expect(last(w)).toEqual([])
   })
 
-  test("the main turn ended: the main loop's own ask closes, and a subagent's outlives it", async ($: E, on) => {
+  stated("the main turn ended: the main loop's own ask closes, and a subagent's outlives it", async ($: E, on) => {
     const w = world(on)
     await attached($, w)
     await turnStart($, 't1')
@@ -156,7 +170,7 @@ describe('what finishes a request', () => {
 describe('decided with nobody asked', () => {
   const ASK_JUDGE = { id: 't.ask', calls: ['Bash'], who: 'any', match: null, match_flags: '', judge: true, deny: '', wants: [], on_error: 'allow', deadline_ms: 2000, step: 'ask' }
 
-  test('a guard that denies late: the request never opens, though Claude Code waited meanwhile', async ($: E, on) => {
+  stated('a guard that denies late: the request never opens, though Claude Code waited meanwhile', async ($: E, on) => {
     const w = world(on)
     await attached($, w, [ASK_JUDGE])
     let answer: (v: Json) => void = () => {}
@@ -170,7 +184,7 @@ describe('decided with nobody asked', () => {
     expect(ever(w, 'rm -rf build')).toBe(false)
   })
 
-  test('a settings hook that allows late: the request never opens', async ($: E, on) => {
+  stated('a settings hook that allows late: the request never opens', async ($: E, on) => {
     const w = world(on)
     await attached($, w)
     let answer: (v: Json) => void = () => {}
@@ -185,7 +199,7 @@ describe('decided with nobody asked', () => {
     expect(ever(w, 'git push')).toBe(false)
   })
 
-  test('the guards judge as before: a covering data-only entry denies, and nothing opens', async ($: E, on) => {
+  stated('the guards judge as before: a covering data-only entry denies, and nothing opens', async ($: E, on) => {
     const w = world(on)
     await attached($, w, [{ ...ASK_JUDGE, judge: false, deny: 'nobody is there to ask' }])
     expect((await permission($, 'git push')).decision).toEqual({ behavior: 'deny', message: 'nobody is there to ask' })
@@ -195,7 +209,7 @@ describe('decided with nobody asked', () => {
 })
 
 describe('what can and can not be known', () => {
-  test('no window (claude -p): the request fires and no wait starts, so nothing opens', async ($: E, on) => {
+  stated('no window (claude -p): the request fires and no wait starts, so nothing opens', async ($: E, on) => {
     const w = world(on)
     await attached($, w)
     const running = call($, 'c1', 'a')
@@ -216,7 +230,7 @@ describe('what can and can not be known', () => {
     expect(sets(w)).toEqual([])
   })
 
-  test('waiting with no request (a reload, an MCP question): after 1 s an ask in Claude Code\'s own word', async ($: E, on) => {
+  stated('waiting with no request (a reload, an MCP question): after 1 s an ask in Claude Code\'s own word', async ($: E, on) => {
     const w = world(on)
     await attached($, w)
     await waiting($, 'input needed')
@@ -229,7 +243,7 @@ describe('what can and can not be known', () => {
     expect(last(w)).toEqual([])
   })
 
-  test('a wait whose own request is still judged opens no ask in Claude Code\'s word', async ($: E, on) => {
+  stated('a wait whose own request is still judged opens no ask in Claude Code\'s word', async ($: E, on) => {
     const w = world(on)
     await attached($, w)
     let answer: (v: Json) => void = () => {}
@@ -244,7 +258,7 @@ describe('what can and can not be known', () => {
     expect(last(w)).toEqual(['git push'])
   })
 
-  test('dialog open is no wait: the request it finished stays finished at the next waiting', async ($: E, on) => {
+  stated('dialog open is no wait: the request it finished stays finished at the next waiting', async ($: E, on) => {
     const w = world(on)
     await attached($, w)
     await permission($, 'git push')
@@ -262,7 +276,7 @@ describe('what can and can not be known', () => {
 })
 
 describe('the rule itself', () => {
-  test('a slow hook that decides nothing, answered early, then a second ask: only the second opens', async ($: E, on) => {
+  stated('a slow hook that decides nothing, answered early, then a second ask: only the second opens', async ($: E, on) => {
     const w = world(on)
     await attached($, w)
     let answer: (v: Json) => void = () => {}
@@ -279,7 +293,7 @@ describe('the rule itself', () => {
     expect(sets(w)).toEqual([['git fetch']])
   })
 
-  test('waiting twice with nothing between: the first wait\'s request is finished, and the word stands in', async ($: E, on) => {
+  stated('waiting twice with nothing between: the first wait\'s request is finished, and the word stands in', async ($: E, on) => {
     const w = world(on)
     await attached($, w)
     await permission($, 'git push')
@@ -292,7 +306,7 @@ describe('the rule itself', () => {
 })
 
 describe('the report sent again', () => {
-  test('a report dropped after its tries while an ask stands: the whole set goes after the next report', async ($: E, on) => {
+  stated('a report dropped after its tries while an ask stands: the whole set goes after the next report', async ($: E, on) => {
     const w = world(on)
     await attached($, w)
     await permission($, 'ls /tmp', { agent_id: 'a1' })
@@ -310,7 +324,8 @@ describe('the report sent again', () => {
     expect(last(w)).toEqual(['ls /tmp'])
   })
 
-  test('a closing asks dropped at a full queue: the whole set goes again once a report lands', async ($: E, on) => {
+  // A thousand changes pass the worker one by one, past the kit's 5 s on a slower machine.
+  stated('a closing asks dropped at a full queue: the whole set goes again once a report lands', async ($: E, on) => {
     const w = world(on)
     await attached($, w)
     let release: () => void = () => {}
@@ -337,7 +352,7 @@ describe('the report sent again', () => {
     expect(reports.slice(lastStart + 1).map(r => r.kind)).toEqual(['asks'])
     expect(last(w)).toEqual([])
     expect(sets(w).at(-2)).toEqual(['p998'])
-  })
+  }, { timeoutMs: 30_000 })
 })
 
 describe('the record', () => {
