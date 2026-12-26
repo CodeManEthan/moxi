@@ -231,12 +231,16 @@ def test_the_running_route_answers_the_phone_without_the_message_and_the_stream_
                            "detail": "not exported: running"})
 
 
-#: Counts in the page each fetch of the launcher's running route, as the page makes it.
+#: Counts each fetch of the launcher's running route and records when it started.
 _COUNT_READS = """(() => {
   const real = window.fetch;
   window.__runningReads = 0;
+  window.__lastRunningReadMs = 0;
   window.fetch = function (target, init) {
-    if (String(target).endsWith("/m/launcher/api/running")) window.__runningReads += 1;
+    if (String(target).endsWith("/m/launcher/api/running")) {
+      window.__runningReads += 1;
+      window.__lastRunningReadMs = performance.now();
+    }
     return real.call(this, target, init);
   };
 })()"""
@@ -308,8 +312,15 @@ def test_on_the_phone_home_reads_again_every_30_s_while_shown_and_when_shown_aga
     context.add_init_script(script=_COUNT_READS)
     page = pair_page(context, shell)
     expect(_entry(page).locator(".row .time")).to_have_text("1 running")
-    _reach(page, READERS)
-    first = READERS
+    # The count comes from the row's read. Wait for the facts reader to supply the name
+    # too, then let the read count settle: Home can reconnect the row during startup.
+    running = _entry(page).locator("moxi-launcher-running")
+    page.wait_for_function("el => Object.values(el.facts ?? {}).some(f => f.name === 'planner')",
+                           arg=running.element_handle(), timeout=WAIT_MS)
+    first = page.wait_for_function("""(readers) =>
+      window.__runningReads >= readers && performance.now() - window.__lastRunningReadMs >= 500
+        ? window.__runningReads : false
+    """, arg=READERS, timeout=WAIT_MS).json_value()
 
     # The timers run as the clock moves on: one read each 30 s after they were placed, none
     # before. The clock also runs on its own, a little since then.
