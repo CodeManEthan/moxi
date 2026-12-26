@@ -2519,7 +2519,9 @@ takes `branch`, the template of the branch a check's code and result go to (defa
 (default 4500), `remote`, where the branch is fetched from (default `"origin"`),
 `packages_max` (default 0, no limit) and `not_packages` (default none), which keep a build
 on this machine (below), and `start`, `at_once` and `push_env`, with which rounds sends the
-check itself (Sending it from here, below).
+check itself (Sending it from here, below), and `full_wait_s`, how long a check waits for a
+full cloud before it asks the machines `check_places` names after the cloud too (default
+1800).
 With `start` empty rounds runs nothing here, pushes nothing and starts no session: it asks,
 and reads.
 `moxi rounds check` at a tip with no request records `check.requested` with the tip, its
@@ -2626,6 +2628,7 @@ cloud_check = { start = "check", at_once = 2, wait_s = 5400 }
 |---|---|---|
 | `start` | `""` | the cloud task that runs a check, read at each send. Empty: rounds sends nothing, as above. To move to another account, name that account's task here |
 | `at_once` | `2` | how many of the project's sessions this machine may have going at once, read at each poll. A session counts from its send until its result, a refusal, or the end of its `wait_s`. A check that finds the cloud full also gives the booking away, at its own polls, once nothing is going for the request the row names |
+| `full_wait_s` | `1800` | where `check_places` names a machine after the cloud, how many seconds, 0 or more, a check waits for a place in the cloud before those machines are asked too, read again during the wait. 0 asks them as soon as the check has to wait (The cloud in the list, under Lanes) |
 | `push_env` | `{}` | variables set for the push of a check's branch and for no other git call, for a repo whose pre-push hook asks for one. Settings are shown, so it is no place for a secret |
 
 `wait_s` counts from the send here. Make it longer than the task's own time limit, its setup
@@ -2637,6 +2640,12 @@ and its reruns together.
 | `moxi rounds check ROUND B<n> --if-due` | the same, and first yields to the run that stands at the tip |
 | `moxi rounds check ROUND B<n> --again` | records one request for a fresh session and ends with 1, naming the `--wait` that sends it. It records none where one is asked and not sent yet, or where a result is there to record, so running it twice asks once. It is refused beside `--wait` and `--if-due` |
 | `moxi rounds check ROUND B<n>` | asks or reads once, and never sends |
+
+A worktree that holds changes not committed refuses a new request, its push and `--again`,
+as the build's gates do. It refuses nothing beside a request that was sent, or may have
+been, and has no recorded end: a check waits for that session, records its result, and a
+check started again at that tip, or a plain check, picks the result up and starts no second
+session, since the cloud checks a commit.
 
 One request starts one session at most. The send is on record before the push
 (`check.sending`) and what became of it after the start (`check.sent`: `started`, `unclear`
@@ -5524,11 +5533,20 @@ runs. Without the list, a build outside the cloud's limits runs here and no lane
 - Each machine named ahead of the cloud is asked, and runs the check when it can start
   it now. While the cloud takes checks, full or not, only those machines are polled, in
   that same line, and the first free place takes the check: a cloud with `at_once`
-  sessions going is waited for, not passed over. The check goes to the cloud only when
-  no earlier check waits for a place there. A full cloud, a place that goes to an earlier
-  check waiting for it, and another check being sent there are not reasons to ask a
-  machine named after the cloud. A booking nothing is going for is given away at that
-  wait, and at the wait inside the turn where the project names no machines. One look
+  sessions going is waited for, for up to `cloud_check.full_wait_s` (default 1800 s). The
+  check goes to the cloud only when no earlier check waits for a place there. That time
+  counts in the one check command from the first poll at which it stays with the cloud
+  and can't go there: the cloud is full, a place goes to an earlier check waiting for it,
+  or another check is being sent there. It starts anew once the check was sent to the
+  cloud, and once the cloud was seen to take nothing. Past it the check says once that
+  the cloud has had no place for it for so long, and the machines named after the cloud
+  are asked too: the first place that is free takes it, and a run there names the cloud
+  in `passed_over` with that reason. It keeps its ticket and its place in the line, and
+  still goes to the cloud when a place there is its turn, ahead of the checks behind it.
+  With `full_wait_s = 0` they are asked as soon as the check has to wait. A list with no
+  machine after the cloud waits as before, whatever the time. A booking nothing is going
+  for is given away at that wait, past `full_wait_s` too, and at the wait inside the turn
+  where the project names no machines. One look
   over the bookings reads the remote for 30 seconds at most, half the time a waiting
   check's ticket may go untouched, and ends at the first read that fails; that booking
   stays, and the next look, a poll later, starts at the one after it.
@@ -5543,7 +5561,10 @@ runs. Without the list, a build outside the cloud's limits runs here and no lane
 - A build only the cloud fits waits for it, and exits 75 when it took nothing for
   `cloud_check.wait_s`.
 - A check first goes by the newest request at its tip. It waits for a session that may be
-  going, whatever machine is free, and records a result that is there. It starts no session
+  going, whatever machine is free, and records a result that is there. Changes not
+  committed in the build's worktree hold back neither that wait nor the record: the cloud
+  checks a commit. Once the session ended with no result they refuse the check as before,
+  the cut recorded first, so it neither asks again nor runs on a machine. It starts no session
   beside a whole check on record at the tip, from any place: it ends with that check's
   result. It makes no more than three requests at one tip; after that the cloud is out, and
   the machines are asked.
