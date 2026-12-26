@@ -28,6 +28,10 @@ check refuses (`refusal`: a piece outside the list above, or a `<` or `>` that b
 no piece) is never rendered: `chosen` gives the shipped template in its place, with a
 warning line that names the key.
 
+**A title** is what the user calls a launch's session on its row, kept on the launch's
+row and shown over its name (`title`): one line of printable text, its ends trimmed, at
+most `TITLE_MAX_CHARS` characters; empty clears it. The name stays the launch's own.
+
 This module imports `live`, `store` and `catalog` of the launcher and nothing of the UI
 shell, so a launch on an install without it is named too.
 """
@@ -65,6 +69,8 @@ LIMIT = 63
 EMPTY = "launch"
 #: The most numbers `<instance>` tries before it takes the last.
 INSTANCES = 1000
+#: The longest title of a launch's session, in characters, once its ends are trimmed.
+TITLE_MAX_CHARS = 80
 
 _PIECE = re.compile(r"<(agent|project|model|identity|scope|instance"
                     r"|date(?::[^<>]*)?|time(?::[^<>]*)?)>")
@@ -232,6 +238,23 @@ def shown(row: store.LaunchRow) -> str:
     return f"{dir_name(row.cwd)} {times.clock(started.timestamp())}"
 
 
+def title(text: str) -> str | None:
+    """`text` as the title of a launch's session: its ends trimmed, None when nothing is
+    left. Raises `ValueError`, in words a row can show, for more than one line, a
+    character that isn't printable, or more than `TITLE_MAX_CHARS` characters."""
+    kept = text.strip()
+    if not kept:
+        return None
+    if "\n" in kept or "\r" in kept:
+        raise ValueError("A title is one line.")
+    if not kept.isprintable():
+        raise ValueError("A title holds only printable characters.")
+    if len(kept) > TITLE_MAX_CHARS:
+        raise ValueError(f"A title is at most {TITLE_MAX_CHARS} characters.")
+    return kept
+
+
 __all__ = ["DEFAULT", "EMPTY", "GLOBAL", "INSTANCES", "LIMIT", "PIECES", "PROJECT",
-           "TEMPLATE", "TEMPLATES", "BadTemplate", "Chosen", "Pieces", "chosen", "clean",
-           "date_format", "dir_name", "now", "number", "render", "refusal", "shown", "taken"]
+           "TEMPLATE", "TEMPLATES", "TITLE_MAX_CHARS", "BadTemplate", "Chosen", "Pieces",
+           "chosen", "clean", "date_format", "dir_name", "now", "number", "render",
+           "refusal", "shown", "taken", "title"]

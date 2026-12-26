@@ -47,6 +47,16 @@ def codex(conn, request_id="c1", **overrides):
     return store.insert(conn, **args)
 
 
+def old_store(patched, version):
+    """Make `store` the launcher of schema `version`: its steps, and its launch columns
+    from the title's step back."""
+    patched.setattr(store, "STEPS", store.STEPS[:version])
+    if version < 18:
+        columns = tuple(c for c in store.COLUMNS if c != "title")
+        patched.setattr(store, "COLUMNS", columns)
+        patched.setattr(store, "_SELECT", "SELECT " + ", ".join(columns) + " FROM launches")
+
+
 def count(conn, table):
     return conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
 
@@ -58,7 +68,7 @@ def test_a_new_store_is_at_the_newest_version_in_wal_and_private(tmp_path):
     db = tmp_path / "state" / "launcher.db"
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 17
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 18
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
         tables = {name for (name,) in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
@@ -79,8 +89,8 @@ def test_a_new_store_is_at_the_newest_version_in_wal_and_private(tmp_path):
 def test_the_launches_columns_are_the_ones_part_two_reads(conn):
     columns = [row[1] for row in conn.execute("PRAGMA table_info(launches)")]
     assert columns == list(store.COLUMNS)
-    assert columns[0] == "request_id" and columns[-6:] == [
-        "base_env_json", "fork_of", "declaration", "child_of", "child", "lifetime"]
+    assert columns[0] == "request_id" and columns[-7:] == [
+        "base_env_json", "fork_of", "declaration", "child_of", "child", "lifetime", "title"]
 
 
 def test_opening_again_runs_no_step(tmp_path):
@@ -88,7 +98,7 @@ def test_opening_again_runs_no_step(tmp_path):
     store.connect(db).close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 17
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 18
     finally:
         conn.close()
 
@@ -167,7 +177,7 @@ def test_an_older_store_is_still_moved_forward_by_a_connect_that_may_not_create(
         tmp_path, monkeypatch):
     db = tmp_path / "launcher.db"
     with monkeypatch.context() as patched:
-        patched.setattr(store, "STEPS", store.STEPS[:1])
+        old_store(patched, 1)
         store.connect(db).close()
     conn = store.connect(db, create=False)
     try:
@@ -712,7 +722,7 @@ def test_a_version_14_log_moves_to_15_keeping_every_declaration_and_its_answer(t
                                                                              monkeypatch):
     db = tmp_path / "launcher.db"
     with monkeypatch.context() as patched:
-        patched.setattr(store, "STEPS", store.STEPS[:14])
+        old_store(patched, 14)
         old_conn = store.connect(db)
         try:
             assert old_conn.execute("PRAGMA user_version").fetchone()[0] == 14
@@ -742,7 +752,7 @@ def test_a_version_14_log_moves_to_15_keeping_every_declaration_and_its_answer(t
             old_conn.close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 17 == len(store.STEPS)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 18 == len(store.STEPS)
         after = conn.execute("SELECT rowid, * FROM declarations ORDER BY rowid").fetchall()
         width = len(before[0])
         assert [tuple(row[:width]) for row in after] == [tuple(row) for row in before]
@@ -771,7 +781,7 @@ def test_a_version_13_log_moves_to_14_keeping_its_declarations_in_order(tmp_path
                                                                         monkeypatch):
     db = tmp_path / "launcher.db"
     with monkeypatch.context() as patched:
-        patched.setattr(store, "STEPS", store.STEPS[:13])
+        old_store(patched, 13)
         old_conn = store.connect(db)
         try:
             assert old_conn.execute("PRAGMA user_version").fetchone()[0] == 13
@@ -794,7 +804,7 @@ def test_a_version_13_log_moves_to_14_keeping_its_declarations_in_order(tmp_path
             old_conn.close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 17
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 18
         after = conn.execute("SELECT rowid, * FROM declarations ORDER BY rowid").fetchall()
         width = len(before[0])
         assert [tuple(row[:width]) for row in after] == [tuple(row) for row in before]
@@ -842,3 +852,86 @@ def test_a_note_is_written_once_and_can_be_dropped(conn):
     assert store.note_once(conn, "allow-unread", "d1:8")
     store.drop_note(conn, "allow-unread", "d1:7")
     assert store.note_once(conn, "allow-unread", "d1:7")
+
+
+# -- titles --------------------------------------------------------------------------------
+
+
+def test_a_version_17_log_moves_to_18_with_every_launch_kept_and_no_title(tmp_path,
+                                                                        monkeypatch):
+    db = tmp_path / "launcher.db"
+    with monkeypatch.context() as patched:
+        old_store(patched, 17)
+        old_conn = store.connect(db)
+        try:
+            claude(old_conn)
+            codex(old_conn)
+            before = old_conn.execute("SELECT rowid, * FROM launches ORDER BY rowid"
+                                      ).fetchall()
+        finally:
+            old_conn.close()
+    conn = store.connect(db)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 18
+        after = conn.execute("SELECT rowid, * FROM launches ORDER BY rowid").fetchall()
+        assert [tuple(row[:-1]) for row in after] == [tuple(row) for row in before]
+        assert [store.get(conn, rid).title for rid in ("r1", "c1")] == [None, None]
+    finally:
+        conn.close()
+
+
+def test_a_title_is_kept_cleared_and_leaves_the_rest_of_the_row(conn):
+    made = codex(conn).row
+    kept = store.set_title(conn, "c1", "Fix the login page")
+    assert kept.title == "Fix the login page"
+    assert dataclass_without_title(kept) == dataclass_without_title(made)
+    assert store.get(conn, "c1").title == "Fix the login page"
+    assert store.set_title(conn, "c1", "").title is None
+    store.set_title(conn, "c1", "again")
+    assert store.set_title(conn, "c1", None).title is None
+
+
+def test_a_title_for_no_launch_writes_nothing(conn):
+    codex(conn)
+    assert store.set_title(conn, "nope", "a title") is None
+    assert store.get(conn, "c1").title is None
+
+
+def dataclass_without_title(row):
+    out = row.as_json()
+    out.pop("title")
+    return out
+
+
+@pytest.mark.parametrize("how", ["resume_of", "relaunch_of"])
+def test_a_resume_or_relaunch_of_the_same_session_keeps_its_title(conn, how):
+    codex(conn)
+    store.set_title(conn, "c1", "Fix the login page")
+    assert codex(conn, "c2", **{how: "c1"}).row.title == "Fix the login page"
+    assert store.get(conn, "c2").title == "Fix the login page"
+    assert codex(conn, "c3", **{how: "c2"}).row.title == "Fix the login page"
+
+
+def test_a_resume_of_a_fork_keeps_the_forks_title(conn):
+    codex(conn, "f1", fork_of="s-copied")
+    store.set_title(conn, "f1", "Try the other fix")
+    assert codex(conn, "f2", resume_of="f1", fork_of="s-copied").row.title \
+        == "Try the other fix"
+
+
+def test_a_relaunched_child_keeps_its_title(conn):
+    codex(conn, "k1", child_of="s-parent", child="reviewer", lifetime="until-report")
+    store.set_title(conn, "k1", "Review")
+    assert codex(conn, "k2", relaunch_of="k1").row.title == "Review"
+    assert codex(conn, "k3", resume_of="k1", child_of="s-parent",
+                 child="reviewer").row.title == "Review"
+
+
+def test_a_fresh_launch_fork_or_child_takes_no_title(conn):
+    codex(conn)
+    store.set_title(conn, "c1", "Fix the login page")
+    assert codex(conn, "n1").row.title is None
+    assert codex(conn, "n2", fork_of="s-of-c1").row.title is None
+    assert codex(conn, "n3", resume_of="c1", child_of="s-of-c1",
+                 child="helper").row.title is None
+    assert store.get(conn, "n3").title is None

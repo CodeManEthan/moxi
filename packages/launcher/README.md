@@ -5049,7 +5049,8 @@ work on their own lines in a box under 380 px. Nothing on it is cut: a long name
 - **Name**: the name a fact gives, else the launcher's own, a link to where the phone's
   `Open` goes: the session's transcript on the sessions page, or without sessions its
   launch in the Launches section. `New`, after the name, marks a session launched from Home
-  in this browser in the last 10 minutes, until its name is pressed here.
+  in this browser in the last 10 minutes, until its name is pressed here. A title the user
+  gave the session comes before both (see `A session's title` below).
 - **Context**: `22% full` from usage's `context` figure; past the launch's own limit
   (`warn_at`: `30%` of the window, `1x` the restart mark, `1.5x` and `2x` usage's own
   marks, none set as `1x`, `off` no limit) with ui's problem mark, the figure heavy and
@@ -5081,6 +5082,29 @@ running a session, never anything that needs the user, and `unread: true` while
 `/api/running` or `/api/queue` can't be read. It reads those two and `/api/launches` when
 it is first connected and when the page is shown again, follows the topics `running`,
 `queue` and `launches`, and draws its times again every 30 seconds with no read.
+
+**A session's title.** A running session's line has `Rename` beside its name, drawn in
+its place before it shows on hover or focus, so nothing on the line moves. It opens a
+field in the name's place, with `12/80 · Enter keeps · Esc leaves` beside it. Enter keeps
+the title on the launch's row, and an empty one takes the session's name back; Escape
+leaves the field with nothing kept. The line shows the title once the page server has kept
+it: until then it keeps its name with `Saving` under it, and a refusal's words there
+after one. The title then names the session wherever Home lists it, before the name a
+fact gives and the launcher's own: on its line, on the phone's Sessions row (which shows
+it, with no `Rename`), and on its row in Launches. It is the same for every tool, and
+nothing is written into the tool or its files. The launch's name, its comms identity and
+its request id stay as they were: the tooltips still name the launch in full, and nothing
+that finds, wakes, messages or relaunches a session reads the title. A resume or a
+relaunch takes its launch's title over; a fork or a child is another session and starts
+with none.
+
+`POST /api/title` with `{request, title}` keeps it: the title is trimmed, at most 80
+printable characters on one line, and an empty one is stored as none. It answers
+`{refused: null, title}` with the title kept (null for none), or a `refused` with the code
+`bad-title` or, for a request id the log doesn't hold, `unknown-launch`, each with words
+the line shows. It takes the same checks as the launcher's other page acts and tells the
+topics `running` and `launches`, so other open pages show the title with no reload.
+`/api/running` and `/api/launches` carry `title` on each entry, null for none.
 
 **The Sessions row on Home.** The `running` component is the phone's: on the desk it reads
 nothing and reports nothing, and the tool boxes (below) show the sessions. On the phone's

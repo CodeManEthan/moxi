@@ -2711,7 +2711,8 @@ class Running:
     for one made from a project preset or none. `round_step` is the round's step the
     launch was made for, `{round, stage, step}` as its row records them (`stage` None for a
     round's own step), None for a launch made for none; `warn_at` is its row's warning
-    mark as text (`1x`, `1.5x`, `2x`, `30%`, `off`), None where it records none."""
+    mark as text (`1x`, `1.5x`, `2x`, `30%`, `off`), None where it records none; `title`
+    is the title the user gave its session (`moxi_launcher.names.title`), None for none."""
 
     request_id: str
     harness: str
@@ -2729,6 +2730,7 @@ class Running:
     seat: str | None = None
     round_step: dict[str, str | None] | None = None
     warn_at: str | None = None
+    title: str | None = None
 
 
 def _round_step(value: object) -> dict[str, str | None] | None:
@@ -2779,7 +2781,7 @@ def running(*, live_only: bool = True, limit: int = 200,
                 effort=_spelled(values.get("effort")),
                 seat=row.preset_name if row.preset_kind == "seat" else None,
                 round_step=_round_step(values.get("round_step")),
-                warn_at=_spelled(values.get("warn_at"))))
+                warn_at=_spelled(values.get("warn_at")), title=row.title))
     return tuple(found)
 
 

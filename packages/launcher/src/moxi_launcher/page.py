@@ -92,6 +92,8 @@
     GET  /api/targets   where a launch may run now: each slot with whether it is free and
                         which launch took it, whether a new slot can be made, and the
                         choice a launch starts with
+    POST /api/title     keep a title for a launch's session, shown over its name, or
+                        clear it with an empty one
 
 **The page server only translates requests.** Every key a body may carry and every key an
 answer sends is declared here at every depth, so loopback refuses an undeclared key coming
@@ -412,7 +414,7 @@ LAUNCH = _table(
     identity=_text(nullable=True), scope=_text(nullable=True), name=_text(),
     model=_text(nullable=True), effort=_text(nullable=True),
     session_id=_text(nullable=True), relaunch_of=_text(nullable=True),
-    resume_of=_text(nullable=True), run=_text(nullable=True),
+    resume_of=_text(nullable=True), run=_text(nullable=True), title=_text(nullable=True),
 )
 #: With `request`, `launches` holds that launch's row once it is written, and `refused`
 #: the refusal of a page launch that was refused before its row was; `why` is the sentence
@@ -521,7 +523,7 @@ RUNNING_LAUNCH = _table(
     waits=WAITS, covered=Out("bool"), activity=ACTIVITY,
     next_keep_alive_at=_text(nullable=True),
     round_step=_table(nullable=True, round=_text(), stage=_text(nullable=True), step=_text()),
-    warn_at=_text(nullable=True),
+    warn_at=_text(nullable=True), title=_text(nullable=True),
 )
 #: A harness whose program is found here: its name and the name a person knows it by.
 INSTALLED_HARNESS = _table(harness=_text(), harness_name=_text())
@@ -808,6 +810,9 @@ PREVIEW = {
 #: A refusal a page launch or resume meets before anything runs; null when it went ahead
 #: (202 for a launch or resume), or for a terminal resume with the command to copy.
 ACTED = {"refused": Out("table", items=REFUSAL.items, nullable=True)}
+#: The answer of `POST /api/title`: the refusal, or null, and the title the launch keeps
+#: now, null for none.
+TITLED = {**ACTED, "title": _text(nullable=True)}
 #: A page launch's refusal; for a launch in a terminal, which the page never runs, the
 #: `moxi launcher run` command to copy too.
 LAUNCHED = {**ACTED, "command": _text(nullable=True, mark="redact")}
@@ -1010,6 +1015,10 @@ PAGE = lb.Page(
                  query={"session": Field("string", required=False, max=QUERY_MAX)},
                  returns=STATE),
         lb.Route("/api/targets", "read", _target("read_targets"), returns=TARGETS),
+        lb.Route("/api/title", "act", _target("set_title"),
+                 body={"request": Field("string", max=QUERY_MAX),
+                       "title": Field("string", max=names.TITLE_MAX_CHARS)},
+                 returns=TITLED),
         # keep-sorted end
     ),
     assets="web",
@@ -1092,6 +1101,7 @@ __all__ = [
     "STATE",
     "TARGETS",
     "TEMPLATE_MAX",
+    "TITLED",
     "VALUES",
     "WAITS",
     "WHERE",

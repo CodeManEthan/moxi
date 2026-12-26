@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A running session can be given a title on its line in Home's tool boxes: `Rename` opens a
+  field, Enter keeps the title and Escape leaves it. The title names the session on its
+  line, on the phone's Sessions row and in Launches, for every tool, and carries over to a
+  resume or a relaunch. `POST /api/title` keeps it, and `/api/running` and
+  `/api/launches` carry `title`. The launch log gains a `title` column; an older launcher
+  refuses the newer log as it refuses any newer one.
 - More names nothing called are gone from the Python modules:
   `catalog.PASSTHROUGH_CLASSES` and `native_windows`, `store.set_run_job` and
   `entries_log`, and `fork_base_for` of a rotation entry, whose `fork_bases_for` gives
