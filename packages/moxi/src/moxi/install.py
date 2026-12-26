@@ -54,14 +54,17 @@
 4. Choose the module's extras: those `--with` and `--all` name. None is asked about.
 5. Install the chosen extras by step 2's route, and set up each new module.
 6. Print the list of what is on, what is the person's own, what is off and what isn't
-   installed (`moxi._choice_list`): the whole of it where the module or one it requires
-   hadn't finished its setup here before, else only what is new or changed. It is read
-   from the state in a fresh process, before the first settle step and after the last, so
-   it holds after a failure too, which it names on top.
+   installed (`moxi._choice_list`): the whole of it where the module, or another that is
+   set up with it, hadn't finished its setup here before, else only what is new or
+   changed. It is read from the state in a fresh process, before the first settle step and
+   after the last, so it holds after a failure too, which it names on top.
 
-A module already present skips step 2 and has its settle step run again, after that of
-each module it requires whose setup hasn't finished here, as an install that was cut off
-leaves them (`Installer._unfinished`).
+A module already present skips step 2 and has its settle step run again. An install that
+was cut off leaves modules whose packages are in and whose settle step never came to its
+end (`moxi._settle.setup_finished`): the next one runs that of each such module the named
+one requires before it, and that of each such module an installed extra brings after it
+(`Installer._unfinished`). The command a stopped install prints gives again everything
+that was typed (`Installer._command`), so it also installs what hadn't been.
 
 From the catalogue check on, the install holds the core lock (`moxi.paths.core_lock()`),
 so two installs never interleave; a second waits for the first. Each settle child works
@@ -104,7 +107,7 @@ from pathlib import Path
 # settle child's command line names one of its flags (`moxi._settle.child_argv`).
 from . import _sources, names, units
 from ._settle import LEFT, NAMED, REFUSED as VALUE_REFUSED, SET, SETUP_ONLY
-from .cli import normalize, speakers_of
+from .cli import normalize, requirements, speakers_of
 from .exit import REFUSED
 
 TOOL = "tool"
@@ -521,8 +524,10 @@ def _quote(arg: str) -> str:
 
 
 def _preload_later_steps() -> None:
-    """Load the terminal-agent path the report can reach before an install's uv call."""
+    """Load what the steps after an install's uv call can reach: the terminal-agent path
+    of the report, and what reads an extra's requirements."""
     from . import config, harnesses, place, proc  # noqa: F401 -- importing is the preload
+    from ._vendor.packaging import requirements as _  # noqa: F401 -- importing is the preload
     from .terminal import _pasted, _walk  # noqa: F401 -- importing is the preload
 
 
@@ -865,8 +870,9 @@ class Installer:
         self.on: list[str] = []
         #: Why a module of `setup_failed` had no settle step to say it, by name.
         self.why: dict[str, str] = {}
-        #: Whether the install ends with the whole list: the module, or one it requires,
-        #: hadn't finished its setup here when it began. Else only what is new is listed.
+        #: Whether the install ends with the whole list: the module, or another it sets up
+        #: with it, hadn't finished its setup here when it began. Else only what is new is
+        #: listed.
         self.whole = True
         #: The lines of the list before the first settle step.
         self.before: list = []
@@ -886,8 +892,8 @@ class Installer:
         except (KeyboardInterrupt, Exception) as exc:
             line = self._go_on("To finish")
             interrupted = isinstance(exc, KeyboardInterrupt)
-            if line is None and interrupted and self.queued:
-                line = f"Run `moxi install {self.module}` again to finish."
+            if line is None and interrupted and self.started:
+                line = self._again()
             if line:
                 how = "interrupted" if interrupted else "stopped"
                 print(f"moxi install: {how}. {line}", file=sys.stderr)
@@ -919,7 +925,7 @@ class Installer:
             return self._run(module)
 
     def _run(self, module: str) -> int:
-        from . import modules
+        from ._settle import setup_finished
 
         env = install_env()
         self.env = env
@@ -934,8 +940,8 @@ class Installer:
                   f"running its setup again.")
             self._check_answers(present[module])
             after = before
-            items = self._unfinished(present[module])
-            self._begin_list(whole=not all(modules.setup_ran(item["name"])
+            items = self._to_set_up(present[module])
+            self._begin_list(whole=not all(setup_finished(item["name"])
                                            for item in items))
             self._setup(items)
         else:
@@ -964,10 +970,8 @@ class Installer:
             self._check_answers(found)
             new = _new(before, after)
             self.installed += [m["name"] for m in new]
-            # `found` is new, so it and the modules it requires are all in one order.
-            unfinished = [item for item in self._unfinished(found) if item not in new]
             self._begin_list(whole=True)
-            self._setup(_setup_order([*unfinished, *new], module))
+            self._setup(self._to_set_up(found, new))
 
         # step 4 ----------------------------------------------------------------------
         target = _by_name(after)[module]
@@ -989,7 +993,7 @@ class Installer:
             self.here = _by_name(final)
             new = _new(after, final)
             self.installed += [m["name"] for m in new]
-            self._setup(_setup_order(new, module))
+            self._setup(self._to_set_up(self.here[module], new))
             for extra in chosen:
                 sentence = _offer(target, extra)
                 self.on.append(f"{module}[{extra}]: {sentence}")
@@ -1000,24 +1004,61 @@ class Installer:
         self._report()
         return 1 if self.setup_failed or self._unset() else 0
 
-    def _unfinished(self, item: dict) -> list[dict]:
-        """Module `item`, after each installed module it requires whose setup hasn't
-        finished here (`moxi.modules.setup_ran`), in the order a new install takes them:
-        an install that was cut off left them so, their packages already in."""
-        from . import modules
+    def _to_set_up(self, item: dict, new: Sequence[dict] = ()) -> list[dict]:
+        """The modules to set up for module `item`, in order, less those this install has
+        set up already: `item` with the modules it requires, each before the ones that
+        need it, then the others, which its extras bring. They are `item` itself, `new`,
+        and those an earlier install left unfinished (`_unfinished`)."""
+        name = item["name"]
+        items = {other["name"]: other for other in [*self._unfinished(item), item, *new]
+                 if other["name"] not in self.settled}
+        needed = {name, *self._required([name])}
+        first = [other for key, other in items.items() if key in needed]
+        rest = [other for key, other in items.items() if key not in needed]
+        return [*_setup_order(first, name), *_setup_order(rest, name)]
 
-        required: dict[str, dict] = {}
-        names_left = list(item.get("requires", ()))
-        while names_left:
-            name = names_left.pop()
-            other = self.here.get(name)
-            if other is None or name in required or name == item["name"]:
+    def _unfinished(self, item: dict) -> list[dict]:
+        """Each present module whose settle step hasn't come to its end here
+        (`moxi._settle.setup_finished`), of those that module `item` requires, that its
+        installed extras bring, less the ones `--without` names, and that a `--from`
+        gives: an install that was cut off left them so, their packages already in."""
+        from ._settle import setup_finished
+
+        brought = self._extras_here(item)
+        return [other for name in dict.fromkeys(self._required([item["name"], *brought]))
+                if (other := self.here[name]).get("state") == "present"
+                and not setup_finished(name)]
+
+    def _required(self, roots: list[str]) -> list[str]:
+        """The installed modules `roots`, with every one they require in turn."""
+        found: list[str] = []
+        left = list(roots)
+        while left:
+            name = left.pop()
+            if name in self.here and name not in found:
+                found.append(name)
+                left += self.here[name].get("requires", ())
+        return found
+
+    def _extras_here(self, item: dict) -> list[str]:
+        """The installed modules that `item`'s installed extras add, less those of an extra
+        `--without` names, and those a `--from` gives the source of."""
+        by_dist = {normalize(other["distribution"]): name
+                   for name, other in self.here.items() if other.get("distribution")}
+        found = [by_dist[req.key] for req in self.froms if req.key in by_dist]
+        left = [(item["distribution"], offer["extra"]) for offer in item.get("optional", ())
+                if offer["installed"] and normalize(offer["extra"]) not in self.no]
+        seen = set()
+        while left:
+            dist, extra = left.pop()
+            if (normalize(dist), normalize(extra)) in seen:
                 continue
-            required[name] = other
-            names_left += other.get("requires", ())
-        behind = [other for other in required.values() if other.get("state") == "present"
-                  and not modules.setup_ran(other["name"])]
-        return _setup_order([*behind, item], item["name"])
+            seen.add((normalize(dist), normalize(extra)))
+            for req in requirements(dist, extra):
+                if normalize(req.name) in by_dist:
+                    found.append(by_dist[normalize(req.name)])
+                left += [(req.name, nested) for nested in req.extras]
+        return found
 
     # --setup-only ------------------------------------------------------------------
     def _setup_only(self, module: str) -> int:
@@ -1185,15 +1226,13 @@ class Installer:
             if name not in self.settled:
                 self.settled.append(name)
             if outcome.interrupted:
-                line = self._go_on("To finish")
+                line = self._go_on("To finish") or self._again()
                 raise InstallError(f"interrupted in {name}'s settle step; no later step ran. "
-                                   + (line or f"Run `moxi install {self.module}` again to "
-                                              f"finish.")
-                                   + f"\n{_SO_FAR}", said_values=True)
+                                   f"{line}\n{_SO_FAR}", said_values=True)
             if outcome.code != 0:
                 line = self._go_on("Once the cause is fixed", only=name)
                 say(f"setup {name}: failed (exit {outcome.code}). The install stays"
-                    + (f". {line}" if line else f"; run `moxi install {name}` again once "
+                    + (f". {line}" if line else f"; run `{self._command(name)}` again once "
                                                 f"the cause is fixed."), err=True)
                 self.setup_failed.append(name)
 
@@ -1230,13 +1269,23 @@ class Installer:
         return any(entry.get("switch") and is_switch_of(value.key, entry["switch"])
                    for entry in timers.values())
 
-    def _command(self, module: str, *words: str, others: Sequence[Given] = ()) -> str:
-        """`moxi install MODULE` with `words`, giving again `module`'s values that aren't
-        written, and `others`, as one line for this system's shell."""
+    def _flags(self) -> list[str]:
+        """The flags typed that each module's settle step is given."""
+        from ._settle import flags_typed
+
+        return flags_typed(replace=self.replace, accept_diff=self.accept_diff,
+                           skills=self.skills)
+
+    def _command(self, module: str, words: Sequence[str] | None = None, *,
+                 others: Sequence[Given] = ()) -> str:
+        """`moxi install MODULE` with `words`, by default the flags typed (`_flags`),
+        giving again `module`'s values that aren't written, and `others`, as one line for
+        this system's shell. Every command an install prints to run it again is made here,
+        so none leaves out what was typed."""
         from ._settle import set_words
         from .terminal import pasted_line
 
-        line = ["moxi", "install", module, *words]
+        line = ["moxi", "install", module, *(self._flags() if words is None else words)]
         for value in self.values:
             if ((value in others or value.module == module)
                     and not (value.state == LEFT and self._is_timer_switch(value))):
@@ -1244,6 +1293,13 @@ class Installer:
                          else f"{value.module}:{value.key}")
                 line += set_words(label, value.value, value.state)
         return pasted_line(line)
+
+    def _whole(self) -> str:
+        """The install as it was typed, less the values that are written."""
+        return self._command(self.module, self._options(), others=self._absent())
+
+    def _again(self) -> str:
+        return f"Run `{self._whole()}` again to finish."
 
     def _options(self) -> list[str]:
         """The options typed that a run of the whole install again needs, but `--set`."""
@@ -1287,8 +1343,7 @@ class Installer:
                 else:
                     commands += [_config_command(name, value.key, value.value)
                                  for value in self._pending(name)]
-            commands.append(self._command(self.module, *self._options(),
-                                          others=self._absent()))
+            commands.append(self._whole())
         commands += [_config_command(value.module, value.key, value.value)
                      for value in pending if value.state == LEFT
                      and self._is_timer_switch(value)
@@ -1385,7 +1440,7 @@ class Installer:
         froms = [word for spec in self.args.from_ for word in ("--from", spec)]
         what = ", ".join(f"{value.module}: {value.key}" for value in absent)
         print(f"{what} not set: this install did not set {', '.join(missing)} up. Run: "
-              f"{self._command(first, *froms, others=absent)}", file=sys.stderr)
+              f"{self._command(first, [*froms, *self._flags()], others=absent)}", file=sys.stderr)
 
     # step 4 ------------------------------------------------------------------------
     def _check_answers(self, item: dict) -> None:
@@ -1424,9 +1479,11 @@ class Installer:
         print()
         for line in self.on:
             print(f"now on: {line}")
+        skills = [flag for flag in self._flags() if flag != "--no-skills"]
+        skills += [] if "--skills" in skills else ["--skills"]
         failed = [{"module": name, "words": self.why.get(name),
                    "command": self._command(name, others=self._others(name)),
-                   "skills": self._command(name, "--skills", others=self._others(name))}
+                   "skills": self._command(name, skills, others=self._others(name))}
                   for name in dict.fromkeys(self.setup_failed)]
         try:
             print(choice_list(self.env.python, {

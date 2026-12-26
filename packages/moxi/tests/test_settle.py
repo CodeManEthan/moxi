@@ -945,6 +945,64 @@ def test_setup_ran_reads_a_broken_record_as_never_run(text):
     assert modules.setup_ran("demo") is False
 
 
+# -- whether the step came to its end --------------------------------------------------------
+
+@pytest.mark.parametrize("cut", ["units", "listeners"])
+def test_a_step_cut_off_after_setup_stays_unfinished_until_one_ends(ear, capsys, monkeypatch,
+                                                                    cut):
+    ear.module(DAEMONS=ONE)
+    listen(ear)
+    real = units.plan
+
+    def plan(*args, **kwargs):
+        # A kill leaves the entry as it is here, and so does a signal.
+        entry = _settle.setup_versions()["demo"]
+        assert entry["version"] == "0.1.0" and entry["unfinished"] is True
+        assert moxi.modules.setup_ran("demo") and not _settle.setup_finished("demo")
+        if cut == "units":
+            signal.raise_signal(TERM)
+        return real(*args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(units, "plan", plan)
+        if cut == "listeners":
+            patch.setenv("MOXITEST_LISTEN_demo", "signal")
+        _settle.install_handlers()
+        code, out = settle(ear, capsys, monkeypatch)
+    assert code == _settle.INTERRUPTED, out
+    assert not _settle.setup_finished("demo")
+    _settle._state.request = None
+    # The setup alone leaves the units and the rest as they were left.
+    assert setup_only(capsys, monkeypatch)[0] == 0
+    assert not _settle.setup_finished("demo")
+    code, out = settle(ear, capsys, monkeypatch)
+    assert code == 0, out
+    assert _settle.setup_finished("demo")
+    assert setup_only(capsys, monkeypatch)[0] == 0 and _settle.setup_finished("demo")
+
+
+def test_a_step_that_failed_came_to_its_end_all_the_same(ear, capsys, monkeypatch):
+    """Its own line names the command to run again; no other module's install repeats it."""
+    ear.module(DAEMONS=ONE)
+    listen(ear)
+    monkeypatch.setenv("MOXITEST_LISTEN_demo", "fail")
+    code, _ = settle(ear, capsys, monkeypatch)
+    assert code == 1 and _settle.setup_finished("demo")
+    ear.module(DAEMONS=ONE, version="0.2.0")
+    _settle.record_setup("demo", "0.1.0", unfinished=True)
+    code, _ = settle(ear, capsys, monkeypatch, setup="fail")
+    assert code == 1 and not _settle.setup_finished("demo")   # this one never got that far
+
+
+def test_a_failed_setup_gives_the_flags_again(w, capsys, monkeypatch):
+    w.module()
+    monkeypatch.setenv("MOXITEST_SETUP", "fail")
+    assert _settle.settle("demo", replace=True, accept_diff=True, install_skills=True) == 1
+    assert ("The install stays; run `moxi install demo --replace --accept-diff --skills` again "
+            "once the cause is fixed.\n") in capsys.readouterr().err
+    assert _settle.settle("demo", install_skills=False) == 1
+    assert "run `moxi install demo --no-skills` again" in capsys.readouterr().err
+
+
 # -- the setup alone (`moxi install MODULE --setup-only`) ------------------------------------
 
 def setup_only(capsys, monkeypatch, *, setup="ok", module="demo"):

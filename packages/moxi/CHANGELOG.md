@@ -17,7 +17,8 @@
 - `moxi modules --choices`, new, shows that list at any time, `moxi modules --choices
   MODULE` one module's part of it, and `--json` gives it to a script.
 - Running `moxi install` again after one that was cut off also finishes the setup of each
-  required module that was left without one. It set up only the module you named.
+  required module and each installed extra that was left without one. It set up only the
+  module you named. The command a stopped install prints now has every option you typed.
 - `moxi config MODULE show --json`: a key's `install` has `settled`, true while the key
   stands as an install left it and nobody has chosen. `moxi config set` and `unset` of
   such a key now count as an answer, as `moxi config answer` does.

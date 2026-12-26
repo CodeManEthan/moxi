@@ -53,6 +53,10 @@ one the install was given with `--set`, is recorded as a person's answer. A key 
 setting `needs` a module that isn't present is left alone until that module is. Every
 listener's `on_install(module, found)` is called, the module's own included; one that fails is printed, the rest still run, and the step exits 1.
 
+From the end of `SETUP` until the step's own end the module's `setup.json` entry reads
+`unfinished` (`setup_finished`). A step that was interrupted or killed leaves it so, and the
+next install that needs the module runs its settle step again.
+
 Signals. The child takes SIGINT, SIGTERM, SIGHUP and SIGQUIT (on Windows SIGINT for
 Ctrl-C, and SIGBREAK, which Python raises for Ctrl-Break and for a console close) as one
 request to stop. A signal that was ignored when the process started stays ignored, so a
@@ -120,7 +124,8 @@ INTERRUPTED = 130
 #: never ran and removed nothing; private to the parent and child.
 NOT_RUN = 4
 #: The file in the core's state directory that holds the version each module's `SETUP`
-#: last ran at: `{"<module>": {"version": <str or null>, "at": <UTC>}}`.
+#: last ran at: `{"<module>": {"version": <str or null>, "at": <UTC>}}`. An entry with
+#: `"unfinished": true` is of a settle step that hasn't come to its end since.
 SETUP_FILE = "setup.json"
 #: The file in the core's state directory where a settle child given settings (`--set`)
 #: leaves what became of each, for the install that waits for it (`take_told`).
@@ -436,13 +441,35 @@ def setup_version(module: str) -> str | None:
     return version if isinstance(version, str) else None
 
 
-def record_setup(module: str, version: str | None) -> None:
-    """Record that `module`'s `SETUP` ran (or that it declares none) at `version`."""
+def record_setup(module: str, version: str | None, *, unfinished: bool = False) -> None:
+    """Record that `module`'s `SETUP` ran (or that it declares none) at `version`. With
+    `unfinished` the entry says that its settle step has more to do, until
+    `finish_setup`."""
     import time
 
     at = time.strftime(  # noqa: MX7 -- a stored UTC stamp
         "%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    _change_setup(lambda data: data.__setitem__(module, {"version": version, "at": at}))
+    entry = {"version": version, "at": at}
+    if unfinished:
+        entry["unfinished"] = True
+    _change_setup(lambda data: data.__setitem__(module, entry))
+
+
+def finish_setup(module: str) -> None:
+    """Record that `module`'s settle step came to its end."""
+    def finish(data: dict) -> None:
+        entry = data.get(module)
+        if isinstance(entry, dict):
+            entry.pop("unfinished", None)
+    _change_setup(finish)
+
+
+def setup_finished(module: str) -> bool:
+    """Whether a settle step of `module` that ran its `SETUP` also came to its end here,
+    its units and skills behind it. False where one was cut off, whether by a signal or
+    killed outright, as it is where none ran (`moxi.modules.setup_ran`)."""
+    entry = setup_versions().get(module)
+    return isinstance(entry, dict) and not entry.get("unfinished")
 
 
 def forget_setup(module: str) -> None:
@@ -560,6 +587,8 @@ class Settle:
     waiting: list = field(default_factory=list)
     #: Whether `_decide` wrote a switch or a `units.json` entry.
     noted: bool = False
+    #: Whether this step recorded the end of `SETUP`, as unfinished until its own end.
+    recorded: bool = False
 
     @property
     def restart(self) -> bool:
@@ -630,6 +659,8 @@ def settle(module: str, *, replace: bool = False, accept_diff: bool = False,
         if later == INTERRUPTED:
             return INTERRUPTED
         code = code or later
+    if step.recorded:
+        finish_setup(module)
     if code == 0:
         _clear_resume_records(step)
     return code
@@ -676,7 +707,7 @@ def _move(step: Settle) -> bool:
         if exc.only_move and step.values:
             step.move_line = exc.line
         else:
-            say(_with_values(step, exc.line), err=True)
+            say(_as_typed(step, exc.line), err=True)
         if exc.only_move:
             # Nothing was stopped or moved, and the old directory is still read in
             # place, so setup and the units go on; the install still exits 1.
@@ -698,7 +729,7 @@ def _set_values(step: Settle) -> bool:
         return True
     finally:
         if step.move_line is not None:
-            say(_with_values(step, step.move_line), err=True)
+            say(_as_typed(step, step.move_line), err=True)
 
 
 def _tell(step: Settle, state: str) -> None:
@@ -722,21 +753,30 @@ def _is_timer_switch(module: str, key: str) -> bool:
     return any(kind == "timer" for kind, *_ in _turn_on._switches(module, key))
 
 
-def _with_values(step: Settle, line: str) -> str:
-    """`line` with the `moxi install` it names giving again each of the step's settings
-    that isn't written. A timer's switch is left out, since no install takes it."""
+def flags_typed(*, replace: bool, accept_diff: bool, skills: bool | None) -> list[str]:
+    """The flags of an install that each module's settle step is given, as typed."""
+    flags = [flag for flag, given in (("--replace", replace), ("--accept-diff", accept_diff))
+             if given]
+    return flags + ([] if skills is None else ["--skills" if skills else "--no-skills"])
+
+
+def _as_typed(step: Settle, line: str) -> str:
+    """`line` with the `moxi install` it names giving again the flags the step was given
+    and each of its settings that isn't written. A timer's switch is left out, since no
+    install takes it."""
     from .terminal import pasted_line
 
+    typed = flags_typed(replace=step.replace, accept_diff=step.accept_diff,
+                        skills=step.skills)
     words = []
     for index, (key, value) in enumerate(step.values):
         state = step.told[index] if index < len(step.told) else LEFT
         if state != LEFT or not _is_timer_switch(step.module, key):
             words += set_words(key, value, state)
-    if not words:
-        return line
     for flags in ([], ["--replace"]):
         command = ["moxi", "install", step.module, *flags]
-        line = line.replace(f"`{' '.join(command)}`", f"`{pasted_line([*command, *words])}`")
+        again = [*command, *(flag for flag in typed if flag not in flags), *words]
+        line = line.replace(f"`{' '.join(command)}`", f"`{pasted_line(again)}`")
     return line
 
 
@@ -856,7 +896,7 @@ def settle_choices(step: Settle) -> None:
 def _setup(step: Settle) -> bool:
     """Step 2: `SETUP`, imported and called, then `setup.json`."""
     module, target = step.module, step.found.setup
-    again = step.again or f"moxi install {module}"
+    again = _as_typed(step, f"`{step.again or f'moxi install {module}'}`")
     if target:
         say(f"setup {module}: running {target}")
         try:
@@ -869,7 +909,7 @@ def _setup(step: Settle) -> bool:
         except Exception as exc:
             check()
             say(f"setup {module}: failed ({_one_line(exc)}). The install stays; run "
-                f"`{again}` again once the cause is fixed.", err=True)
+                f"{again} again once the cause is fixed.", err=True)
             return False
         check()
         code = _exit_code(result)
@@ -877,11 +917,17 @@ def _setup(step: Settle) -> bool:
             if isinstance(result, str):
                 say(result, err=True)
             say(f"setup {module}: failed (exit {code}). The install stays; run "
-                f"`{again}` again once the cause is fixed.", err=True)
+                f"{again} again once the cause is fixed.", err=True)
             return False
         say(f"setup {module}: done")
     with held():
-        record_setup(module, step.found.version)
+        # The units and the rest are still to come, but not after `--setup-only`, which
+        # leaves what the entry says of them.
+        whole = step.again is None
+        record_setup(module, step.found.version,
+                     unfinished=whole or (module in setup_versions()
+                                          and not setup_finished(module)))
+        step.recorded = whole
     return True
 
 

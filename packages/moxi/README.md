@@ -125,8 +125,10 @@ commands:
   changed is listed. A choice whose setting `needs` a module that isn't installed waits
   for that module. A module's own setup may still ask you about something that was yours
   before Moxi; its README says what.
-  When an install is cut off, run it again: it also finishes the setup of each required
-  module that was left without one, and then prints the whole list. When a setup, a unit
+  An install that you stop prints the command that finishes it, with everything you typed.
+  One that was killed prints nothing: run `moxi install <module>` again, and it finishes
+  the setup of each required module and each installed extra that was left without one.
+  Both then print the whole list. When a setup, a unit
   or a skill fails, the list says so on top, with the command to run again, and the exit
   is 1.
   `moxi install <module> --setup-only` runs an installed module's setup again and records
