@@ -1960,9 +1960,10 @@ def hung_git(repo, monkeypatch):
     return SimpleNamespace(on=on, off=off, limits=limits)
 
 
-def asked(where, run, call_id):
+def asked(where, run, call_id, *, own_time=True):
     """turns' answer for the run's call `call_id` from a process of its own, the stop's
-    judge held to its own time."""
+    judge held to its own time; without `own_time`, to the time a test gives a process, for
+    an ask that holds what the judge decides, not how soon (see `_through_runner`)."""
     runs = importlib.import_module(f"{turns.__name__}.guards.run")
     stop.reset()
     env = commit_env(where)
@@ -1971,7 +1972,11 @@ def asked(where, run, call_id):
     runner = runs.GuardRunner(run.harness, env=env, settings=lambda: ([], 3000), watched=False,
                               warms=False, record=lambda *a: None, clear=lambda *a: None)
     try:
-        runner.reload()
+        with pytest.MonkeyPatch.context() as patch:
+            if not own_time:
+                patch.setattr(turns.Guard, "deadline",
+                              lambda guard, max_wait_ms=0: int(PROC_WAIT_S * 1000))
+            runner.reload()
         runner.load_judges(call, [stop.GUARD_ID])
         return runner.ask(call, [stop.GUARD_ID])
     finally:
@@ -1992,7 +1997,7 @@ def test_the_hard_mark_is_decided_before_git_is_asked(repo, hung_git, make):
 def test_a_git_with_no_answer_is_ended_within_the_checks_own_time(repo, hung_git):
     run = ClaudeRun()
     run.request(crossing_tokens(), "call_x")
-    assert asked(repo, run, "call_x").judged == (stop.GUARD_ID,)
+    assert asked(repo, run, "call_x", own_time=False).judged == (stop.GUARD_ID,)
     before = kept(run)
     assert before["baselines"]
     commit(repo.work)                                     # call_x commits
@@ -2005,7 +2010,7 @@ def test_a_git_with_no_answer_is_ended_within_the_checks_own_time(repo, hung_git
     assert kept(run) == before
     hung_git.off()
     run.request(crossing_tokens() + 1_000, "call_z")
-    assert "past its stop mark" in asked(repo, run, "call_z").deny
+    assert "past its stop mark" in asked(repo, run, "call_z", own_time=False).deny
 
 
 def test_the_records_reading_counts_towards_gits_limit(repo, monkeypatch):

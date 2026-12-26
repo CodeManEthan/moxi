@@ -12,8 +12,10 @@ the line that says the sessions' total is not whole; and the render test of the 
 
 The shell holds `tab_shells`' sessions and readings, and a hundred cheap sessions more in a
 folder of no project, all between eight and twenty-eight days old, so the last 30 days hold
-more rows than the box draws. A test that needs a second page cuts the first read short. No test changes what it holds, so the tests hold under
-pytest-xdist in any order.
+more rows than the box draws. It is seeded and shown in a zone where the seed runs at noon,
+so its today holds at any hour of the machine's day. A test that needs a second page cuts
+the first read short. No test changes what it holds, so the tests hold under pytest-xdist
+in any order.
 """
 
 from __future__ import annotations
@@ -92,9 +94,20 @@ def seeded_shell(ui_shells, options, *, zone: str | None = None):
     return shell
 
 
+#: The hour of the day, in the zone `shell` is seeded and shown in, at which it is seeded:
+#: far from both midnights, so what was seeded as today is still today when a test reads it.
+SEED_HOUR = 12
+
+
 @pytest.fixture(scope="module")
 def shell(ui_shells, ui_shell_options):
-    return seeded_shell(ui_shells, ui_shell_options)
+    """The shell most tests read, seeded and shown in a zone where it is `SEED_HOUR` at the
+    seed, so the page and the seed agree on today's date at any hour of the machine's day."""
+    zone = _zone_for_hour(SEED_HOUR)
+    shell = seeded_shell(ui_shells, ui_shell_options, zone=zone)
+    done = shell.moxi("config", "set", "moxi", "time.zone", zone)
+    assert done.returncode == 0, done.stdout + done.stderr
+    return shell
 
 
 @pytest.fixture
