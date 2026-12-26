@@ -266,11 +266,14 @@ every other refusal and comms' `unknown` end the send.
 * `WRAPPERS`: a frozenset of harness names, `{"codex", "opencode"}`: the harnesses
   whose comms wrapper takes `--name`, scope and director flags, and turns' host flags.
   A launcher treats a comms without it as offering only the Codex wrapper.
-* `STEERED_BY_WRAPPERS`: a frozenset of harness names, `{"claude", "codex", "opencode",
-  "pi"}`: the harnesses whose comms wrapper takes `--steered-by`, who may steer the session
-  in the middle of its turn, and `--lead`. `STEERED_BY` holds the values:
-  `anyone`, `director`, `nobody`. A comms without them takes neither flag, and there
-  every sender steers. `STEERED_BY_ENV` and `LEAD_ENV` name the stamps the wrappers set.
+* `STEERED_BY_WRAPPERS`: a frozenset of wrapper names, the word after `moxi comms`,
+  not harness names: `{"acp", "claude", "codex", "opencode", "pi", "terminal"}`, the
+  wrappers that take `--steered-by`, who may steer the session in the middle of its
+  turn, and `--lead`. `acp` and `terminal` run many harnesses; on `terminal` the
+  setting is kept and stamped, and no message goes into a running turn. `STEERED_BY`
+  holds the values: `anyone`, `director`, `nobody`. A comms without them takes neither
+  flag, and there every sender steers. `STEERED_BY_ENV` and `LEAD_ENV` name the stamps
+  the wrappers set.
 * `ENDS_ON_BIND_TIMEOUT`: a frozenset of harness names, `{"claude", "codex",
   "opencode", "pi"}`: the
   harnesses whose comms wrapper ends the launch with exit 75 (`moxi.exit.TEMPFAIL`) when
