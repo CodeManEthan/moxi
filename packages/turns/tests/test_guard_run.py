@@ -683,7 +683,6 @@ def leg_rig(turns_env, rig):
         w.close()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_the_hello_carries_claudes_table_and_the_leg_is_6(leg_rig):
     ep, runner, r = leg_rig(judged("a", lambda c: None, match={"command": "rm"}),
                             data_only("b", "no", calls=("Agent",)))
@@ -698,7 +697,6 @@ def test_the_hello_carries_claudes_table_and_the_leg_is_6(leg_rig):
          "step": "call", "log_only": False}]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_the_hello_and_each_guards_line_say_whether_the_config_read_and_what_stands_in(
         leg_rig):
     ep, runner, r = leg_rig(judged("a", lambda c: None))
@@ -712,7 +710,6 @@ def test_the_hello_and_each_guards_line_say_whether_the_config_read_and_what_sta
     assert [e["id"] for e in line["table"]] == ["t.a"]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_each_ready_sends_the_table_again_and_names_a_load_failure_once(leg_rig):
     problem = Problem("t.bad", "load", "the file does not load: OSError: gone", on=True)
     ep, runner, r = leg_rig(judged("a", lambda c: None), problems=(problem,))
@@ -728,7 +725,6 @@ def test_each_ready_sends_the_table_again_and_names_a_load_failure_once(leg_rig)
     assert answer["context"] is None
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_ask_guard_builds_the_call_from_the_leg_and_the_endpoint(leg_rig):
     seen = {}
 
@@ -765,7 +761,6 @@ def test_ask_guard_builds_the_call_from_the_leg_and_the_endpoint(leg_rig):
     (7, "/work"),
     (["/x"], "/work"),
 ], ids=["absolute", "root", "none", "empty", "relative", "dot-relative", "number", "list"])
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_ask_guard_takes_an_absolute_cwd_from_the_ask_else_the_launch_dir(
         leg_rig, given, want):
     seen = {}
@@ -789,14 +784,12 @@ def test_ask_guard_takes_an_absolute_cwd_from_the_ask_else_the_launch_dir(
     {"call": {"tool": "Bash"}},
     {"call": {"tool": "Bash"}, "guards": ["t.a", 3]},
 ], ids=["no-call", "no-tool", "input-not-object", "no-guards", "bad-id"])
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_malformed_ask_is_400(leg_rig, body):
     ep, runner, r = leg_rig(judged("a", lambda c: None))
     status, answer = post(runner.mod_sock, leg.PATH_GUARD, body)
     assert status == 400 and answer["ok"] is False
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_an_ask_holds_its_request_thread_no_longer_than_its_deadline(leg_rig, rig):
     gate = rig.gate()
     ep, runner, r = leg_rig(judged("h", lambda c: gate.wait(10), deadline_ms=300))
@@ -884,7 +877,6 @@ def test_decide_matches_by_step():
     assert entries[1].to_leg()["step"] == "ask"
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_ask_guard_at_the_ask_step_carries_the_mode_and_the_record_path(leg_rig):
     seen = {}
 
@@ -913,7 +905,6 @@ def test_ask_guard_at_the_ask_step_carries_the_mode_and_the_record_path(leg_rig)
 
 # -- the record of the last table ----------------------------------------------------------
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_an_ask_step_entry_records_ask_step(leg_rig):
     from moxi_turns.guards import seen
 
@@ -924,7 +915,6 @@ def test_an_ask_step_entry_records_ask_step(leg_rig):
         "removal": False, "no_nested_agents": False, "ask_step": True}
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_record_that_cant_be_written_costs_no_line(turns_env, rig, tmp_path, caplog):
     blocked = tmp_path / "a-file"
     blocked.write_text("")
@@ -946,7 +936,6 @@ def test_a_record_that_cant_be_written_costs_no_line(turns_env, rig, tmp_path, c
         w.close()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_config_that_wont_read_leaves_the_last_record_standing(turns_env, tmp_path,
                                                                    caplog):
     from moxi_turns.guards import seen
@@ -1268,7 +1257,6 @@ def headless(turns_env):
         w.close()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_headless_endpoint_sends_the_unwatched_table_and_serves_as_any_session(
         turns_env, headless):
     from moxi_turns.guards import seen
@@ -1296,7 +1284,6 @@ def test_a_headless_endpoint_sends_the_unwatched_table_and_serves_as_any_session
     assert runner.post(leg.PATH_STOP, {"stop_hook_active": False})["ok"] is True
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_headless_endpoint_counts_each_reported_turn(turns_env, headless):
     from moxi_turns import run_limit
 
@@ -1314,7 +1301,6 @@ def test_a_headless_endpoint_counts_each_reported_turn(turns_env, headless):
     assert runner.post(leg.PATH_GUARD, body).get("deny") is None
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_the_full_endpoint_keeps_removals_own_on_error_and_question_mode(turns_env):
     write_config(turns_env, SHIPPED_ON)
     rd, w = pipe_pair()
@@ -1337,7 +1323,6 @@ def test_the_full_endpoint_keeps_removals_own_on_error_and_question_mode(turns_e
 
 # -- the guards a session runs now -------------------------------------------------------
 
-UNIX_LEG = pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 REMOVAL_ON = "[guards]\nremoval = true\nno_nested_agents = false\nquestion_mode = false\n"
 BOTH_ON = "[guards]\nremoval = true\nno_nested_agents = true\nquestion_mode = false\n"
 
@@ -1373,7 +1358,6 @@ def _ready_table(runner, source="startup"):
     return [entry["id"] for entry in runner.tables.get(timeout=2)]
 
 
-@UNIX_LEG
 def test_the_first_lines_table_is_the_sessions_before_any_ready(turns_env, session_ep):
     write_config(turns_env, SHIPPED_ON)
     ep, runner = session_ep()
@@ -1383,7 +1367,6 @@ def test_the_first_lines_table_is_the_sessions_before_any_ready(turns_env, sessi
     assert moxi_turns.find(session_id="s-1").guards == frozenset(ids)
 
 
-@UNIX_LEG
 def test_a_guard_switched_on_after_the_last_ready_is_in_guards_after_the_next(
         turns_env, session_ep):
     write_config(turns_env, REMOVAL_ON)
@@ -1399,7 +1382,6 @@ def test_a_guard_switched_on_after_the_last_ready_is_in_guards_after_the_next(
     assert s.guards == {"turns.removal", "turns.no-nested-agents"}
 
 
-@UNIX_LEG
 def test_a_guard_switched_off_stays_in_guards_until_the_next_ready(turns_env, session_ep):
     write_config(turns_env, BOTH_ON)
     ep, runner = session_ep()
@@ -1410,7 +1392,6 @@ def test_a_guard_switched_off_stays_in_guards_until_the_next_ready(turns_env, se
     assert ep.session()["guards"] == ["turns.removal"]
 
 
-@UNIX_LEG
 def test_a_table_whose_write_failed_changes_nothing(turns_env, session_ep, monkeypatch):
     write_config(turns_env, REMOVAL_ON)
     ep, runner = session_ep()
@@ -1421,7 +1402,6 @@ def test_a_table_whose_write_failed_changes_nothing(turns_env, session_ep, monke
     assert ep.session()["guards"] == ["turns.removal"]
 
 
-@UNIX_LEG
 def test_the_session_answer_loads_no_table(turns_env, session_ep, monkeypatch):
     write_config(turns_env, REMOVAL_ON)
     ep, _ = session_ep()
@@ -1435,7 +1415,6 @@ def test_the_session_answer_loads_no_table(turns_env, session_ep, monkeypatch):
     assert moxi_turns.find(session_id="s-1").guards == {"turns.removal"}
 
 
-@UNIX_LEG
 def test_a_headless_sessions_guards_leave_question_mode_out(turns_env, session_ep):
     write_config(turns_env, SHIPPED_ON)
     ep, runner = session_ep(watched=False)
@@ -1444,7 +1423,6 @@ def test_a_headless_sessions_guards_leave_question_mode_out(turns_env, session_e
     assert ep.session()["guards"] == ["turns.removal", "turns.no-nested-agents"]
 
 
-@UNIX_LEG
 def test_a_table_made_while_the_config_did_not_read_is_the_answer(turns_env, session_ep):
     write_config(turns_env, REMOVAL_ON)
     ep, runner = session_ep()
@@ -1456,7 +1434,6 @@ def test_a_table_made_while_the_config_did_not_read_is_the_answer(turns_env, ses
     assert ep.session()["guards"] == [entry["id"] for entry in line["table"]]
 
 
-@UNIX_LEG
 def test_an_empty_table_is_an_empty_list(leg_rig):
     ep, runner, _ = leg_rig()
     assert runner.first["guards"] == []
@@ -1491,7 +1468,6 @@ def guards_only(turns_env):
         w.close()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_hosts_run_endpoint_serves_the_guards_and_adds_nothing_else(turns_env,
                                                                      guards_only):
     from moxi_turns.guards import seen
@@ -1531,7 +1507,6 @@ def test_a_hosts_run_endpoint_serves_the_guards_and_adds_nothing_else(turns_env,
         runner.lines.get(timeout=0.2)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_hosts_run_endpoint_counts_each_reported_turn(turns_env, guards_only):
     from moxi_turns import run_limit
 
@@ -1556,7 +1531,6 @@ def test_a_hosts_run_endpoint_counts_each_reported_turn(turns_env, guards_only):
     assert runner.post(leg.PATH_GUARD, body)["deny"] == run_limit.NO_TURN
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_hosts_run_endpoint_whose_config_doesnt_read_stands_in_by_the_record(
         turns_env, guards_only):
     from moxi_turns.guards import seen

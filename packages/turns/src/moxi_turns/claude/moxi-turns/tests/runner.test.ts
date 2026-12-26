@@ -1437,7 +1437,7 @@ describe('compact and the shell stop', () => {
       const w = world(on)
       await attached($, w)
       await turnStart($, 't1')
-      hold($, w, 'main')                                      // its frame never returns
+      const main = hold($, w, 'main')                         // stays held across the abort
       const sub = hold($, w, 'sub', 'a1')
       await w.clock.settle()
       await turnEnd($, 't1', 'aborted')                      // the person's interrupt
@@ -1448,6 +1448,7 @@ describe('compact and the shell stop', () => {
       await stop($, [shell('s1')])
       await command(w, 'compact', true, 'r2')
       expect(shellsOf(w)).toEqual({ stopped: ['s1'], left: [], complete: true })
+      await main.end()
     })
   })
 

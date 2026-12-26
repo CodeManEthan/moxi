@@ -1058,7 +1058,14 @@ def decide(
     if processes is None:
         from .kill_process import ProcessChecker
 
+        targets = [target for action in actionable for target in action.targets]
+        pids = (
+            {int(target.value) for target in targets}
+            if found_system == WINDOWS and all(target.kind == "pid" for target in targets)
+            else None
+        )
         processes = ProcessChecker.live(
+            pids=pids,
             session_id=getattr(call, "session_id", None),
             env=getattr(call, "env", None),
             system=found_system,

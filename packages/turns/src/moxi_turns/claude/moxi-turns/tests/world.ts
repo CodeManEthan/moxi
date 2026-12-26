@@ -164,7 +164,11 @@ export function world(on: On, options: { surfaces?: string[]; endpointJson?: str
   on('classic.Stop', async () => ({}))
   on('classic.PermissionRequest', async () => ({}))
   on('fs.read', async ($, e) => {
-    const path = slashed(e.path)
+    // On Windows Claude Code reads a test's `/state/...` as `C:/state/...`, so there a
+    // drive letter is no part of a file's name, and the read is kept by the test's name.
+    const asked = slashed(e.path)
+    const bare = ON_WINDOWS ? asked.replace(/^[A-Za-z]:/, '') : asked
+    const path = files.has(asked) || !files.has(bare) ? asked : bare
     w.reads.push(path)
     if (path.endsWith('/endpoint.json') && endpointJson !== null) return { value: endpointJson }
     // Any other file the test names, by its whole path.
