@@ -1063,4 +1063,6 @@ def test_a_real_dir_in_another_spelling_on_a_disk_that_ignores_case(place):
     place.write(place.claude / "CLAUDE.md", "u @../CLAUDE.md @../claude.md")
     place.write(place.home / "claude.md", "x")
     answer = place.ask("claude")
-    assert [path.name.lower() for path, _, _ in place.listed(answer)].count("claude.md") == 2
+    # The person's file, the one it imports in two spellings, once, and the project's.
+    assert [(path.parent, chars) for path, _, chars in place.listed(answer)] == [
+        (place.claude, 29), (place.home, 1), (p, 1)]
