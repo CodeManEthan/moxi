@@ -690,9 +690,21 @@ def test_no_text_is_cut_with_long_names_and_with_the_pane_open(world, ui_clip_ch
     expect(frame).to_have_attribute("open", "")
 
 
+def test_the_long_reasons_of_a_limited_agent_are_shown_whole(world, ui_clip_check):
+    with_a_limited_agent(world)
+    panel = kit.open_page(world.page)
+    ui_clip_check(world.page)
+    # With the agent open, at the desk's widths, since an agent has the tabs too.
+    press(kit.chevron(kit.shelf_row(panel, "site-reader")))
+    pane = panel.locator('[slot="pane"]')
+    expect(pane).to_contain_text("nothing in codex takes")
+    ui_clip_check(world.page, widths=(1280, 1440, 1920))
+    expect(pane).to_contain_text("nothing in codex takes")
+
+
 # The Loadout page's render test: every section, with needs, the folder's lines, long names
 # and descriptions; then with an item open in the pane (a hook: no `Read it as` tabs, which
-# scroll sideways in a phone's pane), and with an agent open that two harnesses hold partly.
+# scroll sideways in a phone's pane).
 @pytest.mark.render
 @pytest.mark.timeout(600, method="thread")
 def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
@@ -706,4 +718,3 @@ def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
     expect(panel.locator('[data-shelf-section="strays"]')).to_contain_text("loose-end")
     ui_render(world.page, module="loadout")
     ui_render(world.page, module="loadout", route="item/user/hook/guard-rm")
-    ui_render(world.page, module="loadout", route="item/user/agent/site-reader")
