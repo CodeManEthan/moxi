@@ -269,6 +269,9 @@ def test_the_row_is_partly_after_the_install_and_at_every_status(lo):
         assert done.code == 0, done.text()
         state, reason = rows(done)["agent"]
         assert state == "partly" and "MCP servers a project adds" in reason
+        assert "refuses its file tools outside the project's folder" in reason
+        assert reason.endswith("a project's own plugin, or a tool file of its own with a name "
+                               "of one word, can still give it more")
         assert [r.mendable for r in done.rows if r.harness == "opencode"] == [True]
     kit.manifest(lo, '[user]\nagents = ["helper"]\n' + CLOSED)
     assert rows(install.status())["agent"][0] == "stale"
@@ -290,6 +293,21 @@ def test_a_server_the_same_run_adds_or_takes_out_is_in_the_file_at_once(lo, mode
     install.install()
     assert "probe_*" not in file_of().read_text()
     assert rows(install.status()) == {"agent": ("ok", "")}
+
+
+def test_adding_one_server_names_the_install_that_brings_the_agents_along(lo):
+    kit.agent(lo / "agents" / "helper.md", "helper", "tools: Read\n")
+    kit.agent(lo / "agents" / "plain.md", "plain")
+    kit.manifest(lo, '[user]\nagents = ["helper", "plain"]\n' + CLOSED + SERVER)
+    install.install()
+    kit.manifest(lo, '[user]\nagents = ["helper", "plain"]\nmcp = ["probe"]\n' + CLOSED + SERVER)
+    alone = Scope(item=("mcp", "probe"))
+    said = "agent helper: opencode's file for it names the MCP servers there and is out of date"
+    line, = [line for line in install.install(alone).lines if "out of date" in line]
+    assert line.startswith(said) and "run moxi loadout install" in line
+    assert rows(install.status(Scope(item=("agent", "helper"))))["agent"][0] == "stale"
+    install.install()
+    assert not [line for line in install.install(alone).lines if "out of date" in line]
 
 
 def test_a_server_the_person_adds_later_makes_the_row_stale(lo):

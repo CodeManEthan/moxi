@@ -332,8 +332,9 @@ def _short(name: str, source: Limits, there: Added, denies: list[str],
         mendable.append(
             "loadout can't see which MCP servers a project adds, and the agent has their "
             f'tools: "{_EVERY_SERVER}" = "deny" in [agent.{name}.opencode.permission] takes '
-            "every MCP tool away, and then OpenCode's file tools are refused outside the "
-            "project's folder")
+            "every MCP tool away. OpenCode then refuses its file tools outside the project's "
+            "folder too, and a project's own plugin, or a tool file of its own with a name of "
+            "one word, can still give it more")
     opens = any(rule.rank < _DENY for rule in own)
     if there.unread and (refuses or opens):
         mendable.append(f"{' and '.join(there.unread)} can't be read, so loadout can't tell "

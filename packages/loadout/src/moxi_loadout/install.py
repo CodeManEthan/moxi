@@ -706,6 +706,8 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     unclaimed = [c for c in claims if not claims[c]]
     for text in unclaimed:
         lines.append(f"--replace {text}: nothing of loadout's is refused there")
+    if scope.item is not None and scope.item[0] == "mcp":
+        lines.extend(_behind_servers(plan))
     _write_ledger(plan, data, machine.source, done, seeded_done, removes, now)
     notes += _drop_generated(plan, data, say)
     for name, res in plan.refused.items():
@@ -723,6 +725,21 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     repo_link.sync(machine.source, enabled=machine.reinstall_on_commit, say=say)
     return Outcome(rows, lines, list(dict.fromkeys(plan.notes + notes)),
                    planner.exit_code(codes), global_lines=said, kept=keeper.kept)
+
+
+def _behind_servers(plan) -> list[str]:
+    """The line a run over one MCP server says of the agents whose file for OpenCode names
+    the servers there, and which the run leaves out of date."""
+    names = list(dict.fromkeys(
+        want.name for want in plan.wants if (want.kind, want.harness) == ("agent", "opencode")
+        and want.generated is not None and planner.state_of(want)[0] == "stale"))
+    if not names:
+        return []
+    one = len(names) == 1
+    return [f"agent{'' if one else 's'} {', '.join(names)}: opencode's file{'' if one else 's'} "
+            f"for {'it' if one else 'them'} name{'s' if one else ''} the MCP servers there and "
+            f"{'is' if one else 'are'} out of date now; run moxi loadout install to write "
+            f"{'it' if one else 'them'} again"]
 
 
 def _cover(in_scope, plain, forced, seeded, placed, data, rows, say) -> set[str]:
