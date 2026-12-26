@@ -2350,6 +2350,12 @@ _KERN_PROCARGS2 = 49
 _POINTER = 8
 
 
+def _procargs2_path(raw: bytes) -> str:
+    """The path a program was started by, a link's own path where it was one, in a
+    `KERN_PROCARGS2` answer (`_procargs2_parts` gives its layout)."""
+    return raw[4:].split(b"\0", 1)[0].decode("utf-8", "surrogateescape")
+
+
 def _procargs2_parts(raw: bytes) -> tuple[list[str], list[bytes]]:
     """The arguments and the environment's entries in a `KERN_PROCARGS2` answer. Raises
     `OSError` for an answer cut short.

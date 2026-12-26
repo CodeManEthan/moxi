@@ -71,10 +71,22 @@ environment and runs outside the harness's process tree is not caught.
 `under_typed_install(view, run)` is asked by a step an install starts: whether the process
 that started the run is a `moxi install` with nothing of Moxi's or an agent's above it. It
 takes that process (on Windows past the run's own venv redirector), and holds it for an
-install only when an interpreter runs the `moxi` script or `-m moxi` in it, the command is
-`install`, and the file it runs is the one the run itself runs, so that no program passes by
-calling itself so. Then it walks from that process as `walk` does from a run: its unit, its
-entry chain, and E1 to E4 and N2 for every process above. Its start mark and tool marks are
+install when all of these are so:
+
+- the file it runs is a Python, by that file's own name as the system gives it, or is the
+  file the run itself runs. An environment's Pythons may be one file or several, and an
+  install may replace them while it runs. What the process calls itself doesn't count, so a
+  shell that gives itself an install's command line is none;
+- it runs Moxi's own command: `-m moxi`, or a script whose text imports that command, as
+  every `moxi` script an installer writes does. The script's name doesn't count: it may be
+  a link or a copy under another one (pipx's `--suffix` makes such), and a file that is
+  only called `moxi` is none;
+- the command's first word is `install`.
+
+Then it walks from that process as `walk` does from a run: its unit, its entry chain, and
+E1 to E4 and N2 for every process above. On Windows the venv redirector in that chain may
+be another file than the run's (`python3.exe`), so it is known as the Python right above
+the install that was given the same words. The install's start mark and tool marks are
 read from the environment the system shows for it. On Linux and macOS that is the one it
 started with. On Windows it is the one it has now, in which every program that imports the
 core has set the start mark itself, so there its own start mark is left out: its launchers,
@@ -130,7 +142,14 @@ ENDED, UNREAD, DEEP, LOOP, TMUX = "ended", "unread", "deep", "loop", "tmux"
 
 _SCRIPT = re.compile(r"moxi|moxi-([a-z0-9]+)-[a-z0-9]+(-[a-z0-9]+)*")
 _MODULE = re.compile(r"moxi(\.\w+)*|moxi_([a-z0-9]+)(\.\w+)*")
+#: Moxi's own command: the modules `-m` runs it by, and the line by which a script
+#: imports it.
+_ENTRY_MODULES = ("moxi", "moxi.__main__")
+_ENTRY_IMPORT = re.compile(r"^[ \t]*(from moxi\.cli import main|import moxi\.cli)\b", re.MULTILINE)
 _INTERPRETER = re.compile(r"python[0-9.]*[tw]?|pypy[0-9.]*")
+#: The name of a Python's program file, a debug build's (`python3.12d`, `python_d.exe`) and
+#: one for one processor (`python3.12-intel64`) among them.
+_PYTHON_FILE = re.compile(r"(python|pypy)[0-9a-z._-]*")
 #: The interpreter a macOS framework build's `bin/python3.x` starts, giving it this path
 #: as its first argument in place of its own.
 FRAMEWORK_PYTHON = re.compile(r"(.*/)?Python\.app/Contents/MacOS/Python")
@@ -388,18 +407,41 @@ class _Walk:
             above = self.up(above)
         if not isinstance(above, Proc) or not above.argv or above.env is None:
             return None
-        detail, _ = self.moxi_program(above.argv)
-        if detail not in ("moxi", "-m moxi") or not self.interpreter(above.argv[0]):
-            return None
         kind, target, rest = self.program_run(above.argv)
-        images = self.view.image(own.pid), self.view.image(above.pid)
-        if (rest[:1] != ("install",) or None in images
-                or self.norm(images[0]) != self.norm(images[1])):
+        if (rest[:1] != ("install",) or not self.python_file(above, own)
+                or not self.entry(kind, target)):
             return None
         marks = [*self.shipped_marks, *self.personal_marks]
-        return Run(above.pid, self.run.executable, target if kind == "script" else "",
+        return Run(above.pid, self.executable(above), target if kind == "script" else "",
                    None if self.windows else self.mark(above), above.argv,
                    _mark.present(above.env, marks, fold=self.windows))
+
+    def python_file(self, proc: Proc, own: Proc) -> bool:
+        """Whether the file `proc` runs is a Python, by its name, or the file `own` runs."""
+        image = self.view.image(proc.pid)
+        if image is None:
+            return False
+        if (_PYTHON_FILE.fullmatch(self.base(image))
+                or FRAMEWORK_PYTHON.fullmatch(image)):
+            return True
+        mine = self.view.image(own.pid)
+        return mine is not None and self.norm(mine) == self.norm(image)
+
+    def entry(self, kind: str | None, target: str) -> bool:
+        """Whether what an interpreter runs, as `runs` says it, is Moxi's own command."""
+        if kind != "script":
+            return kind == "module" and target in _ENTRY_MODULES
+        return _ENTRY_IMPORT.search(self.view.script_text(target)) is not None
+
+    def executable(self, proc: Proc) -> str:
+        """`sys.executable` of the install `proc`, by which `go` knows its redirector."""
+        if self.windows:
+            above = self.up(proc)
+            if (isinstance(above, Proc) and above.argv and above.image
+                    and above.argv[1:] == proc.argv[1:]
+                    and _PYTHON_FILE.fullmatch(self.base(above.image))):
+                return above.image
+        return self.run.executable
 
     def own_env(self) -> Evidence | None:
         """E4's mark, then E2's tool marks, in the run's own start environment as noted at

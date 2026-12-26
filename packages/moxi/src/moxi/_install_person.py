@@ -14,8 +14,9 @@ before it starts anything, and hands it to each settle child:
 - `person()` is what a question asks. In a settle child it is True only for a yes that
   was kept, and where this process finds for itself that terminals are on both its
   standard streams, that no agent harness is above it (`moxi.terminal.agent()`), and that
-  the process that started it is a `moxi install` with nothing of Moxi's or an agent's
-  above that (`moxi.terminal._walk.under_typed_install`). The answer and the claim are an
+  the process that started it is a `moxi install`, whatever its environment is made of and
+  whatever its script is called, with nothing of Moxi's or an agent's above that
+  (`moxi.terminal._walk.under_typed_install`). The answer and the claim are an
   environment and an open file, which any shell line can hand on, so they never make a
   person by themselves. That last look is taken once, when the first question that passes
   the others is about to be put. In every other process, a module's own setup command for
@@ -30,9 +31,10 @@ and stays refused in a settle child.
 Like that test this is a fence for agents that follow their rules, not a security boundary.
 What is left is where a `moxi install` typed instead would ask as well: the person's own
 terminal, and whatever else `moxi.terminal.person()` takes for one, such as a process that
-dropped the start mark with nothing of Moxi's or an agent's above it. There a Python program
-written to pose as `moxi install`, or a shell that starts the step and then becomes an
-install itself, can still put these questions.
+dropped the start mark with nothing of Moxi's or an agent's above it. There a program made
+to pose as `moxi install` can still put these questions: a Python program, a shell copied
+under a Python's name that runs a file which also holds an install's text, or a shell that
+starts the step and then becomes an install itself.
 """
 
 from __future__ import annotations

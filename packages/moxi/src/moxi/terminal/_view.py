@@ -6,7 +6,9 @@ read failed anyway). `parent(pid)` re-reads one parent pid, which the walk asks 
 parent was gone, to tell a parent that ended (its child has a new parent now) from one
 the system hides (the child's parent is unchanged). `slots_loose()` says whether slots'
 tmux server can run outside a unit here. `image(pid)` is the file a process runs, as the
-system names it whatever the process's own command line says, or None.
+system names it whatever the process's own command line says, or None; a file removed or
+replaced since the process started keeps the name it had. `script_text(path)` is the
+Python text a script holds, whatever its name.
 
 - **Linux** reads `/proc/<pid>`: `stat` for the parent and start time, `cmdline`,
   `environ` and `cgroup`. A process whose `/proc/<pid>` another uid owns is shielded: it
@@ -30,6 +32,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+import zipfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -64,6 +67,12 @@ class Proc:
     image: str | None = None
     shielded: bool = False
     name: str = ""
+
+
+#: What Linux adds to the name of a program file that was removed or replaced.
+DELETED = " (deleted)"
+#: The most of a script that is read, in bytes.
+SCRIPT_BYTES = 65536
 
 
 class Gone(Exception):
@@ -104,6 +113,26 @@ class _View:
         except (psutil.Error, OSError):
             return None
 
+    def script_text(self, path: str) -> str:
+        """The Python text that `python PATH` runs: the file's own, at the end of its links,
+        or the `__main__.py` of a directory or an archive, such as the `.exe` an installer
+        writes on Windows. Empty where there is none to read. A relative path is read from
+        this process's working directory, which is that of the process that started it."""
+        if os.path.isdir(path):
+            path = os.path.join(path, "__main__.py")
+        if not os.path.isfile(path):
+            return ""
+        try:
+            with zipfile.ZipFile(path) as packed, packed.open("__main__.py") as main_fh:
+                return main_fh.read(SCRIPT_BYTES).decode("utf-8", "replace")
+        except (OSError, KeyError, RuntimeError, ValueError, zipfile.BadZipFile):
+            pass
+        try:
+            with open(path, "rb") as fh:
+                return fh.read(SCRIPT_BYTES).decode("utf-8", "replace")
+        except OSError:
+            return ""
+
     def slots_loose(self) -> bool:
         """Whether slots is installed and its server doesn't run as a unit here: no
         service manager, or no unit written (an editable install, whose server is started
@@ -138,9 +167,10 @@ class LinuxView(_View):
 
     def image(self, pid: int) -> str | None:
         try:
-            return os.readlink(os.path.join(self.root, str(pid), "exe"))
+            found = os.readlink(os.path.join(self.root, str(pid), "exe"))
         except OSError:
             return None
+        return found.removesuffix(DELETED)
 
     def read(self, pid: int) -> Proc:
         from moxi import proc
@@ -226,6 +256,19 @@ class MacView(_View):
         self.uid = os.geteuid() if uid is None else uid
         self._units = units
         self._units_error: str | None = None
+
+    def image(self, pid: int) -> str | None:
+        """As the system names it. For a file that is gone it names none; then this is the
+        path the process was started by, at the end of its links."""
+        from moxi import proc
+
+        if (found := super().image(pid)) is not None:
+            return found
+        try:
+            path = proc._procargs2_path(proc._mac_procargs(pid))
+        except OSError:
+            return None
+        return os.path.realpath(path) if path else None
 
     def read(self, pid: int) -> Proc:
         import psutil

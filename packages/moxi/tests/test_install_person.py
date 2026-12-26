@@ -83,6 +83,7 @@ os.rename(spec["ended"] + ".new", spec["ended"])
 #: The units go to files under `DEMO_UNITS`, never to a supervisor.
 STAND_IN = """
 import os
+import shutil
 from pathlib import Path
 
 from moxi.units import _backend
@@ -91,6 +92,14 @@ from fake_backend import FakeBackend
 root = Path(os.environ["DEMO_UNITS"])
 root.mkdir(parents=True, exist_ok=True)
 _backend._override.append(FakeBackend(root))
+
+# What an install may do to the Python it runs under: put a new file there, or none.
+how, _, file = os.environ.pop("DEMO_PYTHON_GOES", "").partition(" ")
+if how == "replaced":
+    shutil.copy(file, file + ".new")
+    os.replace(file + ".new", file)
+elif how == "removed":
+    os.unlink(file)
 """
 
 SETTINGS = """
@@ -133,7 +142,16 @@ NOBODY = "Nobody was there to ask"
 @pytest.fixture(scope="module")
 def demo_python(tmp_path_factory) -> Path:
     """A plain environment's Python, with this checkout's core and the module `demo`."""
-    root = tmp_path_factory.mktemp("demo")
+    return make_env(tmp_path_factory.mktemp("demo"), symlinks=True)
+
+
+@pytest.fixture(scope="module")
+def copied_python(tmp_path_factory) -> Path:
+    """The same, made with `--copies`: `python`, `python3` and `python3.x` are a file each."""
+    return make_env(tmp_path_factory.mktemp("copied"), symlinks=False)
+
+
+def make_env(root: Path, *, symlinks: bool) -> Path:
     module = announcement(SUMMARY="'A module made for a test.'", SETTINGS="'settings.toml'",
                           SETUP="'moxi_demo.setup:run'", SKILLS="'skills'",
                           CHOICES="'moxi_demo.setup:lines'",
@@ -143,7 +161,7 @@ def demo_python(tmp_path_factory) -> Path:
         "moxi_demo/settings.toml": SETTINGS, "moxi_demo/setup.py": SETUP,
         "moxi_demo/skills/moxi-demo-send/SKILL.md": "# moxi's\n"},
         entry_points={"moxi.modules": {"demo": "moxi_demo.module"}})
-    venv.create(root / "env", with_pip=False, symlinks=True)
+    venv.create(root / "env", with_pip=False, symlinks=symlinks)
     paths = sysconfig.get_paths("venv", {"base": str(root / "env"),
                                          "platbase": str(root / "env")})
     site = Path(paths["purelib"])
@@ -155,9 +173,10 @@ def demo_python(tmp_path_factory) -> Path:
     shutil.copy(HERE / "fake_backend.py", site)
     (site / "sitecustomize.py").write_text(STAND_IN, encoding="utf-8")
     python = Path(paths["scripts"]) / "python"
+    named = python.with_name(f"python{sys.version_info[0]}.{sys.version_info[1]}")
     for name, text in (
             ("moxi-demo-snapshot", "#!/bin/sh\n"),
-            ("moxi", f"#!{python}\nimport sys\nfrom moxi.cli import main\n"
+            ("moxi", f"#!{named}\nimport sys\nfrom moxi.cli import main\n"
                      "sys.exit(main())\n")):
         script = python.with_name(name)
         script.write_text(text, encoding="utf-8")
@@ -269,7 +288,16 @@ class Desk:
 @pytest.fixture
 def desk(work, demo_python) -> Desk:
     """A desk whose window nothing of Moxi's or an agent's stands above."""
-    made = Desk(work, demo_python)
+    return free(Desk(work, demo_python))
+
+
+@pytest.fixture
+def copied(work, copied_python) -> Desk:
+    """The same, over the environment whose Pythons are a file each."""
+    return free(Desk(work, copied_python))
+
+
+def free(made: Desk) -> Desk:
     found = made.run("-c", "import sys; sys.argv = ['']\n"
                            "from moxi import terminal\nprint(terminal.walk())")
     if found.shown.strip() != "None":
@@ -452,3 +480,48 @@ def test_a_script_of_the_persons_in_their_terminal_is_asked(desk, command):
     done = desk.shell(["sh", "-c", f"echo mine\n{command} install demo\nexit $?\n"],
                       answers=("y",))
     assert done.code == 0 and f"{QUESTION}y\nanswer True\n" in done.shown, done.shown
+
+
+def asked(desk, command: str, **env) -> None:
+    """`COMMAND install demo`, typed in a shell, asks its person and takes the yes."""
+    done = desk.shell(["sh", "-c", f"{command} install demo\nexit $?\n"], answers=("y",),
+                      **env)
+    assert done.code == 0 and f"{QUESTION}y\nanswer True\n" in done.shown, done.shown
+
+
+@pytest.mark.parametrize("command", ["moxi", "python -P -m moxi", "python3 -P -m moxi",
+                                     "python3 -W ignore -Im moxi"])
+def test_an_env_of_separate_pythons_asks_its_person(copied, command):
+    inodes = {copied.python.with_name(name).stat().st_ino
+              for name in ("python", "python3")}
+    assert len(inodes) == 2
+    asked(copied, command)
+
+
+@pytest.mark.parametrize("name", ["link", "link to a link", "copy"])
+def test_the_script_under_another_name_asks_its_person(desk, name):
+    script, other = desk.python.with_name("moxi"), desk.home / "moxi-dev"
+    if name == "copy":
+        shutil.copy(script, other)
+    elif name == "link":
+        other.symlink_to(script)
+    else:
+        (desk.home / "mx").symlink_to(script)
+        other.symlink_to("mx")
+    asked(desk, str(other))
+
+
+def test_the_script_by_a_relative_path_asks_its_person(desk):
+    (desk.home / "mx").symlink_to(desk.python.with_name("moxi"))
+    asked(desk, "./mx")
+
+
+@pytest.mark.parametrize("how", ["replaced", "removed"])
+def test_an_install_whose_python_goes_while_it_runs_asks_its_person(copied, how):
+    own = copied.python.with_name("python3.0")
+    shutil.copy(copied.python, own)
+    try:
+        asked(copied, f"{own} -P -m moxi", DEMO_PYTHON_GOES=f"{how} {own}")
+        assert own.exists() is (how == "replaced")
+    finally:
+        own.unlink(missing_ok=True)

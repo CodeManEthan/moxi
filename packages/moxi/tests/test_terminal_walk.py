@@ -7,16 +7,18 @@ a second before the one below it.
 
 from __future__ import annotations
 
+import io
 import os
 import subprocess
 import sys
 import textwrap
+import zipfile
 
 import psutil
 import pytest
 
 import moxi.config
-from moxi import _mark, harnesses, paths
+from moxi import _mark, harnesses, paths, proc
 from moxi.terminal import Evidence, Run, Undecided, walk
 from moxi.terminal import _view, _walk
 from moxi.terminal._view import Gone, Proc, Unread
@@ -24,6 +26,8 @@ from moxi.terminal._view import Gone, Proc, Unread
 import walk_probe
 
 RUN = 100
+#: What the script an installer writes for the command holds.
+ENTRY = "#!/x/python\nimport sys\nfrom moxi.cli import main\nsys.exit(main())\n"
 VENV = "/home/ada/.local/share/uv/tools/moxi/bin"
 WIN_SCRIPTS = r"C:\Users\ada\.local\bin"
 WIN_EXE = r"C:\Users\ada\AppData\Roaming\uv\tools\moxi\Scripts\python.exe"
@@ -42,9 +46,12 @@ PROGRAMS = [(program, name) for name, row in harnesses.built_in().items()
 class Table:
     """A process view over a table: `read` answers each listed pid, raises `Gone` for an
     unlisted one and what `errors` names for a listed one; `parent` re-reads a pid's
-    parent, from `reparented` first; `image` is the file a listed pid runs."""
+    parent, from `reparented` first; `image` is the file a listed pid runs; `script_text`
+    answers from `scripts`, and an empty text for any other path."""
 
-    def __init__(self, procs, *, is_windows=False, loose=False, errors=None, reparented=None):
+    def __init__(self, procs, *, is_windows=False, loose=False, errors=None, reparented=None,
+                 scripts=None):
+        self.scripts = {f"{VENV}/moxi": ENTRY, WIN_MOXI: ENTRY} if scripts is None else scripts
         self.procs = {p.pid: p for p in procs}
         self.windows = is_windows
         self.loose = loose
@@ -69,6 +76,9 @@ class Table:
 
     def image(self, pid):
         return self.procs[pid].image
+
+    def script_text(self, path):
+        return self.scripts.get(path, "")
 
     def slots_loose(self):
         self.asked_slots += 1
@@ -1513,13 +1523,45 @@ def typed(*procs, view_kw=None, **run_kw):
     [f"{VENV}/python", f"{VENV}/moxi", "install", "demo", "--replace"],
     [f"{VENV}/python", "-P", "-m", "moxi", "install", "demo"],
     ["python3.12", "-mmoxi", "install", "demo"],
+    ["py3", "-m", "moxi.__main__", "install", "demo"],
     [FRAMEWORK, "-m", "moxi", "install", "demo"]])
 def test_a_step_of_a_typed_install_has_its_person(argv):
     assert typed(STEP, p(argv, image=PYTHON), *PERSON) is True
 
 
+@pytest.mark.parametrize("image", [
+    f"{VENV}/python3", f"{VENV}/python3.14t", f"{VENV}/python3.12d", "/opt/pypy/bin/pypy3.10-c",
+    "/Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12-intel64", FRAMEWORK])
+def test_an_install_runs_under_any_file_that_is_a_python(image):
+    assert typed(STEP, p(TYPED["argv"], image=image), *PERSON) is True
+
+
+def test_a_python_of_another_name_counts_when_the_step_runs_it_too():
+    odd = "/opt/graal/bin/graalpy"
+    install = p(TYPED["argv"], image=odd)
+    assert typed(dict(STEP, image=odd), install, *PERSON) is True
+    assert typed(STEP, install, *PERSON) is False
+
+
+@pytest.mark.parametrize("name", ["/home/ada/bin/mx", f"{VENV}/moxi", "moxi"])
+@pytest.mark.parametrize("text, person", [
+    (ENTRY, True), ("import moxi.cli\nmoxi.cli.main()\n", True), ("", False),
+    ("import moxi\n# from moxi.cli import main\n", False),
+    ("from moxi.cli import maintain\n", False),
+    ("from moxi_launcher.run import main\n", False)],
+    ids=["an installer's", "an archive's", "no text", "a comment", "another import",
+         "a module's script"])
+def test_a_script_counts_by_what_it_holds_and_not_by_its_name(name, text, person):
+    how = {"scripts": {name: text}}
+    install = p([f"{VENV}/python", name, "install", "demo"], image=PYTHON)
+    assert typed(STEP, install, *PERSON, view_kw=how) is person
+    other = p([f"{VENV}/python", name, "launcher", "install"], image=PYTHON)
+    assert typed(STEP, other, *PERSON, view_kw=how) is False
+
+
 @pytest.mark.parametrize("above", [
     SHELL, p(["moxi", "install", "demo"], image="/usr/bin/bash"),
+    p(TYPED["argv"], image="/usr/bin/bash"), p(TYPED["argv"], image="/usr/bin/xpython3"),
     p(["moxi", "-c", "x"], image=PYTHON),
     p([f"{VENV}/python", "-m", "moxi", "install", "demo"], image="/usr/bin/bash"),
     p([f"{VENV}/python", "-m", "moxi", "install", "demo"], image=None),
@@ -1551,6 +1593,15 @@ def test_a_step_of_an_install_nobody_typed_has_nobody(procs):
     assert typed(STEP, *procs) is False
 
 
+def test_a_mark_of_a_harness_a_person_added_leaves_a_step_with_nobody():
+    """The install's own environment held it, though the step's no longer does."""
+    marked = p(TYPED["argv"], image=PYTHON, env={"KILO_RUN": "1"})
+    assert typed(STEP, marked, *PERSON) is True
+    moxi.config.set_value("moxi", "harnesses", [{
+        "name": "kilo", "programs": ["kilo"], "tool_marks": ["KILO_RUN"]}], by="test")
+    assert typed(STEP, marked, *PERSON) is False
+
+
 def test_a_step_whose_install_ended_or_cannot_be_read_has_nobody():
     assert typed(STEP) is False
     assert typed(STEP, TYPED, *PERSON, view_kw={"errors": {RUN: Gone(RUN)}}) is False
@@ -1576,17 +1627,19 @@ WIN_STEP = (p([WIN_EXE, "-P", "-m", "moxi._settle", "demo"], image=WIN_BASE, env
 WIN_SHELL = p([r"C:\Windows\System32\cmd.exe"], image=r"C:\Windows\System32\cmd.exe")
 
 
-def win_typed(*procs):
-    return typed(*procs, view_kw={"is_windows": True}, executable=WIN_EXE, argv0="x.py")
+def win_typed(*procs, scripts=None):
+    return typed(*procs, view_kw={"is_windows": True, "scripts": scripts},
+                 executable=WIN_EXE, argv0="x.py")
 
 
-def win_install(*, env=None, redirector_env=None, launcher_env=None):
+def win_install(*, env=None, redirector_env=None, launcher_env=None, script=WIN_MOXI,
+                python=WIN_EXE):
     """An install typed as `moxi install demo`: its Python, that one's venv redirector and
     the script launcher, each with the environment the view shows."""
-    argv = [WIN_EXE, WIN_MOXI, "install", "demo"]
+    argv = [python, script, "install", "demo"]
     return (p(argv, image=WIN_BASE, env=MARKED if env is None else env),
-            p(argv, image=WIN_EXE, env=redirector_env),
-            p(["moxi", "install", "demo"], image=WIN_MOXI, env=launcher_env))
+            p(argv, image=python, env=redirector_env),
+            p(["moxi", "install", "demo"], image=script, env=launcher_env))
 
 
 def test_on_windows_an_install_s_own_mark_is_not_read():
@@ -1601,6 +1654,31 @@ def test_on_windows_py_and_a_plain_python_type_an_install_too():
     py = p(["py", "-3.12", *words], image=r"C:\Windows\py.exe")
     assert win_typed(*WIN_STEP, p([WIN_BASE, *words], image=WIN_BASE, env=MARKED), py,
                      WIN_SHELL) is True
+
+
+def test_on_windows_a_renamed_copy_of_the_launcher_types_an_install():
+    copy = r"C:\Users\ada\.local\bin\moxi-dev.exe"
+    chained = (*WIN_STEP, *win_install(script=copy), WIN_SHELL)
+    assert win_typed(*chained, scripts={copy: ENTRY}) is True
+    assert win_typed(*chained) is False
+    marked = (*WIN_STEP, *win_install(script=copy, launcher_env=MARKED), WIN_SHELL)
+    assert win_typed(*marked, scripts={copy: ENTRY}) is False
+
+
+@pytest.mark.parametrize("name", ["python3.exe", "python3.12.exe", "pythonw.exe"])
+def test_on_windows_the_env_s_python_has_any_name(name):
+    python = WIN_SCRIPTS + "\\" + name
+    assert win_typed(*WIN_STEP, *win_install(python=python), WIN_SHELL) is True
+    words = [python, "-m", "moxi", "install", "demo"]
+    base = p(words, image=WIN_BASE, env=MARKED)
+    assert win_typed(*WIN_STEP, base, p(words, image=python), WIN_SHELL) is True
+    # A redirector has the install's own words and carries no mark.
+    marked = p(words, image=python, env=MARKED)
+    assert win_typed(*WIN_STEP, base, marked, WIN_SHELL) is False
+    other = p([*words, "--replace"], image=python)
+    assert win_typed(*WIN_STEP, base, other, WIN_SHELL) is False
+    agent = p(["claude", *words[1:]], image=r"C:\x\claude.exe")
+    assert win_typed(*WIN_STEP, base, agent, WIN_SHELL) is False
 
 
 @pytest.mark.parametrize("procs", [
@@ -1621,3 +1699,40 @@ def test_the_system_names_the_file_a_process_runs():
     view = _view.default_view()
     assert os.path.samefile(view.image(os.getpid()), psutil.Process().exe())
     assert view.image(2 ** 22 + 7) is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a link stands for the file")
+def test_a_program_file_that_is_gone_keeps_its_name(work):
+    (work / "7").mkdir()
+    (work / "7/exe").symlink_to("/opt/x/bin/python3.12 (deleted)")
+    assert _view.LinuxView(str(work)).image(7) == "/opt/x/bin/python3.12"
+    raw = (1).to_bytes(4, sys.byteorder) + b"/opt/x/bin/python3\0\0\0\0\0\0python3\0A=1\0\0"
+    assert proc._procargs2_path(raw) == "/opt/x/bin/python3"
+
+
+def test_a_script_is_read_through_links_and_in_an_installer_s_launcher(work, monkeypatch):
+    view = _view.default_view()
+    plain = work / "moxi"
+    plain.write_bytes(ENTRY.encode())
+    monkeypatch.chdir(work)
+    assert view.script_text(str(plain)) == view.script_text("moxi") == ENTRY
+    if sys.platform != "win32":
+        (work / "mx").symlink_to("moxi")
+        (work / "my").symlink_to("mx")
+        assert view.script_text(str(work / "my")) == ENTRY
+    # An installer's launcher: a program, the archive with the text, and words after it.
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w") as archive:
+        archive.writestr("__main__.py", ENTRY)
+    launcher = work / "moxi-dev.exe"
+    launcher.write_bytes(b"MZ" + bytes(5000) + packed.getvalue() + b"C:\\x\\python.exeUVSC")
+    assert view.script_text(str(launcher)) == ENTRY
+    assert view.script_text(str(work)) == view.script_text(str(work / "missing")) == ""
+    (work / "__main__.py").write_bytes(ENTRY.encode())
+    assert view.script_text(str(work)) == ENTRY
+
+
+def test_the_command_s_own_text_is_known():
+    """The script this environment's installer wrote, and the module's own file."""
+    for held in (paths.script("moxi"), moxi.__path__[0]):
+        assert _walk._ENTRY_IMPORT.search(_view.default_view().script_text(str(held)))
