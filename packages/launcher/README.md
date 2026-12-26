@@ -1934,7 +1934,8 @@ launcher fork` does (below) and returns the launch's `LaunchResult`, whose `sess
 is the fork's. `stamps` are variables set on the
 fork's environment after the scrub. Each must be one a present module lists in its
 `SESSION_ENV`, and its own prefix (`MOXI_<MODULE>_`) says which module that is; the
-launcher's and turns' are refused, since the launch stamps those itself. A stamp that
+launcher's and turns' are refused, since the launch stamps those itself, and so is
+`MOXI_COMMS_OPERATOR`, the operator's own stamp, which no session may hold. A stamp that
 fails is refused, `bad-value`, before anything is written.
 `exit_session(session_id, dry_run=False)` exits a quiet launched session as `moxi
 launcher exit-session` does and returns its verdict; a refusal is raised. It also adds

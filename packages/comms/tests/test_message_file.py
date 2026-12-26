@@ -138,6 +138,28 @@ def test_the_words_in_the_record_are_the_files(rig, reviewer, tmp_path, monkeypa
     assert path.exists(), "comms leaves the file where it is"
 
 
+def test_a_file_put_together_from_pieces_can_carry_changed_words_and_shows_them(
+        rig, reviewer, tmp_path):
+    """What the help warns of. A tool that takes the mark and the words apart, such as
+    `jq --arg` with one argument for each, writes a good file with an exact mark round
+    words that lost something on the way (here their double quotes, as Windows PowerShell
+    5.1 drops them from an argument). comms can't see that, so the send goes out, and the
+    words it prints back are the changed ones, for whoever sent them to compare."""
+    spoken = 'Ship "B" first, not A'
+    arrived = spoken.replace('"', "")
+    pieces = {"mark": MARK, "text": "They decided.", "said": arrived}
+    path = tmp_path / "m.json"
+    path.write_text('{"mark": %s, "text": %s, "said": [%s]}'
+                    % tuple(json.dumps(piece) for piece in pieces.values()),
+                    encoding="utf-8")
+    code, out = rig.cli(["send", "--posture", "none", REVIEWER, "--message-file",
+                         str(path)], **PLANNER)
+    assert code == 0, out
+    assert body_of(rig, sent_id(out)) == ("They decided.", words.Words((arrived,)))
+    assert out.splitlines()[1] == "said: Ship B first, not A"
+    assert spoken not in out
+
+
 def test_said_alone_needs_no_text(rig, reviewer, tmp_path):
     path = tmp_path / "m.json"
     write(path, {"mark": MARK, "said": ["Yes, B first."]})
