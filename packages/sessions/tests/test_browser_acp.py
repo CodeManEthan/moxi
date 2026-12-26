@@ -500,6 +500,7 @@ def test_the_confirmed_phone_answer_reads_its_status_back(full_shell, ui_context
 
 SECRET = "made-up-secret"
 HIDDEN = "What it would run is hidden here. You can read it at the desk."
+OUTPUT_HIDDEN = "Any output is hidden here. You can read it at the desk."
 LEFT = "Some answers can be chosen only at the desk."
 
 
@@ -520,6 +521,30 @@ def as_sent_before(ask: dict) -> dict:
     return {**ask, "detail": {**ask["detail"], "rawInput": None}}
 
 
+NO_WORKER = "if (navigator.serviceWorker) navigator.serviceWorker.register = () => Promise.resolve();"
+
+
+def secret_permission() -> dict:
+    """A permission whose own words hold a secret wherever an agent may put them."""
+    named = {**interaction("permission", "permission-1"), "title": SECRET}
+    named["detail"] = {**named["detail"], "title": SECRET}
+    named["options"] = [
+        option("once", f"Allow {SECRET}", "allow_once"), option("no", "No", "reject_once"),
+        option("a", f"Always {SECRET}", "allow_always"),
+        option("odd", "Odd", "allow_some")]
+    return named
+
+
+def phone_tool(key: str, at: float, status: str | None, *, kind: str = "edit",
+               before: bool = False) -> dict:
+    """A tool row as turns sends it through the gateway; with `before`, from a turns that
+    hides only the raw input."""
+    content = json.dumps([{"type": "content", "content": {"type": "text", "text": SECRET}},
+                          {"type": "diff", "newText": SECRET}]) if before else None
+    return {**chat_item(key, at, kind="tool", title=SECRET if before else None, status=status,
+                        content=content), "tool_kind": kind, "whole_content": None}
+
+
 @pytest.mark.render
 @pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
                     reason="turns is not installed")
@@ -527,21 +552,14 @@ def as_sent_before(ask: dict) -> dict:
 def test_the_phone_draws_a_permission_and_a_tool_row_by_kind(
         full_shell, ui_contexts, ui_render, sent):
     page = ui_contexts(full_shell, service_workers="block", viewport={"width": 390, "height": 844}).pages[0]
-    page.add_init_script("if (navigator.serviceWorker) navigator.serviceWorker.register = () => Promise.resolve();")
-    named = {**interaction("permission", "permission-1"), "title": SECRET}
-    named["detail"] = {**named["detail"], "title": SECRET}
-    named["options"] = [
-        option("once", f"Allow {SECRET}", "allow_once"), option("no", "No", "reject_once"),
-        option("a", f"Always {SECRET}", "allow_always"),
-        option("odd", "Odd", "allow_some")]
-    tool = {**chat_item("tool", 10, kind="tool", title=None if sent is as_sent else SECRET,
-                        status="completed", content=json.dumps(
-                            [{"type": "content", "content": {"type": "text", "text": "done"}}]
-                            + ([] if sent is as_sent else [{"type": "diff", "newText": SECRET}]))),
-            "tool_kind": "edit"}
+    page.add_init_script(NO_WORKER)
+    statuses = ["completed", "failed", "in_progress", "unknown", "pending", None]
     turns = TurnsRoutes(page, items=[
-        tool, chat_item("question", 30, kind="interaction", ask=interaction("question", "question-1"))])
-    turns.permission = sent(named)
+        *(phone_tool(f"tool-{at}", at, status, before=sent is as_sent_before)
+          for at, status in enumerate(statuses, 10)),
+        chat_item("reply", 20, role="agent", text="Both files are written."),
+        chat_item("question", 30, kind="interaction", ask=interaction("question", "question-1"))])
+    turns.permission = sent(secret_permission())
     through_gateway_with_acts(page, turns)
     panel = open_phone_session(page)
     waiting = panel.locator("moxi-sessions-waiting")
@@ -550,7 +568,9 @@ def test_the_phone_draws_a_permission_and_a_tool_row_by_kind(
     expect(waiting.get_by_text(LEFT)).to_be_visible()
     expect(waiting.locator(".answers button")).to_have_text(["Allow once", "Reject once"])
     chat = panel.locator("moxi-sessions-chat")
-    expect(chat.locator('[data-kind="tool"]')).to_have_text(re.compile(r"^\s*Edit\s+done\s+completed\s*$"))
+    expect(chat.locator('[data-kind="tool"]')).to_have_text(
+        [f"Edit {OUTPUT_HIDDEN} {status}" for status in statuses[:4]] + ["Edit pending", "Edit"])
+    expect(chat.get_by_text("Both files are written.")).to_be_visible()
     expect(chat.get_by_label("Tell the agent").get_by_label("Summary")).to_be_visible()
     expect(chat.get_by_text(HIDDEN)).to_have_count(0)
     expect(panel.get_by_text(SECRET)).to_have_count(0)

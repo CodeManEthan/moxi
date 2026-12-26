@@ -4,7 +4,7 @@ import {
   api, confirm, gateway, gatewayActs, installed, navigate, subscribe,
 } from "/m/ui/client.js";
 import {
-  actVisibility, agentName, callWords, chatReadNote, closedWords, hasUndrawableRequired, mergeChat, object,
+  actVisibility, agentName, callWords, chatReadNote, closedWords, hasUndrawableRequired, mayHaveOutput, mergeChat, object,
   parseChat, parseInteractions, parseLiveSessions, parseOptions, phoneAnswers, planEntries, prettyJson,
   questionErrors, questionFields, requestAgentName, toolBlocks,
 } from "./acp-model.ts";
@@ -30,6 +30,7 @@ const hidden = (one: Interaction): boolean => gateway() && one.kind === "permiss
 const interactionTitle = (one: Interaction): string => hidden(one) ? callWords(one.detail.kind)
   : one.detail.title || one.title || (one.kind === "permission" ? "Permission request" : "Question");
 const HIDDEN = "What it would run is hidden here. You can read it at the desk.";
+const OUTPUT_HIDDEN = "Any output is hidden here. You can read it at the desk.";
 
 /** ` · <name>` after a label, as text, for an item or request a subagent sent; nothing
  * for the main agent's. */
@@ -392,10 +393,15 @@ export class SessionsChat extends InteractionsElement {
           : html`<pre>${item.plan ?? ""}</pre>`}
         ${state ? html`<p class="meta">${state}</p>` : nothing}</li>`;
     }
+    if (gateway() && item.kind === "tool") {
+      // Whatever a turns sends of the call's input or output, the phone draws none of it.
+      return html`<li class="item" data-role=${item.role ?? nothing} data-kind=${item.kind}>
+        <p class="dim">${label}${by}</p>
+        ${mayHaveOutput(item.status) ? html`<p class="dim">${OUTPUT_HIDDEN}</p>` : nothing}
+        ${state ? html`<p class="meta">${state}</p>` : nothing}</li>`;
+    }
     const content = item.whole_content ?? item.content;
-    const drawn = content !== null ? toolBlocks(content) : null;
-    // A turns that sends an edit whole marks nothing in it: the phone leaves it out here.
-    const blocks = gateway() && drawn !== null ? drawn.filter((block) => block.kind === "text") : drawn;
+    const blocks = content !== null ? toolBlocks(content) : null;
     const plain = item.text ?? content
       ?? (item.input !== null ? prettyJson(item.input) : null) ?? item.reason ?? "";
     return html`<li class="item" data-role=${item.role ?? nothing} data-kind=${item.kind}>

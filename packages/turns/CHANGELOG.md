@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The phone is no longer sent what a tool printed, which could hold a secret: a chat tool
+  row's `content` is null there, as `whole_content` is. It still gets the kind of call and
+  its status, your messages and the agent's own replies. The desk is sent all it was.
 - The start count: `start_parts(PreviewRequest(...))` asks each package's preview in the
   new group `moxi.turns.start_previews` what it would give an agent at its start
   (`StartPart`s of text, tools and skills), and `start_cost(parts, off=(), reached=True)`
@@ -16,7 +19,7 @@
 - The phone is no longer sent a tool's input in other words. Before, only the raw input was
   hidden, and the same command, with any secret in it, could reach the phone in a permission
   request's title and option names and in a chat tool row's title, paths and edit diffs. Now
-  the phone gets the kind of call, its status and its output's text. The desk is sent all of
+  the phone gets the kind of call and its status. The desk is sent all of
   it, a call's content in full as `whole_content` where `content` leaves some out.
 - A session can go without the text of some start entries: a launcher stamps their names in
   `MOXI_TURNS_START_TEXT_OFF` (`START_TEXT_OFF_ENV`, read by `start_text_off(env)`), and

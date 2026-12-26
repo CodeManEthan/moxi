@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- On the phone, a chat tool row no longer shows what the tool printed, which could hold a
+  secret. A call that has run, or may have, says that any output is hidden there and can be
+  read at the desk.
 - On the phone, a permission request and a chat tool row show the kind of call in place of
   the agent's title, which could hold the command and any secret in it. The request says that
   what it would run is hidden and can be read at the desk, its buttons read by their kind

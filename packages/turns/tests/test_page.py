@@ -434,7 +434,7 @@ def _marks(shape: dict, prefix: str = "") -> dict[str, str]:
     return found
 
 
-def test_the_phone_shapes_redact_whatever_holds_a_tools_input():
+def test_the_phone_shapes_redact_whatever_holds_a_tools_input_or_output():
     exported = loopback().export(page.PAGE)
     routes = {route["path"]: route for route in exported["routes"]}
     interaction = _marks(routes["/api/interactions"]["returns"])
@@ -447,11 +447,11 @@ def test_the_phone_shapes_redact_whatever_holds_a_tools_input():
         "interactions[].schema": "scrub",
     }
     chat = _marks(routes["/api/chat"]["returns"])
-    for key in ("input", "title", "whole_content", "locations[].path",
+    for key in ("input", "title", "content", "whole_content", "locations[].path",
                 "interaction.detail.rawInput", "interaction.detail.title",
                 "interaction.detail.locations[].path", "interaction.options[].name"):
         assert chat[f"items[].{key}"] == "redact"
-    for key in ("text", "reason", "content", "plan"):
+    for key in ("text", "reason", "plan"):
         assert chat[f"items[].{key}"] == "scrub"
     topics = routes["/api/events"]["topics"]
     assert topics["interactions"]["items"] == routes["/api/interactions"]["returns"][

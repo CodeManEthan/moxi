@@ -152,8 +152,9 @@ def _interaction_row(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def _contents(item: dict[str, Any]) -> tuple[str | None, str | None]:
-    """A chat item's `content` and `whole_content`. Only text is output, and only once the
-    call has run: a diff is an edit's input, a terminal block or a link names what the call
+    """A chat item's `content` and `whole_content`, both for the desk alone: the gateway
+    sends the phone neither. In `content`, only text is output, and only once the call has
+    run: a diff is an edit's input, a terminal block or a link names what the call
     was given, and an agent may put the input's own text in a call's content before it runs.
     `content_ran` says whether the call had run when the content was written; an item of a
     host that doesn't say is taken by its status."""
