@@ -6,8 +6,10 @@
   jobs and switches, each with its button), what is stuck and what is running, read from
   the board's `doing`, in place of the waiting line; then how many builds wait their turn
   and how many are parked. The running list is never folded. A round's card lists its
-  switches, and `switch/<project>/<slug>/<id>` opens the card at one. The phone shows the
-  same lists, read only.
+  switches, and `switch/<project>/<slug>/<id>` opens the card at one. Running builds
+  show the worker's session and activity when known, and say why a check or the merge
+  queue sent work back. Last acted on follows the waiting-turn sentence. The phone
+  shows the lists, jobs and switches read only.
 
 - The board uses the current check, verification and render steps to say what a build
   is waiting for. Build history keeps each claim's recorded role and applies a step

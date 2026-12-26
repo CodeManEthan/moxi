@@ -251,11 +251,15 @@ export function liveMotion(worker: Worker | null, sessions: readonly LiveSession
   return live.agents.entries.some(isBusyAgent) ? null : "stalled";
 }
 
+/** The worker in the role owed by a build line's current step. */
+export function lineWorker(line: Line, columns: readonly Column[]): Worker | null {
+  const position = line.cells.findIndex((cell, index) => columns[index]?.part === "stage" && cell?.here && cell.state === "owed");
+  return currentWorker(line.workers, line.cells[position]?.by ?? null);
+}
+
 /** Motion for one board line. Round-only cells never carry it. */
 export function lineMotion(line: Line, columns: readonly Column[], sessions: readonly LiveSession[]): Motion {
-  const position = line.cells.findIndex((cell, index) => columns[index]?.part === "stage" && cell?.here && cell.state === "owed");
-  if (position < 0) return null;
-  return liveMotion(currentWorker(line.workers, line.cells[position]?.by ?? null), sessions);
+  return liveMotion(lineWorker(line, columns), sessions);
 }
 
 /** Motion for one recent-build card. */

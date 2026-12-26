@@ -6322,10 +6322,10 @@ operator answers from it (see Acting from the page). Top to bottom:
     popover hangs from the card. A switch opens its round's card at that switch. The
     order: questions that hold a build, decisions, other questions, jobs, switches,
     oldest first in each. A decision that `list --waiting` says is not put to the
-    operator is left out. With two or more, `Go through in order` opens each item in
-    turn: rounds in the board's order, and in each its questions, decisions and jobs,
-    then the project-level items. The arrow keys and `j`/`k` move, Esc closes. With
-    none, `Nothing waits on you.`
+    operator is left out. With two or more questions, decisions or jobs, `Go through
+    in order` opens them in board order, then the project-level items. Use the arrow
+    keys or `j`/`k` to move and Esc to close. When the full board has no asks, it says
+    `Nothing waits on you.`
   - **Stuck**: each build or design with nothing recorded for 12 hours that is not in
     the merge queue, parked or held by a question, the longest silence first: its name,
     a red sentence (`Its check failed 13h ago`, `It was sent back from the merge queue
@@ -6333,17 +6333,20 @@ operator answers from it (see Acting from the page). Top to bottom:
     step's record. A job of the operator's for the build is linked under it.
   - **Running**: every other started build and unfinished design, by commission time,
     with the words of its step (`being built`, `waiting for its check`, ...; a design is
-    `being written`). The list is never folded; with more than twelve it stands under the
+    `being written`). A check failure or rejection from the merge queue appears beside
+    the step. The list is never folded; with more than twelve it stands under the
     other two over the whole width, in columns. With turns installed a row shows the
     moving mark while its worker's session works, or `nobody is on it now`.
 
   The first two show five, then `Show all N`. Where each build stands is the board's
-  `doing`: until it is served the stuck and running lists say `still reading`, never 0;
-  the asks show as soon as the server has them. A build's name opens its session where
-  one is known; a round's name scrolls to its line. Under the lists, `6 more are waiting
+  `doing`. During the first read, a list with nothing to show says `still reading`.
+  Asks show as soon as the server has them. A build's name opens its current worker's
+  session where known, and a round's name scrolls to its line. Under the lists, `6 more are waiting
   their turn.` and `2 are parked.` count the builds not started and the parked ones;
-  `Show them` lists each with its round and why it waits (`next`, `after B2`, `waits on
+  `Show them` lists each with its round and why it waits (`next`, `after page-frame`, `waits on
   your answer`, `waits for another round`, `waits for its design`, `parked`).
+  A child round counts once until it has planned builds. Those builds count individually
+  while the child round is open.
 - **Last acted on.** The ten builds with the newest recorded step, across projects and
   closed rounds, each with a small rail of its stage and the step its build is on, with
   that step's state: `check owed`, `verify waits`, `finish not due`, or `landed` or
@@ -6352,6 +6355,7 @@ operator answers from it (see Acting from the page). Top to bottom:
   in its place, `check failed`, `CI red` or `sent back`, and its rail keeps the red
   mark. A card opens its build's current step, with the stage's five steps as tabs, and
   `Show its line on the board`.
+- **Unresolved queue notices and draft answers** appear below the strip when present.
 - **Open rounds**, with chips for `Your turn`, `Stuck`, `Moving` and `Wrapping up`, a
   project picker and `Key`. The rounds are grouped in that order. A round's line holds
   its slug, its stage and branch, its markers, where it is as short codes, and an age:
@@ -6391,7 +6395,9 @@ behind (`left at finish`) when they left anything; `moxi rounds show` lists each
 Whatever is open is in the page's address, so a link reopens it and Back closes it. An
 address that names something no longer open says so at the foot. A round's card lists
 the round's switches that wait on the operator: what each is, how it is done and the
-command that records it; `switch/<project>/<slug>/<id>` opens the card at that switch.
+command that records it. `switch/<project>/<slug>/<id>` opens the card at that switch,
+including in the phone's read-only sheet. The phone also opens a stuck build's job in
+a read-only sheet.
 
 With turns installed, an owed build step is marked moving while its current recorded
 worker is busy, or stalled once that worker has ended or gone idle. An absent worker is
@@ -6493,8 +6499,9 @@ most first, then the rest, newest log first, with the open builds read beside th
 round with an open build is read once they are in. Meanwhile `reading` comes with
 `so_far`: what waits on the operator, what of it is counted, the closed rounds and the
 queue notices, whole, and every row made by the time of the answer with their columns,
-which have no counts, stalls or holds yet. The page draws them under the count on the desk (the phone shows
-the count alone), and what is pressed there opens once the board is whole; Home's
+which have no counts, stalls or holds yet. The desk shows the asks and the first rows
+under the reading count, and the phone shows the asks under the count. A record clicked
+during the first read opens once the board is whole. Home's
 questions row reports from `so_far`'s `counted`, and unread before it comes. The whole
 board has the listing's order, whatever order the rounds were read in.
 

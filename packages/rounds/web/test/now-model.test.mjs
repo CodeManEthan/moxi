@@ -64,6 +64,14 @@ test("each step in words; a design being built is being written", () => {
   assert.equal(stepWords({ stage: null, step: "checking" }), "being checked");
 });
 
+test("the running step keeps the served failure and its cause", () => {
+  assert.equal(stepWords(doing("k/a", "B1", "running", { step: "to-fix", failed: "check" })),
+    "to be fixed, check failed");
+  assert.equal(stepWords(doing("k/a", "B2", "running", { step: "fixing", failed: "merge" })),
+    "being fixed, sent back from the merge queue");
+  assert.equal(stepWords(doing("k/a", "B3", "running")), "being built");
+});
+
 test("a build goes by its branch, a design by its words", () => {
   const value = board({ rounds: [round("k/a", [line(null), line("B1"), line("B2", { branch: null })])] });
   assert.equal(buildName(value, "k/a", "B1"), "b1-branch");
@@ -149,19 +157,37 @@ test("waiting their turn: builds not started, less the parked, then the parked o
   });
   const turns = turnsOf(value);
   assert.deepEqual(turns.waiting.map((one) => `${one.round} ${one.name} ${one.why}`),
-                   ["k/a b2-branch next", "k/a b3-branch after B2", "k/child b1-branch next"]);
+                   ["k/a b2-branch next", "k/a b3-branch after b2-branch", "k/child b1-branch next"]);
   assert.deepEqual(turns.parked.map((one) => one.name), ["b4-branch", "the design of z"]);
   assert.deepEqual(turnWords(turns), { waiting: "3 more are waiting their turn.", parked: "2 are parked." });
   assert.deepEqual(turnWords({ waiting: [turns.waiting[0]], parked: [] }),
                    { waiting: "1 more is waiting its turn.", parked: "" });
 });
 
+test("a child round counts once before its plan, by build after it, and never after closing", () => {
+  const parent = round("k/parent", [line(null), line("B1", { round: "k/child" })]);
+  const child = round("k/child", [line(null)]);
+  const waiting = (...rounds) => turnsOf(board({ rounds: [parent, ...rounds] })).waiting.map((one) => one.round);
+  assert.deepEqual(waiting(child), ["k/parent"]);
+  assert.deepEqual(waiting({ ...child, lines: [line(null), line("B1"), line("B2")] }), ["k/child", "k/child"]);
+  assert.deepEqual(turnsOf(board({ rounds: [parent], closed: [{ name: child.name }] })).waiting, []);
+});
+
 test("why a build waits its turn, from its commission's waits", () => {
-  const why = (...waits) => turnWhy(line("B1", { waits: waits.map(([kind, subject]) => ({ kind, subject, reason: "own words",
-                                                                                         fix: null })) }));
+  const prior = line("B2", { branch: "page-frame" });
+  const why = (...waits) => {
+    const build = line("B1", { repo: "k",
+      waits: waits.map(([kind, subject, reason = "own words", fix = null]) => ({ kind, subject, reason, fix })) });
+    return turnWhy(build, round("k/a", [line(null), build, prior]));
+  };
   assert.equal(why(), "next");
   assert.equal(why(["question", "Q1"]), "waits on your answer");
-  assert.equal(why(["after", "B2"]), "after B2");
+  assert.equal(why(["after", "B2", "B1 waits for B2, which is not finished"]), "after page-frame");
+  assert.equal(why(["after", "B3"]), "after B3");
+  assert.equal(why(["repo", "B2", "B2 has an open or finished build in k", "move to a flow that verifies the design"]),
+    "waits on page-frame, this flow's one build in k. Move to a flow that verifies the design.");
+  assert.equal(why(["need-gone", "k/b:B1", "B1 needs k/b B1, which will not finish", "rule the need off"]),
+    "needs k/b B1, which will not finish. Remove this need.");
   assert.equal(why(["need", "k/b:B1"]), "waits for another round");
   assert.equal(why(["moved", null]), "waits for its design");
   assert.equal(why(["odd", null]), "own words");

@@ -5,7 +5,7 @@
 import { css, html, nothing, type TemplateResult } from "lit";
 
 import type { Board, Doing, Job } from "./feed.ts";
-import { type Lengths, type Motion, slugOf, WALK_BUTTON } from "./model.ts";
+import { itemsOf, type Lengths, type Motion, slugOf, WALK_BUTTON } from "./model.ts";
 import {
   ALSO_JOB, type Ask, askButton, asksOf, ASKS_HEAD, holderWords, holdsLine, NO_ASKS, NO_RUNNING, NO_STUCK,
   NOBODY_ON_IT, RUNNING_HEAD, RUNNING_MEANS, RUNNING_WIDE, runningOf, SHOWN, STILL_READING, STUCK_HEAD,
@@ -18,8 +18,10 @@ export interface NowHands {
   /** On the phone: asks have no button and `Answer these at your desk.` stands under them. */
   phone: boolean;
   atDesk: string;
-  /** The key of the card whose popover is open, if any. */
-  openKey: string | null;
+  /** A partial board can show its asks before it has finished counting. */
+  reading: boolean;
+  /** The card and button whose record is open, if any. */
+  openCard: { key: string; control: "open" | "job" } | null;
   /** The lists unfolded past their first five. */
   unfolded: ReadonlySet<string>;
   showTurns: boolean;
@@ -65,7 +67,7 @@ export const NOW_STYLES = css`
             border-bottom: 1px solid var(--moxi-border); }
   .nowrow:last-child { border-bottom: 0; }
   .nowrow .who { flex: 1; min-width: 0; overflow-wrap: anywhere; display: flex; flex-wrap: wrap; column-gap: 12px; }
-  .nowrow .stepw { flex: none; text-align: right; }
+  .nowrow .stepw { max-width: 65%; overflow-wrap: anywhere; text-align: right; }
   .phone .nowrow { flex-wrap: wrap; }
   .phone .nowrow .who { flex-direction: column; }
   .nowempty, .nowreading { margin: 4px 0; }
@@ -96,19 +98,21 @@ export const doingKey = (one: Pick<Doing, "round" | "stage">): string => `doing:
 
 function asksView(board: Board, hands: NowHands): TemplateResult {
   const asks = asksOf(board);
-  const walk = asks.length >= 2 && !hands.phone
+  const count = asks.length === 0 && hands.reading ? null : asks.length;
+  const walk = !hands.phone && itemsOf(board).length >= 2
     ? html`<button type="button" class="walk" @click=${() => hands.onWalk()}>${WALK_BUTTON}</button>` : nothing;
   return html`<section class="nowlist nowasks" aria-label=${ASKS_HEAD}>
-    ${head(asks.length, ASKS_HEAD, null, walk)}
-    ${asks.length === 0 ? html`<p class="dim nowempty">${NO_ASKS}</p>` : nothing}
+    ${head(count, ASKS_HEAD, null, walk)}
+    ${count === 0 ? html`<p class="dim nowempty">${NO_ASKS}</p>` : nothing}
     ${shown("asks", asks, hands).map((ask) => {
       const key = askKey(ask);
       const holds = holdsLine(ask.holds);
-      return html`<div class="nowcard ask" data-now=${key} ?data-open=${hands.openKey === key}>
+      const open = hands.openCard?.key === key;
+      return html`<div class="nowcard ask" data-now=${key} ?data-open=${open}>
         <div class="grow"><span class="asktext">${ask.text}</span>
           <span class="dim">${holderWords(ask.holder)}</span>
           ${holds ? html`<span>${holds}</span>` : nothing}</div>
-        ${hands.phone ? nothing : html`<button type="button" class="btn" aria-expanded=${hands.openKey === key ? "true" : "false"}
+        ${hands.phone ? nothing : html`<button type="button" class="btn" aria-expanded=${open ? "true" : "false"}
           @click=${() => hands.onAsk(ask, key)}>${askButton(ask.kind)}</button>`}
       </div>`;
     })}
@@ -138,13 +142,15 @@ function stuckView(board: Board, hands: NowHands): TemplateResult {
       const key = doingKey(one);
       const job = one.stage === null ? undefined
         : board.waiting.waits.find((wait) => wait.round === one.round && wait.stage === one.stage);
-      return html`<div class="nowcard stuck" data-now=${key} ?data-open=${hands.openKey === key}>
+      const control = hands.openCard?.key === key ? hands.openCard.control : null;
+      return html`<div class="nowcard stuck" data-now=${key} ?data-open=${control !== null}>
         <div class="grow">${nameView(board, one, hands)}
           <span class="t-failed">${stuckSentence(one, hands.lengths)}</span>
-          ${job ? html`<button type="button" class="link" data-also-job @click=${() => hands.onJob(job, key)}>${ALSO_JOB}</button>`
+          ${job ? html`<button type="button" class="link" data-also-job aria-expanded=${control === "job" ? "true" : "false"}
+            @click=${() => hands.onJob(job, key)}>${ALSO_JOB}</button>`
                 : nothing}
           <span>${roundView(one.round, hands)}</span></div>
-        <button type="button" class="btn" aria-expanded=${hands.openKey === key ? "true" : "false"}
+        <button type="button" class="btn" aria-expanded=${control === "open" ? "true" : "false"}
           @click=${() => hands.onStuck(one, key)}>Open</button>
       </div>`;
     })}

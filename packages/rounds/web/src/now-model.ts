@@ -5,7 +5,7 @@
 
 import type { Board, Doing, Entry, Job, Switch } from "./feed.ts";
 import { ageWord, count, type Lengths, slugOf } from "./model.ts";
-import { type Line, type Round, splitRound } from "./row-model.ts";
+import { type Line, type Round, splitRound, waitWords } from "./row-model.ts";
 
 /** How many asks and stuck builds show before `Show all N`. */
 export const SHOWN = 5;
@@ -37,10 +37,13 @@ const STEP_WORDS: Record<string, string> = {
   merging: "waiting to be merged",
 };
 
-/** The words of the step a build or design is in; a design being built is being written. */
-export function stepWords(doing: Pick<Doing, "stage" | "step">): string {
+/** The served step and any failure that sent the work back. */
+export function stepWords(doing: Pick<Doing, "stage" | "step" | "failed">): string {
   if (doing.stage === null && doing.step === "building") return "being written";
-  return STEP_WORDS[doing.step] ?? doing.step;
+  const step = STEP_WORDS[doing.step] ?? doing.step;
+  if (doing.failed === "check") return `${step}, check failed`;
+  if (doing.failed === "merge") return `${step}, sent back from the merge queue`;
+  return step;
 }
 
 const lineOf = (board: Board, round: string, stage: string): Line | null =>
@@ -193,12 +196,23 @@ export interface Turn {
 }
 
 /** Why a build that hasn't started waits, from its commission's waits. */
-export function turnWhy(line: Line): string {
+export function turnWhy(line: Line, round: Round): string {
   const waits = line.waits ?? [];
   if (waits.length === 0) return "next";
-  if (waits.some((one) => one.kind === "question" || one.kind === "need-gone")) return "waits on your answer";
-  const after = waits.find((one) => (one.kind === "after" || one.kind === "repo") && one.subject);
-  if (after) return `after ${after.subject}`;
+  if (waits.some((one) => one.kind === "question")) return "waits on your answer";
+  const nameOf = (stage: string) => round.lines.find((one) => one.stage === stage)?.branch || stage;
+  const gate = waits.find((one) => one.kind === "repo" || one.kind === "need-gone");
+  if (gate?.kind === "repo") {
+    if (!gate.subject || !line.repo) return gate.reason;
+    const words = waitWords({ ...gate, subject: nameOf(gate.subject) }, line, round);
+    return `${words}. Move to a flow that verifies the design.`;
+  }
+  if (gate?.kind === "need-gone") {
+    if (!gate.subject) return gate.reason;
+    return `${waitWords(gate, line, round)}. Remove this need.`;
+  }
+  const after = waits.find((one) => one.kind === "after" && one.subject);
+  if (after?.subject) return `after ${nameOf(after.subject)}`;
   if (waits.some((one) => one.kind === "need")) return "waits for another round";
   if (waits.some((one) => ["frozen", "moved", "verified", "trace"].includes(one.kind ?? ""))) return "waits for its design";
   return waits[0].reason;
@@ -212,16 +226,16 @@ export function turnsOf(board: Board): { waiting: Turn[]; parked: Turn[] } {
   const waiting: Turn[] = [];
   const parked: Turn[] = [];
   const open = new Map(board.rounds.map((one) => [one.name, one as Round]));
+  const closed = new Set(board.closed.map((one) => one.name));
   for (const round of open.values()) {
     const held = new Set((round.on_hold ?? []).map((one) => one.stage));
     for (const build of splitRound(round, board.columns).builds) {
       if (!["next", "held", "waits", "child"].includes(build.status)) continue;
-      const child = build.line.round ? open.get(build.line.round) : undefined;
-      if (child && child.lines.some((line) => line.stage)) continue;
+      const child = build.line.round;
+      if (child && (closed.has(child) || open.get(child)?.lines.some((line) => line.stage))) continue;
       const name = build.line.branch || build.id;
       if (held.has(build.id)) parked.push({ round: round.name, name, why: "parked" });
-      else waiting.push({ round: round.name, name, why: build.line.round ? `a round of its own, ${build.line.round}`
-                                                                         : turnWhy(build.line) });
+      else waiting.push({ round: round.name, name, why: child ? `a round of its own, ${child}` : turnWhy(build.line, round) });
     }
   }
   for (const one of board.doing ?? []) {
