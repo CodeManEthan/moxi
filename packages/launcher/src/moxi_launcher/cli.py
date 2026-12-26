@@ -79,7 +79,8 @@ launched.
     moxi launcher queue remove JOB [--end] [--json]
 
 `run` launches; `preview` prints the argv and environment a launch would use and starts
-nothing. With `--round R --step S [--stage B<n>]` either is for a round's step: rounds
+nothing, then turns' estimate of what its agent reads at its start, each package's share
+on a line (`start_count.lines`; `--json` adds `start_cost` and `start_cost_problem`). With `--round R --step S [--stage B<n>]` either is for a round's step: rounds
 gives its folder (the build's worktree, or the round's folder for a round's own step)
 and its tier's model for the harness, under a typed `--model`; a typed place is refused
 (`moxi_launcher.round_step`). `declare` is the step an agent runs before it launches another agent: it tests
@@ -371,8 +372,12 @@ def _shown_identity(composition) -> str | None:
     return None if ident is None else identity.shown(ident, scope)
 
 
-def preview_json(composition) -> dict:
-    """What `preview --json` prints for one composition."""
+def preview_json(composition, asked=None) -> dict:
+    """What `preview --json` prints for one composition, its start count from `asked`
+    (`api.start_count`'s answer): `start_cost` and `start_cost_problem` are null without
+    one."""
+    from . import start_count
+
     ident, scope = _identity_of(composition)
     return {"harness": composition.harness, "mode": composition.mode,
             "target": composition.target, "identity": ident, "scope": scope,
@@ -382,7 +387,8 @@ def preview_json(composition) -> dict:
             "not_applied": list(composition.not_applied),
             "warnings": list(composition.warnings), "values": dict(composition.values),
             "skills_hash": composition.skills_hash,
-            "start_plan": _start_json(getattr(composition, "start_plan", None))}
+            "start_plan": _start_json(getattr(composition, "start_plan", None)),
+            **start_count.json_fields(asked)}
 
 
 def _start_json(plan) -> dict | None:
@@ -395,35 +401,21 @@ def _start_json(plan) -> dict | None:
                         for e in plan.entries]}
 
 
-def _start_lines(plan, asked: Mapping[str, int]) -> list[str]:
-    """A preview's start plan as `preview` prints it: the total, then each start entry's
-    kept characters and the room its other text holds when every entry fills its own.
-    Kept text is whole only when the plan holds every character `asked` gives it."""
-    lines = [f"start context, {plan.total} characters on {plan.harness}:"]
-    for e in plan.entries:
-        kept, want = e.kept_chars, asked.get(e.name, 0)
-        if want > kept:
-            held = f"{want} to keep, cut to at most {kept}, then {e.share} for the rest"
-        elif kept:
-            held = f"{kept} kept whole, then {e.share} for the rest"
-        else:
-            held = f"{e.share}"
-        lines.append(f"  {e.name}: {held}")
-    return lines
-
-
 def _preview(args: argparse.Namespace, prog: str) -> int:
     from . import api
     from . import key_helper
+    from . import start_count
     from . import start_text
 
     request = _request(args)
     composition = api.preview(request)
-    key_refusal = key_helper.refusal(composition, api.child_env(request, composition))
+    launch_env = api.child_env(request, composition)
+    key_refusal = key_helper.refusal(composition, launch_env)
     if key_refusal is not None:
         raise key_refusal
+    asked = api.start_count(request, composition)
     if args.json:
-        print(_dump(preview_json(composition)))
+        print(_dump(preview_json(composition, asked)))
         return codes.OK
     for line in composition.warnings:
         _warn(line)
@@ -456,10 +448,8 @@ def _preview(args: argparse.Namespace, prog: str) -> int:
     text_off = start_text.line(composition)
     if text_off is not None:
         print(text_off)
-    if getattr(composition, "start_plan", None) is not None:
-        for line in _start_lines(composition.start_plan,
-                                 getattr(composition, "start_kept", {})):
-            print(line)
+    for line in start_count.lines(asked, env=launch_env):
+        print(line)
     if composition.first:
         print("first turn, sent once the session is ready:")
         for line in composition.first.splitlines():
@@ -1748,7 +1738,8 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
     preview = verbs.add_parser("preview", help="print what a launch would run",
                                allow_abbrev=False, epilog=LAUNCH_EPILOG,
                                description="Print the argv and environment a launch would "
-                                           "use; starts nothing.")
+                                           "use, and an estimate of what its agent reads "
+                                           "at its start; starts nothing.")
     _launch_flags(preview)
     preview.add_argument("--json", action="store_true", help="print one JSON object")
 
