@@ -1282,6 +1282,8 @@ class _Judge:
                 if holders != [entry] or self.now.get(note) not in (
                         self.head.get(note), self.clone.stash_text(entry, note)):
                     continue
+                if self._is_committed_after(note, stood):
+                    continue
                 had = [self._put_there(note, stood=stood),
                        *self._joined_by_pop(note, stood, stood)]
                 own = (None, before.get(note), self.clone.stash_text(entry, note))
@@ -1290,6 +1292,13 @@ class _Judge:
             if made_from:
                 out[entry] = made_from
         return out
+
+    def _is_committed_after(self, note: str, stood: str | None) -> bool:
+        """Whether a `git commit` of this look changed `note` after HEAD stood on `stood`. It
+        can have taken what the file had, and leaves HEAD's text there as a stash does."""
+        return any(line.kind == "commit" and not line.stays
+                   and self.clone.texts(line.new).get(note) != self.clone.texts(line.old).get(note)
+                   and not self.clone.is_ancestor(line.new, stood) for line in self.look.lines)
 
     def _times_at(self, commit: str | None) -> int:
         """How often HEAD came to stand on `commit` since the last look, whose place counts."""

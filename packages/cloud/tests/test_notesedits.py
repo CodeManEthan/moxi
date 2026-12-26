@@ -2389,6 +2389,23 @@ NEAR_MISSES = [
          ["write a.md newa p", "git add -A", "write a.md q p", "write b.md mb", "look",
           "git stash push -- notes/b.md", "look", *ON_TOPIC, POP],
          {"a.md": "p/q", "a.copy-2.md": "p/newa", "b.md": "mb"}),
+    *(case(f"another note's staged part stashed and the edit {name} in one look, then popped",
+           ["write b.md mb", *before, "write a.md newa p", "git add -A", "write a.md q p",
+            "write k.md mk", "look", "upstream c=uc", "git stash push -- notes/k.md",
+            *took, "look", TO_MAIN, "look", POP],
+           {"a.md": "p/q", "a.copy-2.md": "p/newa", "b.md": "mb", "k.md": "mk"})
+      for name, before, took in (
+          ("committed on a branch", [COMMIT], ["git checkout -q -b topic", "git commit -qam q"]),
+          ("amended into a commit", [COMMIT], ["git checkout -q -b topic", AMEND]),
+          ("committed and rebased", [COMMIT],
+           ["git checkout -q -b topic", "git commit -qam q", REBASE]))),
+    *(case(f"an edit written on, stashed and a pull {name} in one look, then popped",
+           ["write a.md newa p", COMMIT, "look", "write a.md q p", "look", "upstream b=ub",
+            "write a.md q2 p", STASH, pull, "look", POP], {"a.md": "p/q2"})
+      for name, pull in (("with a rebase", REBASE), ("with a merge", MERGE))),
+    case("an edit written on and stashed, and another text committed in one look, then popped",
+         [MINE, "look", "write a.md later", STASH, "write a.md last", *ON_TOPIC, POP],
+         {"a.md": "mine", "a.copy-2.md": "last", "a.copy-3.md": "later"}),
     case("the staged part and the rest stashed apart in one look",
          ["write a.md newa p", "git add -A", "write a.md q p", "look", "git stash push --staged",
           STASH, "look", OLDER_POP], {"a.md": "p/q", "a.copy-2.md": "p/newa"}),
@@ -2397,7 +2414,8 @@ NEAR_MISSES = [
       for name, steps in (
           ("committed on another branch", ["look", *ON_TOPIC, POP]),
           ("stashed", ["look", STASH, "look", OLDER_POP]),
-          ("stashed in that look", [STASH, "look", OLDER_POP]))),
+          ("stashed in that look", [STASH, "look", OLDER_POP]),
+          ("committed on another branch in that look", [*ON_TOPIC, POP]))),
     case("two stashes that changed places, popped where the first isn't",
          [MINE, "look", STASH, "look", "write a.md later", "look", STASH, OLDER_POP, "look",
           *ON_TOPIC, "upstream a=newa/up", "git pull -q", "look", POP],
