@@ -5184,9 +5184,8 @@ row contract") also carries `items` and `figures`:
 **Facts from other modules.** The row reads only the launcher's own routes; what other
 modules know of a session reaches it as facts Home hands it (the `facts` property), looked
 up by the session's claim, `<harness>/<session id>`. A launch whose session id the
-launcher hasn't learned yet gets none. A fact's `name` is shown on the row and in the
-session's item: a name typed for the session in its harness, else the launcher's own, which
-Home hands back (below); the item's
+launcher hasn't learned yet gets none. The row and its item use the session's typed name
+when Home gives it, and otherwise use the running entry's name (see below). The item's
 `key` stays the request id. A fact's `mark`, `working` or `idle`, is drawn as ui's
 `<moxi-ui-mark>` beside the harness mark, only on a session with no state of the
 launcher's own, so a session that waits, is kept warm or has gone cold keeps its own. The
@@ -5208,7 +5207,12 @@ recorded launch name without the date and time it leads with:
 component uses it to tell a recorded name from the folder and start time the launcher
 generates. A launch gives no name when it has neither a comms identity nor a recorded
 name, when its session id is unknown, or when another running launch holds that session.
-sessions gives the name typed in the harness at `order` 30, so that name wins.
+sessions gives the name typed in the harness at `order` 30, so Home ranks that fact first.
+
+The desk tool boxes and the phone's Sessions row use their own running entry when Home
+hands them a name the launcher has reported for that session while the page has been open.
+If you type a name that exactly matches one of those reports, the row shows its launch's
+own name.
 
 The component reads `/api/running` when placed, when the page is shown again and every
 30 seconds while shown. At the desk it also follows the `running` topic. Hiding the page

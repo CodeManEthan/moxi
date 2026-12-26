@@ -279,6 +279,24 @@ def test_on_the_phone_home_has_the_names_the_row_draws_and_no_others(gw, phones,
     assert names() == sorted(drawn) == ["hd-draft", "planner"]
 
 
+@pytest.mark.parametrize("first", ["row", "facts"])
+def test_the_phone_row_keeps_its_launch_name_when_a_resume_reaches_one_reader_first(gw, phones, first):
+    shell, bridge, _ = gw
+    context = phones(bridge)
+    kit.split_running(context, "running")
+    page = pair_page(context, shell)
+    running = _entry(page).locator("moxi-launcher-running")
+    kit.expect_handed_name(running, "planner")
+    expect(_session(page, "planner").locator(".name")).to_have_text("planner")
+
+    _seen(page, visible=False)
+    page.evaluate("first => window.runningSnapshots[first] = 'reviewer'", first)
+    _seen(page, visible=True)
+    row, fact = ("reviewer", "planner") if first == "row" else ("planner", "reviewer")
+    kit.expect_handed_name(running, fact)
+    expect(_session(page, row).locator(".name")).to_have_text(row)
+
+
 def test_on_the_phone_home_reads_again_every_30_s_while_shown_and_when_shown_again(
         gw, phones, seeded):
     shell, bridge, _ = gw

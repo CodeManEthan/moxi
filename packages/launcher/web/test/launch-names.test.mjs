@@ -5,6 +5,7 @@ import { handedFacts, readFacts } from "../../../ui/web/src/home-model.ts";
 import { timesFor } from "../../../ui/web/src/times.ts";
 import { stateWord } from "../src/agents-model.ts";
 import { HOME_FACTS_EVENT, launchNames, READ_MS } from "../src/launch-names-model.ts";
+import { recordLaunchName } from "../src/reported-launch-names.ts";
 import { claimOf, factFor, parseRunning, readHanded, rowAttrs, rowReport, sessionName } from "../src/running-model.ts";
 import { deskOf, readFacts as readToolFacts } from "../src/tools-model.ts";
 
@@ -69,15 +70,49 @@ test("nothing read, and a read the launcher couldn't make, report null; nothing 
 });
 
 /** What Home hands on when sessions gives `typed` and the launcher the names of `value`. */
-const handed = (value, typed = []) => handedFacts([
-  { about: ["session"], order: LAUNCHED, facts: readFacts(launchNames(value)) },
-  { about: ["session"], order: TYPED, facts: readFacts({ facts: typed }) },
-], "session", []);
+const handed = (value, typed = []) => {
+  const report = launchNames(value);
+  for (const { key, name } of report?.facts ?? []) recordLaunchName(key, name);
+  return handedFacts([
+    { about: ["session"], order: LAUNCHED, facts: readFacts(report) },
+    { about: ["session"], order: TYPED, facts: readFacts({ facts: typed }) },
+  ], "session", []);
+};
 
 test("Home takes every fact, and a name typed in the harness wins", () => {
   const value = answer([entry("r1", { identity: "planner" }), entry("r2")]);
   const got = handed(value, [{ key: "claude/r1-sid", name: "typed planner" }]);
   assert.deepEqual({ ...got }, { "claude/r1-sid": { name: "typed planner" }, "claude/r2-sid": { name: "r2-name" } });
+});
+
+test("an unnamed resume keeps its folder and time while the earlier launch's name is handed back", () => {
+  const session_id = "unnamed-resume";
+  const old = answer([entry("old", { session_id, name: "planner" })]);
+  const resumed = answer([entry("new", {
+    session_id, name: "kestrel 10:00", has_recorded_name: false, where: { folder: "kestrel" },
+  })]).sessions[0];
+  assert.equal(sessionName(resumed, TIMES, factFor(resumed, handed(old))), "kestrel · 10:00");
+});
+
+test("a typed name matching an earlier report for this claim gives way to the row's own name", () => {
+  const session_id = "same-name-resume";
+  const old = entry("old", { session_id, name: "planner" });
+  const next = entry("new", { session_id, name: "reviewer" });
+  const other = entry("other", { session_id, harness: "codex", name: "writer" });
+  handed(answer([old]));
+  handed(answer([next]));
+  const typed = [
+    { key: "claude/same-name-resume", name: "planner" },
+    { key: "codex/same-name-resume", name: "planner" },
+  ];
+  // A report with two launches of the same session withdraws its fact, but keeps its history.
+  const resumed = answer([next, other]);
+  const facts = handed(answer([old, next, other]), typed);
+  assert.deepEqual(resumed.sessions.map((one) => sessionName(one, TIMES, factFor(one, facts))),
+                   ["reviewer", "planner"]);
+  const newTitle = handed(resumed, [{ key: typed[0].key, name: "release notes" }]);
+  const one = resumed.sessions[0];
+  assert.equal(sessionName(one, TIMES, factFor(one, newTitle)), "release notes");
 });
 
 const warmUntil = { state: "warm", until: "2026-03-01T10:50:00Z", estimated: false };

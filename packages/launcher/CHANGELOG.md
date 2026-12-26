@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Home's launcher rows keep their own launch names when the running list and the name
+  facts update at different times after a resume.
 - Home recognises recorded launch names that look like folder and clock text, and pauses
   queued name reads and retries while the page is hidden.
 - The launcher's new `launch-names` component gives Home the name of each running launch by

@@ -143,6 +143,25 @@ def test_home_hands_each_launchs_name_on_after_a_typed_one_and_the_boxes_read_th
     expect(lines).to_have_count(5)
 
 
+@pytest.mark.parametrize("first", ["row", "facts"])
+def test_the_tool_box_keeps_its_launch_name_when_a_resume_reaches_one_reader_first(
+        ui_shell, ui_contexts, first):
+    context = ui_contexts(ui_shell)
+    kit.split_running(context, "tools")
+    page = context.pages[0]
+    page.goto("/m/ui/")
+    tools = page.locator("moxi-launcher-tools")
+    kit.expect_handed_name(tools, "planner")
+    expect(tools.locator("li[data-request='planner'] .n")).to_have_text("planner")
+
+    _seen(page, visible=False)
+    page.evaluate("first => window.runningSnapshots[first] = 'reviewer'", first)
+    _seen(page, visible=True)
+    row, fact = ("reviewer", "planner") if first == "row" else ("planner", "reviewer")
+    kit.expect_handed_name(tools, fact)
+    expect(tools.locator(f"li[data-request='{row}'] .n")).to_have_text(row)
+
+
 def test_placed_alone_it_reads_one_route_reports_changes_only_and_rests_while_hidden(
         ui_shell, ui_contexts, running):
     first, claim = running("planner")

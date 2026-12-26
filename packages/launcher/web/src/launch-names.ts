@@ -18,6 +18,7 @@ import { api, gateway, subscribe } from "/m/ui/client.js";
 
 import { Feed, goodValue } from "./feed.ts";
 import { HOME_FACTS_EVENT, launchNames, READ_MS } from "./launch-names-model.ts";
+import { recordLaunchName } from "./reported-launch-names.ts";
 import { parseRunning } from "./running-model.ts";
 import type { Running } from "./running-model.ts";
 
@@ -80,6 +81,7 @@ export class LauncherLaunchNames extends HTMLElement {
     const text = JSON.stringify(detail);
     if (text === this.#last) return;
     this.#last = text;
+    for (const { key, name } of detail?.facts ?? []) recordLaunchName(key, name);
     this.dispatchEvent(new CustomEvent(HOME_FACTS_EVENT, { detail, bubbles: true, composed: true }));
   }
 }

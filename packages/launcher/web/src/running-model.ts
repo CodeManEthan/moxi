@@ -22,6 +22,7 @@
 // Every string here goes into the page as text.
 
 import { addressOf, LIST_ADDRESS } from "./launch-address.ts";
+import { hasReportedLaunchName } from "./reported-launch-names.ts";
 
 /** Where a running launch runs. `folder` is its directory's last segment, never a path. */
 import type { Times } from "/m/ui/client.js";
@@ -421,10 +422,12 @@ export function namingOf(entry: RunningEntry): Naming {
   return { name: entry.name, identity: entry.identity, folder: entry.where.folder, started_at: entry.started_at };
 }
 
-/** What a running session is called on its row: the name a fact gives, one typed for it in
- * its harness before the launcher's own (`launch-names-model.ts`); else `shownName`. */
+/** A handed name counts as typed unless the launcher reported it for this claim. A
+ * launcher fact and this running entry can come from different launches of the session. */
 export function sessionName(entry: RunningEntry, times: Times, fact?: SessionFact): string {
-  return fact?.name ?? shownName(namingOf(entry), times);
+  const name = fact?.name;
+  if (name !== undefined && !hasReportedLaunchName(claimOf(entry), name)) return name;
+  return shownName(namingOf(entry), times);
 }
 
 /** The last segment of a folder's path, either separator; "" for none. */
@@ -533,7 +536,7 @@ export function markOf(entry: RunningEntry, fact?: SessionFact): { mark: "workin
   return { mark: fact.mark, words: fact.words ?? fact.mark };
 }
 
-/** One session's row. At the desk: its name (`sessionName`, `handed`'s name first), its
+/** One session's row. At the desk: its name (`sessionName`), its
  * model and where it runs, the case's fact and lead (or, for a session `markOf` marks, the
  * mark's words, dim), the time of its latest message (else of its launch) and
  * that message, or `launched`. On the phone (`desk` false): its name, the fact cut short,
