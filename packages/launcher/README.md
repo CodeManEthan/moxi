@@ -291,8 +291,10 @@ Other Moxi modules get the same reading from `moxi_launcher.api.saved_asking(har
 env)` (interface 18), with a project's files too: Claude Code's `.claude` settings in
 `cwd`, a trusted project's `.codex/config.toml` files from the repository's top down to
 `cwd`, and OpenCode's project files and `.opencode` folders. It gives every value found,
-the weightiest first, the permission rules (Claude Code's `permissions.ask`, `deny` and
-`allow`, OpenCode's `permission` and its agents' own), each file that couldn't be read
+the weightiest first, OpenCode's `default_agent` among them, the permission rules (Claude
+Code's `permissions.ask`, `deny` and `allow`, OpenCode's `permission` and its agents' own,
+and Codex's command rules from the `rules` folders beside its config files and from the
+administrator's `requirements.toml`), each file that couldn't be read
 with its reason, and every file looked for. It reads and doesn't judge: what a value lets
 run is the caller's to say, and a launch's own flags are not part of it.
 

@@ -10,16 +10,17 @@ good, risky or enough for a purpose is the caller's to say. A value of a type th
 wouldn't take is given as it stands in the file.
 
 The answer is a `SavedReading`: `values`, each a `SavedValue` (its `kind`: `mode`,
-`sandbox`, `network`, `approval` or `reviewer`; its file, `source` and dotted `key`; the
-value), the one the harness gives the most weight first; `rules`, each a `SavedRule` (its
-`action`, `ask`, `deny` or `allow`; the `tool` in the harness's own word and its
-`pattern`, None for the whole tool; its file, source and key; the `agent` profile it
-belongs to, None for none); `unread`, each a `SavedUnread`, for a file that is there and
-couldn't be read, or was read in part; and `files`, each a `SavedFile`, every file looked
-for in the order looked for, with whether it is there. A source is `managed` (the
-administrator's), `local`, `project`, `user` or `named` (the file a variable names). A
-harness this doesn't know, and Muse on macOS, where its file's place isn't confirmed, read
-`known` false with nothing else.
+`sandbox`, `network`, `approval`, `reviewer` or `agent`; its file, `source` and dotted
+`key`; the value), the one the harness gives the most weight first; `rules`, each a
+`SavedRule` (its `action`, `ask`, `deny` or `allow`; the `tool` in the harness's own
+word and its `pattern`, None for the whole tool; its file, source and key; the `agent`
+profile it belongs to, None for none); `unread`, each a `SavedUnread`, for a file that
+is there and couldn't be read, or was read in part; and `files`, each a `SavedFile`,
+every file looked for in the order looked for, with whether it is there and whether only
+rules are read from it (`rules_only`; a folder's rule files are listed where they are
+found). A source is `managed` (the administrator's), `local`, `project`, `user` or
+`named` (the file a variable names). A harness this doesn't know, and Muse on macOS,
+where its file's place isn't confirmed, read `known` false with nothing else.
 
 What it reads, the weightiest first:
 
@@ -42,6 +43,17 @@ What it reads, the weightiest first:
   an `approval` value and `approvals_reviewer` a `reviewer` value. The weightiest file's
   `profile` selects a profile: its values under `profiles.<name>` come first, then the
   files' own, each in that order of keys, and the nearest file first.
+  Its command rules add up, and the strictest that matches a command holds: the
+  `[rules]` table's `prefix_rules` in the administrator's `requirements.toml`
+  (`/etc/codex`, on Windows `OpenAI\\Codex` in `ProgramData`), then the `*.rules` files
+  in the `rules` folder beside each config file above and in the administrator's folder.
+  Each is a rule for the tool `shell`: `forbidden` is `deny`, `prompt` and `prompt-user`
+  are `ask`, and `allow`, or no decision, is `allow`. Its `pattern` is a JSON list, the
+  words a command starts with, a list of words standing for any one of them. A rule file
+  is a small program: this reads the `prefix_rule` calls that stand in it with plain
+  values, passes over `network_rule` and `host_executable`, and says in `unread` which
+  lines hold anything else. The administrator's `config.toml`, and what an organization
+  sends to Codex or to the device, are not read.
 * **Grok:** `config.toml` in `GROK_HOME`, else `~/.grok`: under `ui`, `permission_mode`,
   then `yolo`, then `approval_mode`, each a `mode` value; then Claude Code's
   `settings.json` (its `SavedFile` names `claude`), whose `permissions.defaultMode` Grok
@@ -51,14 +63,17 @@ What it reads, the weightiest first:
 * **OpenCode:** `opencode.json` and `opencode.jsonc` (comments and trailing commas
   allowed) in the administrator's folder (`/etc/opencode`, on macOS
   `/Library/Application Support/opencode`, on Windows `opencode` in `ProgramData`); in
-  the project's `.opencode` folders in `cwd` and each folder above it up to the
-  repository's top, the nearest first; in those folders themselves, the nearest first;
-  the file `OPENCODE_CONFIG` names; and the person's, in `OPENCODE_CONFIG_DIR` where it
-  is set, in `~/.opencode`, and `opencode.jsonc`, `opencode.json` and `config.json` in
-  `opencode` under `XDG_CONFIG_HOME`, else `~/.config`. In a folder, `opencode.json` comes
-  before `opencode.jsonc`. `permission` is a rule list: a word is one rule for the tool
+  `OPENCODE_CONFIG_DIR` where it is set; in `~/.opencode`; in the project's `.opencode`
+  folders in `cwd` and each folder above it up to the repository's top, the farthest
+  first; in those folders themselves, the nearest first; the file `OPENCODE_CONFIG`
+  names; and `opencode.jsonc`, `opencode.json` and `config.json` in `opencode` under
+  `XDG_CONFIG_HOME`, else `~/.config`. In a folder, `opencode.jsonc` comes before
+  `opencode.json`. That is the order in which OpenCode 1.19.5 merges them, the last one
+  merged first. `default_agent`, the agent of a session that names none, is an `agent`
+  value. `permission` is a rule list: a word is one rule for the tool
   `*`; in a table each key is a tool, its value a word or a table of patterns to words.
-  So is `agent.<name>.permission`, with the agent's name, and in the older `tools`
+  So is `agent.<name>.permission`, with the agent's name (in the older form
+  `mode.<name>.permission`), and in the older `tools`
   tables (the file's and an agent's) a tool set to false is a `deny` rule. The table or
   word `permission` is a `mode` value too, whole. An agent described in a Markdown file
   isn't read. `files` lists the person's and the administrator's files in the order
@@ -80,11 +95,13 @@ nothing and uses no network.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
 import sys
 import tomllib
+import warnings
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -101,7 +118,7 @@ from .compose import claude_sandbox
 #: The harnesses whose saved settings this reads.
 HARNESSES = ("claude", "codex", "grok", "muse", "opencode")
 #: The kinds of value, the sources of a file, and the actions of a rule.
-KINDS = ("approval", "mode", "network", "reviewer", "sandbox")
+KINDS = ("agent", "approval", "mode", "network", "reviewer", "sandbox")
 SOURCES = ("local", "managed", "named", "project", "user")
 ACTIONS = ("allow", "ask", "deny")
 #: How an `unread` reason starts for a file that couldn't be read, and for one that
@@ -116,11 +133,20 @@ UNCONFIRMED: Mapping[str, tuple[str, ...]] = {"muse": ("darwin",)}
 CODEX_KEYS = ((("default_permissions",), "sandbox"), (("sandbox_mode",), "sandbox"),
               (("sandbox_workspace_write", "network_access"), "network"),
               (("approval_policy",), "approval"), (("approvals_reviewer",), "reviewer"))
+#: The folder of Codex's rule files beside a config file, and their ending.
+CODEX_RULES = "rules"
+#: The administrator's file that holds Codex's rules under `CODEX_REQUIRED`.
+CODEX_REQUIREMENTS = "requirements.toml"
+CODEX_REQUIRED = ("rules", "prefix_rules")
+#: Codex's decisions on a command, each with the action it is; the tool they are about.
+CODEX_DECISIONS: Mapping[str, str] = {
+    "allow": "allow", "forbidden": "deny", "prompt": "ask", "prompt-user": "ask"}
+CODEX_TOOL = "shell"
 #: Grok's keys, in their order of weight.
 GROK_KEYS = (("ui", "permission_mode"), ("ui", "yolo"), ("ui", "approval_mode"))
 #: The key Claude Code keeps its permission mode under, which Grok reads too.
 CLAUDE_MODE = ("permissions", "defaultMode")
-#: OpenCode's two settings files in a folder.
+#: OpenCode's two settings files in a folder, the later the weightier.
 OPENCODE_FILES = ("opencode.json", "opencode.jsonc")
 
 
@@ -164,13 +190,15 @@ class SavedUnread:
 
 @dataclass(frozen=True)
 class SavedFile:
-    """One file looked for: the `file`, its `source`, whether it `is_there`, and the
-    `harness` whose file it is (another harness's for a file this one reads too)."""
+    """One file looked for: the `file`, its `source`, whether it `is_there`, the
+    `harness` whose file it is (another harness's for a file this one reads too), and
+    whether only rules are read from it, never a value (`rules_only`)."""
 
     file: str
     source: str
     is_there: bool
     harness: str
+    rules_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -196,6 +224,7 @@ class _Place:
     load: str
     #: Why a folder standing for its files couldn't be listed.
     unlisted: SavedUnread | None = None
+    rules_only: bool = False
 
 
 #: Nothing found at a key, or no file there; a file not read yet.
@@ -225,7 +254,7 @@ class _Reader:
         if content is _UNREAD:
             content = _read(place)
         self.files.append(SavedFile(file, place.source, content is not _MISSING,
-                                    place.harness))
+                                    place.harness, place.rules_only))
         if content is _MISSING:
             return None
         if isinstance(content, SavedUnread):
@@ -387,6 +416,88 @@ def _codex(reader: _Reader, project: list[Path] | None, env: Mapping[str, str]) 
                 if content is not None:
                     reader.value(place, content, (*layer, *key), kind,
                                  (layer_rank, key_rank, weight))
+    _codex_rules(reader, places + (
+        [] if user_file is None else [_Place(user_file, "user", "codex", "toml")]), env)
+
+
+def _codex_rules(reader: _Reader, configs: list[_Place], env: Mapping[str, str]) -> None:
+    """Codex's command rules: the administrator's required ones, then the rule files
+    beside each of `configs` and in the administrator's folder."""
+    managed = _codex_managed(env)
+    required = _Place(managed / CODEX_REQUIREMENTS, "managed", "codex", "toml",
+                      rules_only=True)
+    key = ".".join(CODEX_REQUIRED)
+    if (content := reader.open(required)) is not None:
+        found = reader.get(content, str(required.path), CODEX_REQUIRED)
+        if isinstance(found, list):
+            for rule in found:
+                if isinstance(rule, Mapping):
+                    _codex_rule(reader, required, key,
+                                _required_pattern(rule.get("pattern")),
+                                rule.get("decision"))
+                else:
+                    reader.said(required, key, rule, "a table")
+        elif found is not _MISSING:
+            reader.said(required, key, found, "a list")
+    for config_dir, source in (*((place.path.parent, place.source) for place in configs),
+                               (managed, "managed")):
+        for place in _codex_rule_files(config_dir / CODEX_RULES, source):
+            content = reader.open(place, _UNREAD if place.unlisted is None
+                                  else place.unlisted)
+            if content is None:
+                continue
+            for pattern, decision in content["rules"]:
+                _codex_rule(reader, place, "prefix_rule", pattern, decision)
+            if lines := content["other_lines"]:
+                reader.unread.append(SavedUnread(
+                    str(place.path), "holds something other than plain rules on line "
+                    + ", ".join(map(str, lines)), ""))
+
+
+def _codex_managed(env: Mapping[str, str]) -> Path:
+    """The administrator's Codex folder on this system."""
+    if sys.platform == "win32":
+        return Path(env.get("ProgramData") or "C:\\ProgramData") / "OpenAI" / "Codex"
+    return Path("/etc/codex")
+
+
+def _codex_rule_files(rules_dir: Path, source: str) -> list[_Place]:
+    """The rule files in `rules_dir` by name, as Codex takes them: a link isn't one. A
+    folder that can't be listed stands in its files' place."""
+    try:
+        with os.scandir(rules_dir) as entries:
+            names = sorted(entry.name for entry in entries
+                           if Path(entry.name).suffix == ".rules"
+                           and entry.is_file(follow_symlinks=False))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as exc:
+        return [_Place(rules_dir, source, "codex", "rules", rules_only=True,
+                       unlisted=SavedUnread(str(rules_dir), f"{UNREADABLE} ({exc})"))]
+    return [_Place(rules_dir / name, source, "codex", "rules", rules_only=True)
+            for name in names]
+
+
+def _codex_rule(reader: _Reader, place: _Place, key: str, pattern: Any,
+                decision: Any) -> None:
+    if not (isinstance(pattern, list) and pattern and all(
+            isinstance(word, str) or (isinstance(word, list) and word and all(
+                isinstance(one, str) for one in word)) for word in pattern)):
+        reader.said(place, key, pattern, "a pattern's list of words")
+    elif not isinstance(decision, str) or decision not in CODEX_DECISIONS:
+        reader.said(place, key, decision, "allow, prompt or forbidden")
+    else:
+        reader.rule(place, (len(reader.rules),), CODEX_DECISIONS[decision], CODEX_TOOL,
+                    json.dumps(pattern, ensure_ascii=False), key)
+
+
+def _required_pattern(pattern: Any) -> Any:
+    """A `requirements.toml` pattern in a rule file's form: a table's `token` is a word
+    and its `any_of` a list of words; anything else as it stands."""
+    if not isinstance(pattern, list):
+        return pattern
+    return [word.get("token", word.get("any_of")) if isinstance(word, Mapping) else word
+            for word in pattern]
 
 
 def _codex_trusts(user: Mapping[str, Any] | None, cwd: Path) -> bool:
@@ -426,26 +537,28 @@ def _opencode(reader: _Reader, project: list[Path] | None,
               env: Mapping[str, str]) -> None:
     dirs = _opencode_dirs(env)
     named = env.get("OPENCODE_CONFIG")
-    # Each file with its source and its weight, the lower the weightier: the
-    # administrator's, the project's `.opencode` folders, the project's folders, the named
-    # file, then the person's. Listed in the order `moxi doctor` names them, the project's
-    # last.
+    # Each file with its source and its weight, the lower the weightier, as OpenCode
+    # merges them: the administrator's, `OPENCODE_CONFIG_DIR`, `~/.opencode`, the
+    # project's `.opencode` folders (the farthest wins), the project's folders (the nearest
+    # wins), the named file, then the person's. Listed in the order `moxi doctor` names
+    # them, the project's last.
     looked: list[tuple[Path, str, tuple[int, ...]]] = []
     if (xdg := dirs["xdg"]) is not None:
-        looked += [(xdg / "opencode.json", "user", (4, 2, 1)),
-                   (xdg / "opencode.jsonc", "user", (4, 2, 0)),
-                   (xdg / "config.json", "user", (4, 2, 2))]
+        looked += [(xdg / "opencode.json", "user", (6, 1)),
+                   (xdg / "opencode.jsonc", "user", (6, 0)),
+                   (xdg / "config.json", "user", (6, 2))]
     if named:
-        looked.append((Path(named), "named", (3,)))
-    for config_dir, source, weight in ((dirs["home"], "user", (4, 1)),
-                                       (dirs["variable"], "user", (4, 0)),
+        looked.append((Path(named), "named", (5,)))
+    for config_dir, source, weight in ((dirs["home"], "user", (2,)),
+                                       (dirs["variable"], "user", (1,)),
                                        (dirs["managed"], "managed", (0,))):
         if config_dir is not None:
-            looked += [(config_dir / name, source, (*weight, rank))
+            looked += [(config_dir / name, source, (*weight, -rank))
                        for rank, name in enumerate(OPENCODE_FILES)]
-    for tier, inner in ((1, Path(".opencode")), (2, Path())):
-        for nearness, project_dir in enumerate(project or ()):
-            looked += [(project_dir / inner / name, "project", (tier, nearness, rank))
+    for tier, inner, sign in ((3, Path(".opencode"), -1), (4, Path(), 1)):
+        for distance, project_dir in enumerate(project or ()):
+            looked += [(project_dir / inner / name, "project",
+                        (tier, sign * distance, -rank))
                        for rank, name in enumerate(OPENCODE_FILES)]
     for path, source, weight in looked:
         place = _Place(path, source, "opencode", "jsonc")
@@ -457,18 +570,24 @@ def _opencode_read(reader: _Reader, place: _Place, content: Mapping[str, Any],
                    order: tuple) -> None:
     file = str(place.path)
     reader.value(place, content, ("permission",), "mode", order)
+    reader.value(place, content, ("default_agent",), "agent", order)
     if (found := reader.get(content, file, ("permission",))) is not _MISSING:
         _opencode_rules(reader, place, found, "permission", None, order)
     if (tools := reader.get(content, file, ("tools",))) is not _MISSING:
         _opencode_tools(reader, place, tools, "tools", None, order)
-    agents = reader.get(content, file, ("agent",))
-    if agents is _MISSING:
-        return
+    for table in ("agent", "mode"):    # `mode` is the older form
+        agents = reader.get(content, file, (table,))
+        if agents is not _MISSING:
+            _opencode_agents(reader, place, agents, table, order)
+
+
+def _opencode_agents(reader: _Reader, place: _Place, agents: Any, table: str,
+                     order: tuple) -> None:
     if not isinstance(agents, Mapping):
-        reader.said(place, "agent", agents, "a table")
+        reader.said(place, table, agents, "a table")
         return
     for name, profile in agents.items():
-        key = f"agent.{name}"
+        key = f"{table}.{name}"
         if not isinstance(profile, Mapping):
             reader.said(place, key, profile, "a table")
             continue
@@ -600,8 +719,49 @@ def _jsonc_loads(text: str) -> object:
     return json.loads(_JSONC.sub(lambda found: found.group(1) or "", text))
 
 
+def _rules_loads(text: str) -> object:
+    """A Codex rule file's `rules`, the pattern and decision of each `prefix_rule` call
+    with plain values, and `other_lines`, where anything else stands that could make or
+    change a rule. The file's language is a subset of Python's, so it is parsed as Python
+    and never run; raises `SyntaxError` for one that isn't."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        body = ast.parse(text).body
+    rules: list[tuple[Any, Any]] = []
+    other_lines: list[int] = []
+    for node in body:
+        value = node.value if isinstance(node, ast.Expr) else None
+        if isinstance(value, ast.Constant):
+            continue
+        if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
+            if value.func.id in ("host_executable", "network_rule"):
+                continue
+            if value.func.id == "prefix_rule" and (rule := _prefix_rule(value)) is not None:
+                rules.append(rule)
+                continue
+        other_lines.append(node.lineno)
+    return {"rules": rules, "other_lines": other_lines}
+
+
+def _prefix_rule(call: ast.Call) -> tuple[Any, Any] | None:
+    """A `prefix_rule` call's pattern and decision (`allow` when it gives none), None
+    when they aren't plain values."""
+    given: dict[str | None, ast.expr] = dict(zip(("pattern", "decision"), call.args,
+                                                 strict=False))
+    given.update((keyword.arg, keyword.value) for keyword in call.keywords)
+    if None in given:
+        return None
+    try:
+        pattern = ast.literal_eval(given["pattern"]) if "pattern" in given else None
+        decision = ast.literal_eval(given["decision"]) if "decision" in given else None
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        return None
+    return pattern, "allow" if decision is None else decision
+
+
 _LOADS: Mapping[str, Callable[[str], object]] = {
-    "json": json.loads, "jsonc": _jsonc_loads, "toml": tomllib.loads}
+    "json": json.loads, "jsonc": _jsonc_loads, "rules": _rules_loads,
+    "toml": tomllib.loads}
 
 
 def _read(place: _Place) -> object:
@@ -623,7 +783,7 @@ def _read(place: _Place) -> object:
         return _LOADS[place.load](data)
     except (ValueError, RecursionError) as exc:
         return SavedUnread(file, f"{UNPARSED} ({exc})")
-    except Exception as exc:  # noqa: BLE001 -- plistlib raises several kinds on a bad file
+    except Exception as exc:  # noqa: BLE001 -- plistlib and ast raise several kinds
         return SavedUnread(file, f"{UNPARSED} ({exc})")
 
 

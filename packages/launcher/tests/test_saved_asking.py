@@ -39,7 +39,8 @@ def env(home) -> dict[str, str]:
 
 @pytest.fixture(autouse=True)
 def managed(tmp_path, monkeypatch) -> dict[str, Path]:
-    """The administrator's folders of Claude Code and OpenCode, in the test's folder."""
+    """The administrator's folders of Claude Code, Codex and OpenCode, in the test's
+    folder."""
     claude = tmp_path / "claude-managed"
     monkeypatch.setattr(claude_sandbox, "MANAGED_DIRS",
                         {system: str(claude) for system in claude_sandbox.MANAGED_DIRS})
@@ -49,7 +50,9 @@ def managed(tmp_path, monkeypatch) -> dict[str, Path]:
     dirs = saved_asking._opencode_dirs
     monkeypatch.setattr(saved_asking, "_opencode_dirs",
                         lambda env: {**dirs(env), "managed": opencode})
-    return {"claude": claude, "opencode": opencode}
+    codex = tmp_path / "codex-managed"
+    monkeypatch.setattr(saved_asking, "_codex_managed", lambda env: codex)
+    return {"claude": claude, "codex": codex, "opencode": opencode}
 
 
 def write(path: Path, text: str | bytes) -> Path:
@@ -160,8 +163,8 @@ def test_a_trusted_codex_project_comes_before_the_user(tmp_path, home, env):
         ("network", str(own), "project", "sandbox_workspace_write.network_access", True),
         ("approval", str(own), "project", "approval_policy", "on-request"),
         ("approval", str(user), "user", "approval_policy", "never")]
-    assert [(f.file, f.source) for f in reading.files] == [(str(own), "project"),
-                                                          (str(user), "user")]
+    assert [(f.file, f.source) for f in reading.files if not f.rules_only] == [
+        (str(own), "project"), (str(user), "user")]
 
 
 @pytest.mark.parametrize("level", ["untrusted", None])
@@ -175,7 +178,7 @@ def test_an_untrusted_codex_project_is_not_read(tmp_path, home, env, level):
     write(project / "sub" / ".codex" / "config.toml", "not = = toml")
     reading = saved_asking.saved_asking("codex", project / "sub", env)
     assert shown(reading) == [(str(user), "sandbox_mode", "read-only")]
-    assert [f.file for f in reading.files] == [str(user)]
+    assert [f.file for f in reading.files if not f.rules_only] == [str(user)]
     assert reading.unread == ()
 
 
@@ -232,6 +235,99 @@ def test_codex_reads_a_git_worktree_of_a_trusted_repository(tmp_path, home, env)
     assert reading.values[0].kind == "reviewer"
 
 
+def test_codex_command_rules_from_every_place_stand_together(tmp_path, home, env, managed):
+    project = repo(tmp_path)
+    user_config = trust(home, project)
+    required = write(managed["codex"] / "requirements.toml",
+                     '[rules]\nprefix_rules = [{pattern = [{token = "moxi"}, '
+                     '{any_of = ["comms", "cache"]}], decision = "prompt-user"}]\n')
+    own = write(project / ".codex" / "rules" / "team.rules",
+                'prefix_rule(pattern=["moxi", "comms"], decision="forbidden",\n'
+                '            justification="not here", match=["moxi comms send x"])\n')
+    first = write(home / ".codex" / "rules" / "a.rules",
+                  '# kept by Codex\nprefix_rule(pattern=["git", ["log", "diff"]])\n'
+                  'network_rule(host="example.com", protocol="https", decision="deny")\n'
+                  'host_executable(name="git", paths=["/usr/bin/git"])\n')
+    second = write(home / ".codex" / "rules" / "b.rules",
+                   'prefix_rule(["rm"], "prompt")\n')
+    write(home / ".codex" / "rules" / "notes.txt", "not read")
+    admin = write(managed["codex"] / "rules" / "x.rules",
+                  'prefix_rule(pattern=["moxi"], decision="prompt")')
+    reading = saved_asking.saved_asking("codex", project, env)
+    rule = (lambda action, pattern, file, source, key="prefix_rule":
+            SavedRule(action, "shell", pattern, str(file), source, key))
+    assert reading.rules == (
+        rule("ask", '["moxi", ["comms", "cache"]]', required, "managed",
+             "rules.prefix_rules"),
+        rule("deny", '["moxi", "comms"]', own, "project"),
+        rule("allow", '["git", ["log", "diff"]]', first, "user"),
+        rule("ask", '["rm"]', second, "user"),
+        rule("ask", '["moxi"]', admin, "managed"))
+    assert reading.unread == () and reading.values == ()
+    assert [f.file for f in reading.files if not f.rules_only] == [
+        str(project / ".codex" / "config.toml"), str(user_config)]
+
+
+def test_an_untrusted_codex_projects_rules_are_not_read(tmp_path, home, env):
+    project = repo(tmp_path)
+    trust(home, project, "untrusted")
+    own = write(project / ".codex" / "rules" / "team.rules",
+                'prefix_rule(pattern=["moxi"], decision="forbidden")')
+    reading = saved_asking.saved_asking("codex", project, env)
+    assert reading.rules == () and str(own) not in [f.file for f in reading.files]
+
+
+def test_a_codex_rule_file_with_more_than_plain_rules_is_said_and_never_run(home, env):
+    mark = home / "made"
+    file = write(home / ".codex" / "rules" / "a.rules",
+                 'NAME = "moxi"\nprefix_rule(pattern=[NAME], decision="forbidden")\n'
+                 'prefix_rule(pattern=["ls"], decision="allow")\n'
+                 f'open({json.dumps(str(mark))}, "w")\n')
+    reading = saved_asking.saved_asking("codex", None, env)
+    assert [(r.action, r.pattern) for r in reading.rules] == [("allow", '["ls"]')]
+    assert [(u.file, u.key) for u in reading.unread] == [(str(file), "")]
+    assert reading.unread[0].reason.endswith("on line 1, 2, 4")
+    assert not mark.exists()
+
+
+@pytest.mark.parametrize("text", [
+    "prefix_rule(pattern=[)", 'prefix_rule(pattern=[], decision="prompt")',
+    'prefix_rule(pattern=["a", 3])', 'prefix_rule(pattern=["a"], decision="maybe")',
+    'prefix_rule(decision="prompt")', "for x in [1]:\n    prefix_rule(pattern=['a'])"])
+def test_a_codex_rule_that_cant_be_read_is_said(home, env, text):
+    file = write(home / ".codex" / "rules" / "a.rules", text)
+    good = write(home / ".codex" / "rules" / "b.rules", 'prefix_rule(pattern=["ls"])')
+    reading = saved_asking.saved_asking("codex", None, env)
+    assert [r.file for r in reading.rules] == [str(good)]
+    assert {u.file for u in reading.unread} == {str(file)}
+
+
+@pytest.mark.parametrize(("text", "key"), [
+    ("not = = toml", None), ("rules = 3\n", "rules"),
+    ("[rules]\nprefix_rules = 3\n", "rules.prefix_rules"),
+    ('[rules]\nprefix_rules = [{pattern = [{token = "a"}]}]\n', "rules.prefix_rules")])
+def test_codex_requirements_that_cant_be_read_are_said(env, managed, text, key):
+    file = write(managed["codex"] / "requirements.toml", text)
+    reading = saved_asking.saved_asking("codex", None, env)
+    assert reading.rules == ()
+    assert [(u.file, u.key) for u in reading.unread] == [(str(file), key)]
+
+
+def test_a_codex_rules_dir_that_cant_be_listed_is_said(home, env):
+    in_place = write(home / ".codex" / "rules", "a file, not a folder")
+    reading = saved_asking.saved_asking("codex", None, env)
+    assert [(u.file, u.key) for u in reading.unread] == [(str(in_place), None)]
+
+
+def test_codex_rules_change_no_doctor_row(home, env, managed):
+    write(home / ".codex" / "config.toml", 'model = "m"\n')
+    saved = {s.harness: s for s in doctor.SAVED}["codex"]
+    before = doctor.asking_row(saved, env=env, system="linux")
+    write(home / ".codex" / "rules" / "a.rules", "prefix_rule(pattern=[)")
+    write(managed["codex"] / "requirements.toml", "not = = toml")
+    assert doctor.asking_row(saved, env=env, system="linux") == before
+
+
 # -- OpenCode ---------------------------------------------------------------------------
 
 def test_opencode_rules_in_each_form(home, env):
@@ -282,6 +378,41 @@ def test_opencode_reads_the_project_above_cwd_and_its_opencode_dir(
         ("edit", "ask", str(admin)), ("bash", "allow", str(own_dir_file)),
         ("bash", "deny", str(above)), ("*", "deny", str(named)), ("*", "ask", str(user))]
     assert str(tmp_path / "opencode.json") not in [f.file for f in reading.files]
+
+
+def test_opencode_files_weigh_as_opencode_merges_them(tmp_path, home, env, managed):
+    project = repo(tmp_path)
+    own_dir = tmp_path / "own"
+    named = tmp_path / "named.json"
+    user_dir = home / ".config" / "opencode"
+    places = [managed["opencode"] / "opencode.jsonc", managed["opencode"] / "opencode.json",
+              own_dir / "opencode.jsonc", own_dir / "opencode.json",
+              home / ".opencode" / "opencode.jsonc", home / ".opencode" / "opencode.json",
+              project / ".opencode" / "opencode.jsonc",
+              project / ".opencode" / "opencode.json",
+              project / "app" / ".opencode" / "opencode.jsonc",
+              project / "app" / ".opencode" / "opencode.json",
+              project / "app" / "opencode.jsonc", project / "app" / "opencode.json",
+              project / "opencode.jsonc", project / "opencode.json", named,
+              user_dir / "opencode.jsonc", user_dir / "opencode.json",
+              user_dir / "config.json"]
+    for index, place in enumerate(places):
+        write(place, json.dumps({"default_agent": f"a{index}"}))
+    reading = saved_asking.saved_asking("opencode", project / "app", {
+        **env, "OPENCODE_CONFIG": str(named), "OPENCODE_CONFIG_DIR": str(own_dir)})
+    assert [(v.kind, v.key, v.value, v.file) for v in reading.values] == [
+        ("agent", "default_agent", f"a{index}", str(place))
+        for index, place in enumerate(places)]
+
+
+def test_an_opencode_agent_in_the_older_form_gives_its_rules(home, env):
+    file = write(home / ".config" / "opencode" / "opencode.json",
+                 '{"mode": {"review": {"tools": {"bash": false}, "permission": "ask"}}}')
+    reading = saved_asking.saved_asking("opencode", None, env)
+    assert reading.rules == (
+        SavedRule("ask", "*", None, str(file), "user", "mode.review.permission", "review"),
+        SavedRule("deny", "bash", None, str(file), "user", "mode.review.tools.bash",
+                  "review"))
 
 
 # -- what can't be read -----------------------------------------------------------------

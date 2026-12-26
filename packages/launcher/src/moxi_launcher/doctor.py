@@ -317,7 +317,8 @@ def asking_row(saved: SavedAsking, *, env: Mapping[str, str] | None = None,
     outcomes: list[tuple[str, str, str]] = []
     for setting in settings:
         files = [found for found in reading.files
-                 if found.harness == (setting.harness or saved.harness)]
+                 if found.harness == (setting.harness or saved.harness)
+                 and not found.rules_only]
         for index, found in enumerate(files):
             group = (f"{setting.group}.{index}" if setting.each_file and index
                      else setting.group)
@@ -365,7 +366,7 @@ def asking_row(saved: SavedAsking, *, env: Mapping[str, str] | None = None,
             return Row(MODULE, row, state,
                        f"{detail}, which lets no call run that {name} would otherwise ask about")
     own = [found for found in reading.files if found.harness == saved.harness
-           and found.source not in saved.administered]
+           and found.source not in saved.administered and not found.rules_only]
     own_files = list(dict.fromkeys(found.file for found in own))
     found_files = list(dict.fromkeys(found.file for found in own if found.is_there))
     if not own_files:

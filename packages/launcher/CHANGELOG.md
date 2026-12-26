@@ -5,7 +5,8 @@
 - `moxi_launcher.api.saved_asking(harness, cwd, env)` (interface 18) reads what Claude
   Code, Codex, Grok, Muse and OpenCode have saved about asking and their sandbox, in the
   administrator's, the person's and, with a `cwd`, that project's files, and gives each
-  value, the weightiest first, each permission rule and each file it couldn't read, as a
+  value, the weightiest first, each permission rule (Codex's command rules and OpenCode's
+  agents' own among them) and each file it couldn't read, as a
   `SavedReading` of `SavedValue` and `SavedRule`. It judges nothing. `moxi doctor`'s
   `asking.<harness>` rows read through it, and the Claude Code row counts a
   `permissions.defaultMode` in the managed settings before the user's and names the
