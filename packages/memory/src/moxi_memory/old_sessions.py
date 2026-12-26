@@ -131,10 +131,12 @@ def watch(env: Mapping[str, str] | None = None) -> Callable[[], bool]:
     return lambda: is_on(reader.current())
 
 
-def settle(env: Mapping[str, str] | None = None, *, from_setup: bool = False) -> float | None:
+def settle(env: Mapping[str, str] | None = None, *, from_setup: bool = False,
+           on_turned_off: Callable[[], object] | None = None) -> float | None:
     """The moment (seconds since the epoch), settled now if it wasn't (the module's
     text). None only for a caller other than setup (`from_setup` false) on a machine where
-    memory was never set up. Raises, with no moment written, `moxi.config.ConfigError` or `OSError` when the
+    memory was never set up. Calls `on_turned_off` right after it turned the switch off.
+    Raises, with no moment written, `moxi.config.ConfigError` or `OSError` when the
     config can't be read or the switch can't be written, and `index.IndexUnreadable` or
     `sqlite3.Error` when the index or the state store can't be read now."""
     from moxi import config, modules, store
@@ -153,6 +155,8 @@ def settle(env: Mapping[str, str] | None = None, *, from_setup: bool = False) ->
             if (is_sign and settings.read(env).source(KEY) == config.DEFAULT
                     and not (seen.had_begun or _asked(sc))):
                 config.set_value(settings.MODULE, KEY, value=False, by=BY)
+                if on_turned_off is not None:
+                    on_turned_off()
             moment = time.time()
             state.write_moment(sc, moment)
             return moment

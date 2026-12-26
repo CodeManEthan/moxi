@@ -1420,7 +1420,8 @@ to see it again. In order, it:
    and on a machine with no Claude Code, where neither its settings file nor its folder
    exists.
 4. **Records when memory was set up here**, the first time only. Where that can't be
-   recorded it says why, reads nothing and exits 1.
+   recorded it says why, reads nothing and exits 1. On an update this can turn old sessions
+   off (Old sessions, above), which setup then says.
 5. **Offers the first full read**, every transcript from its start, in the background,
    asked for as `moxi memory ingest --all` asks, with `moxi memory status` to watch it.
    A no turns old sessions off, which it says before it asks: memory then reads only

@@ -210,6 +210,67 @@ def test_a_switch_the_person_set_stays_as_it_is(value, call):
     assert len(config.history("memory", old_sessions.KEY)) == 1
 
 
+def said_by_setup():
+    out = io.StringIO()
+    assert setup.setup(out=out) == 0
+    return out.getvalue()
+
+
+DOESNT_CHANGE_IT = "and this install doesn't change that"
+
+
+@pytest.mark.parametrize("before", [setup_ran, store_from_before, damaged_index])
+def test_setup_that_turns_old_sessions_off_says_that_the_update_did(before):
+    before()
+    said = said_by_setup()
+    assert switch() == (False, config.FILE)
+    assert (f"{setup.TURNED_OFF}, since no read of them had begun: memory doesn't read "
+            f"sessions from before {clock.show(moment())}. New ones are read. To read the old "
+            f"ones too: {old_sessions.ENABLE_LINE}") in said
+    assert DOESNT_CHANGE_IT not in said
+    again = said_by_setup()
+    assert DOESNT_CHANGE_IT in again and setup.TURNED_OFF not in again
+
+
+def test_setup_after_a_child_turned_old_sessions_off_says_it_changes_nothing():
+    setup_ran()
+    by_child()
+    assert switch() == (False, config.FILE)
+    said = said_by_setup()
+    assert DOESNT_CHANGE_IT in said and old_sessions.ENABLE_LINE in said
+    assert setup.TURNED_OFF not in said
+
+
+def test_setup_doesnt_say_it_turned_off_what_the_person_did():
+    setup_ran()
+    config.set_value("memory", old_sessions.KEY, value=False, by="test")
+    said = said_by_setup()
+    assert DOESNT_CHANGE_IT in said and setup.TURNED_OFF not in said
+
+
+def test_setup_that_turns_old_sessions_off_and_then_fails_says_both(monkeypatch):
+    def refused(*args):
+        raise OSError("no room for the moment")
+
+    setup_ran()
+    monkeypatch.setattr(state, "write_moment", refused)
+    out = io.StringIO()
+    assert setup.setup(out=out) == 1
+    assert switch() == (False, config.FILE) and moment() is None
+    assert "no room for the moment" in out.getvalue()
+    assert setup.TURNED_OFF in out.getvalue() and old_sessions.ENABLE_LINE in out.getvalue()
+
+
+def test_setup_that_turns_old_sessions_off_beside_an_import_says_so():
+    setup_ran()
+    config.set_value("memory", importer.FROM_KEY, "/exports/a", by="test")
+    said = said_by_setup()
+    assert switch() == (False, config.FILE)
+    assert (f"{setup.TURNED_OFF}, so sessions from before {clock.show(moment())} are left "
+            f"out then. To read the old ones too: {old_sessions.ENABLE_LINE}") in said
+    assert "Old sessions are off too" in said_by_setup()
+
+
 def test_the_moment_is_never_moved(monkeypatch):
     first = by_setup()
     monkeypatch.setattr(old_sessions, "time", SimpleNamespace(time=lambda: first + 1000))
