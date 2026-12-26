@@ -2424,7 +2424,8 @@ def test_an_interrupted_run_records_it_and_raises_it_on(monkeypatch):
 # -- a lower priority --------------------------------------------------------------------------
 
 #: Starts a thread, takes a priority of its own when given one, lowers itself, starts a
-#: child, says what the call returned and the child's pid, and waits for stdin to close.
+#: child, says what the call returned, its own pid and the child's, and waits for stdin to
+#: close. Its own pid, since a Windows venv's `python.exe` starts the interpreter as a child.
 LOWERED = """\
 import os, subprocess, sys, threading
 from moxi import proc
@@ -2435,7 +2436,7 @@ if sys.argv[1] == "lowest" and os.name != "nt":
     os.setpriority(os.PRIO_PROCESS, 0, 19)
 lowered = proc.lower_priority()
 child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"])
-print(lowered, child.pid, flush=True)
+print(lowered, os.getpid(), child.pid, flush=True)
 sys.stdin.read()
 child.wait()
 done.set()
@@ -2455,11 +2456,11 @@ def _lowered(first: str) -> tuple[str, list, list]:
     child = subprocess.Popen([sys.executable, "-c", LOWERED, first], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, text=True, **flags)
     try:
-        lowered, grandchild = child.stdout.readline().split()
-        own = [psutil.Process(child.pid).nice()]
+        lowered, pid, grandchild = child.stdout.readline().split()
+        own = [psutil.Process(int(pid)).nice()]
         if sys.platform == "linux":
             own = [os.getpriority(os.PRIO_PROCESS, int(name))
-                   for name in os.listdir(f"/proc/{child.pid}/task")]
+                   for name in os.listdir(f"/proc/{pid}/task")]
             assert len(own) == 2
         return lowered, own, [psutil.Process(int(grandchild)).nice()]
     finally:
