@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import psutil
 import pytest
 from test_page import get, write_presets
 
@@ -129,6 +130,8 @@ def test_agent_names_falls_back_to_launcher_running_launches_when_comms_down(
     finally:
         conn.close()
     monkeypatch.setattr(agent_names.live, "alive", lambda row: row.pid in (1111, 2222))
+    # The system's pids list both made-up processes, so each is asked about.
+    monkeypatch.setattr(psutil, "pids", lambda: [1111, 2222])
 
     status, said, _ = get("/api/agent-names")
     assert status == 200
