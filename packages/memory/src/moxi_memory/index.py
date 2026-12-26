@@ -53,6 +53,7 @@ the query, with no extra token characters. Changing it means a rebuild.
 from __future__ import annotations
 
 import errno
+import math
 import os
 import re
 import time
@@ -460,16 +461,23 @@ class Reader:
 
 
 def open_read(env: Mapping[str, str] | None = None, *,
-              lock_wait: float = READ_LOCK_WAIT, read_only: bool = False) -> Reader:
+              lock_wait: float = READ_LOCK_WAIT, read_only: bool = False,
+              deadline: float | None = None) -> Reader:
     """Open the current generation to read. Use it as a context manager, or `close` it.
 
     The connection refuses writes either way. With `read_only` it is opened with SQLite's
     `mode=ro` as well, so its close never checkpoints a pending write-ahead log into the
     file or removes the log, and the generation's files are left byte for byte as found.
 
+    Each wait, for the generation's lock and for SQLite's busy handler, lasts `lock_wait`
+    seconds. With `deadline`, a `time.monotonic()` value, the waits share it instead:
+    each lasts what is left of it, worked out anew before the wait (the lock, the second
+    try's lock, and SQLite at the open), and the connection's busy handler is left set
+    to what was left when the open ended.
+
     Raises `IndexMissing` when there is no pointer, or when the generation it names is
     gone at the second reading too, and `IndexUnreadable` when the file can't be read as
-    an index or its lock stayed held past `lock_wait` seconds.
+    an index or its lock stayed held past the wait.
     """
     import sqlite3
 
@@ -477,19 +485,24 @@ def open_read(env: Mapping[str, str] | None = None, *,
 
     from . import settings
 
+    def wait_s() -> float:
+        if deadline is None:
+            return lock_wait
+        return max(0.0, deadline - time.monotonic())
+
     seen = None
     for _ in range(2):
         n = current(env)
         if n is None:
             raise IndexMissing(f"no index in {index_dir(env)}")
         seen = n
-        held = _hold(n, env, lock_wait)
+        held = _hold(n, env, wait_s())
         if held is None:
             continue
         path = db_path(n, env)
         try:
-            conn = (store.connect_read_only(path, timeout_s=lock_wait) if read_only
-                    else store.connect(path, create=False, timeout_s=lock_wait))
+            conn = (store.connect_read_only(path, timeout_s=wait_s()) if read_only
+                    else store.connect(path, create=False, timeout_s=wait_s()))
         except store.StoreError:
             _let_go(held)
             continue
@@ -497,6 +510,8 @@ def open_read(env: Mapping[str, str] | None = None, *,
             _let_go(held)
             raise IndexUnreadable(f"{path}: {exc}") from None
         try:
+            if deadline is not None:
+                set_busy_wait(conn, wait_s())
             conn.execute("PRAGMA query_only = 1")
             version = int(conn.execute("PRAGMA user_version").fetchone()[0])
             if version > len(SCHEMA):
@@ -515,6 +530,12 @@ def open_read(env: Mapping[str, str] | None = None, *,
             raise
         return Reader(conn, n, path, held, env)
     raise IndexMissing(f"generation {seen} named by {pointer_path(env)} is gone")
+
+
+def set_busy_wait(conn: sqlite3.Connection, wait_s: float) -> None:
+    """Have SQLite's busy handler on `conn` wait `wait_s` seconds, rounded up to the
+    next millisecond, so a busy error comes no earlier than the wait's end."""
+    conn.execute(f"PRAGMA busy_timeout = {math.ceil(max(0.0, wait_s) * 1000)}")
 
 
 @contextmanager
@@ -831,4 +852,5 @@ __all__ = ["INDEX_DIR", "POINTER", "WRITER_LOCK", "REBUILD_LOCK", "TOKENIZER", "
            "has_held_in",
            "rows_without_writer",
            "REDACT_VERSION_KEY", "open_read",
+           "set_busy_wait",
            "rebuild_running", "writer"]

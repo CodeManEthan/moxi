@@ -1577,8 +1577,10 @@ index.
 `moxi_memory.typed.find_typed(text, *, timeout_s)` searches it, for the Sessions page; memory
 declares it as the entry point `memory` of the group `moxi.sessions.typed`. It cuts
 `text` at its blanks into words and finds the sessions with a typed prompt holding every
-word, in any order, anywhere in a word, upper and lower case alike: `%` and `_` stand for
-themselves, and a word with characters outside ASCII is compared case-folded in Python.
+word, in any order, anywhere in a word, upper and lower case alike: `%`, `_` and a NUL
+stand for themselves, and a word with characters outside ASCII is compared case-folded in
+Python. A text of any length is searched; past its first 32 ASCII words, the rest are
+compared in Python, case folded as SQLite folds ASCII.
 It reads `typed` alone, never the rows table, opens the index read-only and takes no
 writer lock: at most 100 ms on 10,000 typed prompts and 500 ms on 100,000.
 
@@ -1586,12 +1588,13 @@ writer lock: at most 100 ms on 10,000 typed prompts and 500 ms on 100,000.
   newest matching prompt; `{}` means no match. An empty `text`, or one of blanks only,
   gives `{}` and so says only that the search is ready.
 - None means memory can't answer now: there is no index, its first full read hasn't
-  finished, its schema has no `typed` table, or it can't be read. While a rebuild runs,
-  the index from before it answers.
+  finished, its schema has no `typed` table, or it or a file of it can't be read or
+  opened. While a rebuild runs, the index from before it answers.
 - `TimeoutError` means `timeout_s` ran out, while the index was opened or waited for,
   while its query ran (the query is interrupted) or while the words were compared in
   Python; it is never None, so a caller that keeps what it knows on `TimeoutError` and
-  drops it on None never mixes the two.
+  drops it on None never mixes the two. Every wait, for the index's lock, for SQLite's
+  and for a second try, lasts only what is left of `timeout_s`.
 
 Left out at the read, whatever writer the harness marked: a prompt that opens with the
 launcher's first line of a brief or a handoff (`Brief from launcher, launched by `,

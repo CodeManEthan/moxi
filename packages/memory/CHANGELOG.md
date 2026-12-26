@@ -15,10 +15,14 @@
   group `moxi.sessions.typed`, finds the sessions whose typed prompts hold every word of
   `text`, each with its newest matching prompt's time and text, within 100 ms on 10,000
   typed prompts. `{}` is no match (or an empty `text`), None says memory can't answer
-  now (no index, its first full read unfinished, a schema without `typed`), and
-  `TimeoutError` says `timeout_s` ran out. It leaves out a launcher's brief or handoff, a
-  slash command's wrapper, output wrappers, and on Pi a message that opens with an
-  attached file's or a skill's body. Nothing calls it yet.
+  now (no index, its first full read unfinished, a schema without `typed`, a file of it
+  that can't be opened), and `TimeoutError` says `timeout_s` ran out: every wait, for the
+  index's lock and SQLite's, lasts only what is left of it. A search of any length, a NUL
+  in it or in a prompt included, is answered. It leaves out a launcher's brief or
+  handoff, a slash command's wrapper, output wrappers, and on Pi a message that opens
+  with an attached file's or a skill's body. Nothing calls it yet.
+- `index.open_read` takes `deadline`, a `time.monotonic()` value: each of its waits, for
+  the generation's lock and for SQLite, then lasts what is left of it.
 - `moxi memory import` writes a row whose key it has already written as an upsert, as
   ingest does, so the full-text index and `typed` keep only the last line's text.
 - `moxi memory export` reads a relative local remote address, one with a leading dot or a

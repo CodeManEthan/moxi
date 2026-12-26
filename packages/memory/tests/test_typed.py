@@ -5,7 +5,10 @@ time runs out (`TimeoutError`)."""
 
 import json
 import random
+import sqlite3
+import threading
 import time
+from contextlib import contextmanager
 
 import pytest
 from moxi import files, store
@@ -355,6 +358,59 @@ def test_the_answer_is_each_sessions_newest_matching_prompt():
         ("codex", "s1"): Typed(7.0, "plan the release")}
 
 
+#: Distinct words, none inside another, for searches longer than the statement's share
+#: and than SQLite's limit on an expression's depth (1,000).
+MANY_WORDS = [f"q{n:04d}z" for n in range(1100)]
+
+
+@pytest.mark.parametrize("count", [typed.SQL_MAX_WORDS, typed.SQL_MAX_WORDS + 1, 1100])
+def test_a_search_of_any_length_checks_every_word(count):
+    make_index(lambda conn: add(conn, "k1", " ".join(MANY_WORDS)))
+    words = MANY_WORDS[:count]
+    assert set(find(" ".join(words))) == {("claude", "s1")}
+    # Past the statement's share, a word is still compared in either case.
+    assert set(find(" ".join(words[:-1] + [words[-1].upper()]))) == {("claude", "s1")}
+    # A word the prompt lacks, last of all, past the statement's share when there is one.
+    assert find(" ".join(words + ["absent"])) == {}
+    assert find(" ".join(words[:-1] + ["absent"])) == {}
+
+
+def test_the_statements_share_of_words_stays_under_the_connections_limits():
+    conn = sqlite3.connect(":memory:")
+    try:
+        assert typed.sql_words(conn) == typed.SQL_MAX_WORDS
+        conn.setlimit(sqlite3.SQLITE_LIMIT_EXPR_DEPTH, 20)
+        assert typed.sql_words(conn) == 20 - typed.DEPTH_SPARE
+        conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 3)
+        assert typed.sql_words(conn) == 3
+        sql, params, *_ = typed.query(MANY_WORDS, at_most=typed.sql_words(conn))
+        conn.execute("CREATE TABLE typed (id INTEGER PRIMARY KEY, harness, session_id, "
+                     "time, text)")
+        assert len(params) == 3
+        assert conn.execute(sql, params).fetchall() == []
+    finally:
+        conn.close()
+
+
+def test_a_nul_in_a_prompt_or_in_the_search_is_text_like_any_other(tmp_path):
+    row = {"tier": 1, "harness": "pi", "kind": "user", "writer": "person", "time": 5.0}
+    write_export(tmp_path / "out", [
+        {**row, "key": "pi|s-nul|1", "session_id": "s-nul", "text": "prefix\0after-nul"},
+        {**row, "key": "pi|s-plain|1", "session_id": "s-plain", "text": "prefix only"}])
+    done = importer.import_export(tmp_path / "out")
+    assert done.ok, done.lines
+    with index.open_read() as reader:
+        assert "prefix\0after-nul" in typed_texts(reader.conn)
+    nul = ("pi", "s-nul")
+    assert find("after-nul") == {nul: Typed(5.0, "prefix\0after-nul")}
+    assert set(find("AFTER-NUL prefix")) == {nul}
+    assert set(find("x\0a")) == {nul}
+    assert set(find("prefix\0after")) == {nul}
+    assert find("prefix\0absent") == {}
+    assert find("after-nul absent") == {}
+    assert set(find("prefix")) == {nul, ("pi", "s-plain")}
+
+
 LEFT_OUT = [
     ("claude", "Brief from launcher, launched by someone: deploy the widget"),
     ("claude", "Handoff from launcher, launched by someone: deploy the widget"),
@@ -424,7 +480,7 @@ def test_the_entry_point_loads_and_is_the_function():
                                    ["école", "widget"]])
 def test_the_reads_plan_touches_typed_and_never_rows(words):
     make_index(many)
-    sql, params, _ = typed.query(words)
+    sql, params, *_ = typed.query(words)
     with index.open_read() as reader:
         plan = [row[-1] for row in reader.conn.execute(f"EXPLAIN QUERY PLAN {sql}", params)]
     assert any("typed" in step for step in plan), plan
@@ -442,7 +498,8 @@ LONG = ("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n "
 def test_a_query_that_runs_long_raises_timeout_soon_after_its_time(monkeypatch):
     make_index(lambda conn: add(conn, "k1", "the widget"))
     real = typed.query
-    monkeypatch.setattr(typed, "query", lambda words: (LONG, [], []))
+    monkeypatch.setattr(typed, "query",
+                        lambda words, **kw: (LONG, [], typed.Words(), typed.Words()))
     started = time.monotonic()
     with pytest.raises(TimeoutError):
         find_typed("widget", timeout_s=0.3)
@@ -477,7 +534,8 @@ def test_time_used_up_while_the_index_opens_raises_timeout(monkeypatch, then):
         return real(*args, **kw)
 
     monkeypatch.setattr(index, "open_read", slow_open)
-    monkeypatch.setattr(typed, "query", lambda words: queried.append(words) or ("", [], []))
+    monkeypatch.setattr(typed, "query", lambda words, **kw: queried.append(words) or (
+        "", [], typed.Words(), typed.Words()))
     started = time.monotonic()
     with pytest.raises(TimeoutError):
         find_typed("widget", timeout_s=0.2)
@@ -499,16 +557,139 @@ def test_time_used_up_waiting_for_the_generations_lock_raises_timeout():
     assert find("widget") == {("claude", "s1"): Typed(1.0, "the widget")}
 
 
+@contextmanager
+def sqlite_locked(path):
+    """The generation's file locked by another connection of SQLite's, so a reader's
+    statement waits in SQLite's busy handler."""
+    conn = sqlite3.connect(path, isolation_level=None)
+    try:
+        conn.execute("PRAGMA locking_mode = EXCLUSIVE")
+        conn.execute("BEGIN EXCLUSIVE")
+        yield
+    finally:
+        conn.close()
+
+
+@contextmanager
+def let_go_after(lock, seconds):
+    """`lock` held by another thread for `seconds` from the block's start."""
+    taken = threading.Event()
+
+    def hold():
+        with lock:
+            taken.set()
+            time.sleep(seconds)
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    try:
+        assert taken.wait(WAIT_S)
+        yield
+    finally:
+        thread.join()
+
+
+def test_the_lock_and_sqlites_wait_at_the_open_share_one_deadline():
+    make_index(lambda conn: add(conn, "k1", "the widget"))
+    n = index.current()
+    with sqlite_locked(index.db_path(n)):
+        with let_go_after(files.lock(index.lock_path(n), timeout_s=0), 0.7):
+            started = time.monotonic()
+            with pytest.raises(TimeoutError):
+                find_typed("widget", timeout_s=1.0)
+            took = time.monotonic() - started
+    assert 1.0 <= took < 1.4, took
+    assert find("widget") == {("claude", "s1"): Typed(1.0, "the widget")}
+
+
+def test_the_second_tries_lock_waits_only_for_what_is_left(monkeypatch):
+    make_index(lambda conn: add(conn, "k1", "the widget"))
+    real = index._hold
+    waits = []
+
+    def gone_at_first(n, env, wait):
+        waits.append(wait)
+        if len(waits) == 1:
+            time.sleep(0.3)
+            return None
+        return real(n, env, wait)
+
+    monkeypatch.setattr(index, "_hold", gone_at_first)
+    assert find_typed("widget", timeout_s=1.0) == {("claude", "s1"): Typed(1.0, "the widget")}
+    assert len(waits) == 2
+    assert waits[0] <= 1.0
+    assert waits[1] <= 0.7, waits
+
+
+def test_sqlites_wait_before_the_query_is_what_is_left(monkeypatch):
+    make_index(lambda conn: add(conn, "k1", "the widget"))
+    real = index.meta_get
+
+    def slow_meta_get(conn, key, default=None):
+        time.sleep(0.6)
+        return real(conn, key, default)
+
+    # The statement answers with the busy handler's wait it runs under, in milliseconds.
+    waits = ("SELECT 'claude', 's1', 1.0, CAST((SELECT * FROM pragma_busy_timeout) AS TEXT)")
+    monkeypatch.setattr(index, "meta_get", slow_meta_get)
+    monkeypatch.setattr(typed, "query",
+                        lambda words, **kw: (waits, [], typed.Words(), typed.Words()))
+    found = find_typed("widget", timeout_s=1.0)
+    assert int(found["claude", "s1"].text) <= 401, found
+
+
+def refuse(path, *, late=False):
+    if late:
+        time.sleep(0.4)
+    raise PermissionError(13, "Permission denied", str(path))
+
+
+def refuse_to_open(monkeypatch, where, *, late=False):
+    """Have the open of the generation's lock file, or of its database, fail as a file
+    that can't be read does, at once or once `late` has used up the time."""
+    if where == "lock":
+        @contextmanager
+        def refused_lock(path, *, timeout_s=None):
+            refuse(path, late=late)
+            yield
+
+        monkeypatch.setattr(files, "shared_lock", refused_lock)
+    else:
+        monkeypatch.setattr(store, "connect_read_only",
+                            lambda path, **kw: refuse(path, late=late))
+
+
+@pytest.mark.parametrize("where", ["lock", "file"])
+def test_a_file_of_the_index_that_cant_be_opened_gives_none_while_time_is_left(
+        monkeypatch, where):
+    make_index(lambda conn: add(conn, "k1", "the widget"))
+    refuse_to_open(monkeypatch, where)
+    assert find("widget") is None
+    monkeypatch.undo()
+    assert find("widget") == {("claude", "s1"): Typed(1.0, "the widget")}
+
+
+@pytest.mark.parametrize("where", ["lock", "file"])
+def test_a_file_of_the_index_that_cant_be_opened_once_time_is_up_raises_timeout(
+        monkeypatch, where):
+    make_index(lambda conn: add(conn, "k1", "the widget"))
+    refuse_to_open(monkeypatch, where, late=True)
+    with pytest.raises(TimeoutError):
+        find_typed("widget", timeout_s=0.2)
+    monkeypatch.undo()
+    assert find("widget") == {("claude", "s1"): Typed(1.0, "the widget")}
+
+
 def test_time_running_out_in_the_python_comparison_raises_timeout(monkeypatch):
     make_index(lambda conn: [add(conn, f"k{n}", f"école number {n}", session=f"s{n}",
                                  at=float(n)) for n in range(200)])
     real = typed.holds
     looked = []
 
-    def slow_holds(body, folded):
+    def slow_holds(body, words):
         looked.append(body)
         time.sleep(0.02)
-        return real(body, folded)
+        return real(body, words)
 
     monkeypatch.setattr(typed, "holds", slow_holds)
     started = time.monotonic()
