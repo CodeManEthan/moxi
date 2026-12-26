@@ -205,6 +205,9 @@ class Round:
     #: lander and the launcher still take it, as `{"stage", "command"}`: the mark that
     #: parks the build too.
     parked_running: tuple[Mapping, ...] = ()
+    #: Whether its project is parked, also while the round has no stage for that to
+    #: cover; not in its data.
+    is_project_parked: bool = False
     #: What its opening said is broken now, `{"broken", "proof"}`, for a round opened
     #: past the small fixes' list; None for any other.
     broken: Mapping | None = None
@@ -339,6 +342,7 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                     on_hold=on_hold,
                     parked_release_pending=_parked_release_pending(summary, own_log, level_rows),
                     parked_running=_parked_running(summary, on_hold, level_rows),
+                    is_project_parked=not ended and parked.is_project_parked(own_log),
                     levels=level_rows,
                     kinds_ruled=() if ended else _kinds_ruled(summary),
                     broken=next((dict(item.body)
