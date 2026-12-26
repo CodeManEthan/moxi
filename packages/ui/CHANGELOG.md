@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Pinning accepts long names and shortens their stored labels. The shell refuses invalid
+  UTF-8 pin text, the control keeps newer updates over delayed act replies, and uncertain
+  replies ask you to check the pin before retrying.
+- A person can pin a thing from any page. The shell keeps the pins in `pins/pins.json` in
+  its state directory, a declared store, reads them at `GET /m/ui/api/pins` and changes
+  them with `POST /m/ui/api/pin` (`add`, `remove`, `move`), and sends them as the topic
+  `ui.pins`; the phone reads them and changes none. A block may announce a kind of pin
+  with `pin_kind`. `/m/ui/client.js` gains `pins`, `pin` and `unpin`, and defines
+  `<moxi-ui-pin>`, the control a page puts in its rows. No shipped module announces a
+  kind and no shipped page places the control, so every page looks as it did.
 - On Home's desk layout the column narrows to the room beside a main piece's side panel, so
   the panel covers none of it, and on the phone a `log` section's component is a row.
 - Home reads up to 12 figures from a row's report, up from 6, so a tools section's job
