@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `moxi memory list` lists your own past sessions, newest first: every session run under
+  your comms name, from any project and harness, without the one you are in. `--agent NAME`
+  lists another agent's, `--project LABEL` a project's with the agent that ran each,
+  `--limit N` changes the 20 shown, and `--json` prints one object. Where comms gives no
+  name it lists the folder's project and says so. It reads the session table alone, never
+  a transcript or the index, so it answers within a second on a history of 200,000
+  sessions, or in up to about a second and a half when comms doesn't answer in time. A
+  launch through turns lets it run without an approval prompt, and the `chat-recall` child
+  may run it.
 - memory indexes GitHub Copilot CLI sessions (`copilot`, last in `harnesses` and its
   default), through a sessions that offers interface 21. A session's file is read whole at
   each change, once per agent: with `index.include_subagents` on, each helper, a helper's
