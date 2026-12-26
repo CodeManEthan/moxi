@@ -188,6 +188,36 @@ TYPES = _types(
     EventType("fix.grouped", ("round", "packages", "branch", "names"),
               required=("round", "packages", "branch", "names")),
     EventType("fix.off", ("name", "reason"), required=("name", "reason")),
+    # The put-off list, in a project's log (`later.py`): an item put on it, with its
+    # `id`, what is put off (`text`), what it waits for (`until`), the `round` it came
+    # from, its `owner` if one was named, the `machine` it was written on and the
+    # pointer to where the user asked for the work (`record`).
+    EventType("later.added", ("id", "text", "until", "round", "owner", "machine", "record"),
+              required=("id", "text", "until", "machine")),
+    # A wait of an item can't be read (`read` false), or can again (`read` true), with
+    # the `reason`.
+    EventType("later.unread", ("id", "wait", "read", "reason"),
+              required=("id", "wait", "read")),
+    # An item became due: `why` (`come`, `never` or `unread`) and the `reason` in words.
+    EventType("later.due", ("id", "why", "reason"), required=("id", "why")),
+    # A machine that did not write an item took it over to send its message, and when
+    # it first saw the item due (`seen_at`).
+    EventType("later.taken", ("id", "machine", "seen_at"), required=("id", "machine")),
+    # A message about to go: comms' `key`, the recipient `to`, the `items` in it, each
+    # `{id, told}`, the `text`, whether it says it may be a repeat (`again`), and the
+    # `machine` that sends it.
+    EventType("later.telling", ("key", "to", "items", "text", "again", "machine"),
+              required=("key", "to", "items", "text", "machine")),
+    # How the send of `key` ended, in comms' words (`outcome`), whether its items go to
+    # the next name (`passes`), and what comms said with it (`detail`).
+    EventType("later.told", ("key", "outcome", "passes", "detail"),
+              required=("key", "outcome")),
+    # An item waits again, for `until`, and belongs from now on to `machine`.
+    EventType("later.waits", ("id", "until", "machine"),
+              required=("id", "until", "machine")),
+    # An item ended: `how` (`done`, `removed` or `started`), the pointer that shows it
+    # (`record`) and the `reason`.
+    EventType("later.ended", ("id", "how", "record", "reason"), required=("id", "how")),
     # A ruling: its id and sentence, the pointer to where the operator said it, a reason,
     # the repos and paths or the stages it applies to, its kind (of substance, or an act
     # on the process) and the item it rules, the key of the option an answer chose, and
