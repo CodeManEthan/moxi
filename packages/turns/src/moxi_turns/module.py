@@ -29,6 +29,8 @@ read-only.
 #: Interface 16 adds the start count: `start_parts`, which asks the packages' start
 #: previews (`PreviewRequest`, `StartPart`, `StartParts`), `start_cost`, which counts them
 #: (`StartCost`, `StartCostRow`), and `rounded_tokens`.
+#: Interface 17 adds `StartCost.own_files`, the instruction files of the person's own a
+#: tool reads at each start (`OwnFiles`, an `OwnFile` each), outside the count's total.
 INTERFACES = frozenset({
     2,
     3,
@@ -45,6 +47,7 @@ INTERFACES = frozenset({
     14,
     15,
     16,
+    17,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"

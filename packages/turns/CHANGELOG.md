@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The start count skips invalid Windows instruction paths. Claude Code's count strips
+  comments in a single pass, handles inline backticks, and recognizes the same user
+  instruction directory when the home and project paths differ in case.
+- The start count says what the tool reads of the person's own at each start:
+  `StartCost.own_files`, an `OwnFiles` of `OwnFile`s, lists the instruction files
+  (`CLAUDE.md`, `AGENTS.md` and the like) Claude Code, Codex or OpenCode reads for the
+  launch's folder, each with its path, scope, characters and rounded tokens, and what is
+  not known as reasons and gaps. It stands outside the rows, the total, the room and
+  `at_least`; `as_dict()` gives it under `own_files`. The search reads files alone and
+  holds no text. This is interface 17.
 - The start count: `start_parts(PreviewRequest(...))` asks each package's preview in the
   new group `moxi.turns.start_previews` what it would give an agent at its start
   (`StartPart`s of text, tools and skills), and `start_cost(parts, off=(), reached=True)`
