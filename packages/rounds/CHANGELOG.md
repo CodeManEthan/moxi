@@ -11,6 +11,9 @@
   mark that parks its build too (`parked, but its build still runs: B1 (moxi rounds mark
   ROUND B1 --park --reason TEXT)`), and its JSON row has `parked_running`. The JSON field
   `on_hold` of `list`, `show`, `next` and the page's feed keeps its name.
+- While a carry's check runs, the lander builds a waiting survivors group outside a hunt
+  on the newest batch's place, as a stack, instead of building nothing until the check
+  ends; a batch so built belongs to the tree of the batch it stands on.
 - A lane no longer refuses every check of a project after its first one there was cut off
   while git made the lane's repository. The repository is now made beside its name and
   renamed once it is whole, and one left half made earlier is made anew at the next check.
