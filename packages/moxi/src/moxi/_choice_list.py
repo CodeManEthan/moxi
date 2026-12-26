@@ -328,7 +328,8 @@ def _end(request: Mapping) -> str:
     what isn't among `before`, the lines the install found; every line of a module it
     installed is new, since those may be read once the package is in. `installed` are
     those modules, `failed` those it couldn't set up: each with `words` or None, the `command`
-    to run again, and `skills`, the same one placing the module's skills."""
+    to run again, `skills`, the same one placing the module's skills, and `put_right`, what
+    has to be done to either first, up to the word `run`, or an empty text."""
     from . import catalogue, choices
 
     module, installed = request["module"], request.get("installed") or []
@@ -337,9 +338,15 @@ def _end(request: Mapping) -> str:
     notes = _notes()
     lines, problems = choices.read()
     # A failed module's settings may not all be written, and its commands give them again.
-    skills = {row["module"]: row.get("skills") for row in request.get("failed") or ()}
-    lines = [replace(line, change=skills.get(line.module) or line.change)
-             if line.change == f"moxi install {line.module} --skills" else line
+    failed = {row["module"]: row for row in request.get("failed") or ()}
+
+    def label(row: Mapping, otherwise: str | None) -> str | None:
+        return f"{row['put_right']}run" if row.get("put_right") else otherwise
+
+    lines = [replace(line, change=failed[line.module].get("skills") or line.change,
+                     label=label(failed[line.module], line.label))
+             if line.module in failed
+             and line.change == f"moxi install {line.module} --skills" else line
              for line in lines]
     set_off = notes.get("set_off") or {}
     new = [line for line in lines if _same(line) not in before
@@ -348,8 +355,8 @@ def _end(request: Mapping) -> str:
     told = notes.get("failed") or {}
     needs = [Choice(row["module"], OFF,
                     f"{row.get('words') or ', '.join(told.get(row['module'], ())) or _UNSAID}"
-                    f"; see above", row["command"], label="run again")
-             for row in request.get("failed") or ()]
+                    f"; see above", row["command"], label=label(row, "run again"))
+             for row in failed.values()]
     own = notes.get("own") or {}
     if whole:
         try:

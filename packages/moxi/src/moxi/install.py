@@ -1348,12 +1348,18 @@ class Installer:
                      for value in pending if value.state == LEFT
                      and self._is_timer_switch(value)
                      and (value.module == self.module or value.module in self.queued)]
-        # A command names a refused value without giving it, so it isn't taken as it is.
+        return (f"Not set: {self._labels(pending, only)}. {opening}, "
+                f"{self._put_right(pending, only)}run: {', then: '.join(commands)}")
+
+    def _put_right(self, pending: list[Given], named: str | None = None) -> str:
+        """What stands before `run` where a command gives `pending` again: a refused value
+        is named in it without its value, so the command isn't taken as it is. Empty when
+        none of them was refused."""
         refused = [value for value in pending if value.state == VALUE_REFUSED]
-        fix = (f"put {self._labels(refused, only)} right in this command, as KEY=VALUE, or "
-               f"take {'it' if len(refused) == 1 else 'them'} out, then " if refused else "")
-        return (f"Not set: {self._labels(pending, only)}. {opening}, {fix}run: "
-                f"{', then: '.join(commands)}")
+        if not refused:
+            return ""
+        return (f"put {self._labels(refused, named)} right in this command, as KEY=VALUE, or "
+                f"take {'it' if len(refused) == 1 else 'them'} out, then ")
 
     def _labels(self, values: list[Given], named: str | None = None) -> str:
         """`values` by name, each once, with the module of one that isn't of `named` (by
@@ -1483,7 +1489,8 @@ class Installer:
         skills += [] if "--skills" in skills else ["--skills"]
         failed = [{"module": name, "words": self.why.get(name),
                    "command": self._command(name, others=self._others(name)),
-                   "skills": self._command(name, skills, others=self._others(name))}
+                   "skills": self._command(name, skills, others=self._others(name)),
+                   "put_right": self._put_right(self._pending(name), name)}
                   for name in dict.fromkeys(self.setup_failed)]
         try:
             print(choice_list(self.env.python, {
@@ -1491,8 +1498,9 @@ class Installer:
                 "before": self.before, "whole": self.whole, "failed": failed})["text"])
         except (InstallError, KeyError) as exc:
             for row in failed:
-                print(f"setup failed for {row['module']}; see above. Run again: "
-                      f"{row['command']}", file=sys.stderr)
+                again = f"{row['put_right']}run" if row["put_right"] else "run again"
+                print(f"setup failed for {row['module']}; see above. "
+                      f"{again[0].upper()}{again[1:]}: {row['command']}", file=sys.stderr)
             print(f"The list of what is on and off can't be read ({exc}). To see it: "
                   f"moxi modules --choices", file=sys.stderr)
         self._say_unset()

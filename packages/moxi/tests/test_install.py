@@ -1374,7 +1374,26 @@ def test_a_failed_modules_commands_keep_the_value_not_written(fake, capsys):
     failed = fake.asked_for[-1]["failed"]
     assert failed == [{"module": "comms", "words": None,
                        "command": "moxi install comms --set e=2",
-                       "skills": "moxi install comms --skills --set e=2"}]
+                       "skills": "moxi install comms --skills --set e=2",
+                       "put_right": ""}]
+
+
+def test_a_failed_modules_rows_say_what_to_put_right_first(fake, capsys):
+    fake.site.write("moxi_comms/skills/moxi-comms/SKILL.md", "---\nname: moxi-comms\n---\n")
+    fake.site.module("comms", requires=("moxi-turns",), SKILLS="'skills'")
+    fake.refused.add("a.bad")
+    code, out, _ = moxi_install(capsys, "comms", "--set", "a.bad=1")
+    assert code == 1
+    first = ("            put a.bad right in this command, as KEY=VALUE, or take it out, "
+             "then\n            run: moxi install comms ")
+    assert (f"Needs a look\n  comms     its setup didn't finish; see above\n"
+            f"{first}--set a.bad\n") in out
+    assert f"  comms     Its skills for your agents\n{first}--skills --set a.bad\n" in out
+    fake.no_list = True
+    _, _, err = moxi_install(capsys, "comms", "--set", "a.bad=1", "--set", "b.bad=1")
+    assert ("setup failed for comms; see above. Put a.bad right in this command, as "
+            "KEY=VALUE, or take it out, then run: moxi install comms --set a.bad "
+            "--set b.bad=1\n") in err
 
 
 def test_the_list_is_read_in_a_fresh_process(monkeypatch, tmp_path):
