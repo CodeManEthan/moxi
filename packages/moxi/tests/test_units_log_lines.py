@@ -17,7 +17,7 @@ import pytest
 from moxi import units
 from moxi.units import _backend, _logs
 from moxi.units._backend import UnitRef
-from moxi.units._fence import Fence
+from moxi.units._fence import JOURNAL_MAX, Fence
 from moxi.units._launchd import LaunchdBackend
 from moxi.units._logs import LOG_BYTES_MAX, file_lines, journal_lines
 from moxi.units._schtasks import SchtasksBackend
@@ -36,10 +36,13 @@ def _never(cmd, *, env=None, timeout=None):
     raise AssertionError(f"no supervisor call: {cmd}")
 
 
-def _entry(message, *, at=1_798_302_059_266_164, cut=None) -> str:
+def _entry(message, *, at=1_798_302_059_266_164, cut=None, stream=None) -> str:
     entry = {"__CURSOR": "s=1", "__REALTIME_TIMESTAMP": str(at), "MESSAGE": message}
     if cut:
         entry["_LINE_BREAK"] = cut
+    if stream is not None:
+        entry["_STREAM_ID"] = stream
+        entry["_TRANSPORT"] = "stdout"
     return json.dumps(entry)
 
 
@@ -62,16 +65,17 @@ class Journal:
         return _ran(cmd, self.out, self.code, self.err)
 
 
-def test_a_journal_read_gives_each_entry_with_its_time_and_asks_for_one_more():
+def test_a_journal_read_gives_each_entry_with_its_time_and_bounds_its_lookback():
     journal = Journal("\n".join([_entry("one", at=1_000_000), _entry("two", at=2_500_000)]))
     unit = UnitRef("svc", "gate", "daemon", ("moxi-svc-gate.service",))
     lines, problem = SystemdBackend().log_lines(unit, 5, Fence("systemd", journal))
     assert problem is None
     assert [(line.text, line.at, line.too_long) for line in lines] == [
         ("one", 1.0, False), ("two", 2.5, False)]
-    assert journal.calls == [["journalctl", "--user", "-u", "moxi-svc-gate.service", "-n", "6",
-                              "-q", "--no-pager", "-o", "json",
-                              "--output-fields=MESSAGE,_LINE_BREAK"]]
+    assert journal.calls == [[
+        "journalctl", "--user", "-u", "moxi-svc-gate.service", "-n", str(JOURNAL_MAX),
+        "-q", "--no-pager", "-o", "json",
+        "--output-fields=MESSAGE,_LINE_BREAK,_STREAM_ID,_TRANSPORT"]]
 
 
 def test_a_timers_journal_is_its_services_and_a_daemons_its_service():
@@ -102,10 +106,10 @@ def test_an_entry_cut_at_line_max_is_too_long_and_what_goes_on_from_it_is_left_o
     # rest, which begins in the middle of the key, then the next line.
     out = "\n".join([
         _entry("before"),
-        _entry("x" * 10 + KEY[:12], cut="line-max"),
-        _entry(KEY[12:] + " rest", cut="line-max"),
-        _entry("still the same line"),
-        _entry("after", cut="eof"),
+        _entry("x" * 10 + KEY[:12], cut="line-max", stream="a"),
+        _entry(KEY[12:] + " rest", cut="line-max", stream="a"),
+        _entry("still the same line", stream="a"),
+        _entry("after", cut="eof", stream="a"),
     ])
     lines = journal_lines(out, 10)
     assert [(line.text, line.too_long) for line in lines] == [
@@ -113,12 +117,54 @@ def test_an_entry_cut_at_line_max_is_too_long_and_what_goes_on_from_it_is_left_o
     assert not any(KEY[12:] in line.text for line in lines)
 
 
-def test_the_extra_entry_shows_whether_the_first_goes_on_from_a_cut_one():
-    out = "\n".join([_entry("first piece", cut="line-max"), _entry(KEY[8:] + " tail"),
-                     _entry("a"), _entry("b")])
-    assert _texts(journal_lines(out, 3)) == ["a", "b"]
-    # With no extra entry read, the oldest is shown.
-    assert _texts(journal_lines("\n".join([_entry("a"), _entry("b")]), 3)) == ["a", "b"]
+@pytest.mark.parametrize("count, expected", [
+    (5, [("", True), ("other stream", False), ("other entry", False), ("after", False)]),
+    (3, [("other entry", False), ("after", False)]),
+])
+def test_a_journal_cut_follows_its_stream_inside_and_before_the_window(count, expected):
+    entries = [
+        _entry(KEY[:8], cut="line-max", stream="a"),
+        _entry("other stream", stream="b"),
+        _entry("other entry"),
+        _entry(KEY[8:] + " tail", stream="a"),
+        _entry("after", stream="a"),
+    ]
+    journal = Journal("\n".join(entries))
+    unit = UnitRef(None, "demo.service", "daemon", ("demo.service",))
+    lines, problem = SystemdBackend().log_lines(unit, count, Fence("systemd", journal))
+    assert problem is None
+    assert [(line.text, line.too_long) for line in lines] == expected
+
+
+def test_a_full_journal_read_drops_the_first_entry_of_a_stream_without_a_boundary():
+    filler = [_entry("earlier entry")] * (JOURNAL_MAX - 5)
+    journal = Journal("\n".join(filler + [
+        _entry("other stream starts", stream="b"),
+        _entry("other stream continues", stream="b"),
+        _entry(KEY[8:] + " tail", stream="a"),
+        _entry("other stream ends", stream="b"),
+        _entry("after", stream="a"),
+    ]))
+    unit = UnitRef(None, "demo.service", "daemon", ("demo.service",))
+    lines, problem = SystemdBackend().log_lines(unit, 3, Fence("systemd", journal))
+    assert problem is None
+    assert _texts(lines) == ["other stream ends", "after"]
+
+
+def test_a_pid_change_in_mid_line_cannot_supply_a_whole_line():
+    out = "\n".join([
+        _entry(KEY[:8], cut="pid-change", stream="a"),
+        _entry("other stream", stream="b"),
+        _entry(KEY[8:] + " tail", stream="a"),
+        _entry("after", stream="a"),
+    ])
+    assert _texts(journal_lines(out, 5)) == ["other stream", "after"]
+
+
+def test_stdout_without_a_stream_id_cannot_be_matched_to_a_line_start():
+    without_id = json.dumps({"_TRANSPORT": "stdout", "MESSAGE": KEY[8:]})
+    out = "\n".join([without_id, _entry("other entry")])
+    assert _texts(journal_lines(out, 5)) == ["other entry"]
 
 
 def test_a_message_with_line_ends_is_one_line_each_and_the_count_holds():
@@ -329,6 +375,39 @@ def test_task_scheduler_reads_the_gates_log_and_none_for_a_foreign_task(tmp_path
         (), "\\Backup: Task Scheduler keeps no log of a task's output")
 
 
+@pytest.mark.parametrize("backend_name", ["launchd", "schtasks"])
+@pytest.mark.parametrize("have_older", [False, True])
+def test_a_roll_between_reads_cannot_make_a_line(tmp_path, monkeypatch,
+                                                backend_name, have_older):
+    log = tmp_path / "gate.log"
+    older = tmp_path / "gate.log.1"
+    if backend_name == "launchd":
+        backend = LaunchdBackend(agents=tmp_path, uid=501)
+        plist = tmp_path / "moxi.svc.gate.plist"
+        plist.write_bytes(plistlib.dumps({"StandardOutPath": str(log)}))
+        unit = UnitRef("svc", "gate", "daemon", ("moxi.svc.gate",), (plist,))
+    else:
+        backend = SchtasksBackend()
+        monkeypatch.setattr(backend, "log_path", lambda module, name: log)
+        unit = UnitRef("svc", "gate", "daemon", (backend.task("svc", "gate"),))
+
+    if have_older:
+        older.write_bytes(b"prefix ")
+    log.write_bytes(b"part\nwhole\nlast ")
+    tail = _logs._tail
+
+    def tail_then_roll(path, most):
+        read = tail(path, most)
+        if path == log:
+            os.replace(log, older)
+            log.write_bytes(b"tail\nnewer\n")
+        return read
+
+    monkeypatch.setattr(_logs, "_tail", tail_then_roll)
+    lines, _ = backend.log_lines(unit, 5, Fence(backend_name, _never))
+    assert _texts(lines) == ["whole"]
+
+
 # -- the public call -------------------------------------------------------------------------
 
 def test_the_public_call_reads_a_foreign_timers_service_journal():
@@ -348,6 +427,29 @@ def test_the_public_call_reads_a_foreign_timers_service_journal():
     assert calls[-1][:4] == ["journalctl", "--user", "-u", "backup-run.service"]
 
 
+@pytest.mark.parametrize("out, code", [
+    ("", 1),
+    ("Id=backup.timer\nTriggers=\n", 0),
+    ("Id=backup.timer\nTriggers=backup.socket\n", 0),
+])
+def test_the_public_call_reports_a_foreign_timer_with_no_known_service(out, code):
+    calls = []
+
+    def run(cmd, *, env=None, timeout=None):
+        calls.append(cmd[0])
+        if cmd[0] == "systemctl":
+            return _ran(cmd, out, code)
+        return _ran(cmd, _entry("timer manager event"))
+
+    backend = SystemdBackend()
+    with _backend.use(backend):
+        read = units.log_lines(None, "backup.timer", count=5, runner=run)
+    assert (read.lines, read.problem, calls) == (
+        (), "backup.timer: its service could not be identified", ["systemctl"])
+    timer = UnitRef(None, "backup.timer", "timer", ("backup.timer",))
+    assert backend.log(timer) == "journalctl --user -u backup.timer"
+
+
 def test_the_public_call_reads_a_modules_unit_by_its_mark(monkeypatch):
     backend = SystemdBackend()
     unit = UnitRef("svc", "gate", "timer", ("moxi-svc-gate.timer", "moxi-svc-gate.service"))
@@ -357,7 +459,7 @@ def test_the_public_call_reads_a_modules_unit_by_its_mark(monkeypatch):
         read = units.log_lines("svc", "gate", count=1, runner=journal)
         missing = units.log_lines("svc", "other", count=1, runner=_never)
     assert (read.ref, _texts(read.lines)) == ("svc/gate", ["hello"])
-    assert journal.calls[0][3:6] == ["moxi-svc-gate.service", "-n", "2"]
+    assert journal.calls[0][3:6] == ["moxi-svc-gate.service", "-n", str(JOURNAL_MAX)]
     assert missing.lines == () and "has no unit written by moxi" in missing.problem
 
 

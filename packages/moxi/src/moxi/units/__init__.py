@@ -225,9 +225,9 @@ def log_lines(module: str | None, name: str, *, count: int, kind: str | None = N
     launchd label, a task path; `kind` is the hint `status` takes). It changes nothing and
     takes no lock.
 
-    On systemd it is the journal of the unit the `log` hint names (a timer's service),
-    read through the fence's read-only `journal` verb, each line with its time; an entry
-    too long for journalctl to give is one line marked `too_long`. On launchd it is the
+    On systemd it is the unit's journal (a timer needs an identified service), read
+    through the fence's read-only `journal` verb, each line with its time. An entry too
+    long for journalctl to give is one line marked `too_long`. On launchd it is the
     end of the file the plist names, and on Task Scheduler the end of the gate's log;
     a task Moxi didn't write has none. A file must be a regular file, and at most the
     last 256 KiB of it are read, of a log that rolls on from its `.1`. Only whole lines

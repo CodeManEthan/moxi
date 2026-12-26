@@ -17,8 +17,8 @@ The closed sets:
   The units always follow `--`, and a unit name never starts with `-`, so no name is ever
   read as an option. Also `loginctl show-user <user> -p Linger`, read only, and
   `journal <unit> <count>`, the read-only `journalctl --user -u <unit> -n <count> -q
-  --no-pager -o json --output-fields=MESSAGE,_LINE_BREAK`: one unit's newest entries, at
-  most `JOURNAL_MAX` of them, as JSON.
+  --no-pager -o json --output-fields=MESSAGE,_LINE_BREAK,_STREAM_ID,_TRANSPORT`: one
+  unit's newest entries, at most `JOURNAL_MAX` of them, as JSON.
 - launchd: `launchctl` with `bootstrap gui/<uid> <plist>`, `bootout gui/<uid>/<label>`,
   `enable` and `disable` of `gui/<uid>/<label>`, `kickstart -k gui/<uid>/<label>`,
   `kill SIGTERM gui/<uid>/<label>` and `print gui/<uid>`; and `bootsession`, the fixed
@@ -320,7 +320,7 @@ def _journal(args: list[str]) -> list[str]:
             or not re.fullmatch(r"[1-9][0-9]{0,3}", args[1]) or int(args[1]) > JOURNAL_MAX):
         raise _refuse("journal", args, f"one unit name and a count of 1 to {JOURNAL_MAX}")
     return [JOURNALCTL, "--user", "-u", args[0], "-n", args[1], "-q", "--no-pager",
-            "-o", "json", "--output-fields=MESSAGE,_LINE_BREAK"]
+            "-o", "json", "--output-fields=MESSAGE,_LINE_BREAK,_STREAM_ID,_TRANSPORT"]
 
 
 def _launchctl(verb: str, pattern: re.Pattern, *, head: tuple[str, ...] = (),

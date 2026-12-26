@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Unit log reads track journal continuations by stream and join rolled files only
+  after checking that the files still belong to the same roll. A systemd timer whose
+  service cannot be identified returns a log problem.
 - `moxi.units.log_lines(module, name, count=)`, new: the newest whole lines of a unit's
   log, oldest first, at most 400, as `LogLines`; a foreign unit's with `module` None. On
   systemd it reads the journal through a new read-only fence verb, each line with its

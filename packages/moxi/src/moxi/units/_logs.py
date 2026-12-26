@@ -4,9 +4,9 @@ Only whole lines leave here, since what reads them may redact them and a secret 
 two is not seen as one. A file is read at its end, at most `LOG_BYTES_MAX` bytes in all:
 the text before the first line end is dropped, unless the read began at the start of a
 file nothing came before, and the text after the last line end is dropped, since it may
-still be being written. A log that rolls (`<file>` to `<file>.1`) is read on from the end
-of `<file>.1` into `<file>` as one text, since the roll falls in the middle of a line;
-whatever began `<file>.1` is taken to be the rest of a line. A file is opened so that the
+still be being written. For a log that rolls (`<file>` to `<file>.1`), the two reads are
+joined only when the rolled file and current file still form the same pair. The first
+line of a rolled file can start mid-line, so it is dropped. A file is opened so that the
 writer may roll it meanwhile: on Windows with every share mode (`moxi._win.open_shared`),
 since there a file open the ordinary way can't be renamed. A replace over a `<file>.1`
 being read still fails there until the read ends, so each file is held for one read only;
@@ -14,8 +14,9 @@ the gate's roll waits that long (`moxi.files.replace`).
 
 A journal read (`journal_lines`) gives one line per entry, one more for each line end
 inside its message. An entry journald cut at its line limit (`_LINE_BREAK=line-max`) is
-one line marked `too_long`, and the entries that go on from it are left out, since the
-first of them begins in the middle of the line.
+one line marked `too_long`. Continuations are tracked per stream, including in the
+journal entries before the requested window. A stream with no known line start in
+the read is skipped through its next line end.
 
 Colour codes and control characters are taken out after the bytes are decoded as UTF-8,
 a bad byte replaced; a tab becomes a space.
@@ -29,6 +30,7 @@ import re
 import stat
 from pathlib import Path
 
+from ._fence import JOURNAL_MAX
 from ._types import LogLine
 
 #: The most lines one read gives.
@@ -59,27 +61,40 @@ def file_lines(path: Path, older: Path | None,
     """The newest `count` whole lines of the log `path`, read on from the end of `older`
     (its rolled half, `<file>.1`, or None for a log that doesn't roll), and the problem,
     if any. A missing `path` with no `older` there is the problem `<path> is not there`."""
+    problem = None
+    older_before = None
+    if older is not None:
+        try:
+            older_before = _stat_if_present(older)
+        except OSError as exc:
+            problem = f"{older} could not be read: {exc}"
     try:
         newest = _tail(path, LOG_BYTES_MAX)
     except _NotRegular:
         return (), f"{path} is not a regular file; not read"
     except OSError as exc:
         return (), f"{path} could not be read: {exc}"
-    data, at_start = newest if newest is not None else (b"", True)
-    problem = None
-    before = older is not None and os.path.lexists(older)
-    if before and at_start and len(data) < LOG_BYTES_MAX:
+    data, at_start = newest[:2] if newest is not None else (b"", True)
+    keep_first = at_start and older is None
+    if older is not None and at_start and len(data) < LOG_BYTES_MAX and problem is None:
         try:
             rolled = _tail(older, LOG_BYTES_MAX - len(data))
+            if newest is None:
+                if rolled is not None:
+                    data = rolled[0]
+                else:
+                    problem = f"{path} is not there"
+            elif _still_current(path, newest[2]):
+                if rolled is None:
+                    keep_first = older_before is None and not os.path.lexists(older)
+                elif _same_roll(older_before, rolled[2], newest[2]):
+                    data = rolled[0] + data
         except _NotRegular:
-            rolled, problem = None, f"{older} is not a regular file; not read"
+            problem = f"{older} is not a regular file; not read"
         except OSError as exc:
-            rolled, problem = None, f"{older} could not be read: {exc}"
-        if rolled is not None:
-            data = rolled[0] + data
-    elif newest is None:
+            problem = f"{older} could not be read: {exc}"
+    elif newest is None and problem is None:
         return (), f"{path} is not there"
-    keep_first = at_start and not before
     end = data.rfind(b"\n")
     start = 0 if keep_first else data.find(b"\n") + 1
     if end < 0 or start > end:
@@ -92,10 +107,36 @@ def file_lines(path: Path, older: Path | None,
     return lines, problem
 
 
-def _tail(path: Path, most: int) -> tuple[bytes, bool] | None:
-    """The last `most` bytes of the regular file `path`, and whether they begin at its
-    start; None when nothing is at `path`. Raises `_NotRegular` for anything else at
-    `path`, and `OSError` for a failed read."""
+def _stat_if_present(path: Path) -> os.stat_result | None:
+    try:
+        return path.stat()
+    except FileNotFoundError:
+        return None
+
+
+def _still_current(path: Path, read: os.stat_result) -> bool:
+    """The log still has the file we read, which may have grown since the read."""
+    try:
+        current = path.stat()
+    except OSError:
+        return False
+    return bool(read.st_ino and os.path.samestat(read, current)
+                and current.st_size >= read.st_size)
+
+
+def _same_roll(before: os.stat_result | None, read: os.stat_result,
+               newest: os.stat_result) -> bool:
+    """The rolled bytes came from the same file end sampled before reading the current
+    log. A roll between reads can put the current file itself at the rolled path."""
+    return (before is not None and bool(read.st_ino) and os.path.samestat(before, read)
+            and not os.path.samestat(read, newest)
+            and (before.st_size, before.st_mtime_ns) == (read.st_size, read.st_mtime_ns))
+
+
+def _tail(path: Path, most: int) -> tuple[bytes, bool, os.stat_result] | None:
+    """The last `most` bytes of the regular file `path`, whether they begin at its
+    start, and the descriptor's stat. None when nothing is at `path`. Raises
+    `_NotRegular` for anything else at `path` and `OSError` for a failed read."""
     try:
         # Looked at first as well, since Windows doesn't open a directory as a file.
         if not stat.S_ISREG(os.stat(path).st_mode):
@@ -119,20 +160,19 @@ def _tail(path: Path, most: int) -> tuple[bytes, bool] | None:
         while left > 0:
             part = os.read(fd, min(left, 65536))
             if not part:
-                break
+                raise OSError("the file shrank during the read")
             parts.append(part)
             left -= len(part)
-        return b"".join(parts), begin == 0
+        return b"".join(parts), begin == 0, info
     finally:
         os.close(fd)
 
 
 def journal_lines(text: str, count: int) -> tuple[LogLine, ...]:
-    """The newest `count` lines of `journalctl -o json` output `text`, oldest first. An
-    entry read beyond `count`, the oldest, is read only to see whether the next goes on
-    from it."""
+    """The newest `count` lines from the last `count` journal entries, oldest first.
+    Earlier entries establish stream boundaries. A full read can begin mid-stream."""
     entries = []
-    for raw in text.splitlines():
+    for raw in text.split("\n"):
         raw = raw.strip()
         if not raw.startswith("{"):
             continue
@@ -143,14 +183,26 @@ def journal_lines(text: str, count: int) -> tuple[LogLine, ...]:
         if isinstance(entry, dict):
             entries.append(entry)
     out: list[LogLine] = []
-    cut = False
+    cuts: dict[str, bool] = {}
+    starts_mid_stream = len(entries) >= JOURNAL_MAX
+    window = len(entries) - count
     for place, entry in enumerate(entries):
-        goes_on, cut = cut, entry.get("_LINE_BREAK") == "line-max"
-        if goes_on or (place == 0 and len(entries) > count) or "MESSAGE" not in entry:
+        stream = entry.get("_STREAM_ID")
+        line_break = entry.get("_LINE_BREAK")
+        if isinstance(stream, str) and stream:
+            goes_on = cuts.get(stream, starts_mid_stream)
+            cuts[stream] = line_break not in (None, "nul", "eof")
+        elif entry.get("_TRANSPORT") == "stdout" or line_break is not None:
+            continue  # A stream fragment without an ID has no known beginning.
+        else:
+            goes_on = False
+        if goes_on or place < window or "MESSAGE" not in entry:
             continue
+        if line_break not in (None, "nul", "eof", "line-max"):
+            continue  # A PID change splits the line without ending it.
         at = _realtime(entry.get("__REALTIME_TIMESTAMP"))
         message = _message(entry["MESSAGE"])
-        if cut or message is None:
+        if line_break == "line-max" or message is None:
             out.append(LogLine("", at, too_long=True))
             continue
         pieces = message.split("\n")
