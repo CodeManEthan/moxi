@@ -29,11 +29,12 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from moxi import times
 
-from . import builds, folders, log, needs, switches
+from . import builds, folders, needs, switches
 from . import state as states
 from .errors import BadArgument, RoundsError, UnfencedTest
 
@@ -124,15 +125,19 @@ def parse(text: str, *, round_name: str | None = None, now_s: float | None = Non
         return given
     now_s = time.time() if now_s is None else now_s
     span = _SPAN.fullmatch(given)
-    if span:
-        return log.stamp(now_s + int(span[1]) * _SPAN_S[span[2]])
-    if _UTC.fullmatch(given):
-        return given
-    if _DAY.fullmatch(given) or _DAY_TIME.fullmatch(given):
-        local = given if "T" in given else f"{given}T00:00"
+    if span or _UTC.fullmatch(given) or _DAY.fullmatch(given) or _DAY_TIME.fullmatch(given):
         try:
-            return log.stamp(times.read_local(local, now=now_s))
-        except ValueError:
+            if _UTC.fullmatch(given):
+                datetime.fromisoformat(given)
+                return given
+            if span:
+                when_s = now_s + int(span[1]) * _SPAN_S[span[2]]
+            else:
+                local = given if "T" in given else f"{given}T00:00"
+                when_s = times.read_local(local, now=now_s)
+            moment = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(seconds=when_s)
+            return moment.isoformat(timespec="seconds").replace("+00:00", "Z")  # noqa: MX7 -- a stored UTC stamp
+        except (OSError, OverflowError, ValueError):
             raise BadArgument(f"--until {text!r} is not a day", CANT_READ) from None
     raise BadArgument(f"--until {text!r}: {CANT_READ}", f"give it as {FORMS}")
 

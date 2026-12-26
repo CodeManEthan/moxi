@@ -3,6 +3,8 @@ the look that brings an item back."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from moxi_rounds import events, index, later, log, needs, opening, questions, reaching
@@ -525,6 +527,14 @@ def test_the_refusals_exit_as_the_rest_of_rounds_does(lists, capsys):
     assert run(capsys, "later", "remove", PROJ, "D1", "--as", "s")[0] == 2
 
 
+@pytest.mark.parametrize("wait", ["2027-02-30T00:00:00Z", "1000000000000d"])
+def test_later_add_refuses_invalid_calendar_waits_as_usage_errors(lists, capsys, wait):
+    code, _, err = run(capsys, "later", "add", PROJ, "tidy it", "--until", wait,
+                       "--as", "scout")
+    assert code == 2
+    assert "--until" in err and reaching.CANT_READ in err
+
+
 def test_list_shows_the_due_first_then_the_waiting_and_json_keeps_them(lists, capsys):
     put()
     put("two", until=("B2",))
@@ -550,6 +560,28 @@ def test_list_shows_the_due_first_then_the_waiting_and_json_keeps_them(lists, ca
     later.remove(PROJ, "D1", reason="r", by="scout")
     code, out, _ = run(capsys, "later", "list", f"{PROJ}/x", "--ended")
     assert [line.split()[0] for line in out.splitlines()] == ["D2", "D1"]
+
+
+def test_all_projects_list_reads_waits_missing_from_the_local_index(
+        lists, looked, capsys, monkeypatch):
+    import json
+
+    project_log = log.project_log(lists.parent.parent)
+    log.append(project_log, later.ADDED, {
+        "id": "D1", "text": "shared item", "until": [f"{PROJ}/x:B3"], "machine": THERE,
+    }, by="scout")
+    assert index.holding(later.KIND) == []
+
+    def ids(*args):
+        code, out, _ = run(capsys, "later", "list", "--json", *args)
+        assert code == 0
+        return [(one["project"], one["id"]) for one in json.loads(out)["items"]]
+
+    before = ids()
+    looked(Comms())
+    after = ids()
+    monkeypatch.setattr(index, "DERIVED", index.DERIVED + 1)
+    assert before == after == ids() == ids(PROJ) == [(PROJ, "D1")]
 
 
 def test_next_ends_with_a_line_for_each_due_item(lists, capsys):
@@ -619,9 +651,10 @@ def looked(lists):
 
     leads.mark(f"{PROJ}/x", "lead-x", by="planner")
     said = []
+    now_s = time.time()
 
     def run(comms, *, after_s=0.0, machine=HERE):
-        later_look.look(comms=comms, now_s=time.time() + after_s, machine=machine,
+        later_look.look(comms=comms, now_s=now_s + after_s, machine=machine,
                         say=said.append)
         return said
 
@@ -687,6 +720,28 @@ def test_an_owner_name_nobody_ever_held_passes_to_the_rounds_lead(lists, looked)
     assert item_of().passed == ("ghost",)
 
 
+def test_fallback_shares_the_same_recipients_batch_limit(lists, looked):
+    def answer(key, to):
+        if to == ["ghost"]:
+            return Told(key, "incomplete", [Send("refused", code="never-bound")])
+        return Told(key, "sent", [Send("sent")])
+
+    comms = Comms(answer)
+    put()
+    put("waiting for someone who can get mail", owner="ghost")
+    finish(lists)
+    looked(comms)
+    assert [call["to"] for call in comms.calls].count(["lead-x"]) == 1
+    assert item_of("D2").passed == ("ghost",)
+    looked(comms)
+    looked(comms)
+    assert [call["to"] for call in comms.calls].count(["lead-x"]) <= 2
+    for item_id in ("D1", "D2"):
+        assert sum(call["to"] == ["lead-x"] and f"- {item_id} (" in call["text"]
+                   for call in comms.calls) == 1
+        assert item_of(item_id).was_told(later.TOLD_DUE)
+
+
 def test_a_refused_session_name_passes_and_a_slow_daemon_keeps_the_item(lists, looked):
     refused = lambda key, to: (Told(key, "incomplete", [Send("refused", code=reaching_code)])
                                if to[0] in ("agent-7", "slow-one")
@@ -741,6 +796,61 @@ def test_another_machine_takes_an_item_over_after_a_day_by_the_logs_alone(lists,
     assert len(comms.calls) == 1
 
 
+def test_takeover_sends_with_the_original_machine_offline(lists, looked):
+    original = Comms(lambda key, to: Told(key, "trying"))
+    put()
+    put("another item on this machine", until=("B2",))
+    finish(lists, "B2")
+    finish(lists)
+    looked(original)
+    first = item_of().open_telling()
+    assert first is not None and len(first.items) == 2
+
+    other = Comms()
+    looked(other, machine=THERE, after_s=25 * 3600)
+    looked(other, machine=THERE, after_s=26 * 3600)
+    assert len(other.calls) == 1 and other.calls[0]["to"] == ["lead-x"]
+    assert other.calls[0]["key"] != tuple(first.key.split("/"))
+    for item_id in ("D1", "D2"):
+        item = item_of(item_id)
+        assert item.taken_by == THERE and item.was_told(later.TOLD_DUE)
+        assert item.tellings[0].outcome == later.CLOSED
+
+
+def test_takeover_needs_every_wait_to_come_or_one_to_be_impossible(lists, looked):
+    opening.open_round(f"{PROJ}/y", description="the other round", by="planner",
+                       flow="fix")
+    other = log.round_log(lists.parent.parent / "y")
+    log.append(other, "stage.declared", {"id": "B1", "repo": PROJ, "branch": "other"},
+               by="planner")
+    put(until=("B3", f"{PROJ}/y:B1"), owner="kestrel")
+    good = other.read_bytes()
+    other.write_bytes(good + b"not json\n")
+    finish(lists)
+    comms = Comms()
+    looked(comms, machine=THERE)
+    looked(comms, machine=THERE, after_s=25 * 3600)
+    assert comms.calls == [] and item_of().state == later.WAITING
+
+    log.append(lists, "round.dropped", {}, by="planner")
+    looked(comms, machine=THERE, after_s=26 * 3600)
+    looked(comms, machine=THERE, after_s=51 * 3600)
+    assert len(comms.calls) == 1 and item_of().why == later.NEVER
+
+
+def test_takeover_counts_a_day_from_observing_the_renewed_wait(lists, looked):
+    comms = Comms()
+    put()
+    finish(lists)
+    looked(comms, machine=THERE)
+    later.wait(PROJ, "D1", until=[f"{PROJ}/x:B2"], by="scout", machine=HERE)
+    finish(lists, "B2")
+    looked(comms, machine=THERE, after_s=25 * 3600)
+    assert comms.calls == [] and item_of().state == later.WAITING
+    looked(comms, machine=THERE, after_s=50 * 3600)
+    assert len(comms.calls) == 1 and item_of().taken_by == THERE
+
+
 def test_an_item_that_ends_between_two_tries_leaves_the_message(lists, looked):
     answers = iter([Told(None, "trying")])
     comms = Comms(lambda key, to: next(answers, Told(key, "sent", [Send("sent")])))
@@ -755,6 +865,84 @@ def test_an_item_that_ends_between_two_tries_leaves_the_message(lists, looked):
     assert len(comms.calls) == 2 and comms.calls[1]["key"] != first["key"]
     assert "D2" in comms.calls[1]["text"] and "D1 (" not in comms.calls[1]["text"]
     assert item_of("D2").was_told(later.TOLD_DUE)
+
+
+def test_a_rebuilt_batch_has_a_fresh_key_in_the_same_second(lists, looked):
+    answers = iter([Told(None, "trying")])
+    comms = Comms(lambda key, to: next(answers, Told(key, "sent", [Send("sent")])))
+    put()
+    put("the second one")
+    finish(lists)
+    looked(comms)
+    first = comms.calls[0]
+    assert "- D1 (" in first["text"] and "- D2 (" in first["text"]
+    later.wait(PROJ, "D2", until=[f"{PROJ}/x:B2"], by="scout", machine=HERE)
+    looked(comms)
+    assert len(comms.calls) == 2 and comms.calls[1]["key"] != first["key"]
+    assert "- D1 (" in comms.calls[1]["text"] and "- D2 (" not in comms.calls[1]["text"]
+    assert item_of("D1").was_told(later.TOLD_DUE)
+    assert item_of("D2").state == later.WAITING and not item_of("D2").tellings
+    looked(comms, after_s=60)
+    assert len(comms.calls) == 2
+
+
+def test_batches_fit_the_comms_cap_and_keep_each_items_full_text_on_the_list(
+        lists, looked):
+    from moxi_comms.record import MAX_CONTENT_LENGTH
+
+    class BoundedComms(Comms):
+        def tell(self, module, name, key, to, text, **options):
+            limit = MAX_CONTENT_LENGTH - len(f"From {name} to {to[0]}\n")
+            self.answer = (lambda key, to: Told(key, "sent", [Send("sent")])
+                           if len(text) <= limit else
+                           Told(key, "incomplete", [Send("refused", code="too-long")]))
+            return super().tell(module, name, key, to, text, **options)
+
+    comms = BoundedComms()
+    words = ("a" * 8000, "b" * 8000, "c" * 28000, "short item")
+    for text in words:
+        put(text)
+    finish(lists)
+    for _ in words:
+        before = len(comms.calls)
+        looked(comms)
+        assert len(comms.calls) - before <= 1
+    for number, text in enumerate(words, 1):
+        item_id = f"D{number}"
+        bodies = [call["text"] for call in comms.calls if f"- {item_id} (" in call["text"]]
+        assert len(bodies) == 1
+        if len(text) > MAX_CONTENT_LENGTH:
+            assert f"moxi rounds later list {PROJ}" in bodies[0]
+        assert item_of(item_id).text == text and item_of(item_id).was_told(later.TOLD_DUE)
+
+
+def test_an_unreadable_project_retries_its_alert_until_delivery(
+        lists, looked, monkeypatch):
+    from moxi_rounds import folders
+
+    class RetryingComms(Comms):
+        def __init__(self):
+            super().__init__(lambda key, to: Told(key, "trying"))
+            self.retries = []
+
+        def retry_told(self, module, prefix=None):
+            self.retries.append(prefix)
+            self.kept[prefix] = Told(prefix, "sent", [Send("sent")])
+            return (self.kept[prefix],)
+
+    project_log = log.project_log(lists.parent.parent)
+    put()
+    home = folders.home(PROJ)
+    monkeypatch.setattr(folders, "home", lambda *args: replace(home, lead="project-lead"))
+    with project_log.open("ab") as fh:
+        fh.write(b"not json\n")
+    comms = RetryingComms()
+    looked(comms)
+    assert len(comms.calls) == 1 and comms.calls[0]["to"] == ["project-lead"]
+    looked(comms)
+    looked(comms)
+    assert [call["key"] for call in comms.calls] == comms.retries
+    assert comms.kept[comms.retries[0]].state == "sent"
 
 
 def test_a_day_of_unread_counts_from_its_event_past_a_lost_memory(lists, looked):

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Put-off work can be delivered after a machine takes over a pending send. Batches fit
+  in a Comms message and carry excess items to the next look. The all-project list
+  includes items written on other machines, unreadable-log alerts retry until delivery,
+  and an invalid calendar wait reports a usage error.
 - `moxi rounds later` keeps put-off work: `later add PROJECT|ROUND TEXT --until WAIT`
   puts an item on the project's list, in the project's own log, with what it waits for: a
   build (`proj/x:B3`), its install (`installed:proj/x:B3`), a round's close

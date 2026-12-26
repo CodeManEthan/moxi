@@ -656,10 +656,12 @@ recipient, comms' key, the text) before the message goes and `later.told` after,
 look that dies is taken up by the next with the same key. The message never expires, and
 goes with comms' heads-up, so a name that is cold or gone also reaches a live lead.
 Only a name that can't get mail (never bound, send-only, or refused and retired, or a
-session's own name) passes the item to the next name, which is told at once; any other
-end of a send leaves the item with its name, and a later look sends again under a new
-key, at most once an hour on the first day and once a day after. One message per
-recipient and project holds up to 10 items. The machine that wrote an item sends for it;
+session's own name) passes the item to the next name. If that name already had a message
+in this look, the item waits for the next look. Other send failures leave the item with
+its name and a later look sends again under a new key, at most once an hour on the first
+day and once a day after. Each recipient gets one message per project per look, with up
+to 10 items that fit in a Comms message. An item too long for a message gets a preview
+and a command to read the full item. The machine that wrote an item sends for it;
 another machine that reads the same logs takes it over (`later.taken`) once it has been
 due for a day with no message delivered, and the first machine then sends nothing more
 for it. The look never fails the command it runs after: what it notices goes to stderr,

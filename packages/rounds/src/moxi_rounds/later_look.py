@@ -39,6 +39,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -66,13 +67,16 @@ MEMORY_FILE = "later-look.json"
 MARK_FILE = "later-look.again"
 LOCK_FILE = "later-look.lock"
 #: The reader's version: a memory of another is dropped whole.
-VERSION = 1
+VERSION = 2
 #: How often what the memory holds of the logs is dropped, and every project read.
 SWEEP_S = 1800.0
 DAY_S = 86400.0
 HOUR_S = 3600.0
 #: The most items one message holds.
 MOST = 10
+#: Leave room for the routing line within Comms' 16,000-character cap.
+BODY_MAX_CHARS = 15_000
+PREVIEW_CHARS = 240
 #: The actor of what the look writes, and the first segment of its keys.
 ACTOR = "look"
 KEY = "later"
@@ -95,6 +99,7 @@ class _Look:
     say: Callable[[str], None]
     now_s: float
     machine: str
+    attempted: set[tuple[str, str]]
     memory: dict = field(default_factory=dict)
     sweep: bool = False
     dropped: dict = field(default_factory=dict)  # (project, id) -> [(told, words)]
@@ -146,6 +151,7 @@ def look(*, settings=None, comms=telling.LOAD, env=None,
     say = say or _say
     try:
         mark(env)
+        attempted: set[tuple[str, str]] = set()
         while True:
             try:
                 with files.lock(paths.locks_dir(env) / LOCK_FILE, timeout_s=0):
@@ -154,7 +160,7 @@ def look(*, settings=None, comms=telling.LOAD, env=None,
                             settings=own.load() if settings is None else settings,
                             comms=comms, env=env, say=say,
                             now_s=time.time() if now_s is None else now_s,
-                            machine=machine or places.host()))
+                            machine=machine or places.host(), attempted=attempted))
             except files.LockTimeout:
                 return
             if not _mark_path(env).exists():
@@ -220,7 +226,7 @@ def _pass(ctx: _Look) -> None:
 
     _load(ctx)
     held = index.holding(later.KIND, env=ctx.env)
-    projects = list(held or ())
+    projects = list(dict.fromkeys([*(held or ()), *ctx.memory["faults"]]))
     if held is None or ctx.sweep:
         homes, _faults = folders.homes(ctx.settings)
         projects = list(dict.fromkeys([*projects, *(one.project for one in homes)]))
@@ -261,7 +267,8 @@ def _project(ctx: _Look, project: str) -> None:
         except Exception as exc:  # noqa: BLE001 -- the item is left to the next look
             ctx.say(f"later: {project} {item.id} can't be looked at now ({exc}); the "
                     "next look takes it up")
-    # A name that can't get mail passes the item on, and the next name is told at once.
+    # A name that can't get mail passes the item on. Each name has one turn to hear
+    # from this project in a look.
     for _name in range(len(later.FROM_WORDS)):
         if not _send(ctx, home, later.read(project, settings=ctx.settings)[1]):
             break
@@ -269,27 +276,28 @@ def _project(ctx: _Look, project: str) -> None:
 
 def _unreadable(ctx: _Look, project: str, reason: str) -> None:
     """A project's log that can't be read hides its items: its lead is told once."""
-    if ctx.memory["faults"].get(project) == reason:
-        return
     api, _ = ctx.api()
     if api is None:
         return
-    try:
+    faults = ctx.memory["faults"]
+    fault = faults.get(project)
+    if not isinstance(fault, dict) or fault.get("reason") != reason:
+        fault = {}
+    if fault.get("sent") or ctx.now_s < fault.get("retry_at", 0):
+        return
+    if "key" not in fault or "retry_at" in fault:
         lead = folders.home(project, ctx.settings).lead
-    except UnfencedTest:
-        raise
-    except RoundsError:
-        lead = None
+        fault = faults[project] = {"reason": reason, "key": uuid.uuid4().hex, "to": lead}
+        _save(ctx)
     text = (f"The log of {project} can't be read, so its put-off items are hidden and no "
             f"look reads them: {reason}. Mend the log, and they come back as they were.")
-    key = (KEY, "unreadable", project, log.stamp(ctx.now_s))
-    if lead:
-        api.tell(telling.MODULE, telling.SENDER, key, [lead], text, bound_s=DAY_S,
-                 retry_reserved=True, expires="never")
-    else:
-        api.tell(telling.MODULE, telling.SENDER, key, [], text, to_queue_owner=True,
-                 bound_s=DAY_S, retry_reserved=True, expires="never")
-    ctx.memory["faults"][project] = reason
+    key = (KEY, "unreadable", project, fault["key"])
+    lead = fault["to"]
+    told = _tell(api, key, [lead] if lead else [], text, to_queue_owner=not lead)
+    if told.state == "sent":
+        fault["sent"] = True
+    elif told.state != "trying":
+        fault["retry_at"] = ctx.now_s + HOUR_S
 
 
 # -- an item -----------------------------------------------------------------------------
@@ -304,7 +312,7 @@ def _same(item: later.Item) -> Callable[[later.Listing], later.Item | None]:
     """The item as the lock finds it, while it is the one this look read."""
     def found(listing: later.Listing) -> later.Item | None:
         now = listing.find(item.id)
-        if now is None or now.state != item.state or now.waits_at != item.waits_at:
+        if now is None or now.state != item.state or now.waits_n != item.waits_n:
             return None
         return now
     return found
@@ -313,7 +321,7 @@ def _same(item: later.Item) -> Callable[[later.Listing], later.Item | None]:
 def _reads(ctx: _Look, home: folders.Home, item: later.Item) -> list[reaching.Reach]:
     found = []
     for wait in item.until:
-        mine = f"{home.project}/{item.id}/{item.waits_at}/{wait}"  # noqa: MX7 -- a memory key
+        mine = f"{home.project}/{item.id}/{item.waits_n}/{wait}"
         before = None
         name = reaching.round_of(wait)
         if name is not None:
@@ -336,7 +344,7 @@ def _reads(ctx: _Look, home: folders.Home, item: later.Item) -> list[reaching.Re
 
 
 def _item(ctx: _Look, home: folders.Home, item: later.Item) -> None:
-    mine = f"{home.project}/{item.id}"
+    mine = f"{home.project}/{item.id}/{item.waits_n}"
     here = item.acting_machine == ctx.machine
     if item.state == later.DUE_STATE:
         ctx.memory["seen_due"].pop(mine, None)
@@ -353,8 +361,7 @@ def _item(ctx: _Look, home: folders.Home, item: later.Item) -> None:
                                         f"its round {item.round} was dropped: is it still "
                                         "wanted?"))
     if not here:
-        due = _due(ctx, item, [one for one in reads if one.answer != reaching.UNREAD],
-                   logs_only=True)
+        due = _due(ctx, item, reads, logs_only=True)
         if due is None:
             ctx.memory["seen_due"].pop(mine, None)
             return
@@ -450,8 +457,22 @@ def _owed(ctx: _Look, project: str, item: later.Item) -> list[tuple[str, str]]:
     return []
 
 
-def _held(item: later.Item, telling_: later.Telling) -> bool:
-    return any(one.key == telling_.key for one in item.tellings)
+def _holds(item: later.Item, key: str) -> bool:
+    return any(one.key == key and one.is_open for one in item.tellings)
+
+
+def _current(ctx: _Look, project: str, listing: later.Listing,
+             one: later.Telling) -> bool:
+    """Every member still owes this telling under the wait and machine that wrote it."""
+    for item_id, told in one.items:
+        item = listing.find(item_id)
+        state = later.DUE_STATE if told == later.TOLD_DUE else later.WAITING
+        if item is None or item.acting_machine != one.machine or item.state != state \
+                or not _holds(item, one.key) or item.was_told(told):
+            return False
+        if one.machine == ctx.machine and told not in dict(_owed(ctx, project, item)):
+            return False
+    return bool(one.items)
 
 
 def _send(ctx: _Look, home: folders.Home, listing: later.Listing) -> bool:
@@ -465,20 +486,14 @@ def _send(ctx: _Look, home: folders.Home, listing: later.Listing) -> bool:
     opened: dict[str, later.Telling] = {}
     for item in listing.open():
         open_ = item.open_telling()
-        if open_ is not None and open_.machine == ctx.machine:
+        if open_ is not None and ctx.machine in (open_.machine, item.acting_machine):
             opened.setdefault(open_.key, open_)
-    for key, open_ in opened.items():
-        still = []
-        for item_id, told in open_.items:
-            item = listing.find(item_id)
-            if item is not None and item.acting_machine == ctx.machine \
-                    and _held(item, open_) and told in dict(owed.get(item_id, ())):
-                still.append((item_id, told))
-        if still == list(open_.items):
-            busy.update(item_id for item_id, _ in still)
+    for open_ in opened.values():
+        if not _current(ctx, project, listing, open_):
+            _close(ctx, home, open_)
+        elif open_.machine == ctx.machine:
+            busy.update(item_id for item_id, _ in open_.items)
             passed = _try(ctx, home, open_) or passed
-        else:
-            _close(ctx, home, key)
     groups: dict[str, list[tuple[later.Item, list[tuple[str, str]]]]] = {}
     for item in mine:
         if item.id in busy or not owed[item.id] or _waits_for_key(ctx, item):
@@ -499,7 +514,8 @@ def _send(ctx: _Look, home: folders.Home, listing: later.Listing) -> bool:
                     "comms is not installed, so no message goes")
         return passed
     for to, held in groups.items():
-        passed = _new(ctx, home, to, held[:MOST]) or passed
+        if (project, to) not in ctx.attempted:
+            passed = _new(ctx, home, to, held[:MOST]) or passed
     return passed
 
 
@@ -507,7 +523,8 @@ def _waits_for_key(ctx: _Look, item: later.Item) -> bool:
     """Whether a new key for `item` waits: taken at most once an hour on its first day of
     sends that went nowhere, and once a day after it."""
     failed = [one for one in item.tellings if not one.is_open and not one.delivered
-              and not one.passes and one.outcome != later.CLOSED]
+              and not one.passes and one.outcome != later.CLOSED
+              and not (one.outcome == "too-long" and len(one.text) > BODY_MAX_CHARS)]
     if not failed:
         return False
     first_s = ctx.now_s - later.age_s(failed[0].at, ctx.now_s)
@@ -516,12 +533,18 @@ def _waits_for_key(ctx: _Look, item: later.Item) -> bool:
     return ctx.now_s - last_s < every
 
 
-def text_of(project: str, to: str, held, *, again: bool, first: str | None) -> str:
+def text_of(project: str, to: str, held, *, again: bool, first: str | None,
+            preview: bool = False) -> str:
     """The message of the items `held`, each with what it is told, for `to`."""
     lines = [f"Put-off work of {project} for {to}:"]
     for item, said in held:
         words = "; ".join(one for _, one in said)
-        lines.append(f"- {item.id} ({item.text}): {words}.")
+        text = item.text
+        if preview:
+            text, words = (_preview(value) for value in (text, words))
+        lines.append(f"- {item.id} ({text}): {words}.")
+    if preview:
+        lines.append(f"Full item and reason: moxi rounds later list {project}")
     if first and first != to:
         lines.append(f"These were {first}'s, who can't get mail.")
     if again:
@@ -533,12 +556,32 @@ def text_of(project: str, to: str, held, *, again: bool, first: str | None) -> s
     return "\n".join(lines)
 
 
+def _preview(text: str) -> str:
+    return text if len(text) <= PREVIEW_CHARS else text[:PREVIEW_CHARS].rstrip() + "..."
+
+
+def _batch(project: str, to: str, held) -> tuple[list, str, bool]:
+    """The largest leading batch that fits, or one item's preview with a list pointer."""
+    batch, body, repeats = [], "", False
+    for size in range(1, len(held) + 1):
+        candidate = held[:size]
+        again = any(one.tellings and one.tellings[-1].outcome == "unknown"
+                    for one, _ in candidate)
+        first = next((one.passed[0] for one, _ in candidate if one.passed), None)
+        text = text_of(project, to, candidate, again=again, first=first)
+        if len(text) > BODY_MAX_CHARS:
+            if batch:
+                break
+            return candidate, text_of(project, to, candidate, again=again, first=first,
+                                      preview=True), again
+        batch, body, repeats = candidate, text, again
+    return batch, body, repeats
+
+
 def _new(ctx: _Look, home: folders.Home, to: str, held) -> bool:
     project = home.project
-    again = any(one.tellings and one.tellings[-1].outcome == "unknown" for one, _ in held)
-    first = next((one.passed[0] for one, _ in held if one.passed), None)
-    key = "/".join((KEY, project, to, log.stamp(ctx.now_s), held[0][0].id))
-    sent: list = []
+    key = "/".join((KEY, project, uuid.uuid4().hex))
+    written: list[later.Telling] = []
 
     def entries(listing: later.Listing) -> list:
         kept = []
@@ -551,44 +594,61 @@ def _new(ctx: _Look, home: folders.Home, to: str, held) -> bool:
         kept = [one for one in kept if one[1]]
         if not kept:
             return []
-        sent.append(text_of(project, to, kept, again=again, first=first))
+        batch, text, again = _batch(project, to, kept)
+        pairs = tuple((item.id, told) for item, said in batch for told, _ in said)
+        written.append(later.Telling(key=key, to=to, items=pairs, text=text,
+                                     machine=ctx.machine, at="", n=0, again=again))
         return [write.Entry(later.TELLING, {
-            "key": key, "to": to, "text": sent[-1], "again": again,
+            "key": key, "to": to, "text": text, "again": again,
             "machine": ctx.machine,
-            "items": [{"id": item.id, "told": told} for item, said in kept
-                      for told, _ in said]}, log=write.PROJECT)]
+            "items": [{"id": item_id, "told": told} for item_id, told in pairs],
+        }, log=write.PROJECT)]
 
     _record(ctx, home, entries)
-    if not sent:
-        return False
-    return _try(ctx, home, later.Telling(key=key, to=to, items=tuple(
-            (item.id, later.TOLD_DUE) for item, _ in held), text=sent[-1],
-            machine=ctx.machine, at="", n=0, again=again))
+    return bool(written) and _try(ctx, home, written[0])
 
 
-def _close(ctx: _Look, home: folders.Home, key: str) -> None:
+def _close(ctx: _Look, home: folders.Home, one: later.Telling) -> None:
     """End an open message whose items changed before it went: the rest go anew."""
-    _record(ctx, home, lambda listing: [write.Entry(
-        later.TOLD, {"key": key, "outcome": later.CLOSED}, log=write.PROJECT)])
+    def entries(listing: later.Listing) -> list:
+        if _current(ctx, home.project, listing, one) or not any(
+                _holds(item, one.key) for item in listing.open()):
+            return []
+        return [write.Entry(later.TOLD, {"key": one.key, "outcome": later.CLOSED},
+                            log=write.PROJECT)]
+
+    _record(ctx, home, entries)
+
+
+def _tell(api, key: tuple[str, ...], to: list[str], text: str, **options):
+    """Use one Comms key until its send reaches a terminal state."""
+    told = api.tell(telling.MODULE, telling.SENDER, key, to, text,
+                    expires="never", bound_s=DAY_S, retry_reserved=True, **options)
+    if getattr(told, "already_told", False) and told.state == "trying":
+        for again in api.retry_told(telling.MODULE, prefix=key):
+            if tuple(again.key) == key:
+                return again
+    return told
 
 
 def _try(ctx: _Look, home: folders.Home, one: later.Telling) -> bool:
     """Ask comms to send `one`, by its key, and write how that ended. Whether its
     recipient was passed over."""
     api, interface = ctx.api()
-    if api is None:
+    recipient = (home.project, one.to)
+    if api is None or recipient in ctx.attempted:
         return False
+    listing = later.read(home.project, settings=ctx.settings)[1]
+    if not _current(ctx, home.project, listing, one):
+        _close(ctx, home, one)
+        return False
+    ctx.attempted.add(recipient)
     key = tuple(one.key.split("/"))
     options = {}
     if interface >= telling.HEADS_UP_INTERFACE:
         options["heads_up"] = f"put-off work of {home.project} is due"
     try:
-        told = api.tell(telling.MODULE, telling.SENDER, key, [one.to], one.text,
-                        expires="never", bound_s=DAY_S, retry_reserved=True, **options)
-        if getattr(told, "already_told", False) and told.state == "trying":
-            for again in api.retry_told(telling.MODULE, prefix=key):
-                if tuple(again.key) == key:
-                    told = again
+        told = _tell(api, key, [one.to], one.text, **options)
     except UnfencedTest:
         raise
     except Exception as exc:  # noqa: BLE001 -- a send that raised is tried again

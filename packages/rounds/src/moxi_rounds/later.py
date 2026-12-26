@@ -162,8 +162,8 @@ class Ended:
 @dataclass(frozen=True)
 class Item:
     """One item, as its project's log leaves it. `until` is what it waits for now,
-    `waits_at` when that was set (its adding, or its newest `later.waits`), `machine`
-    the machine it belongs to; `due_at`, `why` and `reason` say since when and why it is
+    `waits_at` and `waits_n` the time and log line that set it, `machine` the machine it
+    belongs to; `due_at`, `why` and `reason` say since when and why it is
     due; `unread` maps each wait that can't be read to when that was first written;
     `taken_by` is the machine that took it over and `taken_at` when; `tellings` are
     its messages since `waits_at`, oldest first; `passed` the names it passed over
@@ -191,6 +191,7 @@ class Item:
     passed: tuple[str, ...] = ()
     told: tuple[str, ...] = ()
     ended: Ended | None = None
+    waits_n: int = 0
 
     @property
     def number(self) -> int:
@@ -275,7 +276,8 @@ def fold(events: Iterable[Mapping]) -> Listing:
                     until=_strings(event.get("until")), round=_said(event.get("round")),
                     owner=_said(event.get("owner")), by=str(event.get("actor") or ""),
                     at=at, machine=str(event.get("machine") or ""),
-                    record=_said(event.get("record")), waits_at=at)
+                    record=_said(event.get("record")), waits_at=at,
+                    waits_n=int(event.get("n") or 0))
             continue
         if kind == TELLING:
             _telling(found, tellings, event, at)
@@ -306,7 +308,8 @@ def fold(events: Iterable[Mapping]) -> Listing:
                                          taken_at=at)
         elif kind == WAITS:
             found[item_id] = replace(
-                item, until=_strings(event.get("until")), waits_at=at, state=WAITING,
+                item, until=_strings(event.get("until")), waits_at=at,
+                waits_n=int(event.get("n") or 0), state=WAITING,
                 due_at=None, why=None, reason=None, unread={}, taken_by=None,
                 taken_at=None, tellings=(), passed=(), told=(),
                 machine=str(event.get("machine") or item.machine))
@@ -386,11 +389,15 @@ def read(project: str, *, settings=None) -> tuple[folders.Home, Listing]:
     log that can't be read, and what `folders.home` raises."""
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
+    return home, _read_home(home)
+
+
+def _read_home(home: folders.Home) -> Listing:
     try:
         events = log.read(log.project_log(home.rounds_dir))
     except NoLog:
         events = []
-    return home, fold(events)
+    return fold(events)
 
 
 def age_s(since: str, now_s: float) -> int:
@@ -563,35 +570,28 @@ def gather(target: str | None, *, ended: bool = False, settings=None
            ) -> tuple[list[tuple[str, Item]], list[str]]:
     """The items `later list` shows: of the project, or of one round of it, or of every
     project; due ones first, then waiting ones, oldest first in each; with `ended` the
-    ended ones after them. With no target, only the projects the index names with an
-    open item are read, or every project when there is no index or `ended` asks for
-    those too. Also gives a line for each project that can't be read."""
-    from . import index
-
+    ended ones after them. The project logs include items written on other machines,
+    even when the local index has yet to see them. Also gives a line for each project
+    that can't be read."""
     settings = own.load() if settings is None else settings
     round_name = None
     if target is None:
-        held = None if ended else index.holding(KIND)
-        if held is None:
-            homes, faults = folders.homes(settings)
-            projects = [one.project for one in homes]
-            unread = [f"{fault.reason}" for fault in faults]
-        else:
-            projects, unread = held, []
+        homes, faults = folders.homes(settings)
+        unread = [fault.reason for fault in faults]
     else:
         project, _, slug = target.partition("/")
-        projects, unread = [project], []
+        homes, unread = [folders.home(project, settings)], []
         round_name = target if slug else None
     rows: list[tuple[str, Item]] = []
-    for project in projects:
+    for home in homes:
         try:
-            home, listing = read(project, settings=settings)
+            listing = _read_home(home)
         except UnfencedTest:
             raise
         except RoundsError as exc:
             if target is not None:
                 raise
-            unread.append(f"{project}: {exc.reason}")
+            unread.append(f"{home.project}: {exc.reason}")
             continue
         for item in listing.items:
             if round_name is not None and item.round != round_name:
