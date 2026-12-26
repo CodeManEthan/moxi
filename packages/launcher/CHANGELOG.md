@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Home's preset addresses and Run again wait for another press if the launch changes.
+  Run again shows its model on the card.
 - Home's box opens on more addresses: `/m/ui/box/seat/<seat preset>` and
   `/m/ui/box/preset/<project preset>` (or `<project preset>:<name>`, which fills the comms
   name) put that preset and its place on; `/m/ui/box/again/<request id>` shows what an

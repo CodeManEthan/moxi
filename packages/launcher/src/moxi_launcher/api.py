@@ -316,6 +316,7 @@ from . import first
 from . import handoffs
 from . import identity
 from . import key_helper
+from . import launch_resolution
 from . import live
 from . import memory_seat
 from . import names
@@ -730,6 +731,8 @@ class LaunchRequest:
     queue_dirs_line: str | None = None
     #: Where `extra` came from, for a refusal that must name it.
     extra_source: str = "the API"
+    #: The version Home showed, checked against the resolution that actually starts.
+    resolution: str | None = None
 
 
 @dataclass(frozen=True)
@@ -925,6 +928,7 @@ def launch(request, *, env: Mapping[str, str] | None = None,
             declaration, launch_name(resolved),
             nameless_ok=bool(getattr(request, "declaration_nameless_ok", False)))
         _check_declaration(declaration, declared_check, env)
+    unnamed = resolved
     resolved = _named(request, resolved, env)
 
     ids = _with_ids(request, resolved.harness, _target_of(resolved))
@@ -941,6 +945,9 @@ def launch(request, *, env: Mapping[str, str] | None = None,
         return targets.runnable(made, made_env), made_env, located
 
     composition, launch_env, located = composed()
+    expected = getattr(request, "resolution", None)
+    if expected is not None and launch_resolution.version(unnamed, composition) != expected:
+        raise launch_resolution.Changed()
     target = targets.get(composition.target)
     reading = None
     key_refusal = key_helper.refusal(composition, launch_env)
@@ -1098,13 +1105,20 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
     turns is too old to keep them whole. Its `start_plan` is then turns' start plan for
     the session, the instructions taken off first as kept text and the texts its
     `start_text_off` names left out, and `start_kept` the length asked."""
+    return preview_resolution(request, env=env)[0]
+
+
+def preview_resolution(request, *, env: Mapping[str, str] | None = None,
+                       preset_book: presets.Presets | None = None) -> tuple[Composition, str | None]:
+    """The preview and, with a supplied preset reading, the version of its resolution."""
     from . import children, start_text
 
     bad_id = (_request_id_refusal(getattr(request, "request_id", None))
               or _stamps_refusal(request))
     if bad_id is not None:
         raise bad_id
-    resolved = _resolve(request, env, rewritten_allowed=False)
+    resolved = _resolve(request, env, rewritten_allowed=False, preset_book=preset_book)
+    unnamed = resolved
     reuse_parent = _reuse_parent(request, resolved, env)
     resolved = _named(request, resolved, env)
     if getattr(request, "replay", False):
@@ -1121,10 +1135,12 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
                                        off=start_text.names(composition.values))
     seat = tuple(f"start context: {line}" for line in lines)
     kept = len(children.parent_instructions(kid.settings for kid in kids))
-    return dataclasses.replace(
+    composed = dataclasses.replace(
         composition, start_plan=start,
         start_kept={children.START_ENTRY: kept} if start is not None else {},
         warnings=_warnings(resolved, composition) + seat)
+    version = launch_resolution.version(unnamed, composed) if preset_book is not None else None
+    return composed, version
 
 
 def prepare(request, composition: Composition,
@@ -1402,11 +1418,12 @@ def _refuse_passed_words(request, resolved, *, rewritten_allowed: bool = True) -
 
 
 def _resolve(request, env: Mapping[str, str] | None = None, *,
-             draw_name: bool = True, rewritten_allowed: bool = True):
+             draw_name: bool = True, rewritten_allowed: bool = True,
+             preset_book: presets.Presets | None = None):
     if getattr(request, "replay", False):
         return _replayed(request, env)
     resolved = accounts.apply(
-        presets.resolve(request, env=env, draw_name=draw_name), env,
+        presets.resolve(request, env=env, draw_name=draw_name, presets=preset_book), env,
         choice=getattr(request, "account_choice", None),
         caller_env=getattr(request, "account_caller_env", None),
         rotation_account=getattr(request, "rotation_account", None),

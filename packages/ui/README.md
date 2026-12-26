@@ -194,7 +194,8 @@ An address that opens Home's box is Home too: `/m/ui/box/<state>/<id>`, where th
 `resume`, `name`, `project`, `seat`, `preset`, `again`, `edit-seat`, `edit-preset` or
 `edit-helper`, and the empty sheets `/m/ui/box/new/project-preset`, `/m/ui/box/new/helper`
 and `/m/ui/box/new/helper/<id>`. The main piece reads which one and opens on that session,
-name, project, preset, earlier launch or side sheet. Any other `box` path is not Home. A module takes a seat there by announcing a component with
+name, project, preset, earlier launch or side sheet. Values that need escaping go in the query string,
+as in `/m/ui/box/name?id=ops%2F2`. A module takes a seat there by announcing a component with
 `home_as` (`"main"`, `"row"`, `"facts"`, or a section of the desk: `"agents"`,
 `"projects"`, `"tools"` or `"log"`) and an `order`; a row component reports its line with a
 `moxi-home-row` event and Home draws it. The report may also carry `items`, what needs the

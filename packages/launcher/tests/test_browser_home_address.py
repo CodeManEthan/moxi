@@ -24,7 +24,7 @@ from moxi_dev.testing import PROC_WAIT_S, wait_for
 from playwright.sync_api import expect
 
 import launcher_page_kit as kit
-from moxi_launcher import presets
+from moxi_launcher import presets, store
 
 _copying = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
 fetch_read = _copying.fetch_read
@@ -63,9 +63,13 @@ def module_fake(tmp_path_factory):
 
 
 @pytest.fixture
-def shell(ui_shells, module_fake, on_path):
+def shell(request, ui_shells, module_fake, on_path, tmp_path_factory):
     module_fake.script(placed=3, slots=kit.free(3))
-    with kit.for_the_test(ui_shells(**module_fake.options())) as shell:
+    options = module_fake.options()
+    if getattr(request, "param", None) == "without-comms":
+        site = kit.left_out(tmp_path_factory.mktemp("no-comms"), "comms")
+        options = {**options, "site": [str(site), *options["site"]], "leave_out": ["comms"]}
+    with kit.for_the_test(ui_shells(**options)) as shell:
         file = presets.path(env=shell.env)
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(SEATS)
@@ -158,8 +162,9 @@ def test_a_resume_address_opens_the_box_on_that_session_and_resumes_on_the_butto
     expect(piece.locator('.box [data-line="past"]')).to_have_text(
         re.compile(rf"^Session\s*claude · slot 3 · .*picked-up · {re.escape(ran(shell, 'picked-up', ui_times))}$"))
     ui_times.check(piece)
-    for control in (".where .face", ".chip", ".opt"):
+    for control in (".where .face", ".opt"):
         expect(piece.locator(control)).to_be_disabled()
+    expect(piece.get_by_role("button", name="Harness and model")).to_have_count(0)
     go = piece.locator(".go")
     expect(go).to_be_enabled()
     expect(go).to_have_text("Resume in slot 3")
@@ -437,14 +442,32 @@ def test_a_project_presets_address_without_a_name_takes_the_next_free_one(page, 
     assert not body["values"].get("identity"), body
 
 
-def test_a_project_presets_address_with_a_name_takes_that_name(page, seats):
+@pytest.mark.parametrize(("route", "name"), [
+    ("preset/crew:ops:2", "ops:2"),
+    ("preset?id=crew&name=ops%2F2", "ops/2"),
+    ("preset?id=crew&name=ops+2", "ops 2"),
+    ("preset?id=crew&name=ops%252", "ops%2"),
+    ("preset?id=crew&name=caf%C3%A9", "café"),
+])
+def test_a_project_presets_address_with_a_name_takes_that_name_on_load_and_reload(page, seats, route, name):
     give_next_names(page)
-    # A fresh load of a path holding an escape is refused by the shell, so the colon is bare.
-    named = opened(page, "/m/ui/box/preset/crew:ops:2")
-    expect(named.locator('[data-item="project-preset"] .pre')).to_have_text("crew▾")
-    expect(named.locator(".split .go")).not_to_contain_text("billing-export-helper")
-    body = previewed(page, named)
-    assert body["project_preset"] == "crew" and body["values"]["identity"] == "ops:2", body
+    address = f"/m/ui/box/{route}"
+    assert page.goto(address).status == 200
+    for load in (None, page.reload):
+        if load is not None:
+            assert load().status == 200
+        named = kit.home_prompt(page)
+        expect(named.locator('[data-item="project-preset"] .pre')).to_have_text("crew▾")
+        expect(named.locator(".split .go")).not_to_contain_text("billing-export-helper")
+        body = previewed(page, named)
+        assert body["project_preset"] == "crew" and body["values"]["identity"] == name, body
+
+
+@pytest.mark.parametrize("route", ["preset/crew:", "preset/:ops", "new/helper//", "preset?id=crew&name="])
+def test_malformed_box_addresses_show_the_unknown_page(page, route):
+    assert page.goto(f"/m/ui/box/{route}").status == 200
+    expect(page.get_by_role("heading", name="Nothing is here")).to_be_visible()
+
 
 
 @pytest.mark.parametrize(("address", "words"), [
@@ -615,9 +638,9 @@ def test_an_earlier_launchs_address_shows_what_runs_and_sends_nothing_before_the
     kit.assert_colour(harm, "danger")
     # The place is the launch's, and what the press doesn't send is off or not drawn.
     expect(piece.locator(".where .face")).to_contain_text(work_dir.name)
-    for control in (".where .face", ".chip", ".opt", ".plus", "textarea"):
+    for control in (".where .face", ".opt", ".plus", "textarea"):
         expect(piece.locator(control)).to_be_disabled()
-    for absent in ("[data-title]", ".pchip", ".tchip", ".more", '[data-line="changed"]', "[data-line=seat]"):
+    for absent in ("[data-title]", ".chip", ".pchip", ".tchip", ".more", '[data-line="changed"]', "[data-line=seat]"):
         expect(piece.locator(absent)).to_have_count(0)
     go = piece.locator(".go")
     expect(go).to_have_text("Run again in slot 3")
@@ -671,6 +694,63 @@ def test_an_answer_that_changed_since_it_was_drawn_is_drawn_and_not_launched(pag
         go.click()
     assert json.loads(posted.value.post_data)["values"]["brief"] == "say the word changed"
     page.unroute(RECENT)
+
+
+@pytest.mark.parametrize("shell", ["without-comms"], indirect=True)
+@pytest.mark.parametrize("changed_at", ["preview", "launch"])
+@pytest.mark.parametrize("layer", ["preset", "defaults"])
+@pytest.mark.parametrize("address", ["again", "preset"])
+def test_a_press_waits_for_confirmation_when_its_launch_changes(
+        page, shell, work_dir, address, layer, changed_at):
+    file = presets.path(env=shell.env)
+    preset = f'[project.crew]\nharness = "claude"\ncwd = "{work_dir.as_posix()}"\n'
+    if address == "again":
+        preset = '[seat.plain]\nharness = "claude"\n'
+    model = 'model = "opus"\n'
+    file.write_text(f"[defaults]\n{model}\n{preset}" if layer == "defaults" else f"{preset}{model}")
+    if address == "again":
+        # The setup launch uses the saved model so Run again inherits it.
+        piece = kit.open_home(page)
+        piece.locator('[data-item="seat-preset"] .pre').click()
+        piece.locator('[data-menu="seats"] .pr[data-preset="seat:plain"]').click()
+        request_id = headless_launch(page, shell, piece, BRIEF)
+        piece = opened(page, f"/m/ui/box/again/{request_id}")
+        display = piece.locator("[data-again] [data-runs]")
+    else:
+        piece = opened(page, "/m/ui/box/preset/crew")
+        piece.locator("textarea").fill(BRIEF)
+        display = piece.get_by_role("button", name="Harness and model")
+
+    go = piece.locator(".go")
+    expect(go).to_be_enabled()
+    expect(display).to_contain_text("opus")
+    sent = all_posts(page)
+    with kit.launch_log(shell) as conn:
+        before = store.log(conn, limit=1, before=kit.AHEAD)
+    endpoint = f"**/m/launcher/api/{changed_at}"
+
+    def change(route) -> None:
+        file.write_text(file.read_text().replace('model = "opus"', 'model = "sonnet"'))
+        route.continue_()
+
+    page.route(endpoint, change, times=1)
+    go.click()
+    expect(display).to_contain_text("sonnet")
+    expect(piece.get_by_role("status").filter(has_text="What will run has changed")).to_be_visible()
+    expect(go).to_be_enabled()
+    with kit.launch_log(shell) as conn:
+        assert store.log(conn, limit=1, before=kit.AHEAD) == before
+    assert [url.rsplit("/", 1)[-1] for url in sent] == (
+        ["preview"] if changed_at == "preview" else ["preview", "launch"])
+
+    expect(go).to_contain_text("slot 3")
+    with page.expect_request(lambda request: request.url.endswith(PREVIEW)) as posted:
+        go.click()
+    assert posted.value.post_data_json["values"]["slot"] == "3"
+    expect(piece.locator('.said [data-line="started"]')).to_contain_text("Started in slot 3", timeout=20_000)
+    launched = kit.newest_launch(shell)
+    assert launched.values["model"] == "sonnet", launched
+
 
 
 @pytest.mark.parametrize("kind", ["unknown", "resume"])

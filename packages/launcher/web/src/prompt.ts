@@ -99,9 +99,8 @@
 // unless a preset or a place was picked meanwhile. The piece brings
 // itself into view. A resume address reads that one session and skips the fill from the
 // last launch, so the box stays the brief. A line at the top of the box names the session
-// (`pastLine`), and the place, the harness and model chip and Options are shown off, and the
-// title and the Permissions and Tools chips are not drawn, since the press sends only the
-// session and the box's text.
+// (`pastLine`). The place and Options are off, and the title and the chips are hidden.
+// The press sends the session and the box's text.
 //
 // `again` is drawn as `resume` is: a line at the top names the earlier launch (`Run again`
 // and its `pastLine`, from the past-sessions entry of its request id), and above the button
@@ -110,9 +109,10 @@
 // a press sends only that answer's request (`recentBody`), as the card's Run again does;
 // the lines under the box that name what a launch from the box sends are not drawn. The
 // answer is read again when the button's default place changes, on the topic `launches`
-// and when the tab is shown, and at the press when it is old: an answer that differs from
-// what is drawn is drawn and not launched. `edit-seat`, `edit-preset`, `edit-helper` and
-// the `new` sheets open that side sheet, as the palettes' Edit and New do, once both the
+// and when the tab is shown, and at the press when it is old. The press checks the drawn
+// resolution through to the launch. If it changes, the box waits for another press.
+// `edit-seat`, `edit-preset`, `edit-helper` and the `new` sheets open that side sheet, as
+// the palettes' Edit and New do, once both the
 // presets and the catalog have answered; the box beside it applies no preset, and the
 // address stays when the sheet closes.
 //
@@ -507,8 +507,10 @@ import {
   fixedField,
   fixedFormValue,
   fixedOf,
+  followedOf,
   formPath,
   launchBodyForPreview,
+  outcomeOf,
   parseCatalog,
   parseForm,
   parsePasts,
@@ -1827,7 +1829,7 @@ export class LauncherPrompt extends LitElement {
     // Which seats run follows the launches running now.
     this.#stops.push(subscribe("launcher", "running", (data) => this.#takeRunning(data)));
     this.#lastQuery = undefined;
-    this.#address = boxAddress(location.pathname);
+    this.#address = boxAddress(location.pathname + location.search);
     // A project address sets the place before the read returns, so the one opened on is
     // that project, and no preset is applied. A name address leaves the place to the read,
     // or to the seat it names.
@@ -2217,6 +2219,7 @@ export class LauncherPrompt extends LitElement {
       if (asked === this.#asked) {
         this.#formIn = false;
         this.#settle();
+        if (this.#onAddressPreset) this.requestUpdate();
       }
     }
   }
@@ -2578,23 +2581,23 @@ export class LauncherPrompt extends LitElement {
    * where its default places it, and nothing from the box. An answer older than
    * `CARD_FRESH_MS`, or read with another default, is read again first; one that differs from
    * what is drawn is drawn and not launched, so the next press runs what the box shows. */
-  async #pressAgain(): Promise<void> {
+  async #pressAgain(drawn: Card): Promise<void> {
     if (inFlight(this.flight) || this.targets === null || this.#again) return;
     this.#again = true;
-    let held = this.againCard;
+    let held = drawn;
     try {
-      if (Date.now() - this.#targetsAt > TARGETS_FRESH_MS) await this.#readTargets();
+      await this.#readTargets();
       const run = (this.targets as Targets).default;
-      if (held === null || Date.now() - held.at > CARD_FRESH_MS || !sameDefault(held.run, run)) {
-        const drawn = held;
-        held = await this.#readAgain();
-        if (held === null || drawn === null || !sameDefault(drawn.run, held.run)
-            || !sameAnswer(drawn.answer, held.answer)) return;
+      if (Date.now() - held.at > CARD_FRESH_MS || !sameDefault(held.run, run)) {
+        const read = await this.#readAgain();
+        if (read === null || !sameDefault(drawn.run, read.run) || !sameAnswer(drawn.answer, read.answer)) return;
+        held = read;
       }
     } finally {
       this.#again = false;
     }
-    if (!this.isConnected || inFlight(this.flight) || held === null || held.answer.refused !== null) return;
+    if (!this.isConnected || inFlight(this.flight) || held.answer.refused !== null
+        || held.answer.resolution === undefined) return;
     const mine = (this.#pressed += 1);
     this.#stopFollow();
     this.#sent = null;
@@ -2604,7 +2607,8 @@ export class LauncherPrompt extends LitElement {
     this.#sentHandoff = null;
     this.menu = "";
     this.flight = PRESSED;
-    await this.#send(mine, recentBody(held.answer.request), againRun(held.run, held.answer.request));
+    const body = { ...recentBody(held.answer.request), resolution: held.answer.resolution };
+    await this.#send(mine, body, againRun(held.run, held.answer.request));
   }
 
   /** Reads the one past session a resume address names and puts the line on its place.
@@ -3296,14 +3300,14 @@ export class LauncherPrompt extends LitElement {
   }
 
   #chip() {
-    if (this.fields.length === 0) return nothing;
+    if (this.#onPast || this.fields.length === 0) return nothing;
     const chosen = { ...this.#fill, ...this.chosen };
     const model = valueOf(this.fields, chosen, "model");
     const effort = hasEffort(this.fields) ? valueOf(this.fields, chosen, "effort") : null;
     const open = this.menu === "chip";
     return html`<span class=${open ? "anchor open" : "anchor"}><button type="button" class="chip"
       aria-haspopup="true" aria-expanded=${open ? "true" : "false"} aria-label="Harness and model"
-      ?disabled=${this.#onPast || this.#cloud} @click=${this.#toggleChip}><moxi-ui-harness size="small" name=${this.harness}
+      ?disabled=${this.#cloud} @click=${this.#toggleChip}><moxi-ui-harness size="small" name=${this.harness}
         label=${harnessName(this.harness)} model=${model || nothing}></moxi-ui-harness>${chipFace(this.harness, model, effort)}<span class="v"
       aria-hidden="true">▾</span></button>${open ? this.#chipMenu(model, effort ?? "") : nothing}</span>`;
   }
@@ -5060,8 +5064,21 @@ export class LauncherPrompt extends LitElement {
    * the Notes line, where there is one, has read its choices. */
   get #able(): boolean {
     if (this.#cloud) return this.ready && !this.#notesReading;
+    if (this.#onAddressPreset && (this.#formIn || this.#form?.form_version === undefined)) return false;
     return this.ready && this.fields.length > 0 && this.targets !== null && sameChoice(this.#formChoice, this.preset)
       && this.#lastRead && this.#waiting === null;
+  }
+
+  /** Whether the preset named by the address is still the preset in the box. */
+  get #onAddressPreset(): boolean {
+    const address = this.#address;
+    return (address?.state === "seat" && this.preset.kind === "seat"
+         || address?.state === "preset" && this.preset.kind === "project") && this.preset.name === address.id;
+  }
+
+  /** A preset address asks for the numbered slot it shows. */
+  #addressRun(run: Run): Run {
+    return this.#onAddressPreset && run.target === "slot" && run.slot !== null ? { ...run, named: true } : run;
   }
 
   /** Launches the preset a row's `Launch` picked once the button can start it. It waits only
@@ -5110,7 +5127,7 @@ export class LauncherPrompt extends LitElement {
     const mine = (this.#pressed += 1);
     this.#stopFollow();
     // What the button says at the press is what is sent, whatever a later read says.
-    const shown = runOf(this.targets, this.picked, this.#cloudWhy);
+    const shown = this.#addressRun(runOf(this.targets, this.picked, this.#cloudWhy));
     if (shown.target === "cloud") {
       await this.#startCloud(mine);
       return;
@@ -5124,6 +5141,7 @@ export class LauncherPrompt extends LitElement {
     }
     const body = launchRequest(this.fields, this.#form, set, shown, this.baseFields, this.#formChoice,
                                Object.keys(this.#fill), sentRows(this.#inline));
+    if (this.#onAddressPreset) body.form_version = this.#form?.form_version;
     // A brief file is the first turn in place of the box's text, which then stays.
     this.#sentFile = this.briefFile === "" || empty ? null : this.briefFile;
     this.#sent = this.#sentFile === null && !empty ? this.brief : null;
@@ -5133,11 +5151,15 @@ export class LauncherPrompt extends LitElement {
     this.menu = "";
     this.flight = PRESSED;
     let said = shown;
-    if (Date.now() - this.#targetsAt > TARGETS_FRESH_MS) {
+    if (this.#onAddressPreset || Date.now() - this.#targetsAt > TARGETS_FRESH_MS) {
       await this.#readTargets();
       if (mine !== this.#pressed) return;
-      // A slot the launch does not ask for is named by the newest read.
       const now = runOf(this.targets, this.picked, this.#cloudWhy);
+      if (body.form_version !== undefined && !sameDefault(shown, now)) {
+        this.flight = notLaunched("Where it runs has changed. Review the box and press again.");
+        return;
+      }
+      // A slot the launch does not ask for is named by the newest read.
       if (shown.target === "slot" && !shown.named && now.target === "slot" && !now.named) said = now;
     }
     await this.#send(mine, body, said, expected);
@@ -5160,8 +5182,14 @@ export class LauncherPrompt extends LitElement {
    * preview resolved another name, or none, the box does not launch and relabels the
    * button for a second press. */
   async #send(mine: number, body: LaunchBody, said: Run, expected: string | null = null): Promise<void> {
-    const answer = previewed(await api("launcher", "api/preview", body));
+    const read = await api("launcher", "api/preview", body);
     if (mine !== this.#pressed) return;
+    const preview = read.status === 200 ? parsePreview(read.data) : null;
+    if (preview?.refused.some((refusal) => refusal.code === "resolution-changed")) {
+      await this.#refreshLaunch(mine);
+      return;
+    }
+    const answer = previewed(read);
     if (answer.next === "end") {
       this.flight = answer.flight;
       return;
@@ -5178,10 +5206,14 @@ export class LauncherPrompt extends LitElement {
       await this.#copy(mine, answer.command, answer.notes);
       return;
     }
-    const sent = launched(
-      await api("launcher", "api/launch", { ...launchBodyForPreview(body, answer.preview), ticket: answer.ticket }),
-      said, answer.notes);
+    const reply = await api("launcher", "api/launch", { ...launchBodyForPreview(body, answer.preview), ticket: answer.ticket });
     if (mine !== this.#pressed) return;
+    const outcome = outcomeOf(reply);
+    if (outcome.kind === "refused" && outcome.refusal.code === "resolution-changed") {
+      await this.#refreshLaunch(mine);
+      return;
+    }
+    const sent = launched(reply, said, answer.notes);
     if (sent.copy !== null) {
       await this.#copy(mine, sent.copy, answer.notes);
       return;
@@ -5189,6 +5221,27 @@ export class LauncherPrompt extends LitElement {
     this.flight = sent.flight;
     this.#tellLaunched(sent.flight);
     if (following(this.flight)) this.#follow(mine);
+  }
+
+  /** Draws the current answer after a press met a different launch resolution. */
+  async #refreshLaunch(mine: number): Promise<void> {
+    this.#stopFollow();
+    this.shown = null;
+    if (this.#onAgain) {
+      await this.#readTargets();
+      await this.#readAgain();
+    } else if (this.#onAddressPreset) {
+      await this.#readPresets();
+      if (mine !== this.#pressed || !this.isConnected) return;
+      if (this.#onAddressPreset) {
+        const preset = this.#presetOf(this.preset);
+        const place = preset === null ? null : presetPlace(preset, this.#withProjects);
+        if (place !== null && !this.#touched) this.pick = place;
+        await this.#readForm(this.chosen.harness ? this.harness : "");
+        if (this.preset.kind === "project") void this.#readAgentNames();
+      }
+    }
+    if (mine === this.#pressed) this.flight = notLaunched("What will run has changed. Review the box and press again.");
   }
 
   /** Tells the page, with a `moxi-launcher-launched` event on the window, the request id of
@@ -5232,7 +5285,14 @@ export class LauncherPrompt extends LitElement {
     const status = this.flight.status;
     if (status === null || !following(this.flight)) return;
     const answer = await api("launcher", status.path);
-    if (mine === this.#pressed) this.#landed(followed(this.flight, answer, times));
+    if (mine !== this.#pressed) return;
+    const read = followedOf(answer);
+    if (read.kind === "refused" && read.refusal.code === "resolution-changed") {
+      this.flight = PRESSED;
+      await this.#refreshLaunch(mine);
+      return;
+    }
+    this.#landed(followed(this.flight, answer, times));
   }
 
   /** Takes the followed launch's or resume's next state. One that started empties the box,
@@ -5280,7 +5340,7 @@ export class LauncherPrompt extends LitElement {
 
   /** Whether a resume address or an earlier launch's address opened the box. A resume's
    * press sends only the session and the box's text, and a run again's that launch's own
-   * request, so the place, the chip and Options are shown off. */
+   * request, so the place and Options are off. */
   get #onPast(): boolean {
     return this.#address?.state === "resume" || this.#onAgain;
   }
@@ -5374,9 +5434,9 @@ export class LauncherPrompt extends LitElement {
     const busy = inFlight(this.flight);
     const request = held?.answer.request ?? null;
     const words = held === null || request === null ? RUN_AGAIN : againWords(againRun(held.run, request));
-    const able = !busy && this.targets !== null && request !== null;
+    const able = !busy && this.targets !== null && held?.answer.refused === null && held.answer.resolution !== undefined;
     return html`<span class="split"><button type="button" class="go" data-act="again"
-      ?disabled=${!able} @click=${() => void this.#pressAgain()}>${busy ? STARTING : words}</button></span>`;
+      ?disabled=${!able} @click=${() => { if (held !== null) void this.#pressAgain(held); }}>${busy ? STARTING : words}</button></span>`;
   }
 
   #runMenu(targets: Targets, run: Run) {
@@ -5409,8 +5469,9 @@ export class LauncherPrompt extends LitElement {
   /** The request the button would send for `run`, the brief kept as the line under the box
    * says. */
   #request(run: Run): LaunchBody {
-    const body = launchRequest(this.fields, this.#form, this.set, run, this.baseFields, this.#formChoice,
+    const body = launchRequest(this.fields, this.#form, this.set, this.#addressRun(run), this.baseFields, this.#formChoice,
                                Object.keys(this.#fill), sentRows(this.#inline));
+    if (this.#onAddressPreset) body.form_version = this.#form?.form_version;
     if (this.leftOut.length > 0) body.leave_out = withChildLeaveOuts(body.leave_out, this.leftOut, this.#attached);
     return body;
   }
@@ -5464,10 +5525,14 @@ export class LauncherPrompt extends LitElement {
     this.#sentName = typedName(this.options);
     this.flight = PRESSED;
     const notes = notesOf(shown.preview);
-    const sent = launched(
-      await api("launcher", "api/launch", { ...launchBodyForPreview(shown.body, shown.preview), ticket }),
-      shown.run, notes);
+    const reply = await api("launcher", "api/launch", { ...launchBodyForPreview(shown.body, shown.preview), ticket });
     if (mine !== this.#pressed) return;
+    const outcome = outcomeOf(reply);
+    if (outcome.kind === "refused" && outcome.refusal.code === "resolution-changed") {
+      await this.#refreshLaunch(mine);
+      return;
+    }
+    const sent = launched(reply, shown.run, notes);
     if (sent.copy !== null) {
       await this.#copy(mine, sent.copy, notes);
       return;

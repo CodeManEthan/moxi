@@ -125,7 +125,7 @@ export interface CantRun {
 
 /** `/api/recent`'s answer: the request and what it runs, or why it can't run. */
 export type RecentAnswer =
-  | { request: RecentRequest; shows: Shows; refused: null }
+  | { request: RecentRequest; shows: Shows; refused: null; resolution?: string }
   | { request: null; shows: null; refused: CantRun };
 
 function valueRow(row: unknown): RecentValue | null {
@@ -155,6 +155,7 @@ export function parseRecent(data: unknown, why = "the launcher's page server sen
       off_posture: texts(shows.off_posture), danger: texts(shows.danger), not_offered: texts(shows.not_offered),
     },
     refused: null,
+    ...(typeof data.resolution === "string" ? { resolution: data.resolution } : {}),
   };
 }
 

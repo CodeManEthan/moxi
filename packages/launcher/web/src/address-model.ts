@@ -1,9 +1,7 @@
 // The address that opens Home's box in one state, worked out with no DOM so the Node tests
 // can drive it. prompt.ts reads it when the piece connects.
 //
-// The address is a path under Home, `/m/ui/box/<state>/<id>`: the shell routes by pathname,
-// and a link's search and hash do not travel with an in-document move. One segment after
-// the state, so an id that holds a slash survives encoding. `resume` is the box on one
+// An address under Home, with values that need escaping in the query string. `resume` is the box on one
 // past session, its text the brief a press of the button sends. `name` fills the box with
 // a comms name, or opens the seat whose identity that name is, with its preset. `project`
 // puts the box on a project. `seat` and `preset` put that seat or project preset on, and
@@ -20,7 +18,13 @@
 // harness, where it ran, its comms name, its place and when it last ran, as launcher's
 // past-sessions entry gives them; until that entry is read, or when there is none, the
 // session's id. The press sends only the session and the box's text, so the place, the
-// harness and model chip and Options are shown off there.
+// model chip is hidden and Options is off there.
+
+import { boxRoute, readBoxRoute } from "../../../ui/web/src/box-address.ts";
+import type { BoxAddress, BoxState } from "../../../ui/web/src/box-address.ts";
+
+export { boxRoute };
+export type { BoxAddress };
 
 import type { TimeAt, Times } from "/m/ui/client.js";
 
@@ -29,108 +33,10 @@ import { fileProblems } from "./preset-model.ts";
 import { ACP, SESSIONS_PAGE, placeTime, tilde } from "./prompt-model.ts";
 import type { Listed, Pick } from "./prompt-model.ts";
 
-/**
- * The box's addressed states, each with one segment after it. `resume` is the box on one
- * past session, `again` on one earlier launch. `new` opens an empty side sheet, its
- * segment the sheet's kind (`NEW_KINDS`).
- */
-export type BoxState =
-  | "again"
-  | "edit-helper"
-  | "edit-preset"
-  | "edit-seat"
-  | "name"
-  | "new"
-  | "preset"
-  | "project"
-  | "resume"
-  | "seat";
-
-/** The empty sheets `box/new/<kind>` opens. */
-export type NewKind = "helper" | "project-preset";
-
-/**
- * One address: which state, and the session id, comms name, project key, preset, helper,
- * launch's request id or new sheet's kind it names, decoded. `name` is the comms name a
- * `preset` address gives after its `:`; `from` the helper a `new/helper` sheet is filled
- * from. Each is there only when the address gives it.
- */
-export interface BoxAddress {
-  state: BoxState;
-  id: string;
-  name?: string;
-  from?: string;
-}
-
-const STATES: readonly BoxState[] = [
-  "again",
-  "edit-helper",
-  "edit-preset",
-  "edit-seat",
-  "name",
-  "new",
-  "preset",
-  "project",
-  "resume",
-  "seat",
-];
-
-const NEW_KINDS: readonly NewKind[] = ["helper", "project-preset"];
-
-function isState(value: string): value is BoxState {
-  return (STATES as readonly string[]).includes(value);
-}
-
-function decoded(segment: string): string | null {
-  try {
-    return decodeURIComponent(segment);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * The address `pathname` names, or null when it names none: not this path, a state the
- * box has no name for, a segment too many or too few, or an id that does not decode. A
- * `preset` address's segment is split at its first `:`, since a preset's name holds none
- * and a comms name may. Only `new/helper` takes a second segment, the helper to copy.
- */
-export function boxAddress(pathname: string): BoxAddress | null {
-  const match = /^\/m\/ui\/box\/([^/]+)\/([^/]+)(?:\/([^/]+))?\/?$/.exec(pathname);
-  if (match === null || !isState(match[1])) return null;
-  const state = match[1];
-  const id = decoded(match[2]);
-  if (id === null || id === "") return null;
-  if (state === "new") {
-    if (!(NEW_KINDS as readonly string[]).includes(id)) return null;
-    if (match[3] === undefined) return { state, id };
-    const from = decoded(match[3]);
-    if (id !== "helper" || from === null || from === "") return null;
-    return { state, id, from };
-  }
-  if (match[3] !== undefined) return null;
-  if (state === "preset") {
-    const cut = id.indexOf(":");
-    if (cut === -1) return { state, id };
-    const preset = id.slice(0, cut);
-    const name = id.slice(cut + 1);
-    if (preset === "" || name === "") return null;
-    return { state, id: preset, name };
-  }
-  return { state, id };
-}
-
-/**
- * The route of an address, without `/m/ui/`: its id encoded as one segment. `more` is the
- * comms name a `preset` address gives, after a `:`, or the helper a `new/helper` sheet is
- * filled from, as a second segment; any other state ignores it.
- */
-export function boxRoute(state: BoxState, id: string, more: string | null = null): string {
-  const head = `box/${state}/${encodeURIComponent(id)}`;
-  if (more === null || more === "") return head;
-  if (state === "preset") return `${head}:${encodeURIComponent(more)}`;
-  if (state === "new" && id === "helper") return `${head}/${encodeURIComponent(more)}`;
-  return head;
+/** Reads the path and query of an address under Home. */
+export function boxAddress(address: string): BoxAddress | null {
+  const prefix = "/m/ui/";
+  return address.startsWith(prefix) ? readBoxRoute(address.slice(prefix.length)) : null;
 }
 
 /** The path of an address, as `boxRoute` builds it, under `/m/ui/`. */

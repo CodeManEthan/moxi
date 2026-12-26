@@ -5024,7 +5024,8 @@ your terminal), and is off until the targets and the launch have been read. A pr
 that launch's request, as the card's `Run again` does, and nothing from the box: the text
 box and `+` are off there. What is drawn is read again when the default place changes, on
 a new launch and when the tab is shown, and at the press when it is old; an answer that
-changed is drawn and not launched, so the next press runs what is shown. A launch that
+changed is drawn and the box waits for another press. The launcher checks the resolution
+again before starting, for Run again and for a preset opened by address. A launch that
 can't run again says why (`Can't run again: ...`) with the button off.
 
 `/m/ui/box/edit-seat/<seat preset>`, `/m/ui/box/edit-preset/<project preset>` and
@@ -5037,7 +5038,10 @@ tidy.`), as does a helper name two modules ship and a copy of the user's own hel
 (`Only a helper that comes with a module can be copied.`). The address stays when the
 sheet is closed or saved.
 
-Each id is one path segment, encoded. The shell shows these addresses as Home, so they
+An id that needs URL escaping goes in the query string, as in
+`/m/ui/box/name?id=ops%2F2`. For a project preset with a comms name, write both
+`id` and `name` there. For a helper copy, use `/m/ui/box/new/helper?from=<helper>`.
+Keep a literal colon in a comms name when the name fits in the path. These addresses
 need the moxi-ui released with this launcher.
 
 `Preview`, the last entry of the button's menu, previews the launch the button would

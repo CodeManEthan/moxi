@@ -123,7 +123,7 @@ test("the page's name on every route, and none where the shell shows a message",
 });
 
 test("each address of Home's box is Home, with or without a slash at its end, and no other under box", () => {
-  const home = ["box/seat/planner", "box/preset/crew", "box/preset/crew:planner%3A2", "box/again/req-1",
+  const home = ["box/seat/planner", "box/preset/crew", "box/preset/crew:planner:2", "box/again/req-1",
                 "box/edit-seat/planner", "box/edit-preset/crew", "box/edit-helper/tidy",
                 "box/new/project-preset", "box/new/helper", "box/new/helper/tidy",
                 "box/resume/sess-1", "box/name/planner", "box/project/billing-export"];
@@ -131,12 +131,19 @@ test("each address of Home's box is Home, with or without a slash at its end, an
     assert.equal(isHomeRoute(route), true, route);
     assert.equal(isHomeRoute(`${route}/`), true, `${route}/`);
   }
+  for (const route of ["box/preset?id=crew&name=ops%2F2", "box/seat/?id=two+words", "box/new/helper?from=caf%C3%A9"]) {
+    assert.equal(isHomeRoute(route), true, route);
+  }
+  const queried = where("/m/ui/box/preset", "?id=crew&name=ops%2F2");
+  assert.equal(queried.route, "box/preset?id=crew&name=ops%2F2");
+  assert.equal(isHomeRoute(queried.route), true);
   const refused = ["box/nope/x", "box/seat", "box/seat/a/b", "box/new/seat", "box/new/project-preset/x",
                    "box", "box/new", "box/new/helper/a/b", "box//planner", "box/again", "box/edit-helper",
-                   "seat/planner", "box/new/helper//x"];
+                   "seat/planner", "box/new/helper//x", "box/new/helper//", "box/preset/crew:", "box/preset/:ops",
+                   "box/preset?id=crew&name=", "box/preset/crew%3A", "box/seat?id=a&id=b"];
   for (const route of refused) {
     assert.equal(isHomeRoute(route), false, route);
-    assert.equal(isHomeRoute(`${route}/`), false, `${route}/`);
+    if (!route.includes("?")) assert.equal(isHomeRoute(`${route}/`), false, `${route}/`);
   }
 });
 

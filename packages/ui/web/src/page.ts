@@ -45,9 +45,10 @@ export class UiPage extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
-    const route = (this.getAttribute("route") ?? this.route ?? "").replace(/^\/+|\/+$/g, "");
+    const raw = this.getAttribute("route") ?? this.route ?? "";
+    const route = raw.replace(/^\/+|\/+$/g, "");
     this.#route = route;
-    if (isHomeRoute(route)) {
+    if (isHomeRoute(raw)) {
       this.#view = "home";
     } else if (isModulesRoute(route)) {
       this.#view = "modules";

@@ -11,14 +11,14 @@ import { timesFor } from "../../../ui/web/src/times.ts";
 const TIMES = timesFor({ zone: "UTC", clock: "24-hour" });
 
 
-test("an address is a path under Home, one encoded segment after the state", () => {
+test("an address is a path under Home, escaping values in the query", () => {
   assert.deepEqual(boxAddress("/m/ui/box/resume/sess-1"), { state: "resume", id: "sess-1" });
   assert.deepEqual(boxAddress("/m/ui/box/name/planner"), { state: "name", id: "planner" });
   assert.deepEqual(boxAddress("/m/ui/box/project/billing-export/"), { state: "project", id: "billing-export" });
   const slashed = boxPath("resume", "a/b");
-  assert.equal(slashed, "/m/ui/box/resume/a%2Fb");
+  assert.equal(slashed, "/m/ui/box/resume?id=a%2Fb");
   assert.deepEqual(boxAddress(slashed), { state: "resume", id: "a/b" });
-  assert.equal(boxRoute("name", "a b"), "box/name/a%20b");
+  assert.equal(boxRoute("name", "a b"), "box/name?id=a+b");
   assert.equal(boxAddress("/m/ui/"), null);
   assert.equal(boxAddress("/m/ui/box/resume"), null);
   assert.equal(boxAddress("/m/ui/box/other/sess-1"), null);
@@ -85,7 +85,7 @@ test("every state parses and builds back to the same address", () => {
 
 test("an id with a slash, a colon or a space survives, and a preset's name may hold a colon", () => {
   for (const state of ["again", "seat", "edit-helper"]) {
-    for (const id of ["a/b", "a:b", "a b"]) {
+    for (const id of ["a/b", "a:b", "a b", "a%b", "café", ".."]) {
       assert.deepEqual(boxAddress(boxPath(state, id)), { state, id }, `${state} ${id}`);
     }
   }
@@ -98,7 +98,8 @@ test("an id with a slash, a colon or a space survives, and a preset's name may h
 test("an address that does not decode, or is cut wrong, is no address", () => {
   for (const path of ["/m/ui/box/seat/%", "/m/ui/box/again/%E0%A4%A", "/m/ui/box/new/helper/%",
                       "/m/ui/box/seat", "/m/ui/box/seat/a/b", "/m/ui/box/new/seat", "/m/ui/box/new/project-preset/x",
-                      "/m/ui/box/new", "/m/ui/box/preset/:x", "/m/ui/box/preset/crew:", "/m/ui/box/nope/x"]) {
+                      "/m/ui/box/new", "/m/ui/box/new/helper//", "/m/ui/box/seat?id=%E0%A4%A",
+                      "/m/ui/box/seat?id=a&id=b", "/m/ui/box/preset?id=crew&name=", "/m/ui/box/preset/:x", "/m/ui/box/preset/crew:", "/m/ui/box/nope/x"]) {
     assert.equal(boxAddress(path), null, path);
   }
 });

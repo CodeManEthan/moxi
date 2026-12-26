@@ -41,6 +41,8 @@
 // `SENDERS_EVENT` and gets the count back, and the right toggle, the Waiting tile, its
 // strip item and the Needs you filter draw from the same list at the same change.
 
+import { readBoxRoute } from "./box-address.ts";
+
 import type { ComponentInfo } from "./client.ts";
 import { FeedView, diamond } from "./feed.ts";
 import { mergeFeed, readFeed } from "./feed-model.ts";
@@ -97,9 +99,12 @@ export interface ShellDeps {
 }
 
 /** The module and route the URL path names, and whether it is the window form
- * (`/w/<module>/<route>`); null for a path outside `/m/<module>/` and `/w/<module>/`. */
-export function where(pathname: string): { module: string; route: string; windowed: boolean } | null {
-  return whereIn(pathname);
+ * (`/w/<module>/<route>`); null for a path outside `/m/<module>/` and `/w/<module>/`.
+ * For a box address the route includes its query. */
+export function where(pathname: string, search = ""): { module: string; route: string; windowed: boolean } | null {
+  const at = whereIn(pathname);
+  if (at?.module === "ui" && at.route.startsWith("box/")) at.route += search;
+  return at;
 }
 
 /** The `localStorage` item that holds the person's choice for the band wider than a
@@ -137,40 +142,9 @@ export function setWindowItem(item: string | null): void {
   windowDrawn?.();
 }
 
-/**
- * The states of Home's box that take one segment after them: `box/<state>/<id>`. Sorted.
- */
-const BOX_STATES: readonly string[] = [
-  "again",
-  "edit-helper",
-  "edit-preset",
-  "edit-seat",
-  "name",
-  "preset",
-  "project",
-  "resume",
-  "seat",
-];
-
-/**
- * Whether `route` is Home, including an address that opens Home's box in one state:
- * `box/<state>/<id>` for each state `BOX_STATES` lists (`resume`, `name`, `project`,
- * `seat`, `preset`, `again`, `edit-seat`, `edit-preset`, `edit-helper`), and the empty
- * sheets `box/new/project-preset`, `box/new/helper` and `box/new/helper/<id>`. The
- * launcher owns these addresses and what the box does with them. The shell only has to
- * treat the path as Home, and does not import the launcher. Any other path under `box`
- * is not Home.
- */
+/** Whether `route` is Home or names a state of Home's box. */
 export function isHomeRoute(route: string): boolean {
-  const bare = route.replace(/\/+$/, "");
-  if (bare === "") return true;
-  const parts = bare.split("/");
-  if (parts[0] !== "box" || parts.some((part) => part === "")) return false;
-  if (parts[1] === "new") {
-    if (parts.length === 3) return parts[2] === "project-preset" || parts[2] === "helper";
-    return parts.length === 4 && parts[2] === "helper";
-  }
-  return parts.length === 3 && BOX_STATES.includes(parts[1]);
+  return /^\/*$/.test(route) || readBoxRoute(route) !== null;
 }
 
 /** Whether `route`, ui's own after `/m/ui/`, is the Modules page's: `modules` or a route
@@ -224,7 +198,7 @@ export function isCurrent(entry: { module: string; route: string }, at: { module
   if (at === null || at.module !== entry.module) return false;
   if (entry.module !== "ui") return true;
   const route = at.route.replace(/\/+$/, "");
-  if (entry.route === "" && isHomeRoute(route)) return true;
+  if (entry.route === "") return isHomeRoute(at.route);
   if (entry.route === "modules" && isModulesRoute(route)) return true;
   return route === entry.route;
 }
@@ -238,7 +212,7 @@ export function pageName(at: { module: string; route: string } | null, modules: 
   if (at === null) return null;
   if (at.module === "ui") {
     const route = at.route.replace(/\/+$/, "");
-    if (isHomeRoute(route)) return "Home";
+    if (isHomeRoute(at.route)) return "Home";
     if (isModulesRoute(route)) return "Modules";
     return route === "settings" || route.startsWith("settings/") ? "Settings" : null;
   }
@@ -413,7 +387,7 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
   }
 
   function onHome(): boolean {
-    const at = where(location.pathname);
+    const at = where(location.pathname, location.search);
     return at !== null && !at.windowed && isHomeRoute(at.route);
   }
 
@@ -935,7 +909,7 @@ export function boot(deps: ShellDeps): void {
   const { gate } = deps;
 
   const signature = (): string => {
-    const at = where(location.pathname);
+    const at = where(location.pathname, location.search);
     return panelSignature(at, deps.modules(), at !== null && deps.installed(at.module),
                           at !== null && deps.known(at.module));
   };
@@ -950,7 +924,7 @@ export function boot(deps: ShellDeps): void {
   };
 
   /** Whether the URL names the window form. */
-  const inWindowForm = (): boolean => where(location.pathname)?.windowed === true;
+  const inWindowForm = (): boolean => where(location.pathname, location.search)?.windowed === true;
 
   /** The top line's name for the page, with its caret; `Pages` when none is shown. In the
    * window form, the line naming the page and the item. */
@@ -971,7 +945,7 @@ export function boot(deps: ShellDeps): void {
   windowDrawn = () => name(pageTitle);
 
   const showStatus = (): void => {
-    const at = where(location.pathname);
+    const at = where(location.pathname, location.search);
     const state = at === null ? null : deps.state(at.module);
     if (state !== null && state.state === "down" && at !== null) {
       status.textContent = `${at.module}'s page server is down${state.detail ? `: ${state.detail}` : ""}.`;
@@ -1023,14 +997,14 @@ export function boot(deps: ShellDeps): void {
     waiting = true;
     seq += 1;
     panel.replaceChildren();
-    name(topName(deps.gateway, where(location.pathname), deps.modules()));
+    name(topName(deps.gateway, where(location.pathname, location.search), deps.modules()));
   };
 
   const drawPanel = async (): Promise<void> => {
     shown = signature();
     gate.markDrawn();
     showStatus();
-    const at = where(location.pathname);
+    const at = where(location.pathname, location.search);
     if (at === null) {
       say("Nothing is here", "Open a page from the top line.");
       return;
@@ -1064,7 +1038,7 @@ export function boot(deps: ShellDeps): void {
   };
 
   const renderBand = (): void => {
-    const at = where(location.pathname);
+    const at = where(location.pathname, location.search);
     const entries = bandEntries(deps.modules());
     const groups = GROUPS.map((group) => entries.filter((entry) => entry.group === group))
       .filter((items) => items.length > 0).map((items) => {
@@ -1129,7 +1103,9 @@ export function boot(deps: ShellDeps): void {
     event.preventDefault();
     const picked = band.contains(link);
     gate.move(() => {
-      if (link.pathname !== location.pathname) history.pushState(null, "", link.pathname);
+      const search = link.pathname.startsWith("/m/ui/box/") ? link.search : "";
+      const address = link.pathname + search;
+      if (address !== location.pathname + location.search) history.pushState(null, "", address);
       go();
       // The band is drawn again, so the picked name is gone: the picked page's new name
       // takes the focus, or, where the move hid the band, the button that opened it.
@@ -1154,7 +1130,7 @@ export function boot(deps: ShellDeps): void {
   });
   back.textContent = BACK_INTO;
   back.addEventListener("click", () => {
-    const at = where(location.pathname);
+    const at = where(location.pathname, location.search);
     if (at === null || !at.windowed) return;
     gate.move(() => {
       const opener = window.opener as Window | null;
@@ -1170,7 +1146,7 @@ export function boot(deps: ShellDeps): void {
           // An opener of another origin: open the page here.
         }
       }
-      location.assign(pagePathOf(location.pathname));
+      location.assign(pagePathOf(location.pathname + location.search));
     });
   });
   // At a phone's width the opened band closes on Escape, which hands the focus back to its
@@ -1259,7 +1235,7 @@ export function boot(deps: ShellDeps): void {
   });
   // The phone's every page says, first under the top line, that it only reads there.
   reads.hidden = !deps.gateway;
-  name(topName(deps.gateway, where(location.pathname), deps.modules()));
+  name(topName(deps.gateway, where(location.pathname, location.search), deps.modules()));
   settle();
   renderBand();
   void showReview();
