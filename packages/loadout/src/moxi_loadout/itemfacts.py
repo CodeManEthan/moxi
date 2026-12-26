@@ -114,7 +114,8 @@ def summaries(done, listed: list[dict], git) -> dict:
         description = _description_of(done, stray.section, stray.kind, name, source)
         strays.append({"harness": stray.harness, "kind": stray.kind, "name": name,
                        "path": stray.path, "description": _first_sentence(description),
-                       "description_chars": len(description or "")})
+                       "description_chars": len(description or ""),
+                       "not_taken": strays_mod.not_taken(stray)})
     return {"items": entries, "strays": strays}
 
 

@@ -163,6 +163,8 @@ test("the shelf, one document and persistent kept lines read their exact shapes"
       path: "/h/.codex/agents/loose.md", description: null, description_chars: 0 }] };
   assert.deepEqual(parseItems(items), items);
   assert.equal(parseItems({ ...items, items: [{ ...items.items[0], description_chars: "11" }] }), null);
+  const why = (not_taken) => ({ ...items, strays: [{ ...items.strays[0], not_taken }] });
+  assert.deepEqual([parseItems(why("no")), parseItems(why(null)), parseItems(why(1))], [why("no"), why(null), null]);
 
   const detail = { section: "user", kind: "skill", name: "tidy", description: "Tidy notes.",
     description_chars: 11, text: "# Tidy", text_truncated: false, syntax: "markdown",

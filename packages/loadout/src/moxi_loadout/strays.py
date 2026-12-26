@@ -25,8 +25,9 @@ bytes are kept under the core's `displaced/` folder first, as every loadout writ
 bytes it didn't write is. It
 refuses a path that is no stray, a name the folder (in either agent form) or the section
 already holds, a skill that isn't a folder holding `SKILL.md`, an agent file that is
-neither `.md` nor `.toml`, and a `.toml` one outside Codex's agents folders: only Codex
-reads a `.toml` agent, so loadout places it for Codex alone.
+neither `.md` nor `.toml`, and one that stands in another harness's folder than the one
+whose form it has (`not_taken`): a `.md` is taken from Claude's agents folders alone and a
+`.toml` from Codex's. Each stays a stray, which can be moved aside.
 
 **Moving one aside** (`move_aside`): the stray moves under `displaced/` by the core's one
 move (`moxi.place.move_aside`), and the outcome names the command that puts it back, as
@@ -47,7 +48,8 @@ from moxi_loadout.manifest import USER, ManifestError
 KIND_DIRS = {"skill": "skills", "agent": "agents"}
 #: What an agent source's file name ends in: Markdown, or a Codex agent's `.toml`.
 AGENT_SUFFIXES = convert.SOURCE_FORMS
-#: The harness whose agents folders a `.toml` agent may be taken from.
+#: The harness whose agents folders a `.toml` agent may be taken from, the only one that
+#: reads it, so loadout places it there alone.
 TOML_HARNESS = takes.TOML_HARNESS
 
 
@@ -176,14 +178,28 @@ def source_name(stray: Stray) -> str:
                 or suffix not in AGENT_SUFFIXES:
             raise Refused(f"{stray.path} is not an agent file ending in "
                           + " or ".join(AGENT_SUFFIXES))
-        if suffix == convert.TOML_SUFFIX and stray.harness != TOML_HARNESS:
-            raise Refused(f"{stray.path} is a {suffix} agent, which only {TOML_HARNESS} "
-                          f"reads, in {stray.harness}'s agents folder; move it aside, or "
-                          f"put it in {TOML_HARNESS}'s agents folder and take it from there")
         name = stem
     if problem := name_problem(stray.kind, name):
         raise Refused(f"{stray.path}: {problem}")
     return name
+
+
+def not_taken(stray: Stray) -> str | None:
+    """Why `take` refuses an agent file for the folder it stands in; None when it doesn't.
+    A Markdown source is read by Claude's names, so another harness's file would lose its
+    limits."""
+    suffix = os.path.splitext(stray.path)[1]
+    row = takes.ROWS.get(stray.harness)
+    if stray.kind != "agent" or suffix not in AGENT_SUFFIXES \
+            or (row is not None and row.source_suffixes.get("agent") == suffix):
+        return None
+    if suffix == convert.TOML_SUFFIX:
+        return (f"it is a {suffix} agent, which only {TOML_HARNESS} reads, in "
+                f"{stray.harness}'s agents folder; move it aside, or put it in "
+                f"{TOML_HARNESS}'s agents folder and take it from there")
+    return (f"it is an agent of {stray.harness}'s, whose names for tools mean nothing to "
+            "Claude, so its limits would be lost; move it aside, or, if it was written for "
+            "Claude, put it in claude's agents folder and take it from there")
 
 
 def copy_in(stray: Stray, name: str, loadout_dir: str | os.PathLike) -> Path:
@@ -230,6 +246,8 @@ def take(path: str | os.PathLike, *, project: str | None = None, user: bool = Fa
         raise ManifestError(None, gone, exit_code=REFUSED)
     stray = stray_at(plan, path)
     name = source_name(stray)
+    if why := not_taken(stray):
+        raise Refused(f"{stray.path}: {why}")
     found = plan.manifest
     if user:
         section = found.user
@@ -295,4 +313,4 @@ def _remove(path: Path) -> None:
 
 
 __all__ = ["KIND_DIRS", "AGENT_SUFFIXES", "TOML_HARNESS", "Stray", "Refused", "place_dirs",
-           "find", "stray_at", "source_name", "copy_in", "take", "move_aside"]
+           "find", "stray_at", "source_name", "not_taken", "copy_in", "take", "move_aside"]

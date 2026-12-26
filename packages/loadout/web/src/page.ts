@@ -1329,8 +1329,7 @@ export class LoadoutPage extends LitElement {
       ${canAct && at.piece === "item" && ctx.opened !== null ? this.#opened(ctx.opened,
         JSON.stringify([at.section, at.kind, at.name]), ctx) : nothing}
       ${canAct && at.piece === "global" ? this.#openedGlobal(openedGlobal(ctx.view), ctx) : nothing}
-      ${canAct && at.piece === "stray" ? html`<p><button class="btn" type="button" @click=${() => void this.#moveIn(at)}>
-        Move into your loadout…</button></p>` : nothing}
+      ${canAct && at.piece === "stray" ? this.#moveInPart(at, detail.kind) : nothing}
       ${entry && what.length > 0 ? html`<h3>What it writes</h3><div class="what" data-part="what">${what.map((line) => html`<div
         class="lane"><span class="harness">${line.label}</span><code class="lane-main">${line.text}</code></div>`)}</div>` : nothing}
       ${!entry && !sideBySide && documents.length > 1 ? html`<moxi-ui-tabs label="Read it as" @moxi-tab-select=${(event: CustomEvent<TabEvent>) => {
@@ -1363,6 +1362,15 @@ export class LoadoutPage extends LitElement {
   async #dismissKept(copy: string): Promise<void> {
     await api("loadout", "api/kept-dismiss", { copy });
     void this.#keptLines?.refresh();
+  }
+
+  /** The act that moves a stray into the loadout, or why it can't be. */
+  #moveInPart(at: Extract<Address, { piece: "stray" }>, kind: string) {
+    const why = this.#facts?.value?.strays.find((one) => one.harness === at.harness && one.kind === kind
+      && one.name === at.name)?.not_taken ?? null;
+    return why !== null ? html`<p class="d" data-line="not-taken">It can't move into your loadout: ${why}.</p>`
+      : html`<p><button class="btn" type="button" @click=${() => void this.#moveIn(at)}>
+        Move into your loadout…</button></p>`;
   }
 
   async #moveIn(at: Extract<Address, { piece: "stray" }>): Promise<void> {

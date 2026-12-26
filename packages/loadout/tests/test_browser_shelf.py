@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import loadout_kit
 import page_kit as kit
 from moxi_loadout import copyback
 import pytest
@@ -347,6 +348,15 @@ def test_a_kept_line_stays_until_dismissed_and_never_takes_the_copy(world):
     expect(panel.locator(".shelf-list")).to_be_visible()
     expect(panel.locator('[data-part="kept"]')).to_have_count(0)
     assert copy.exists()
+
+
+def test_another_harnesss_agent_says_why_it_cant_move_in(world):
+    loadout_kit.agent(world.home / ".codex" / "agents" / "loose-agent.md", "loose-agent")
+    panel = kit.open_page(world.page)
+    press(kit.shelf_row(panel.locator('[data-shelf-section="strays"]'), "loose-agent"))
+    pane = panel.locator('[slot="pane"]')
+    expect(pane.locator('[data-line="not-taken"]')).to_contain_text("its limits would be lost")
+    expect(pane.get_by_role("button", name="Move into your loadout…")).to_have_count(0)
 
 
 def test_move_in_lists_a_stray_for_every_harness(world):

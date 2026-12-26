@@ -268,6 +268,9 @@ export interface StraySummary {
   path: string;
   description: string | null;
   description_chars: number;
+  /** Why it can't be moved into the loadout, null when it can. Absent from a loadout that
+   * doesn't say. */
+  not_taken?: string | null;
 }
 
 /** `/api/items`: the shelf facts read beside `/api/view`. */
@@ -517,7 +520,8 @@ function isItemSummary(value: unknown): value is ItemSummary {
 
 function isStraySummary(value: unknown): value is StraySummary {
   return isObj(value) && isStr(value.harness) && isStr(value.kind) && isStr(value.name)
-    && isStr(value.path) && isStrOrNull(value.description) && isInt(value.description_chars);
+    && isStr(value.path) && isStrOrNull(value.description) && isInt(value.description_chars)
+    && (value.not_taken === undefined || isStrOrNull(value.not_taken));
 }
 
 /** `/api/items`'s value, or null when it is not one. */

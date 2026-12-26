@@ -276,9 +276,11 @@ ITEM_SUMMARY = lb.Out("table", items={
     "description_chars": lb.Out("int"), "changed_at": _MAYBE,
     "uncommitted": lb.Out("bool"),
 })
+#: `not_taken` says why `take` refuses the stray, null when it doesn't.
 STRAY_SUMMARY = lb.Out("table", items={
     "harness": _TEXT, "kind": _TEXT, "name": _TEXT, "path": _PATH,
     "description": _MAYBE_SAYS, "description_chars": lb.Out("int"),
+    "not_taken": _MAYBE_SAYS,
 })
 ITEMS = {"problem": _PROBLEM, "items": lb.Out("list", items=ITEM_SUMMARY),
          "strays": lb.Out("list", items=STRAY_SUMMARY)}
