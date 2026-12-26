@@ -3139,7 +3139,11 @@ cascade interrupted by a killed lander.
 
 **While a carry's check runs.** Each pass is short then: it lands nothing, starts no
 other carry and runs no local check or retest, but its last step builds and pushes one
-batch when no critical hold runs and no group waits to be built. The new batch stands on the commit the target
+batch when no critical hold runs and no group waits to be built but a survivors group
+outside a hunt. That group is built with its role, as a stack is, when it goes before the
+waiting members as in a full pass; else they are stacked and it is built at a later pass.
+Any other group is compared with the target's own head, which a base that hasn't landed
+would falsify, so while one waits nothing is built. The new batch stands on the commit the target
 will be at once every running batch before it has landed, its **place**: the carried
 batch's merge onto the target's head for the first batch, and for each later one its
 candidate when it was built on the place before it, else its merge onto that place. The
@@ -3159,7 +3163,9 @@ ends, the batches on its merge end with it; if main moves again, the batch built
 old merge ends (`the merge it stood on, <id>, was given up`) and its members are built
 on the new one. When the carried batch lands, the next lands by fast-forward with no
 carry check. The carry's own check is not touched: builds use the lander's worktree,
-the check runs in the carry's.
+the check runs in the carry's. Survivors built on the merge land after the carried batch
+by fast-forward; if it ends, they end with it and wait again in their places, to be built
+on the target's head.
 
 Source groups (survivors of a departure, a red batch's rest, suspect, halves and
 confirmation groups, a released hold, and each-alone groups and role-less join-order
