@@ -126,7 +126,7 @@ export class TurnsAsks extends HTMLElement {
     const feed = this.#feed;
     if (feed === null || feed.loading || this.#records?.answered !== true) return;
     const reads = { interactions: this.#records?.records ?? null, asks: this.#asks?.records ?? null,
-                    seen: this.#asks?.seen };
+                    countFrom: this.#asks?.countFrom };
     const now = feed.now() ?? Date.now() / 1000;
     const list = goodValue(feed);
     const detail = asksRow(list, reads, this.#facts, now, times, { hasSessions: installed("sessions") });

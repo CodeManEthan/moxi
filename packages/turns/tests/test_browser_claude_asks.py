@@ -113,3 +113,33 @@ def test_a_claude_code_ask_shows_on_home_and_live_sessions_and_a_second_shows_it
         expect(cell(one, "news")).not_to_have_text(re.compile("asks:"))
         live.close()
 
+
+def test_live_sessions_recovers_ask_words_on_its_next_visible_redraw(desk_panel, ui_contexts):
+    reads = []
+
+    def first_read_fails(route):
+        reads.append(route.request.url)
+        if len(reads) == 1:
+            route.fulfill(status=503, json={})
+        else:
+            route.continue_()
+
+    def before(page):
+        page.clock.install()
+        page.route("**/m/turns/api/asks", first_read_fails)
+
+    with claude_asker(SID) as (ep, runner):
+        runner.report(leg.R_ASKS, asks=[claude_ask("L-1", FIRST, time.time() - 10)])
+        desk_panel.listed({key_of(ep)})
+        live, root = open_panel(desk_panel, ui_contexts, before=before)
+        one = row(root, key_of(ep))
+        expect(cell(one, "state")).to_have_text("waiting")
+        expect(cell(one, "news")).not_to_contain_text(FIRST)
+        assert len(reads) == 1
+
+        live.clock.fast_forward(60_000)
+        expect(cell(one, "news")).to_have_text(f"asks: {FIRST}")
+        expect(cell(one, "state")).to_have_text(re.compile(f"waiting since {T}"))
+        assert len(reads) == 2
+        live.close()
+

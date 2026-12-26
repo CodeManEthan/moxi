@@ -5,7 +5,7 @@ import { askWords as sessionsAskWords } from "../../../sessions/web/src/asks.ts"
 import { timesFor } from "../../../ui/web/src/times.ts";
 
 import {
-  AskRecords, askTitle, askWords, nextShowAt, parseAsks, parseInteractions, Records, seenKey, SEVERAL,
+  askKey, AskRecords, askTitle, askWords, nextShowAt, parseAsks, parseInteractions, Records, SEVERAL,
   SHOW_AFTER_S, TITLE_MAX_CHARS, WAITING_ON_YOU, waitsBySession,
 } from "../src/ask-words.ts";
 import { asksRow, NEEDS } from "../src/asks-model.ts";
@@ -32,8 +32,8 @@ const session = (key, id, extra = {}) => ({
            stale: false, ready: null, at: NOW, ended_at: null, live_error: null, interactions: 1 },
   agents: null, read_error: null, ended_at: null, has_box: false, unread_since: null, typed_name: null, ...extra });
 const list = (sessions) => ({ listed: true, detail: null, home: "/home/you", reach: null, sessions });
-/** The reads: `/api/interactions`'s records, `/api/asks`'s, and when each listed id was seen. */
-const reads = (interactions, asks = null, seen = undefined) => ({ interactions, asks, seen });
+/** The reads: `/api/interactions`'s records, `/api/asks`'s, and when each listed ask counts from. */
+const reads = (interactions, asks = null, countFrom = undefined) => ({ interactions, asks, countFrom });
 /** Home's row; `records` are `/api/interactions`'s, unless they are reads already. */
 const row = (sessions, records, facts = {}, now = NOW, hasSessions = false) =>
   asksRow(list(sessions), Array.isArray(records) || records === null ? reads(records) : records, facts, now, UTC,
@@ -153,7 +153,7 @@ test("one ask in another's place: no words until its own record is read, then it
   const before = [claude("claude-a", A, ["claude:t1"])];
   assert.equal(row(before, reads([], [first])).items[0].words, "asks: git push");
   const after = [claude("claude-a", A, ["claude:t2"])];
-  const seen = new Map([[seenKey("claude-a", "claude:t2"), at("14:10")]]);
+  const seen = new Map([[askKey("claude-a", "claude:t2"), at("14:10")]]);
   const waiting = row(after, reads([], [first], seen));
   assert.deepEqual(waiting.items, [{ key: `claude/${A}`, title: "claude-a · started today 08:20",
                                      words: WAITING_ON_YOU, href: "/m/turns/session/claude-a" }]);
@@ -178,7 +178,7 @@ test("a Claude Code session and an ACP one wait side by side, by when each asked
   assert.equal(found.time, "since 14:01");
   // While one of them isn't read, the row gives no time; the other item keeps its own.
   const half = row(sessions, reads([ask("i1", B, at("14:01"))], asks.slice(0, 1),
-                                   new Map([[seenKey("claude-a", "claude:t2"), at("14:08")]])));
+                                   new Map([[askKey("claude-a", "claude:t2"), at("14:08")]])));
   assert.deepEqual(half.items.map((item) => [item.key, item.words, item.detail ?? null]), [
     [`grok/${B}`, "asks: git push", "since 14:01"],
     [`claude/${A}`, WAITING_ON_YOU, null],
@@ -186,17 +186,30 @@ test("a Claude Code session and an ACP one wait side by side, by when each asked
   assert.equal("time" in half, false);
 });
 
-test("a failed or missing /api/asks takes the words away and leaves the session waiting", () => {
+test("a failed refresh keeps an already shown ask in Home's row and facts", async () => {
   const sessions = [claude("claude-a", A, ["claude:t1"])];
-  const seen = new Map([[seenKey("claude-a", "claude:t1"), at("14:02")]]);
-  const found = row(sessions, reads(null, null, seen));
-  assert.deepEqual([found.items[0].words, found.items[0].detail], [WAITING_ON_YOU, undefined]);
-  assert.equal(homeFacts(list(sessions), reads(null, null, seen), NOW).facts[0].yours, true);
+  const answers = [{ status: 200, data: { asks: [claudeAsk("claude:t1", "claude-a", A, NOW - 10)] } },
+                   { status: 503, data: null }];
+  const asks = new AskRecords(async () => answers.shift(), () => {});
+  asks.sessions(sessions, NOW);
+  await settle();
+  const snapshot = () => reads(null, asks.records, asks.countFrom);
+  assert.equal(row(sessions, snapshot()).items[0].words, "asks: git push");
+  assert.equal(homeFacts(list(sessions), snapshot(), NOW).facts[0].yours, true);
+
+  await asks.refresh();
+  const now = NOW + 0.2;
+  const found = row(sessions, snapshot(), {}, now);
+  assert.ok(found, "Home still counts the listed ask");
+  assert.deepEqual([found.items[0].words, found.items[0].detail, found.time],
+                   [WAITING_ON_YOU, undefined, undefined]);
+  assert.deepEqual(homeFacts(list(sessions), snapshot(), now).facts[0],
+                   { key: `claude/${A}`, mark: "working", words: WAITING_ON_YOU, yours: true });
 });
 
 test("Home waits a second from when an ask's id was first seen, until its record is read", () => {
   const sessions = [claude("claude-a", A, ["claude:t1"])];
-  const seen = new Map([[seenKey("claude-a", "claude:t1"), NOW - 0.5]]);
+  const seen = new Map([[askKey("claude-a", "claude:t1"), NOW - 0.5]]);
   assert.equal(row(sessions, reads([], [], seen)), null);
   assert.equal(nextShowAt(sessions, reads([], [], seen), NOW), NOW + 0.5);
   assert.notEqual(row(sessions, reads([], [], seen), {}, NOW + 0.5), null);
@@ -336,7 +349,7 @@ test("the asks reader reads nothing while no id is listed, and reads when a list
   asks.sessions([claude("claude-a", A, ["claude:t1"])], NOW);
   await settle();
   assert.deepEqual([reads_made, changes, asks.records.map((one) => one.interaction)], [1, 1, ["claude:t1"]]);
-  assert.deepEqual([...asks.seen], [[seenKey("claude-a", "claude:t1"), NOW]]);
+  assert.deepEqual([...asks.countFrom], [[askKey("claude-a", "claude:t1"), 1]]);
   // Held, so the next list makes no read; the timer's refresh still reads while it is listed.
   asks.sessions([claude("claude-a", A, ["claude:t1"])], NOW + 1);
   answers.push({ status: 503, data: null });
@@ -360,13 +373,13 @@ test("the asks reader reads once for a set of ids a read came back without, and 
   asks.sessions(t1, NOW + 2);
   await settle();
   assert.equal(reads_made, 1);
-  assert.deepEqual([...asks.seen.values()], [NOW]);
+  assert.deepEqual([...asks.countFrom.values()], [NOW]);
   asks.sessions([claude("claude-a", A, ["claude:t2"])], NOW + 3);
   await settle();
   assert.equal(reads_made, 2);
   // A 404, an older turns' answer, is no records at all.
   assert.equal(asks.records, null);
-  assert.deepEqual([...asks.seen], [[seenKey("claude-a", "claude:t2"), NOW + 3]]);
+  assert.deepEqual([...asks.countFrom], [[askKey("claude-a", "claude:t2"), NOW + 3]]);
   asks.close();
 });
 
@@ -382,5 +395,21 @@ test("the asks reader takes a list that changes while its read is out, and a fai
   held[1].reject(new Error("no answer"));
   await settle();
   assert.deepEqual([reads_made, asks.records], [2, null]);
+  asks.close();
+});
+
+test("a queued asks read makes no request if the list clears before it starts", async () => {
+  const { promise, resolve } = Promise.withResolvers();
+  let reads_made = 0;
+  const asks = new AskRecords(() => {
+    reads_made += 1;
+    return promise;
+  }, () => {});
+  asks.sessions([claude("claude-a", A, ["claude:t1"])], NOW);
+  asks.sessions([claude("claude-a", A, ["claude:t2"])], NOW);
+  asks.sessions([claude("claude-a", A, [])], NOW);
+  resolve({ status: 200, data: { asks: [claudeAsk("claude:t1", "claude-a", A, 1)] } });
+  await settle();
+  assert.equal(reads_made, 1);
   asks.close();
 });

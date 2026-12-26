@@ -33,11 +33,11 @@
 // (`launch-model.ts`); a read that fails names none, and nothing is said of it. Not on the
 // phone, it reads `/api/interactions` the same way, then its topic `interactions`, and
 // `/api/asks` while some session's `asks` lists an id: when a list names an id it holds no
-// record of, and when its tab is shown again (`AskRecords` in `ask-words.ts`). A waiting
-// row's State cell gives its oldest open request's time and its News cell leads with the
-// request (`asks: git push`), once every request it lists is read; until then, or after a
-// read that fails, it shows `waiting` alone. It redraws once a minute, for the day words
-// across midnight.
+// record of, when its tab is shown again, and on each visible redraw (`AskRecords` in
+// `ask-words.ts`). A waiting row's State cell gives its oldest open request's time and
+// its News cell leads with the request (`asks: git push`) once every listed request is
+// read. Until then, or after a read that fails, the row shows `waiting` alone. The page
+// redraws once a minute for the day words across midnight.
 
 import { css, html, LitElement, noChange, nothing } from "lit";
 import type { TemplateResult } from "lit";
@@ -229,7 +229,10 @@ export class TurnsPage extends LitElement {
       });
     }
     document.addEventListener("visibilitychange", this.#shown);
-    this.#redrawTimer = setInterval(() => this.requestUpdate(), REDRAW_MS);
+    this.#redrawTimer = setInterval(() => {
+      if (document.visibilityState === "visible") void this.#asks?.refresh();
+      this.requestUpdate();
+    }, REDRAW_MS);
   }
 
   disconnectedCallback(): void {

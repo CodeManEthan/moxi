@@ -13,9 +13,9 @@
 //
 // A request's words are the desk's own: no surface of turns' sends them to the phone. Home's
 // row and facts show a request only once it has counted `SHOW_AFTER_S` from its moment (its
-// `opened_at`, else when the page first saw its id), since one opens before turns' guards
-// judge it, and a request a guard answers would flash. The Live sessions page shows each
-// one from the moment it opens.
+// `opened_at` once known, else when the page first saw its id), since one opens before
+// turns' guards judge it, and a request a guard answers would flash. Live sessions shows
+// each one from the moment it opens.
 
 import type { ApiResult } from "/m/ui/client.js";
 
@@ -103,12 +103,12 @@ export function idsOf(session: Session): string[] | null {
 }
 
 /** What the surfaces read the requests from: `/api/interactions` (or its topic) and
- * `/api/asks`, each null when it was not read or its read failed, and when the page first
- * saw each id of a list's `asks`, by `<key>\n<id>`. */
+ * `/api/asks`, each null when it was not read or its read failed, and when each listed
+ * ask counts from, by `<key>\n<id>`. */
 export interface Reads {
   interactions: readonly Interaction[] | null;
   asks: readonly Interaction[] | null;
-  seen?: ReadonlyMap<string, number>;
+  countFrom?: ReadonlyMap<string, number>;
 }
 
 /** What one waiting session holds. `records` are its requests, oldest first, given only
@@ -124,8 +124,8 @@ export interface Waits {
 const byOpened = (a: Interaction, b: Interaction): number => a.opened_at - b.opened_at
   || (a.interaction < b.interaction ? -1 : a.interaction > b.interaction ? 1 : 0);
 
-/** A request's place in `Reads.seen`. */
-export const seenKey = (key: string, id: string): string => `${key}\n${id}`;
+/** A request's place in `Reads.countFrom`. */
+export const askKey = (key: string, id: string): string => `${key}\n${id}`;
 
 /** Each request a session holds, with its record (null while not read) and the moment it
  * counts from (null when neither its record nor the page's first sight is known). A
@@ -142,7 +142,7 @@ function heldBy(session: Session, reads: Reads): { record: Interaction | null; a
   }
   return ids.map((id) => {
     const record = reads.asks?.find((one) => one.interaction === id && one.session_key === session.key) ?? null;
-    return { record, at: record?.opened_at ?? reads.seen?.get(seenKey(session.key, id)) ?? null };
+    return { record, at: record?.opened_at ?? reads.countFrom?.get(askKey(session.key, id)) ?? null };
   });
 }
 
@@ -235,17 +235,16 @@ export class Records {
 
 /**
  * Every open request `/api/asks` gives, Claude Code's too, read only while some session's
- * `asks` lists an id. `sessions()` takes each good list: it notes when each listed id was
- * first seen (`seen`), forgets the ids no longer listed, and reads again when some listed
- * id has no record held, unless the read already made for that same set of ids came back
- * without it, so a list and a read that disagree make one read, not a loop. `refresh()`
- * (the timer, the tab shown again) reads only while some id is listed. `records` is null
- * before the first good read and after a read that failed or found no route (an older
- * turns), until the next good one. `onChange` is called after every read.
+ * `asks` lists an id. `sessions()` takes each good list: it keeps the opening time of each
+ * listed id once known, else the time it first saw that id (`countFrom`). It forgets ids
+ * no longer listed. When some listed id has no record, it reads once for that set of ids.
+ * `refresh()` (the timer, the tab shown again) reads only while some id is listed.
+ * `records` is null before the first good read and after a read that failed or found no
+ * route (an older turns), until the next good one. `onChange` is called after every read.
  */
 export class AskRecords {
   records: Interaction[] | null = null;
-  #seen = new Map<string, number>();
+  #countFrom = new Map<string, number>();
   /** The `<key>\n<id>` of every id the last list gave, sorted, as one string. */
   #listed = "";
   /** `#listed` as it was when the last read was made. */
@@ -259,9 +258,9 @@ export class AskRecords {
     this.#onChange = onChange;
   }
 
-  /** When each listed request was first seen, epoch seconds, by `<key>\n<id>`. */
-  get seen(): ReadonlyMap<string, number> {
-    return this.#seen;
+  /** When each listed request counts from, epoch seconds, by `<key>\n<id>`. */
+  get countFrom(): ReadonlyMap<string, number> {
+    return this.#countFrom;
   }
 
   /** Stops every change: a later answer is dropped. */
@@ -279,18 +278,23 @@ export class AskRecords {
     let held = true;
     for (const session of sessions) {
       for (const id of idsOf(session) ?? []) {
-        const key = seenKey(session.key, id);
+        const key = askKey(session.key, id);
         listed.add(key);
-        if (!this.#seen.has(key)) this.#seen.set(key, now ?? Date.now() / 1000);
-        if (!this.records?.some((one) => one.interaction === id && one.session_key === session.key)) held = false;
+        const record = this.records?.find((one) => one.interaction === id && one.session_key === session.key);
+        if (record !== undefined) this.#countFrom.set(key, record.opened_at);
+        else {
+          held = false;
+          if (!this.#countFrom.has(key)) this.#countFrom.set(key, now ?? Date.now() / 1000);
+        }
       }
     }
-    for (const key of [...this.#seen.keys()]) if (!listed.has(key)) this.#seen.delete(key);
+    for (const key of this.#countFrom.keys()) if (!listed.has(key)) this.#countFrom.delete(key);
     this.#listed = [...listed].sort().join("\0");
     if (!held && this.#listed !== this.#readFor) void this.#refresh.run();
   }
 
   async #once(current: () => boolean): Promise<void> {
+    if (this.#listed === "") return;
     this.#readFor = this.#listed;
     let answer: ApiResult;
     try {
@@ -300,6 +304,11 @@ export class AskRecords {
     }
     if (!current()) return;
     this.records = answer.status === 200 ? parseAsks(answer.data) : null;
+    for (const record of this.records ?? []) {
+      if (record.session_key === null) continue;
+      const key = askKey(record.session_key, record.interaction);
+      if (this.#countFrom.has(key)) this.#countFrom.set(key, record.opened_at);
+    }
     this.#onChange();
   }
 }

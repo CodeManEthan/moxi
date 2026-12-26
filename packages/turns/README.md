@@ -1909,10 +1909,10 @@ the panel.
   characters, or `has several requests`. A session waits while its `asks` lists an id, or,
   where `asks` is null, while its facts count an open request. The panel reads what a
   session listed in `asks` asks from `/api/asks`, when a list names an id it holds no
-  record of and when its tab is shown again, and the rest from `/api/interactions` and its
-  topic; until every request a row lists is read, or after a read that fails, the row says
-  `waiting` alone, so it never puts an old request's words under a new one. On the
-  desk each request in that list carries `session_key`, the owning endpoint's `key` in
+  record of, when its tab is shown again, and once a minute while visible. It reads the
+  rest from `/api/interactions` and its topic. Until every request a row lists is read,
+  or after a read that fails, the row says `waiting` alone. On the desk each request in
+  that list carries `session_key`, the owning endpoint's `key` in
   `/api/sessions`. The phone gets null for that key. Home and Live sessions match the
   key and the session id together. News then lists what is busy: `1 subagent busy`, `1
   teammate busy`, `<n> shells running`, `draft not sent` for a Claude Code session with
@@ -2072,9 +2072,10 @@ gateway's.
 turns' `asks` row (`home_as: "row"`, `about: "session"`, `order` 90) counts the sessions
 that wait on you, from the same reads. A session waits once a request of its own has been
 open a second, since a request opens before turns' guards judge it and one a guard
-answers would flash; a request listed in `asks` whose record is not read yet counts from
-when the page first saw its id. However many it holds, it counts once. The row reports
-`needs` 20 with one item per waiting session, the oldest request first: `key` its claim, `title` its
+answers would flash. A request listed in `asks` counts from its opening time once known,
+or from when the page first saw its id. Home keeps counting a shown request after a
+failed asks read while its id is listed. However many it holds, the session counts once.
+The row reports `needs` 20 with one item per waiting session, the oldest request first: `key` its claim, `title` its
 name (the one typed in its harness, else the `name` Home's facts give under its claim,
 else its folder and start time, as on the panel), `words` what it asks (`asks: git
 push`, or `has several requests`), `detail` `since 14:02`, and `href` its page on

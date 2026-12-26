@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Live sessions retries the asks read on its minute timer while visible. A failed asks
+  read leaves already shown requests counted on Home, with their words and times hidden
+  until a good read. A queued read is dropped if all requests have since closed.
+
 - A Claude Code session that waits on a permission prompt or a question now shows on Home
   and Live sessions as an ACP session does: Home counts it and names what it asks, its
   Home fact says it waits on you, and its Live sessions row is in the waiting group with
