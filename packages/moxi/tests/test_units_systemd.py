@@ -587,10 +587,13 @@ def test_a_units_words_for_a_person_change_no_unit_file_and_no_digest(w):
                 for c in units.plan("demo")]
 
     w.module(DAEMONS=DAEMON, TIMERS=TIMER)
-    w.apply(units.plan("demo"))
+    baseline = units.plan("demo")
+    [timer] = [change for change in baseline if change.kind == "timer"]
+    units._state.record("demo", timer.name, timer.digest)
+    w.apply(baseline)
     before = planned()
     written = {path: path.read_bytes() for path in sorted(w.root.rglob('*')) if path.is_file()}
-    assert written
+    assert timer.paths and all(path in written for path in timer.paths)
     for purpose in ("Carries the messages agents send.", "Carries every message."):
         w.module(ANNOUNCES="6",
                  DAEMONS=_with_words(DAEMON, title="Relay", purpose=purpose,

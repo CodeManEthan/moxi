@@ -295,12 +295,20 @@ def test_a_units_words_change_no_text_no_digest_and_no_written_unit(w):
     w.apply(list(w.plan().values()))
     before = planned()
     assert before[("relay", "daemon")][0] == "keep"
+    daemon_digest = units.digest(units.declarations("demo").daemons["relay"])
     written = {path: path.read_bytes() for path in sorted(w.root.iterdir())}
     record = {key: _written.read("demo", key[0]) for key in before}
-    for purpose in ("Carries the messages agents send.", "Carries every message."):
-        w.module(ANNOUNCES="6", DAEMONS=repr({"relay": {**relay, **WORDS,
-                                                       "purpose": purpose}}),
+    for purpose, needed_by in (
+        (WORDS["purpose"], WORDS["needed_by"]),
+        ("Carries every message.", "Delivery pauses until it runs again."),
+    ):
+        described_relay = {**relay, **WORDS, "purpose": purpose, "needed_by": needed_by}
+        sys.modules.pop("moxi_demo.module", None)
+        w.module(ANNOUNCES="6", DAEMONS=repr({"relay": described_relay}),
                  TIMERS=repr({"snap": {**snap, "title": "Snapshots", "purpose": purpose}}))
+        entry = units.declarations("demo").daemons["relay"]
+        assert entry["needed_by"] == needed_by
+        assert units.digest(entry) == daemon_digest
         assert planned() == before
         w.apply(list(w.plan().values()))
         assert {path: path.read_bytes() for path in sorted(w.root.iterdir())} == written

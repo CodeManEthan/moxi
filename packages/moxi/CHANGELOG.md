@@ -10,6 +10,7 @@
   rules. The unit's `Spec` in `moxi.units` carries them, None when not given. No unit
   file and no declaration digest holds them, so adding or changing one rewrites no unit
   and ends no approval. The README says how the announcement schema works.
+  If a module announces 6, a core capped at schema 5 refuses the whole module.
 - `moxi.harnessfile.backup` names a backup from one reading of the clock, so a backup made
   as a second turns sorts after the ones before it and is not the one pruned.
 - `moxi.modules.extensions` takes `module`, the name of one module: it then reads the
