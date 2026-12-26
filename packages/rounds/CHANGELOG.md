@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A check that ends no longer removes the ticket another check took at its number in the
+  machine's check line once it had its place. Each ticket holds its wait's tag, and a wait
+  removes, rewrites or gives up only a ticket that holds it. A wait whose ticket is gone
+  takes a new one where it stood, at its level, rank and priority, and says so.
 - A lane no longer refuses every check of a project after its first one there was cut off
   while git made the lane's repository. The repository is now made beside its name and
   renamed once it is whole, and one left half made earlier is made anew at the next check.

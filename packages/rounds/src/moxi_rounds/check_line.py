@@ -28,6 +28,21 @@ which stays what keeps two runs apart and still dies with its process; a later t
 tries only as a whole check passing those ahead of it (below). A run removes its own
 ticket under the line's lock too (`leave`), so no waiter reads it then.
 
+**A run's own ticket.** A ticket's number is given again once its file is gone, so a
+ticket holds `ticket_tag` (`TICKET_TAG`), a random tag its wait gives it and keeps
+through a rewrite, a step out of the line and back (`take_again`), and a lane that ran
+nothing (`restore`). A wait removes, rewrites, renames, touches or gives up the ticket at
+its file only when that file holds its tag, read in the same hold of the line's lock as
+the act (`own_ticket`); a ticket of another run that stands there, one with no tag
+included, stays as it is, and the wait counts as having no ticket. A ticket with no tag,
+as an older rounds writes it, is waited behind, and removed when dead, as any other. At
+each poll a wait looks for its own ticket (`keep_place`); one it finds gone, while it
+neither has its place nor has stepped out of the line, takes a new one where the old
+stood, with what the old held when the wait read it last: its level, rank and priority,
+its wait identity, and its place in line as `line_n`, so it stands ahead of what came
+after it (but for a ticket taken at its own number once that was free, which stands just
+ahead of it), and says so in a line of its own (`lost_words`).
+
 A lander's ticket holds `first`: it is ahead of every ticket without it. Within either
 group a build's ticket stands by its build's urgency level, `level_order` (the level's
 order less the plain level's, so the plain level is 0, lower first; a level no longer
@@ -375,6 +390,10 @@ TAKES = "takes"
 TAKES_HERE = "here"
 #: The field, true, of a ticket whose check waits for a place in its project's cloud.
 FOR_CLOUD = "for_cloud"
+#: The field of a ticket that holds the random tag its wait gave it (`take`), by which the
+#: wait knows the ticket at its file is its own and not one taken at that number since
+#: (`own_ticket`).
+TICKET_TAG = "ticket_tag"
 #: This process's threads take the line's lock file one at a time behind this lock, and
 #: `_line_thread` is the thread that holds it, so a sampler waits for the run's own
 #: change instead of being refused as a second taker of the file.
@@ -736,16 +755,16 @@ def tickets_here(lock_path: Path) -> list[Ticket]:
 
 
 def rewrite_takes(lock_path: Path, own: Path, takes: Iterable[str], *,
-                  for_cloud: bool | None = None) -> bool:
+                  for_cloud: bool | None = None, tag: str | None = None) -> bool:
     """Under the line's lock, write the places the waiter whose ticket is `own` would
     start at now, the ticket keeping its number and all else it holds, and end its
     ownership of each lane left out. `for_cloud` says whether it waits for a place in its
     project's cloud (`FOR_CLOUD`); None leaves that as it is. Written only when they
-    change. Whether the ticket says so now: False when it is gone or the write was
-    refused."""
+    change. Whether the ticket says so now: False when it is gone, is not the waiter's
+    own (`own_ticket` with `tag`), or the write was refused."""
     wanted = list(dict.fromkeys(takes))
     with changing(lock_path):
-        current = ticket_at(own)
+        current = own_ticket(own, tag)
         if current is None or not current.fields:
             return False
         waits = current.fields.get(FOR_CLOUD) is True
@@ -784,8 +803,18 @@ def ahead_for_cloud(lock_path: Path, repo: str, own: Path | None = None, *,
     return min(ahead, key=order, default=None)
 
 
+def _next_n(lock_path: Path) -> int:
+    """The number a new ticket takes: one above every ticket's number and every record's
+    `line_n`. The caller holds the line's lock."""
+    line_numbers = [one.fields.get("line_n") for one in records(lock_path)]
+    return max([0, *(one.n for one in tickets(lock_path)),
+                *(one for one in line_numbers
+                  if isinstance(one, int) and not isinstance(one, bool) and one > 0)]) + 1
+
+
 def take(lock_path: Path, fields: Mapping) -> Path:
-    """Take a ticket at the end of the line, holding `fields` and `since`; its file.
+    """Take a ticket at the end of the line, holding `fields`, `since` and the wait's tag
+    (`TICKET_TAG`: the one in `fields`, else a new one); its file.
 
     A `line_n` in `fields` is the place in line a run kept from its first ticket: the
     ticket stands there, or behind the last live whole check (step `check`) already
@@ -794,13 +823,10 @@ def take(lock_path: Path, fields: Mapping) -> Path:
     came after. The
     place it kept stays on the ticket as `kept_n`, which `window_order` reads."""
     with changing(lock_path):
-        every = records(lock_path)
-        line_numbers = [one.fields.get("line_n") for one in every]
-        n = max([0, *(one.n for one in tickets(lock_path)),
-                 *(one for one in line_numbers
-                   if isinstance(one, int) and not isinstance(one, bool) and one > 0)]) + 1
+        n = _next_n(lock_path)
         path = line_dir(lock_path) / f"{n:0{_DIGITS}d}.json"
-        record = {**fields, "since": log.stamp()}
+        record = {**fields, "since": log.stamp(),
+                  TICKET_TAG: fields.get(TICKET_TAG) or new_tag()}
         kept = record.get("line_n")
         if isinstance(kept, int) and not isinstance(kept, bool):
             mine = _stands(record)
@@ -903,14 +929,15 @@ def ticket_level(level_order: float, rank: int) -> dict:
     return {} if level_order == 0 and rank == 0 else {LEVEL_ORDER: level_order, RANK: rank}
 
 
-def restand(lock_path: Path, own: Path, level_order: float, rank: int) -> Ticket | None:
+def restand(lock_path: Path, own: Path, level_order: float, rank: int, *,
+            tag: str | None = None) -> Ticket | None:
     """Under the line's lock, rewrite the waiting ticket `own` at its build's level and
     rank now, read fresh so every other field others wrote on it stays (`priority`,
     `waiting_on`), and end the stored ownership of its lanes, as `prioritize` does: the
-    ticket as rewritten. None when it is gone, already stands there, or its rewrite was
-    refused."""
+    ticket as rewritten. None when it is gone or not the waiter's own (`own_ticket` with
+    `tag`), already stands there, or its rewrite was refused."""
     with changing(lock_path):
-        found = ticket_at(own)
+        found = own_ticket(own, tag)
         if found is None or (_level_order(found.fields), _rank(found.fields)) \
                 == (level_order, rank):
             return None
@@ -926,12 +953,12 @@ def restand(lock_path: Path, own: Path, level_order: float, rank: int) -> Ticket
         return changed
 
 
-def step_out(lock_path: Path, own: Path) -> dict | None:
+def step_out(lock_path: Path, own: Path, *, tag: str | None = None) -> dict | None:
     """Under the line's lock, take the waiting ticket `own` out of the line, the stored
     ownership that names it ended: the fields it held, which `take_again` takes; None when
-    it was gone."""
+    it was gone or not the waiter's own (`own_ticket` with `tag`)."""
     with changing(lock_path):
-        found = ticket_at(own)
+        found = own_ticket(own, tag)
         if found is None:
             return None
         identity = _identity(found)
@@ -947,10 +974,10 @@ def step_out(lock_path: Path, own: Path) -> dict | None:
 def take_again(lock_path: Path, fields: Mapping, level_order: float, rank: int) -> Path:
     """Take a new ticket for a run that left the line, from the `fields` its ticket held
     (`step_out`), at its build's level and rank now and at the end of them (`take`): it
-    keeps a hand-raised `priority` and `priority_by`, and the place in line its run's
-    first ticket gave it (`kept_n`, given as `line_n`) only where it was given one. What
-    its waiter wrote of its wait, its time, number, wait identity and turn are not kept.
-    Its file."""
+    keeps a hand-raised `priority` and `priority_by`, its wait's tag (`TICKET_TAG`), and
+    the place in line its run's first ticket gave it (`kept_n`, given as `line_n`) only
+    where it was given one. What its waiter wrote of its wait, its time, number, wait
+    identity and turn are not kept. Its file."""
     left = ("since", "kept_n", "line_n", "wait", "turn", "restoring_turn", "accepted_lane",
             WAITING_ON, WAITING_SINCE, LEVEL_ORDER, RANK)
     again = {key: value for key, value in fields.items() if key not in left}
@@ -1040,13 +1067,16 @@ def lane_heads(lock_path: Path, *, now_s: float | None = None) -> dict[str, Tick
     return found
 
 
-def own_lanes(lock_path: Path, own: Path, lanes: Iterable[str] | None = None) -> tuple[str, ...]:
+def own_lanes(lock_path: Path, own: Path, lanes: Iterable[str] | None = None, *,
+              tag: str | None = None) -> tuple[str, ...]:
     """Under the line lock, touch `own`, remove dead records, retire entries whose
     owner is no candidate, store this ticket as owner where it is head, and return the
-    lanes it owns. A refused owner-file replacement claims nothing new."""
+    lanes it owns. A refused owner-file replacement claims nothing new. A ticket at `own`
+    that is not the waiter's own (`own_ticket` with `tag`) owns nothing and is not
+    touched."""
     with changing(lock_path):
-        _remove_dead(lock_path, own=own)
-        current = next((one for one in tickets(lock_path) if one.path == own), None)
+        _remove_dead(lock_path, own=own, tag=tag)
+        current = own_ticket(own, tag)
         if current is None or _identity(current) is None:
             return ()
         owners = lane_owners(lock_path)
@@ -1082,18 +1112,34 @@ def release_lanes(lock_path: Path, own: Ticket | Mapping) -> bool:
     if identity is None:
         return True
     with changing(lock_path):
-        owners = lane_owners(lock_path)
-        kept = {lane: owner for lane, owner in owners.items()
-                if _identity(owner) != identity}
-        return kept == owners or write_lane_owners(lock_path, kept)
+        return _release_lanes(lock_path, identity)
 
 
-def place_away(lock_path: Path, own: Path, lane: str) -> Path | None:
-    """If `own` still owns `lane`, rename it to its wait's away record, add the lane,
-    and end all of its ownership. None means the rename or owner write was refused, or
-    it no longer owns the lane."""
+def _release_lanes(lock_path: Path, identity: tuple[str, int]) -> bool:
+    """`release_lanes` of the wait identity `identity`, the line's lock held by the
+    caller."""
+    owners = lane_owners(lock_path)
+    kept = {lane: owner for lane, owner in owners.items() if _identity(owner) != identity}
+    return kept == owners or write_lane_owners(lock_path, kept)
+
+
+def release_own_lanes(lock_path: Path, own: Path, tag: str | None) -> bool:
+    """Under the line lock, remove every owner entry naming the ticket at `own` when it
+    is the waiter's own (`own_ticket` with `tag`), read in the same hold; True when there
+    is nothing to remove."""
     with changing(lock_path):
-        ticket = next((one for one in tickets(lock_path) if one.path == own), None)
+        found = own_ticket(own, tag)
+        identity = None if found is None else _identity(found)
+        return identity is None or _release_lanes(lock_path, identity)
+
+
+def place_away(lock_path: Path, own: Path, lane: str, tag: str | None = None) -> Path | None:
+    """If `own` is the waiter's own ticket (`own_ticket` with `tag`) and still owns
+    `lane`, rename it to its wait's away record, add the lane, and end all of its
+    ownership. None means the rename or owner write was refused, or it is not the
+    waiter's own, or no longer owns the lane."""
+    with changing(lock_path):
+        ticket = own_ticket(own, tag)
         identity = None if ticket is None else _identity(ticket)
         if identity is None or _identity(lane_owners(lock_path).get(lane, {})) != identity:
             return None
@@ -1173,10 +1219,13 @@ def remove(path: Path) -> bool:
             return False
 
 
-def leave(lock_path: Path, own: Path) -> None:
-    """Under the line's lock, remove this run's own ticket `own`."""
+def leave(lock_path: Path, own: Path, tag: str | None = None) -> None:
+    """Under the line's lock, remove this run's own ticket `own`: with `tag`, only while
+    the ticket there holds it (`own_ticket`), so another run's ticket at that number stays
+    as it is."""
     with changing(lock_path):
-        remove(own)
+        if tag is None or own_ticket(own, tag) is not None:
+            remove(own)
 
 
 def ticket_at(path: Path) -> Ticket | None:
@@ -1194,19 +1243,75 @@ def ticket_at(path: Path) -> Ticket | None:
     return None
 
 
-def remove_dead(lock_path: Path, *, own: Path | None = None) -> list[Ticket]:
-    """Under the line's lock: remove each dead ticket, touch `own`, and give the live,
-    fresh tickets of this machine's line (`takes_here`) ahead of `own` (every one, with
-    `own` None), in order."""
+def _holds_tag(ticket: Ticket, tag: str | None) -> bool:
+    """Whether `ticket` holds the wait's tag `tag` (`TICKET_TAG`); any ticket does for
+    None."""
+    return tag is None or ticket.fields.get(TICKET_TAG) == tag
+
+
+def own_ticket(own: Path, tag: str | None) -> Ticket | None:
+    """The ticket at `own` when it is the wait's own: it holds `tag` (`TICKET_TAG`), or
+    `tag` is None and any ticket is there; None when none is, or another run's is. Read
+    it in the hold of the line's lock that acts on it."""
+    found = ticket_at(own)
+    return found if found is not None and _holds_tag(found, tag) else None
+
+
+def lost_words(old: Path) -> str:
+    """What a wait says as it takes a new ticket for its own, `old`, found gone."""
+    return (f"this run's ticket {old.name} is gone from the check line, so it takes a new "
+            "one where that stood")
+
+
+def keep_place(lock_path: Path, own: Path, tag: str, last: Ticket | None) -> Ticket | None:
+    """Under the line's lock, at a poll of the wait whose ticket is `own` and whose tag is
+    `tag`: its own ticket as it stands now (`own_ticket`); or, where that is gone or
+    another run's stands there, a new one where the old stood (`_take_back`) from `last`,
+    the ticket as the wait read it last, its file not `own`. None when it is gone and the
+    wait never read it."""
     with changing(lock_path):
-        return _remove_dead(lock_path, own=own)
+        return _keep_place(lock_path, own, tag, last)
 
 
-def _remove_dead(lock_path: Path, *, own: Path | None = None,
+def _keep_place(lock_path: Path, own: Path, tag: str, last: Ticket | None) -> Ticket | None:
+    """`keep_place`, with the line's lock held by the caller."""
+    found = own_ticket(own, tag)
+    if found is not None or last is None:
+        return found
+    return _take_back(lock_path, last, tag)
+
+
+def _take_back(lock_path: Path, last: Ticket, tag: str) -> Ticket:
+    """Write a new ticket for the wait whose ticket `last` is gone, with all it held but
+    what its waiter wrote of its wait, its tag `tag`, and its place in line (`order`) as
+    `line_n`, so it stands where `last` stood, ahead of what came after but a ticket taken
+    at `last`'s number since, which keeps the lower number; a ticket with
+    `lanes` and no wait identity gets one, as `take` gives it. Its number is above
+    `last`'s too, so its file is never the one the wait lost. Under the line's lock."""
+    fields = {**_without_waiting(last.fields), TICKET_TAG: tag, "line_n": order(last)[-2]}
+    if _names_in(fields, "lanes") and _identity(fields) is None:
+        fields.update(wait=secrets.token_hex(16), turn=1)
+    n = max(_next_n(lock_path), last.n + 1)
+    path = line_dir(lock_path) / f"{n:0{_DIGITS}d}.json"
+    files.atomic_write(path, json.dumps(fields))
+    return Ticket(n, path, fields, time.time())
+
+
+def remove_dead(lock_path: Path, *, own: Path | None = None,
+                tag: str | None = None) -> list[Ticket]:
+    """Under the line's lock: remove each dead ticket, touch `own` when it is the
+    waiter's own (`own_ticket` with `tag`), and give the live, fresh tickets of this
+    machine's line (`takes_here`) ahead of it (every one, with `own` None or not the
+    waiter's), in order."""
+    with changing(lock_path):
+        return _remove_dead(lock_path, own=own, tag=tag)
+
+
+def _remove_dead(lock_path: Path, *, own: Path | None = None, tag: str | None = None,
                  by: Callable[[Ticket], tuple] = order) -> list[Ticket]:
     """`remove_dead`, with the line's lock held by the caller and the line in the order
     `by` gives."""
-    if own is not None:
+    if own is not None and own_ticket(own, tag) is not None:
         try:
             os.utime(own)
         except FileNotFoundError:
@@ -1217,9 +1322,12 @@ def _remove_dead(lock_path: Path, *, own: Path | None = None,
     for one in away_tickets(lock_path):
         if one.dead:
             remove(one.path)
-    mine = next((by(one) for one in every if one.path == own), None)
+
+    def is_own(one: Ticket) -> bool:
+        return one.path == own and _holds_tag(one, tag)
+    mine = next((by(one) for one in every if is_own(one)), None)
     for one in every:
-        if one.path == own:
+        if is_own(one):
             continue
         if one.dead:
             remove(one.path)
@@ -1347,17 +1455,17 @@ def window_holds(lock_path: Path, ticket: Ticket) -> bool:
     return _whole_check(ticket.fields) and not _raised(lock_path, ticket)
 
 
-def _ahead(lock_path: Path, own: Path, between_checks_s: int
+def _ahead(lock_path: Path, own: Path, between_checks_s: int, *, tag: str | None = None
            ) -> tuple[list[Ticket], Window | None]:
-    """Under the line's lock, at a poll of the waiter whose ticket is `own`: the live,
-    fresh tickets ahead of it (`remove_dead`), in the line's order (`line_order`:
-    `window_order` while the window after a whole check is open); and that window, when
-    it holds `own` back (`window_holds`)."""
+    """Under the line's lock, at a poll of the waiter whose ticket is `own` and whose tag
+    is `tag`: the live, fresh tickets ahead of it (`remove_dead`), in the line's order
+    (`line_order`: `window_order` while the window after a whole check is open); and that
+    window, when it holds `own` back (`window_holds`)."""
     by, window = line_order(lock_path, between_checks_s)
-    ahead = _remove_dead(lock_path, own=own, by=by)
+    ahead = _remove_dead(lock_path, own=own, tag=tag, by=by)
     if window is None:
         return ahead, None
-    mine = ticket_at(own)
+    mine = own_ticket(own, tag)
     return ahead, window if mine is not None and window_holds(lock_path, mine) else None
 
 
@@ -2842,12 +2950,13 @@ def _passing(record: Mapping, ahead: list[Ticket], limits: Limits, *,
     return None
 
 
-def _note_waiting(own: Path, reason: str) -> None:
+def _note_waiting(own: Path, reason: str, *, tag: str | None = None) -> None:
     """Under the line's lock, at a poll of the waiter whose ticket is `own`: write the
     reason that held it (`WAITING_ON`) and, when that changed, when it began
     (`WAITING_SINCE`), read fresh so what others wrote (`prioritize`) stays. Written only
-    when the reason changes; a write refused (Windows, for a moment) is let go."""
-    current = ticket_at(own)
+    when the reason changes, and only on the waiter's own ticket (`own_ticket` with
+    `tag`); a write refused (Windows, for a moment) is let go."""
+    current = own_ticket(own, tag)
     if current is None or current.fields.get(WAITING_ON) == reason:
         return
     fields = {**dict(current.fields), WAITING_ON: reason, WAITING_SINCE: log.stamp()}
@@ -3257,9 +3366,11 @@ def coordinated_place(lock_path: Path, own: Path, fields: Mapping, *,
                       need_mib: int = 0, reserve_growth: bool = False,
                       limits: Callable[[], Limits] | None = None,
                       available: Callable[[], int] = available_mib,
-                      previous_state: LineState | None = None) -> Iterator[Taken]:
-    """Take a local place for the active coordinated ticket `own`, only when it is
-    first, the window after a whole check does not hold it and a place is free now. The
+                      previous_state: LineState | None = None,
+                      tag: str | None = None) -> Iterator[Taken]:
+    """Take a local place for the active coordinated ticket `own`, only when it is the
+    waiter's own (`own_ticket` with `tag`), first, the window after a whole check does not
+    hold it and a place is free now. The
     ticket and its lane ownership end in the same line-lock hold. Raise `NotFree` without changing either when it cannot run now.
     `memory_mib`, `workers`, `alone` and `root` go into the holder record as `slot` puts
     them. `limits`,
@@ -3270,32 +3381,33 @@ def coordinated_place(lock_path: Path, own: Path, fields: Mapping, *,
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     now = (limits or (lambda: Limits(at_once, need_mib, reserve_growth=reserve_growth)))()
     at_once = now.fixed_places
-    tag = new_tag()
+    run_tag = new_tag()
     record = {**fields, **_declared(memory_mib, workers, alone=alone, root=root),
-              "run_tag": tag}
+              "run_tag": run_tag}
     with ExitStack() as stack:
         with changing(lock_path):
-            ahead, window = _ahead(lock_path, own, now.between_checks_s)
+            ahead, window = _ahead(lock_path, own, now.between_checks_s, tag=tag)
             if window is not None:
-                _note_waiting(own, "window")
+                _note_waiting(own, "window", tag=tag)
                 raise NotFree(_window_words(window, len(ahead)), reason="window",
                               window=window,
                               state=_end_idle_window(lock_path, previous_state, now))
-            ticket = next((one for one in tickets(lock_path) if one.path == own), None)
+            ticket = own_ticket(own, tag)
             passing = None if ticket is None else _passing(record, ahead, now)
             decision = None if passing is None else _try(
                 lock_path, stack, own_mib=memory_mib, record=record, limits=now,
                 available=available, first=False, passing=passing,
                 since=ticket.fields.get("since"))
             if decision is None or decision.k is None:
-                _note_waiting(own, "order" if decision is None else decision.reason)
+                _note_waiting(own, "order" if decision is None else decision.reason,
+                              tag=tag)
                 reason = "held" if decision is None else decision.reason
                 words = (_held_words(lock_path, at_once, len(ahead))
                          if reason == "held" else
                          _why_words(decision, at_once=at_once, own_mib=memory_mib))
                 raise NotFree(words, reason=reason,
                               need=None if decision is None else decision.own_need)
-            taken = _hold(lock_path, decision, record, now, tag)
+            taken = _hold(lock_path, decision, record, now, run_tag)
             identity = _identity(ticket)
             owners = {lane: owner for lane, owner in lane_owners(lock_path).items()
                       if _identity(owner) != identity}
@@ -3317,7 +3429,7 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
          say: Callable[[str], None] | None = None,
          on_poll: Callable[[Path], None] | None = None,
          available: Callable[[], int] = available_mib,
-         tag: str | None = None) -> Iterator[Taken]:
+         tag: str | None = None, ticket_tag: str | None = None) -> Iterator[Taken]:
     """Hold a place of the check lock whose first place's lock file is `lock_path` for
     the block, taken in the line's order (`first` for a lander), by the rules above.
 
@@ -3345,7 +3457,9 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
     `limit_s` is given: then the wait also ends with `NotFree(timed_out=True)` once
     `limit_s` seconds have passed since it began, however the line moves.
     The holder record is written before the block, with the run's tag (`tag`, a new one
-    when None), and removed after it, however it ends."""
+    when None), and removed after it, however it ends. A wait's ticket holds
+    `ticket_tag` (`TICKET_TAG`, a new one when None), which an `on_poll` that acts on the
+    ticket names as its own."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     say = say or (lambda _line: None)
     tag = tag or new_tag()
@@ -3368,7 +3482,8 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
         else:
             taken = _wait(lock_path, stack, record, first=first, say=say, tag=tag,
                           stall_s=stall_s, limit_s=limit_s, own_mib=memory_mib,
-                          limits=limits, available=available, on_poll=on_poll)
+                          limits=limits, available=available, on_poll=on_poll,
+                          ticket_tag=ticket_tag or new_tag())
         try:
             yield taken
         finally:
@@ -3438,7 +3553,8 @@ def _standing(ticket: Ticket | None) -> dict:
 def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, say, tag: str,
           stall_s: float, own_mib: int | None, limits: Callable[[], Limits],
           available: Callable[[], int], limit_s: float | None = None,
-          on_poll: Callable[[Path], None] | None = None) -> Taken:
+          on_poll: Callable[[Path], None] | None = None,
+          ticket_tag: str | None = None) -> Taken:
     """The line has made progress whenever anything a waiter can read from the line's
     shared state has changed since its last poll: the set of live tickets (one removed
     or added), any lock place's holder (its pid or its since), or any run's start or end
@@ -3453,9 +3569,14 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
     waiter leaves is removed by the next poll of another. An `on_poll` that gives a new
     ticket's file has taken the run out of the line and back in (`step_out`,
     `take_again`): the wait goes on with that ticket, its clocks started again, since the
-    time out of the line was no wait in it.
+    time out of the line was no wait in it. The ticket holds `ticket_tag` (a new one when
+    None), and at each poll the wait looks for it (`keep_place`): one found gone is taken
+    again where it stood, said in a line of its own.
     """
-    ticket = take(lock_path, {**record, **({"first": True} if first else {})})
+    ticket_tag = ticket_tag or new_tag()
+    ticket = take(lock_path, {**record, **({"first": True} if first else {}),
+                              TICKET_TAG: ticket_tag})
+    last: Ticket | None = None
     started = _monotonic()
     last_progress = started
     previous_state: tuple | None = None
@@ -3471,14 +3592,20 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
             at_once = read.fixed_places
             for line in figures.note(read):
                 say(line)
+            lost: Path | None = None
             with changing(lock_path):
-                ahead, window = _ahead(lock_path, ticket, read.between_checks_s)
+                mine = _keep_place(lock_path, ticket, ticket_tag, last)
+                if mine is not None and mine.path != ticket:
+                    lost, ticket = ticket, mine.path
+                last = mine or last
+                ahead, window = _ahead(lock_path, ticket, read.between_checks_s,
+                                       tag=ticket_tag)
                 live_tickets = frozenset(one.n for one in tickets_here(lock_path)
                                          if not one.dead)
                 passing = None if window is not None else _passing(
                     record, ahead, read, first=first)
                 if passing is not None:
-                    mine = ticket_at(ticket)
+                    mine = own_ticket(ticket, ticket_tag)
                     decision = _try(lock_path, stack, own_mib=own_mib, record=record,
                                     limits=read, available=available, first=first,
                                     passing=passing,
@@ -3492,9 +3619,12 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
                     if decision is not None and not ahead:
                         _end_unused_window(lock_path, record, decision, read)
                 _note_waiting(ticket, "window" if window is not None
-                              else "order" if decision is None else decision.reason)
+                              else "order" if decision is None else decision.reason,
+                              tag=ticket_tag)
                 in_window = None if window is None else _end_idle_window(
                     lock_path, in_window, read)
+            if lost is not None:
+                say(lost_words(lost))
             now = _monotonic()
             state = _shared_state(lock_path, live_tickets, at_once)
             if previous_state is not None and state != previous_state:
@@ -3532,7 +3662,7 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
             _sleep(LINE_POLL_S)
     finally:
         if taken is None:
-            leave(lock_path, ticket)
+            leave(lock_path, ticket, ticket_tag)
     if said is not None:
         say(_got_words(taken, _monotonic() - started))
     return taken
