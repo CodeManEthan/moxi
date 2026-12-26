@@ -47,7 +47,8 @@ cache = ["moxi-cache>=0.1.9,<0.2"]
 # usage's context warning and stop, plus queue usage-account selection and passive job
 # observations.
 usage = ["moxi-usage>=0.2.3,<0.3"]
-# The latest thing said in each running session, on Home's Sessions row.
+# The latest thing said in each running session, on Home's Sessions row, and the store of
+# the line a handoff holds about its session (interface 22).
 sessions = ["moxi-sessions>=0.2.13,<0.3"]
 # The Cloud choice on Home's launch box: a session started on claude.ai from a link.
 cloud = ["moxi-cloud>=0.1,<0.2"]
@@ -80,8 +81,8 @@ Issues = "https://github.com/CodeManEthan/moxi/issues"
 [project.entry-points."moxi.modules"]
 launcher = "moxi_launcher.module"
 
-# The ready recorder, the Codex seat listener and the handoff pointer, called by turns in
-# a session's endpoint process.
+# The ready recorder, the Codex seat listener, the handoff pointer and the line about a
+# session, called by turns in a session's endpoint process.
 [project.entry-points."moxi.turns.listeners"]
 launcher = "moxi_launcher.listeners"
 
