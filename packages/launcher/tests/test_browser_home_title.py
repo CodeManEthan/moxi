@@ -21,6 +21,8 @@ from playwright.sync_api import expect
 
 import launcher_page_kit as kit
 
+browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
                                  reason="projects' picker is checked in a browser on Linux")]
@@ -124,7 +126,10 @@ def test_the_title_is_the_name_a_press_gives_and_its_popup_holds_the_editor(page
     expect(piece.get_by_role("complementary", name="Options")).to_have_count(0)
     shown = face.inner_text().removesuffix("▾")
     launch(page, piece, "a launch named as its title says")
-    assert kit.newest_launch(shell).values["name"] == shown
+    named = kit.newest_launch(shell).values["name"]
+    # The launch renders its name at the press, so one that crosses a minute's turn names
+    # the next minute; any other difference is a fault.
+    assert named == shown or re.fullmatch(rf"{stamps}-{work_dir.name}", named), (named, shown)
     ui_times.check(piece)
     # A press opens the editor in a popup under the title.
     face.click()
@@ -267,3 +272,107 @@ def test_the_chips_say_what_the_launch_may_do_and_a_pick_reaches_the_launch(page
     # The form sends every row; the mode is back at its shipped value, which a limit takes.
     assert body["values"]["tool_limit"] == "read-only" and body["values"]["permission_mode"] == "default", body
     assert not answer.get("refused"), answer
+
+
+# --- room -----------------------------------------------------------------------------------
+
+#: A title of 120 characters with no space in it, typed for the launch, as a rendered name
+#: stops at 64.
+LONG = "n" * 120
+
+#: Whether the document, or the shell's panel the page scrolls in, scrolls sideways.
+SIDEWAYS = """() => [document.documentElement, document.querySelector('#moxi-panel')]
+  .filter(Boolean).some((box) => box.scrollWidth > box.clientWidth + 1)"""
+
+
+def presses(piece) -> list:
+    """Every control of the box that can be pressed now."""
+    found = piece.locator(".box button:visible:not([disabled]), .box textarea:visible")
+    return [found.nth(index) for index in range(found.count())]
+
+
+def test_a_long_title_and_the_chips_cut_off_nothing_at_any_width(page, shell, work_dir):
+    piece = kit.open_home(page)
+    title(piece).click()
+    popup(piece).get_by_role("textbox", name="This launch").fill(LONG)
+    page.keyboard.press("Escape")
+    expect(title(piece)).to_have_accessible_name(f"Title: {LONG}")
+    browser.check_clipped(page, widths=[390, 1280, 1440, 1920])
+    # At 1280 px with Options open beside the box (`Options · 1`, for the typed name).
+    page.set_viewport_size({"width": 1280, "height": 900})
+    piece.locator(".opt").click()
+    expect(piece.get_by_role("complementary", name="Options")).to_be_visible()
+    browser.check_clipped(page, widths=[1280], toggle_band=False)
+    piece.locator(".opt").click()
+    # At 390 px nothing scrolls sideways and every control of the box can be pressed.
+    page.set_viewport_size({"width": 390, "height": 900})
+    expect(tools_chip(piece)).to_be_visible()
+    assert not page.evaluate(SIDEWAYS)
+    controls = presses(piece)
+    assert len(controls) >= 7, [control.evaluate("c => c.outerHTML.slice(0, 80)") for control in controls]
+    for control in controls:
+        control.click(trial=True)
+
+
+def test_the_tools_chip_leaves_a_narrow_box_first_and_nothing_leaves_a_narrow_window(page, shell, work_dir):
+    page.set_viewport_size({"width": 1440, "height": 900})
+    piece = kit.open_home(page)
+    expect(tools_chip(piece)).to_be_visible()
+    # A box made narrow in a wide window, as a side panel makes it: the chip goes by measure.
+    piece.evaluate("box => { box.style.display = 'block'; box.style.maxWidth = '460px'; }")
+    expect(tools_chip(piece)).to_have_count(0)
+    expect(perm_chip(piece)).to_be_visible()
+    expect(piece.locator(".go")).to_be_visible()
+    piece.evaluate("box => { box.style.maxWidth = ''; }")
+    expect(tools_chip(piece)).to_be_visible()
+    # At 720 px and under nothing leaves: the chips wrap, each at least 32 px high.
+    page.set_viewport_size({"width": 600, "height": 900})
+    piece.evaluate("box => { box.style.maxWidth = '360px'; }")
+    for chip in (piece.locator(".plus"), piece.locator(".chip"), perm_chip(piece), tools_chip(piece),
+                 piece.get_by_role("button", name="Options", exact=True)):
+        expect(chip).to_be_visible()
+        assert chip.bounding_box()["height"] >= 32, chip
+    assert not page.evaluate(SIDEWAYS)
+
+
+# --- the render test ------------------------------------------------------------------------
+
+@pytest.mark.render
+def test_the_box_with_its_title_and_chips_renders_whole(shell, fake, work_dir, ui_contexts, ui_render, tmp_path):
+    shots: list[str] = []
+
+    def shoot(page, state: str, width: int, scheme: str) -> None:
+        page.wait_for_timeout(150)
+        shot = tmp_path / f"box-{state}-{width}-{scheme}.png"
+        page.screenshot(path=str(shot))
+        shots.append(str(shot))
+
+    for scheme in ("light", "dark"):
+        for width in (390, 1280, 1440, 1920):
+            page = ui_contexts(shell, viewport={"width": width, "height": 900}, color_scheme=scheme).pages[0]
+            piece = kit.open_home(page)
+            expect(title(piece)).to_have_accessible_name(re.compile(r"^Title: \S"))
+            shoot(page, "closed", width, scheme)
+            title(piece).click()
+            expect(popup(piece).locator("[data-editor]")).to_be_visible()
+            shoot(page, "title", width, scheme)
+            page.keyboard.press("Escape")
+            perm_chip(piece).click()
+            expect(piece.locator('[data-menu="perm"]')).to_be_visible()
+            shoot(page, "perm", width, scheme)
+            page.keyboard.press("Escape")
+            tools_chip(piece).click()
+            expect(piece.locator('[data-menu="tools"]')).to_be_visible()
+            shoot(page, "tools", width, scheme)
+            page.keyboard.press("Escape")
+            perm_chip(piece).click()
+            menu = piece.locator('[data-menu="perm"]')
+            menu.locator('[data-list="permission_mode"] .row[data-value="bypassPermissions"]').click()
+            menu.get_by_role("button", name="Turn on").click()
+            expect(perm_chip(piece)).to_have_accessible_name("Permissions: Doesn't ask")
+            page.keyboard.press("Escape")
+            shoot(page, "danger", width, scheme)
+            if scheme == "light" and width == 1280:
+                ui_render(page, module="ui", route="box/project/proj-a")
+            page.close()
+    assert len(shots) == 40

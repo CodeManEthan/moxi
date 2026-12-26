@@ -359,12 +359,13 @@ var Nt=globalThis,jt=Nt.ShadowRoot&&(Nt.ShadyCSS===void 0||Nt.ShadyCSS.nativeSha
   .pfind::placeholder { color: var(--moxi-text-dim); opacity: 1; }
   .cat, .sub { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; width: 100%;
                border: 0; background: none; color: var(--moxi-text); font: inherit; text-align: left; }
-  .cat { height: 38px; padding: 0; border-top: 1px solid var(--moxi-border); line-height: 38px; }
+  .cat { min-height: 38px; padding: 0; border-top: 1px solid var(--moxi-border); line-height: 38px; }
   .cat b { font-weight: 600; }
-  .sub { height: 31px; padding: 0 0 0 16px; line-height: 31px; }
+  .sub { min-height: 31px; padding: 0 0 0 16px; line-height: 31px; }
   .cat > span:first-child, .sub > span:first-child { flex: none; }
   .ar { display: inline-block; width: 16px; color: var(--moxi-text-dim); font-size: 13px; }
-  .sum { min-width: 0; overflow: hidden; color: var(--moxi-text-dim); text-overflow: ellipsis; white-space: nowrap; }
+  .sum { min-width: 0; padding-bottom: 6px; color: var(--moxi-text-dim); line-height: 18px; text-align: right;
+         overflow-wrap: anywhere; }
   .catbody { padding-bottom: 8px; }
   .subopen { padding: 0 0 4px 32px; }
   .loose { padding: 0 0 4px 16px; }
