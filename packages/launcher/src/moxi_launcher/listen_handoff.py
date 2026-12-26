@@ -179,10 +179,12 @@ def _by_hand(event, env, conn) -> list[str]:
     return _lines(conn, where, key)
 
 
-def _lines(conn, where, key) -> list[str]:
-    """The pointer for `key`'s waiting handoff in `where`, then other seats' lines."""
+def _lines(conn, where, key, *, given: tuple[str, ...] = ()) -> list[str]:
+    """The pointer for `key`'s waiting handoff in `where`, then other seats' lines.
+    `given` names handoffs that count as picked beside the launch log's
+    (`handoffs.waiting`)."""
     lines = []
-    found = handoffs.waiting(conn, where, key) if key is not None else None
+    found = handoffs.waiting(conn, where, key, given=given) if key is not None else None
     if found is not None:
         lines.append(handoffs.pointer(found))
     return lines + handoffs.other_lines(handoffs.others(conn, where, key))

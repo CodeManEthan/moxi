@@ -357,7 +357,8 @@ environment names a launch takes out.
 
 A Grok or Muse launch with an `identity` in a terminal or a slot runs behind comms'
 terminal wrapper, `moxi comms terminal --harness grok|muse --name NAME [--scope S]
-[--director D]... [--no-policy-directors] --cwd DIR --instructions-file F -- grok ...`,
+[--director D]... [--no-policy-directors] [--steered-by WHO] [--lead=NAME]
+--cwd DIR --instructions-file F -- grok ...`,
 so agents' messages reach the person's own Grok or Muse window; the tool's command line
 after `--` is the unnamed launch's, its brief, model and permission mode included. The
 instructions file holds the seat text: the identity block, the standing instructions and
@@ -547,9 +548,9 @@ slots' `max_slots` cap is reached, slots refuses the new slot and the launch end
 
 **A comms name on the ACP target.** A launch on `--target acp` with `--identity` runs
 comms' ACP wrapper, `moxi comms acp --harness H --name N`, with `--scope`, each
-`--director` and `--no-policy-directors` as the launch sets them, then the host's own
-words; the wrapper binds the name and then becomes turns' ACP host, so the session never
-runs without its name. The launch waits for the bind before it waits for the session: a
+`--director`, `--no-policy-directors`, `--steered-by` and `--lead` as the launch sets them
+(see "Who may steer it" under Presets), then the host's own words; the wrapper binds the
+name and then becomes turns' ACP host, so the session never runs without its name. The launch waits for the bind before it waits for the session: a
 wrapper that exits 75 ends the row `comms-no-answer` (or `comms-offline` when comms says
 its daemon isn't running), one that exits 3 ends it `identity-taken`, and no first turn is
 sent. A comms that isn't installed, or that has no such wrapper (`ACP_WRAPPER_FLAGS` in its
@@ -858,12 +859,47 @@ default, there is no line.
 
 `moxi launcher preview` takes the same words as `run` and prints the command, the
 resolved comms identity (when the launch binds one) and the environment variables the
-launch would set, starting nothing. For a launch whose children set
-`parent_instructions`, it also prints the session's start context as turns would share
-it: the total for the harness, then each start entry's room, the launcher's kept
-instructions first (`start_plan` in `--json`). For a launch that sets `start_text_off`
-(Start texts left out, below) it prints a `start text off:` line, unless every text the
-launch names stays.
+launch would set, starting nothing. For a launch that sets `start_text_off` (Start texts
+left out, below) it prints a `start text off:` line, unless every text the launch names
+stays.
+
+It then prints what the agent would read at its start, counted by turns before the
+launch: turns asks each installed package what it would give (its start preview, the
+launcher's own among them), shares the start text's room as a real start does and adds
+it up. It is an estimate, at 4 characters a token:
+
+```text
+at its start, about 470 tokens on claude (estimate; start text 380 of 2,380):
+  comms         about 270  how it uses its mail
+  memory        about 70   past sessions and how to search them; grows to about 300
+  launcher      about 60   its name and instructions
+  launcher      about 45   its helpers' instructions; the helpers it can start
+  comms' tools  about 30   its six message tools, once comms runs; about 1,160 more on first use
+off for every agent: remote, rounds, turns
+your own instruction files: none
+not counted: Claude Code's own prompt and tools, other tools' servers
+```
+
+Each row is one package's text, tools or skill, largest first, then those not known (with
+why), then those that are off (with what the agent misses); a launch named in comms with
+a helper that sets `parent_instructions` gives the block above. A row says when it was cut to
+fit the start text's room, when it grows, and what comes only on first use. What isn't
+known is never 0: the total then reads `at least`. A launch no start text reaches (one
+that runs the tool by itself) counts no start-list text, and says so. Your own
+instruction files, such as `CLAUDE.md` and `AGENTS.md`, stand apart from the total. Not
+counted are the tool's own system prompt and tools, and other tools' servers. Without
+turns, or with one too old to count, the block is one line, `at its start: not counted;
+...`; nothing in the count stops the preview. `--json` gives the count as `start_cost`
+(`used_tokens` and `room_tokens` beside turns' own figures) and why there is none as
+`start_cost_problem`, never a text. The count starts nothing, writes nothing, claims no
+launch and picks no handoff; `run`, the page's preview and a relaunch never count.
+
+The launcher's own share is the seat text its launch carries (Claude Code's and Pi's
+system prompt file, the instructions file over ACP, under turns' OpenCode host and behind
+comms' terminal wrapper), a Codex session's block and instructions under turns' host, an
+ACP session's launch lines, the handoff lines, its helpers' `parent_instructions` and
+lines, and the `moxi-handoff` skill where it is placed for the tool. Before the launch the
+session id isn't known, so a text that holds it counts one of a UUID's length.
 
 ### On a memory snapshot
 
@@ -1095,9 +1131,46 @@ or project preset opts its sessions out with `takes_policy_directors = false` (n
 launcher passes comms' wrapper `--no-policy-directors`. The seat keeps its own `director`
 lines. `[defaults]` refuses the row by name (`per-seat`): one line there would opt every
 seat out. A launch with an identity that opts out is refused (`not-yet`) when the
-installed comms is older than policy directors; upgrade `moxi-comms`. `moxi launcher presets
-check` checks the whole file: types and values, rows whose module is missing, project keys,
-that an instructions file can be read, and that an agent role a preset names is found in
+installed comms is older than policy directors; upgrade `moxi-comms`.
+
+**Who may steer it.** `steered_by` (needs comms; `--steered-by` for one launch, Home's
+`Who may steer it` under Comms) says whose messages may go into the agent's running turn:
+`anyone`, `director` (its directors, or its lead where the launch declares none) or
+`nobody`. The operator can always steer. Messages from senders outside the policy wait
+until the turn ends. A selected seat or project preset overrides `[defaults]`. The typed
+flag overrides both. When the row is unset, comms' own default applies. The launcher
+passes comms' wrapper `--steered-by VALUE` after the director flags.
+A running agent takes a change only at its next launch. A resume or a relaunch keeps
+the value its launch recorded, and a fork starts with it unset. When the comms wrapper
+lacks `--steered-by` (`STEERED_BY_WRAPPERS` in its API), an unset row composes as before.
+`director` composes as before with one warning that anyone can steer the session
+until moxi-comms is upgraded, and `anyone` or `nobody` is refused (`not-yet`) with nothing
+started. A launch with no identity that chose it gets a warning, as `director` and `scope`
+do.
+
+**Who leads it.** The lead is the agent that counts as a launch's lead where it declares no
+director, for steering only: nothing that reads a launch's directors (notices, relaunch
+rights, keep-warm, the watch) reads it. It is found, never claimed: an agent's name comes
+from comms' proof of the asking process's session (`caller_identity`) or from the queue,
+never from a variable, a flag or an actor, and no launcher flag sets it. The launcher
+finds it once for each launch or preview with a comms name, records it with the launch
+(`lead` in its values) and passes it as one argument, `--lead=NAME`. With no declared
+director and no lead, `--lead=` tells the wrapper to start without a lead. A launch that
+names a director in its `director` row omits the lead argument. Comms' policy directors
+alone leave the lead argument in place. When the launcher asks comms for proof, it waits
+for the claim holder's answer or timeout. A failed lookup gives no lead and the launch
+goes on.
+
+| The launch | Its lead |
+| --- | --- |
+| a resume or a relaunch, by anyone (the session, a director, the watch, a repair, the page) | the lead its launch recorded; none where none is recorded |
+| one that declares a director | none |
+| a queued run | the name its job notifies (`--notify`, else the round step's lead, else `queue.notify_default`); none for the run's own name or a text that is no comms name |
+| one from Home or from another machine | none |
+| any other (typed in a shell or a slot, headless, a child, a fork) | the agent in whose session it was asked, as comms proves it; none from a person's terminal or where comms can't say |
+
+`moxi launcher presets check` checks the whole file: types and values, rows whose module is
+missing, project keys, that an instructions file can be read, and that an agent role a preset names is found in
 the harness's agent folders.
 
 **Launch defaults on the Settings page.** `[defaults]` shows on the Settings page as the
@@ -1311,6 +1384,9 @@ launch runs the tool by itself, so that no start text reaches it:
 
     start text off: memory, notes
     start text off: nothing to take away here
+
+Its start count (A launch, above) shows each text the list names as `off`, with what the
+agent misses, and leaves it out of the total.
 
 What can't be left out never stops a launch; the launch and its preview warn instead: of a
 turns too old to know the list (every start text stays), of a comms too old to leave its
@@ -1567,6 +1643,8 @@ on together pass its harness's start total (`start.limit_chars` included) or tak
 than half of it; each warning names the characters over, or the room left. With a turns
 too old to keep text whole, the instructions go to the start context as plain text, as
 any other entry's, and `presets check` and `preview` say so in place of those figures.
+`preview`'s start count shows them on the launcher's row, kept whole (`start_plan` in
+`--json` holds turns' plan for them).
 
 `parent_reminder` is text added to each prompt you type in the parent session while the
 child is on, whatever the child's trigger and whether or not the prompt fires it. With
@@ -2512,8 +2590,8 @@ of the shipped catalogs carries one, and a row without one fails the catalog che
   last used); its fork runs the model the transcript last used, as a relaunch does, and
   the harness's default when none can be read;
 - `drop`: the rows about who the session is, what its first turn says and how it lives
-  and ends (its name, comms identity, posture, instructions, brief, handoff, keep-warm,
-  recycle and usage marks) are unset;
+  and ends (its name, comms identity, directors, who may steer it, posture,
+  instructions, brief, handoff, keep-warm, recycle and usage marks) are unset;
 - `own`: the rows the launcher composes for each launch (the session id, the resume, the
   target and slot) are composed again.
 
@@ -2522,8 +2600,9 @@ with a comms name takes a comms name of its own, the session's name with `-fork-
 first eight letters and digits of the fork's request id (`builder@acme` forks as
 `builder-fork-3f2a1b9c@acme`), checked with comms as any launch's name is, so the children
 it keeps (a subconscious that reports to its parent through comms among them) start as in
-any session. A fork comms' wrapper can't run here (headless, or Codex, where comms has no
-wrapper for it) takes none, with a warning; a child's fork takes none. Its environment is
+any session. Its lead is the agent that asked for the fork, where comms proves one, never
+the parent's lead, and its `steered_by` starts unset. A fork comms' wrapper can't run here
+(headless, or Codex, where comms has no wrapper for it) takes none, with a warning; a child's fork takes none. Its environment is
 built as a resume's is, from what the launch recorded, never from the shell that asks for
 the fork. Its row records `fork_of`, and its launch kind is `fork`; a resume of a fork is
 still one. A fork is pointed to no handoff at its start. It is refused when no launch holds
@@ -5386,8 +5465,16 @@ no needs. The phone's gateway reaches none of those routes: there the component 
 nothing and reports nothing, so the phone's Home shows no Launches list.
 
 **The Agents row on Home.** On Home's desk, the `agents` component is one row of agents:
-anyone started by name. Running agents come first, newest start first, then the rest by
-their last start, as many as fit the row, then `All N agents` and `New agent`. Each tile
+anyone started by name. Pinned agents come first, in the order they were pinned; then
+running agents, newest start first, then the rest by their last start, as many as fit the
+row, then `All N agents` and `New agent`. A pin is ui's: of the kind `agent`, its key and
+label the agent's name, kept with the shell's other pins and heard on the topic `ui.pins`,
+so a pin made in another tab moves the tiles at once with no other request; a pin whose
+agent the read doesn't hold draws nothing and stays. The first tiles wait for the pins at
+most 500 ms after the row's own read, so they don't change places as the page opens. When
+a pinned name is one of the names only the log knows that the read left out, the row reads
+once more with a `limit` that takes them all in, and keeps it, once for each set of pins.
+A tile carries no pin control. Each tile
 has the agent's name, where it works and its state (`running`, the word Home's facts give
 its session, `not running` or `folder missing`; words a fact gives under `@<name>`, comms'
 `waiting on you`, come first while the agent runs, with ui's amber diamond, and so do the
@@ -5396,10 +5483,18 @@ words its newest session's fact marks `yours`), with `Open` (its newest launch,
 `All N agents`, or `#agents` (`/m/ui/#agents`), opens All agents in place: search, the
 filters All, Running, Own folder and In a project, a row per agent with where its settings
 come from when two sources hold its name, and the helpers (child presets) at its foot.
+Each agent's row has ui's `<moxi-ui-pin>` beside its name, `Pin` or `Pinned`, named `Pin
+<name>` or `Unpin <name>`; `Pin` shows while the row is hovered or holds the focus, and
+always on a device without hover. Pinning changes the row on Home, not All agents' order;
+the helpers have no pin.
 `#agents?project=<key>` opens it on the agents that work in that project only, with
 `In <key>` and `Show all` beside the filters; a key no agent works in shows none.
 `New agent` saves a seat preset under the name, its comms name the same, in its own
-folder, in one of your projects or with no set place. `Its own folder`, offered and picked
+folder, in one of your projects or with no set place. `Pin it to Home`, ticked as the form
+opens, pins the agent once the save is answered as saved, also when the form was closed
+meanwhile; a refused save, or one whose outcome isn't known, pins nothing. When the pin is
+refused or not answered, the line under the row says the agent was saved, then what the pin
+came to. `Its own folder`, offered and picked
 while projects can make one and its agents folder is set and can be used, makes a folder
 with the agent's name in the agents folder, adds it to projects as a project of kind
 `agent`, and saves the seat preset that starts there, in one press; when any of the three
@@ -5532,7 +5627,7 @@ line saying it couldn't be read.
 | Command | Does |
 |---|---|
 | `moxi launcher run [--seat N \| --project-preset N] [flags] [--leave-out ROW ...] [-- extra]` | launch a session |
-| `moxi launcher preview ... [--json]` | print the command, resolved comms identity and environment a launch would use |
+| `moxi launcher preview ... [--json]` | print the command, resolved comms identity and environment a launch would use, and an estimate of what its agent reads at its start |
 | `--leave-out ROW`, on `run` and `preview`, repeatable | leave a catalog row out of this launch, whatever `[defaults]` or the preset sets |
 | `--child NAME`, on `run` and `preview`, repeatable | turn the child preset NAME on for this launch, with its saved settings; `--leave-out child.NAME` takes one out |
 | `moxi launcher log [--limit N] [--before TIME] [--json]` | the launch log, newest first; each line ends with how the launch's process ended once it has, in `end` under `--json` |
@@ -5603,7 +5698,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 
 | Module | With it | Without it |
 |---|---|---|
-| turns | the first turn delivered once the session is ready; Codex session ids learned; a Codex seat's instructions in its start context; the handoff lines at a seat's start, resume or clear; the line a handoff holds about its session, read at a turn's end; a line for each child that starts only when asked; every act on a launched session; what each running session waits on, in its tool box and on the phone's Sessions row | the brief is the opening prompt; no readiness, no pointer, no line kept about a session; a Codex seat gets only its `AGENTS.md`; Codex session ids unknown; no relaunch, exit-session, recycle or keep-warm; no session reads as waiting |
+| turns | the first turn delivered once the session is ready; Codex session ids learned; a Codex seat's instructions in its start context; the handoff lines at a seat's start, resume or clear; the line a handoff holds about its session, read at a turn's end; a line for each child that starts only when asked; every act on a launched session; what each running session waits on, in its tool box and on the phone's Sessions row; with interface 17, `preview`'s estimate of what a launch's agent reads at its start, at 4 characters a token, the tool's own prompt and tools and other tools' servers not counted | the brief is the opening prompt; no readiness, no pointer, no line kept about a session; a Codex seat gets only its `AGENTS.md`; Codex session ids unknown; no relaunch, exit-session, recycle or keep-warm; no session reads as waiting; `preview` says in one line that nothing was counted |
 | comms | identities, scopes, directors and the `with:` start posture; a headless launch with an identity, and the `headless_exit` row; a director's relaunch, and notices of a failed relaunch; the relaunch line under a held send to a cold session the sender directs; a director waiting on its agents, in its tool box and on the phone's Sessions row; a keep-warm launch kept warm while its agents work; with interface 9, the allow list's requests, read from the replies to them, and its notices | plain harness launches; `with:` and `director` refused; relaunch with `--self` only, its failures recorded only; a session waits on its subagents only; with the allow list on, an agent's `declare` of a name not listed is refused `no-door` |
 | slots | `--target slot`, `--slot`, and answering the startup screens you turn on; relaunch, and answering the exit dialog | `terminal` and `headless` only; no relaunch, and an exit stops at the exit dialog |
 | cache | the `keep_warm` and `recycle_on_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache in its tool box and on the phone's Sessions row; the doctor rows `keep-warm.timer` and `session.clock` | neither row is offered; no session reads as kept warm |
@@ -5627,8 +5722,11 @@ no session can take it.
 
 A launch with an identity runs under comms' wrapper, `moxi comms claude` or `moxi comms
 codex` (which needs turns' Codex host), in this terminal or a slot, or headless where
-comms' wrapper takes its headless flags (see below). Before anything is written the launcher asks comms about the name: one
-held by another session, reserved for a module or retired is refused (3), naming who or
+comms' wrapper takes its headless flags (see below). Each wrapper (`claude`, `codex`,
+`opencode`, `pi`, `acp`, `terminal`) gets `--name`, `--scope`, the director flags, then
+`--steered-by` and `--lead` where it takes them (see "Who may steer it" under Presets).
+Before anything is written the launcher asks comms about the name: one held by another
+session, reserved for a module or retired is refused (3), naming who or
 why. When comms can't reach its daemon, or gets an answer from it that it can't read, the
 launch is a try-again (75), since the wrapper would stop before the harness starts. A
 Codex launch with an identity takes no extra flags, since comms' Codex wrapper takes only

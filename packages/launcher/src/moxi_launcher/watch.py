@@ -1523,41 +1523,27 @@ def safety_text(row: Any, session_id: str, found: Any) -> str:
             f"{found.lead_percent - found.limit_percent}. {last}")
 
 
-def _comms_name(api: Any, name: str) -> bool:
-    """Whether `name` is of comms' form (`split_tag`, `NAME_RE`); any name is, where
-    comms gives no form."""
-    split, pattern = getattr(api, "split_tag", None), getattr(api, "NAME_RE", None)
-    if split is None or pattern is None:
-        return True
-    try:
-        bare, scope = split(name)
-        return bool(pattern.match(bare)) and (scope is None or bool(pattern.match(scope)))
-    except Exception:  # noqa: BLE001 -- a form that can't be read: the name as given
-        return True
-
-
 def safety_recipients(row: Any, job: Any | None, api: Any | None,
                       settings: Mapping[str, Any],
                       say: Callable[[str], None]) -> tuple[str, ...]:
     """Who leads a launch past its safety limit: for a queued run (`job`, the job whose
-    run it is), the name its job notifies alone; for any other launch, and for a job
-    whose name is empty, the run itself or no comms name (one line said), keep-warm's
-    recipients (`keepwarm.unread_recipients`): its directors, the policy's, then
-    `relaunch.fallback`."""
-    from . import keepwarm, notices
+    run it is), the name its job notifies alone, as `lead.notified` judges it; for any
+    other launch, and for a job whose name is empty, the run itself or no comms name (one
+    line said), keep-warm's recipients (`keepwarm.unread_recipients`): its directors, the
+    policy's, then `relaunch.fallback`."""
+    from . import keepwarm, lead
 
     name = str(getattr(job, "notify", None) or "").strip() if job is not None else ""
     if name:
-        kept = notices.without_identity(api, [name], row.identity, row.scope) \
-            if row.identity else [name]
-        if not kept:
+        found, why = lead.notified(api, name, row.identity or None, row.scope)
+        if why == lead.ITSELF:
             say(f"launcher watch: launch {row.request_id}'s job {job.job_id} notifies the "
                 "run itself; its directors are told of its context")
-        elif not _comms_name(api, name):
+        elif why == lead.NOT_A_NAME:
             say(f"launcher watch: launch {row.request_id}'s job {job.job_id} notifies "
                 f"{name!r}, which is no comms name; its directors are told of its context")
-        else:
-            return (name,)
+        elif found is not None:
+            return (found,)
     return tuple(keepwarm.unread_recipients(row, api, settings))
 
 
