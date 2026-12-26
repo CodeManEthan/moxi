@@ -21,7 +21,10 @@
    why. With no yes, or nobody at the keyboard, it writes nothing and prints the key to
    set. When auto memory is already off it says nothing, and so it does on a machine with
    no Claude Code, where neither its settings file nor the folder that holds it exists.
-4. **The first full ingest.** It offers to start it, detached, with the line to watch it.
+4. **When memory was set up here.** Setup settles it (`moxi_memory.old_sessions.settle`),
+   which says which sessions are old. Where it can't be settled, because the config can't
+   be read or written, setup says why, starts nothing and returns 1.
+5. **The first full ingest.** It offers to start it, detached, with the line to watch it.
 
 Redaction speed: setup says nothing about secrets' engine. The first full ingest runs
 fast enough on secrets' fallback, and where no ready wheel of the fast engine fits, its
@@ -51,6 +54,8 @@ TIMER_LINE = "moxi config set memory ingest.timer.enabled true"
 #: The line that starts a full ingest by hand, and the one that watches it.
 INGEST_LINE = "moxi memory ingest --all"
 STATUS_LINE = "moxi memory status"
+#: The line that runs memory's setup again.
+SETUP_LINE = "moxi install memory --setup-only"
 
 
 def _say(out: TextIO, text: str) -> None:
@@ -300,10 +305,27 @@ def auto_memory(ask: Callable[[str], str] | None, out: TextIO, env) -> bool:
     return True
 
 
-# -- 4. the first full ingest -----------------------------------------------------------
+# -- 4. when memory was set up ----------------------------------------------------------
+
+def settle(out: TextIO, env: Mapping[str, str] | None = None) -> float | None:
+    """Step 4: the time memory was set up here, settled now if it wasn't; None when it
+    can't be, with why printed."""
+    from moxi.config import ConfigError
+
+    from . import old_sessions, state
+
+    try:
+        return old_sessions.settle(env, from_setup=True)
+    except (ConfigError, OSError, state.Late) as exc:
+        _say(out, f"setup can't record when memory was set up here, so nothing is read: "
+                  f"{exc}. Run it again with: {SETUP_LINE}")
+        return None
+
+
+# -- 5. the first full ingest -----------------------------------------------------------
 
 def first_ingest(ask: Callable[[str], str] | None, out: TextIO) -> None:
-    """Step 4: offer the first full ingest, started detached."""
+    """Step 5: offer the first full ingest, started detached."""
     if ask is None:
         _say(out, f"start the first full ingest with: {INGEST_LINE}; watch it with: "
                   f"{STATUS_LINE}")
@@ -341,7 +363,8 @@ def _timer_on(env) -> bool:
 def setup(*, ask: Callable[[str], str] | None = None, out: TextIO | None = None,
           env: Mapping[str, str] | None = None) -> int:
     """`SETUP`. `ask` stands in for the question at the keyboard and returns the answer
-    typed; with no terminal nothing is asked. Returns 0, or 1 when a write failed."""
+    typed; with no terminal nothing is asked. Returns 0, or 1 when a write failed or the
+    time of memory's setup can't be settled."""
     from . import status
 
     out = sys.stdout if out is None else out
@@ -357,6 +380,8 @@ def setup(*, ask: Callable[[str], str] | None = None, out: TextIO | None = None,
     ok = True
     if "claude" in harnesses:
         ok = auto_memory(ask, out, env)
+    if settle(out, env) is None:
+        return 1
     first_ingest(ask, out)
     return 0 if ok else 1
 
@@ -375,7 +400,7 @@ def teardown(*, out: TextIO | None = None, env: Mapping[str, str] | None = None)
     return 0
 
 
-__all__ = ["AUTO_MEMORY_ENV", "AUTO_MEMORY_KEY", "INGEST_LINE", "STATUS_LINE",
-           "TIMER_LINE", "TURNS_CODEX_CLIENT", "Unreadable", "auto_memory",
+__all__ = ["AUTO_MEMORY_ENV", "AUTO_MEMORY_KEY", "INGEST_LINE", "SETUP_LINE",
+           "STATUS_LINE", "TIMER_LINE", "TURNS_CODEX_CLIENT", "Unreadable", "auto_memory",
            "auto_memory_on", "first_ingest", "retention_lines", "roots",
-           "setup", "teardown", "timer_lines", "write_off"]
+           "settle", "setup", "teardown", "timer_lines", "write_off"]

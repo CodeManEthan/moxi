@@ -208,6 +208,10 @@ writer.
 project's export (`moxi_memory.importer`), and a child does nothing: it records no
 request, takes no lock and reads no transcript.
 
+**Before memory's setup.** A child first settles when memory was set up here
+(`moxi_memory.old_sessions.settle`). Where setup hasn't run and nothing shows an earlier
+memory, it does nothing either: setup starts the first read.
+
 A failure that stops a child (config memory can't use, a redaction set that can't run) is
 left as the doctor record `ingest`, which the next child that finishes clears.
 """
@@ -225,7 +229,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
-from . import roots, index, labels, links, rows, settings, state, table
+from . import roots, index, labels, links, old_sessions, rows, settings, state, table
 
 #: The most bytes one `records_since` call reads; a longer source is read in batches,
 #: each written with its cursor in one transaction.
@@ -265,10 +269,13 @@ class Report:
     dropped: int | None = None
     kept: int | None = None
     imported: bool = False
+    not_set_up: bool = False
 
     def line(self) -> str:
         if self.imported:
             return "the index came from an export (config import.from); nothing done"
+        if self.not_set_up:
+            return "memory isn't set up here yet; nothing done"
         if self.busy:
             return "another ingest is running; nothing done"
         if self.idle:
@@ -2300,7 +2307,8 @@ def run(mode: str, harness: str | None = None, session_id: str | None = None, *,
 
     A held writer lock gives a busy report at once; a request stays recorded for the
     holder to start. While config `import.from` is set (the index came from an export),
-    it does nothing and records nothing. After it frees the lock, the child starts the next child with
+    and before memory's setup has run here (`old_sessions.settle`), it does nothing and
+    records nothing. After it frees the lock, the child starts the next child with
     `then(args)` (by default `moxi_memory.start.spawn`): the waiting request's, or after
     a rebuild that finished with none waiting, one walk.
     """
@@ -2313,6 +2321,8 @@ def run(mode: str, harness: str | None = None, session_id: str | None = None, *,
 
     if imported_from(config) is not None:
         return Report(mode, imported=True)
+    if old_sessions.settle(env) is None:
+        return Report(mode, not_set_up=True)
     kind = mode if mode in state.KINDS and (asked or mode not in TRIGGERS) else None
     if kind is not None:
         sc = state.connect(env)
