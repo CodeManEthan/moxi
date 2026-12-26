@@ -86,12 +86,14 @@ INTERNAL_ENV = {
     "MOXI_COMMS_SECRET_": "the secrets chain's env step: one credential per variable",
     "MOXI_COMMS_MOCK_BACKEND": "test seam: the mock record's JSON store",
 }
-#: The variables comms' wrappers stamp per session for comms' tools, which a launcher
-#: scrubs before every launch so no session inherits another's. comms reads them too, so
-#: each is also in INTERNAL_ENV.
+#: The variables a launcher scrubs before every launch: those comms' wrappers stamp per
+#: session for comms' tools, so no session inherits another's, and the operator's stamp,
+#: which belongs to the operator's own terminal and never to a session. comms reads them
+#: too, so each is also in INTERNAL_ENV.
 SESSION_ENV = {
     "MOXI_COMMS_MCP_TOKEN": "this session's token for comms' tools",
     "MOXI_COMMS_MCP_URL": "the address of comms' tools for this session",
+    "MOXI_COMMS_OPERATOR": "the operator's stamp, which no session inherits",
     "MOXI_COMMS_SHELL_REACH": "off when this session's shell can't reach comms",
 }
 SETTINGS = "settings.toml"

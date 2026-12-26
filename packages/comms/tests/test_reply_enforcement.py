@@ -1555,7 +1555,7 @@ def test_the_quiet_rule_is_the_director_line_and_the_block_has_no_speaker_senten
     from moxi_comms.context import CONTEXT_BLOCK, DIRECTOR_LINE
     assert QUIET_RULE == DIRECTOR_LINE and QUIET_RULE not in CONTEXT_BLOCK
     assert "[speaker]" not in CONTEXT_BLOCK
-    assert len([s for s in CONTEXT_BLOCK.split(". ") if s.strip()]) == 7, "seven"
+    assert len([s for s in CONTEXT_BLOCK.split(". ") if s.strip()]) == 8, "eight"
 
 
 # ------------------------------------------------------- the glossary entry

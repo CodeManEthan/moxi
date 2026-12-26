@@ -13,6 +13,7 @@
                                          [--expires DURATION|never] [--check]
                                          [--ask SENTENCE]... [--asks REF,...]
                                          [--on ROUND|PROJECT]
+    moxi comms send|reply ... --message-file FILE   (the file in place of "text")
     moxi comms remove <message-id>            [--json]
     moxi comms agents                         [--seats | --json]
     moxi comms history <identity>             [--limit N]
@@ -215,12 +216,22 @@ def cmd_send(args, ctx: Context) -> int:
     """`moxi comms send`: the library's send, rendered. It decides nothing of its own.
     With `--as NAME`, a program's send under the send-only name NAME
     (`cmd_send_under`). On the operator's lane the send runs the person test, and a
-    test that holds marks the message (`sending.PERSON_TEST`)."""
+    test that holds marks the message (`sending.PERSON_TEST`). With `--message-file`,
+    the text and the operator's words come from the file (`_take_message_file`)."""
     tags = [t.strip() for t in args.to.split(",") if t.strip()]
     if getattr(args, "as_name", None) is not None:
+        if getattr(args, "message_file", None) is not None:
+            ctx.say("--as doesn't take --message-file: a send-only name carries no "
+                    "operator's words. Give the text on the command line; nothing was "
+                    "sent")
+            return moxi_exit.USAGE
         return cmd_send_under(args, ctx, tags)
+    taken = _take_message_file(args, ctx)
+    if isinstance(taken, int):
+        return taken
     args.person = sending.PERSON_TEST
-    return _render(ctx, sending.run(ctx, args, tags=tags))
+    result = sending.run(ctx, args, tags=tags)
+    return _render(ctx, result) if taken is None else _render_words(ctx, result, taken)
 
 
 #: The send flags `--as` refuses, by their `args` field: each shapes a reply, an ask or
@@ -262,9 +273,13 @@ def cmd_send_under(args, ctx: Context, tags) -> int:
 
 def cmd_reply(args, ctx: Context) -> int:
     """`moxi comms reply`: the library's reply, rendered, with the person test on the
-    operator's lane as `cmd_send` runs it."""
+    operator's lane as `cmd_send` runs it, and `--message-file` as `cmd_send` takes it."""
+    taken = _take_message_file(args, ctx)
+    if isinstance(taken, int):
+        return taken
     args.person = sending.PERSON_TEST
-    return _render(ctx, sending.run(ctx, args))
+    result = sending.run(ctx, args)
+    return _render(ctx, result) if taken is None else _render_words(ctx, result, taken)
 
 
 def cmd_remove(args, ctx: Context) -> int:
@@ -285,6 +300,104 @@ def _render(ctx: Context, result: sending.SendResult) -> int:
     for line in result.lines():
         ctx.say(line)
     return result.exit_code
+
+
+def _render_words(ctx: Context, result: sending.SendResult, taken) -> int:
+    """`_render` for a send from a message file (`taken`): when it carries words, they
+    follow, as the record holds them, read back by the message's id, right after its
+    `sent` line; or, for `--check`, the words that would go, after everything else."""
+    lines = result.lines()
+    if not taken.said:
+        return _render(ctx, result)
+    if result.outcome == sending.OUTCOME_WOULD_SEND:
+        for line in lines:
+            ctx.say(line)
+        for line in _words_lines(taken.said, taken.asked):
+            _say_exact(ctx, line)
+        return result.exit_code
+    sent = f"sent {result.message_id} "
+    after = next((at + 1 for at, line in enumerate(lines) if line.startswith(sent)),
+                 len(lines)) if result.posted else len(lines)
+    for line in lines[:after]:
+        ctx.say(line)
+    if result.posted:
+        for line in _read_back(ctx, result.message_id):
+            _say_exact(ctx, line)
+    for line in lines[after:]:
+        ctx.say(line)
+    return result.exit_code
+
+
+def _take_message_file(args, ctx: Context):
+    """Read `--message-file` into `args` (`text`, `words`, `asked`): the file it read
+    (`message_file.MessageFile`), None when the command gives no file, or the exit code
+    once a refusal is said. Text on the command line and the file both, or neither, is
+    a usage refusal. No refusal quotes the file."""
+    from . import message_file
+
+    path = getattr(args, "message_file", None)
+    verb = getattr(args, "verb", None) or "send"
+    if path is None:
+        if getattr(args, "text", None) is None:
+            ctx.say(f"{verb} needs the message: give its text, or --message-file "
+                    "FILE; nothing was sent")
+            return moxi_exit.USAGE
+        return None
+    if getattr(args, "text", None) is not None:
+        ctx.say(f"{verb} takes its text or --message-file, not both: the file holds "
+                "the text. Leave the text off the command line; nothing was sent")
+        return moxi_exit.USAGE
+    try:
+        taken = message_file.read(path)
+    except message_file.FileRefused as exc:
+        log.info("message file refused: %s", exc.code)
+        ctx.say(f"--message-file {path}: {exc} Nothing was sent.")
+        return moxi_exit.USAGE
+    args.text = taken.text if taken.text is not None else ""
+    args.words = None if taken.said is None else list(taken.said)
+    args.asked = taken.asked
+    return taken
+
+
+#: What a send from a message file says when the record doesn't give its words back.
+WORDS_UNREAD = ("the words could not be read back from the record ({why}); msg {id} "
+                "holds what was sent")
+
+
+def _read_back(ctx: Context, message_id) -> list[str]:
+    """The words message `message_id` carries, as the record holds them: `said:` per
+    quote, then `asked:`; or the one line that says they could not be read back."""
+    from . import words
+
+    try:
+        message = ctx.record.get_message(message_id)
+    except RecordError as exc:
+        log.info("words of msg %s not read back: %s", message_id, type(exc).__name__)
+        return [WORDS_UNREAD.format(why="the record could not be read", id=message_id)]
+    carried = None if message is None else words.parse(message.content)
+    if carried is None:
+        why = ("no such message" if message is None else "it ends in no words line")
+        return [WORDS_UNREAD.format(why=why, id=message_id)]
+    return _words_lines(carried.said, carried.asked)
+
+
+def _words_lines(said, asked) -> list[str]:
+    return ([f"said: {quote}" for quote in said]
+            + ([f"asked: {asked}"] if asked is not None else []))
+
+
+def _say_exact(ctx: Context, line: str) -> None:
+    """Say one line of the operator's words so a terminal shows it exactly: as it is
+    when the output's encoding writes every character of it, else with the words as a
+    JSON string, every character outside ASCII as an escape. Never a `?`, never an
+    error."""
+    encoding = getattr(ctx.out, "encoding", None) or "utf-8"
+    try:
+        line.encode(encoding)
+    except (UnicodeEncodeError, LookupError):
+        label, _, said = line.partition(": ")
+        line = f"{label}: {json.dumps(said, ensure_ascii=True)}"
+    ctx.say(line)
 
 
 def cmd_agents(args, ctx: Context) -> int:
@@ -1552,9 +1665,100 @@ CHECK_HELP = ("run every check this send makes before posting and then stop: pos
               "and records nothing. Prints \"would send N message(s) to NAMES\", any "
               "held: lines and every NOTE the post would print, exit 0; or the send's own "
               "refusal, with its exit code")
-TEXT_HELP = ("the message, in your own words. It never carries the operator's words: a "
-             "relay of what the operator said goes in the structured words field of the "
-             "session's comms send or reply tool, never on this command line")
+TEXT_HELP = ("the message, in your own words; left out with --message-file. It never "
+             "carries the operator's words: what the operator said goes in the said field "
+             "of a message file (--message-file), or in the words field of the session's "
+             "comms send or reply tool")
+MESSAGE_FILE_HELP = ("take the text, and the operator's exact words, from FILE, never from "
+                     "the command line: UTF-8 JSON with mark, which must be the mark the "
+                     "example below holds, character for character, then text, said (the "
+                     "operator's quotes, exactly as heard) and asked (the question they "
+                     "answered). Write it whole, as one literal piece of text, with your "
+                     "own file tool or, in bash or zsh, a here-document whose end word is "
+                     "quoted; write it into the working folder. Don't put it together "
+                     "from pieces: then the mark can be exact and a word changed. After "
+                     "the post the words are printed back as the record holds them. Not "
+                     "with the text on the command line")
+
+
+def _message_file_epilog(verb: str) -> str:
+    """The example the help of `send` and `reply` ends with: a message file, and how a
+    shell writes one."""
+    from . import message_file
+
+    target = "NAME --posture none" if verb == "send" else "ID"
+    return ("a message file (--message-file), written whole as one literal piece of\n"
+            "text, in the working folder:\n\n"
+            + textwrap.indent(message_file.example(), "  ")
+            + "\n\nin bash or zsh, with the here-document's end word quoted:\n\n"
+            + "  cat > message.json <<'EOF'\n"
+            + textwrap.indent(message_file.example(), "  ")
+            + f"\n  EOF\n  moxi comms {verb} {target} --message-file message.json\n")
+
+
+class _ExampleHelpFormatter(argparse.HelpFormatter):
+    """The default help, with a text that holds line breaks (the message file's example
+    at the end) kept as it is written."""
+
+    def _fill_text(self, text, width, indent):
+        if "\n" in text:
+            return "".join(indent + line for line in text.splitlines(keepends=True))
+        return super()._fill_text(text, width, indent)
+
+
+def _exact_help(parser) -> None:
+    """Print `parser`'s help so the example's mark is exact on any terminal: as it is
+    when the output's encoding writes every character, else with the example's
+    characters outside ASCII as JSON escapes, which a message file reads as the same
+    mark (and any other such character of the help as a backslash escape)."""
+    from . import message_file
+
+    def print_help(file=None) -> None:
+        file = file if file is not None else sys.stdout
+        text = parser.format_help()
+        encoding = getattr(file, "encoding", None) or "utf-8"
+        try:
+            text.encode(encoding)
+        except (UnicodeEncodeError, LookupError):
+            text = text.replace(textwrap.indent(message_file.example(), "  "),
+                                textwrap.indent(message_file.example(ascii_only=True), "  "))
+            try:
+                text.encode(encoding)
+            except (UnicodeEncodeError, LookupError):
+                text = text.encode("ascii", "backslashreplace").decode("ascii")
+        file.write(text)
+
+    parser.print_help = print_help
+
+
+def _text_after_flags(parser) -> None:
+    """Let `parser`'s optional `text` come after a flag, as it could while it was required.
+
+    argparse fills an optional positional with nothing in the first run of positionals it
+    reads, so in `send NAME --check "hello"` the text would be left over as an unknown
+    argument. When the text is still unset, the first leftover that isn't a flag (or the
+    one after a `--`) is the text; every other leftover is refused as before.
+    """
+    known = parser.parse_known_args
+
+    def parse_known_args(args=None, namespace=None):
+        namespace, extras = known(args, namespace)
+        if getattr(namespace, "text", None) is None and extras:
+            rest = list(extras)
+            for at, item in enumerate(rest):
+                if item == "--" and at + 1 < len(rest):
+                    namespace.text = rest[at + 1]
+                    del rest[at:at + 2]
+                    break
+                if item == "-" or not item.startswith("-"):
+                    namespace.text = item
+                    del rest[at]
+                    break
+            extras[:] = rest
+        return namespace, extras
+
+    parser.parse_known_args = parse_known_args
+
 
 def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog=prog, description="agent-to-agent comms")
@@ -1596,9 +1800,13 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                         "(`terminal --help` for its options). The options of `moxi "
                         "comms` itself, such as --backend, do not apply to it")
 
-    s = sub.add_parser("send", help="message an identity by name")
+    s = sub.add_parser("send", help="message an identity by name",
+                       epilog=_message_file_epilog("send"),
+                       formatter_class=_ExampleHelpFormatter)
     s.add_argument("to", help="name, or a comma-separated list (one post, one thread)")
-    s.add_argument("text", help=TEXT_HELP)
+    s.add_argument("text", nargs="?", help=TEXT_HELP)
+    s.add_argument("--message-file", dest="message_file", metavar="FILE",
+                   help=MESSAGE_FILE_HELP)
     s.add_argument("--reply-to", dest="reply_to",
                    help="correlate with this message id (rides the machine line as "
                         "re:<id>; digits only)")
@@ -1637,10 +1845,15 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                         "send-only add`, from outside every session; the posture is "
                         "none, and only --expires, --interrupt and --check go with it")
     s.set_defaults(func=cmd_send)
+    _exact_help(s)
+    _text_after_flags(s)
 
-    r = sub.add_parser("reply", help="answer a message")
+    r = sub.add_parser("reply", help="answer a message", epilog=_message_file_epilog("reply"),
+                       formatter_class=_ExampleHelpFormatter)
     r.add_argument("message_id")
-    r.add_argument("text", help=TEXT_HELP)
+    r.add_argument("text", nargs="?", help=TEXT_HELP)
+    r.add_argument("--message-file", dest="message_file", metavar="FILE",
+                   help=MESSAGE_FILE_HELP)
     r.add_argument("--standing", action="store_true",
                    help="declare that every recipient is a STANDING identity (the "
                         "message's author, or for your own message its recipients); "
@@ -1663,6 +1876,8 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
     _question_options(r)
     r.add_argument("--check", action="store_true", help=CHECK_HELP)
     r.set_defaults(func=cmd_reply, reply_to=None)
+    _exact_help(r)
+    _text_after_flags(r)
 
     dl = sub.add_parser("remove", help="withdraw a message you sent from every recipient "
                                        "that hasn't had it yet")
@@ -1807,7 +2022,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
     wkr.add_argument("identity")
     wk.set_defaults(func=cmd_wake)
 
-    wh = sub.add_parser("whoami", help="what comms identity this session holds")
+    wh = sub.add_parser("whoami", help="whether a send from here would go out, and as whom")
     wh.set_defaults(func=cmd_whoami)
 
     st = sub.add_parser("status", help="one session's mail: what is queued for its name, "
@@ -1838,9 +2053,13 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
 
 
 def cmd_whoami(args, ctx: Context) -> int:
-    """What comms identity this session holds, read from its claim, or why it holds
-    none. Reads the claim socket and nothing else."""
-    return claimhold.whoami(ctx.env, say=ctx.say)
+    """Whether a send from this process would go out, and as whom, by the check a send
+    makes (`claimhold.whoami`): this session's claim, its state and credential, or the
+    operator's lane and its credential (`sending.operator_token`). Sends nothing."""
+    def credential():
+        return sending.operator_token(ctx)[1]
+
+    return claimhold.whoami(ctx.env, say=ctx.say, credential=credential)
 
 
 def cmd_status(args, ctx: Context) -> int:

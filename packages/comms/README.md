@@ -49,7 +49,9 @@ user typed.
 
 Two words come up throughout. The **operator** is the human running this system: you,
 sending from your own terminal as the `operator` identity; the operator's messages are
-always shown to an agent as directives. A **director** is an identity a session takes
+always shown to an agent as directives. No session inherits your terminal's operator
+stamp (`MOXI_COMMS_OPERATOR`), and a shell inside an agent's session sends as that agent
+even where the stamp is set; `moxi comms whoami` says which a send from here would be. A **director** is an identity a session takes
 direction from: one its launch names (`moxi comms claude --director <name>`), or one the
 box's own comms config names for every session, `[policy] directors` (by default
 `fleet-lead`, which directs only once it is provisioned as a standing identity; a launch
@@ -261,7 +263,7 @@ mark, and that read clears the message's wait.
 | `moxi comms unseen --send-again\|--let-go <message-id> <recipient> --as <name>` | send one of them again, or let it go so the messages behind it move |
 | `moxi comms cache` | how cold each agent's prompt cache is (for the callers `[policy] cache_callers` names) |
 | `moxi comms doctor` | what this machine resolved, and whether the daemon answers |
-| `moxi comms whoami` | which comms identity this session holds |
+| `moxi comms whoami` | whether a send from here would go out and as whom (`operator`, or the name this session holds), or why it wouldn't, with the send's exit code |
 | `moxi comms status [--session ID] [--json]` | one session's mail: what is queued for its name, the replies it owes, and its adapter's last refusal |
 | `moxi comms send --as <name> <to> "text"` | send under a send-only name a program registered, from outside every session, with no reply |
 | `moxi comms send-only add\|renew\|remove <name>` | register a send-only name for a program (any program or service, not only a module), replace its token, or free it; inside a session, only a plain `add` of an unused name |
@@ -1261,6 +1263,8 @@ Only structured inputs write the line, never a message's text:
   something in it. A message of more than 8 such lines, or more than 1,800 characters,
   goes as ordinary text with no words line, and `operator_words` says why it carries
   none.
+- `moxi comms send NAME --posture none --message-file FILE` and `moxi comms reply ID
+  --message-file FILE` read the words from a file (see below).
 - `moxi_comms.api.send` and `check` take `words` and `asked` as keywords.
 
 A message the connector's `send` sends with `words` goes into each recipient agent's
@@ -1272,9 +1276,29 @@ off, and `send`'s optional `steer: false` makes one message wait; `steer: true` 
 nothing. A message to you alone goes as an ordinary one, and nothing the chat is told
 about the send speaks of steering.
 
-`moxi comms send` and `moxi comms reply` never write it: a shell can change quotes and
-characters on the way, without a mark. Every send refuses a message whose own text ends
-in a words line (`words-line`), and words that can't go on one (`words-shape`).
+A shell can change quotes and characters on the way, so `moxi comms send` and `moxi
+comms reply` take the words only from a message file, never from the command line. The
+file is UTF-8 JSON, a byte-order mark and CRLF line ends allowed, with four keys:
+
+- `mark`, a fixed string with quotes, a backtick, `$HOME`, `%PATH%`, `!x!`, `^`, a
+  backslash and non-ASCII characters in it, which `moxi comms send --help` prints. A
+  file whose mark isn't exactly that string was changed by whatever wrote it, and is
+  refused.
+- `text`, the message in the agent's own words; `said`, a list of the quotes; `asked`,
+  optional, the question. A file needs `text` or `said`.
+
+Write the file whole, as one literal piece of text: with an agent's own file tool, or in
+bash or zsh with a here-document whose end word is quoted (`<<'EOF'`). The send refuses,
+and sends nothing, when the file is missing, not a regular file, larger than 64 KiB, not
+UTF-8, not one JSON object, or has a key twice, a key it doesn't know, a value of the
+wrong type or a replaced character; no refusal or log line quotes the file. After the
+post the command prints `said:` and `asked:` as the record holds them, read back by the
+message's id. A file's words never steer the turn, and `--as` refuses a file. When the
+words won't count, the command, its `--check` and the tools add `NOTE: these words won't
+count as the operator's:` and why.
+
+Every send refuses a message whose own text ends in a words line (`words-line`), and
+words that can't go on one (`words-shape`).
 
 **What it doesn't prove.** The line is text, and comms knows only who sent the message.
 

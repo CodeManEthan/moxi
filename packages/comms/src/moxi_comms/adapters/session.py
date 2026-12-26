@@ -184,10 +184,13 @@ def sessions_dir(env=None) -> Path:
 #: comms' tools' stamps are among them: a wrapper run inside a session that mints nothing
 #: must never pass the outer session's token or URL on, or the inner session would send
 #: as the outer identity.
+#: The operator's stamp (`MOXI_COMMS_OPERATOR`) is typed in the operator's own terminal
+#: and never reaches a session: a wrapper started from that terminal passes it on to no
+#: agent.
 INHERITED_COMMS_ENV = (NAME_ENV, SCOPE_ENV, GLOBAL_ENV,
                        "MOXI_COMMS_DIRECTORS", "MOXI_COMMS_POLICY_DIRECTORS", SOCKET_ENV, "MOXI_COMMS_SOCKET",
                        PROJECT_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, PATH_CLASS_ENV,
-                       *mcp_additions.STAMPS)
+                       "MOXI_COMMS_OPERATOR", *mcp_additions.STAMPS)
 
 
 def stamped_env(base=None, **claim) -> dict:
