@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Home's desk shows its sections from the top down as they fill in, each once those above it
+  have reported, or after a second, so a late answer no longer pushes a row away from under
+  the pointer; and a press counts though the page moved its link or button before the release.
 - `/m/ui/client.js` defines `<moxi-ui-toggle>`, an on/off switch: the element is the
   switch, with its state, its name from `label` and one tab stop; `disabled` and
   `tone="danger"` as the Settings page drew them; a click, or Space or Enter once a press,

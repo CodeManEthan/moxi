@@ -175,6 +175,8 @@ export class LauncherLaunches extends LitElement {
   #scrollTo: string | null = null;
   /** Whether the next draw brings the list's heading into view, for `#launches`. */
   #scrollToList = false;
+  /** `#bring` looks again at the next frame. */
+  #looking = false;
   #shown = (): void => {
     if (document.visibilityState !== "visible") return;
     void this.#launches?.refresh();
@@ -434,6 +436,22 @@ export class LauncherLaunches extends LitElement {
       if (!session || cell.dataset.placed === session) continue;
       cell.dataset.placed = session;
       place(cell, "launcher", "state", { session }).catch(() => null);
+    }
+    this.#bring();
+  }
+
+  /** Brings what the address names into view once it is drawn and shown. Home keeps the
+   * section unseen while those above it fill in; until it shows, each frame looks again. */
+  #bring(): void {
+    if (this.#scrollTo === null && !this.#scrollToList) return;
+    if (getComputedStyle(this).visibility === "hidden") {
+      if (this.#looking) return;
+      this.#looking = true;
+      requestAnimationFrame(() => {
+        this.#looking = false;
+        if (this.isConnected) this.#bring();
+      });
+      return;
     }
     const head = this.#scrollToList ? this.renderRoot.querySelector<HTMLElement>(".head") : null;
     if (head !== null) {

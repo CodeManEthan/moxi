@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -978,6 +978,65 @@ def test_failing_words_open_a_row_under_the_line_and_leave_a_section_where_it_st
     expect(home.get_by_role("button", name="1 agent down")).to_have_count(0)
     expect(_count(page)).to_contain_text("1 agent down")
     expect(home.locator("[data-section=agents]").get_by_text("Inside agents")).to_be_visible()
+
+
+def test_the_desks_sections_are_shown_from_the_top_down_as_each_reports_or_fails(desk_shell, ui_contexts):
+    page = ui_contexts(desk_shell).pages[0]
+    # The page's clock stands still, so the limit on the wait never passes by itself.
+    page.clock.install()
+    page.clock.pause_at(datetime.now().astimezone() + timedelta(seconds=5))
+    page.reload()
+    home = _home(page)
+
+    def inside(name: str):
+        return home.locator(f"[data-section={name}]").get_by_text(f"Inside {name}")
+
+    def drawn() -> bool:
+        page.clock.run_for(1)  # the shell's own timers of no delay
+        return inside("agents").is_visible() and inside("log").count() == 1
+
+    wait_for(drawn, WAIT_S, what="the desk, drawn")
+    expect(inside("tools")).to_be_hidden()
+    _say(page, "agents", {"parts": []})
+    expect(inside("tools")).to_be_visible()
+    expect(inside("log")).to_be_hidden()
+    # A report of nothing is an answer too.
+    _say(page, "tools", None)
+    expect(inside("log")).to_be_visible()
+
+
+def test_a_press_counts_when_the_page_moves_the_control_and_only_then(desk_shell, ui_contexts):
+    page = _desk(desk_shell, ui_contexts)
+    for name in ("agents", "tools", "log"):
+        _say(page, name, {"parts": []})
+    home = _home(page)
+    act = home.get_by_role("button", name="Act on log")
+    act.evaluate("node => { window.pressed = 0; node.addEventListener('click', () => { window.pressed += 1; }); }")
+    tools = home.locator("moxi-fixture-tools")
+
+    def press(*, grow_px: int, slide_px: int) -> None:
+        """Press the button, make the section above `grow_px` px taller, move the pointer
+        `slide_px` px to the right, and release."""
+        act.hover()
+        box = act.bounding_box()
+        page.mouse.down()
+        if grow_px:
+            tools.evaluate("(node, px) => { node.style.height = `${node.offsetHeight + px}px`; }", grow_px)
+            wait_for(lambda: act.bounding_box()["y"] > box["y"] + box["height"], WAIT_S, what="the button, pushed away")
+        if slide_px:
+            page.mouse.move(box["x"] + box["width"] / 2 + slide_px, box["y"] + box["height"] / 2)
+        page.mouse.up()
+        # A press that counts clicks in a task of its own, after the release.
+        page.evaluate("() => new Promise((done) => setTimeout(done, 50))")
+
+    press(grow_px=0, slide_px=0)
+    assert page.evaluate("window.pressed") == 1
+    press(grow_px=60, slide_px=0)
+    assert page.evaluate("window.pressed") == 2
+    # Pulled off the button by the pointer, whether the page moved or not, it is let go.
+    press(grow_px=0, slide_px=300)
+    press(grow_px=60, slide_px=300)
+    assert page.evaluate("window.pressed") == 2
 
 
 def test_unread_is_said_until_a_good_report_and_a_silent_component_is_never_named(desk_shell, ui_contexts):

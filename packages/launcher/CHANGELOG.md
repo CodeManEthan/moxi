@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- On Home, a launch's row stays where it is first shown while the agents, projects and tool
+  boxes above it fill in: the Agents row reports to Home only once its first read is
+  answered, and the address of a launch brings it into view when Home shows the section.
 - A launch or a fork whose caller gives `stamps` refuses `MOXI_COMMS_OPERATOR`, the
   operator's own stamp in comms: comms now lists it so that every launch removes it, and
   no session may hold it.

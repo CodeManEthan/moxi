@@ -44,6 +44,13 @@
 // take facts as rows do. The phone, and a desk without a `tools` component, keep the rows;
 // on the phone a `log` component is a row too, in its place by `order`.
 //
+// While the desk first fills in, a section is shown once the main spot is placed and every
+// section above it has reported or failed, so the sections appear from the top down and none
+// pushes a shown one away. After `FILL_MS` all are shown, whatever is still out. A section
+// not shown yet keeps its room, so what it measures is right. Something may still move a
+// control between press and release (a tool box that takes a plan meter, an answer later than
+// the limit): the press counts all the same (`press.ts`).
+//
 // Each draw, in either layout, hands every row's and section's last report to the shell's
 // needs list (`SENDERS_EVENT`), which the right side panel reads too, and the count line
 // draws the count the list gives back.
@@ -60,8 +67,9 @@ import { anyNeeds, CLEAR_PX, DESK_CLEAR_PX, DESK_COLUMN_PX, deskBeside, handedFa
          rowMode, rowOpen, shownRows, SIDE_FROM_PX, sideMargin } from "./home-model.ts";
 import type { About, HandedFact, KeyedFact, RowReport } from "./home-model.ts";
 import { placeOnceMore, scriptFailure } from "./place-model.ts";
+import { keepPresses } from "./press.ts";
 import { homeFacts, homeRows, homeSections, mainPiece, refusedSeats, SECTIONS } from "./views.ts";
-import type { HomeSeat, ModuleView } from "./views.ts";
+import type { HomeSeat, ModuleView, Section } from "./views.ts";
 
 const TAG = "moxi-ui-home";
 /** The event a row component reports its line with. */
@@ -76,6 +84,9 @@ const SIDE = "moxi-home-side";
 const SIDE_MARGIN = "--moxi-home-side-margin";
 /** Holds the desk column's width while a side panel stands beside it. */
 const SIDE_COLUMN = "--moxi-home-side-column";
+
+/** How long a section waits for what is above it, from when the first section is placed. */
+const FILL_MS = 1000;
 
 /** One row component on Home. */
 interface Row extends HomeSeat {
@@ -160,6 +171,7 @@ export class UiHome extends LitElement {
     :host([desk]) { max-width: var(${unsafeCSS(SIDE_COLUMN)}, ${unsafeCSS(DESK_COLUMN_PX)}px); padding: 32px 0 48px;
                     margin-left: var(${unsafeCSS(SIDE_MARGIN)}, auto); }
     .part { display: block; margin-top: 28px; }
+    .section.waiting { visibility: hidden; }
     .spot.desk { min-height: 0; }
     :host([desk]) .seat { padding: 0 0 10px; margin-bottom: 18px; }
     [hidden] { display: none; }
@@ -211,6 +223,9 @@ export class UiHome extends LitElement {
   /** The piece in the spot whose side panel the column stands beside. */
   #sider: Node | null = null;
   #onFrame = (): void => { this.#margin(); };
+  /** Every section has been shown, or `FILL_MS` has passed: none waits from then on. */
+  #filled = false;
+  #fillTimer: ReturnType<typeof setTimeout> | undefined;
   /** The element inside the rows that held the focus when this update began. */
   #focused: HTMLElement | null = null;
 
@@ -226,6 +241,7 @@ export class UiHome extends LitElement {
     new MutationObserver(() => {
       if (this.#sider !== null && !this.#spot.contains(this.#sider)) this.#side(null, 0);
     }).observe(this.#spot, { childList: true, subtree: true });
+    if (!gateway()) keepPresses(this);
   }
 
   connectedCallback(): void {
@@ -297,8 +313,10 @@ export class UiHome extends LitElement {
         this.#heard(row, (event as CustomEvent).detail);
       });
       void seat(host, item, () => this.rows.includes(row)).then((placed) => {
-        if (placed) this.#handTo(row);
-        else if (this.rows.includes(row)) {
+        if (placed) {
+          this.#handTo(row);
+          if (row.as !== "row") this.#limitFill();
+        } else if (this.rows.includes(row)) {
           row.failed = true;
           this.requestUpdate();
         }
@@ -486,18 +504,43 @@ export class UiHome extends LitElement {
     return detail.count ?? countOf(senders);
   }
 
+  /** Lets the wait end `FILL_MS` after the first section is placed. A module's page server
+   * starts on its first request, so by then a cold start is over and an answer is near. */
+  #limitFill(): void {
+    this.#fillTimer ??= setTimeout(() => {
+      this.#filled = true;
+      this.requestUpdate();
+    }, FILL_MS);
+  }
+
+  /** The sections that wait for what is above them while the desk first fills in. */
+  #waiting(): Set<Section> {
+    const waiting = new Set<Section>();
+    if (this.#filled) return waiting;
+    let out = this.loading;
+    for (const word of SECTIONS) {
+      const own = this.rows.filter((row) => row.as === word);
+      if (out && own.length > 0) waiting.add(word);
+      out ||= own.some((row) => !row.heard && !row.failed);
+    }
+    this.#filled = waiting.size === 0;
+    return waiting;
+  }
+
   #desk(count: Count) {
     const opened = this.rows.find((row) => row.clicked && count.failing.some((fail) => fail.key === row.key && fail.opens));
     const failing = (event: Event): void => {
       const row = this.rows.find((one) => one.key === (event as CustomEvent).detail?.key);
       if (row !== undefined) this.#toggle(row);
     };
+    const waiting = this.#waiting();
     return html`<moxi-ui-home-count .count=${count} .showing=${opened?.key ?? null} @moxi-home-failing=${failing}>${
         opened?.host ?? nothing}</moxi-ui-home-count>
       <section class="spot desk">${this.#spot}</section>
       ${SECTIONS.map((word) => {
         const own = this.rows.filter((row) => row.as === word);
-        return own.length === 0 ? nothing : html`<section class="section" data-section=${word}>${own.map((row) => row.host)}</section>`;
+        return own.length === 0 ? nothing : html`<section class=${waiting.has(word) ? "section waiting" : "section"}
+          data-section=${word}>${own.map((row) => row.host)}</section>`;
       })}
       <div class="held" hidden>${this.rows.filter((row) => row.as === "row" && row !== opened).map((row) => row.host)}</div>${
       this.#factsHost}`;
