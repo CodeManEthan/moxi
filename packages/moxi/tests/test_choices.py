@@ -168,7 +168,6 @@ def test_a_new_install_prints_the_whole_list(machine, released, monkeypatch, cap
                                              answer, auto, yours):
     memory(machine, auto=auto, settled=False)
     before = child(monkeypatch, capsys, do="begin")
-    assert before == {"lines": []}
     for name in ("secrets", "sessions", "turns", "memory"):
         machine.settle(name)
     _choice_list.note("own", "memory", answer)
@@ -177,6 +176,22 @@ def test_a_new_install_prints_the_whole_list(machine, released, monkeypatch, cap
                  installed=["memory", "secrets", "sessions", "turns"])
     assert said["text"] == WHOLE.format(yours=yours)
     assert max(map(len, said["text"].splitlines())) <= 80
+    # What was read once the packages were in, before their setups, is new all the same.
+    assert ["turns", "on", "Hooks in Claude Code and Codex"] in before["lines"]
+    assert cli.main(["modules", "--choices", "--json"]) == 0
+    assert all(row["new"] for row in json.loads(capsys.readouterr().out)["choices"])
+
+
+def test_an_update_leaves_out_a_module_whose_setup_never_finished(machine, released, site,
+                                                                  monkeypatch, capsys):
+    memory(machine)
+    site.write("moxi_guide/skills/moxi-guide/SKILL.md", "---\nname: moxi-guide\n---\n")
+    machine.module("guide", SKILLS="'skills'",
+                   own="[Choice('guide', 'yours', 'Your own page', 'moxi guide page')]")
+    for _ in range(2):
+        before = child(monkeypatch, capsys, do="begin")["lines"]
+        said = child(monkeypatch, capsys, do="end", module="memory", before=before)
+        assert said["text"] == "Nothing changed. All of it: moxi modules --choices memory"
 
 
 def test_an_update_prints_only_what_is_new(machine, released, monkeypatch, capsys):

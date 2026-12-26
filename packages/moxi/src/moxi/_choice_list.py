@@ -268,25 +268,26 @@ def child() -> int:
 
 
 def _begin() -> dict:
-    """The lines of the modules whose setup has finished here, as the install finds them;
-    another's are new once it is set up. Starts the notes."""
-    from . import choices, modules
+    """Every line as the install finds it, those of a module whose setup never finished
+    included. Starts the notes."""
+    from . import choices
 
-    lines = choices.listed(entry.name for entry in modules.installed()
-                           if modules.setup_ran(entry.name))
+    lines = choices.listed()
     _keep({"own": {}, "set_off": {}, "failed": {}})
     return {"lines": [_same(line) for line in lines]}
 
 
 def _end(request: Mapping) -> str:
     """The end of an install of `module`. With `whole` it is the whole list; else only
-    what isn't among `before`, the lines the install found. `installed` are the modules it
-    installed, `failed` those it couldn't set up: each with `words` or None, the `command`
+    what isn't among `before`, the lines the install found; every line of a module it
+    installed is new, since those may be read once the package is in. `installed` are
+    those modules, `failed` those it couldn't set up: each with `words` or None, the `command`
     to run again, and `skills`, the same one placing the module's skills."""
     from . import catalogue, choices
 
     module, installed = request["module"], request.get("installed") or []
-    before, whole = request.get("before") or [], bool(request.get("whole"))
+    whole = bool(request.get("whole"))
+    before = [line for line in request.get("before") or () if line[0] not in installed]
     notes = _notes()
     lines, problems = choices.read()
     # A failed module's settings may not all be written, and its commands give them again.
