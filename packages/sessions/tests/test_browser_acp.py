@@ -532,7 +532,7 @@ def test_the_phone_draws_a_permission_and_a_tool_row_by_kind(
     named["detail"] = {**named["detail"], "title": SECRET}
     named["options"] = [
         option("once", f"Allow {SECRET}", "allow_once"), option("no", "No", "reject_once"),
-        option("a", f"Always {SECRET}", "allow_always"), option("b", "Always all", "allow_always"),
+        option("a", f"Always {SECRET}", "allow_always"),
         option("odd", "Odd", "allow_some")]
     tool = {**chat_item("tool", 10, kind="tool", title=None if sent is as_sent else SECRET,
                         status="completed", content=json.dumps(

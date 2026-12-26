@@ -133,13 +133,13 @@ const CALL_WORDS = new Map([
 export const callWords = (kind: string | null): string => CALL_WORDS.get(kind ?? "") ?? "Use a tool";
 
 const ANSWER_WORDS = new Map([
-  ["allow_once", "Allow once"], ["allow_always", "Allow always"],
-  ["reject_once", "Reject once"], ["reject_always", "Reject always"],
+  ["allow_once", "Allow once"], ["reject_once", "Reject once"], ["reject_always", "Reject always"],
 ]);
 export type PhoneAnswer = { option: string; words: string };
 /** A permission's answers as the phone offers them: each by its kind's words alone, since the
- * agent's name can hold the command. `left` is true when an option is not among them: one of
- * an unknown kind, or two or more that would read the same. */
+ * agent's name can hold the command. `left` is true when an option is not among them: one that
+ * allows for good, since what it would allow is hidden there, one of an unknown kind, or two
+ * or more that would read the same. */
 export function phoneAnswers(options: readonly InteractionOption[]): { answers: PhoneAnswer[]; left: boolean } {
   const answers = options.flatMap(({ option, kind }) => {
     const words = ANSWER_WORDS.get(kind);

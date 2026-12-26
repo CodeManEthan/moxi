@@ -5,7 +5,8 @@
 - On the phone, a permission request and a chat tool row show the kind of call in place of
   the agent's title, which could hold the command and any secret in it. The request says that
   what it would run is hidden and can be read at the desk, its buttons read by their kind
-  alone, and options that would read the same are left to the desk.
+  alone, and an option that allows for good, or options that would read the same, are left
+  to the desk.
 - Interface 22: one short line for a session. `save_description(harness, session_id,
   text)` keeps it, made one line, without control or format characters, redacted when
   secrets is installed and cut at 120 characters between two words; `descriptions(keys, *,

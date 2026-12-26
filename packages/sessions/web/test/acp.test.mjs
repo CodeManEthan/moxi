@@ -44,11 +44,13 @@ test("a request and a tool row as the gateway sends them stay readable, the path
   assert.deepEqual([chat.items[0].locations, chat.items[0].whole_content], [[], null]);
 });
 
-test("the phone's answers go by kind, and leave out an unknown kind and two that read the same", () => {
+test("the phone's answers go by kind, and leave out one that allows for good, an unknown kind and two that read the same", () => {
   const option = (id, kind) => ({ option: id, name: "a secret", kind });
   assert.deepEqual(phoneAnswers([option("a", "allow_once"), option("b", "reject_once")]),
     { answers: [{ option: "a", words: "Allow once" }, { option: "b", words: "Reject once" }], left: false });
-  assert.deepEqual(phoneAnswers([option("a", "allow_always"), option("b", "allow_always"), option("c", "reject_always")]),
+  assert.deepEqual(phoneAnswers([option("a", "allow_once"), option("b", "allow_always"), option("c", "reject_always")]),
+    { answers: [{ option: "a", words: "Allow once" }, { option: "c", words: "Reject always" }], left: true });
+  assert.deepEqual(phoneAnswers([option("a", "reject_once"), option("b", "reject_once"), option("c", "reject_always")]),
     { answers: [{ option: "c", words: "Reject always" }], left: true });
   assert.deepEqual(phoneAnswers([option("a", "toString"), option("b", "")]), { answers: [], left: true });
   assert.equal(callWords("execute"), "Run a command");
