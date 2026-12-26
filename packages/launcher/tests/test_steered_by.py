@@ -13,12 +13,16 @@ from types import SimpleNamespace
 import pytest
 from moxi.config import ConfigError
 
+from launcher_rooted import rooted
+from moxi_dev.testing import toml_string
 from moxi_launcher import catalog, compose, presets, queue
 from moxi_launcher.compose import Context, common
 from moxi_launcher.defaults import Table
 
 from test_presets import errors, only, resolve
 
+#: A folder a presets file may name, as TOML: absolute on the running system.
+WORK = toml_string(rooted("/work"))
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
 CODEX_HOST = "/env/bin/moxi-turns-codex-host"
 OPENCODE_HOST = "/env/bin/moxi-turns-opencode-host"
@@ -112,7 +116,7 @@ def test_each_later_layer_wins(text, seat, typed, want):
 
 
 def test_a_project_preset_sets_it_over_the_defaults():
-    got = resolve('[defaults]\nsteered_by = "anyone"\n[project.p]\ncwd = "/work"\n'
+    got = resolve(f'[defaults]\nsteered_by = "anyone"\n[project.p]\ncwd = {WORK}\n'
                   'steered_by = "director"\n', available=only("comms"), project_preset="p",
                   typed={"identity": "s"})
     assert got.values["steered_by"] == "director"
@@ -121,7 +125,7 @@ def test_a_project_preset_sets_it_over_the_defaults():
 @pytest.mark.parametrize("text, where", [
     ('[defaults]\nsteered_by = "everyone"\n', "defaults"),
     ('[seat.s]\nsteered_by = "everyone"\n', "seat.s"),
-    ('[project.p]\ncwd = "/work"\nsteered_by = "everyone"\n', "project.p"),
+    (f'[project.p]\ncwd = {WORK}\nsteered_by = "everyone"\n', "project.p"),
     ('[seat.s]\nsteered_by = true\n', "seat.s"),
 ])
 def test_a_value_that_is_none_of_the_three_is_refused_in_each_place(text, where):
