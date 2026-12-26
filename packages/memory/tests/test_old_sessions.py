@@ -21,8 +21,8 @@ from moxi.config import ConfigError
 from moxi_sessions import api
 
 from moxi_memory import api as memory_api
-from moxi_memory import (importer, index, ingest, links, old_sessions, roots, settings, setup,
-                         start, state)
+from moxi_memory import (importer, index, ingest, links, old_sessions, recalls, roots, rows,
+                         settings, setup, start, state, table)
 
 T = api.testing
 
@@ -492,8 +492,7 @@ MAKES_ROWS = {
 WRITES_ROWS = {
     "ingest.py _put_exactly": "what `convert` made",
     "ingest.py _write": "what `convert` made",
-    "ingest.py _copy_one": "a copy of what the index held",
-    "ingest.py _copy_unread_one": "a copy of what the index held",
+    "ingest.py _put_copies": "a copy of what the index held",
     "importer.py _insert": "the export the person named",
     "snapshot_index.py purge": "only tidies the text tables of a snapshot's copy",
 }
@@ -804,6 +803,360 @@ def test_a_rebuild_with_the_switch_on_hides_nothing_left_out_before(
         assert held_words("beforeword", "afterword") == {"afterword"}
     run()
     assert held_words("beforeword", "afterword") == {"beforeword", "afterword"}
+
+
+# -- a rebuild with the switch off ----------------------------------------------------------
+
+def table_row(harness, sid):
+    sc = state.connect()
+    try:
+        return table.row(sc, harness, sid)
+    finally:
+        sc.close()
+
+
+def held():
+    """Every row, tail and secret-path call the index holds, without the rows' numbers."""
+    with index.open_read() as reader:
+        return {name: sorted((tuple(row)[skipped:] for row in reader.conn.execute(
+                    f"SELECT * FROM {name}")), key=repr)
+                for name, skipped in (("rows", 1), ("tails", 1), ("secret_calls", 0))}
+
+
+def make_versioned(monkeypatch):
+    monkeypatch.setattr(rows, "redact_version", lambda: 10_000)
+
+
+@pytest.fixture(params=["rebuild", "relabel", "version rebuild"])
+def rebuild(request, monkeypatch):
+    """One rebuild of each kind."""
+    def go():
+        if request.param == "version rebuild":
+            make_versioned(monkeypatch)
+        return run("relabel" if request.param == "relabel" else "rebuild")
+    return go
+
+
+@pytest.mark.parametrize("harness", HARNESSES)
+def test_a_rebuild_keeps_what_was_read_of_old_sessions(harness, rebuild, moment_past):
+    """One session that ended before the moment and one that crosses it, their rows,
+    tails and entries in the session table."""
+    old = Chat(harness, moment_past - 9000).say("oldword")
+    if harness != "opencode":           # one database holds every session of the test
+        crosses = Chat(harness, moment_past - 5000, serial=1)
+        os.utime(old.made.path, (moment_past - 8000,) * 2)
+    else:
+        crosses = old
+    crosses.say("beforeword").say("afterword", moment_past + 60)
+    run()
+    sc = state.connect()
+    table.write_identity(sc, harness, old.sid, "a name")
+    sc.close()
+    before, entry = held(), table_row(harness, old.sid)
+    turn_switch(on=False)
+    report = rebuild()
+    assert held() == before and any(before["rows"])
+    after = table_row(harness, old.sid)
+    assert (after.identity, after.label, after.kind, after.newest) == (
+        "a name", entry.label, entry.kind, entry.newest)
+    assert report.dropped == 0
+    assert table_sessions() == {old.sid, crosses.sid} and first_read() == "1"
+    crosses.say("laterword", time.time() + 60)
+    run()
+    words = {"oldword", "beforeword", "afterword", "laterword"}
+    assert held_words(*words) == words
+    turn_switch(on=True)
+    run()
+    assert held_words(*words) == words
+
+
+def test_a_rebuild_drops_a_gone_session_only_when_nothing_in_it_is_old(moment_past):
+    old = Chat("claude", moment_past - 9000).say("oldword")
+    crosses = Chat("claude", moment_past - 60, serial=1).say("crossword")
+    crosses.say("crossedword", moment_past + 60)
+    new = Chat("claude", moment_past + 60, serial=2).say("newword")
+    run()
+    turn_switch(on=False)
+    for chat in (old, crosses, new):
+        os.remove(chat.made.path)
+    assert run("rebuild").dropped == 1
+    words = ("oldword", "crossword", "crossedword", "newword")
+    assert held_words(*words) == {"oldword", "crossword", "crossedword"}
+    assert table_sessions() == {old.sid, crosses.sid}
+
+
+def test_a_rebuild_drops_an_opencode_session_only_once_find_misses_it(moment_past):
+    """Its key names no file, so nothing but `find` tells that it is gone."""
+    db = T.OpenCodeDb(os.path.dirname(api.root("opencode")), start=moment_past + 60)
+    stays, goes = db.session(), db.session()
+    stays.user("stayword")
+    goes.user("goneword")
+    db.write()
+    run()
+    db.delete_session(goes.id)
+    db.write()
+    turn_switch(on=False)
+    with pytest.MonkeyPatch.context() as patch:      # neither session is listed
+        patch.setattr(ingest.Ingest, "_walk_harness", lambda self, harness, *, full:
+                      self.run.setdefault(harness, {}))
+        run("rebuild")
+    assert held_words("stayword", "goneword") == {"stayword"}
+
+
+def test_a_rebuild_keeps_the_sessions_of_a_root_that_doesnt_answer(tmp_path, moment_past):
+    Chat("grok", moment_past + 60).say("newword")
+    run()
+    turn_switch(on=False)
+    with root_gone(tmp_path):
+        assert run("rebuild").kept == 1
+        assert held_words("newword") == {"newword"}
+
+
+def test_a_rebuild_counts_as_kept_only_what_it_couldnt_read(moment_past):
+    """The doctor says of that count that a folder didn't answer."""
+    old = Chat("claude", moment_past - 9000).say("oldword")
+    os.utime(old.made.path, (moment_past - 8000,) * 2)
+    run()
+    turn_switch(on=False)
+    assert run("rebuild").kept == 0 and held_words("oldword") == {"oldword"}
+
+
+def test_a_rebuild_copies_nothing_the_config_leaves_out(moment_past):
+    read_subagents()
+    chat = Chat("claude", moment_past - 9000).say("oldword")
+    sub = chat.made.subagent()
+    sub._count = 5000
+    sub.user("helperword")
+    chat.made.write()
+    codex = Chat("codex", moment_past - 9000).say("codexword")
+    for path in (chat.made.path, sub.path, codex.made.path):
+        os.utime(path, (moment_past - 8000,) * 2)
+    run()
+    words = ("oldword", "helperword", "codexword")
+    turn_switch(on=False)
+    run("rebuild")
+    assert held_words(*words) == set(words)
+    config.set_value("memory", "index.include_subagents", value=False, by="test")
+    config.set_value("memory", "harnesses", ["claude"], by="test")
+    run("rebuild")
+    assert held_words(*words) == {"oldword"}
+    with index.open_read() as reader:
+        assert {source for (source,) in reader.conn.execute(
+            "SELECT source FROM sources")} == {str(chat.made.path)}
+    assert table_sessions() == {chat.sid, codex.sid}
+
+
+def test_a_rebuild_copies_nothing_of_a_recalls_fork(moment_past, monkeypatch):
+    read_subagents()
+    chat = Chat("claude", moment_past - 9000).say("oldword")
+    sub = chat.made.subagent()
+    sub._count = 5000
+    sub.user("forkword")
+    chat.made.write()
+    run()
+    assert held_words("forkword") == {"forkword"}
+    monkeypatch.setattr(recalls, "fork_ids",
+                        lambda: frozenset({("claude", sub.agent_id)}))
+    turn_switch(on=False)
+    run("rebuild")
+    assert held_words("oldword", "forkword") == {"oldword"}
+
+
+def test_a_rebuild_leaves_the_name_a_start_gave_an_old_session_never_read(moment_past):
+    """No transcript holds that name, so a row dropped here couldn't be made again."""
+    turn_switch(on=False)
+    Chat("claude", moment_past + 60).say("newword")
+    sc = state.connect()
+    for sid, newest in (("never-read", moment_past - 50), ("gone-since", moment_past + 50)):
+        table.write_read(sc, "claude", sid, newest=newest, now=moment_past)
+        table.write_identity(sc, "claude", sid, "a name", now=moment_past)
+    sc.close()
+    run("rebuild")
+    assert table_row("claude", "never-read").identity == "a name"
+    assert table_row("claude", "gone-since") is None
+
+
+def test_a_version_rebuild_redacts_again_what_it_keeps_of_an_old_session(
+        moment_past, monkeypatch):
+    """And trims a stored cut, where half a secret can stand."""
+    from test_ingest import TOKEN
+
+    chat = Chat("claude", moment_past - 60).say("beforeword")
+    chat.say("afterword", moment_past + 60)
+    run()
+    with index.writer() as w:
+        conn = w.connect()
+        for kind, text in (("user", f"wholeword {TOKEN}"), (
+                "assistant", f"cutword {'plain words ' * 10}{TOKEN[:12]}"
+                             " [... 50 more characters cut]")):
+            conn.execute("UPDATE rows SET text = ? WHERE kind = ? AND time < ?",
+                         (text, kind, moment_past))
+        conn.close()
+    turn_switch(on=False)
+    make_versioned(monkeypatch)
+    run("rebuild")
+    assert held_words("wholeword", "cutword", "afterword", "REDACTED", TOKEN[:12]) == {
+        "wholeword", "cutword", "afterword", "REDACTED"}
+
+
+@pytest.mark.parametrize("mode", ["walk", "rebuild"])
+def test_a_grok_helper_filed_anew_keeps_its_old_rows(mode, moment_past, monkeypatch):
+    """Read as a session of its own, then found to be another's helper."""
+    read_subagents()
+    chat = Chat("grok", moment_past - 9000).say("beforeword")
+    chat.say("afterword", moment_past + 60)
+    run()
+    turn_switch(on=False)
+    monkeypatch.setattr(ingest.Ingest, "grok_main", lambda self, skey:
+                        self.grok_parents() and "its-parent")
+    run(mode)
+    with index.open_read() as reader:
+        filed = set(reader.conn.execute("SELECT session_id, agent_id FROM rows"))
+    assert filed == {("its-parent", chat.sid)}
+    assert held_words("beforeword question", "afterword question") == {
+        "beforeword question", "afterword question"}
+
+
+# -- the switch thrown during a read --------------------------------------------------------
+
+class Followed:
+    """One child whose switch is thrown from inside, and what it starts after."""
+
+    def __init__(self):
+        self.started = []
+
+    def run(self, mode):
+        return ingest.run(mode, asked=mode == "walk", launcher=links.Link(links.NONE),
+                          then=self.started.append)
+
+
+@contextlib.contextmanager
+def thrown_after(count, monkeypatch):
+    """Small batches, and the switch turned off once `count` of them were read."""
+    real, read = api.records_since, []
+
+    def counted(*args, **kw):
+        batch = real(*args, **kw)
+        read.append(batch)
+        if len(read) == count:
+            turn_switch(on=False)
+        return batch
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ingest, "MAX_BYTES", 400)
+        patch.setattr(api, "records_since", counted)
+        yield read
+
+
+def long_chat(harness, at, serial=0):
+    chat = Chat(harness, at, serial=serial)
+    for n in range(6):
+        chat.say(f"part{serial}x{n}word")
+    return chat, [f"part{serial}x{n}word" for n in range(6)]
+
+
+@pytest.mark.parametrize("mode", ["walk", "all"])
+def test_a_running_read_stops_after_the_batch_it_is_in(mode, moment_past, monkeypatch):
+    chat, words = long_chat("claude", moment_past - 9000)
+    follow = Followed()
+    with thrown_after(2, monkeypatch) as read:
+        report = follow.run(mode)
+    assert report.switched_off and "turned off" in report.line()
+    assert len(read) == 2 and follow.started == [["--walk"]]
+    kept = held_words(*words)
+    assert kept and kept < set(words)
+    assert table_sessions() == {chat.sid}
+    run()                                   # the walk it started
+    assert held_words(*words) == kept and first_read() == "1"
+    turn_switch(on=True)
+    run()
+    assert held_words(*words) == set(words)
+
+
+def test_a_read_stopped_and_turned_on_again_at_once_goes_on(moment_past, monkeypatch):
+    """No child ran with the switch off, so nothing marked the index."""
+    _, words = long_chat("claude", moment_past - 9000)
+    with thrown_after(2, monkeypatch):
+        Followed().run("walk")
+    turn_switch(on=True)
+    run()
+    assert held_words(*words) == set(words)
+
+
+@pytest.mark.parametrize("harness", ["grok", "antigravity"])
+def test_a_file_read_whole_is_left_as_it_was_when_the_read_stops(
+        harness, moment_past, monkeypatch):
+    chat = Chat(harness, moment_past - 9000).say("firstword")
+    run()
+    before = held()
+    for n in range(4):
+        chat.say(f"more{n}word", time.time() + 60 + n)
+    with thrown_after(1, monkeypatch) as read:
+        assert Followed().run("walk").switched_off
+    assert len(read) == 1 and held() == before
+
+
+def test_a_read_stops_between_two_sources(moment_past, monkeypatch):
+    for n in range(3):
+        Chat("claude", moment_past - 9000, serial=n).say(f"old{n}word")
+    real = ingest.Ingest.read_source
+
+    def then_off(self, *args, **kw):
+        ok = real(self, *args, **kw)
+        turn_switch(on=False)
+        return ok
+
+    monkeypatch.setattr(ingest.Ingest, "read_source", then_off)
+    follow = Followed()
+    assert follow.run("walk").switched_off and follow.started == [["--walk"]]
+    assert len(held_words("old0word", "old1word", "old2word")) == 1
+
+
+@pytest.mark.parametrize("when", ["in a batch", "just before it ends"])
+def test_a_rebuild_whose_switch_is_turned_off_leaves_the_index_in_use(
+        when, moment_past, monkeypatch):
+    chat, words = long_chat("claude", moment_past - 9000)
+    run()
+    before, generation, entry = held(), index.current(), table_row("claude", chat.sid)
+    follow = Followed()
+    if when == "in a batch":
+        with thrown_after(2, monkeypatch):
+            report = follow.run("rebuild")
+    else:
+        real = ingest.Ingest.rebuild_waiting
+
+        def then_off(self):
+            turn_switch(on=False)
+            return real(self)
+
+        monkeypatch.setattr(ingest.Ingest, "rebuild_waiting", then_off)
+        report = follow.run("rebuild")
+    assert report.switched_off and "the index in use stays" in report.line()
+    assert follow.started == [["--walk"]]
+    assert index.current() == generation and index.generations() == [generation]
+    assert held() == before
+    assert table_row("claude", chat.sid).newest == entry.newest
+    assert state.peek() == (None, None)
+    run()
+    assert held() == before
+
+
+def test_a_config_in_error_doesnt_stop_a_read(moment_past, monkeypatch, capsys):
+    _, words = long_chat("claude", moment_past - 9000)
+    real, read = api.records_since, []
+
+    def breaks_the_config(*args, **kw):
+        batch = real(*args, **kw)
+        if not read:
+            settings.read().file.write_text("no toml [", encoding="utf-8")
+        read.append(batch)
+        return batch
+
+    turn_switch(on=True)                    # so there is a file
+    monkeypatch.setattr(ingest, "MAX_BYTES", 400)
+    monkeypatch.setattr(api, "records_since", breaks_the_config)
+    assert not Followed().run("walk").switched_off
+    assert held_words(*words) == set(words)
 
 
 def test_with_the_switch_on_a_read_leaves_no_mark(moment_past):

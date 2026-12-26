@@ -36,7 +36,8 @@ call tries again.
 **With the switch off** the ingest child reads as ever but for this: a line written before
 the moment gives no row (`rows.Policy.not_before`; the text of `moxi_memory.rows` says how
 a copied line and one with no time are judged), and folders are listed from the moment on.
-What the index already holds stays.
+What the index already holds stays, through a rebuild too. Turned off while a child reads old
+sessions (`watch`), it stops that child within a batch.
 
 **The index's mark.** `meta` key `LEFT_OUT_KEY` holds the moment of a generation from which
 a child left old lines out; a child with the switch off writes it before it reads anything
@@ -49,7 +50,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import NamedTuple
 
 from . import index, settings, state
@@ -76,6 +77,17 @@ def is_on(config) -> bool:
         return bool(config[KEY])
     except KeyError:
         return True
+
+
+def watch(env: Mapping[str, str] | None = None) -> Callable[[], bool]:
+    """A look at the switch as it stands at each call, for a child that reads for long.
+    While the config can't be read it gives the last value it had. Raises
+    `moxi.config.ConfigError` when the config can't be read now."""
+    from moxi import config
+
+    reader = config.Config(settings.MODULE, settings.schema(), env=env)
+    reader.start()
+    return lambda: is_on(reader.current())
 
 
 def settle(env: Mapping[str, str] | None = None, *, from_setup: bool = False) -> float | None:
@@ -210,4 +222,4 @@ def _asked(sc) -> bool:
 
 
 __all__ = ["BY", "KEY", "LEFT_OUT_KEY", "is_marked", "is_on", "mark", "settle",
-           "take_in_again"]
+           "take_in_again", "watch"]
