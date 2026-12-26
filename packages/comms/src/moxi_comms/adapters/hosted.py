@@ -319,7 +319,9 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
         raise NotImplementedError
 
     def session_report(self, *, register: bool) -> dict:
-        """The thread id, its sessions root and `turned`; on `register`, `new_session`.
+        """The thread id, its sessions root and `turned`; on `register`, `new_session`;
+        and, once the session is found, `takes_steer` (`takes_steer`, left out while it
+        can't be told).
 
         A launch not told to resume a thread starts its own, so a `register` before the
         launch reports `new_session: true`: the thread that follows is this launch's own
@@ -349,6 +351,9 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
         source = self.cache_source()
         if source:
             report["cache_source"] = source
+        takes = self.takes_steer()
+        if takes is not None:
+            report["takes_steer"] = takes
         return report
 
     # ------------------------------------------------------------------ the launch
@@ -811,13 +816,19 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
             return self.thread_id
 
     def _can_steer(self) -> bool:
+        return self.takes_steer() is True
+
+    def takes_steer(self) -> bool | None:
+        """Whether the found session takes a message mid-turn (`steer` among its
+        capabilities), as the session report tells the daemon; None before the session
+        is found, or where its capabilities can't be read."""
         session = self.session
         if session is None:
-            return False
+            return None
         try:
             return "steer" in session.capabilities
         except Exception:                                   # noqa: BLE001
-            return False
+            return None
 
     def flush(self) -> str | None:
         """Plain mail goes only at a boundary: no turn runs and no plain digest waits
