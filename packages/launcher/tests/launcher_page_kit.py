@@ -143,7 +143,9 @@ def seed(shell: Any, request_id: str, *, target: str = "slot", live: bool = Fals
     id as `endpoint_pid`. `values` are added to the row's values (`keep_warm`, ...). The
     row records `project_key` and `identity` when given, `resume_of`, the launch it
     resumes, which may hold the same `session_id`, and the preset it was made from
-    (`preset_kind`, `preset_name`). Returns its session id."""
+    (`preset_kind`, `preset_name`). The next launch seeded gets a later millisecond, the
+    finest time a page reads: two in one would be drawn by their ids. Returns its session
+    id."""
     sid = session_id or str(uuid.uuid4())
     base_env = None if config_dir is None else {"CLAUDE_CONFIG_DIR": str(config_dir)}
     me = proc.identity(os.getpid())
@@ -163,6 +165,7 @@ def seed(shell: Any, request_id: str, *, target: str = "slot", live: bool = Fals
         if claimed:
             conn.execute("UPDATE launches SET endpoint = ? WHERE request_id = ?",
                          (f"{me.pid}@{me.started:.6f}", request_id))
+    time.sleep(0.002)
     return sid
 
 

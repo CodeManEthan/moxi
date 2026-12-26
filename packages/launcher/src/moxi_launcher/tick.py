@@ -232,8 +232,11 @@ queue stop fired inside the run, spending one of `queue.context_handoffs`, and t
 that reaches it `failed` `context-handoff-loop`), and the third such hand-off in a row
 that no wrap-up asked for, each from a run that made no progress, `failed` `hand-off-loop`
 (a run that made progress breaks the row: a build job's run that left a new tree or
-work tree, any other run that committed; a run its run limit stopped counts too; the
-notice names the three hand-off files); a
+work tree, any other run that committed; a run its run limit stopped counts too; a run
+whose progress git gave no answer about is stepped over, neither counting nor breaking
+it; the notice names the three counted hand-off files); the third run in a row whose
+progress git gave no answer about that would go on by its hand-off or its context stop,
+`failed` `git-unread`, told why git was silent and the row's hand-offs; a
 hand-off that reads `state: done`, `done`, whatever mark fired, told that the run limit
 stopped it after it said it was done when the run had a run-limit refusal; no hand-off from a run whose queue stop fired inside
 it, `continuing` `context-stop`, spending `queue.context_handoffs` the same way (a run
@@ -269,7 +272,8 @@ folder holds uncommitted included (`run_trees`), is none the job's runs started 
 left; a fix or build job without a `hand_in_root` reads its run's commits instead,
 progress being a known commit list that is not empty. Either
 spends `queue.context_handoffs` only for a context end with no progress, including a
-tree or commit list that can't be read and a run outside git; a build job's run its
+tree or commit list git refused and a run outside git, and nothing for one whose
+progress git gave no answer about (`git_unread`); a build job's run its
 waiter ended past its stop is such a context end, a mark fired or not, and records
 `stop_idle` on `context_handoff`. A run that made progress records `spent` false on
 `context_handoff` and spends nothing. Every other job spends on each such end. A record
@@ -311,6 +315,22 @@ reads how many paths its folder holds uncommitted (`worktree_baseline`, before a
 pre-merge), which its later runs carry; where that was 0, each run's end records what is
 uncommitted (`uncommitted`), and a job that ends `done` with any tells its notify name
 once. Every headless run carries its job id (`queue_job`).
+
+A run's start gives its git reads `START_GIT_S` in all (`GitReads`, which counts git's
+own time and none between two reads): its branch and HEAD, its baseline, its work tree.
+`--pre-merge` keeps its own limit. The merge changes what the baseline counts, so with one
+the baseline is read before it, in half that time at most, and the rest after it. The run
+starts as before when git gives no answer, recording `git_unread` at `start`; a run with
+no starting HEAD so recorded asks git nothing at its settle, its branch and commits
+(and a build job's `progress`) not known. A run whose last run's branch git left
+unanswered at its end, starting in the same folder on another branch, tells the tender
+once (`moved_unseen`). A tick waits out a silent git once: after a settle whose reads ran
+out of time it settles no other ended run, whose end is written already, and picks
+no job; after such a start it starts no other agent job (`git_silent`). The next tick
+goes on. A git that couldn't be started took no time and holds back nothing, and neither
+does a job whose settle faulted in the pass before. A message sent about a run whose
+commits git didn't list says so, naming the branch too unless git read it
+(`_unchecked_words`); `queue show` names those runs.
 
 Every run of a job, agent or command, works with the job's one scratch folder,
 `job-<seq>-<created_at digits>` under the launcher's scratch root (`scratch.make`): its
@@ -388,12 +408,13 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 from moxi import exit as codes
-from moxi import files, times
+from moxi import files, git, times
 from moxi import modules
 from moxi import store as core_store
 from moxi.config import ConfigError
@@ -503,6 +524,13 @@ MARKED_RUNS = (0, 100)
 MARKED_RUNS_DEFAULT = 0
 #: The reason of a build job that reached `queue.marked_runs`.
 MARKED_RUN_BOUND = "marked-run-bound"
+#: The reason of a job whose runs git gave no answer about `GIT_UNREAD_RUNS` times in a
+#: row, each going on by its hand-off or its context stop.
+GIT_UNREAD = "git-unread"
+GIT_UNREAD_RUNS = 3
+#: The run outcomes that go on by a hand-off or a context stop, which a row of runs git
+#: gave no answer about is counted over.
+GOES_ON_BY_HANDOFF = ("context-stop", "left")
 #: The bounds and default of `queue.held_screen_end_s` above zero.
 HELD_SCREEN_END = (60, 86400)
 HELD_SCREEN_END_DEFAULT = 1800
@@ -538,8 +566,13 @@ TREE_WAIT_S = 2.0
 #: How long a pre-merge's `git merge` may run before it is stopped and aborted: a merge in
 #: a large repository, or one a virus scanner slows, takes far longer than a read.
 MERGE_WAIT_S = 900.0
-#: How long a stopped merge is given to exit, once asked and once ended.
+#: How long a stopped merge is given to exit once asked, before it is ended.
 MERGE_STOP_S = 10.0
+#: How long all the git reads of one settle may take together (`GitReads`), git's own
+#: time alone.
+SETTLE_GIT_S = 40.0
+#: How long all the git reads of one start may take together, its pre-merge apart.
+START_GIT_S = 20.0
 #: comms' interface that offers the shared teller and queue owner. None: no teller
 #: is named, so every notice is kept in the queue's events, `not-sent`.
 TELLER_INTERFACE: int | None = 5
@@ -917,6 +950,10 @@ class _Tick:
         self.entries_read = False
         self.refused: dict[str, list[str]] = {}
         self.held_places: dict[str, str] = {}
+        #: Where this tick met a git that ran out of time, once it did: `end` at a settle
+        #: (no other ended run is settled and no job picked), `start` at a start (no
+        #: other agent job starts). The next tick goes on.
+        self.git_silent: str | None = None
         # The job the memory gate held last, and why.
         self.gate_held: tuple[queue_store.Job | None, list[str]] = (None, [])
         #: The command job its count refused at its first write in this pass, and why.
@@ -1405,10 +1442,13 @@ class _Tick:
             self._launch_again(job, request_id, enabled=enabled)
             return
         if row is None:
+            if self._settles_later(job):
+                return
             with self._act("settle", job):
                 new = settle(self.conn, job, None, {"lost": True}, room_api=self.room_api,
                              env=self.env, at=self.at, limit=entry_limit,
-                             result_api=self._result_reader())
+                             result_api=self._result_reader(),
+                             on_git_timed_out=partial(self._met_silent_settle, job))
                 self._finished("settle", job)
             self._settled(new)
             return
@@ -1436,12 +1476,37 @@ class _Tick:
             if end is not None and end.get("lost") and _bound_scope(row):
                 # Its scope ended with its waiter: the binder, or the reaper behind it.
                 end = {**end, "cause": jobcap.WAITER_GONE}
-            if end is None:
+            if end is None or self._settles_later(job):
+                # Its end is written: the next tick settles it.
                 return
             new = settle(self.conn, job, row, end, room_api=self.room_api, env=self.env,
-                         at=self.at, limit=entry_limit, result_api=self._result_reader())
+                         at=self.at, limit=entry_limit, result_api=self._result_reader(),
+                         on_git_timed_out=partial(self._met_silent_settle, job))
             self._finished("settle", job)
         self._settled(new)
+
+    def _met_silent_git(self, met_at: str) -> None:
+        """Keep that git ran out of time at a settle (`end`, which holds back the most) or
+        a start (`start`) of this tick."""
+        if self.git_silent != "end":
+            self.git_silent = met_at
+
+    def _met_silent_settle(self, job: queue_store.Job) -> None:
+        """Keep that git ran out of time at `job`'s settle, unless its settle faulted in
+        the last pass too: one that faults at every pass would hold back every other
+        ended job for good, and with no other through the act it would never be told."""
+        kept = job.settings.get(queue_store.FAULTS)
+        if not (isinstance(kept, Mapping) and kept.get("step") == "settle"):
+            self._met_silent_git("end")
+
+    def _settles_later(self, job: queue_store.Job) -> bool:
+        """Whether `job`'s ended run is settled at the next tick, not this one: a settle
+        in this tick met a git that ran out of time."""
+        if self.git_silent != "end":
+            return False
+        self.lines.append(f"{job.job_id}: settled at the next tick, after a git that gave "
+                          "no answer")
+        return True
 
     def _launch_again(self, job: queue_store.Job, request_id: str, *,
                       enabled: bool) -> None:
@@ -1597,6 +1662,9 @@ class _Tick:
                           request_id)
         stalled: list[tuple[queue_store.Job, list[str]]] = []
         for job in sharing.walk(order):
+            if self.git_silent == "end" or self.git_silent and not job.is_command:
+                # One silent git for each hold of the lock: the next tick picks on.
+                continue
             if job.settings.get("base") or job.seq in self.faults:
                 continue
             holds = self._held(job, held_places)
@@ -2655,9 +2723,14 @@ class _Tick:
                fresh_because: Sequence[str] = ()) -> queue_store.Job | None:
         """Launch `job`'s next run on `item` (with `request_id`, its stored run made
         again). With `fork`, the run forks that base build when the launcher's row
-        comparison allows, else starts fresh naming why (`fresh_because`)."""
+        comparison allows, else starts fresh naming why (`fresh_because`). None, with
+        nothing started, once this tick met a git that ran out of time (`git_silent`)."""
         from . import api, declare
 
+        if self.git_silent is not None:
+            self.lines.append(f"{job.job_id}: started at a later tick, after a git that "
+                              "gave no answer")
+            return None
         again = request_id is not None
         request_id = request_id or str(uuid.uuid4())
         runs = [dict(r) for r in job.runs]
@@ -2741,14 +2814,34 @@ class _Tick:
                 # Its place known only now, from the folder its preset resolved to.
                 self._waits(job, [f"folder-busy {busy}"])
                 return None
-            baseline = (worktree_baseline(cwd) if not runs
-                        else _carried(runs[0], "dirty_at_start"))
+            # All of the start's git reads take START_GIT_S; the merge keeps its own limit.
+            git_reads = partial(GitReads, cwd, at="start",
+                                on_timed_out=partial(self._met_silent_git, "start"))
+            baseline = _carried(runs[0], "dirty_at_start") if runs else None
+            before_merge: GitReads | None = None
             if not runs and (refs := job.settings.get("pre_merge")):
+                # The merge changes what is uncommitted, so the baseline comes before it.
+                # It leaves time for the branch and HEAD, read once the merge is through.
+                before_merge = git_reads(budget_s=START_GIT_S / 2)
+                baseline = worktree_baseline(cwd, before_merge)
                 failed = pre_merge(cwd, [str(ref) for ref in refs])
                 if failed is not None:
                     self._fail(job, "pre-merge-failed", failed,
                                expect=queue_store.PICKABLE)
                     return None
+            reads = git_reads(budget_s=START_GIT_S
+                              - (before_merge.used_s if before_merge is not None else 0))
+            began = where(cwd, reads)
+            if not began.known:
+                reads.leave_open("branch")
+                reads.leave_open("commits")
+            if baseline is None:
+                baseline = worktree_baseline(cwd, reads)
+            started_tree = start_work_tree(job, cwd, reads)
+            unread = reads.unread()
+            if unread is None and before_merge is not None:
+                unread = before_merge.unread()
+            moved = moved_unseen(job, cwd, began)
             bound_s, bound_from = bound_for(job, item)
             runs.append({"n": len(runs) + 1, "request_id": request_id, "entry": item.name,
                          "harness": item.harness, "cwd": cwd, "bound_s": bound_s,
@@ -2759,7 +2852,8 @@ class _Tick:
                          **({"usage_started_at": time.time()}
                             if selected or isinstance(observed, usage_client.Selected)
                             else {}),
-                         **git_at(cwd), **start_work_tree(job, cwd), **baseline,
+                         **began.record(), **started_tree, **baseline,
+                         **({"git_unread": unread} if unread is not None else {}),
                          **_reuse_marks(planned, fresh_why),
                          **marks_choice.as_run(item.harness),
                          **outside_marks(job, item.harness, marks_choice)})
@@ -2775,7 +2869,11 @@ class _Tick:
                 reason=None, request_id=request_id, entry=item.name, place=place,
                 runs=runs, settings={k: v for k, v in job.settings.items()
                                      if k not in WAIT_KEYS},
-                events=[queue_store.NewEvent("launch", launch_detail)])
+                events=[queue_store.NewEvent("launch", launch_detail),
+                        *(notices(self.conn, job, moved, f"moved:{job.seq}:{len(runs)}",
+                                  needs=queue_store.NEEDS_TENDER,
+                                  extra={queue_store.KEEPS_CLASS: True})
+                          if moved else ())])
             if stored is None:
                 return None
             job = stored
@@ -3672,29 +3770,165 @@ def _stall_words(reason: str) -> str:
     return reason
 
 
-def git_at(work_dir: str) -> dict[str, str]:
-    """The branch and HEAD of `work_dir`'s git repository, or nothing outside one."""
-    branch = _git(work_dir, "rev-parse", "--abbrev-ref", "HEAD")
-    head = _git(work_dir, "rev-parse", "HEAD")
-    return {"branch": branch, "head": head} if branch and head else {}
+def _seconds(length_s: float) -> str:
+    """A time limit for a person: "10 seconds", "1 second", or under ten with one decimal
+    where it has one, "2.5 seconds"."""
+    shown = f"{length_s:.0f}" if round(length_s, 1) >= 10 else \
+        f"{length_s:.1f}".removesuffix(".0")
+    return f"{shown} {'second' if shown == '1' else 'seconds'}"
 
 
-def uncommitted(work_dir: str) -> tuple[int, list[str]] | None:
-    """How many paths `work_dir`'s git worktree holds changed or untracked, and the first
-    five, as `git --no-optional-locks status --porcelain` lists them; None outside a git
-    worktree or when git fails. Git prints the paths as raw bytes, read as UTF-8 with
-    any byte that isn't replaced, so no path name can make the read fail."""
-    try:
-        found = subprocess.run(
-            ["git", "--no-optional-locks", "-C", work_dir, "status", "--porcelain", "-z"],
-            capture_output=True, stdin=subprocess.DEVNULL, timeout=GIT_WAIT_S,
-            check=False, env=dict(os.environ))
-    except (OSError, subprocess.SubprocessError):
+#: The least time worth starting a git for: with less of its limit left, a read is out of
+#: time.
+LEAST_TRY_S = 0.1
+
+
+class GitReads:
+    """All the git reads of one settle or one start, in one folder, in the order they are
+    asked: a read gets its own limit, cut to what is left of `budget_s` for them all. Only
+    the time inside the reads counts (`used_s`), none that passes between two of them. The
+    first read git gives no answer for (not `answered`) is asked once more; when that
+    fails too, or the budget is spent, git is silent: every later read is not known at
+    once (None), and `said` says why. `at` is `start` or `end`, for `unread`.
+
+    `on_timed_out` is called once, as git goes silent, when it ran out of time: not for a
+    git that couldn't be started or that something ended, which kept no one waiting."""
+
+    def __init__(self, work_dir: str, *, budget_s: float, at: str,
+                 on_timed_out: Callable[[], None] | None = None) -> None:
+        self.work_dir, self.budget_s, self.at = work_dir, budget_s, at
+        #: How long the reads have taken, answered or not, and those git answered alone.
+        self.used_s = self.answered_s = 0.0
+        self._on_timed_out = on_timed_out
+        self._timed_out = False
+        self._asked_again = False
+        #: Why git is silent, once it is: None while it answers.
+        self.said: str | None = None
+        #: Which of `UNREAD_PARTS` the reads left open.
+        self.open: list[str] = []
+
+    @property
+    def silent(self) -> bool:
+        return self.said is not None
+
+    def ask(self, *args: str, wait_s: float = GIT_WAIT_S,
+            env_of_try: Callable[[], Mapping[str, str]] | None = None,
+            tell_no_repo: bool = False) -> git.Answer | None:
+        """git's answer to `git -C <work_dir> <args>`, or None once git is silent.
+        `env_of_try` is called for each try and gives its `extra_env`: a command that
+        writes gets files of its own there, since a git ended at its limit may leave a
+        lock that the next one would be refused by."""
+        found: git.Answer | None = None
+        while self.said is None:
+            left_s = self.budget_s - self.used_s
+            if left_s < LEAST_TRY_S:
+                self.run_out(f"its git reads used their {_seconds(self.budget_s)}")
+                break
+            extra_env = env_of_try() if env_of_try is not None else None
+            asked_at = time.monotonic()
+            found = git.run(self.work_dir, *args, timeout_s=min(wait_s, left_s),
+                            extra_env=extra_env, tell_no_repo=tell_no_repo)
+            took_s = time.monotonic() - asked_at
+            self.used_s += took_s
+            if found.answered:
+                self.answered_s += took_s
+                return found
+            self._timed_out = self._timed_out or found.state == git.TIMED_OUT
+            if self._asked_again:
+                self._go_silent(f"git gave no answer in {_seconds(found.timeout_s)}"
+                                if found.state == git.TIMED_OUT else found.said)
+                break
+            self._asked_again = True
         return None
-    if found.returncode != 0:
+
+    def run_out(self, said: str) -> None:
+        """Make git silent from here on for lack of time: the budget's, or that of a read
+        made of several."""
+        self._timed_out = True
+        self._go_silent(said)
+
+    def _go_silent(self, said: str) -> None:
+        if self.said is not None:
+            return
+        self.said = said
+        if self._timed_out and self._on_timed_out is not None:
+            self._on_timed_out()
+
+    def leave_open(self, part: str) -> None:
+        if part not in self.open:
+            self.open.append(part)
+
+    def unread(self) -> dict[str, Any] | None:
+        """The run's `git_unread` record: when git was silent (`at`), which of
+        `UNREAD_PARTS` it left open, in that order, and `said`; None while git answered."""
+        if self.said is None:
+            return None
+        return {"at": self.at, "open": [one for one in UNREAD_PARTS if one in self.open],
+                "said": self.said}
+
+
+#: What a run's `git_unread` can leave open, in the order the record names them.
+UNREAD_PARTS = ("branch", "commits", "progress")
+
+
+@dataclass(frozen=True)
+class Where:
+    """Where a folder's git repository stands: its `branch` and `head` when git named
+    both; else `refused`, git's answer that named none, with `no_repo` for a folder in
+    no repository or one that is gone; or neither when git gave no answer (`known`
+    false), with `branch` still set when git named it before it went silent."""
+
+    branch: str | None = None
+    head: str | None = None
+    refused: git.Answer | None = None
+    no_repo: bool = False
+
+    @property
+    def known(self) -> bool:
+        return self.head is not None or self.refused is not None
+
+    def record(self) -> dict[str, str]:
+        return ({"branch": self.branch, "head": self.head}
+                if self.branch and self.head else {})
+
+    def why(self) -> str:
+        """Why it names no HEAD, for a person."""
+        if self.refused is None:
+            return "git gave no answer"
+        if self.no_repo:
+            return "the folder is in no git repository"
+        return f"git can't read the folder: {self.refused.said}"
+
+
+def where(work_dir: str, reads: GitReads | None = None) -> Where:
+    """The branch and HEAD of `work_dir`'s git repository, through `reads` (a reader of
+    its own when None, at `GIT_WAIT_S` a read)."""
+    reads = reads or GitReads(work_dir, budget_s=2 * GIT_WAIT_S, at="end")
+    found = []
+    for args in (("rev-parse", "--abbrev-ref", "HEAD"), ("rev-parse", "HEAD")):
+        answer = reads.ask(*args, tell_no_repo=True)
+        if answer is None:
+            return Where(branch=found[0] if found else None)
+        if not answer.ok or not answer.shown.strip():
+            return Where(refused=answer, no_repo=answer.state == git.NO_REPO
+                         or not os.path.isdir(work_dir))
+        found.append(answer.shown.strip())
+    return Where(branch=found[0], head=found[1])
+
+
+def uncommitted(work_dir: str,
+                reads: GitReads | None = None) -> tuple[int, list[str]] | None:
+    """How many paths `work_dir`'s git worktree holds changed or untracked, and the first
+    five, as `git --no-optional-locks status --porcelain` lists them, through `reads`
+    when given; None outside a git worktree, when git fails, or when it gives no answer.
+    The paths are `shown`, so no path name can make the read fail."""
+    found = (reads.ask if reads is not None else partial(
+        git.run, work_dir, timeout_s=GIT_WAIT_S))(
+            "--no-optional-locks", "status", "--porcelain", "-z")
+    if found is None or not found.ok:
         return None
     paths: list[str] = []
-    fields = iter(found.stdout.decode("utf-8", "replace").split("\0"))
+    fields = iter(found.shown.split("\0"))
     for entry in fields:
         if len(entry) < 4:
             continue
@@ -3704,10 +3938,11 @@ def uncommitted(work_dir: str) -> tuple[int, list[str]] | None:
     return len(paths), paths[:5]
 
 
-def worktree_baseline(work_dir: str) -> dict[str, int]:
-    """A job's baseline, read at its first run before anything is merged: how many paths
-    its folder held uncommitted (`dirty_at_start`), or nothing outside a git worktree."""
-    found = uncommitted(work_dir)
+def worktree_baseline(work_dir: str, reads: GitReads | None = None) -> dict[str, int]:
+    """A job's baseline, read at its first run, before its pre-merge: how many paths
+    its folder held uncommitted (`dirty_at_start`), or nothing outside a git worktree or
+    when git gave no answer; through `reads` (the start's) when given."""
+    found = uncommitted(work_dir, reads)
     return {"dirty_at_start": found[0]} if found is not None else {}
 
 
@@ -3731,37 +3966,19 @@ def pre_merge(work_dir: str, refs: Sequence[str], *,
     if left and left == _commits(work_dir, refs):
         _git(work_dir, "merge", "--abort", wait_s=wait_s)
     began = time.time()
-    try:
-        merging = subprocess.Popen(
-            ["git", "-C", work_dir, "merge", "--no-ff", "--no-commit", "--", *refs],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, env=dict(os.environ))
-    except OSError as exc:
-        return str(exc)
-    try:
-        out, err = merging.communicate(timeout=wait_s)
-    except subprocess.TimeoutExpired:
-        _stop(merging)
+    # A merge may fetch by itself (a partial clone), and a person may answer what it asks.
+    merging = git.run(work_dir, "merge", "--no-ff", "--no-commit", "--", *refs,
+                      timeout_s=wait_s, grace_s=MERGE_STOP_S, asks=True)
+    if merging.state == git.TIMED_OUT:
         _abort_cut_merge(work_dir, began)
         return (f"git merge was still running after {wait_s:g} s; it was stopped and "
                 "aborted")
-    if merging.returncode == 0 or _git(work_dir, "ls-files", "-u"):
+    if not merging.answered:
+        return merging.said
+    if merging.ok or _git(work_dir, "ls-files", "-u"):
         return None
-    return (err.strip() or out.strip() or f"git merge exited {merging.returncode}")
-
-
-def _stop(process: subprocess.Popen) -> None:
-    """Ask `process` to stop, then end it after `MERGE_STOP_S`, and reap it."""
-    process.terminate()
-    try:
-        process.communicate(timeout=MERGE_STOP_S)
-        return
-    except subprocess.TimeoutExpired:
-        process.kill()
-    try:
-        process.communicate(timeout=MERGE_STOP_S)
-    except subprocess.TimeoutExpired:
-        pass
+    return (merging.err.decode("utf-8", "replace").strip() or merging.shown.strip()
+            or f"git merge exited {merging.code}")
 
 
 def _abort_cut_merge(work_dir: str, began: float) -> None:
@@ -3801,15 +4018,11 @@ def _commits(work_dir: str, refs: Sequence[str]) -> list[str]:
             for ref in refs]
 
 
-def _git(work_dir: str, *args: str, wait_s: float = GIT_WAIT_S,
-         env: Mapping[str, str] | None = None) -> str | None:
-    try:
-        found = subprocess.run(["git", "-C", work_dir, *args], capture_output=True,
-                               stdin=subprocess.DEVNULL, text=True, timeout=wait_s,
-                               check=False, env=dict(os.environ if env is None else env))
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return found.stdout.strip() if found.returncode == 0 else None
+def _git(work_dir: str, *args: str, wait_s: float = GIT_WAIT_S) -> str | None:
+    """What `git -C <work_dir> <args>` printed (`text`, stripped) when it exited 0, else
+    None: for the reads no run is judged by."""
+    found = git.run(work_dir, *args, timeout_s=wait_s)
+    return found.text.strip() if found.ok else None
 
 
 def began_on(runs: Sequence[Mapping[str, Any]]) -> str | None:
@@ -3823,30 +4036,70 @@ def began_on(runs: Sequence[Mapping[str, Any]]) -> str | None:
                 and run.get("branch") == last.get("branch"))
 
 
-def off_branch(run: Mapping[str, Any], began: str | None = None) -> str | None:
+def moved_unseen(job: queue_store.Job, work_dir: str, now: Where) -> str | None:
+    """The tender's notice when `job`'s next run starts in the folder of its last run,
+    whose branch git gave no answer for at its end, and git now names another branch
+    than that run started on; None otherwise. Who moved it is not known, and not said."""
+    last = job.runs[-1] if job.runs else {}
+    if (last.get("cwd") != work_dir or not left_unread(last, "branch")
+            or not last.get("branch") or now.head is None or not now.branch
+            or now.branch == last["branch"]):
+        return None
+    return (f"queue: {job.chain}: {job.job_id}'s folder {work_dir} is on {now.branch}; "
+            f"its run {last.get('n') or len(job.runs)} started on {last['branch']}, and "
+            f"git gave no answer about its branch when it ended. Run "
+            f"{len(job.runs) + 1} starts there.")
+
+
+def off_branch(run: Mapping[str, Any], began: str | None = None, *,
+               reads: GitReads | None = None, now: Where | None = None) -> str | None:
     """Why a run left its branch, or None: the folder's branch changed, or neither the HEAD
     it started on nor `began`, the HEAD its job began on, is an ancestor of its HEAD now.
     A run may rewrite the commits its own job made, and one that keeps what it started on
-    lost nothing, whoever rewrote the branch before it."""
+    lost nothing, whoever rewrote the branch before it.
+
+    Read through `reads` (a settle's), `now` being its `where` when read already. A branch
+    git named as another one is a move, whatever it left unanswered after; when git gave
+    no answer for the rest, the run isn't judged by its branch (None), and `reads` leaves
+    `branch` open."""
     if not run.get("branch") or not run.get("head") or not run.get("cwd"):
         return None
-    now = git_at(str(run["cwd"]))
-    if not now:
-        return "its folder is no longer in a git repository"
-    if now["branch"] != run["branch"]:
-        return f"its folder moved from {run['branch']} to {now['branch']}"
+    work_dir = str(run["cwd"])
+    reads = reads or GitReads(work_dir, budget_s=SETTLE_GIT_S, at="end")
+    now = now or where(work_dir, reads)
+    if now.branch is not None and now.branch != run["branch"]:
+        return f"its folder moved from {run['branch']} to {now.branch}"
+    if now.refused is not None:
+        return ("its folder is no longer in a git repository" if now.no_repo else
+                f"git can't read its folder: {now.refused.said}")
+    if not now.known:
+        reads.leave_open("branch")
+        return None
     start = began or str(run["head"])
-    if not any(_is_ancestor(str(run["cwd"]), oid, now["head"])
-               for oid in dict.fromkeys((start, str(run["head"])))):
-        return f"{run['branch']}'s history lost {start[:12]}, the HEAD the job began " \
-               "on: it is no longer an ancestor of its HEAD"
-    return None
+    kept = []
+    for oid in dict.fromkeys((start, str(run["head"]))):
+        kept.append(_is_ancestor(work_dir, oid, str(now.head), reads))
+        if kept[-1]:
+            return None
+    if None in kept:
+        reads.leave_open("branch")
+        return None
+    return f"{run['branch']}'s history lost {start[:12]}, the HEAD the job began " \
+           "on: it is no longer an ancestor of its HEAD"
 
 
-def _is_ancestor(work_dir: str, oid: str, head: str) -> bool:
-    """Whether `oid` is `head` or one of its ancestors; False when git can't say."""
-    return oid == head or _git(work_dir, "merge-base", "--is-ancestor", oid,
-                               head) is not None
+def _is_ancestor(work_dir: str, oid: str, head: str,
+                 reads: GitReads | None = None) -> bool | None:
+    """Whether `oid` is `head` or one of its ancestors, through `reads` when given: no
+    when git answered anything but yes (exit 1 is no, and 128 that it doesn't know the
+    commit); None when git gave no answer."""
+    if oid == head:
+        return True
+    found = (reads.ask if reads is not None else partial(
+        git.run, work_dir, timeout_s=GIT_WAIT_S))("merge-base", "--is-ancestor", oid, head)
+    if found is None or not found.answered:
+        return None
+    return found.ok
 
 
 def background_stopped(harness: object, request_id: object,
@@ -3951,7 +4204,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
            env: Mapping[str, str] | None = None,
            at: datetime | None = None,
            limit: Mapping[str, object] | None = None,
-           result_api: Any = ..., line_api: Any = ...) -> queue_store.Job | None:
+           result_api: Any = ..., line_api: Any = ...,
+           on_git_timed_out: Callable[[], None] | None = None) -> queue_store.Job | None:
     """Settle `job`'s ended run by the outcomes, once: None when the job is no longer
     `launching` or `running` (another settled it). `limit` is the run's entry's limit
     rule: a `plan` naming another harness makes the cut-off test read that harness's
@@ -3960,7 +4214,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     `result_api` is rounds' read API at `step_result.ROUNDS_INTERFACE` (None: none), found
     as installed when left out and asked only at an end read `done`; `line_api` is its
     read API at `notice_needs.NEXT_LINE_INTERFACE`, found the same way, and no longer
-    asked for a round job, whose end notice is classed at its release."""
+    asked for a round job, whose end notice is classed at its release. `on_git_timed_out`
+    is called when the settle's git reads run out of time (`GitReads`)."""
     runs = [dict(r) for r in job.runs]
     run = runs[-1] if runs else {}
     request_id = run.get("request_id") or job.request_id
@@ -3975,13 +4230,33 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     marked = run.get(step_result.RESULT) if not job.is_command else None
     cut: dict[str, Any] | None = None
     began = began_on(runs)
-    moved = None if job.is_command else off_branch(run, began)
+    # All of the settle's git reads, in this order: branch, commits, trees, uncommitted
+    # paths. What git leaves unanswered is not known, and nothing is decided from it.
+    # A run git gave no answer for at its start, with no starting HEAD, asks git nothing.
+    began_unread = run.get("git_unread") if isinstance(run.get("git_unread"), Mapping) \
+        and run["git_unread"].get("at") == "start" else None
+    reads = (GitReads(str(run["cwd"]), budget_s=SETTLE_GIT_S, at="end",
+                      on_timed_out=on_git_timed_out)
+             if run.get("cwd") and not job.is_command
+             and not (began_unread and not run.get("head")) else None)
+    now = (where(str(run["cwd"]), reads)
+           if reads is not None and run.get("head") else None)
+    moved = None if job.is_command else off_branch(run, began, reads=reads, now=now)
     # Read once, before the outcome: a hand-off from a run that committed is no loop.
-    commits = run_commits(run, began) if run and not job.is_command and not moved else {}
+    commits = (run_commits(run, began, reads=reads, now=now)
+               if run and not job.is_command and not moved else {})
     # A build job's run is read by the tree it left instead; it carries `progress`.
     build_job = round_step.is_build_job(job)
     if run and build_job and not moved:
-        commits = {**commits, **run_trees(runs)}
+        commits = {**commits, **(run_trees(runs, reads=reads) if reads is not None
+                                 else {"progress": None})}
+    if reads is not None and began_unread:
+        for part in began_unread.get("open") or ():
+            reads.leave_open(str(part))
+    if reads is not None and reads.unread() is not None:
+        commits["git_unread"] = reads.unread()
+    elif began_unread:
+        commits["git_unread"] = began_unread
     handoff = HandoffResult(None) if job.is_command else handoff_result(job, run, env)
     quota_event = quota.for_request(conn, str(request_id)) if request_id else None
     from . import wrapup
@@ -4111,15 +4386,16 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                 state, reason, outcome = ("failed", "context-handoff-loop",
                                           "context-handoff-loop")
                 behind = True
-        elif not run.get("wrap_asked") and not _made_progress(commits):
+        elif not run.get("wrap_asked") and _made_progress(commits) is False:
             # A hand-off the queue asked for continues with no count, as does one from a
             # run that made progress (a new tree or work tree for a build job's run, else
-            # a commit); one nobody asked for from a run with none counts toward the
-            # hand-off loop.
-            row_of = 1 + _self_handoffs(runs[:-1])
-            if row_of >= 3:
+            # a commit) or one whose progress git gave no answer about; one nobody asked
+            # for from a run with none counts toward the hand-off loop.
+            counted = [run, *_self_handoff_runs(runs[:-1])]
+            if len(counted) >= 3:
                 state, reason, outcome = "failed", "hand-off-loop", "hand-off-loop"
-                paths = ", ".join(str(handoff_path(job, one, env)) for one in runs[-3:])
+                paths = ", ".join(str(handoff_path(job, one, env))
+                                  for one in reversed(counted[:3]))
                 none_made = ("none leaving a new tree" if "progress" in commits
                              else "none with a known commit")
                 tell, behind = ("failed (hand-off-loop: 3 runs in a row handed off "
@@ -4167,6 +4443,13 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                 f"exit {status}" if status is not None else "exit unknown")
         state, reason, outcome = "failed", word, word
         tell, behind = f"failed ({word}).", True
+    if state == "continuing" and outcome in GOES_ON_BY_HANDOFF \
+            and _made_progress(commits) is None \
+            and 1 + _unread_row(runs[:-1]) >= GIT_UNREAD_RUNS:
+        # A job can't go round for ever on a git that gives no answer: this is decided by
+        # what is known, that git was silent, and says only that.
+        state, reason, outcome = "failed", GIT_UNREAD, GIT_UNREAD
+        tell, behind = _git_unread_words(job, runs, commits, env), True
     session_id = ((row.session_id if row is not None else None)
                   or run.get("session_id"))
     synthetic = None
@@ -4246,12 +4529,18 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             "until": store.stamp(synthetic_until),
         }
     run.update(commits)
-    if run and not job.is_command and run.get("dirty_at_start") == 0 and run.get("cwd"):
+    if run and reads is not None and run.get("dirty_at_start") == 0:
         # Only a job whose folder was clean at its first run is read: what is uncommitted
         # now is then what the job left, or what another session changed there meanwhile.
-        left_now = uncommitted(str(run["cwd"]))
+        left_now = uncommitted(str(run["cwd"]), reads)
         if left_now is not None:
             run["uncommitted"] = {"count": left_now[0], "first": left_now[1]}
+    # git may have gone silent only at the uncommitted paths, which the outcome never reads.
+    unread_now = reads.unread() if reads is not None else None
+    if unread_now is not None:
+        run["git_unread"] = unread_now
+    elif "git_unread" in commits:
+        run["git_unread"] = commits["git_unread"]
     # Read before the caps, which come first: a job at one is not re-queued. A base job
     # never is: it is built again by its own path.
     cause = (requeue.cause_of(job, str(reason), end, turn_result=turn_result,
@@ -4385,8 +4674,10 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         events.append(requeue.event(requeued, moment))
     if state == "done" and not job.is_command and not job.settings.get("base") \
             and any("commits" in one for one in runs) \
-            and not any(one.get("commit_notice") for one in runs[:-1]):
-        # Told only where git counted the commits; a run outside a repository counts none.
+            and not any(one.get("commit_notice") for one in runs[:-1]) \
+            and not any(left_unread(one, "commits") for one in runs):
+        # Told only where git counted the commits; a run outside a repository counts none,
+        # and a run whose commits git gave no answer for leaves the count unknown.
         # A build or fix brief asks for a commit for each slice: several are as expected.
         # A check never commits: none is as expected, and any is told.
         made = job_commits(runs)
@@ -4428,6 +4719,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                     f"Run log: {_run_log(request_id, env)}.")
         else:
             text = f"queue: {job.chain}: {job.job_id} {tell}"
+            if reason != GIT_UNREAD and (checked := _unchecked_words(run)):
+                text += f" {checked}"
         if behind:
             text += f" {_held_behind_words(conn, job)}"
         if state == "failed" and not job.is_command:
@@ -4724,21 +5017,33 @@ def _checks(job: queue_store.Job) -> bool:
 def _spends_context_handoff(job: queue_store.Job, commits: Mapping[str, Any]) -> bool:
     """Whether this context end spends one of `queue.context_handoffs`.
 
-    A fix or build job spends only when its run made no progress (`_made_progress`): for
-    a build job's run, no new tree or work tree; for another's, a commit list known and
-    empty, or unknown. Every other job spends. `commits` is what `run_commits` returned
-    for the run, with what `run_trees` returned for a build job's run."""
+    A fix or build job spends only when its run is known to have made no progress
+    (`_made_progress` false): for a build job's run, no new tree or work tree; for
+    another's, a commit list known and empty, or a run outside git. A run whose progress
+    git gave no answer about spends nothing. Every other job spends. `commits` is what
+    `run_commits` returned for the run, with what `run_trees` returned for a build job's
+    run."""
     if _brief_role(job) not in COMMITTING_ROLES:
         return True
-    return not _made_progress(commits)
+    return _made_progress(commits) is False
 
 
-def _made_progress(record: Mapping[str, Any]) -> bool:
+def left_unread(record: Mapping[str, Any], part: str) -> bool:
+    """Whether a run's record says git left `part` (one of `UNREAD_PARTS`) unanswered."""
+    unread = record.get("git_unread")
+    return isinstance(unread, Mapping) and part in (unread.get("open") or ())
+
+
+def _made_progress(record: Mapping[str, Any]) -> bool | None:
     """Whether a run made progress, by its record or its settle's reading: its `progress`
     where it has one (a build job's run), else whether its commit list is known and not
-    empty."""
+    empty. None when it is not known: a `progress` of None, or commits git gave no
+    answer for (`git_unread`); nothing is counted from that."""
     if "progress" in record:
-        return record["progress"] is True
+        progress = record["progress"]
+        return None if progress is None else progress is True
+    if left_unread(record, "commits"):
+        return None
     known = record.get("commits")
     return isinstance(known, list) and len(known) > 0
 
@@ -4764,7 +5069,9 @@ def _settle_context_handoff(job: queue_store.Job, runs: list[dict[str, Any]],
     run["context_handoff"] = record
     used = _context_handoffs(runs[:-1])
     cap = context_handoffs()
-    if "progress" in commits:
+    if _made_progress(commits) is None:
+        said = words + "; git gave no answer about its progress:"
+    elif "progress" in commits:
         said = words + "; it left a new tree:"
     else:
         known = commits.get("commits")
@@ -4789,34 +5096,53 @@ def _spend_context_handoff(runs: Sequence[Mapping[str, Any]], words: str, *,
     return False, f"{words}; context_handoffs {used} used, {cap - used} left."
 
 
-def run_commits(run: Mapping[str, Any], began: str | None = None) -> dict[str, Any]:
+def run_commits(run: Mapping[str, Any], began: str | None = None, *,
+                reads: GitReads | None = None, now: Where | None = None) -> dict[str, Any]:
     """A run's ending HEAD (`end_head`) and the commits it made (`commits`): those on the
     first-parent line from the HEAD it started on to its ending HEAD, oldest first. A
     merge it made counts once, not the commits it brought in. A run that rewrote its
     job's commits (its starting HEAD is gone from its history, and `began`, the HEAD the
     job began on, is not) reads them from `began`, the job's commits as the branch now
     holds them, and records `rewrote`. Nothing outside a git repository or for a run with
-    no starting HEAD."""
+    no starting HEAD.
+
+    Read through `reads` (a settle's), `now` being its `where` when read already. When
+    git gave no answer for a read they need, `commits` is left out and `reads` leaves
+    `commits` open."""
     if not run.get("head") or not run.get("cwd"):
         return {}
-    now = git_at(str(run["cwd"]))
-    if not now:
+    work_dir = str(run["cwd"])
+    reads = reads or GitReads(work_dir, budget_s=SETTLE_GIT_S, at="end")
+    now = now or where(work_dir, reads)
+    if not now.known:
+        reads.leave_open("commits")
         return {}
-    work_dir, start, end_head = str(run["cwd"]), str(run["head"]), now["head"]
+    if now.head is None:
+        return {}
+    start, end_head = str(run["head"]), now.head
     if start == end_head:
         return {"end_head": end_head, "commits": []}
     rewrote = {}
-    if began and began != start and not _is_ancestor(work_dir, start, end_head) \
-            and _is_ancestor(work_dir, began, end_head):
-        start, rewrote = began, {"rewrote": True}
-    listed = _git(work_dir, "rev-list", "--first-parent", "--reverse",
-                  f"{start}..{end_head}")
+    if began and began != start:
+        kept = _is_ancestor(work_dir, start, end_head, reads)
+        moved_on = (_is_ancestor(work_dir, began, end_head, reads) if kept is False
+                    else None)
+        if kept is None or kept is False and moved_on is None:
+            reads.leave_open("commits")
+            return {"end_head": end_head}
+        if moved_on:
+            start, rewrote = began, {"rewrote": True}
+    listed = reads.ask("rev-list", "--first-parent", "--reverse", f"{start}..{end_head}")
     if listed is None:
+        reads.leave_open("commits")
         return {"end_head": end_head}
-    return {"end_head": end_head, "commits": listed.split(), **rewrote}
+    if not listed.ok:
+        return {"end_head": end_head}
+    return {"end_head": end_head, "commits": listed.shown.split(), **rewrote}
 
 
-def run_trees(runs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+def run_trees(runs: Sequence[Mapping[str, Any]], *,
+              reads: GitReads | None = None) -> dict[str, Any]:
     """The last of a build job's `runs`, read at its settle: the tree of its folder's HEAD
     (`end_tree`), the tree of the HEAD it started on (`start_tree`, from its `head`), the
     tree of its folder's work tree (`end_work_tree`, by `work_tree`) where its launch read
@@ -4827,94 +5153,135 @@ def run_trees(runs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     when its end work tree is none of those trees and none of the work trees the job's
     runs started on or left. A run with no `start_work_tree` (a launch that couldn't read
     it, or a record from before the launch read one) is read by its HEAD alone. A tree
-    that can't be read (no folder, no `head`, outside git, a read that fails or outlasts
-    `TREE_WAIT_S`) is no progress by itself, a HEAD tree that can't be read no progress at
-    all, and each tree read is recorded."""
+    git refused (no folder, no `head`, outside git, a read that fails) is no progress by
+    itself, a HEAD tree it refused no progress at all, and each tree read is recorded.
+
+    Read through `reads` (a settle's). A tree git gave no answer for leaves `progress`
+    None, not known, unless what git did answer shows progress, and `reads` leaves
+    `progress` open."""
     run = runs[-1]
     if not run.get("cwd"):
         return {"progress": False}
     work_dir = str(run["cwd"])
-    end_tree = _tree(work_dir, "HEAD")
-    start_tree = _tree(work_dir, str(run["head"])) if run.get("head") else None
+    reads = reads or GitReads(work_dir, budget_s=SETTLE_GIT_S, at="end")
+
+    def no_progress(found: dict[str, Any]) -> dict[str, Any]:
+        # git is silent only after a read it gave no answer for: once, and for good. A
+        # start whose work tree git gave no answer for leaves it open too.
+        if not reads.silent and not left_unread(run, "progress"):
+            return {**found, "progress": False}
+        reads.leave_open("progress")
+        return {**found, "progress": None}
+
+    end_tree = _tree(work_dir, "HEAD", reads)
+    start_tree = _tree(work_dir, str(run["head"]), reads) if run.get("head") else None
     found = {**({"start_tree": start_tree} if start_tree else {}),
              **({"end_tree": end_tree} if end_tree else {})}
-    end_work = work_tree(work_dir) if run.get("start_work_tree") else None
+    end_work = work_tree(work_dir, reads) if run.get("start_work_tree") else None
     if end_work:
         found["end_work_tree"] = end_work
     if not end_tree or not start_tree:
-        return {**found, "progress": False}
+        return no_progress(found)
     seen = {start_tree}
     for one in runs[:-1]:
         seen.update(str(one[key]) for key in ("start_tree", "end_tree") if one.get(key))
     first = runs[0]
     if first is not run and not first.get("start_tree") and first.get("head"):
-        first_tree = _tree(work_dir, str(first["head"]))
+        first_tree = _tree(work_dir, str(first["head"]), reads)
         if first_tree is None:
-            return {**found, "progress": False}
+            return no_progress(found)
         seen.add(first_tree)
     if end_tree not in seen:
         return {**found, "progress": True}
     if not end_work:
-        return {**found, "progress": False}
+        return no_progress(found)
     seen_work = seen | {str(one[key]) for one in runs
                         for key in ("start_work_tree", "end_work_tree") if one.get(key)}
     return {**found, "progress": end_work not in seen_work}
 
 
-def _tree(work_dir: str, rev: str) -> str | None:
-    """The tree `rev` names in `work_dir`'s repository, or None when git can't read it
-    within `TREE_WAIT_S`."""
+def _tree(work_dir: str, rev: str, reads: GitReads) -> str | None:
+    """The tree `rev` names in `work_dir`'s repository, through `reads`, or None when git
+    can't read it within `TREE_WAIT_S` (`reads` is then silent when git gave no
+    answer)."""
     if rev.startswith("-"):
         return None
-    return _git(work_dir, "rev-parse", "--verify", "--quiet", f"{rev}^{{tree}}",
-                wait_s=TREE_WAIT_S) or None
+    found = reads.ask("rev-parse", "--verify", "--quiet", f"{rev}^{{tree}}",
+                      wait_s=TREE_WAIT_S)
+    if found is None or not found.ok:
+        return None
+    return found.shown.strip() or None
 
 
-def start_work_tree(job: queue_store.Job, work_dir: str) -> dict[str, str]:
-    """A build job's run's `start_work_tree`, read at its launch by `work_tree`; nothing
-    for another job, outside git, or when the read fails."""
+def start_work_tree(job: queue_store.Job, work_dir: str,
+                    reads: GitReads | None = None) -> dict[str, str]:
+    """A build job's run's `start_work_tree`, read at its launch by `work_tree` (through
+    `reads`, the start's, when given); nothing for another job, outside git, or when the
+    read fails. A read git gave no answer for leaves `progress` open in `reads`."""
     if not round_step.is_build_job(job):
         return {}
-    found = work_tree(work_dir)
+    found = work_tree(work_dir, reads)
+    if found is None and reads is not None and reads.silent:
+        reads.leave_open("progress")
     return {"start_work_tree": found} if found else {}
 
 
-def work_tree(work_dir: str) -> str | None:
+def work_tree(work_dir: str, reads: GitReads | None = None) -> str | None:
     """The tree of what `work_dir`'s git work tree holds, by content: every tracked file
     as it is on disk, deleted ones left out, and every untracked file that isn't ignored.
     A clean work tree reads as its HEAD's tree.
 
     It is read through a second index file in a temporary folder outside the work tree,
     begun as a copy of the work tree's own index (else from HEAD), with `git add --all`
-    and `git write-tree`: the work tree's index, refs and files stay as they were. What
-    it leaves is objects: the blobs of files that differ from HEAD and the trees, loose
-    in the repository's object store, reachable from no ref, for git's own `gc` to prune.
-    None outside git, or when a step fails or the whole read outlasts `TREE_WAIT_S`."""
-    deadline = time.monotonic() + TREE_WAIT_S
-    git_dir = _git(work_dir, "rev-parse", "--absolute-git-dir", wait_s=TREE_WAIT_S)
-    if not git_dir:
+    and `git write-tree`: the work tree's index, refs and files stay as they were, and so
+    do its submodules'. What it leaves is objects: the blobs of files that differ from
+    HEAD and the trees, loose in the repository's object store, reachable from no ref, for
+    git's own `gc` to prune. Each try of a step works on a new copy of the index the step
+    before it left, so a git ended part-way leaves nothing the next one meets. The copy is
+    named to git in `extra_env`, never through its folder's own.
+    None outside git, when a step fails, or when what git answered took `TREE_WAIT_S` in
+    all; through `reads` when given, which is then silent when git gave no answer in
+    time."""
+    reads = reads or GitReads(work_dir, budget_s=TREE_WAIT_S, at="end")
+    answered_before_s = reads.answered_s
+    found = reads.ask("rev-parse", "--absolute-git-dir", wait_s=TREE_WAIT_S)
+    if found is None or not found.ok or not found.line.strip():
         return None
-    quiet = ("-c", "core.fsmonitor=false", "-c", "index.splitIndex=false",
-             "-c", "gc.auto=0")
+    git_dir = found.line.strip()
+    # Without `--no-optional-locks` the add has each submodule's index written anew.
+    quiet = ("--no-optional-locks", "-c", "core.fsmonitor=false",
+             "-c", "index.splitIndex=false", "-c", "gc.auto=0")
     with tempfile.TemporaryDirectory(prefix="moxi-work-tree-",
                                      ignore_cleanup_errors=True) as temp_dir:
-        index = Path(temp_dir) / "index"
-        env = {**os.environ, "GIT_INDEX_FILE": str(index)}
+        indexes = [Path(temp_dir) / "index-0"]
+
+        def copy_index() -> dict[str, str]:
+            indexes.append(Path(temp_dir) / f"index-{len(indexes)}")
+            if left.is_file():
+                shutil.copyfile(left, indexes[-1])
+            return {"GIT_INDEX_FILE": str(indexes[-1])}
+
         try:
-            shutil.copyfile(Path(git_dir) / "index", index)
+            shutil.copyfile(Path(git_dir) / "index", indexes[0])
             steps: list[tuple[str, ...]] = []
         except OSError:
+            indexes[0].unlink(missing_ok=True)
             steps = [("read-tree", "HEAD")]
         steps += [("add", "--all"), ("write-tree",)]
-        found = None
         for step in steps:
-            left_s = deadline - time.monotonic()
-            if left_s <= 0:
+            # The index the step before this one left: its last try's, which git answered.
+            left = indexes[-1]
+            left_s = TREE_WAIT_S - (reads.answered_s - answered_before_s)
+            if left_s < LEAST_TRY_S:
+                reads.run_out(f"git gave no answer in {_seconds(TREE_WAIT_S)}")
                 return None
-            found = _git(work_dir, *quiet, *step, wait_s=left_s, env=env)
-            if found is None:
+            try:
+                found = reads.ask(*quiet, *step, wait_s=left_s, env_of_try=copy_index)
+            except OSError:  # no room for the copy
                 return None
-        return found or None
+            if found is None or not found.ok:
+                return None
+        return found.shown.strip() or None
 
 
 def job_commits(runs: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -4941,13 +5308,63 @@ def _wall_clock_row(runs: Sequence[Mapping[str, Any]]) -> int:
 
 def _self_handoffs(runs: Sequence[Mapping[str, Any]]) -> int:
     """How many runs back ended with an unasked hand-off and no progress
+    (`_self_handoff_runs`)."""
+    return len(_self_handoff_runs(runs))
+
+
+def _self_handoff_runs(runs: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The runs back, latest first, that ended with an unasked hand-off and no progress
     (`_made_progress`): a build job's run that left a new tree or work tree, or another
     run whose commits are known and not empty, breaks the row, and one whose tree or
-    commits can't be read counts."""
+    commits can't be read counts. A run whose progress git gave no answer about, gone on
+    by its hand-off or its context stop, is stepped over: it neither counts nor breaks
+    the row."""
+    counted: list[Mapping[str, Any]] = []
+    for one in reversed(runs):
+        end = one.get("end") or {}
+        made = _made_progress(one)
+        if made is None and end.get("outcome") in GOES_ON_BY_HANDOFF:
+            continue
+        if end.get("outcome") != "left" or one.get("wrap_asked") or made:
+            break
+        counted.append(one)
+    return counted
+
+
+def _git_unread_words(job: queue_store.Job, runs: Sequence[Mapping[str, Any]],
+                      commits: Mapping[str, Any],
+                      env: Mapping[str, str] | None) -> str:
+    """What the job is told when it fails `git-unread` at the last of `runs`: the row, why
+    git was silent at this run, and the hand-offs of the row's runs that wrote one."""
+    unread = commits.get("git_unread")
+    said = unread.get("said") if isinstance(unread, Mapping) else None
+    why = f" ({said})" if said else ""
+    paths = [path for one in runs[-GIT_UNREAD_RUNS:]
+             if (path := handoff_path(job, one, env)).is_file()]
+    read = (f" Read their hand-offs first: {', '.join(str(one) for one in paths)}."
+            if paths else " None of them wrote a hand-off.")
+    return (f"failed ({GIT_UNREAD}: git gave no answer about its folder in "
+            f"{GIT_UNREAD_RUNS} runs in a row{why}).{read}")
+
+
+def _unchecked_words(run: Mapping[str, Any]) -> str | None:
+    """The sentence a message about `run` gets when git left its commits unanswered:
+    its branch too unless git read it."""
+    if not left_unread(run, "commits"):
+        return None
+    what = "Its branch and commits weren't" if left_unread(run, "branch") else \
+        "Its commits weren't"
+    said = (run.get("git_unread") or {}).get("said") or "git gave no answer"
+    return f"{what} checked: {said}."
+
+
+def _unread_row(runs: Sequence[Mapping[str, Any]]) -> int:
+    """How many runs back, in a row, went on by their hand-off or their context stop with
+    a progress git gave no answer about (`_made_progress` None)."""
     count = 0
     for one in reversed(runs):
         end = one.get("end") or {}
-        if end.get("outcome") != "left" or one.get("wrap_asked") or _made_progress(one):
+        if end.get("outcome") not in GOES_ON_BY_HANDOFF or _made_progress(one) is not None:
             break
         count += 1
     return count
@@ -5940,10 +6357,10 @@ __all__ = ["ACTS",
            "began_on",
            "bound_for", "cause",
            "clear_handoff", "context_handoffs", "end_at_bound",
-           "end_of", "follow_slot", "git_at", "handoff_path", "handoff_result", "held_place",
+           "end_of", "follow_slot", "handoff_path", "handoff_result", "held_place",
            "held_screen_end_s",
            "job_commits",
-           "job_place", "launch_request", "listing", "lock_path", "main",
+           "job_place", "launch_request", "left_unread", "listing", "lock_path", "main",
            "mark_choice",
            "marked_runs",
            "marks_fired",

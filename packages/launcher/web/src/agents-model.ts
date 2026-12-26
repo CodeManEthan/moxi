@@ -2,8 +2,10 @@
 // tests can drive it. `/api/agents` gives one row per name; this file reads that answer,
 // orders it (running first, newest start first, then the rest by last start), works out
 // how many tiles fit the row, filters and searches All agents, and words each agent's
-// place, state and where its settings come from. Every string here goes into the page as
-// text.
+// place, state and where its settings come from, and works out New agent's choices of
+// where it works (its own folder, made through `/api/new-agent`, no set place, or one of
+// the projects), the lines under them and what a save came to. Every string here goes
+// into the page as text.
 
 import { boxRoute } from "./address-model.ts";
 import { addressOf } from "./launch-address.ts";
@@ -149,20 +151,31 @@ export function placeWords(agent: Agent): string {
   return "no set place";
 }
 
-/** The agent's state word: `folder missing`, the word its session's facts give while it
- * runs (`waiting on you` included), `running`, `2 running`, or `not running`. */
+/** The words Home's facts hold under the agent's name, `@<name>` (a session waiting on its
+ * person, `waiting on you`), while it runs; null for none. */
+function namedWords(agent: Agent, facts: Readonly<Record<string, Fact>>): string | null {
+  if (agent.running === 0 || agent.folder_missing) return null;
+  return facts[`@${agent.name}`]?.words?.trim() || null;
+}
+
+/** The agent's state word, as the tool boxes word its session's line: `folder missing`;
+ * while it runs, the words Home's facts hold under its name (`@<name>`) first, then the word
+ * its session's facts give, `running`, `2 running`; or `not running`. */
 export function stateWord(agent: Agent, facts: Readonly<Record<string, Fact>>): string {
   if (agent.folder_missing) return "folder missing";
   if (agent.running === 0) return "not running";
   const fact = agent.session === null ? undefined : facts[agent.session];
-  const words = fact?.words?.trim() || fact?.mark;
+  const words = namedWords(agent, facts) || fact?.words?.trim() || fact?.mark;
   if (agent.running > 1) return `${agent.running} running${words ? `, newest ${words}` : ""}`;
   return words || "running";
 }
 
-/** The mark Home's facts give the agent's newest session while it runs, or null. */
-export function markOf(agent: Agent, facts: Readonly<Record<string, Fact>>): "working" | "idle" | null {
-  if (agent.running === 0 || agent.session === null || agent.folder_missing) return null;
+/** The mark of the agent's state while it runs: `yours` while Home's facts hold words under
+ * its name, else the mark its newest session's facts give; null for none. */
+export function markOf(agent: Agent, facts: Readonly<Record<string, Fact>>): "working" | "idle" | "yours" | null {
+  if (agent.running === 0 || agent.folder_missing) return null;
+  if (namedWords(agent, facts) !== null) return "yours";
+  if (agent.session === null) return null;
   return facts[agent.session]?.mark ?? null;
 }
 
@@ -312,6 +325,142 @@ export function nameProblem(name: string, agents: readonly Agent[]): string | nu
     && [agent.name, agent.seat, ...agent.seats].some((one) => one.toLowerCase() === folded));
   if (taken !== undefined) return `${taken.name} already has a seat preset.`;
   return null;
+}
+
+/** Where New agent's agent works: its own folder, no set place, or one of the projects. */
+export type Where = "own" | "none" | "project";
+
+/** What `/api/agents-dir` says of an agent's own folder. `ownFolder` is whether projects
+ * can make one; `path` is the agents folder; `problem` and `hint` why it can't be used now. */
+export interface AgentsDir {
+  ownFolder: boolean;
+  path: string | null;
+  exists: boolean;
+  problem: string | null;
+  hint: string | null;
+}
+
+/** `/api/agents-dir`'s answer; one that failed or is no answer counts as no own folder. */
+export function parseAgentsDir(data: unknown): AgentsDir {
+  if (!isTable(data) || data.state !== "up" || data.own_folder !== true) {
+    return { ownFolder: false, path: null, exists: false, problem: null, hint: null };
+  }
+  return { ownFolder: true, path: text(data.path), exists: data.exists === true, problem: text(data.problem),
+           hint: text(data.hint) };
+}
+
+/** Whether New agent offers `Its own folder`: projects can make one and the agents folder
+ * can be used now. */
+export function ownUsable(dir: AgentsDir | null): boolean {
+  return dir !== null && dir.ownFolder && dir.problem === null && dir.path !== null;
+}
+
+/** The choices of where a new agent works, in order: `Its own folder`, then `In one of my
+ * projects` when there is a project to pick, while its own folder can be used; else `No
+ * set place` and `In one of my projects` while there is a project to pick, else none. */
+export function whereChoices(dir: AgentsDir | null, choices: readonly ProjectChoice[] | null): Where[] {
+  const projects = choices !== null && choices.length > 0;
+  if (ownUsable(dir)) return projects ? ["own", "project"] : ["own"];
+  return projects ? ["none", "project"] : [];
+}
+
+/** The choice picked when the form has read both answers. */
+export function firstWhere(dir: AgentsDir | null): Where {
+  return ownUsable(dir) ? "own" : "none";
+}
+
+/** Each choice's label. */
+export const WHERE_LABELS: Readonly<Record<Where, string>> = {
+  own: "Its own folder", none: "No set place", project: "In one of my projects",
+};
+
+/** The plain words for where a new agent works, by the choice picked. */
+export function whereLine(where: Where, project: string | null, dir: AgentsDir | null): string {
+  if (where === "own" && dir !== null && dir.path !== null) {
+    return dir.exists
+      ? `Moxi makes a folder with its name in ${dir.path}, and each launch starts there.`
+      : `Moxi makes ${dir.path} and in it a folder with its name, and each launch starts there.`;
+  }
+  return whereWords(where === "project" ? project : null);
+}
+
+/** The line under the choices while projects can make an agent's own folder and the agents
+ * folder can't be used now: the problem, then the hint; null otherwise. */
+export function folderProblem(dir: AgentsDir | null): string | null {
+  if (dir === null || !dir.ownFolder || dir.problem === null) return null;
+  return [dir.problem, dir.hint].filter((part) => part).join(" ");
+}
+
+/** Where New agent posts, and what: its own folder to `api/new-agent`, every other choice a
+ * seat preset to `api/preset`. */
+export function newAgentPost(name: string, where: Where, project: string | null): { route: string; body: Record<string, unknown> } {
+  if (where === "own") return { route: "api/new-agent", body: { name } };
+  return { route: "api/preset", body: newAgentBody(name, where === "project" ? project : null) };
+}
+
+/** What a press on Save came to, from the status and answer of `/api/new-agent` or
+ * `/api/preset`: saved, with the status's words; refused, with the alert's; no answer from
+ * `/api/new-agent`, when it isn't known whether the agent was saved; or a failed
+ * `/api/preset`, which saved nothing. */
+export type NewAgentOutcome =
+  | { kind: "saved"; words: string }
+  | { kind: "refused"; words: string }
+  | { kind: "unknown"; words: string }
+  | { kind: "failed"; words: string };
+
+function texts(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((one): one is string => text(one) !== null) : [];
+}
+
+/** What `/api/new-agent` answered `status` and `data` for the agent `name`. */
+export function newAgentOutcome(name: string, status: number, data: unknown): NewAgentOutcome {
+  if (status !== 200 || !isTable(data)) {
+    return { kind: "unknown", words: `Moxi didn't answer, so it isn't known whether ${name} was saved. Look in All agents before you try again.` };
+  }
+  if (isTable(data.refused)) {
+    const words = [text(data.refused.problem), text(data.refused.hint), ...texts(data.left)].filter((part) => part !== null);
+    return { kind: "refused", words: words.join(" ") || "The agent was not saved." };
+  }
+  const path = text(data.path) ?? "";
+  return { kind: "saved", words: [`Saved ${name}. Its folder is ${path}. Start it from its tile.`, ...texts(data.warnings)].join(" ") };
+}
+
+/** What `/api/preset` answered `status` and `data` for New agent's seat preset `name`. */
+export function presetOutcome(name: string, status: number, data: unknown): NewAgentOutcome {
+  if (status !== 200 || !isTable(data)) return { kind: "failed", words: "The agent was not saved. Try again." };
+  if (isTable(data.refused)) {
+    const words = [text(data.refused.problem), text(data.refused.hint)].filter((part) => part !== null);
+    return { kind: "refused", words: words.join(": ") || "The agent was not saved." };
+  }
+  return { kind: "saved", words: `Saved ${name}. Start it from its tile.` };
+}
+
+/** The words of `outcome` for the status line, once the form that saved `name` is closed:
+ * the agent's name is in them. */
+export function lateWords(name: string, outcome: NewAgentOutcome): string {
+  if (outcome.kind === "refused") return `${name} was not saved. ${outcome.words}`;
+  if (outcome.kind === "failed") return `${name} was not saved. Try again.`;
+  return outcome.words;
+}
+
+/** The form's line while its save of `name` is out. */
+export function savingWords(name: string): string {
+  return `Still saving ${name}. Cancel closes this form, and the save goes on.`;
+}
+
+/** `answer`'s value, or null when it fails or once `limitMs` has passed; a value that comes
+ * later is dropped. */
+export function bounded<T>(answer: Promise<T>, limitMs: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), limitMs);
+    answer.then((value) => {
+      clearTimeout(timer);
+      resolve(value);
+    }, () => {
+      clearTimeout(timer);
+      resolve(null);
+    });
+  });
 }
 
 /** A helper, a child preset, at All agents' foot. */

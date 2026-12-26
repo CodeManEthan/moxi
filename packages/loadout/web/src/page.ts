@@ -19,7 +19,7 @@
 //   each skill or agent file in it that no section lists, with `List it…`.
 // - The toolbar: Find, Show (the lens of one harness), Unused (with usage, while its count
 //   can say so) and Claude only (buttons with `aria-pressed`), and the sort; it wraps. Under
-//   it the lens's legend and, with usage, what the counts cover and what they did not read.
+//   it the lens's legend and, while the shelf holds only them, the unused skills' line.
 // - The shelf, a section each with its heading, its count and one box with one table (the
 //   kit's rows, `layout="table"`): Yours (the global instructions first), From modules (a
 //   heading row per module), Held by projects (a heading row per project), and Loaded, but
@@ -28,8 +28,10 @@
 //   Changed and, with usage, Loads (a skill's loads over the last 30 days). A box under
 //   960 px drops Changed first, then Kind, then What it does; with the pane open the list
 //   keeps Item, Loads and the chevron, the kind and note on a dim second line. At 720 px and
-//   under a row is a stacked card. With usage, the skills loaded from outside the loadout
-//   come last, a plain list in a box.
+//   under a row is a stacked card. With usage, what the counts cover and what they did not
+//   read stand under the tables, since that answer comes after the rows are drawn and must
+//   not move them; the skills loaded from outside the loadout come last, a plain list in a
+//   box.
 // - The dim foot lines: the view's notes, why a read failed, and the line for an address
 //   whose item is gone; then the keys' line.
 //
@@ -1082,13 +1084,16 @@ export class LoadoutPage extends LitElement {
       </div>
       ${shownHarness !== undefined && shown.lens !== null ? html`<p class="legend">${harnessWord(shownHarness)} gets ${
         shown.lens.given} of your ${shown.lens.of} skills. Dimmed items are not given to it.</p>` : nothing}
-      ${state === "up" ? this.#useLegend(shown.unused, ctx.uses) : nothing}
+      ${state === "up" && this.#at.only === "unused" && shown.unused !== null ? html`<p class="use-line" data-line="unused">${
+        unusedLine(shown.unused.count, shown.unused.description_chars.toLocaleString())  /* noqa: MX7 -- a count, not a time */}</p>`
+        : nothing}
       ${state === "empty" && empty !== null ? html`<moxi-ui-empty icon="project" line=${empty.line}
         data-line="empty"></moxi-ui-empty><p class="empty-words" data-line="empty-words">${empty.parts.map(
         (part) => part.code ? html`<code>${part.text}</code>` : part.text)}</p>` : nothing}
       ${state === "up" ? html`
         ${shelfTables(shown).map((table) => this.#shelfTable(table, ctx))}
         ${shown.rows.length === 0 ? html`<p class="empty-shelf">No items match.</p>` : nothing}
+        ${this.#useLegend(ctx.uses)}
         ${this.#outsideUse(ctx.uses)}
       ` : nothing}`;
   }
@@ -1180,16 +1185,14 @@ export class LoadoutPage extends LitElement {
       <span>${use.loads}<span class="vh"> loads in 30 days</span></span></span>`;
   }
 
-  /** What the counts cover, the unused skills' line while the shelf holds only them, and
-   * what the count did not read. */
-  #useLegend(unused: { count: number; description_chars: number } | null, uses: Uses | null) {
+  /** What the counts cover and what the count did not read, under the tables: usage's
+   * answer comes after the rows are drawn, so above them it would move a row under a click. */
+  #useLegend(uses: Uses | null) {
     const read = this.#loads === null || this.#loads.gone ? null : this.#loads.value;
     if (read === null) return nothing;
     const gaps = gapsLine(read, USE_TIMES, uses?.uncounted ?? []);
     return html`${uses !== null ? html`<p class="use-line" data-line="use-legend">${
       uses.complete ? `${USE_LEGEND} ${ZERO_LEGEND}` : USE_LEGEND}</p>` : nothing}
-      ${this.#at.only === "unused" && unused !== null ? html`<p class="use-line" data-line="unused">${
-        unusedLine(unused.count, unused.description_chars.toLocaleString())  /* noqa: MX7 -- a count, not a time */}</p>` : nothing}
       ${gaps !== null ? html`<p class="use-line" data-line="use-gaps">${gaps.split("`").map((part, at) =>
         at % 2 === 1 ? html`<code>${part}</code>` : part)}</p>` : nothing}`;
   }

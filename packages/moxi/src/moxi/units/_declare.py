@@ -203,40 +203,6 @@ def _plain(value):
 
 # -- switches --------------------------------------------------------------------------------
 
-def switch_problem(schema, key: str) -> str | None:
-    """Why `key` cannot be a switch in `schema` (a `moxi.config.Schema`, or None for a
-    module with no settings), or None when it can.
-
-    A switch is a `bool` key read at use, with no `env` and `default = false`; or
-    `<table key>.<entry>` of a switch table (a `table` of bools read at use, no `env`,
-    `default = {}`). The name resolves one way only: the key itself when the schema
-    declares it, else the name less its last segment, which must be a switch table.
-    """
-    from .. import config
-
-    if schema is None:
-        return f"switch {key} names no setting: the module declares no SETTINGS"
-    spec = schema.keys.get(key)
-    if spec is not None:
-        if spec.retired is not None:
-            return f"switch {key} is a retired setting"
-        if (spec.type == "bool" and spec.read == "use" and spec.env is None
-                and spec.default is False):
-            return None
-        return (f"switch {key} must be a bool setting read at use, with no env and "
-                "default false")
-    table, dot, entry = key.rpartition(".")
-    spec = schema.keys.get(table) if dot else None
-    if spec is None:
-        return f"switch {key} is not a setting the module declares"
-    if not config.is_switch_table(spec):
-        return (f"switch {key} names an entry of {table}, which is not a switch table (a "
-                "table of bools read at use, with no env and default {})")
-    if not config.is_entry_name(entry):
-        return (f"switch {key}: an entry name is lower-case letters, digits, '-' and '_'")
-    return None
-
-
 def switch_value(module: str, schema, key: str, env: Mapping[str, str] | None) -> bool:
     """A switch's value as `moxi.config` reads it. Raises `moxi.config.ConfigError`."""
     from .. import config

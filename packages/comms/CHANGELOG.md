@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- comms offers memory the caller's own name and the session behind a name in a small module
+  of their own, `moxi_comms.session_names`, through the extension group
+  `moxi.memory.session_names`, so memory can ask for them without loading the rest of
+  comms. `moxi_comms.api` has the same names as before. The new `memory` extra brings
+  memory with comms: `moxi install comms --with memory`.
+- A launch can go without comms' start text: where the launcher's `start_text_off` names
+  `comms`, no session on any tool gets the block on how to send and reply, the roster, or
+  the later lines on who joined and left. A caller's own instructions still reach the tool,
+  messages arrive as before, and a Claude Code session whose comms adapter was replaced at
+  a start is told at its next prompt if mail is still stopped. `moxi_comms.api` says so
+  with `leaves_start_text_out(env)`. Needs the moxi-turns released with it; without the
+  setting nothing changes.
+- The README and the reason for the missing Windows classifier no longer say that turns'
+  Claude leg is POSIX only: a turns whose Claude runner starts on Windows reaches Claude
+  Code sessions there, but mail into them isn't proved yet, so the status table still says
+  not yet.
 - Hooks and commands that ask comms something, such as a session's own name, start
   quicker: comms' API no longer loads the launch wrappers, and turns with them, which took
   over a third of its load time. Its names and values are unchanged.
@@ -9,6 +25,20 @@
   boxed table with a status mark before each state and a chevron that opens a row in
   place, the expiry notices as one failure notice and one waiting notice that fold their
   copies, and the messages, other names and a daemon that isn't answering each in a box.
+- Inside comms, `sender.post_as_operator`, which nothing called, is gone. The operator's
+  post goes through the daemon as before. What comms does is unchanged.
+- Inside comms, the adapters' base no longer has the hooks no adapter filled in: a delivery
+  that asks to go back in the queue, one delivery at a time, a supervision pass of the
+  adapter's own, a step after the daemon connection closes, and more words on the
+  `registered as` log line. `docs/adapters.md` describes the hooks that are left. What
+  comms does is unchanged.
+- Inside comms, the adapters' base no longer has what no adapter used: the start attempts'
+  reads of the thread or session record, the turn ledger, the owed unhandled ids and
+  registering again in place. The two record modules' `read_outcome` goes with them. What
+  comms does is unchanged.
+- A session's `history` tool says `waiting` for a message the daemon hasn't routed yet.
+  For a moment after a send, longer on a busy machine, it said `delivered` before
+  anyone had the message.
 
 ## 0.3.4 (2026-12-24)
 

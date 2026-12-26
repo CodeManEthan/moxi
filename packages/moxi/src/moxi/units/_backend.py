@@ -70,8 +70,8 @@ from typing import Protocol, runtime_checkable
 
 from ._fence import Fence, Ran
 from ._types import (
-    Acted, Applied, ArmedTimers, Definition, PathSource, Program, PutBack, SearchPath,
-    UnitChange, UnitState, Wrapped, Written)
+    Acted, Applied, ArmedTimers, Definition, Difference, PathSource, Program, PutBack,
+    SearchPath, UnitChange, UnitState, Wrapped, Written)
 
 # The paths `backend()` reads. Tests point them into their tmp.
 _SYSTEMD_INIT = "/run/systemd/system"
@@ -706,8 +706,23 @@ class Backend(Protocol):
         """
         ...
 
-    def put_back(self, written: Written, keep: Path, fence: Fence) -> PutBack:
-        """Copy every file before changing it, then restore ``written.program``."""
+    def differs(self, written: Written, fence: Fence) -> Difference:
+        """What differs between the unit as it is and ``written``, through read-only
+        verbs alone, writing nothing: the files a whole put-back would change, with their
+        lines now and as recorded; the files it can't change that set the program
+        (``left``) and the others that apply to the unit (``beside``); a pending systemd
+        reload; launchd's mark that the plist is to be loaded again. A unit the reading
+        couldn't read gives ``problem``, never "nothing differs"."""
+        ...
+
+    def put_back(self, written: Written, keep: Path, fence: Fence, *,
+                 whole: bool = False) -> PutBack:
+        """Copy every file before changing it, then restore ``written.program``. With
+        ``whole``, change exactly what ``differs`` names, read by the same function: each
+        file copied first, then written as recorded or, for a file Moxi did not write,
+        removed. Nothing differing changes nothing, and a reading with a problem changes
+        nothing either. A task's on and off switch and the running process are left as
+        they are."""
         ...
 
     def hold(self, ref: str, fence: Fence) -> Acted:

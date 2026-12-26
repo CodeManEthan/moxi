@@ -17,7 +17,7 @@ from moxi import modules
 
 from moxi_rounds import api, asking, listing, log, opening
 
-HOST = modules.load("connector", interface=2)
+HOST = modules.load("connector", interface=8)
 if not HOST.ok:
     pytest.skip(f"the connector module is not installed: {HOST.reason}",
                 allow_module_level=True)
@@ -437,14 +437,13 @@ def test_the_status_row_says_the_section_reads(monkeypatch):
     assert row[:2] == ("questions", "ok")
 
 
-def test_with_only_interface_1_the_provider_gives_no_section_and_says_why():
-    state, provider = connector.build(API, interface=1)
+def test_a_host_without_interface_8_is_refused_with_the_reason(monkeypatch):
+    monkeypatch.setattr(connector.modules, "load", lambda name, *, interface: (
+        SimpleNamespace(ok=interface < 8, api=API, state="broken",
+                        reason="it offers 1 to 7")))
 
-    assert provider.section is None
-    assert [tool.name for tool in provider.tools] == ["open_questions", "answer", "list_rounds",
-                                                   "show_round"]
-    [row] = state.status()
-    assert row[:2] == ("questions", "warn") and "0.1.1" in row[2]
+    with pytest.raises(ImportError, match="interface 8: it offers 1 to 7"):
+        connector.build()
 
 
 def test_rounds_reaches_the_host_only_through_moxi_modules_load():
@@ -454,4 +453,4 @@ def test_rounds_reaches_the_host_only_through_moxi_modules_load():
             names = ([a.name for a in node.names] if isinstance(node, ast.Import)
                      else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
             assert not any(n.startswith("moxi_connector") for n in names), path
-    assert connector._interface() == (API, 2)
+    assert connector._interface() is API

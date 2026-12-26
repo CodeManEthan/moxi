@@ -1,6 +1,6 @@
 """The announcement of peer: one row on Home, ordered above the launcher's Sessions row,
-that says `quiet` and needs nothing, and facts about sessions, which report what a test
-sends them."""
+that says `quiet` and needs nothing until a test sends it another report, and facts about
+sessions, which report what a test sends them."""
 
 INTERFACES = frozenset({1})
 SUMMARY = "A module the launcher's browser tests install"

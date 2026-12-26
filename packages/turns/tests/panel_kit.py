@@ -425,12 +425,28 @@ def rows(root):
 
 
 def group(root, name: str):
-    return root.locator(f'section.grp[data-group="{name}"]')
+    """The rows of group `name` with its heading row: one rowgroup of the table."""
+    return root.locator(f'.grp[data-group="{name}"]')
+
+
+def count(root, name: str):
+    """The count on group `name`'s heading row."""
+    return group(root, name).locator('[data-line="count"]')
+
+
+def cell(one_row, column: str):
+    """The cell of a row in `column`: `session`, `where`, `state`, `news` or `harness`."""
+    return one_row.locator(f'[data-col="{column}"]')
+
+
+def chevron(one_row):
+    """A row's chevron, the one control that opens and closes it."""
+    return one_row.locator(".chev button")
 
 
 def line(opened, name: str):
     """The words of the opened row's line `name` (`now`, `agents`, `prompt-box`, `session`,
-    `details`), its label left out."""
+    `where`, `details`), its label left out."""
     return opened.locator(f'[data-line="{name}"] .f')
 
 

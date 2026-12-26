@@ -173,7 +173,7 @@ test("the words and rules are turns' own, where its source sits beside sessions'
   parseLive(list(raws)).sessions.forEach((mine, index) => {
     const theirs = raws[index];
     assert.deepEqual(problemsOf(mine), turns.problemsOf(theirs), mine.key);
-    assert.deepEqual(busyWords(mine), turns.newsOf(theirs).map((news) => news.text).filter((text) => text !== DRAFT_NOT_SENT),
+    assert.deepEqual(busyWords(mine), turns.newsOf(theirs).filter((text) => text !== DRAFT_NOT_SENT),
                      mine.key);
     assert.equal(liveRow(mine).words?.startsWith("working") ?? false, turns.stateOf(theirs) === "working", mine.key);
     assert.equal(nowLine(mine, clock), turns.nowLine(theirs, noon, utc), mine.key);

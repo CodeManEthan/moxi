@@ -91,7 +91,7 @@ from moxi import files, proc
 
 from . import drift
 from .errors import UnfencedTest
-from .gitreads import Git, GitError, git_env
+from .gitreads import Git, GitError, git_env, make_commit
 
 #: The file in a checkout's git folder that holds the tag of the rebuild running there,
 #: or, in the lander's carry worktree, of the carry's check running there.
@@ -521,14 +521,8 @@ def _commit(place: Path, message: str) -> tuple[int, str]:
     its merge: the exit code and what git printed."""
     from .finishing import MERGE_TIMEOUT_S
 
-    argv = ["git", "-C", str(place), "commit", "--quiet", "-m", message]
-    try:
-        done = proc.run(argv, timeout_s=MERGE_TIMEOUT_S, env=git_env(), stdin_data="")
-    except subprocess.TimeoutExpired:
-        return 124, f"the commit gave no answer in {MERGE_TIMEOUT_S:g} seconds"
-    except OSError as exc:
-        raise GitError(argv, f"could not run: {exc}") from None
-    return done.returncode, _said(done)
+    return make_commit(place, "the commit", "commit", "--quiet", "-m", message,
+                       timeout_s=MERGE_TIMEOUT_S)
 
 
 # -- putting a build's worktree back ------------------------------------------------------

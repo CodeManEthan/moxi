@@ -435,9 +435,9 @@ export interface OtherLine {
   when: string | null;
   /** `flat since Sat`: the percent has not moved for longer than the recent pace runs. */
   flat: string | null;
-  /** The bar: the used percent, how much of the window's time has gone, and whether it
-   * fills before it resets. Null on an ended period. */
-  meter: { value: number; tick: number | null; warn: boolean; label: string } | null;
+  /** The bar: the used percent and how much of the window's time has gone. Null on an
+   * ended period. */
+  meter: { value: number; tick: number | null; label: string } | null;
   /** The window's address, for its working; null for one that does not open. */
   opens: { harness: string; limit: string; minutes: number } | null;
 }
@@ -479,7 +479,7 @@ export function otherLines(rows: Window[], readings: Map<string, Readings | null
     const left = `${percentWords(leftOf(row.used_percent))} left`;
     return {
       key, name, left, of, when: when === "" ? null : when, flat,
-      meter: { value: used, tick, warn: early, label: `${harnessName(row.harness)} ${left} ${of}` },
+      meter: { value: used, tick, label: `${harnessName(row.harness)} ${left} ${of}` },
       opens: row.window_minutes === null ? null : { harness: row.harness, limit: row.limit_id, minutes: row.window_minutes },
     };
   });

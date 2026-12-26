@@ -8,6 +8,79 @@
   description. The `moxi-handoff` skill asks for the line. A handoff without one changes
   nothing, and no agent is told of a missing line or a fault. The README names the
   sessions that give none ("Handoffs").
+- More names nothing called are gone from the Python modules:
+  `catalog.PASSTHROUGH_CLASSES` and `native_windows`, `store.set_run_job` and
+  `entries_log`, and `fork_base_for` of a rotation entry, whose `fork_bases_for` gives
+  every table for a work.
+- Names nothing called are gone from the Python modules: `children.check_child_keys`,
+  `children.codex_hook_bounds` and the `hook_bounds` parameter of `children.check_child`
+  and `check_child_problems`, `queue_store.last_once` and `BASE_STATES`, and
+  `jobcap.is_check`. A child on Codex is refused as before.
+- `start_text_off` (`--start-text-off NAME`, once for each) names the start texts an agent
+  goes without, each as turns' start list writes it. The module or program still does its
+  work at the start; only its text stays out. It is empty by default, works in presets and
+  on every harness, and refuses `launcher`. `moxi launcher preview` prints what is off, and
+  a launch warns of what it can't leave out: with a turns or a comms too old for it, or a
+  name nothing answers to. It needs the moxi-turns released with it.
+- The launcher's `work` section of the connector's `startup` needs a connector with
+  provider interface 8, which the released connector 0.1.2 is the first to offer. Beside
+  an older one, a connector installed from the repository before mid-December, the section
+  is gone from the chat app and `moxi connector status` shows a failed `launcher` row. Such
+  a connector may give its version as 0.1.2 too. The cure is to install connector 0.1.2 or
+  later from its release.
+- New agent on Home's Agents row offers `Its own folder`, picked while projects' agents
+  folder is set and can be used: one press makes a folder with the agent's name in the
+  agents folder, a project of kind `agent` at it and the seat preset that starts there,
+  and leaves none of the three when one fails (`GET /api/agents-dir`,
+  `POST /api/new-agent`). While the agents folder can't be used the form says why, with
+  `Open Settings`. Needs the moxi-projects released with it (interface 4).
+- A queue run's start gives its git reads 20 seconds in all, its `--pre-merge` apart, and
+  starts as before when git gives no answer; a slow `git status` can cost it the count of
+  uncommitted paths and a build job's progress, but not its branch and HEAD. A run with no
+  starting HEAD asks git nothing at its settle. A tick in which git ran out of time
+  settles no other ended run and picks no job (after a start, starts no other agent job):
+  the next tick does. A git that can't be started takes no time and holds back nothing,
+  nor does a job whose settle failed in the tick before. The tender is told once when a
+  folder whose branch git didn't read at a run's end is on another branch at the next
+  start. A message about a run whose commits git didn't list says what wasn't checked, and
+  `queue show` names those runs (`commits_not_known` in its data).
+- A queue run whose progress git gave no answer about counts nothing: it adds nothing to
+  the hand-off loop, which steps over it and names the three hand-offs it counted, and a
+  build or fix job's context end spends nothing of `queue.context_handoffs`. The third
+  such run in a row that would go on by its hand-off or its context stop fails the job
+  `git-unread`, told why git was silent and the row's hand-offs.
+- A queue run's settle reads git through one reader (branch, commits, trees, uncommitted
+  paths; one second try, 40 seconds of git's own time in all). What git gives no answer
+  for is not known: the run records it as `git_unread`, a job whose branch git didn't
+  read settles by its hand-off, no commit count is told from commits git didn't list, and
+  a build job's `progress` is null for a tree git didn't give, one it was ended in the
+  middle of included: a second try at a work tree works on a new index, not on the one a
+  killed git left locked. Reading a work tree no longer rewrites its submodules' indexes.
+  A branch git read as another one is still off-branch, and a folder git can't read fails
+  with git's own words.
+- The launcher's git calls (the trust root and the shared git folder, a fork base's
+  folder, a fork base's ref, the preview's tree, `queue add --pre-merge`'s check, the
+  tick's reads and its pre-merge) run git through the core's call: stdin closed, UTF-8,
+  git's own variables from the caller's shell dropped, a time limit on every call.
+  `queue add --pre-merge` in a folder git gives no answer about is refused
+  `pre-merge-git-unread`, with why, and a stub hand-off says why it has no HEAD line.
+- In a narrow box on Home's desk, the line above it and its buttons go on to a second row
+  instead of running out at the right.
+- Home's desk is the new page: the launcher's new `tools` component (`home_as: "tools"`)
+  turns ui's desk layout on. It draws a box per tool with its plan meters and notes, a line
+  per running or starting session (time, name, context against the launch's own limit,
+  work and state, `New` for one launched from Home in this browser) and the queued jobs
+  only that tool can run, then one line of the other queued jobs; it reports the queue's
+  counts and a count per tool to Home's count line. The Sessions row (`running`) is the
+  phone's alone: on the desk it reads and reports nothing, and its `needs-drawn` attribute
+  is gone. The Launches list is the desk's last section (`home_as: "log"`, no `open`
+  attribute): it shows the newest launches that ended, `, the newest that ended` after
+  today's count, `Past sessions` with sessions installed, `Resume` on the closed line, and
+  `No launch has ended yet.` while only running ones exist. An agent's tile takes the words
+  Home's facts give under `@<name>` first, with the amber diamond. The launch box keeps a
+  top margin over 720 px so its line of places clears the count line. `/api/running` and
+  its topic carry each launch's `round_step` and `warn_at`, and `installed_harnesses`.
+  It needs the moxi-ui released with it, which reads 12 figures from a report.
 
 ## 0.1.6 (2026-12-24)
 

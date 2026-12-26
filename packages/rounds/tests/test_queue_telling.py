@@ -716,9 +716,8 @@ def test_a_lander_that_died_before_the_landed_line_sends_it_when_the_landing_res
 
 
 #: What a notice about an urgent member adds.
-STAYS = ("It stays urgent: its next finish joins the queue urgent, with or without "
-         "--urgent, until it lands or is dropped; queue its fix job with moxi launcher "
-         "queue add --urgent.")
+STAYS = ("It stays urgent: its next finish joins the queue urgent until it lands or is "
+         "dropped; queue its fix job with moxi launcher queue add --urgent.")
 
 
 def urgent(ready, *names: str, **made) -> None:

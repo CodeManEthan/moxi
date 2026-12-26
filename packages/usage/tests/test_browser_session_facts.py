@@ -2,8 +2,8 @@
 server, on the small install (core, ui, sessions and usage). Placed alone, as Home places
 it, it takes no room, asks usage for its script and `/api/sessions` (with `sort=started`
 and `top=500`) and nothing else, and reports to Home each recent session's context figure
-by claim, with its 1x mark as `tick` when it has one and no fact when its context or window
-is not known or its requests are older than 24 hours. On Home itself the event reaches
+by claim, with its 1x mark as `tick` when it has one, then its 1.5x and 2x marks, and no
+fact when its context or window is not known or its requests are older than 24 hours. On Home itself the event reaches
 `moxi-ui-home`; under the gateway it reads nothing and reports nothing; while the document
 is hidden it reads nothing, and reads again once it shows.
 
@@ -146,7 +146,11 @@ def _expected_facts(shell) -> dict:
     by_id = {row["session_id"]: row for row in data["rows"]}
     with_mark = by_id[WITH_MARK]
     no_mark = by_id[NO_MARK]
-    one_x = next(mark["tokens"] for mark in with_mark["marks"] if mark["mark"] == "1x")
+    marks = {mark["mark"]: mark["tokens"] for mark in with_mark["marks"]}
+    one_x = marks["1x"]
+    # The 1.5x and 2x marks follow `context`, each only with a number above 0.
+    later = [{"label": f"context {name}", "value": marks[name]}
+             for name in ("1.5x", "2x") if (marks.get(name) or 0) > 0]
     assert with_mark["context"]["tokens"] > 0 and with_mark["context"]["window"] == 200_000
     assert one_x > 0
     assert no_mark["context"]["tokens"] > 0 and no_mark["context"]["window"] > 0
@@ -158,7 +162,7 @@ def _expected_facts(shell) -> dict:
              "max": no_mark["context"]["window"]}]},
         {"key": f"claude/{WITH_MARK}", "figures": [
             {"label": "context", "value": with_mark["context"]["tokens"],
-             "max": with_mark["context"]["window"], "tick": one_x}]},
+             "max": with_mark["context"]["window"], "tick": one_x}, *later]},
     ]}
 
 

@@ -29,7 +29,9 @@ import re
 import time
 import urllib.parse
 import uuid
+from datetime import datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from playwright.sync_api import expect
@@ -89,6 +91,8 @@ B = "builder-1"
 T = r"\d{1,2}:\d\d(?: [AP]M)?"
 #: A cold Claude session: its last request two hours ago, past the hour's lifetime.
 COLD_AGE_S = 2 * 3600
+#: How long a Claude session's cache stays warm after its last request.
+WARM_S = 3600
 PAGE = "/m/comms/"
 needs_launcher = pytest.mark.skipif(importlib.util.find_spec("moxi_launcher") is None,
                                     reason="the launcher module is not installed here")
@@ -132,6 +136,18 @@ def cold_shim(rig, who: dict) -> Any:
     """A shim whose session's cache went cold: its last request two hours ago."""
     session_id = str(uuid.uuid4())
     write_transcript(session_id, COLD_AGE_S)
+    return rig.shim(**who, session_id=session_id)
+
+
+def warm_today_shim(rig, who: dict, zone: str) -> Any:
+    """A shim whose session's cache is warm until a time that is still today in `zone`. A
+    request made now keeps it warm for an hour, so in the last hour of a day its request
+    lies far enough back that the hour ends a second before midnight."""
+    now = time.time()
+    today = datetime.fromtimestamp(now, ZoneInfo(zone))
+    midnight = (today + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    session_id = str(uuid.uuid4())
+    write_transcript(session_id, max(0.0, now + WARM_S + 1 - midnight.timestamp()))
     return rig.shim(**who, session_id=session_id)
 
 
@@ -356,10 +372,12 @@ CELL_LINES = """(row) => [...row.querySelectorAll(':scope > [role="cell"]:not(.c
 # The Comms page's render test: with `--ui-shots` it shoots the page for the render judge.
 @pytest.mark.render
 @pytest.mark.timeout(300, method="thread")
-def test_the_roster_is_one_table_with_marks_and_the_notices_are_framed(page_shell, rig, ui_contexts, ui_render):
+def test_the_roster_is_one_table_with_marks_and_the_notices_are_framed(
+        page_shell, rig, ui_contexts, ui_render, ui_times):
     seed_expiry_notices()
-    rig.shim(**PLANNER)
-    rig.shim(**REVIEWER)
+    # A time tomorrow carries its day, and such a cell may take two lines.
+    warm_today_shim(rig, PLANNER, ui_times.zone)
+    warm_today_shim(rig, REVIEWER, ui_times.zone)
     bound(rig, P, R)
     ask_him(rig, "critic", "Which branch?")
     send(rig, R, "The cursor commit is in.", "--posture", "none", who=PLANNER)

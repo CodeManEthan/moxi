@@ -26,7 +26,8 @@ COMPONENTS = {
 - `home_as: "facts"` draws nothing. It reports facts about things another module's row
   draws, by key; see [Facts about another module's things](#facts-about-another-modules-things).
 - `home_as` `"agents"`, `"projects"`, `"tools"` or `"log"` is a component in one of the
-  desk's sections; see [The desk layout](#the-desk-layout).
+  desk's sections; see [The desk layout](#the-desk-layout). On the phone, which has no
+  sections, a `"log"` component is a row and the others are not placed.
 - Without `home_as`, a block with `home: True` is shown on the Modules page, under its
   module's Components, at `/m/ui/modules/<module>/components`.
 
@@ -53,7 +54,8 @@ needs the user. The phone gets no spot: its Home is the rows.
 
 ## A side panel beside the column
 
-Home's column is 680 px wide, centred in the window. A main piece that opens a panel at
+Home's column is 680 px wide (at most 1120 px on [the desk layout](#the-desk-layout)),
+centred in the window. A main piece that opens a panel at
 the window's right edge can ask Home to move the column aside, so the piece and the rows
 stay in view beside the panel. The piece draws the panel itself, in its own shadow root,
 with `position: fixed`, and says how wide it is by dispatching an event from itself or
@@ -77,12 +79,17 @@ What Home does with it:
   column ends 160 px short of the panel. Send the event again when the width changes.
 - **Under 1100 px** the column stays where it is and the panel lies over the page. Home
   keeps the width, so a window that grows past 1100 px moves the column then.
+- **On the desk layout** the column narrows to the room beside the panel, 32 px clear at
+  each side, so nothing in it lies under the panel: with a 400 px panel it is 816 px wide in
+  a 1280 px window and 1120 px from 1584 px up. It does so while the window less `width` is
+  600 px or more; under that it stays where it is and the panel lies over the page.
 - **`0` puts the column back.** So does the piece leaving the spot; a piece need not
   send `0` as it goes. A `detail` without a `width` that is a number above 0 reads as `0`.
 - **Only the main spot is heard.** A row component's event moves nothing, and the phone
   has no spot.
 
-Home moves the column with a margin, never with a transform, so the window stays the box
+Home moves the column with a margin and a width, never with a transform, so the window
+stays the box
 a `position: fixed` panel is placed in: `right: 0` is the window's right edge whether or
 not the column has moved. Home leaves the panel's own size and place to the piece.
 
@@ -174,7 +181,7 @@ detail: {
 | field | what it means |
 |---|---|
 | `items` | One per thing that needs the user. Read only while the report's `needs` is above 0, and then every one: there is no cap. |
-| `figures` | The row's numbers. Home reads the first 6 good ones and no more. |
+| `figures` | The row's numbers. Home reads the first 12 good ones and no more. |
 
 An item:
 
@@ -226,7 +233,8 @@ On the desk layout each value has one place:
 
 ### On the phone
 
-Home on the phone is the rows. The shell says on every phone page, first under the top
+Home on the phone is the rows, a component of the desk's `log` section among them. The
+shell says on every phone page, first under the top
 line, `This phone reads only here.` A row's
 component runs on the phone too, so every route and topic it reads must be one the
 gateway serves, with paths and free text marked. Leave out an act the phone cannot reach.
@@ -260,7 +268,7 @@ this.dispatchEvent(new CustomEvent("moxi-home-facts", {
 
 | field | what it means |
 |---|---|
-| `key` | What the fact is about: a session's claim, `<harness>/<session id>`, for `about: "session"`, a harness's name for `about: "harness"`. |
+| `key` | What the fact is about: a session's claim, `<harness>/<session id>`, for `about: "session"`, a harness's name for `about: "harness"`. A session's key may also be `@<name>`, the name it was started by; whoever draws the session looks up its claim first. |
 | `name` | Optional. A name to show for the thing, on one line. |
 | `mark` | Optional. `working` or `idle`; another word is left out. |
 | `words` | Optional. The state's word. |

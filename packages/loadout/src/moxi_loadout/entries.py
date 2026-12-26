@@ -29,6 +29,31 @@ entries as they stand, and only a dropped or disabled item plans a remove. Per e
   its last record. Two items wanting different values under one key: the second is
   `blocked`, naming the first.
 
+An OpenCode shell rule for the command `curl` is written as `curl *`. An older loadout
+wrote `curl*`, which matches `curlish` too: a record of that form is the same entry, reads
+`stale`, and the write that adds the new key takes the old one out. One edited since is
+`modified`, and the new key isn't written beside it until `--replace`.
+
+OpenCode goes by the last rule that matches, so its rules have an order, in which the
+stricter of two rules for one command holds, whoever wrote it. Every write puts it right
+(`opencode_rules.put_in_order`), a scoped run's too. `"*"` is the base the other rules are
+exceptions to; loadout's goes first. loadout's allows go right after it, its denies last,
+and its asks after the user's allows and before each deny of theirs that covers the same
+command. A `bash` loadout adds goes before the user's ask or deny whose wildcard matches
+`bash` and that a rule in it would lift. The user's entries stay as they are and in their
+order, one an item lists too. A rule of loadout's in another place reads `stale`. In a
+`bash` of the user's that stands after such a wildcard of theirs, a laxer rule isn't written
+and its item reads `blocked`, unless one entry of theirs, there or later, covers all it
+matches and so decides over the wildcard already. An allow that would put a `bash` of
+loadout's where a wildcard overrules a deny or ask in it, or that would lift a wildcard of
+loadout's own, reads `blocked` too (`opencode_rules.held_back`). A rule that a later, laxer
+one overrules is named in a note.
+An item's own `bash` table is one entry per pattern, so it goes in the same order beside
+other items' rules. Of two items' rules for one key the stricter leads. Writing a rule
+ends every other record of its key that says otherwise, so loadout takes a rule for its own
+only while it holds what loadout last wrote there. One the user had first is changed only
+by `--replace`, also when its item changes: until then it reads `blocked`.
+
 A hook near-match (its event, matcher and command there, the rest edited) is shown with
 the group found; `--replace` rewrites it only while the group still holds the recorded
 command, else drops the record and adds loadout's group beside it.
@@ -50,15 +75,17 @@ import hashlib
 import json
 import os
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from moxi.exit import ERROR, REFUSED
 
 from moxi_loadout import globalfile
 from moxi_loadout import harness as hz
+from moxi_loadout import opencode_rules
 from moxi_loadout.manifest import USER, expand, expand_command
-from moxi_loadout.planner import Row
+from moxi_loadout.opencode_rules import BASH, OPENCODE_RULE
+from moxi_loadout.planner import Row, Scope
 
 #: How long a harness CLI may take, in seconds.
 CLI_SECONDS = 30.0
@@ -100,6 +127,7 @@ class Entry:
     value: object
     sent: object = None
     by: tuple = ()   # the items' names behind a whole-file entry (the Codex rules file)
+    was: list | None = None   # the key an older loadout wrote this entry under
 
     def ident(self) -> tuple[str, str]:
         kind, _, name = self.item.partition(":")
@@ -117,7 +145,9 @@ class Action:
     edited since loadout wrote it, one loadout didn't write that `--replace` takes over,
     or one the user had first (`prior`); the file is kept under `displaced/` before it is
     written. `cause` is the refusal's (`moxi.harnessfile.Refused`) on a `stand` whose
-    `reason` is a refused file's line."""
+    `reason` is a refused file's line. `drops` is the key an older loadout wrote the entry
+    under, taken out by the same write. `keeps_prior` marks an `update` that leaves the
+    entry's own value as it is, so its record's `prior` stays what it was."""
 
     entry: Entry | None
     record: dict | None
@@ -131,6 +161,8 @@ class Action:
     shared: bool = False   # an `end` whose entry another wanted item keeps
     over: bool = False
     cause: str | None = None
+    drops: list | None = None
+    keeps_prior: bool = False
 
     @property
     def where(self) -> Entry | dict:
@@ -152,6 +184,9 @@ class Run:
     #: Whether Claude's part line is wanted (`managed`), which the warn about OpenCode
     #: reading Claude's file reads (`moxi_loadout.install`).
     claude_part: bool = False
+    #: A line for each file in which loadout's rules for OpenCode stand in the wrong order,
+    #: which an install puts right.
+    unordered: list[str] = field(default_factory=list)
     #: The notes on one item for one harness, for the page: `{kind, name, harness,
     #: code}`, `code` one of `NOTE_CODES`. Each stands beside a sentence in `notes`.
     item_notes: list = field(default_factory=list)
@@ -295,12 +330,17 @@ def _permissions(item, name, table, h) -> list[Entry]:
         path = str(hz.settings_file("opencode"))
         for lst, (_, decision) in DECISIONS.items():
             for r in table.get(lst, ()):
-                pattern = " ".join(r["shell"]) + "*"
-                out.append(Entry(item, h, path, "opencode-permission",
-                                 ["permission", "bash", pattern], decision))
+                # OpenCode reads `curl *` as the command alone or with arguments. `curl*`,
+                # which an older loadout wrote, matches `curlish` too.
+                words = " ".join(r["shell"])
+                out.append(Entry(item, h, path, OPENCODE_RULE, [*BASH, f"{words} *"],
+                                 decision, was=[*BASH, f"{words}*"]))
         for key, value in native.items():
-            out.append(Entry(item, h, path, "opencode-permission", ["permission", key],
-                             value))
+            if key == BASH[-1]:
+                out += [Entry(item, h, path, OPENCODE_RULE, [*BASH, pattern], action)
+                        for pattern, action in opencode_rules.patterns(value).items()]
+            else:
+                out.append(Entry(item, h, path, OPENCODE_RULE, ["permission", key], value))
     return out
 
 
@@ -670,9 +710,10 @@ def _plain(value):
 
 # -- planning ------------------------------------------------------------------------------
 
-def plan(manifest, loadout_dir, data: dict, *, claims=None) -> Run:
+def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None) -> Run:
     """Every entry the manifest wants planned against the harness files and the ledger's
-    `entries`. Reads, writes nothing."""
+    `entries`. Reads, writes nothing. `scope` is the one the run is to be applied in, a
+    whole run's when not given: which rules for OpenCode will hold depends on it."""
     from moxi import place
 
     run = Run()
@@ -684,16 +725,26 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None) -> Run:
     table.setdefault("pi", None)
     records = [r for r in data.get("entries", []) if isinstance(r, dict)
                and r.get("kind") not in KEPT_ELSEWHERE]
+    records = opencode_rules.by_pattern(records)
     want, carried = wanted(manifest, loadout_dir, table, run, records)
+    want = opencode_rules.strictest_first(want, records)
+    _open_bash(run, want, records)
     claims = {} if claims is None else claims
     for where in want + [r for r in records
                          if (r.get("item"), r.get("harness")) not in carried]:
         _check_shape(run, where)
+    older = {e.location(): e.was for e in want if e.was is not None}
+    for e in want:   # whichever item's entry leads takes the older key out
+        e.was = older.get(e.location())
     used: set[int] = set()
     by_location: dict[tuple, Action] = {}
     for e in want:
         rec = next((i for i, r in enumerate(records) if i not in used and _same(r, e)),
                    None)
+        if rec is None and e.was is not None:
+            rec = next((i for i, r in enumerate(records) if i not in used
+                        and _same(r, replace(e, key=e.was))
+                        and not any(_same(r, x) for x in want)), None)
         if rec is not None:
             used.add(rec)
         first = by_location.get(e.location())
@@ -705,7 +756,9 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None) -> Run:
             else:
                 run.actions.append(Action(e, None if rec is None else records[rec],
                                           first.op, first.reason, first.prior,
-                                          replace=first.replace, follows=first))
+                                          replace=first.replace, follows=first,
+                                          drops=first.drops,
+                                          keeps_prior=first.keeps_prior))
             continue
         doc = _doc(run, e.file, e.kind)
         if doc is None:
@@ -720,8 +773,8 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None) -> Run:
                                       f"no {e.harness} on PATH, so its MCP servers are "
                                       f"not written; {path_fix(e.harness)}"))
             continue
-        action = _one(e, None if rec is None else records[rec], doc, records,
-                      claimed=_claimed(claims, e.ident(), e.harness))
+        action = _one_or_swap(e, None if rec is None else records[rec], doc, records, want,
+                              claimed=_claimed(claims, e.ident(), e.harness))
         by_location[e.location()] = action
         run.actions.append(action)
     for i, r in enumerate(records):
@@ -745,6 +798,7 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None) -> Run:
                 claimed=_claimed(claims, (kind, name), r.get("harness")), want=want,
             )
         )
+    _check_order(run, Scope() if scope is None else scope)
     return run
 
 
@@ -761,7 +815,7 @@ def _check_shape(run: Run, where: Entry | dict) -> None:
         path, last = ["hooks", key[0]] if key else [], list
     elif kind in MEMBERS:
         path, last = key[:-1], list
-    elif kind in ("opencode-permission", "opencode-mcp", "pi-mcp"):
+    elif kind in (OPENCODE_RULE, "opencode-mcp", "pi-mcp"):
         path, last = key[:-1], dict
     else:
         return
@@ -808,12 +862,44 @@ def _claimed(claims: dict, ident: tuple[str, str], harness) -> bool:
     return hit
 
 
+def _locates(record: dict, e: Entry) -> bool:
+    """Whether `record`, of any item, is of the entry `e` names."""
+    return (record.get("file"), record.get("kind"), record.get("key")) == (e.file, e.kind,
+                                                                           e.key)
+
+
 def _shared_prior(records: list, e: Entry) -> bool:
-    """A record finding an entry another item recorded takes that record's `prior`."""
+    """A record finding an entry another item recorded takes that record's `prior`. A rule
+    for OpenCode that holds something else than was recorded is the user's."""
     for r in records:
-        if (r.get("file"), r.get("kind"), r.get("key")) == (e.file, e.kind, e.key):
+        if _locates(r, e) and (e.kind != OPENCODE_RULE or r.get("written") == e.value):
             return bool(r.get("prior"))
     return True
+
+
+def _one_or_swap(e: Entry, rec, doc, records, want, *, claimed: bool) -> Action:
+    """`_one`, for an entry an older loadout may have written under another key (`was`).
+    What it wrote there goes in the write that adds the entry. One edited there since is
+    `modified`, and the entry isn't written beside it. One the user had first stays."""
+    if e.was is None or (rec is not None and rec.get("key") == e.key):
+        return _one(e, rec, doc, records, claimed=claimed)
+    found = _get(doc, e.kind, e.was)
+    olds = [r for r in records if (r.get("file"), r.get("kind"), r.get("key"))
+            == (e.file, e.kind, e.was) and not r.get("prior")]
+    if found is _MISSING or not olds or any(
+            (x.file, x.kind, x.key) == (e.file, e.kind, e.was) for x in want):
+        return replace(_one(e, None, doc, records, claimed=claimed), record=rec)
+    edited = all(found != r.get("written") for r in olds)
+    if edited and not claimed:
+        return Action(e, rec, "modified", "edited since loadout wrote it; --replace "
+                      "rewrites it")
+    action = replace(_one(e, None, doc, records, claimed=claimed), record=rec)
+    if action.op == "blocked" or not (edited or rec is not None or found == e.value):
+        return action   # another item's older entry of another value stays with that item
+    return replace(action, op="update", drops=e.was, keeps_prior=action.op == "ok",
+                   over=edited or action.over,
+                   reason=f"written as {e.was[-1]}, which matches longer words too; "
+                          f"install writes {e.key[-1]}")
 
 
 def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
@@ -848,7 +934,9 @@ def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
             return Action(e, rec, "update", replace=near, over=True)
         return Action(e, rec, "add")
     found = _get(doc, e.kind, e.key)
-    if rec is not None and found is not _MISSING:
+    # A rule for OpenCode the user had first is theirs, whatever an item wants there now.
+    theirs = e.kind == OPENCODE_RULE and rec is not None and rec.get("prior")
+    if rec is not None and found is not _MISSING and not theirs:
         if _holds(e.kind, found, rec.get("written")):
             old = rec.get("sent") if e.kind == "mcp" else rec.get("written")
             return Action(e, rec, "ok" if old == value else "update",
@@ -866,6 +954,10 @@ def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
         return Action(e, rec, "ok", prior=_shared_prior(records, e))
     if claimed:
         return Action(e, rec, "update", over=True)
+    if e.kind == OPENCODE_RULE and any(
+            _locates(x, e) and x.get("written") == found and not x.get("prior")
+            for x in records):   # another item's, which this one's takes the place of
+        return Action(e, rec, "update")
     return Action(e, rec, "blocked", "something else is there; --replace takes it over")
 
 
@@ -880,7 +972,7 @@ def _gone(r: dict, doc, records: list, used: set, *, claimed: bool, want=()) -> 
               x.get("key"), x.get("written")) == (r.get("file"), kind, key, written)]
     if any(records.index(x) in used for x in others):
         return Action(None, r, "end")
-    if any((e.file, e.kind, e.key) == (r.get("file"), kind, key)
+    if any(e.file == r.get("file") and e.kind == kind and key in (e.key, e.was)
            and (e.sent == r.get("sent") if kind == "mcp" else e.value == written)
            for e in want):
         return Action(None, r, "end", shared=True)
@@ -910,6 +1002,159 @@ def _gone(r: dict, doc, records: list, used: set, *, claimed: bool, want=()) -> 
                   "removes it")
 
 
+# -- OpenCode's permission rules and their order ---------------------------------------------
+
+def _open_bash(run: Run, want: list[Entry], records: list) -> None:
+    """Read a `bash` that is one action as an object with that action under `"*"`, when it
+    is an item's own: one loadout wrote, or the same as an item wants. The file keeps its
+    form until something in it is written."""
+    star = [*BASH, "*"]
+    known = [(e.file, e.value) for e in want if e.kind == OPENCODE_RULE and e.key == star]
+    known += [(r.get("file"), None) for r in records
+              if r.get("kind") == OPENCODE_RULE and r.get("key") == star]
+    for file, value in known:
+        doc = _doc(run, file, OPENCODE_RULE)
+        found = _MISSING if doc is None else _get(doc, OPENCODE_RULE, BASH)
+        if isinstance(found, str) and value in (None, found):
+            _set(doc, OPENCODE_RULE, BASH, {"*": found})
+
+
+def _rule_files(run: Run) -> list[str]:
+    """The files read this run that hold, or are to hold, a rule of loadout's."""
+    files = {(a.entry.file if a.entry else a.record.get("file")) for a in run.actions
+             if (a.entry.kind if a.entry else a.record.get("kind")) == OPENCODE_RULE}
+    return sorted(f for f in files if f in run.docs)
+
+
+def _own_rules(run: Run, doc, file: str, done: set[int]) -> set[tuple]:
+    """The keys in `doc` that are loadout's once the actions in `done` (by `id`) are carried
+    out: each it wrote and still finds as written."""
+    out = set()
+    for a in run.actions:
+        e, r = a.entry, a.record
+        if (e.kind if e else r.get("kind")) != OPENCODE_RULE \
+                or (e.file if e else r.get("file")) != file:
+            continue
+        if id(a) in done and not a.shared:
+            if e is None:
+                continue
+            key, value = e.key, e.value
+            prior = a.prior and (a.op == "ok" or a.keeps_prior)
+        elif r is not None:
+            key, value, prior = r.get("key") or [], r.get("written"), r.get("prior")
+        else:
+            continue
+        if not prior and _get(doc, OPENCODE_RULE, key) == value:
+            out.add(tuple(key))
+    return out
+
+
+def _put_in_order(run: Run, doc, file: str, done: set[int]) -> set[tuple]:
+    """Put the rules in `doc` in the order that holds once the actions in `done` are
+    carried out. Returns loadout's keys that stood wrong; none when nothing moved."""
+    added = {a.entry.key[-1] for a in run.actions if id(a) in done and a.op == "add"
+             and a.entry.kind == OPENCODE_RULE and a.entry.file == file
+             and len(a.entry.key) == 2}
+    permission = _get(doc, OPENCODE_RULE, BASH[:1])
+    if not isinstance(permission, dict):
+        return set()
+    return opencode_rules.put_in_order(permission, _own_rules(run, doc, file, done), added)
+
+
+def _free_rules(run: Run, file: str, scope) -> set[tuple]:
+    """The keys of the rules in `file` that an install in `scope` may leave out: each an
+    item in it wants, unless an item outside it has written the same there."""
+    here = [a for a in run.actions if (a.entry.kind if a.entry else a.record.get("kind"))
+            == OPENCODE_RULE and (a.entry.file if a.entry else a.record.get("file")) == file]
+    others = [(a.record.get("key"), a.record.get("written")) for a in here
+              if a.record is not None and not covers(scope, a)]
+    return {tuple(a.entry.key) for a in here if a.entry is not None and covers(scope, a)
+            and (a.entry.key, a.entry.value) not in others}
+
+
+def _check_order(run: Run, scope) -> None:
+    """Look at each file of rules as an install in `scope` leaves it. A rule that would lift
+    a limit isn't written, and one that a later, laxer rule overrules is named in a note.
+    Then make each rule of loadout's that stands in the wrong place now an `update`, so it
+    reads `stale`."""
+    import copy
+
+    for file in _rule_files(run):
+        doc, then = run.docs[file], copy.deepcopy(run.docs[file])
+        todo, followers = _todo(run, scope)
+        done = {id(a) for a in todo} | {id(a) for a, _ in followers}
+        _edit_all(then, [a for a in todo if a.op in ("add", "update", "remove")
+                         and (a.entry.file if a.entry else a.record.get("file")) == file])
+        own = _own_rules(run, then, file, done)
+        permission = _get(then, OPENCODE_RULE, BASH[:1])
+        permission = permission if isinstance(permission, dict) else {}
+        held = opencode_rules.held_back(permission, own, _free_rules(run, file, scope))
+        placed = opencode_rules.loadouts_bash(permission, own)
+        for key, limit in held.items():
+            there = _get(doc, OPENCODE_RULE, list(key))
+            if limit.key in own:
+                above, way = limit.text, "one of the two has to go from its item"
+            elif placed or there not in (_MISSING, "allow"):
+                above, way = f"your {limit.text}", "take yours out to have this one"
+            else:
+                above = f"your {limit.text}"
+                way = "write it into your bash yourself to have it, or take yours out"
+            _hold_back(run, doc, file, list(key), (
+                f"{above} stands above bash, and OpenCode goes by the last rule that matches, "
+                f"so this rule would lift it; {way}"))
+            if there in (_MISSING, "allow"):
+                _delete(then, OPENCODE_RULE, list(key))
+            else:   # an ask or deny there stays
+                _set(then, OPENCODE_RULE, list(key), there)
+        _put_in_order(run, then, file, done)
+        listed = {tuple(a.entry.key) for a in run.actions if a.entry is not None
+                  and a.entry.kind == OPENCODE_RULE and a.entry.file == file
+                  and _get(then, OPENCODE_RULE, a.entry.key) == a.entry.value}
+        for rule, later in opencode_rules.overruled(permission, listed):
+            theirs = [r for r in later if r.key not in own]
+            names = " and ".join(("your " if r in theirs else "") + r.text for r in later)
+            run.notes.append(
+                f"{file}: {rule.text} doesn't hold in full: {names} "
+                f"{'stands' if len(later) == 1 else 'stand'} after it, and OpenCode goes by "
+                "the last rule that matches" + ("; move yours above it" if theirs else ""))
+        done = {id(a) for a in run.actions if a.op in ("ok", "end")}
+        now = copy.deepcopy(doc)
+        for key in held:   # an allow there already goes, and what stays is put in order
+            if _get(now, OPENCODE_RULE, list(key)) == "allow":
+                _delete(now, OPENCODE_RULE, list(key))
+        wrong = _put_in_order(run, now, file, done)
+        if not wrong:
+            continue
+        run.unordered.append(f"{file}: loadout's permission rules are out of order, and "
+                             "OpenCode obeys the last one that matches, so a laxer one can "
+                             "undo a stricter one; install puts them in order")
+        for a in run.actions:
+            e = a.entry
+            if a.op == "ok" and e is not None and e.kind == OPENCODE_RULE \
+                    and e.file == file and {tuple(e.key), tuple(e.key[:2])} & wrong:
+                a.op, a.keeps_prior = "update", True
+                a.reason = ("out of order: OpenCode obeys the last rule that matches, so a "
+                            "laxer one can undo a stricter one; install puts them in order")
+
+
+def _hold_back(run: Run, doc, file: str, key: list, reason: str) -> None:
+    """Leave the rule at `key` unwritten, since it would lift a limit above `bash`, the
+    person's or loadout's. An allow loadout has there already is taken out; an ask stays,
+    since without it the command could fall to a laxer rule of the person's."""
+    for a in list(run.actions):
+        e, r = a.entry, a.record
+        if (e.kind if e else r.get("kind"), e.file if e else r.get("file"),
+                e.key if e else r.get("key")) != (OPENCODE_RULE, file, key):
+            continue
+        if r is not None and not r.get("prior") and r.get("written") == "allow" \
+                and _get(doc, OPENCODE_RULE, r.get("key")) == "allow":
+            run.actions.append(Action(None, r, "remove", reason))
+            a.record = None
+        if e is not None and a.op != "blocked":
+            a.op, a.reason, a.over, a.drops = "stand", reason, False, None
+    run.actions = [a for a in run.actions if a.entry is not None or a.record is not None]
+
+
 # -- states and rows -----------------------------------------------------------------------
 
 _PENDING = {"add": ("missing", ERROR), "update": ("stale", ERROR), "remove": ("stale", ERROR),
@@ -928,7 +1173,7 @@ def row(a: Action) -> Row:
     else:
         state, code = _PENDING[a.op]
         replaceable = a.op in ("modified", "blocked")
-    reason = a.reason
+    reason = "" if a.done else a.reason
     if a.entry is None and a.op == "remove" and not a.done:
         reason = reason or "no longer wanted; install removes it"
     return Row(USER, kind, name, get("harness"), state, reason, get("file"), code,
@@ -985,12 +1230,19 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
             a.done = a.done or a.op in ("ok", "end")
             continue
         by_file.setdefault(a.entry.file if a.entry else a.record.get("file"), []).append(a)
+    rule_files = _rule_files(run)
+    for file in rule_files:   # the rules' order is put right whatever the scope
+        by_file.setdefault(file, [])
+    done = {id(a) for a in todo} | {id(a) for a, _ in followers}
     for file, actions in by_file.items():
         doc = run.docs[file]
-        for a in actions:
-            _edit(doc, a)
-        first = actions[0]
-        harness = first.entry.harness if first.entry else first.record.get("harness")
+        _edit_all(doc, actions)
+        moved = _put_in_order(run, doc, file, done) if file in rule_files else set()
+        if not actions and not moved:
+            continue
+        first = actions[0].where if actions else None
+        harness = "opencode" if first is None else first.harness \
+            if isinstance(first, Entry) else first.get("harness")
         empty = doc.kind == "text" and any(
             (a.entry.kind if a.entry else a.record.get("kind")) in ("global-block", "rules",
                                                                     "global-line")
@@ -1007,6 +1259,8 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
         for a in actions:
             a.done = True
             say(_said(a))
+        if moved - {tuple(a.entry.key) for a in actions if a.entry is not None}:
+            say(f"put loadout's permission rules for opencode in order ({file})")
     for a, lead in followers:
         a.done, a.written = lead.done, lead.written
     _record(run, data, scope)
@@ -1055,6 +1309,18 @@ def _said(a: Action) -> str:
     return f"{verb} {item.replace(':', ' ', 1)} for {harness} ({file})"
 
 
+def _edit_all(doc, actions: list[Action]) -> None:
+    """Every action's edit. A dropped item's OpenCode rule isn't taken out where another
+    item's is written in its place."""
+    written = [a.entry.key for a in actions if a.entry is not None and a.op != "remove"
+               and a.entry.kind == OPENCODE_RULE]
+    for a in actions:
+        if a.op == "remove" and a.record.get("kind") == OPENCODE_RULE \
+                and a.record.get("key") in written:
+            continue
+        _edit(doc, a)
+
+
 def _edit(doc, a: Action) -> None:
     e, r = a.entry, a.record
     kind = e.kind if e else r.get("kind")
@@ -1084,6 +1350,8 @@ def _edit(doc, a: Action) -> None:
         _delete(doc, kind, key)
     else:
         _set(doc, kind, key, e.value)
+    if a.drops is not None:
+        _delete(doc, kind, a.drops)
 
 
 def _cli(a: Action, run: Run, keep: int, say, keeper) -> None:
@@ -1187,18 +1455,26 @@ def _record(run: Run, data: dict, scope) -> None:
             written = r.get("written") if r else _get(run.docs[e.file], "mcp", e.key)
         rec = {"item": e.item, "harness": e.harness, "file": e.file, "kind": e.kind,
                "key": e.key, "written": written,
-               "prior": bool(a.prior) if a.op == "ok" else False}
+               "prior": bool(a.prior) if a.op == "ok" or a.keeps_prior else False}
         if e.kind == "mcp":
             rec["sent"] = e.sent
         out.append(rec)
     # A dropped item's record of an entry another item still wants goes once that item
     # holds a record of it, so the entry is never left with none (the next run would
     # take it for the user's).
+    # An entry the run rewrote under its present key needs no record of the older one.
     where = ("file", "kind", "key", "written")
+    dropped = [a.drops for a in run.actions
+               if a.drops is not None and a.done and covers(scope, a)]
     for r in shared:
-        if not any(x is not r and all(x.get(k) == r.get(k) for k in where) for x in out):
+        if r.get("key") not in dropped and not any(x is not r and all(x.get(k) == r.get(k) for k in where) for x in out):
             out.append(r)
-    data["entries"] = out
+    # A rule written for OpenCode ends every record of its key that says otherwise, so what
+    # the user later makes of it is never taken for loadout's.
+    wrote = [a.entry for a in run.actions if a.done and a.op in ("add", "update")
+             and covers(scope, a) and a.entry.kind == OPENCODE_RULE]
+    data["entries"] = [r for r in out if not any(
+        _locates(r, e) and r.get("written") != e.value for e in wrote)]
 
 
 # -- what a run would write, shown --------------------------------------------------------
@@ -1214,14 +1490,15 @@ def preview(run: Run, scope=None, *, files=None) -> dict[str, tuple[bytes, bytes
     file nothing changes (`apply` leaves it unwritten) and empty for a text file left
     empty (`apply` removes it). A file is shown when an action of the run is there: with
     `files`, each file it names; else each global file. An MCP server its harness's CLI
-    writes is never shown here (`server_entry`). With no `scope`, a whole run's."""
+    writes is never shown here (`server_entry`). `scope` is the one `run` was planned for,
+    a whole run's when not given."""
     import copy
 
-    from moxi_loadout.planner import Scope
-
-    todo, _ = _todo(run, Scope() if scope is None else scope)
+    todo, followers = _todo(run, Scope() if scope is None else scope)
     edits = {id(a) for a in todo if a.op in ("add", "update", "remove")}
-    out = {}
+    done = {id(a) for a in todo} | {id(a) for a, _ in followers}
+    out: dict = {}
+    by_file: dict[str, list[Action]] = {}
     for a in run.actions:
         kind = a.entry.kind if a.entry else a.record.get("kind")
         file = a.entry.file if a.entry else a.record.get("file")
@@ -1233,10 +1510,15 @@ def preview(run: Run, scope=None, *, files=None) -> dict[str, tuple[bytes, bytes
         if file not in out:
             out[file] = (doc.raw or b"", copy.deepcopy(doc))
         if id(a) in edits:
-            _edit(out[file][1], a)
+            by_file.setdefault(file, []).append(a)
+    touched, rule_files = set(by_file), _rule_files(run)
+    for file, (_, doc) in out.items():
+        _edit_all(doc, by_file.get(file, []))
+        if file in rule_files and _put_in_order(run, doc, file, done):
+            touched.add(file)
     shown = {}
     for f, (now, d) in out.items():
-        if not d.changed:
+        if f not in touched or not d.changed:
             shown[f] = (now, now)
         else:
             shown[f] = (now, b"" if d.kind == "text" and d.empty else d.dumps())

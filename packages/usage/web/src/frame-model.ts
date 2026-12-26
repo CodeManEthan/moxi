@@ -432,8 +432,8 @@ export function leftOf(used: number): number {
   return 100 - Math.floor(Math.min(100, Math.max(0, used)));
 }
 
-/** The meter at the strip's right end: `Claude 38% left`, its bar, and `resets 11:00 PM`
- * unless the window fills before then. */
+/** The meter at the strip's right end: `Claude 38% left`, its bar, which takes no state's
+ * tone, and `resets 11:00 PM` unless the window fills before then. */
 export interface StripMeter {
   name: string;
   left: string;
@@ -441,8 +441,6 @@ export interface StripMeter {
   value: number;
   /** How much of the window's time has gone, 0 to 100; null when its start is not known. */
   tick: number | null;
-  /** `warn` while the window fills before it resets. */
-  tone: "warn" | null;
   resets: string | null;
   /** The bar's accessible name. */
   label: string;
@@ -472,7 +470,7 @@ export function stripMeter(lead: Window | null, now: number, today: string | nul
   const name = harnessName(lead.harness);
   const left = `${percentWords(100 - used)} left`;
   return {
-    name, left, value: used, tick, tone: early ? "warn" : null,
+    name, left, value: used, tick,
     resets: early || resets === null ? null : `resets ${whenWord(resets, today, clock)}`,
     label: `${name} ${left} of the ${windowWord(lead)}${tick === null ? "" : `, ${tick}% of the window gone`}`,
     title: resets === null ? null : `${spanShort(resets - now)} to the reset`,
