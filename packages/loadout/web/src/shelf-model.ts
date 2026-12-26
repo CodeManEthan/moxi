@@ -3,7 +3,8 @@
 // of a row and the page header's summary. No DOM.
 
 import type { ItemSummary, ItemsRead, KeptCopy, StraySummary, View, ViewItem } from "./feed.ts";
-import { harnessCounts, itemsView } from "./items-model.ts";
+import { cellsOf, harnessCounts, indexRows, isOff, itemsView } from "./items-model.ts";
+import type { CellView, RowIndex } from "./items-model.ts";
 import { keptLines, parseId } from "./job-model.ts";
 import { itemUseKey, strayUseKey } from "./use-model.ts";
 import type { SkillUse, Uses } from "./use-model.ts";
@@ -67,19 +68,16 @@ function unread(item: ViewItem, view: View): string[] {
     && note.name === item.name).map((note) => note.harness);
 }
 
-/** The harnesses whose row of `item` is in `state`; for a permission rule, Codex's row of
- * its rules file counts as the item's. */
-function harnessesIn(state: string, item: ViewItem, view: View): string[] {
-  return view.rows.filter((row) => row.state === state && row.scope === item.scope && row.kind === item.kind
-    && (row.name === item.name || (row.covers ?? []).includes(item.name)))
-    .map((row) => row.harness).filter((harness): harness is string => harness !== null);
+/** The item's cells on the harnesses it is listed for, as the opened item reads them. */
+function listedCells(item: ViewItem, view: View, index: RowIndex): CellView[] {
+  return cellsOf(item, item.harnesses === null ? view.harnesses : item.harnesses, index, false);
 }
 
-function gets(item: ViewItem, view: View): string[] {
-  const listed = item.harnesses === null ? view.harnesses : item.harnesses;
+function gets(item: ViewItem, view: View, cells: readonly CellView[]): string[] {
   if (item.disabled.includes("*")) return [];
-  const notRead = [...unread(item, view), ...harnessesIn("off", item, view)];
-  return listed.filter((harness) => !item.disabled.includes(harness) && !notRead.includes(harness));
+  const notRead = unread(item, view);
+  return cells.filter((cell) => !item.disabled.includes(cell.harness) && !notRead.includes(cell.harness)
+    && !isOff(cell)).map((cell) => cell.harness);
 }
 
 /** The note on a row only where a shown harness doesn't get the item: `Claude Code only`
@@ -109,16 +107,18 @@ function limitNote(item: ViewItem, given: string[], view: View): string | null {
 
 /** The note on a row where the item is in place and part of it doesn't hold: `Holds only
  * partly for OpenCode`. */
-function partlyNote(item: ViewItem, view: View): string | null {
-  const names = harnessesIn("partly", item, view).filter((harness) => view.shown.includes(harness));
+function partlyNote(cells: readonly CellView[], view: View): string | null {
+  const names = cells.filter((cell) => cell.rows.some((row) => row.state === "partly"))
+    .map((cell) => cell.harness).filter((harness) => view.shown.includes(harness));
   return names.length === 0 ? null : `Holds only partly for ${joinAnd(names.map(harnessWord))}`;
 }
 
 function rowOf(item: ViewItem, summary: ItemSummary | undefined, view: View,
-               show: string | null): ShelfRow {
-  const given = gets(item, view);
+               index: RowIndex, show: string | null): ShelfRow {
+  const cells = listedCells(item, view, index);
+  const given = gets(item, view, cells);
   const project = item.scope === "user" ? null : item.scope;
-  const notes = [limitNote(item, given, view), partlyNote(item, view)].filter((note) => note !== null);
+  const notes = [limitNote(item, given, view), partlyNote(cells, view)].filter((note) => note !== null);
   return {
     key: keyOf(item.scope, item.kind, item.name), scope: item.scope, kind: item.kind,
     name: item.name, kind_word: item.kind === "skill" ? null : kindWord(item.kind),
@@ -180,8 +180,9 @@ export function shelf(view: View, facts: ItemsRead | null, options: ShelfOptions
   const sort = options.sort === "used" && uses === null ? "az" : options.sort ?? "az";
   const used = (row: ShelfRow): ShelfRow => ({ ...row, use: uses?.skills.get(row.key) ?? null });
   const summaries = new Map((facts?.items ?? []).map((item) => [keyOf(item.scope, item.kind, item.name), item]));
-  let rows = view.items.map((item) => rowOf(item, summaries.get(keyOf(item.scope, item.kind, item.name)), view, show))
-    .map(used);
+  const index = indexRows(view.rows);
+  let rows = view.items.map((item) => rowOf(item, summaries.get(keyOf(item.scope, item.kind, item.name)), view, index,
+                                            show)).map(used);
   const looseRows = (facts?.strays ?? []).map((stray) => used(strayRow(stray, show)));
   const unusedRows = [...rows, ...looseRows].filter((row) => row.use?.unused === true);
   const unused = uses === null || !uses.complete ? null : { count: unusedRows.length,
@@ -219,7 +220,7 @@ export function shelf(view: View, facts: ItemsRead | null, options: ShelfOptions
     sublabel: null, rows: ordered(strays, sort) });
   const skills = view.items.filter((item) => item.scope === "user" && item.kind === "skill");
   const lens = show === null ? null
-    : { given: skills.filter((item) => gets(item, view).includes(show)).length, of: skills.length };
+    : { given: skills.filter((item) => gets(item, view, listedCells(item, view, index)).includes(show)).length, of: skills.length };
   return { sections, rows: sections.flatMap((section) => section.rows), claude_only: claudeOnly, lens, unused };
 }
 

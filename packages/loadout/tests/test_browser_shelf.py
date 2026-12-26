@@ -81,7 +81,8 @@ def test_an_item_that_holds_partly_says_so_and_what_mends_it(world):
     manifest = world.dir / "loadout.toml"
     manifest.write_text(manifest.read_text(encoding="utf-8").replace(
         '["git-reads"]', '["git-reads", "no-push"]', 1)
-        + '\n[permissions.no-push]\ndeny = [{ shell = ["git", "push"] }]\n'
+        + '\n[permissions.no-push]\nallow = [{ shell = ["git", "log"] }]\n'
+          'deny = [{ shell = ["git", "push"] }]\n'
           'harnesses = ["opencode"]\n', encoding="utf-8")
     # The user's own: a rule in `bash`, so loadout doesn't move it, and a laxer one after it.
     path = kit.target_of(world.shell, "permissions", "git-reads", "opencode")
@@ -103,6 +104,9 @@ def test_an_item_that_holds_partly_says_so_and_what_mends_it(world):
     line = panel.locator('[data-part="opened"] [data-harness="opencode"]')
     expect(line.locator('[data-line="word"]')).to_have_text("holds partly")
     expect(line.locator('[data-line="why"]')).to_contain_text("doesn't hold in full")
+    # Its allow, in place there too, doesn't speak for it in the lane either.
+    expect(panel.locator('[data-lane="opencode"]')).to_contain_text("partly")
+    expect(panel.locator('[data-lane="opencode"]')).to_contain_text("doesn't hold in full")
 
 
 def test_lens_find_and_claude_only_shape_the_shelf(world):

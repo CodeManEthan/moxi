@@ -114,3 +114,15 @@ export function withRow(view, match, over) {
   if (!hit) throw new Error(`no row matches ${JSON.stringify(match)}`);
   return { ...view, rows };
 }
+
+/** `view` with git-reads' one row for OpenCode replaced by a row per one of `overs`, in
+ * that order, as an item with several rules has them. */
+export function ruleRows(view, ...overs) {
+  const at = view.rows.findIndex((r) => r.name === "git-reads" && r.harness === "opencode");
+  if (at < 0) throw new Error("no row of git-reads for OpenCode");
+  const rows = overs.map((over) => ({ ...view.rows[at], ...over }));
+  return { ...view, rows: [...view.rows.slice(0, at), ...rows, ...view.rows.slice(at + 1)] };
+}
+
+/** Each order of two values. */
+export const bothWays = (a, b) => [[a, b], [b, a]];

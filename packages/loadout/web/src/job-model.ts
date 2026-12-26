@@ -180,11 +180,12 @@ export interface ShowView {
   lines: string[];
 }
 
-/** A job row with the view's facts on it: the view's row of the same item and harness,
- * else none of them. */
+/** A job row with the view's facts on it: the view's row of the same item, harness and
+ * state, else of the same item and harness, else none of them. */
 function withFacts(row: Row, view: View): ViewRow {
-  const found = view.rows.find((r) => r.scope === row.scope && r.kind === row.kind && r.name === row.name
-                                      && r.harness === row.harness);
+  const same = view.rows.filter((r) => r.scope === row.scope && r.kind === row.kind && r.name === row.name
+                                       && r.harness === row.harness);
+  const found = same.find((r) => r.state === row.state) ?? same[0];
   return { form: found?.form ?? null, edited: found?.edited ?? false, covers: found?.covers ?? null,
            prior: found?.prior ?? false, applies: found?.applies ?? null, ignores: found?.ignores ?? false, ...row };
 }

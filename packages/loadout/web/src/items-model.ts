@@ -6,7 +6,8 @@
 import type { ItemNote, View, ViewItem, ViewRow, ViewSection } from "./feed.ts";
 import { needsYou } from "./feed.ts";
 import {
-  counted, harnessWord, kindFolded, KIND_WORDS, kindWord, sectionWord, stateWord, YOUR_ITEMS,
+  counted, harnessWord, kindFolded, KIND_WORDS, kindWord, sectionWord, stateWord, WORD_ORDER, wordRank,
+  YOUR_ITEMS,
 } from "./words.ts";
 
 /** A section folds by kind when it lists more items than this. */
@@ -23,10 +24,10 @@ export interface CellView {
    * that harness, or loadout places nothing for it there). */
   word: string | null;
   tone: Tone;
-  /** The row the cell is drawn from: the item's own, or for a permission item's Codex cell
-   * the Codex rules file's row that holds it; null for a blank cell, or for one off with no
-   * row. */
-  row: ViewRow | null;
+  /** Every row the item has there, the one that gives the cell its word first
+   * (`leadFirst`): its own, and for a permission item's Codex cell the Codex rules file's
+   * row that holds it. Empty for a blank cell, and for one off with no row. */
+  rows: ViewRow[];
 }
 
 /** One item's row in the grid. */
@@ -122,11 +123,23 @@ export function refusedNames(view: Pick<View, "sections">): Set<string> {
   return new Set(view.sections.filter((s) => s.where !== "user" && s.refused !== null).map((s) => s.name));
 }
 
-function cellOf(harness: string, row: ViewRow | null, refused: boolean): CellView {
-  if (row === null) return { harness, word: null, tone: "plain", row };
-  const word = stateWord(row, { refused });
-  const tone: Tone = word === "off" ? "dim" : needsYou(row) ? "heavy" : "plain";
-  return { harness, word, tone, row };
+/** `rows`, one item's rows for one harness, with the row whose word speaks for the item
+ * there first: one that needs the user, by its word's place in `WORD_ORDER`, then one that
+ * holds partly, then one in place, then one that is off. Everything the page says or counts
+ * of an item for a harness reads this order. */
+export function leadFirst(rows: readonly ViewRow[]): ViewRow[] {
+  const fine = ["partly", "ok", "off"];
+  const turn = (row: ViewRow): number =>
+    needsYou(row) ? wordRank(stateWord(row)) : WORD_ORDER.length + 1 + fine.indexOf(row.state);
+  return [...rows].sort((a, b) => turn(a) - turn(b));
+}
+
+function cellOf(harness: string, found: readonly ViewRow[], refused: boolean): CellView {
+  const rows = leadFirst(found);
+  if (rows.length === 0) return { harness, word: null, tone: "plain", rows };
+  const word = stateWord(rows[0], { refused });
+  const tone: Tone = word === "off" ? "dim" : needsYou(rows[0]) ? "heavy" : "plain";
+  return { harness, word, tone, rows };
 }
 
 /** Whether a cell's item is in place there with nothing for the user to do: `placed`, or
@@ -141,19 +154,25 @@ export function cellsOf(item: ViewItem, harnesses: readonly string[], index: Row
   const key = itemKey(item.scope, item.kind, item.name);
   const own = index.own.get(key) ?? [];
   return harnesses.map((harness) => {
-    let row = own.find((r) => r.harness === harness) ?? null;
-    if (row === null && item.kind === "permissions") {
-      const rules = index.rules.get(key) ?? null;
-      if (rules !== null && rules.harness === harness) row = rules;
-    }
-    if (row !== null) return cellOf(harness, row, refused);
+    const rows = own.filter((r) => r.harness === harness);
+    const rules = item.kind === "permissions" ? index.rules.get(key) : undefined;
+    if (rules !== undefined && rules.harness === harness) rows.push(rules);
     const listed = item.harnesses === null || item.harnesses.includes(harness);
-    if (listed && (item.disabled.includes("*") || item.disabled.includes(harness))) {
-      return { harness, word: "off", tone: "dim", row: null };
+    if (rows.length === 0 && listed && (item.disabled.includes("*") || item.disabled.includes(harness))) {
+      return { harness, word: "off", tone: "dim", rows };
     }
-    return cellOf(harness, null, refused);
+    // What still stands of an item that is off, a run takes out in a refused section too.
+    return cellOf(harness, rows, refused && !restsOff(rows));
   });
 }
+
+/** Whether `rows`, an item's rows for one harness, say that it is off there and nothing of
+ * it is in place. What reads `stale` beside that, an install takes out. */
+export const restsOff = (rows: readonly ViewRow[]): boolean =>
+  rows.some((row) => row.state === "off") && !rows.some((row) => row.state === "ok" || row.state === "partly");
+
+/** Whether an item is off where `cell` is, whatever of it an install has yet to take out. */
+export const isOff = (cell: CellView): boolean => cell.word === "off" || restsOff(cell.rows);
 
 /** The trust note's words for a hook on `harness`. */
 export function trustLine(harness: string): string {
@@ -208,8 +227,7 @@ export function modeWord(mode: string, chosen: boolean): string {
 /** The global file's row: its mode and a cell per harness it has a row for. */
 export function globalRow(view: View): GlobalRow {
   const rows = view.rows.filter((row) => row.kind === "global");
-  const cells = view.harnesses.map((harness) => cellOf(harness, rows.find((row) => row.harness === harness) ?? null,
-                                                       false));
+  const cells = view.harnesses.map((harness) => cellOf(harness, rows.filter((row) => row.harness === harness), false));
   return { label: "Global file", mode: modeWord(view.global.mode, view.global.chosen), cells };
 }
 

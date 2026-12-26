@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { placedView } from "../src/placed-model.ts";
 import { globalCells, keptView, rowCells, shelf, shelfTables, summaryOf } from "../src/shelf-model.ts";
-import { fullView, partlyView, withRow } from "./fixtures.mjs";
+import { bothWays, fullView, OVERRULED, partlyView, ruleRows, withRow } from "./fixtures.mjs";
 
 test("the shelf groups yours, module, project and stray items", () => {
   const data = fullView();
@@ -176,4 +176,11 @@ test("a harness with no place for an item doesn't get it, and one it holds partl
   }
   assert.match(summaryOf(partlyView(true), 1, 0), /1 placement needs you/);
   assert.doesNotMatch(summaryOf(partlyView(false), 0, 0), /need/);
+});
+
+test("an allow in place beside a deny that holds partly: the shelf says so in either order", () => {
+  for (const rows of bothWays({ state: "ok" }, { state: "partly", mendable: true, reason: OVERRULED })) {
+    const rule = shelf(ruleRows(fullView(), ...rows), null, { show: "opencode" }).rows.find((one) => one.name === "git-reads");
+    assert.deepEqual([rule.gets.length, rule.note, rule.dimmed], [3, "Holds only partly for OpenCode", false]);
+  }
 });

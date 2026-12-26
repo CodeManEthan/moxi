@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { parseJob } from "../src/feed.ts";
 import { followLine, jobLine, keptLines, showView } from "../src/job-model.ts";
-import { ATLAS, fullView, HOME, OVERRULED, USER } from "./fixtures.mjs";
+import { ATLAS, fullView, HOME, OVERRULED, row, USER } from "./fixtures.mjs";
 
 const LINE = "loadout: section atlas-api is named by a project key; install projects, or moxi install projects";
 const plain = (over) => ({ scope: "user", kind: "skill", name: "tidy-notes", harness: "claude", state: "ok",
@@ -156,4 +156,12 @@ test("a row that holds partly never makes a run read refused, and Show names wha
   assert.equal(run({ exit: 3 }, partly(true), section).ended, "done, but the section atlas-api still can't be placed");
   const show = showView(job({}, { rows: [partly(true)] }), view);
   assert.deepEqual(show.problems.map((p) => [p.word, p.fix]), [["holds partly", OVERRULED]]);
+});
+
+test("Show reads a job's row with the facts of the view's row in the same state", () => {
+  const view = fullView();   // the item's first row there is `off`
+  view.rows.push(row({ name: "write-changelog", harness: "codex", state: "blocked", edited: true, form: "copy" }));
+  const failed = plain({ kind: "skill", name: "write-changelog", harness: "codex", state: "blocked", reason: "in the way" });
+  const [problem] = showView(job({ exit: 3 }, { rows: [failed] }), view).problems;
+  assert.equal(problem.word, "changed");
 });

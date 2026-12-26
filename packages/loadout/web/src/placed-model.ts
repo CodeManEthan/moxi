@@ -12,7 +12,7 @@
 import type { View, ViewRow, ViewSection } from "./feed.ts";
 import { needsYou } from "./feed.ts";
 import {
-  harnessCounts, isRulesRow, itemKey, itemsView, refusedNames, scopeOf,
+  harnessCounts, isRulesRow, itemKey, itemsView, refusedNames, restsOff, scopeOf,
 } from "./items-model.ts";
 import type { HarnessCount, ItemsView } from "./items-model.ts";
 import {
@@ -48,7 +48,8 @@ export interface CopyBack {
 
 /** One problem under Placed. */
 export interface Problem {
-  /** Unique on the page: `[section, kind, name, word]` as JSON. */
+  /** Unique on the page: `[section, kind, name, word]` as JSON, and `off` after them for
+   * what still stands of an item that is off. */
   key: string;
   /** The item the problem is about, `itemKey`'s form; a refused section's is its own. */
   item: string;
@@ -108,7 +109,8 @@ export function actArgv(act: ProblemAct): string[] {
   return ["install", `--replace=${act.id}`, ...scopeFlags(act.scope)];
 }
 
-type Kind = "item" | "removal" | "rules" | "global" | "ignore";
+/** `leftover`: what still stands of a listed item that is off for the harness. */
+type Kind = "item" | "leftover" | "removal" | "rules" | "global" | "ignore";
 
 function kindOf(row: ViewRow, listed: ReadonlySet<string>): Kind {
   if (row.kind === "global") return "global";
@@ -142,6 +144,7 @@ function sentenceOf(kind: Kind, word: string, row: ViewRow, sectionLabel: string
       return `${subject} was changed by hand`;
     case "in the way": return `Something else is where ${lower(subject)} goes`;
     case "out of date":
+      if (kind === "leftover") return `${subject} is off for ${harnesses} and still placed`;
       return kind === "removal" ? `${subject} is no longer listed and still placed` : `${subject} is out of date`;
     case "would be committed": return `git would commit ${lower(subject)} in ${sectionLabel}`;
     case "can't be read": return `${subject} can't be read from your folder`;
@@ -179,7 +182,7 @@ function fixOf(kind: Kind, word: string, rows: readonly ViewRow[], harnesses: re
   if (kind === "ignore") return { fix: row.reason, act: null };
   if (word === "not placed") return { fix: `Install places it ${forHarnesses(harnesses)}`, act: "install" };
   if (word === "out of date") {
-    if (kind !== "removal") return { fix: "Install places the new version", act: "install" };
+    if (kind !== "removal" && kind !== "leftover") return { fix: "Install places the new version", act: "install" };
     if (row.applies === null) return { fix: "loadout takes it out once every section can be placed", act: null };
     return { fix: "Install takes it out", act: "install" };
   }
@@ -276,13 +279,17 @@ function sectionProblem(section: ViewSection, view: View): Problem {
 export function problemsOf(view: View): Problem[] {
   const refused = refusedNames(view);
   const listed = new Set(view.items.map((item) => itemKey(item.scope, item.kind, item.name)));
+  const placeOf = (row: ViewRow): string => JSON.stringify([row.scope, row.kind, row.name, row.harness]);
+  const beside = new Map<string, ViewRow[]>();
+  for (const row of view.rows) beside.set(placeOf(row), [...(beside.get(placeOf(row)) ?? []), row]);
   const groups = new Map<string, { kind: Kind; word: string; rows: ViewRow[] }>();
   for (const row of view.rows) {
     if (!needsYou(row)) continue;
     if (row.scope !== null && refused.has(row.scope)) continue;
-    const kind = kindOf(row, listed);
+    const leftover = row.state === "stale" && restsOff(beside.get(placeOf(row)) ?? []);
+    const kind = leftover ? "leftover" : kindOf(row, listed);
     const word = kind === "ignore" ? "changed" : stateWord(row);
-    const key = JSON.stringify([row.scope, row.kind, row.name, word]);
+    const key = JSON.stringify([row.scope, row.kind, row.name, word, ...(leftover ? ["off"] : [])]);
     const found = groups.get(key);
     if (found) found.rows.push(row);
     else groups.set(key, { kind, word, rows: [row] });

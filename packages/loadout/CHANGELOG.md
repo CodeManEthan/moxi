@@ -10,6 +10,11 @@
 - The page and the doctor know that state. On the page such an item reads `holds partly`,
   with the reason; one you can mend stands under What needs you with what mends it, and
   one you can't is only marked. `moxi doctor` warns of one you can mend and says how.
+- Fixed: where an item has several entries in one harness, such as an allow and a deny, the
+  opened item on the page showed only the first one's state, so it could say `placed` of one
+  that was in the way, changed or out of date. It now shows the state that needs you, with
+  every reason, and the counts go by the same one. What still stands of an item that is off
+  for a harness is said to go with the next install, not to get a new version.
 - The page's shelf says `Not for Pi` (or another harness) of an item loadout has no place
   for there, and the Show lens dims it. Before, it looked as if the harness got it.
 - The block on the shell's home counts the items that need you, and says so: `2 items need

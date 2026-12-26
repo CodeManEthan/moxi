@@ -3,8 +3,9 @@ import test from "node:test";
 
 import { copyBackAct } from "../src/acts-model.ts";
 import { actArgv, actScope, COPY_BACK, copyBackOf, placedView, problemsOf, verdictLine } from "../src/placed-model.ts";
+import { summaryOf } from "../src/shelf-model.ts";
 import {
-  ATLAS, FOLDER, fullView, HOME, OVERRULED, partlyView, row, USER, withRow,
+  ATLAS, bothWays, FOLDER, fullView, HOME, OVERRULED, partlyView, row, ruleRows, USER, withRow,
 } from "./fixtures.mjs";
 
 const one = (view) => {
@@ -312,4 +313,46 @@ test("holds partly where you can't mend it: nothing needs you, and it is counted
   assert.equal(placedView(view).verdict, "Everything is placed and unchanged");
   const placed = placedView(missing(view, ["codex"]));
   assert.deepEqual([placed.verdict, placed.others], ["1 placement needs you", "The other 26 are placed as you chose"]);
+});
+
+test("two items, each with a rule in place beside one that needs you: two placements need you", () => {
+  const partly = { state: "partly", mendable: true, reason: OVERRULED };
+  const total = placedView(partlyView(false)).problems.length;
+  assert.equal(total, 0);
+  for (const rows of bothWays({ state: "ok" }, partly)) {
+    let view = fullView();
+    view.items.push({ ...view.items.find((i) => i.name === "git-reads"), name: "no-push", harnesses: ["opencode"] });
+    view.rows.push(row({ kind: "permissions", name: "no-push", harness: "opencode", form: "entry", ...partly }));
+    view = ruleRows(view, ...rows);
+    const placed = placedView(view);
+    assert.equal(placed.problems.length, 2);
+    assert.equal(placed.verdict, "2 placements need you");
+    assert.equal(placed.others, "The other 26 are placed as you chose");
+    assert.match(summaryOf(view, 2, 0), /2 placements need you/);
+  }
+});
+
+test("a rule in the way beside one in place counts as one placement that needs you", () => {
+  for (const rows of bothWays({ state: "ok" }, { state: "blocked", replaceable: true })) {
+    const placed = placedView(ruleRows(fullView(), ...rows));
+    assert.deepEqual([placed.verdict, placed.others], ["1 placement needs you", "The other 26 are placed as you chose"]);
+    assert.equal(placed.problems[0].act.id, "permissions:git-reads@opencode");
+  }
+});
+
+test("two rules that hold partly for two reasons are one problem that gives both", () => {
+  const partly = (reason) => ({ state: "partly", mendable: true, reason });
+  const problem = one(ruleRows(fullView(), partly("One"), partly("Two")));
+  assert.equal(problem.fix, "One. Two");
+});
+
+test("what still stands of an item that is off is said to go, apart from one that is out of date", () => {
+  let view = fullView();
+  view.rows.push(row({ name: "write-changelog", harness: "codex", state: "stale" }));
+  assert.deepEqual(lines(one(view)), ["The skill write-changelog is off for Codex and still placed", "out of date",
+                                      "Your items · Codex", "Install takes it out", "install"]);
+  view = withRow(view, { name: "write-changelog", harness: "claude" }, { state: "stale" });
+  const problems = problemsOf(view);
+  assert.deepEqual(problems.map((p) => p.fix).sort(), ["Install places the new version", "Install takes it out"]);
+  assert.equal(new Set(problems.map((p) => p.key)).size, 2);
 });
