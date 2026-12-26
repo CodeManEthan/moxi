@@ -20,8 +20,9 @@ A child given the variable whose claim does not check prints one line and exits 
 any step. Run by hand, with no variable, it holds no claim and each core call takes the
 lock itself.
 
-With the claim the parent hands over whether a person typed the install, and the child
-believes that answer only together with the claim (`moxi._install_person`). Every question
+With the claim the parent hands over whether a person typed the install. The child
+believes that answer only together with the claim, and only where it finds for itself that
+the process that started it is a typed install (`moxi._install_person`). Every question
 a step asks goes by `moxi._install_person.person()`; a child run by hand has nobody there,
 and neither has a teardown.
 
@@ -1572,7 +1573,9 @@ def _skills(step: Settle) -> bool:
     if not own and (not wanted or not skills_wanted(step)):
         return not misnamed
     # Asked only about moving a file of the person's aside, which `--replace` alone does.
-    person = step.replace and _install_person.person()
+    asks = step.replace and any(s.action == "refuse" and s.cause in place._OCCUPANTS
+                                for s in steps)
+    person = asks and _install_person.person()
     with held():
         done = place.apply(steps, replace=step.replace, accept_diff=step.accept_diff,
                            ask=_ask if person else None,

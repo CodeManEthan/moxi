@@ -68,9 +68,22 @@ whose Linux sandbox runs so. Where the walk can't go on (a process it can't read
 `LIMIT`, a loop) it names no harness. It is a fence, not a lock: a process that clears its
 environment and runs outside the harness's process tree is not caught.
 
-`walk` and `agent` read the harness table once per call (`moxi.harnesses.known`): the
-shipped rows joined with the `harnesses` setting's, or the shipped rows alone when the
-settings can't be read, never none.
+`under_typed_install(view, run)` is asked by a step an install starts: whether the process
+that started the run is a `moxi install` with nothing of Moxi's or an agent's above it. It
+takes that process (on Windows past the run's own venv redirector), and holds it for an
+install only when an interpreter runs the `moxi` script or `-m moxi` in it, the command is
+`install`, and the file it runs is the one the run itself runs, so that no program passes by
+calling itself so. Then it walks from that process as `walk` does from a run: its unit, its
+entry chain, and E1 to E4 and N2 for every process above. Its start mark and tool marks are
+read from the environment the system shows for it. On Linux and macOS that is the one it
+started with. On Windows it is the one it has now, in which every program that imports the
+core has set the start mark itself, so there its own start mark is left out: its launchers,
+which set none, and each process above are still read for it. A process that ended or can't
+be read makes the answer no.
+
+`walk`, `agent` and `under_typed_install` read the harness table once per call
+(`moxi.harnesses.known`): the shipped rows joined with the `harnesses` setting's, or the
+shipped rows alone when the settings can't be read, never none.
 
 The agent test answers as above for every process but one kind: a process inside a pytest
 run that a test kit has named, by its pid, in `MOXI_TEST_RUN_PID` (`TEST_RUN_PID_ENV`), so
@@ -246,6 +259,18 @@ def first_module(view=None, run: Run | None = None) -> str | None:
     return None
 
 
+def under_typed_install(view=None, run: Run | None = None) -> bool:
+    """Whether the process that started `run` (default: this process) is a `moxi install`
+    and the walk from that process finds nothing (module doc)."""
+    view = _view.default_view() if view is None else view
+    facts = _known()
+    run = Run.here(facts) if run is None else run
+    windows = bool(getattr(view, "windows", False))
+    install = _Walk(view, run, is_windows=windows, facts=facts).install_above()
+    return install is not None and _Walk(view, install, is_windows=windows,
+                                         facts=facts).go() is None
+
+
 def _known() -> Mapping:
     from moxi import harnesses
 
@@ -347,6 +372,34 @@ class _Walk:
             if above is None and (found := self.fd_top(top)) is not None:
                 return found
         return above
+
+    def install_above(self) -> Run | None:
+        """The run of `moxi install` that started this one, as `under_typed_install` walks
+        from it; None when the process above is anything else or can't be read."""
+        from moxi import _mark
+
+        try:
+            own = self.view.read(self.run.pid)
+        except (Gone, Unread):
+            return None
+        self.seen.add(own.pid)
+        above = self.up(own)
+        if self.windows and isinstance(above, Proc) and self.redirector(above, own):
+            above = self.up(above)
+        if not isinstance(above, Proc) or not above.argv or above.env is None:
+            return None
+        detail, _ = self.moxi_program(above.argv)
+        if detail not in ("moxi", "-m moxi") or not self.interpreter(above.argv[0]):
+            return None
+        kind, target, rest = self.program_run(above.argv)
+        images = self.view.image(own.pid), self.view.image(above.pid)
+        if (rest[:1] != ("install",) or None in images
+                or self.norm(images[0]) != self.norm(images[1])):
+            return None
+        marks = [*self.shipped_marks, *self.personal_marks]
+        return Run(above.pid, self.run.executable, target if kind == "script" else "",
+                   None if self.windows else self.mark(above), above.argv,
+                   _mark.present(above.env, marks, fold=self.windows))
 
     def own_env(self) -> Evidence | None:
         """E4's mark, then E2's tool marks, in the run's own start environment as noted at
@@ -552,7 +605,12 @@ class _Walk:
         """What an interpreter's command line runs: ("module", name) for `-m`,
         ("script", path) for a script, else (None, "") (`-c`, stdin, nothing). The Python
         launcher's own version options come first and are passed over."""
-        args = list(argv[1:])
+        kind, target, _ = self.program_run(argv)
+        return kind, target
+
+    def program_run(self, argv) -> tuple[str | None, str, tuple[str, ...]]:
+        """What `runs` says, and the words after it, which that program is given."""
+        args = tuple(argv[1:])
         at = 0
         if self.windows and self.base(argv[0]) in _PY_LAUNCHERS:
             while at < len(args) and _PY_VERSION.fullmatch(args[at]):
@@ -569,9 +627,12 @@ class _Walk:
                 for index, flag in enumerate(part[1:], start=1):
                     rest = part[index + 1:]
                     if flag == "m":
-                        return "module", rest or (args[at + 1] if at + 1 < len(args) else "")
+                        if rest:
+                            return "module", rest, args[at + 1:]
+                        return ("module", args[at + 1] if at + 1 < len(args) else "",
+                                args[at + 2:])
                     if flag == "c":
-                        return None, ""
+                        return None, "", ()
                     if flag in _VALUED:
                         if not rest:
                             at += 1
@@ -580,8 +641,8 @@ class _Walk:
                 continue
             break
         if at >= len(args) or args[at] == "-":
-            return None, ""
-        return "script", args[at]
+            return None, "", ()
+        return "script", args[at], args[at + 1:]
 
     def harness(self, argv) -> str | None:
         """The harness a program is, or is a helper of: its name is one of the harness's

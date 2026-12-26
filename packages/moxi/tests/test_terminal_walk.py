@@ -12,6 +12,7 @@ import subprocess
 import sys
 import textwrap
 
+import psutil
 import pytest
 
 import moxi.config
@@ -41,7 +42,7 @@ PROGRAMS = [(program, name) for name, row in harnesses.built_in().items()
 class Table:
     """A process view over a table: `read` answers each listed pid, raises `Gone` for an
     unlisted one and what `errors` names for a listed one; `parent` re-reads a pid's
-    parent, from `reparented` first."""
+    parent, from `reparented` first; `image` is the file a listed pid runs."""
 
     def __init__(self, procs, *, is_windows=False, loose=False, errors=None, reparented=None):
         self.procs = {p.pid: p for p in procs}
@@ -65,6 +66,9 @@ class Table:
             return self.reparented[pid]
         found = self.procs.get(pid)
         return None if found is None else found.parent
+
+    def image(self, pid):
+        return self.procs[pid].image
 
     def slots_loose(self):
         self.asked_slots += 1
@@ -1490,3 +1494,130 @@ def test_the_page_s_mark_counts_only_from_ui_s_shell_with_no_agent(env, procs, p
 
     view = Table(chain(*procs))
     assert _turn_on.page_person(env, view, run(started_by="moxi-ui-shell")) is passes
+
+
+# -- a step an install starts ----------------------------------------------------------------
+
+PYTHON = "/usr/lib/python3.12/bin/python3.12"
+STEP = p([f"{VENV}/python", "-P", "-m", "moxi._settle", "demo"], image=PYTHON,
+         env={_mark.STARTED_BY_ENV: "moxi"})
+TYPED = p([f"{VENV}/python", f"{VENV}/moxi", "install", "demo"], image=PYTHON)
+
+
+def typed(*procs, view_kw=None, **run_kw):
+    given = {"argv0": f"{VENV}/_settle.py", "started_by": "moxi", **run_kw}
+    return _walk.under_typed_install(Table(chain(*procs), **(view_kw or {})), run(**given))
+
+
+@pytest.mark.parametrize("argv", [
+    [f"{VENV}/python", f"{VENV}/moxi", "install", "demo", "--replace"],
+    [f"{VENV}/python", "-P", "-m", "moxi", "install", "demo"],
+    ["python3.12", "-mmoxi", "install", "demo"],
+    [FRAMEWORK, "-m", "moxi", "install", "demo"]])
+def test_a_step_of_a_typed_install_has_its_person(argv):
+    assert typed(STEP, p(argv, image=PYTHON), *PERSON) is True
+
+
+@pytest.mark.parametrize("above", [
+    SHELL, p(["moxi", "install", "demo"], image="/usr/bin/bash"),
+    p(["moxi", "-c", "x"], image=PYTHON),
+    p([f"{VENV}/python", "-m", "moxi", "install", "demo"], image="/usr/bin/bash"),
+    p([f"{VENV}/python", "-m", "moxi", "install", "demo"], image=None),
+    p([f"{VENV}/python", "-c", "x", "-m", "moxi", "install"], image=PYTHON),
+    p([f"{VENV}/python", f"{VENV}/moxi", "launcher", "install"], image=PYTHON),
+    p([f"{VENV}/python", f"{VENV}/moxi"], image=PYTHON),
+    p([f"{VENV}/python", "-m", "moxi._settle", "install"], image=PYTHON),
+    p([f"{VENV}/python", "-m", "moxi_launcher", "install"], image=PYTHON),
+    p([f"{VENV}/python", f"{VENV}/moxi-launcher-run", "install"], image=PYTHON),
+    p([f"{VENV}/python", f"{VENV}/moxi", "install", "demo"], image=PYTHON, shielded=True),
+    p(None, image=PYTHON)])
+def test_a_step_that_no_install_started_has_nobody(above):
+    assert typed(STEP, above, *PERSON) is False
+    assert typed(STEP, above, TYPED, *PERSON) is False
+
+
+@pytest.mark.parametrize("procs", [
+    (p(TYPED["argv"], image=PYTHON, env={_mark.STARTED_BY_ENV: ""}), *PERSON),
+    (p(TYPED["argv"], image=PYTHON, env={"CLAUDECODE": "1"}), *PERSON),
+    (p(TYPED["argv"], image=PYTHON, unit="moxi-launcher-run.service"), *PERSON),
+    (TYPED, p(["-bash"], env={_mark.STARTED_BY_ENV: "moxi-launcher"}), TERMINAL, INIT),
+    (TYPED, SHELL, p(["claude"]), *PERSON),
+    (TYPED, SHELL, p([f"{VENV}/python", f"{VENV}/moxi", "run", "x"]), *PERSON),
+    (TYPED, TYPED, *PERSON),
+    (TYPED, SHELL, p(["-bash"], unit="moxi-slots-server.service"), INIT)],
+    ids=["the mark", "a tool mark", "a unit", "a marked shell", "an agent", "a program",
+         "another install", "a unit above"])
+def test_a_step_of_an_install_nobody_typed_has_nobody(procs):
+    assert typed(STEP, *procs) is False
+
+
+def test_a_step_whose_install_ended_or_cannot_be_read_has_nobody():
+    assert typed(STEP) is False
+    assert typed(STEP, TYPED, *PERSON, view_kw={"errors": {RUN: Gone(RUN)}}) is False
+    for at in (1, 2):
+        for error in (Gone(RUN + at), Unread(RUN + at, "refused")):
+            assert typed(STEP, TYPED, *PERSON, view_kw={
+                "errors": {RUN + at: error}, "reparented": {RUN + at - 1: 1}}) is False
+    # A process that took the pid of the install that ended started after the step.
+    late = [Proc(**{**vars(proc), "started": 2000.0}) if proc.pid == RUN + 1 else proc
+            for proc in chain(STEP, TYPED, *PERSON)]
+    assert _walk.under_typed_install(Table(late), run()) is False
+
+
+def test_a_tmux_nothing_places_leaves_a_step_with_nobody():
+    chained = (STEP, TYPED, SHELL, p(["tmux", "new"]), INIT)
+    assert typed(*chained) is True
+    assert typed(*chained, view_kw={"loose": True}) is False
+
+
+MARKED = {"Moxi_Started_By": "moxi.exe"}
+WIN_STEP = (p([WIN_EXE, "-P", "-m", "moxi._settle", "demo"], image=WIN_BASE, env=MARKED),
+            p([WIN_EXE, "-P", "-m", "moxi._settle", "demo"], image=WIN_EXE, env=MARKED))
+WIN_SHELL = p([r"C:\Windows\System32\cmd.exe"], image=r"C:\Windows\System32\cmd.exe")
+
+
+def win_typed(*procs):
+    return typed(*procs, view_kw={"is_windows": True}, executable=WIN_EXE, argv0="x.py")
+
+
+def win_install(*, env=None, redirector_env=None, launcher_env=None):
+    """An install typed as `moxi install demo`: its Python, that one's venv redirector and
+    the script launcher, each with the environment the view shows."""
+    argv = [WIN_EXE, WIN_MOXI, "install", "demo"]
+    return (p(argv, image=WIN_BASE, env=MARKED if env is None else env),
+            p(argv, image=WIN_EXE, env=redirector_env),
+            p(["moxi", "install", "demo"], image=WIN_MOXI, env=launcher_env))
+
+
+def test_on_windows_an_install_s_own_mark_is_not_read():
+    """The view shows its environment as it is now, and importing the core marks it."""
+    assert win_typed(*WIN_STEP, *win_install(), WIN_SHELL) is True
+
+
+def test_on_windows_py_and_a_plain_python_type_an_install_too():
+    words = ["-m", "moxi", "install", "demo"]
+    venv = (p([WIN_EXE, *words], image=WIN_BASE, env=MARKED), p([WIN_EXE, *words], image=WIN_EXE))
+    assert win_typed(*WIN_STEP, *venv, WIN_SHELL) is True
+    py = p(["py", "-3.12", *words], image=r"C:\Windows\py.exe")
+    assert win_typed(*WIN_STEP, p([WIN_BASE, *words], image=WIN_BASE, env=MARKED), py,
+                     WIN_SHELL) is True
+
+
+@pytest.mark.parametrize("procs", [
+    (*win_install(redirector_env=MARKED), WIN_SHELL),
+    (*win_install(launcher_env=MARKED), WIN_SHELL),
+    (*win_install(env={**MARKED, "ClaudeCode": "1"}), WIN_SHELL),
+    (*win_install(), p(["powershell.exe"], image=r"C:\p\powershell.exe", env=MARKED)),
+    (*win_install(), p([r"C:\x\claude.exe"], image=r"C:\x\claude.exe"), WIN_SHELL),
+    (p(["powershell.exe"], image=r"C:\p\powershell.exe"), WIN_SHELL),
+    (p([WIN_EXE, "-m", "moxi", "install"], image=r"C:\p\powershell.exe"), WIN_SHELL)],
+    ids=["marked redirector", "marked launcher", "a tool mark", "a marked shell", "an agent",
+         "a shell", "a shell with an install's command line"])
+def test_on_windows_nobody_typed_these(procs):
+    assert win_typed(*WIN_STEP, *procs) is False
+
+
+def test_the_system_names_the_file_a_process_runs():
+    view = _view.default_view()
+    assert os.path.samefile(view.image(os.getpid()), psutil.Process().exe())
+    assert view.image(2 ** 22 + 7) is None

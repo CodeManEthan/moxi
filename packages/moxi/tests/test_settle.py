@@ -1105,20 +1105,25 @@ def test_a_teardown_is_told_that_nobody_is_there(monkeypatch):
     assert [env[_install_person.INSTALL_PERSON_ENV] for env in envs] == ["0"]
 
 
-@pytest.mark.parametrize("claimed, value, stdin, stdout, agent, expected", [
-    (True, "1", True, True, None, True),
-    (False, "1", True, True, None, False),
-    (True, "0", True, True, None, False),
-    (True, None, True, True, None, False),
-    (True, "yes", True, True, None, False),
-    (True, "1", False, True, None, False),
-    (True, "1", True, False, None, False),
-    (True, "1", True, True, "claude", False)])
+@pytest.mark.parametrize("claimed, value, stdin, stdout, agent, typed, expected", [
+    (True, "1", True, True, None, True, True),
+    (True, "1", True, True, None, False, False),
+    (False, "1", True, True, None, None, False),
+    (True, "0", True, True, None, None, False),
+    (True, None, True, True, None, None, False),
+    (True, "yes", True, True, None, None, False),
+    (True, "1", False, True, None, None, False),
+    (True, "1", True, False, None, None, False),
+    (True, "1", True, True, "claude", None, False)])
 def test_a_child_has_a_person_only_by_the_claim_the_answer_and_its_own_look(
-        monkeypatch, claimed, value, stdin, stdout, agent, expected):
-    from moxi.terminal import _record
+        monkeypatch, claimed, value, stdin, stdout, agent, typed, expected):
+    """`typed` None: the walk to the install above is not made. Else it is made once."""
+    from moxi.terminal import _record, _walk
 
+    walks = []
     monkeypatch.setattr(_install_person, "_told", None)
+    monkeypatch.setattr(_install_person, "_typed", None)
+    monkeypatch.setattr(_walk, "under_typed_install", lambda: walks.append(1) or typed)
     monkeypatch.setattr("moxi.terminal.person", lambda: pytest.fail("the walk was asked"))
     monkeypatch.setattr("moxi.terminal.agent", lambda: agent)
     monkeypatch.setattr(_record, "_stream_terminal",
@@ -1128,7 +1133,9 @@ def test_a_child_has_a_person_only_by_the_claim_the_answer_and_its_own_look(
         monkeypatch.setenv(_install_person.INSTALL_PERSON_ENV, value)
     _install_person.take(claimed=claimed)
     assert _install_person.INSTALL_PERSON_ENV not in os.environ
-    assert _install_person.person() is expected
+    assert walks == []
+    assert _install_person.person() is expected and _install_person.person() is expected
+    assert len(walks) == (0 if typed is None else 1)
 
 
 @pytest.mark.parametrize("there", [True, False])

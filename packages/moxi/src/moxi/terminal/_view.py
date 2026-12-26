@@ -5,7 +5,8 @@ ended, or the system hides it) or `Unread` (the system lets this account read it
 read failed anyway). `parent(pid)` re-reads one parent pid, which the walk asks when a
 parent was gone, to tell a parent that ended (its child has a new parent now) from one
 the system hides (the child's parent is unchanged). `slots_loose()` says whether slots'
-tmux server can run outside a unit here.
+tmux server can run outside a unit here. `image(pid)` is the file a process runs, as the
+system names it whatever the process's own command line says, or None.
 
 - **Linux** reads `/proc/<pid>`: `stat` for the parent and start time, `cmdline`,
   `environ` and `cgroup`. A process whose `/proc/<pid>` another uid owns is shielded: it
@@ -21,7 +22,7 @@ tmux server can run outside a unit here.
   command line, environment and image through psutil. A process psutil is refused is
   shielded.
 
-A test hands the walk its own view, with the same three methods and `windows`.
+A test hands the walk its own view, with the same methods and `windows`.
 """
 
 from __future__ import annotations
@@ -94,6 +95,15 @@ class _View:
 
         return proc.parent(pid)
 
+    def image(self, pid: int) -> str | None:
+        """The path of the file process `pid` runs, None when it can't be read."""
+        import psutil
+
+        try:
+            return psutil.Process(pid).exe() or None
+        except (psutil.Error, OSError):
+            return None
+
     def slots_loose(self) -> bool:
         """Whether slots is installed and its server doesn't run as a unit here: no
         service manager, or no unit written (an editable install, whose server is started
@@ -124,6 +134,12 @@ class LinuxView(_View):
         try:
             return self._stat(pid)[0]
         except (Gone, Unread):
+            return None
+
+    def image(self, pid: int) -> str | None:
+        try:
+            return os.readlink(os.path.join(self.root, str(pid), "exe"))
+        except OSError:
             return None
 
     def read(self, pid: int) -> Proc:

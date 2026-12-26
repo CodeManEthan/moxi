@@ -19,6 +19,7 @@ import json
 import os
 import re
 import select
+import shlex
 import shutil
 import signal
 import subprocess
@@ -153,10 +154,15 @@ def demo_python(tmp_path_factory) -> Path:
     shutil.copytree(Path(psutil.__file__).parent, site / "psutil")
     shutil.copy(HERE / "fake_backend.py", site)
     (site / "sitecustomize.py").write_text(STAND_IN, encoding="utf-8")
-    script = Path(paths["scripts"]) / "moxi-demo-snapshot"
-    script.write_text("#!/bin/sh\n", encoding="utf-8")
-    script.chmod(0o755)
-    return Path(paths["scripts"]) / "python"
+    python = Path(paths["scripts"]) / "python"
+    for name, text in (
+            ("moxi-demo-snapshot", "#!/bin/sh\n"),
+            ("moxi", f"#!{python}\nimport sys\nfrom moxi.cli import main\n"
+                     "sys.exit(main())\n")):
+        script = python.with_name(name)
+        script.write_text(text, encoding="utf-8")
+        script.chmod(0o755)
+    return python
 
 
 class Desk:
@@ -230,6 +236,31 @@ class Desk:
         assert ended.exists(), f"never ended; it showed:\n{shown}"
         return types.SimpleNamespace(shown=shown, code=int(ended.read_text()),
                                      typed=len(answers) - len(left))
+
+    def by_hand(self, *options: str, name: str = "sh", locked: bool = False,
+                posed: bool = False, **how) -> types.SimpleNamespace:
+        """The settle step a shell line starts, with the answer and the install's lock
+        file handed on as an install does it. The shell calls itself `name`; with `locked`
+        it also holds the lock, as `flock 9` leaves it; `posed`, its whole command line is
+        that of an install."""
+        lock = next(self.tmp.glob("moxi/**/install.lock"))
+        python = shlex.quote(str(self.python))
+        hold = f"{python} -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'\n" * locked
+        script = (f"exec 9<>{shlex.quote(str(lock))}\n{hold}"
+                  f"{INSTALL_PERSON_ENV}=1 {files.LOCK_FD_ENV}=9 "
+                  f"{python} -P -m moxi._settle demo {shlex.join(options)}\nexit $?\n")
+        argv = [name, "-c", script]
+        if posed:
+            (self.home / "moxi").write_text(script, encoding="utf-8")
+            argv = [str(self.python), "-m", "moxi", "install", "demo"]
+        return self.shell(argv, **how)
+
+    def shell(self, argv: list[str], **how) -> types.SimpleNamespace:
+        """Run `/bin/sh` with the whole command line `argv`, its first word included. `-S`
+        keeps the stand-in, whose import of the core sets the start mark, out of it."""
+        return self.run("-S", "-c", "import json, os, sys\n"
+                                    "os.execv('/bin/sh', json.loads(sys.argv[1]))",
+                        json.dumps(argv), **how)
 
     def install(self, *options: str, **how) -> types.SimpleNamespace:
         return self.run("-m", "moxi", "install", "demo", *options, **how)
@@ -371,3 +402,53 @@ def test_the_claim_with_an_answer_is_still_nobody_under_an_agent(desk):
                     **{INSTALL_PERSON_ENV: "1"})
     assert done.code == 0, done.shown
     assert "Change them?" not in done.shown and "answer None\n" in done.shown
+
+
+#: What may stand around the shell a settle step is started from by hand.
+AROUND = {
+    "nothing of Moxi's": {},
+    "the lock held": {"locked": True},
+    "the start mark": {STARTED_BY_ENV: "moxi-launcher"},
+    "under moxi": {"above": "moxi"},
+    "under moxi, marked, the lock held": {"above": "moxi", "locked": True,
+                                          STARTED_BY_ENV: "moxi-launcher"},
+    "a shell called moxi": {"name": "moxi"},
+    "a shell with an install's command line": {"posed": True},
+}
+
+
+@pytest.mark.parametrize("around", AROUND.values(), ids=AROUND)
+def test_a_shell_line_never_makes_a_person(desk, around):
+    """The answer and a claim that checks, which any shell line can hand on, ask nobody:
+    no install started the step."""
+    assert desk.install("--units-only", terminal=False).code == 0
+    done = desk.by_hand(answers=("y",), **around)
+    assert done.code == 0 and done.typed == 0, done.shown
+    assert "Change them?" not in done.shown and "answer None\n" in done.shown, done.shown
+
+
+@pytest.mark.parametrize("around", AROUND.values(), ids=AROUND)
+def test_a_shell_line_never_leaves_a_person_s_yes_on_a_timer(desk, around):
+    timer_on(desk)
+    before, _ = timer(desk)
+    done = desk.by_hand("--units-only", answers=("y",), DEMO_EVERY="10m", **around)
+    assert done.typed == 0 and "[Y/n]" not in done.shown, done.shown
+    after, record = timer(desk)
+    assert after == before and record.get("person") is not True, record
+
+
+def test_a_shell_line_never_moves_a_file_of_the_persons(desk):
+    assert desk.install("--units-only", terminal=False).code == 0
+    desk.mine.mkdir(parents=True)
+    (desk.mine / "SKILL.md").write_text("# mine\n", encoding="utf-8")
+    done = desk.by_hand("--skills", "--replace", answers=("y", "y"))
+    assert done.typed == 0 and "[y/N]" not in done.shown, done.shown
+    assert (desk.mine / "SKILL.md").read_text(encoding="utf-8") == "# mine\n"
+
+
+@pytest.mark.parametrize("command", ["moxi", "python -P -m moxi"])
+def test_a_script_of_the_persons_in_their_terminal_is_asked(desk, command):
+    """The install itself is judged by who is there, not by whether a shell ran it."""
+    done = desk.shell(["sh", "-c", f"echo mine\n{command} install demo\nexit $?\n"],
+                      answers=("y",))
+    assert done.code == 0 and f"{QUESTION}y\nanswer True\n" in done.shown, done.shown
