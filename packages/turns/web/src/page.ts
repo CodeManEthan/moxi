@@ -31,10 +31,13 @@
 // installed, and not on the phone, it reads launcher's `/api/running` the same way, then
 // its topic `running`, and a launch paired one to one with a row by session id names it
 // (`launch-model.ts`); a read that fails names none, and nothing is said of it. Not on the
-// phone, it reads `/api/interactions` the same way, then its topic `interactions`: a
-// waiting row's State cell gives its oldest open request's time and its News cell leads
-// with the request (`asks: git push`); a read that fails shows the count's `waiting`
-// alone. It redraws once a minute, for the day words across midnight.
+// phone, it reads `/api/interactions` the same way, then its topic `interactions`, and
+// `/api/asks` while some session's `asks` lists an id: when a list names an id it holds no
+// record of, and when its tab is shown again (`AskRecords` in `ask-words.ts`). A waiting
+// row's State cell gives its oldest open request's time and its News cell leads with the
+// request (`asks: git push`), once every request it lists is read; until then, or after a
+// read that fails, it shows `waiting` alone. It redraws once a minute, for the day words
+// across midnight.
 
 import { css, html, LitElement, noChange, nothing } from "lit";
 import type { TemplateResult } from "lit";
@@ -45,7 +48,7 @@ import {
   api, gateway, installed, kitStyles, navigate, setAddress, subscribe, times, WaitClock,
 } from "/m/ui/client.js";
 
-import { asksBySession, Records } from "./ask-words.ts";
+import { AskRecords, Records, waitsBySession } from "./ask-words.ts";
 import type { Interaction } from "./ask-words.ts";
 import { Feed, parseList } from "./feed.ts";
 import type { Session, SessionList } from "./feed.ts";
@@ -176,6 +179,7 @@ export class TurnsPage extends LitElement {
   #runningAgain = false;
   /** The open requests, read off the phone only. */
   #records: Records | null = null;
+  #asks: AskRecords | null = null;
   #stopRecords: (() => void) | null = null;
   /** The address: the route as given, then each row opened or closed here. */
   #address: Address = { key: null, unknown: false };
@@ -190,13 +194,16 @@ export class TurnsPage extends LitElement {
     void this.#feed?.refresh();
     void this.#readRunning();
     void this.#records?.refresh();
+    void this.#asks?.refresh();
   };
 
   connectedCallback(): void {
     super.connectedCallback();
     this.#waited.start(() => this.requestUpdate());
-    const feed = new Feed<SessionList>(() => api("turns", "api/sessions"), parseList,
-                                       () => this.requestUpdate());
+    const feed = new Feed<SessionList>(() => api("turns", "api/sessions"), parseList, () => {
+      if (feed.value !== null) this.#asks?.sessions(feed.value.sessions, feed.now());
+      this.requestUpdate();
+    });
     this.#feed = feed;
     void feed.refresh().then(() => {
       if (this.#feed === feed) this.#stop = subscribe("turns", "sessions", (data) => feed.topic(data));
@@ -214,6 +221,7 @@ export class TurnsPage extends LitElement {
     if (!gateway()) {
       const records = new Records(() => api("turns", "api/interactions"), () => this.requestUpdate());
       this.#records = records;
+      this.#asks = new AskRecords(() => api("turns", "api/asks"), () => this.requestUpdate());
       void records.refresh().then(() => {
         if (this.#records === records) {
           this.#stopRecords = subscribe("turns", "interactions", (data) => records.topic(data));
@@ -235,6 +243,8 @@ export class TurnsPage extends LitElement {
     this.#running = null;
     this.#records?.close();
     this.#records = null;
+    this.#asks?.close();
+    this.#asks = null;
     this.#stopRecords?.();
     this.#stopRecords = null;
     document.removeEventListener("visibilitychange", this.#shown);
@@ -345,7 +355,9 @@ export class TurnsPage extends LitElement {
     const home = list?.home ?? null;
     const sessions = list?.sessions ?? [];
     const launches = launchesOf(this.#readsLauncher() ? this.#running : null, sessions);
-    const asks = asksBySession(this.#records?.records ?? [], sessions);
+    const waits = waitsBySession(sessions, { interactions: this.#records?.records ?? null,
+                                             asks: this.#asks?.records ?? null });
+    const asks = new Map([...waits].map(([key, held]) => [key, held.records]));
     return html`<div class="moxi-page" data-state=${frame.state}>
       ${this.#header(frame)}
       ${reading !== null ? html`<p class="reading" data-line="reading" role="status">${reading}</p>` : nothing}

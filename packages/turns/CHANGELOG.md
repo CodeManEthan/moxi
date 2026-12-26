@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A Claude Code session that waits on a permission prompt or a question now shows on Home
+  and Live sessions as an ACP session does: Home counts it and names what it asks, its
+  Home fact says it waits on you, and its Live sessions row is in the waiting group with
+  the ask's time and words. Whether a session waits comes from its `asks`, and what it
+  asks from `/api/asks`, read when a list names an id the page holds no record of; until
+  that read is in, the session waits with no words, so a second ask never shows the
+  first one's. Where `asks` is null, as on a turns from before the field, the pages read
+  `/api/interactions` and the facts' count as before. The phone reads neither.
+
 - The Claude Code runner, 0.3.22, keeps only the real request when a permission wait
   gains one and formats its input after the guards and other hooks have decided.
   The desk keeps watch changes that arrived during an asks read, and a dropped

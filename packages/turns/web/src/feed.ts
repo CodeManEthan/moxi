@@ -85,6 +85,10 @@ export interface Session {
   unread_since: number | null;
   /** The name the person typed for the session in the harness; null when there is none. */
   typed_name: string | null;
+  /** The ids of the requests the session holds open, Claude Code's too; null for a
+   * session without the `interactions` capability and on the phone, and absent from a
+   * turns that sends no such field. An empty list says nothing is asked. */
+  asks?: string[] | null;
 }
 
 /** Whether Claude Code sessions started by hand run with turns: `start` (they do), `setup`
