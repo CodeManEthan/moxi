@@ -19,6 +19,8 @@
   Code. The guards judge every call as before, and the runner still loads on a Claude
   Code without the event, where nothing opens.
 
+- Start preview requests omit launch settings from their repr, keeping inline
+  instructions out of it.
 - The start count skips invalid Windows instruction paths. Claude Code's count strips
   comments in a single pass, handles inline backticks, and recognizes the same user
   instruction directory when the home and project paths differ in case.

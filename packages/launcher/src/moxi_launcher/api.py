@@ -5,6 +5,7 @@
     preview(request) -> Composition     # resolve and compose; starts nothing
     prepare(request, composition) -> str        # the command its target would run
     child_env(request, composition) -> dict     # the environment its harness would get
+    start_count(request, composition) -> Asked  # what it would cost at its start
     settable_rows(harness) -> tuple[str, ...]   # every row a request may type or leave out
     open_hold(request_id, name)         # a keep-warm hold on a launch (`keepwarm`)
     release_hold(request_id, name)
@@ -344,6 +345,7 @@ from . import scratch
 from . import seat_names
 from . import signin as signin_mod
 from . import slots
+from . import start_count as start_count_mod
 from . import store
 from . import targets
 from . import usage_client
@@ -1123,8 +1125,10 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
     that pass the harness's start total or take more than half of it, or the line that
     turns is too old to keep them whole. Its `start_plan` is then turns' start plan for
     the session, the instructions taken off first as kept text and the texts its
-    `start_text_off` names left out, and `start_kept` the length asked."""
-    from . import children, start_text
+    `start_text_off` names left out. Its `launch_start` is what the launcher's start
+    preview reads of it (`start_preview.LaunchStart`). It counts nothing: `start_count`
+    does."""
+    from . import children, start_preview, start_text
 
     bad_id = (_request_id_refusal(getattr(request, "request_id", None))
               or _stamps_refusal(request))
@@ -1149,11 +1153,21 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
     start, lines = children.seat_start(composition.harness, kids, env=env,
                                        off=start_text.names(composition.values))
     seat = tuple(f"start context: {line}" for line in lines)
-    kept = len(children.parent_instructions(kid.settings for kid in kids))
+    begun = start_preview.launch_start(composition, resolved,
+                                       is_fork=bool(_fork_of(request)))
     return dataclasses.replace(
-        composition, start_plan=start,
-        start_kept={children.START_ENTRY: kept} if start is not None else {},
+        composition, start_plan=start, launch_start=begun,
         warnings=_warnings(resolved, composition) + seat)
+
+
+def start_count(request, composition: Composition, *,
+                env: Mapping[str, str] | None = None) -> start_count_mod.Asked:
+    """What `request`'s launch (`preview`'s `composition`) would cost at its start, asked
+    of every installed package's start preview through turns (`start_count.Asked`): its
+    parts, the start texts it goes without, whether start text reaches it, or why there is
+    no count. Count it with `Asked.cost`. Starts, writes, claims and logs nothing; never
+    raises."""
+    return start_count_mod.ask(request, composition, env=env)
 
 
 def prepare(request, composition: Composition,
@@ -3046,6 +3060,7 @@ __all__ = [
     "settable_rows",
     "slots_here",
     "stage_jobs",
+    "start_count",
     "start_skipped",
     "stuck",
     "turn_result_path",

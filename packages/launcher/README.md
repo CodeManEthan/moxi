@@ -859,12 +859,47 @@ default, there is no line.
 
 `moxi launcher preview` takes the same words as `run` and prints the command, the
 resolved comms identity (when the launch binds one) and the environment variables the
-launch would set, starting nothing. For a launch whose children set
-`parent_instructions`, it also prints the session's start context as turns would share
-it: the total for the harness, then each start entry's room, the launcher's kept
-instructions first (`start_plan` in `--json`). For a launch that sets `start_text_off`
-(Start texts left out, below) it prints a `start text off:` line, unless every text the
-launch names stays.
+launch would set, starting nothing. For a launch that sets `start_text_off` (Start texts
+left out, below) it prints a `start text off:` line, unless every text the launch names
+stays.
+
+It then prints what the agent would read at its start, counted by turns before the
+launch: turns asks each installed package what it would give (its start preview, the
+launcher's own among them), shares the start text's room as a real start does and adds
+it up. It is an estimate, at 4 characters a token:
+
+```text
+at its start, about 470 tokens on claude (estimate; start text 380 of 2,380):
+  comms         about 270  how it uses its mail
+  memory        about 70   past sessions and how to search them; grows to about 300
+  launcher      about 60   its name and instructions
+  launcher      about 45   its helpers' instructions; the helpers it can start
+  comms' tools  about 30   its six message tools, once comms runs; about 1,160 more on first use
+off for every agent: remote, rounds, turns
+your own instruction files: none
+not counted: Claude Code's own prompt and tools, other tools' servers
+```
+
+Each row is one package's text, tools or skill, largest first, then those not known (with
+why), then those that are off (with what the agent misses); a launch named in comms with
+a helper that sets `parent_instructions` gives the block above. A row says when it was cut to
+fit the start text's room, when it grows, and what comes only on first use. What isn't
+known is never 0: the total then reads `at least`. A launch no start text reaches (one
+that runs the tool by itself) counts no start-list text, and says so. Your own
+instruction files, such as `CLAUDE.md` and `AGENTS.md`, stand apart from the total. Not
+counted are the tool's own system prompt and tools, and other tools' servers. Without
+turns, or with one too old to count, the block is one line, `at its start: not counted;
+...`; nothing in the count stops the preview. `--json` gives the count as `start_cost`
+(`used_tokens` and `room_tokens` beside turns' own figures) and why there is none as
+`start_cost_problem`, never a text. The count starts nothing, writes nothing, claims no
+launch and picks no handoff; `run`, the page's preview and a relaunch never count.
+
+The launcher's own share is the seat text its launch carries (Claude Code's and Pi's
+system prompt file, the instructions file over ACP, under turns' OpenCode host and behind
+comms' terminal wrapper), a Codex session's block and instructions under turns' host, an
+ACP session's launch lines, the handoff lines, its helpers' `parent_instructions` and
+lines, and the `moxi-handoff` skill where it is placed for the tool. Before the launch the
+session id isn't known, so a text that holds it counts one of a UUID's length.
 
 ### On a memory snapshot
 
@@ -1350,6 +1385,9 @@ launch runs the tool by itself, so that no start text reaches it:
     start text off: memory, notes
     start text off: nothing to take away here
 
+Its start count (A launch, above) shows each text the list names as `off`, with what the
+agent misses, and leaves it out of the total.
+
 What can't be left out never stops a launch; the launch and its preview warn instead: of a
 turns too old to know the list (every start text stays), of a comms too old to leave its
 own text out, when `comms` is named, and of a name that is neither on the start list nor
@@ -1605,6 +1643,8 @@ on together pass its harness's start total (`start.limit_chars` included) or tak
 than half of it; each warning names the characters over, or the room left. With a turns
 too old to keep text whole, the instructions go to the start context as plain text, as
 any other entry's, and `presets check` and `preview` say so in place of those figures.
+`preview`'s start count shows them on the launcher's row, kept whole (`start_plan` in
+`--json` holds turns' plan for them).
 
 `parent_reminder` is text added to each prompt you type in the parent session while the
 child is on, whatever the child's trigger and whether or not the prompt fires it. With
@@ -5587,7 +5627,7 @@ line saying it couldn't be read.
 | Command | Does |
 |---|---|
 | `moxi launcher run [--seat N \| --project-preset N] [flags] [--leave-out ROW ...] [-- extra]` | launch a session |
-| `moxi launcher preview ... [--json]` | print the command, resolved comms identity and environment a launch would use |
+| `moxi launcher preview ... [--json]` | print the command, resolved comms identity and environment a launch would use, and an estimate of what its agent reads at its start |
 | `--leave-out ROW`, on `run` and `preview`, repeatable | leave a catalog row out of this launch, whatever `[defaults]` or the preset sets |
 | `--child NAME`, on `run` and `preview`, repeatable | turn the child preset NAME on for this launch, with its saved settings; `--leave-out child.NAME` takes one out |
 | `moxi launcher log [--limit N] [--before TIME] [--json]` | the launch log, newest first; each line ends with how the launch's process ended once it has, in `end` under `--json` |
@@ -5658,7 +5698,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 
 | Module | With it | Without it |
 |---|---|---|
-| turns | the first turn delivered once the session is ready; Codex session ids learned; a Codex seat's instructions in its start context; the handoff lines at a seat's start, resume or clear; the line a handoff holds about its session, read at a turn's end; a line for each child that starts only when asked; every act on a launched session; what each running session waits on, in its tool box and on the phone's Sessions row | the brief is the opening prompt; no readiness, no pointer, no line kept about a session; a Codex seat gets only its `AGENTS.md`; Codex session ids unknown; no relaunch, exit-session, recycle or keep-warm; no session reads as waiting |
+| turns | the first turn delivered once the session is ready; Codex session ids learned; a Codex seat's instructions in its start context; the handoff lines at a seat's start, resume or clear; the line a handoff holds about its session, read at a turn's end; a line for each child that starts only when asked; every act on a launched session; what each running session waits on, in its tool box and on the phone's Sessions row; with interface 17, `preview`'s estimate of what a launch's agent reads at its start, at 4 characters a token, the tool's own prompt and tools and other tools' servers not counted | the brief is the opening prompt; no readiness, no pointer, no line kept about a session; a Codex seat gets only its `AGENTS.md`; Codex session ids unknown; no relaunch, exit-session, recycle or keep-warm; no session reads as waiting; `preview` says in one line that nothing was counted |
 | comms | identities, scopes, directors and the `with:` start posture; a headless launch with an identity, and the `headless_exit` row; a director's relaunch, and notices of a failed relaunch; the relaunch line under a held send to a cold session the sender directs; a director waiting on its agents, in its tool box and on the phone's Sessions row; a keep-warm launch kept warm while its agents work; with interface 9, the allow list's requests, read from the replies to them, and its notices | plain harness launches; `with:` and `director` refused; relaunch with `--self` only, its failures recorded only; a session waits on its subagents only; with the allow list on, an agent's `declare` of a name not listed is refused `no-door` |
 | slots | `--target slot`, `--slot`, and answering the startup screens you turn on; relaunch, and answering the exit dialog | `terminal` and `headless` only; no relaunch, and an exit stops at the exit dialog |
 | cache | the `keep_warm` and `recycle_on_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache in its tool box and on the phone's Sessions row; the doctor rows `keep-warm.timer` and `session.clock` | neither row is offered; no session reads as kept warm |

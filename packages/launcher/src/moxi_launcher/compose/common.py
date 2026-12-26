@@ -451,9 +451,10 @@ class Composition:
     is the SHA-256 of what switches off the skills a launch's `skills` row leaves out
     (Claude's settings file, Codex's override), None without the row. `start_plan` is
     turns' start plan for the session (a `moxi_turns.StartPlan`), which only `preview`
-    fills, and only for a launch whose children set `parent_instructions`;
-    `start_kept` maps each of its entries given kept text to the length asked, which the
-    plan's `kept_chars` falls short of when turns cuts it.
+    fills, and only for a launch whose children set `parent_instructions`.
+    `launch_start` is what the launcher's start preview reads of the launch
+    (`start_preview.LaunchStart`), which only `preview` fills; it is kept out of the
+    `repr`.
     """
 
     harness: str
@@ -476,7 +477,7 @@ class Composition:
     compaction_controlled: bool = False
     skills_hash: str | None = None
     start_plan: Any = None
-    start_kept: Mapping[str, int] = field(default_factory=dict)
+    launch_start: Any = field(default=None, repr=False)
     #: The memory snapshot seat the launch runs in (`memory_seat.Seat`), None for none.
     seat: Any = None
 

@@ -35,8 +35,9 @@ from . import listeners
 log = logging.getLogger("moxi.launcher.listeners")
 
 
-def instructions(values) -> str | None:
-    """The seat's instructions: inline, or read from its file now."""
+def instructions(values, *, warn: bool = True) -> str | None:
+    """The seat's instructions: inline, or read from its file now. A file that can't be
+    read gives None, logged where `warn` is true."""
     text = values.get("instructions")
     if text:
         return str(text)
@@ -47,7 +48,8 @@ def instructions(values) -> str | None:
     try:
         return path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
-        log.warning("the seat's instructions file %s can't be read: %s", path, exc)
+        if warn:
+            log.warning("the seat's instructions file %s can't be read: %s", path, exc)
         return None
 
 
@@ -67,25 +69,43 @@ def answer(event) -> str | None:
         conn.close()
     if row is None:
         return None
-    session_id = getattr(event, "session_id", None) or row.session_id
+    return held_text(row, session_id=getattr(event, "session_id", None) or row.session_id)
+
+
+def held_text(row, *, session_id: str | None, handoff_dir_of=None,
+              warn: bool = True) -> str | None:
+    """What `answer` gives for the launch `row` once it holds it: an ACP launch's launch
+    lines, else a Codex launch's identity block, launch lines and instructions; None for
+    an ACP launch with no line. `row` needs `target`, `cwd`, `project_key`, `identity`,
+    `scope`, `posture` and `values` (and what `handoffs.key_of_row` reads).
+    `handoff_dir_of(row)` gives the block's handoff folder, or None; by default the row's
+    own where it has a key (`handoffs.handoff_dir_of_row`). `warn` logs an instructions
+    file that can't be read."""
     if row.target == "acp":
         return _launch_lines(session_id=session_id, posture="") or None
-    from . import handoffs
     from .compose.common import identity_block, seat_text
 
-    values = row.values
-    key = handoffs.key_of_row(row)
-    handoff_dir = None
-    if key:
-        with contextlib.suppress(handoffs.NoNotesDir):
-            handoff_dir = handoffs.handoff_dir_of_row(row)
+    handoff_dir = (_handoff_dir_of if handoff_dir_of is None else handoff_dir_of)(row)
     block = identity_block(cwd=row.cwd, project_key=row.project_key, identity=row.identity,
                            scope=row.scope, handoff_dir=handoff_dir)
     launch = _launch_lines(session_id=session_id, posture=row.posture)
     # The launch lines go ahead of the instructions here, unlike in Claude's prompt file:
     # turns cuts an answer past the launcher's share from its end, and the session id and
     # posture must outlive that cut.
-    return seat_text(f"{block}\n\n{launch}" if launch else block, instructions(values))
+    return seat_text(f"{block}\n\n{launch}" if launch else block,
+                     instructions(row.values, warn=warn))
+
+
+def _handoff_dir_of(row):
+    """The launch's own handoff folder where it has a key, made where it is missing; None
+    with no key or no notes directory."""
+    from . import handoffs
+
+    if not handoffs.key_of_row(row):
+        return None
+    with contextlib.suppress(handoffs.NoNotesDir):
+        return handoffs.handoff_dir_of_row(row)
+    return None
 
 
 def _on_acp(event, conn) -> bool:
@@ -104,4 +124,4 @@ def _launch_lines(*, session_id: str | None, posture: str) -> str:
     return lines(session_id=session_id, posture=posture)
 
 
-__all__ = ["answer", "instructions"]
+__all__ = ["answer", "held_text", "instructions"]
