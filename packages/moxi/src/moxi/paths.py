@@ -556,17 +556,18 @@ def _windows_spelling(text: str) -> str:
 # -- sockets and this environment's programs --------------------------------------------
 
 def socket_path(module: str, name: str,
-                env: Mapping[str, str] | None = None) -> str:
+                env: Mapping[str, str] | None = None, *, make: bool = True) -> str:
     """The path of module `module`'s Unix socket `name`, under `SOCKET_MAX` bytes.
 
     `<runtime_dir>/<name>.sock` when that is short enough, else `/tmp/moxi-<uid>/<h>.sock`
-    with `h` the first 16 hex digits of the long path's SHA-256; `/tmp/moxi-<uid>` is made
-    private and refused when another user owns it. The hash is of the long path resolved
-    from `env`. Not `$TMPDIR`, which on macOS is long itself. The runtime directory is not
-    created here. `socket_path(module, "page")` is a page server's socket. This process
-    keeps each short path it has returned with the long path it stands for, so the write
-    guard judges a write there as one at the long path. Windows has no such sockets (its
-    endpoints are named pipes), so there it raises `NotImplementedError`.
+    with `h` the first 16 hex digits of the long path's SHA-256. By default the short
+    directory is made private. With `make=False` its address is returned without making
+    the directory or changing its mode. In either case a short directory that is a link
+    or belongs to another user is refused. The hash is of the long path resolved from
+    `env`. The short path is under `/tmp` because `$TMPDIR` can itself be long. The runtime
+    directory is never created here. This process keeps each short path it has returned
+    with the long path it stands for, so the write guard judges a write there as one at
+    the long path. On Windows, where endpoints are named pipes, raises `NotImplementedError`.
     """
     if _WINDOWS:
         raise NotImplementedError("Windows has no Unix socket paths; its endpoints are "
@@ -579,14 +580,34 @@ def socket_path(module: str, name: str,
         return path
     import hashlib
 
-    from . import files
+    short_dir = Path(_SHORT_ROOT) / f"moxi-{os.getuid()}"
+    if make:
+        from . import files
 
-    short = files.private_dir(os.path.join(_SHORT_ROOT, f"moxi-{os.getuid()}"))
-    found = os.path.join(short, f"{hashlib.sha256(encoded).hexdigest()[:16]}.sock")
+        files.private_dir(short_dir)
+    else:
+        _check_short_socket_dir(short_dir)
+    found = os.path.join(short_dir, f"{hashlib.sha256(encoded).hexdigest()[:16]}.sock")
     # The write guard judges a write at this short path as one at the long path.
-    _SHORT_SOCKETS[os.path.join(os.path.realpath(short), os.path.basename(found))] = \
+    _SHORT_SOCKETS[os.path.join(os.path.realpath(short_dir), os.path.basename(found))] = \
         os.path.realpath(path)
     return found
+
+
+def _check_short_socket_dir(short_dir: Path) -> None:
+    """Refuse an existing short socket directory with the wrong type or owner."""
+    import stat
+
+    try:
+        st = short_dir.lstat()
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(st.st_mode):
+        raise PermissionError(f"{short_dir} is a symbolic link; a private directory must not be")
+    if not stat.S_ISDIR(st.st_mode):
+        raise NotADirectoryError(f"{short_dir} is not a directory")
+    if st.st_uid != os.getuid():
+        raise PermissionError(f"{short_dir} is owned by user {st.st_uid}, not by this user")
 
 
 def script(name: str) -> Path:

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `moxi.paths.socket_path` and `moxi.ipc.address` take `make=False` to resolve a short
+  Unix socket address without creating its directory or changing its permissions.
 - Systemd timer schedules keep extra triggers and timing options in the native text.
   Task Scheduler omits the next run for disabled tasks and leaves fixed-offset calendars
   out of declaration fields. On Windows, a daemon's last end and exit require a run line

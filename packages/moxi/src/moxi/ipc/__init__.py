@@ -52,11 +52,13 @@ _LAZY = {
 }
 
 
-def address(module: str, name: str, env: Mapping[str, str] | None = None) -> str:
+def address(module: str, name: str, env: Mapping[str, str] | None = None, *,
+            make: bool = True) -> str:
     """The address of module `module`'s endpoint `name`.
 
-    Linux and macOS: `moxi.paths.socket_path(module, name, env)`, a socket in the module's
-    runtime directory (or a short hashed path when that is too long). Windows:
+    Linux and macOS: a socket in the module's runtime directory, or a short hashed path
+    when that is too long. `make=False` leaves the short path's directory alone, as in
+    `moxi.paths.socket_path`. Windows:
     `\\\\.\\pipe\\moxi-<module>-<name>-<u>-<r>`, `u` the first 8 hex digits of the
     SHA-256 of the user's SID and `r` the first 8 hex digits of the SHA-256 of the
     resolved, case-normalized runtime directory. Every user and home on the machine
@@ -65,7 +67,7 @@ def address(module: str, name: str, env: Mapping[str, str] | None = None) -> str
     if not _WINDOWS:
         from .. import paths
 
-        return paths.socket_path(module, name, env)
+        return paths.socket_path(module, name, env, make=make)
     if not names.is_module_name(module):
         raise ValueError(f"{module!r} is not a Moxi module name")
     if not name or name in (".", "..") or any(c in name for c in "/\\\0"):

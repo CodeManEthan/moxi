@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- turns' start count (`moxi.turns.start_previews`) now gets directories' start line for a
+  launch's folder, the one a start there gives, without testing an archive folder or
+  writing anything; a folder that isn't there yet counts as the start once it is made.
+
 ## 0.1.1 (2026-12-24)
 
 - A backup pass after a turn or on the timer now runs the command only on the root the

@@ -39,6 +39,19 @@ def layer_one_text(roster_info, comms: str = BARE_COMMS, *, directors=(),
                      path_class=path_class)
 
 
+def wrapper_layer_one(roster_info, comms: str | None, *, directors=(), policy_directors=(),
+                      form: str | None = None, path_class: str | None = None) -> str:
+    """Layer one as the Codex, OpenCode, ACP and terminal wrappers write it into a
+    session's instructions: `layer_one_text` with `comms` (the bare `moxi comms` for
+    none), the director sentence keyed on the launch's own directors (`directors` less
+    those only `policy_directors` gave, `directors.launch_declared`), and `form`."""
+    from .. import directors as directors_mod
+
+    declared = directors_mod.launch_declared(directors, policy_directors)
+    return layer_one_text(roster_info, comms or BARE_COMMS, directors=declared, form=form,
+                          path_class=path_class)
+
+
 def layer_one_hash(comms: str = BARE_COMMS, *, directors=(), form: str | None = None,
                    path_class: str | None = None) -> str:
     """Return the hash stored for the fixed part of a Codex thread's layer one."""
@@ -157,7 +170,7 @@ def main(argv=None) -> int:
 
 __all__ = ["ADAPTER_KIND", "CodexAdapter", "FIND_STEP", "HostGone", "LAUNCHER_DEPTH",
            "MCP_TOKEN_CAPABILITY", "RELOAD_WAIT", "by_launcher", "layer_one_hash",
-           "layer_one_text", "main"]
+           "layer_one_text", "main", "wrapper_layer_one"]
 
 
 if __name__ == "__main__":  # pragma: no cover
