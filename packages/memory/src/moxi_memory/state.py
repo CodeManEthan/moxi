@@ -37,6 +37,10 @@ A call that must not wait long (a listener's write or query) opens the store wit
 which also stops a statement that runs past the same deadline with a progress handler.
 Either way the call raises `Late`, and the caller skips that step.
 
+`read_quietly` reads the store for turns' start count without changing a file: read-only
+and immutable where nobody has it open, read once more by `moxi.store.connect_read_only`
+where a writer has it or came while it was read, never brought up to date.
+
 `sqlite3` is imported inside the calls, so importing this module is cheap.
 """
 
@@ -44,14 +48,16 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, TypeVar
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     import sqlite3
+
+T = TypeVar("T")
 
 #: The store's file name in memory's state directory.
 STATE_DB = "state.db"
@@ -486,6 +492,84 @@ def peek(env: Mapping[str, str] | None = None) -> tuple[Request | None, float | 
         conn.close()
 
 
+# -- a read that changes nothing ------------------------------------------------------
+
+def read_quietly(read: Callable[[sqlite3.Connection], T],
+                 env: Mapping[str, str] | None = None, *, timeout_s: float) -> T | None:
+    """`read(conn)` on the store, opened so that the read writes nothing on disk; None,
+    with `read` not called, when there is no store, no session table yet, or a store of
+    a newer memory. An older store is read as it is and never brought up to date.
+
+    Where no `-wal` file stands beside the store, it is opened read-only and immutable:
+    SQLite then takes no lock and makes no file beside it, which a read-only open of a
+    store in write-ahead-log mode does when nobody has it open. Such an open notices no
+    writer, so after the read the store is looked at again: where a `-wal` file stands
+    now, or its size or time of change is not the one from before, that answer is thrown
+    away and the store read once more by `moxi.store.connect_read_only`, which is also
+    the open where a `-wal` file stood from the start. That open waits `timeout_s` for a
+    lock. A store that is locked past it, can't be read or goes wrong under a writer
+    raises (`sqlite3.Error`, `OSError`, or `Late` from a `bounded` block in `read`)."""
+    where = path(env)
+    wal = where.with_name(where.name + "-wal")
+    try:
+        before = _file_stamp(where)
+    except FileNotFoundError:
+        return None
+    if not os.path.lexists(wal):
+        conn = _open_immutable(where)
+        try:
+            answer = _read_current(conn, read)
+        finally:
+            conn.close()
+        try:
+            unchanged = not os.path.lexists(wal) and _file_stamp(where) == before
+        except FileNotFoundError:
+            unchanged = False
+        if unchanged:
+            return answer
+    from moxi import store
+
+    try:
+        conn = store.connect_read_only(where, timeout_s=timeout_s)
+    except store.StoreError:
+        return None
+    try:
+        conn.execute("BEGIN")
+        return _read_current(conn, read)
+    finally:
+        conn.close()
+
+
+def _file_stamp(where: Path) -> tuple[int, int]:
+    found = os.stat(where)
+    return found.st_size, found.st_mtime_ns
+
+
+def _open_immutable(where: Path) -> sqlite3.Connection:
+    """The store opened read-only and immutable (`read_quietly`)."""
+    import sqlite3
+
+    conn = sqlite3.connect(where.resolve().as_uri() + "?mode=ro&immutable=1", uri=True,
+                           isolation_level=None)
+    try:
+        conn.execute("PRAGMA query_only = ON")
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def _read_current(conn: sqlite3.Connection,
+                  read: Callable[[sqlite3.Connection], T]) -> T | None:
+    """`read(conn)`, or None for a store with no session table or of a newer memory."""
+    if int(conn.execute("PRAGMA user_version").fetchone()[0]) > len(SCHEMA):
+        return None
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                    "AND name = 'sessions'").fetchone() is None:
+        return None
+    return read(conn)
+
+
 def attach(conn: sqlite3.Connection, alias: str = "state",
            env: Mapping[str, str] | None = None) -> bool:
     """Attach the state store to `conn` (an index reader) as `alias`, so a query can read
@@ -505,5 +589,5 @@ __all__ = ["STATE_DB", "SCHEMA", "KINDS", "PROMPT_NOTE_KEEP_S", "Late", "PromptN
            "Entry", "Request", "path", "connect", "bounded", "write_prompt_note",
            "write_entry", "clear_entry", "read_entry", "ask", "read_request",
            "take_request", "peek", "write_unfinished", "clear_unfinished",
-           "read_unfinished", "attach", "Waiting", "read_waiting", "write_waiting",
-           "has_waiting", "waiting_sessions"]
+           "read_unfinished", "read_quietly", "attach", "Waiting", "read_waiting",
+           "write_waiting", "has_waiting", "waiting_sessions"]

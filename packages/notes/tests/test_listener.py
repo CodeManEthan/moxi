@@ -133,6 +133,148 @@ def test_the_start_line_costs_under_its_budget_at_the_95th_percentile(alpha, tim
     assert costs[int(len(costs) * 0.95) - 1] < budget, costs
 
 
+# --- the start preview -------------------------------------------------------------------
+
+def ask(cwd, env=None):
+    """notes' preview for a launch in `cwd` whose environment is `env` (this process's by
+    default)."""
+    from moxi_turns import PreviewRequest
+
+    return listener.preview(PreviewRequest("claude", cwd,
+                                           env=dict(os.environ if env is None else env)))
+
+
+def previewed(cwd, env=None):
+    parts = ask(cwd, env)
+    return None if parts is None else "\n".join(p.text for p in parts)
+
+
+def test_notes_registers_its_preview_with_turns_start_count():
+    found = [e for e in importlib.metadata.entry_points(group="moxi.turns.start_previews")
+             if e.name == "notes"]
+    assert [e.value for e in found] == ["moxi_notes.listener:preview"]
+
+
+def test_the_preview_is_the_start_line_as_one_part(alpha):
+    [part] = ask(str(alpha))
+    assert part.text == listener.start(begin({}, cwd=str(alpha))) == expected(alpha)
+    assert (part.kind, part.route, part.kept, part.most_chars) == (
+        "text", "start-list", False, None)
+    assert part.note == "where its notes go"
+    assert part.if_off == "it won't be told where its notes go"
+
+
+def test_the_preview_of_a_project_with_its_own_notes_root_is_its_start(alpha):
+    from notes_kit import add_project
+
+    kept = home() / "notes" / "alpha-notes"
+    add_project("alpha", alpha, "--notes-root", str(kept))
+    assert previewed(str(alpha)) == listener.start(begin({}, cwd=str(alpha))) == (
+        f"Notes directory: {kept}")
+
+
+def test_a_path_in_no_project_previews_none():
+    assert ask(str(home())) is None
+    assert listener.start(begin({}, cwd=str(home()))) is None
+
+
+def test_the_override_is_the_requests_never_the_processs(alpha, monkeypatch):
+    there = home() / "elsewhere" / "alpha"
+    monkeypatch.setenv("MOXI_NOTES_DIR", str(home() / "the-process-own"))
+    env = {**os.environ, "MOXI_NOTES_DIR": str(there)}
+    assert previewed(str(alpha), env) == listener.start(begin(env, cwd=str(alpha))) == (
+        f"Notes directory: {there}")
+    env.pop("MOXI_NOTES_DIR")
+    assert previewed(str(alpha), env) == listener.start(begin(env, cwd=str(alpha))) == (
+        expected(alpha))
+
+
+def test_the_projects_warning_rides_on_the_previews_line(alpha, monkeypatch):
+    from moxi_notes import resolve
+
+    monkeypatch.setattr(resolve, "_project", lambda path: (None, PROJECTS_UNREADABLE))
+    assert previewed(str(alpha)) == listener.start(begin({}, cwd=str(alpha))) == (
+        f"{expected(alpha)} ({PROJECTS_UNREADABLE})")
+
+
+@pytest.mark.parametrize("below", [("new",), ("src", "deep", "new")], ids=["one", "deep"])
+def test_a_cwd_not_there_yet_previews_the_line_its_start_gets_once_made(alpha, below):
+    later = alpha.joinpath(*below)
+    parts = ask(str(later))
+    later.mkdir(parents=True)
+    assert "\n".join(p.text for p in parts) == listener.start(begin({}, cwd=str(later)))
+    assert parts[0].text == expected(alpha)
+
+
+def test_a_cwd_not_there_yet_outside_any_repository_previews_its_own_notes():
+    later = home() / "code" / "fresh"
+    parts = ask(str(later))
+    later.mkdir(parents=True)
+    assert parts[0].text == listener.start(begin({}, cwd=str(later))) == (
+        f"Notes directory: {home() / 'notes' / 'code' / 'fresh'}")
+
+
+@pytest.mark.parametrize("cwd", ["", "relative/alpha", "~/code/alpha"],
+                         ids=["empty", "relative", "tilde"])
+def test_an_empty_or_relative_cwd_previews_none_and_never_reads_pwd(alpha, monkeypatch,
+                                                                      cwd):
+    monkeypatch.chdir(alpha)
+    assert ask(cwd, {**os.environ, "PWD": str(alpha)}) is None
+
+
+def test_a_config_that_cannot_be_read_raises(alpha):
+    from moxi.config import ConfigError
+    from moxi.paths import Layout
+
+    path = Layout("notes").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('prefix = "/abs"\n', encoding="utf-8")
+    with pytest.raises(ConfigError):
+        ask(str(alpha))
+
+
+def _tree(root):
+    return {str(p): ("dir" if p.is_dir() else p.read_bytes())
+            for p in sorted(root.rglob("*")) if not p.is_symlink()}
+
+
+def test_the_preview_changes_nothing_starts_nothing_and_logs_nothing(alpha, caplog):
+    import logging
+
+    from notes_kit import add_project, no_subprocess
+
+    add_project("beta", repo(home() / "code" / "beta"))
+    caplog.set_level(logging.DEBUG)
+    before = _tree(home())
+    caplog.clear()
+    with no_subprocess():
+        assert ask(str(alpha)) is not None
+        assert ask(str(home() / "code" / "beta" / "not-yet")) is not None
+    assert [r.getMessage() for r in caplog.records] == []
+    assert _tree(home()) == before
+
+
+def test_turns_counts_notes_and_shows_its_row_off_with_its_words(alpha):
+    from moxi_turns import PreviewRequest, start_cost, start_parts
+
+    parts = start_parts(PreviewRequest("claude", str(alpha), env=dict(os.environ)))
+    assert parts.answers["notes"].reason is None
+    [on] = [r for r in start_cost(parts).rows if r.name == "notes"]
+    [off] = [r for r in start_cost(parts, off=("notes",)).rows if r.name == "notes"]
+    assert (on.is_off, on.chars, on.note) == (False, len(expected(alpha)),
+                                              "where its notes go")
+    assert (off.is_off, off.chars, off.if_off) == (True, 0,
+                                                   "it won't be told where its notes go")
+
+
+def test_the_listener_imports_without_turns():
+    code = ("import sys; sys.modules['moxi_turns'] = None; import moxi_notes.listener; "
+            "print('imported')")
+    done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True,
+                          text=True, timeout=30, check=True)
+    assert done.stdout.strip() == "imported"
+
+
 # --- the trigger -------------------------------------------------------------------------
 
 @pytest.fixture
