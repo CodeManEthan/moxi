@@ -54,8 +54,9 @@ is checked. A failed check makes the module `broken`, with the reason.
                     that only the person at the keyboard may, in words, or None; asked by
                     `moxi config set` and `unset` run inside an agent's session (see
                     `moxi.config.person_only`)
-    QUESTIONS       {settings key: one line}: install questions
-    QUESTIONS_YES   [settings key]: the `QUESTIONS` keys whose question suggests yes
+    QUESTIONS       {settings key: one line}: the switches `moxi install` settles, asking
+                    nothing
+    QUESTIONS_YES   [settings key]: the `QUESTIONS` keys a new install turns on
 
 A "target" is "package.module:function". An inner key of a `DAEMONS`, `TIMERS` or
 `STORES` entry that this moxi does not know makes the module broken: a new inner key comes

@@ -314,10 +314,6 @@ class Fake:
         monkeypatch.setattr(install, "run_settle", self.run_settle)
         monkeypatch.setattr(install, "run_setup", self.run_setup)
         monkeypatch.setattr(install, "run_units", self.run_units)
-        #: What `left_count` answers, and the modules it was asked about.
-        self.left = 0
-        self.left_asked: list[list[str]] = []
-        monkeypatch.setattr(install, "left_count", self.left_count)
         real_which = shutil.which
         monkeypatch.setattr(shutil, "which",
                             lambda name, *a, **k: "/fake/uv" if name == "uv"
@@ -377,10 +373,6 @@ class Fake:
             _settle.values_path().parent.mkdir(parents=True, exist_ok=True)
             _settle.values_path().write_text(json.dumps(told), encoding="utf-8")
         return _settle.SET in told[-1:] or not values
-
-    def left_count(self, python, names):
-        self.left_asked.append(list(names))
-        return self.left
 
     def run_setup(self, python, module):
         from moxi import _settle, files, paths
@@ -722,13 +714,10 @@ def test_install_snapshot_and_run_in_a_fresh_process(tmp_path, monkeypatch):
 
 
 def test_the_install_steps_fresh_processes_start_with_safe_path(monkeypatch):
-    """A real child of `snapshot` and of `left_count` reports `sys.flags.safe_path`."""
+    """A real child of `snapshot` reports `sys.flags.safe_path`."""
     monkeypatch.setattr(install, "_SNAPSHOT", "import json, sys\n"
                         "print(json.dumps({'safe_path': sys.flags.safe_path}))\n")
     assert install.snapshot(sys.executable) == {"safe_path": True}
-    monkeypatch.setattr(install, "_LEFT", "import sys\n"
-                        "print(len(sys.argv[1:]) + 10 * sys.flags.safe_path)\n")
-    assert install.left_count(sys.executable, ["demo"]) == 11
 
 
 def test_install_passes_replace_to_each_settle_step(fake, capsys):
@@ -1342,31 +1331,6 @@ def test_a_listed_name_installs_the_catalogue_s_distribution(fake, capsys, monke
     assert code == 0, err
     assert seen[0].distribution == "moxi-turns"
     assert fake.runs[0][5] == "moxi-turns"
-
-
-def test_with_no_one_at_the_keyboard_one_line_counts_every_module_s_choices(fake, capsys):
-    fake.left = 3
-    code, out, err = moxi_install(capsys, "comms")
-    assert code == 0, err
-    assert fake.left_asked == [fake.setups]
-    assert out.count("install choices left at their defaults") == 1
-    assert ("3 install choices left at their defaults (no one at the keyboard); review "
-            "them on the Settings page, or set one with: moxi config set MODULE KEY true"
-            ) in out
-
-
-def test_with_none_left_or_someone_at_the_keyboard_there_is_no_line(fake, capsys,
-                                                                    monkeypatch):
-    code, out, err = moxi_install(capsys, "comms")
-    assert code == 0 and "install choice" not in out
-    fake.left = 2
-    monkeypatch.setattr("moxi._settle.keyboard", lambda: True)
-    code, out, err = moxi_install(capsys, "comms")
-    assert code == 0 and "install choice" not in out
-
-
-def test_left_count_reads_zero_when_the_process_can_t_start(tmp_path):
-    assert install.left_count(str(tmp_path / "no-python"), ["demo"]) == 0
 
 
 # -- the running moxi's executables on Windows ------------------------------------------------

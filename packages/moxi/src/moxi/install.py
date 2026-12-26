@@ -37,7 +37,8 @@
 3. Run the settle step of each module the step installed, in a fresh process
    (`moxi._settle`): the move of its data out of an old host folder, its `SETUP`, and its
    units, with every daemon the move stopped started again however the step ends; then
-   its skills, its install questions, and every `moxi.installs` listener.
+   its skills and every `moxi.installs` listener. Its install choices (`QUESTIONS`) are
+   settled before its `SETUP`, whoever runs the install, and none is asked about.
    `--skills` and `--no-skills` answer the skills question ahead for each module;
    `--skills-form` sets the core's `skills.form` before the first settle step.
    `--set` gives a setting of a module this install sets up, the module named when it
@@ -51,9 +52,7 @@
    module up on a default in the value's place.
 4. Offer each optional extra of the module not yet installed, one by one.
 5. Install the chosen extras by step 2's route, and set up each new module.
-6. Report. With no one at the keyboard (`moxi._settle.keyboard`) the settle steps ask no
-   install question and set none, and the report ends with one line counting the
-   questions the settled modules left at their defaults (`moxi._settle.left_line`).
+6. Report.
 
 A module already present skips step 2 and has its settle step run again.
 
@@ -612,23 +611,6 @@ def snapshot(python: str) -> dict:
         return json.loads(done.stdout)
     except ValueError:
         raise InstallError("`moxi modules --json` printed no JSON") from None
-
-
-_LEFT = "import sys\nfrom moxi._settle import left_main\nsys.exit(left_main(sys.argv[1:]))\n"
-
-
-def left_count(python: str, modules: list[str]) -> int:
-    """How many install questions `modules` leave unanswered (`moxi._settle.unanswered`),
-    read by a fresh process; 0 when it can't tell."""
-    try:
-        done = subprocess.run([python, "-P", "-c", _LEFT, *modules], capture_output=True,
-                              text=True, check=False)
-    except OSError:
-        return 0
-    try:
-        return int(done.stdout.strip()) if done.returncode == 0 else 0
-    except ValueError:
-        return 0
 
 
 def run_settle(python: str, module: str, *, replace: bool = False,
@@ -1394,19 +1376,6 @@ class Installer:
         for name in self.setup_failed:
             print(f"setup failed for {name}; see above", file=sys.stderr)
         self._say_unset()
-        self._left()
-
-    def _left(self) -> None:
-        """With no one at the keyboard, the one line for every install question the
-        settled modules left unanswered, counted by a fresh process so it sees what was
-        just installed (`left_count`)."""
-        from ._settle import keyboard, left_line
-
-        if not self.settled or keyboard():
-            return
-        count = left_count(self.env.python, self.settled)
-        if count:
-            print(left_line(count))
 
 
 def _core_lock():
@@ -1507,4 +1476,4 @@ def _setup_order(items: list[dict], last: str) -> list[dict]:
 
 __all__ = ["main", "Installer", "InstallError", "Req", "union", "parse_from",
            "receipt_entry", "receipt_options", "tool_command", "install_env",
-           "installed_source", "snapshot", "run", "run_settle", "left_count"]
+           "installed_source", "snapshot", "run", "run_settle"]

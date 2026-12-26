@@ -1120,14 +1120,15 @@ def _config_json(module: str, found, schema) -> int:
     object instead, and the exit 1.
 
     `install` is null unless the key is one of the module's install questions
-    (`QUESTIONS`); then it is `{question, answered, suggested}`: the question's text,
-    whether it counts as answered, and whether its question suggests yes
-    (`QUESTIONS_YES`). A key counts as answered by the test `moxi install` uses to not
-    ask it: `questions.json` records it or the config file sets it
-    (`moxi._settle.unanswered`). A switch table's
+    (`QUESTIONS`); then it is `{question, answered, suggested, settled}`: the question's
+    text, whether a person answered it, whether a new install turns it on
+    (`QUESTIONS_YES`), and whether it stands as the install settled it, with nobody's
+    answer. A person answered a key that `questions.json` records without a settled
+    value, one whose value differs from the settled one, and one with no record that the
+    config file sets (`moxi._settle.unanswered`). A switch table's
     entry that is an install question carries its own `install` the same way. The read
     records nothing, so a key set in the file stays unrecorded until an install or
-    `moxi config answer` records it.
+    `moxi config set`, `unset` or `answer` records it.
 
     A module that declares tables in `CONFIG_TABLES` lists their rows after its own keys
     (`_table_items`), and exits 1 when a table's file can't be read; when its own config
@@ -1188,14 +1189,17 @@ def _keys_json(module: str, found, schema, settings) -> list[dict]:
 
 def _install_marks(module: str, found) -> dict[str, dict]:
     """`show --json`'s `install` mark of each of the module's install questions, by key:
-    `{question, answered, suggested}`. Reads only; records nothing."""
+    `{question, answered, suggested, settled}`. Reads only; records nothing."""
     if found is None or not found.questions:
         return {}
-    from . import _settle
+    from . import _questions, _settle
 
     left = set(_settle.unanswered(module, found))
+    entries = _questions.entries(module)
     return {key: {"question": text, "answered": key not in left,
-                  "suggested": key in found.questions_yes}
+                  "suggested": key in found.questions_yes,
+                  "settled": (key in left
+                              and _questions.settled_value(entries.get(key)) is not None)}
             for key, text in found.questions.items()}
 
 
@@ -1288,8 +1292,21 @@ def _last_set(records: list[dict], keys) -> dict[str, dict]:
     return last
 
 
+def _record_answer(module: str, key: str) -> None:
+    """Record `key` as answered by a person when it is one of `module`'s install choices,
+    also where the change left its value as the install settled it."""
+    from . import _questions, modules
+
+    if module == names.HARNESS:
+        return
+    found = modules.load(module)
+    if found.state == modules.PRESENT and key in found.questions:
+        _questions.record(module, key)
+
+
 def _config_change(op: str, argv: list[str]) -> int:
-    """`moxi config set` and `moxi config unset`."""
+    """`moxi config set` and `moxi config unset`. A key that is one of the module's
+    install choices is recorded as answered, in one held span with the change."""
     if op == "set":
         description = ("Set one key of a module's config file, or one row of a table "
                        "the module keeps in a file of its own (<table>.<row>, which the "
@@ -1328,6 +1345,7 @@ def _config_change(op: str, argv: list[str]) -> int:
     else:
         value = None
     from . import config
+    from ._settle import held
     from .units import unwritten_timers
 
     verb = "set" if op in ("add", "remove") else op
@@ -1339,8 +1357,10 @@ def _config_change(op: str, argv: list[str]) -> int:
         return _table_change(args, op, value, passed)
     _record_module_keys(args.module)
     try:
-        changed = config._change(args.module, args.key, op, value, by=args.by, text=True,
-                                 base=passed.base)
+        with held():
+            changed = config._change(args.module, args.key, op, value, by=args.by,
+                                     text=True, base=passed.base)
+            _record_answer(args.module, args.key)
     except config.ConfigError as exc:
         return _change_refused(args, exc, passed.request)
     if args.json:
@@ -1371,14 +1391,14 @@ def _config_change(op: str, argv: list[str]) -> int:
 
 def _config_answer(argv: list[str]) -> int:
     """`moxi config answer`: set one of a module's install questions on or off, as `moxi
-    config set` would, and record it in `questions.json`, as an install does when it is
-    answered at the keyboard. Both happen in one held span, the key set first, so an
+    config set` would, and record it in `questions.json` as answered. Both happen in one
+    held span, the key set first, so an
     answer cut short between the two leaves the key set in the file, which counts as
     answered."""
     parser = _parser("config answer",
                      "Answer one of a module's install questions: set its key on or off, "
-                     "as `moxi config set` does, and record it as answered, so no "
-                     "install asks it again and the Settings page shows it as answered. "
+                     "as `moxi config set` does, and record it as answered, so the "
+                     "Settings page shows it as answered. "
                      "A key that is not one of the module's install questions is "
                      "refused.")
     parser.add_argument("module", help="the module whose install question it is")

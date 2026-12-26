@@ -25,9 +25,9 @@ so the lock stays held until the child exits; on Windows the lock is freed when 
 parent dies.
 
 The settle step, in order: the home move (`moxi.home.move`) into the step's own stop
-record; the settings the install was given (`--set`, `_set_values`); the module's `SETUP`;
-then the units: `plan`, each timer switch with its `units.json` entry, `apply`. Those run
-in a `try` whose `finally` starts again exactly the units the move stopped
+record; the settings the install was given (`--set`, `_set_values`); the module's install
+choices (`settle_choices`); the module's `SETUP`; then the units: `plan`, each timer switch
+with its `units.json` entry, `apply`. Those run in a `try` whose `finally` starts again exactly the units the move stopped
 (`moxi.units.resume`), on every path: a refusal, a failed stop or rename, a setting that
 is refused, a failed `SETUP`, a plan that refuses or keeps the unit, an interrupt. What
 became of each setting is left for the parent in `install-values.json` (`_tell`), so that
@@ -37,7 +37,7 @@ doctor record, and the install exits 1. That record clears when a later start of
 succeeds, or when a later settle step ends clean and the unit then runs or was removed or
 disabled by that step; a clean step with the unit still down keeps it.
 
-Skills, install questions and the `moxi.installs` listeners come after the `finally`
+Skills and the `moxi.installs` listeners come after the `finally`
 (`_later_steps`), in that order, so a listener sees the run's units and placements.
 Skills are placed by `moxi.place` in this process, its `apply` in a held span; the
 module's skills are asked about only while it has no placement, and a placement refused
@@ -46,17 +46,12 @@ or failed makes the step exit 1, as does a skill whose folder name is not a skil
 run unless the move refused (other than for an old directory that is a link to a
 relative path), a `--set` value was refused, `SETUP` failed, or steps 1 to 3 raised; a
 unit the plan refused, or a start the `finally` couldn't make, leaves them to run and the
-step exits 1. Each install question (`QUESTIONS`) is asked once per module and recorded in
-`questions.json` (`moxi._questions`): a key the config file already sets is recorded
-without a question or a write, and a key the install was given with `--set` was recorded
-as it was set. A key whose setting `needs` a module that isn't present is left alone until
-that module is: not asked, recorded or counted. A key the module names in `QUESTIONS_YES`
-is asked `[Y/n]`, an empty answer being yes; every other is asked `[y/N]`. A key that is
-one of the module's timer switches is asked only of a run that passes the person test
-(`moxi.terminal.person()`). With no one at the keyboard (`keyboard`) nothing
-is asked, written or recorded, so the defaults apply and a later install at a terminal
-asks; `moxi install` then prints one line for all its modules (`left_line`). Every listener's `on_install(module, found)` is called, the module's own included; one
-that fails is printed, the rest still run, and the step exits 1.
+step exits 1. An install choice (`QUESTIONS`) is never asked about: it is settled once per
+module, at its default or, on a new install, true for a key in `QUESTIONS_YES`, and
+recorded in `questions.json` (`moxi._questions`). A key the config file already sets, or
+one the install was given with `--set`, is recorded as a person's answer. A key whose
+setting `needs` a module that isn't present is left alone until that module is. Every
+listener's `on_install(module, found)` is called, the module's own included; one that fails is printed, the rest still run, and the step exits 1.
 
 Signals. The child takes SIGINT, SIGTERM, SIGHUP and SIGQUIT (on Windows SIGINT for
 Ctrl-C, and SIGBREAK, which Python raises for Ctrl-Break and for a console close) as one
@@ -64,7 +59,7 @@ request to stop. A signal that was ignored when the process started stays ignore
 `nohup` install survives its terminal. The handlers are Python handlers, never `SIG_IGN`,
 so a program the child starts gets default dispositions. In the steps, a signal raises
 `Interrupted` at once, except inside the core's own writes (the move, a timer switch with
-its entry, `apply`, the placer's `apply`, a question's setting with its record), which
+its entry, `apply`, the placer's `apply`, a choice's setting with its record), which
 are marked `held()`: there it only sets the request, and the
 write finishes before the request is obeyed. In the `finally` it only sets the request,
 so `resume` and its reports always run. Then the child prints how many units it started
@@ -542,7 +537,10 @@ class Settle:
     #: The line of a move that left the old directory in place and the step running, held
     #: until the settings are written, since it names the command to run again.
     move_line: str | None = None
-    #: Whether steps 4 to 6 run after the `finally`: not after a move that refused
+    #: Whether each install choice could be settled (`settle_choices`): the step goes on
+    #: when one couldn't, and exits 1.
+    chosen: bool = True
+    #: Whether steps 4 and 5 run after the `finally`: not after a move that refused
     #: (other than the relative link above), a `--set` value that was refused, a failed
     #: `SETUP`, or an exception in steps 1 to 3.
     later: bool = True
@@ -622,7 +620,7 @@ def settle(module: str, *, replace: bool = False, accept_diff: bool = False,
         say(f"{module}: interrupted; started again {started} of the {len(step.stopped)} "  # noqa: MX7 -- started is a count
             f"units the move stopped", err=True)
         return INTERRUPTED
-    code = 1 if step.failed or problems or not step.moved else 0
+    code = 1 if step.failed or problems or not (step.moved and step.chosen) else 0
     if step.later:
         later = _later_steps(step)
         if later == INTERRUPTED:
@@ -637,7 +635,10 @@ def _steps(step: Settle) -> bool:
     """Steps 1 to 3; True when each went through. Sets the steps flag first and clears
     it as its last act."""
     _state.raising = True
-    ok = _move(step) and _set_values(step) and _setup(step)
+    ok = _move(step) and _set_values(step)
+    if ok:
+        settle_choices(step)
+        ok = _setup(step)
     if not ok:
         step.later = False
     ok = ok and _units(step)
@@ -730,8 +731,8 @@ def _set_value(step: Settle, key: str, value: str) -> bool:
     the person's own turns no daemon on, a change the module keeps for the operator is
     asked of them, and a row of a table goes through its hook. The switch of a timer is
     refused to anyone (`timer_switch_text`). A daemon the key switches waits for the unit
-    step, which comes after `SETUP`. A key that is one of the module's install questions
-    is recorded as answered, so it isn't asked."""
+    step, which comes after `SETUP`. A key that is one of the module's install choices is
+    recorded as answered, so `settle_choices` leaves it."""
     from . import _operator_change, _questions, config
     from .exit import TEMPFAIL
     from .terminal import pasted_line
@@ -781,6 +782,61 @@ def timer_switch_text(command: str) -> str:
     `moxi config set` that does."""
     return (f"it is a timer's switch, and an install turns no timer on for you. Once the "
             f"module is installed, run: {command}")
+
+
+def settle_choices(step: Settle) -> None:
+    """Between steps 1 and 2, after the settings the install was given: settle the
+    module's install choices (`QUESTIONS`), in the order declared, asking nothing.
+
+    A key recorded for the module is left. So is one whose setting needs a module that
+    isn't present (`needs_absent`). A key the config file already sets is somebody's
+    choice: it is recorded as answered and not written. On a new install (`SETUP` has
+    never finished here) a key in `QUESTIONS_YES` is set true and any other is not
+    written; on an update nothing is written, so nothing is switched on or off. Either
+    way the key is recorded with `settled`, the value it has now, in one held span with
+    its write.
+
+    This runs before `SETUP`, whose end is what makes the next run an update: an install
+    cut off later has settled its choices, and one cut off here settles the rest as the
+    new install it still is. A key that isn't switch-shaped (a bool read at use, no `env`,
+    default false; or a switch table's entry), a config that can't be read and a write
+    that is refused each print why, and the step exits 1 (`step.chosen`); setup goes on."""
+    from . import _questions, config
+    from .units import switch_problem
+
+    module, found = step.module, step.found
+    if not found.questions:
+        return
+    try:
+        schema = config.schema_for(found)
+    except config.ConfigError as exc:
+        say(f"{module}: install choices not settled: {_one_line(exc)}", err=True)
+        step.chosen = False
+        return
+    done = _questions.recorded(module)
+    for key in found.questions:
+        problem = switch_problem(schema, key)
+        if problem is not None:
+            say(f"{module}: install choice {key} not settled: {problem}", err=True)
+            step.chosen = False
+            continue
+        if key in done or needs_absent(schema, key):
+            continue
+        try:
+            settings = config.load(module, schema)
+            if settings.source(key) == "file":
+                with held():
+                    _questions.record(module, key)
+                continue
+            on = bool(settings[key])
+            with held():
+                if step.before is None and key in found.questions_yes:
+                    config.set_value(module, key, value=True, by="moxi install")
+                    on = True
+                _questions.record(module, key, settled=on)
+        except config.ConfigError as exc:
+            say(f"{module}: install choice {key} not settled: {exc}", err=True)
+            step.chosen = False
 
 
 def _setup(step: Settle) -> bool:
@@ -1111,41 +1167,32 @@ def _ask(question: str, *, suggest_yes: bool = False) -> bool:
     return answer in ("y", "yes") or (suggest_yes and not answer)
 
 
-def keyboard() -> bool:
-    """Whether someone is at the keyboard to answer an install question that turns no
-    timer on: standard input is a terminal, and the core's agent test
-    (`moxi.terminal.agent()`) names no harness, since an agent's tool can hold a terminal
-    of its own. The test errs wide, so a person whose terminal inherited a harness's mark
-    counts as absent; that only leaves a question for a later install. A question that
-    can turn a timer on takes the person test (`moxi.terminal.person()`) instead."""
-    from . import terminal
-
-    stdin = sys.stdin
-    if stdin is None or not stdin.isatty():
-        return False
-    return terminal.agent() is None
-
-
 def unanswered(module: str, found) -> list[str]:
-    """`module`'s install questions (`found.questions`) that neither `questions.json`
-    records nor its config file sets, in the order declared. A config that won't load
-    counts every unrecorded key."""
+    """`module`'s install choices (`found.questions`) that nobody has answered, in the
+    order declared. A key is answered when `questions.json` records it without a settled
+    value, when its value differs from the one the install settled (somebody edited the
+    file), or when it has no record and the config file sets it. A config that won't load
+    counts every key without a person's record."""
     from . import _questions, config
 
     if not found.questions:
         return []
-    done = _questions.recorded(module)
+    entries = _questions.entries(module)
     try:
         settings = config.load(module, config.schema_for(found))
     except config.ConfigError:
         settings = None
     left = []
     for key in found.questions:
-        if key in done:
+        stood = _questions.settled_value(entries.get(key))
+        if key in entries and stood is None:
             continue
         try:
-            if settings is not None and settings.source(key) == "file":
-                continue
+            if settings is not None:
+                if stood is None and settings.source(key) == "file":
+                    continue
+                if stood is not None and settings[key] is not stood:
+                    continue
         except (KeyError, config.ConfigError):
             pass
         left.append(key)
@@ -1153,44 +1200,14 @@ def unanswered(module: str, found) -> list[str]:
 
 
 def needs_absent(schema, key: str) -> bool:
-    """Whether install question `key`'s setting in `schema` (a `moxi.config.Schema`, or
+    """Whether install choice `key`'s setting in `schema` (a `moxi.config.Schema`, or
     None) works only with a module (its `needs`) that isn't present here. Install leaves
-    such a question alone until that module is: it asks, records and counts it then."""
+    such a choice alone until that module is: it settles it then."""
     from . import modules
 
     spec = schema.keys.get(key) if schema is not None else None
     needs = getattr(spec, "needs", None)
     return bool(needs) and modules.load(needs).state != modules.PRESENT
-
-
-def left_main(module_names: list[str]) -> int:
-    """Print how many install questions `module_names` leave unanswered, together
-    (`unanswered`), less those whose setting needs a module that isn't present
-    (`needs_absent`); a module that isn't present counts none. `moxi install` runs it in
-    a fresh process (`moxi.install.left_count`)."""
-    from . import config, modules
-
-    count = 0
-    for module in module_names:
-        found = modules.load(module)
-        if found.state != modules.PRESENT:
-            continue
-        try:
-            schema = config.schema_for(found)
-        except config.ConfigError:
-            schema = None
-        count += sum(1 for key in unanswered(module, found)
-                     if not needs_absent(schema, key))
-    print(count)
-    return 0
-
-
-def left_line(count: int) -> str:
-    """The one line an install with no one at the keyboard prints for every install
-    question it left unanswered, across all its modules."""
-    choices = "install choice" if count == 1 else "install choices"
-    return (f"{count} {choices} left at their defaults (no one at the keyboard); review "
-            f"them on the Settings page, or set one with: moxi config set MODULE KEY true")
 
 
 def _describe(change) -> str:
@@ -1372,8 +1389,7 @@ def _running_ids(module: str) -> set[str]:
 
 
 def _later_steps(step: Settle) -> int:
-    """Steps 4 to 6, after the `finally`: skills, install questions, then every
-    `moxi.installs` listener. Each runs even when an earlier one failed. Returns 0, 1
+    """Steps 4 and 5, after the `finally`: skills, then every `moxi.installs` listener. Each runs even when an earlier one failed. Returns 0, 1
     when one failed, or `INTERRUPTED`: a signal here raises at once outside a held span,
     as in steps 1 to 3, and there is no stopped unit left to start again."""
     module = step.module
@@ -1381,7 +1397,6 @@ def _later_steps(step: Settle) -> int:
         try:
             _state.raising = True
             ok = _skills(step)
-            ok = _ask_questions(step) and ok
             ok = _listeners(step) and ok
         finally:
             _state.raising = False
@@ -1593,85 +1608,12 @@ def _and(items: list[str]) -> str:
     return f"{', '.join(items[:-1])} and {items[-1]}"
 
 
-def _ask_questions(step: Settle) -> bool:
-    """Step 5: the module's install questions (`QUESTIONS`), in the order declared.
-
-    A key that isn't switch-shaped (a bool read at use, no `env`, default false; or a
-    switch table's entry) is not asked: one line says why, and the step exits 1. A key
-    recorded for the module is not asked again. A key whose setting needs a module that
-    isn't present (`needs_absent`) is left alone: not asked, recorded or written. A key the config file already sets is
-    recorded without a question or a write. Otherwise, with someone at the keyboard
-    (`keyboard`; for a key that is one of the module's timer switches,
-    `moxi.terminal.person()`) it is asked: `[Y/n]` for a key in `QUESTIONS_YES`, `[y/N]` for the rest.
-    The answer is set with `moxi.config.set` and then recorded, both in one held span; an
-    answer of no prints the line that turns the key on. With no one at the keyboard the
-    key is left as it is: nothing set, nothing recorded, no line here (`moxi install`
-    prints one for all its modules)."""
-    from . import _questions, config, terminal
-    from .units import switch_problem, switched_timers
-
-    module, found = step.module, step.found
-    if not found.questions:
-        return True
-    try:
-        schema = config.schema_for(found)
-    except config.ConfigError as exc:
-        say(f"{module}: install questions not asked: {_one_line(exc)}", err=True)
-        return False
-    done = _questions.recorded(module)
-    ok = True
-    present: bool | None = None
-    person: bool | None = None
-    for key, text in found.questions.items():
-        problem = switch_problem(schema, key)
-        if problem is not None:
-            say(f"{module}: install question {key} not asked: {problem}", err=True)
-            ok = False
-            continue
-        if key in done or needs_absent(schema, key):
-            continue
-        try:
-            already = config.load(module, schema).source(key) == "file"
-        except config.ConfigError as exc:
-            say(f"{module}: install question {key} not asked: {exc}", err=True)
-            ok = False
-            continue
-        if already:
-            with held():
-                _questions.record(module, key)
-            continue
-        if switched_timers(module, key):
-            if person is None:
-                person = terminal.person()
-            if not person:
-                continue
-        else:
-            if present is None:
-                present = keyboard()
-            if not present:
-                continue
-        yes = key in found.questions_yes
-        on = _ask(f"{module}: {text}? {'[Y/n]' if yes else '[y/N]'} ", suggest_yes=yes)
-        try:
-            with held():
-                config.set_value(module, key, on, by="moxi install")
-                _questions.record(module, key)
-        except config.ConfigError as exc:
-            say(f"{module}: install question {key} not set: {exc}", err=True)
-            ok = False
-            continue
-        if not on:
-            say(f"{module}: {text} is off; turn it on with: moxi config set {module} "
-                f"{key} true")
-    return ok
-
-
 #: The entry-point group of the install listeners.
 INSTALLS = "moxi.installs"
 
 
 def _listeners(step: Settle) -> bool:
-    """Step 6: every `moxi.installs` listener's `on_install(module, found)`, the
+    """Step 5: every `moxi.installs` listener's `on_install(module, found)`, the
     module's own included, in the group's order. One that fails (it can't be loaded,
     lacks `on_install`, or raises) is printed and the rest still run; the step then
     exits 1. The stop request is checked as each returns."""
