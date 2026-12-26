@@ -1,7 +1,8 @@
 """The `Recent sessions` section memory's provider gives the connector's `startup`: both
 halves, one, none; the project by key, by its only agent, and none for two; at most four
 lines; last, and the first cut; off with no store, another version's store, redaction off
-and no rows; and a slow store that never holds `startup`."""
+and no rows; the kept line of each own row, redacted with it; and a slow store or slow
+lines that never hold `startup`."""
 
 import asyncio
 import datetime as dt
@@ -333,3 +334,128 @@ def test_the_texts_tell_a_chat_nothing_to_do():
                  recent.WHY_NO_STORE, recent.WHY_OTHER_VERSION, recent.WHY_REDACTION):
         lowered = text.lower()
         assert "read" not in lowered.split() and "handoff" not in lowered
+
+
+# -- the kept lines -----------------------------------------------------------------------
+
+def described(conn, sid, line, **kw):
+    """A row of `listed`, and the line sessions keeps for it."""
+    from moxi_sessions import api as sessions
+
+    listed(conn, sid, **kw)
+    assert sessions.save_description(kw.get("harness", "claude"), sid, line) is True
+
+
+def test_own_rows_end_with_their_kept_line_and_the_projects_rows_stay(conn):
+    from moxi_memory import clock
+
+    described(conn, "own1", "Moved the checkout form.", identity="planner", newest=101.0)
+    listed(conn, "own0", identity="planner", newest=100.0)
+    described(conn, "other", "Not shown here.", identity="builder", newest=50.0)
+    reading = read()
+    assert reading.lines == (
+        f"yours: own1, {clock.show(101.0)}, Moved the checkout form.",
+        f"yours: own0, {clock.show(100.0)}",
+        f"alpha: other, {clock.show(50.0)}, builder")
+    assert reading.unscanned == 0
+
+
+def test_a_kept_line_passes_the_chat_redaction_within_its_row(conn):
+    described(conn, "own", f"Hid the {HIDDEN} away.", identity="planner")
+    (line,) = read().lines
+    assert line.endswith(", Hid the [REDACTED:fake] away.") and HIDDEN not in line
+
+
+def test_a_row_whose_line_comes_back_unscanned_is_shown_without_it_or_dropped(conn):
+    from moxi_memory import clock
+
+    described(conn, "plain", "Moved the checkout form.", identity="planner", newest=102.0)
+    described(conn, "own", "An unscannable line.", identity="planner", newest=101.0)
+    described(conn, "unscannable-id", "Any line.", identity="planner", newest=100.0)
+    reading = read(label=None)
+    assert reading.lines == (f"yours: plain, {clock.show(102.0)}, Moved the checkout form.",
+                             f"yours: own, {clock.show(101.0)}")
+    assert reading.unscanned == 1
+
+
+class SlowLines:
+    """sessions' `descriptions`, answering after `delay` seconds."""
+
+    def __init__(self, delay):
+        self.delay = delay
+
+    def descriptions(self, keys, *, timeout_s):
+        time.sleep(self.delay)
+        return {key: "a line too late" for key in keys}
+
+
+def test_the_lines_are_never_waited_for_past_their_end(monkeypatch, conn):
+    from moxi_memory import listing
+
+    listed(conn, "own", identity="planner")
+    asked = []
+
+    def lines(keys, *, timeout_s):
+        asked.append(time.monotonic() + timeout_s)
+        return {}
+
+    def slow_env():
+        time.sleep(1.3)
+        return dict(os.environ)
+
+    monkeypatch.setattr(listing, "read_descriptions", lines)
+    began = time.monotonic()
+    assert ids(read()) == ["own"]
+    assert asked[0] <= time.monotonic() + recent.DESCRIPTIONS_WAIT_S
+    section = recent.Recent(API.Reading, slow_env, Gate(load=Secrets),
+                            projects=lambda _identifier: None)
+    began = time.monotonic()
+    assert ids(section("planner")) == ["own"]
+    # The lines were asked after the slow start, and only up to its end.
+    assert len(asked) == 2
+    assert began + 1.3 <= asked[1] <= began + recent.DESCRIPTIONS_END_S + 0.05
+
+
+def _every_step_slow(monkeypatch, conn) -> float:
+    """The section while the projects lookup, the project query and the lines all run
+    past their caps: the own rows come without their lines."""
+    from moxi_memory import listing
+
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, *, interface=None: (
+        type("Found", (), {"api": SlowLines(3.0)})() if name == "sessions"
+        else real(name, interface=interface)))
+    listed(conn, "own", identity="planner")
+    listed(conn, "other", identity="builder")
+
+    def slow_query(c, *args, **kwargs):
+        c.execute(SLOW).fetchone()
+
+    def slow_projects(_identifier):
+        time.sleep(3)
+        return "alpha"
+
+    monkeypatch.setattr(table, "project_sessions", slow_query)
+    started = time.monotonic()
+    reading = read(projects=slow_projects)
+    took = time.monotonic() - started
+    assert ids(reading) == ["own"] and reading.lines[0].count(",") == 1
+    from moxi_dev.testing import PROC_WAIT_S, wait_for
+
+    wait_for(lambda: not listing._READING.locked(), timeout=PROC_WAIT_S)
+    return took
+
+
+def test_the_section_with_every_step_slow_stays_inside_startups_wait(monkeypatch, conn):
+    took = _every_step_slow(monkeypatch, conn)
+    assert took < 1.5, took
+
+
+@pytest.mark.timed
+def test_the_section_with_every_step_slow_stays_inside_startups_wait_in_time(
+        monkeypatch, conn, timed_reading):
+    from moxi_dev.testing import timed_slack
+
+    took = _every_step_slow(monkeypatch, conn)
+    timed_reading(took, 1.5, "s")
+    assert took < 1.5 * timed_slack(), took

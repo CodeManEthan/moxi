@@ -1,5 +1,6 @@
 """The list of an agent's or a project's past sessions: whose it is, what stays out of it,
-who is calling, what it opens, and its times over a made-up history."""
+who is calling, what it opens, the line kept for each session, and its times over a
+made-up history."""
 
 import json
 import os
@@ -363,6 +364,7 @@ def test_it_opens_the_session_table_and_no_transcript_and_no_index(comms, conn, 
     global _opened, _hooked
     comms(FakeComms("planner", "now"))
     listed(conn, "claude", "s1", identity="planner")
+    assert sessions.save_description("claude", "s1", "Moved the checkout form.") is True
     roots = [str(sessions.root(harness)) for harness in ("claude", "codex", "opencode")]
     index_dir = str(settings.cache_dir())
 
@@ -380,6 +382,8 @@ def test_it_opens_the_session_table_and_no_transcript_and_no_index(comms, conn, 
     try:
         assert ids(listing.read(cwd=shop)) == ["s1"]
         assert ids(listing.read(project="shop")) == ["s1"]
+        assert listing.read_descriptions([("claude", "s1")], timeout_s=PROC_WAIT_S) == {
+            ("claude", "s1"): "Moved the checkout form."}
     finally:
         seen, _opened = _opened, None
     assert any(state.STATE_DB in path for path in seen)
@@ -476,7 +480,7 @@ def test_the_commands_json(capsys, comms, conn, shop, monkeypatch):
     monkeypatch.chdir(shop)
     listed(conn, "codex", "s1", identity="planner", newest=1_700_000_000.0)
     row = {"harness": "codex", "session_id": "s1", "time": 1_700_000_000.0,
-           "at": "2023-11-14T22:13:20Z", "agent": "planner"}
+           "at": "2023-11-14T22:13:20Z", "agent": "planner", "description": None}
     code, out, _ = command(capsys, "--agent", "planner", "--json")
     assert code == 0 and json.loads(out) == {
         "agent": "planner", "project": None, "sessions": [row], "total": 1,
@@ -590,3 +594,157 @@ def test_the_command_says_a_name_is_late_in_time(history, claim, run_command):
     assert (done.returncode, done.stdout) == (1, ""), done.stderr
     assert "your name didn't come in time" in done.stderr
     assert took < LATE_S * timed_slack(), took
+
+
+# -- the lines ---------------------------------------------------------------------------
+
+class FakeSessions:
+    """sessions' `descriptions`: `answer` for every ask, after `release` is set when one
+    is given, or raising `raises`."""
+
+    def __init__(self, answer=None, *, release=None, raises=None):
+        self.answer = answer or {}
+        self.release = release
+        self.raises = raises
+        self.asked = []
+
+    def descriptions(self, keys, *, timeout_s):
+        self.asked.append(list(keys))
+        if self.release is not None:
+            self.release.wait(60)
+        if self.raises is not None:
+            raise self.raises
+        return dict(self.answer)
+
+
+@pytest.fixture
+def fake_sessions(monkeypatch):
+    """Make `moxi.modules.load` give `fake` as sessions' API; returns a setter."""
+    real = modules.load
+
+    def use(fake):
+        found = type("Found", (), {"api": fake, "state": "ok", "reason": ""})()
+        monkeypatch.setattr(modules, "load", lambda name, *, interface=None: (
+            found if name == "sessions" else real(name, interface=interface)))
+        return fake
+    return use
+
+
+def reading_ends():
+    from moxi_dev.testing import wait_for
+
+    wait_for(lambda: not listing._READING.locked(), timeout=PROC_WAIT_S,
+             what="the read of the lines to end")
+
+
+#: How long an ask of the lines may take over its own wait.
+LINES_SLACK_S = 0.5
+
+
+@pytest.mark.parametrize("case", ["slow", "raises", "nothing", "not-a-mapping"])
+def test_lines_that_are_late_fail_or_are_none_give_nothing_within_the_wait(
+        fake_sessions, case):
+    release = threading.Event()
+    fake = fake_sessions({
+        "slow": FakeSessions({("claude", "s1"): "late"}, release=release),
+        "raises": FakeSessions(raises=RuntimeError("broken")),
+        "nothing": FakeSessions({}),
+        "not-a-mapping": FakeSessions(["not", "a", "mapping"]),
+    }[case])
+    began = time.monotonic()
+    try:
+        assert listing.read_descriptions([("claude", "s1")], timeout_s=0.1) == {}
+        assert time.monotonic() - began < 0.1 + LINES_SLACK_S
+    finally:
+        release.set()
+    reading_ends()
+    assert fake.asked == [[("claude", "s1")]]
+
+
+def test_an_older_sessions_gives_no_lines(conn):
+    from memory_old_sessions import announcement
+
+    listed(conn, "claude", "s1", identity="planner")
+    assert sessions.save_description("claude", "s1", "Moved the checkout form.") is True
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(announcement, "INTERFACES", frozenset(range(2, 22)))
+        modules.reset()
+        try:
+            assert listing.read_descriptions([("claude", "s1")], timeout_s=PROC_WAIT_S) == {}
+            assert listing.lines(listing.read(agent="planner"), {})[0].endswith("s1")
+        finally:
+            modules.reset()
+    modules.reset()
+    assert listing.read_descriptions([("claude", "s1")], timeout_s=PROC_WAIT_S) == {
+        ("claude", "s1"): "Moved the checkout form."}
+
+
+def test_no_pairs_or_no_time_asks_nothing(fake_sessions):
+    fake = fake_sessions(FakeSessions({("claude", "s1"): "a line"}))
+    assert listing.read_descriptions([], timeout_s=1.0) == {}
+    assert listing.read_descriptions([("claude", "s1")], timeout_s=0) == {}
+    assert listing.read_descriptions([("claude", "s1")], timeout_s=-1.0) == {}
+    assert fake.asked == []
+
+
+def test_a_second_ask_while_the_first_read_runs_starts_none_and_one_after_it_does(
+        fake_sessions):
+    release = threading.Event()
+    fake = fake_sessions(FakeSessions({("claude", "s1"): "a line", ("x", "y"): "not asked"},
+                                      release=release))
+    try:
+        assert listing.read_descriptions([("claude", "s1")], timeout_s=0.05) == {}
+        began = time.monotonic()
+        assert listing.read_descriptions([("claude", "s1")], timeout_s=5.0) == {}
+        assert time.monotonic() - began < LINES_SLACK_S
+        assert fake.asked == [[("claude", "s1")]]
+    finally:
+        release.set()
+    reading_ends()
+    fake.release = None
+    assert listing.read_descriptions([("claude", "s1"), ("claude", "s1")],
+                                     timeout_s=PROC_WAIT_S) == {("claude", "s1"): "a line"}
+    assert fake.asked == [[("claude", "s1")], [("claude", "s1")]]
+
+
+def test_the_command_ends_each_row_with_its_line_for_the_caller_an_agent_and_a_project(
+        capsys, comms, conn):
+    comms(FakeComms("planner", "now"))
+    listed(conn, "claude", "s1", identity="planner", newest=2.0)
+    listed(conn, "codex", "s2", identity="planner", newest=1.0)
+    at1, at2 = clock.show(2.0), clock.show(1.0)
+    width = max(len(at1), len(at2))
+    plain = {"caller": [f"{at1:<{width}}  claude  s1", f"{at2:<{width}}  codex   s2"],
+             "agent": [f"{at1:<{width}}  claude  s1", f"{at2:<{width}}  codex   s2"],
+             "project": [f"{at1:<{width}}  claude  s1  planner",
+                         f"{at2:<{width}}  codex   s2  planner"]}
+    argv = {"caller": [], "agent": ["--agent", "planner"], "project": ["--project", "shop"]}
+    for whose in argv:
+        code, out, err = command(capsys, *argv[whose])
+        assert (code, out.splitlines(), err) == (0, plain[whose], "")
+    assert sessions.save_description("codex", "s2", "Moved the checkout form.") is True
+    for whose in argv:
+        code, out, err = command(capsys, *argv[whose])
+        assert (code, err) == (0, "")
+        assert out.splitlines() == [plain[whose][0],
+                                    f"{plain[whose][1]}  Moved the checkout form."]
+        code, out, _ = command(capsys, *argv[whose], "--json")
+        assert code == 0
+        assert [row["description"] for row in json.loads(out)["sessions"]] == [
+            None, "Moved the checkout form."]
+
+
+def test_the_command_lists_without_lines_that_come_late(capsys, comms, conn,
+                                                        fake_sessions):
+    release = threading.Event()
+    fake_sessions(FakeSessions({("claude", "s1"): "late"}, release=release))
+    listed(conn, "claude", "s1", identity="planner")
+    try:
+        began = time.monotonic()
+        code, out, _ = command(capsys, "--agent", "planner", "--json")
+        took = time.monotonic() - began
+    finally:
+        release.set()
+    reading_ends()
+    assert code == 0 and json.loads(out)["sessions"][0]["description"] is None
+    assert listing.DESCRIPTIONS_WAIT_S <= took < listing.DESCRIPTIONS_WAIT_S + LINES_SLACK_S
