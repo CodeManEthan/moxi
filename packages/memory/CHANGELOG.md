@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi memory export` reads a relative local remote address, one with a leading dot or a
+  bare name such as `proj-remote.git`, from the folder git reads it from, the top of its
+  work tree, on the project's side and the export folder's, so a relative `origin` of the
+  project's own repo is refused wherever the export runs.
 - `moxi memory list` lists your own past sessions, newest first: every session run under
   your comms name, from any project and harness, without the one you are in. `--agent NAME`
   lists another agent's, `--project LABEL` a project's with the agent that ran each,
