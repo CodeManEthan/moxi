@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Home's Agents row puts the pinned agents first, in the order they were pinned, then the
+  rest as before; the pins are ui's (kind `agent`, the name as key and label), heard on
+  `ui.pins` with no request of their own. All agents has `<moxi-ui-pin>` beside each
+  agent's name, and New agent's `Pin it to Home`, ticked as it opens, pins the agent it
+  saves. A pinned name past the names one read gives is read once more with a wider
+  `limit`.
 - A handoff can say what its session was about, in one line under its title: `About this
   session: <a sentence>`. With turns and sessions (interface 22), the launcher reads it
   when the turn that wrote the handoff ends, and sessions keeps it as that session's

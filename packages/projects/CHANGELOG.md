@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Home's Projects row puts the pinned projects first, in the order they were pinned, then
+  the rest by last activity as before; the pins are ui's (kind `project`, the key as key
+  and label), heard on `ui.pins` with no request of their own. Each row of the Projects
+  page's list and of `Earlier` has `<moxi-ui-pin>` beside the project's name.
 - On narrow screens, an opened project's row link moves below the text when it would
   leave less than 180 px for the text.
 - An opened project's labels sit in a 96 px column that keeps 8 px clear of the row's

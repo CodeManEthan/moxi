@@ -200,7 +200,12 @@ would run in a terminal, and refuses where that command refuses, before it makes
   focuses it), a `Kind` filter when the list holds more than one kind, and a boxed
   `Earlier` fold for the projects not used in 30 days, which only a module that knows all
   activity can say. Its times and day words follow the core's time zone and clock
-  settings, as the CLI's do.
+  settings, as the CLI's do. Each row of the projects and of `Earlier` has ui's
+  `<moxi-ui-pin>` beside its name, `Pin` or `Pinned`, named `Pin <key>` or `Unpin <key>`,
+  which pins the project to the front of Home's Projects row; `Pin` shows while the row is
+  hovered or holds the focus, and always on a device without hover. A press on it neither
+  opens nor closes the row. Pinning changes Home's row, not the list's order; the folders
+  that are no project and a removed project's line have none.
 - **Reading.** The page reads its list when it opens, when its tab is shown again, after
   each change and on `moxi-projects-changed`; a read still out after 400 ms shows
   `Reading…`. While the page server isn't answering, the last list stays, dim and with
@@ -315,12 +320,17 @@ would run in a terminal, and refuses where that command refuses, before it makes
 
 On the desktop Home layout, projects announces a `home-projects` section
 (`<moxi-projects-home-projects>`, `home_as: "projects"`): one row of as many project tiles
-as fit the column, ordered by last activity (reading launcher's `/api/running` and one
-page of `/api/launches` optionally when launcher is installed, and falling back to
-projects' own time without it), with `All N projects` (opening the Projects page) and
+as fit the column: the pinned projects first, in the order they were pinned, then the rest
+by last activity (reading launcher's `/api/running` and one page of `/api/launches`
+optionally when launcher is installed, and falling back to projects' own time without it),
+with `All N projects` (opening the Projects page) and
 `Add project` (opening the add form in a modal dialog). Each tile opens its project on the
 Projects page (`/m/projects/open/<key>`). With no projects yet it shows `No projects yet`
-and `Add project`.
+and `Add project`. A pin is ui's: of the kind `project`, its key and label the project's
+key, kept with the shell's other pins and heard on the topic `ui.pins`, so a pin made in
+another tab moves the tiles at once with no other request. A pin of a project that isn't
+there, one removed say, draws nothing and stays. The row's first tiles wait for the pins at
+most 500 ms after its own read, so they don't change places as the page opens.
 
 Other modules' pages can place three of projects' parts with the shell's `place()`, from
 `/m/ui/client.js`:

@@ -3,8 +3,9 @@ import test from "node:test";
 
 import {
   actOf, allLabel, bounded, NAME_ONLY, editable, filtered, firstWhere, fitting, folderProblem, helpersOf, lateWords, markOf,
-  nameProblem, newAgentBody, newAgentOutcome, newAgentPost, ordered, parseAgents, parseAgentsDir, placeWords, presetOutcome,
-  projectChoices, rowReport, savingWords, stateWord, twinLines, WHERE_LABELS, whereChoices, whereLine, whereWords,
+  nameProblem, newAgentBody, newAgentOutcome, newAgentPost, ordered, parseAgents, parseAgentsDir, PIN_IT, PIN_KIND,
+  pinFailedWords, placeWords, presetOutcome, projectChoices, rowOrder, rowReport, savingWords, stateWord, twinLines,
+  WHERE_LABELS, whereChoices, whereLine, whereWords, widerRead,
 } from "../src/agents-model.ts";
 
 /** One agent as `/api/agents` sends it. */
@@ -39,6 +40,63 @@ test("running agents come first, newest start first, then the rest by last start
     agent("live-new", { running: 2, last_started: "2026-12-24T10:00:00Z" }),
   ];
   assert.deepEqual(ordered(list).map((one) => one.name), ["live-new", "live-old", "new", "old", "never"]);
+});
+
+/** A pin of `kind` and `key`, as the shell gives it. */
+function pinOf(key, kind = "agent") {
+  return { kind, key, label: key, at: "2026-12-24T10:00:00Z" };
+}
+
+/** The agents of the row's order test: today's order is live-new, live-old, new, old, never. */
+const ROW = [
+  agent("never"),
+  agent("old", { last_started: "2026-12-01T10:00:00Z" }),
+  agent("live-old", { running: 1, last_started: "2026-12-20T10:00:00Z" }),
+  agent("new", { last_started: "2026-12-23T10:00:00Z" }),
+  agent("live-new", { running: 2, last_started: "2026-12-24T10:00:00Z" }),
+];
+
+test("with no pin the row's order is today's", () => {
+  assert.equal(PIN_KIND, "agent");
+  assert.deepEqual(rowOrder(ROW, []).map((one) => one.name), ordered(ROW).map((one) => one.name));
+  assert.deepEqual(rowOrder(ROW, []).map((one) => one.name), ["live-new", "live-old", "new", "old", "never"]);
+});
+
+test("a pinned agent stands first, then the rest as today", () => {
+  assert.deepEqual(rowOrder(ROW, [pinOf("old")]).map((one) => one.name), ["old", "live-new", "live-old", "new", "never"]);
+});
+
+test("several pinned agents stand first in the pins' order, not today's", () => {
+  const pins = [pinOf("never"), pinOf("live-old"), pinOf("new")];
+  assert.deepEqual(rowOrder(ROW, pins).map((one) => one.name), ["never", "live-old", "new", "live-new", "old"]);
+});
+
+test("a pin of an agent the answer doesn't hold, or of another kind, or written otherwise, is passed over", () => {
+  const pins = [pinOf("gone"), pinOf("old", "project"), pinOf("Never"), pinOf("new")];
+  assert.deepEqual(rowOrder(ROW, pins).map((one) => one.name), ["new", "live-new", "live-old", "old", "never"]);
+});
+
+test("more pins than fit: the row shows the first pinned as far as it fits", () => {
+  const pins = [pinOf("never"), pinOf("old"), pinOf("new")];
+  const fit = fitting(500, 176, 8, 120);
+  assert.equal(fit, 2);
+  assert.deepEqual(rowOrder(ROW, pins).slice(0, fit).map((one) => one.name), ["never", "old"]);
+});
+
+test("a pinned name the read left out asks for one wider read that takes in every name left out", () => {
+  const read = parseAgents(answer([agent("planner"), agent("coder")], { total: 302, more: 300 }));
+  // Every pinned name is there, or no name is left out: no second read.
+  assert.equal(widerRead(read, [pinOf("planner")], 200, null), null);
+  assert.equal(widerRead(read, [], 200, null), null);
+  assert.equal(widerRead(read, [pinOf("far", "project")], 200, null), null);
+  assert.equal(widerRead({ ...read, more: 0 }, [pinOf("far")], 200, null), null);
+  // A pinned name the answer doesn't hold, with names left out: the limit takes them all in.
+  const wider = widerRead(read, [pinOf("planner"), pinOf("far")], 200, null);
+  assert.equal(wider.limit, 500);
+  // Asked once for these pins: not again, though the name is still missing.
+  assert.equal(widerRead(read, [pinOf("far"), pinOf("planner")], 500, wider.pins), null);
+  // A new set of pins may ask once more.
+  assert.equal(widerRead(read, [pinOf("planner"), pinOf("far"), pinOf("farther")], 500, wider.pins).limit, 800);
 });
 
 test("as many tiles fit as the row's width holds beside All agents and New agent", () => {
@@ -285,6 +343,12 @@ test("a preset's save says saved, refused or failed, and once its form is gone t
   const unknown = newAgentOutcome("scout", 0, null);
   assert.equal(lateWords("scout", unknown), unknown.words);
   assert.equal(savingWords("scout"), "Still saving scout. Cancel closes this form, and the save goes on.");
+});
+
+test("New agent's box pins the saved agent, and a refused pin leaves the agent saved", () => {
+  assert.equal(PIN_IT, "Pin it to Home");
+  assert.equal(pinFailedWords("Saved scout. Start it from its tile.", "The pins file can't be read or written. Nothing was changed."),
+    "Saved scout. Start it from its tile. The pins file can't be read or written. Nothing was changed.");
 });
 
 test("a bounded read gives its answer in time, and null when it fails or once its limit has passed", async () => {

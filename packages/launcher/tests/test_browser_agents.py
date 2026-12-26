@@ -9,14 +9,22 @@ in All agents, which says where its settings come from. A row with its folder go
 Edit on a seat and no act otherwise, and Start on a name that is no seat's says it fills
 only the box's comms name. New agent saves a seat preset under the name, and, with an
 agents folder set in projects' settings, makes the agent its own folder in one press.
+
+Pins: an agent pinned in All agents, by mouse or keyboard, stands first in the row in the
+order pinned, after a reload too and in another tab with no reload, the focus staying on
+its tile; New agent's `Pin it to Home` pins what it saves; Home asks for no pin route; and
+a second shell whose log alone knows more names than one read gives shows a pinned name
+past them.
 """
 
 from __future__ import annotations
 
+import collections
 import json
 import re
 import tomllib
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from playwright.sync_api import expect
@@ -24,6 +32,10 @@ from playwright.sync_api import expect
 import launcher_page_kit as kit
 from moxi_dev.testing import toml_string
 from moxi_launcher import presets
+
+# ui is the launcher's optional module: its test kit is taken only where it is installed.
+_browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+press, settled, tab = _browser.press, _browser.settled, _browser.tab
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
@@ -160,8 +172,11 @@ def test_all_agents_keeps_a_row_level_when_wide_and_its_words_whole_on_a_phone(d
 
 
 @pytest.mark.render
-def test_all_agents_with_data_cuts_off_no_text_at_any_width(desk, ui_contexts, ui_render):
+def test_all_agents_with_data_cuts_off_no_text_at_any_width(no_pins, ui_contexts, ui_render):
+    desk = no_pins
+    kit.session(desk).post(PIN_ACT, {"act": "add", "kind": "agent", "key": "planner", "label": "planner"})
     page, _ = _open(desk, ui_contexts)
+    expect(_agents(page).locator(".tile").first).to_have_attribute("data-agent", "planner")
     page.evaluate("location.hash = '#agents'")
     expect(_agents(page).get_by_role("region", name="All agents")).to_be_visible()
     ui_render(page, module="ui", route="#agents")
@@ -385,6 +400,8 @@ def test_the_keyboard_alone_gets_through_the_form(desk, ui_contexts, set_agents_
     page.keyboard.press("Tab")
     expect(form.get_by_label("Its own folder")).to_be_focused()
     page.keyboard.press("Tab")
+    expect(form.get_by_label("Pin it to Home")).to_be_focused()
+    page.keyboard.press("Tab")
     expect(form.get_by_role("button", name="Save agent")).to_be_focused()
     with page.expect_response(lambda answer: answer.url.endswith(NEW_AGENT)):
         page.keyboard.press("Enter")
@@ -485,3 +502,337 @@ def test_a_read_that_never_answers_counts_as_failed_past_its_limit_and_its_late_
         expect(form.get_by_label("Its own folder")).to_have_count(0)
         expect(form.get_by_label("No set place")).to_be_checked()
     page.unroute(f"**{read}")
+
+
+# --- pins -----------------------------------------------------------------------------------
+
+PINS = "/m/ui/api/pins"
+PIN_ACT = "/m/ui/api/pin"
+
+
+def _unpin_all(shell) -> None:
+    session = kit.session(shell)
+    status, value = session.get(PINS)
+    assert status == 200, value
+    for item in value["pins"]:
+        session.post(PIN_ACT, {"act": "remove", "kind": item["kind"], "key": item["key"]})
+
+
+def _kept(shell) -> list[tuple[str, str]]:
+    status, value = kit.session(shell).get(PINS)
+    assert status == 200, value
+    return [(item["kind"], item["key"]) for item in value["pins"]]
+
+
+@pytest.fixture(autouse=True)
+def no_pin_left(request):
+    """Each test leaves no pin kept, as New agent pins the agent it saves unless told not to."""
+    yield
+    for name in ("desk", "far_desk"):
+        if name in request.fixturenames:
+            _unpin_all(request.getfixturevalue(name))
+
+
+@pytest.fixture
+def no_pins(desk):
+    """`desk` with no pin kept, before the test and after it, and its presets as they were."""
+    file = presets.path(env=desk.env)
+    kept = file.read_bytes()
+    _unpin_all(desk)
+    yield desk
+    _unpin_all(desk)
+    file.write_bytes(kept)
+
+
+def _tiles(page) -> list[str]:
+    return _agents(page).locator(".tile").evaluate_all("all => all.map((one) => one.dataset.agent)")
+
+
+def _expect_tiles(page, first: list[str]) -> list[str]:
+    """Waits until the row's tiles start with `first`, and gives them all."""
+    agents = _agents(page)
+    for at, name in enumerate(first):
+        expect(agents.locator(".tile").nth(at)).to_have_attribute("data-agent", name)
+    return _tiles(page)
+
+
+def _all_view(page):
+    agents = _agents(page)
+    agents.get_by_role("button", name=re.compile(r"^All \d+ agents$")).click()
+    view = agents.get_by_role("region", name="All agents")
+    expect(view).to_be_visible()
+    return view
+
+
+def _focused_label(page) -> str | None:
+    """The accessible name of what holds the focus in the Agents row, through the pin's own
+    shadow root."""
+    return _agents(page).evaluate("""(row) => {
+      let at = row.shadowRoot.activeElement;
+      while (at && at.shadowRoot && at.shadowRoot.activeElement) at = at.shadowRoot.activeElement;
+      return at ? at.getAttribute("aria-label") : null;
+    }""")
+
+
+def _tab_to(page, label: str, tries: int = 80) -> None:
+    """Presses Tab until the control named `label` holds the focus."""
+    for _ in range(tries):
+        if _focused_label(page) == label:
+            return
+        tab(page)
+    raise AssertionError(f"Tab never reached {label}")
+
+
+def test_agents_pinned_in_all_agents_stand_first_in_the_row_in_the_order_pinned(no_pins, ui_contexts):
+    desk = no_pins
+    page, _ = _open(desk, ui_contexts)
+    today = _tiles(page)
+    view = _all_view(page)
+    names = view.locator("tbody tr[data-agent]").evaluate_all("all => all.map((one) => one.dataset.agent)")
+    last, other = names[-1], names[-2]
+    assert last not in today and other not in today, (today, names)
+    # The last row's control, with the mouse: Pin shows while the row is hovered.
+    row = view.locator(f"tr[data-agent='{last}']")
+    row.hover()
+    control = row.get_by_role("button", name=f"Pin {last}", exact=True)
+    assert control.evaluate("(button) => getComputedStyle(button).opacity") == "1"
+    press(control)
+    expect(row.get_by_role("button", name=f"Unpin {last}", exact=True)).to_be_focused()
+    shown = _expect_tiles(page, [last])
+    assert shown[1:] == today[:len(shown) - 1], (shown, today)
+    # Another with the keyboard alone, from the search field.
+    view.get_by_role("searchbox").focus()
+    _tab_to(page, f"Pin {other}")
+    page.keyboard.press("Enter")
+    expect(view.get_by_role("button", name=f"Unpin {other}", exact=True)).to_be_focused()
+    expect(view.locator(f"tr[data-agent='{other}']")).to_have_count(1)
+    _expect_tiles(page, [last, other])
+    assert _kept(desk) == [("agent", last), ("agent", other)]
+    # All agents keeps today's order; only the row takes the pins.
+    assert view.locator("tbody tr[data-agent]").evaluate_all(
+        "all => all.map((one) => one.dataset.agent)") == names
+    # And after a reload.
+    page.reload()
+    _expect_tiles(page, [last, other])
+    # Unpinned, the row goes back.
+    view = _all_view(page)
+    press(view.get_by_role("button", name=f"Unpin {last}", exact=True))
+    expect(view.get_by_role("button", name=f"Pin {last}", exact=True)).to_be_focused()
+    shown = _expect_tiles(page, [other])
+    assert shown[1:] == [name for name in today if name != other][:len(shown) - 1], (shown, today)
+    press(view.get_by_role("button", name=f"Unpin {other}", exact=True))
+    expect(_agents(page).locator(".tile").first).to_have_attribute("data-agent", today[0])
+    assert _tiles(page) == today
+    assert _kept(desk) == []
+
+
+def test_the_helpers_get_no_pin_and_the_tiles_none(no_pins, ui_contexts):
+    page, _ = _open(no_pins, ui_contexts)
+    view = _all_view(page)
+    rows = view.locator("tbody tr[data-agent]")
+    expect(view.locator("tr[data-agent] moxi-ui-pin")).to_have_count(rows.count())
+    expect(view.locator("tr[data-helper] moxi-ui-pin")).to_have_count(0)
+    expect(_agents(page).locator(".tile moxi-ui-pin")).to_have_count(0)
+    # Off the row, Pin is quiet; the control stays in the tab order.
+    page.mouse.move(1, 1)
+    control = view.locator("tr[data-agent=planner]").get_by_role("button", name="Pin planner", exact=True)
+    assert control.evaluate("(button) => getComputedStyle(button).opacity") == "0"
+
+
+def test_a_pin_made_in_one_tab_moves_the_tile_in_another_and_its_focus_stays(no_pins, ui_contexts):
+    first, _ = _open(no_pins, ui_contexts)
+    second = first.context.new_page()
+    second.set_viewport_size({"width": 1440, "height": 900})
+    second.goto("/m/ui/")
+    expect(_agents(second).locator(".tile").first).to_be_visible()
+    today = _tiles(second)
+    moved = today[2]
+    # The focus on the third tile's Start, in the second tab.
+    _agents(second).locator(f".tile[data-agent='{moved}'] .acts a").first.focus()
+    held = _focused_label(second)
+    assert held is not None and held.endswith(moved), held
+    view = _all_view(first)
+    press(view.get_by_role("button", name=f"Pin {moved}", exact=True))
+    _expect_tiles(second, [moved])
+    assert _focused_label(second) == held
+    second.close()
+
+
+def test_pin_it_to_home_ticked_pins_the_new_agent_and_unticked_does_not(no_pins, ui_contexts):
+    desk = no_pins
+    page, _ = _open(desk, ui_contexts)
+    agents, form = _new_form(page)
+    box = form.get_by_label("Pin it to Home")
+    expect(box).to_be_checked()
+    form.get_by_label("Name").fill("pinned-one")
+    with page.expect_response(lambda answer: answer.url.endswith(PIN_ACT)):
+        form.get_by_role("button", name="Save agent").click()
+    expect(agents.get_by_role("status")).to_have_text("Saved pinned-one. Start it from its tile.")
+    assert _kept(desk) == [("agent", "pinned-one")]
+    _expect_tiles(page, ["pinned-one"])
+    # Unticked, the agent is saved and nothing is pinned.
+    sent = []
+    page.on("request", lambda request: sent.append(request.url) if request.url.endswith(PIN_ACT) else None)
+    agents, form = _new_form(page)
+    expect(form.get_by_label("Pin it to Home")).to_be_checked()
+    form.get_by_label("Pin it to Home").uncheck()
+    form.get_by_label("Name").fill("unpinned-one")
+    with page.expect_response(lambda answer: answer.url.endswith("/m/launcher/api/preset")):
+        form.get_by_role("button", name="Save agent").click()
+    expect(agents.get_by_role("status")).to_have_text("Saved unpinned-one. Start it from its tile.")
+    page.wait_for_timeout(500)
+    assert sent == []
+    assert _kept(desk) == [("agent", "pinned-one")]
+
+
+def test_the_box_cant_change_while_a_save_is_out(no_pins, ui_contexts):
+    page, _ = _open(no_pins, ui_contexts)
+    agents, form = _new_form(page)
+    held = _held(page, "/m/launcher/api/preset")
+    form.get_by_label("Name").fill("waiting")
+    form.get_by_role("button", name="Save agent").click()
+    expect(form.locator("[data-saving]")).to_be_visible()
+    expect(form.get_by_label("Pin it to Home")).to_be_disabled()
+    _answered(held, {"refused": None})
+    expect(agents.get_by_role("status")).to_have_text("Saved waiting. Start it from its tile.")
+    page.unroute("**/m/launcher/api/preset")
+
+
+def test_a_refused_save_pins_nothing(no_pins, ui_contexts):
+    page, _ = _open(no_pins, ui_contexts)
+    agents, form = _new_form(page)
+    sent = []
+    page.on("request", lambda request: sent.append(request.url) if request.url.endswith(PIN_ACT) else None)
+    page.route("**/m/launcher/api/preset", lambda route: route.fulfill(
+        status=200, content_type="application/json",
+        body=json.dumps({"refused": {"problem": "The presets file can't be written", "hint": "Look at it."}})))
+    form.get_by_label("Name").fill("refused-one")
+    form.get_by_role("button", name="Save agent").click()
+    expect(form.get_by_role("alert")).to_have_text("The presets file can't be written: Look at it.")
+    page.wait_for_timeout(500)
+    assert sent == []
+    assert _kept(no_pins) == []
+    page.unroute("**/m/launcher/api/preset")
+
+
+def test_a_refused_pin_leaves_the_agent_saved_and_says_both(no_pins, ui_contexts):
+    refusal = "The pins file can't be read or written. Nothing was changed."
+    page, _ = _open(no_pins, ui_contexts)
+    agents, form = _new_form(page)
+    page.route(f"**{PIN_ACT}", lambda route: route.fulfill(
+        status=422, content_type="application/json", body=json.dumps({"refused": refusal})))
+    form.get_by_label("Name").fill("saved-one")
+    form.get_by_role("button", name="Save agent").click()
+    expect(agents.get_by_role("status")).to_have_text(f"Saved saved-one. Start it from its tile. {refusal}")
+    expect(form).to_have_count(0)
+    assert "saved-one" in tomllib.loads(presets.path(env=no_pins.env).read_text())["seat"]
+    assert _kept(no_pins) == []
+    page.unroute(f"**{PIN_ACT}")
+
+
+def _requests(page) -> list[str]:
+    seen: list[str] = []
+    page.on("request", lambda request: seen.append(f"{request.method} {request.url}"))
+    return seen
+
+
+def _topics(line: str) -> list[str]:
+    """The topics a request to the push stream asks for, sorted."""
+    query = parse_qs(urlsplit(line.split(" ", 1)[1]).query)
+    return sorted(",".join(query.get("topics", [])).split(","))
+
+
+def test_home_makes_as_many_requests_with_five_pins_as_with_none(no_pins, ui_contexts):
+    made, streams = [], []
+    for count in (0, 5):
+        if count:
+            for name in ENDED:
+                kit.session(no_pins).post(PIN_ACT, {"act": "add", "kind": "agent", "key": name, "label": name})
+        page = ui_contexts(no_pins).pages[0]
+        page.set_viewport_size({"width": 1440, "height": 900})
+        seen = _requests(page)
+        page.goto("/m/ui/")
+        expect(_agents(page).locator(".tile").first).to_be_visible()
+        if count:
+            _expect_tiles(page, list(ENDED[:2]))
+        settled(page)
+        page.wait_for_timeout(1500)
+        assert not [line for line in seen if "/m/ui/api/pin" in line], seen
+        # The push stream opens again as the page's components join their topics, as often
+        # as their timing makes it; the topics it ends with carry the pins, once.
+        pushed = [line for line in seen if "/m/ui/api/push" in line]
+        assert pushed and _topics(pushed[-1]).count("ui.pins") == 1, pushed
+        streams.append(_topics(pushed[-1]))
+        made.append(collections.Counter(line.split("?")[0] for line in seen if line not in pushed))
+        page.close()
+    # Home's other rows read again on their topics as their timing makes them, so the same
+    # requests are made, and the row's own read as often.
+    assert set(made[0]) == set(made[1]), made
+    row_read = next(line for line in made[0] if line.endswith("/m/launcher/api/agents"))
+    assert made[0][row_read] == made[1][row_read], made
+    assert streams[0] == streams[1], streams
+
+
+# --- a pinned name past the first 200 the log alone knows ----------------------------------
+
+#: The names only the log knows, oldest first: more than one read gives.
+FAR = tuple(f"far-{n:03d}" for n in range(205))
+#: A long name among them, out of the row at every width and within the first read.
+LONG = "a-name-that-runs-on-and-on-without-a-break-" * 3
+
+
+@pytest.fixture(scope="module")
+def far_desk(ui_shells, ui_shell_options):
+    """A shell whose log alone knows `FAR`, and `LONG` started after all but the last
+    twenty of them."""
+    shell = ui_shells(**ui_shell_options)
+    root = Path(shell.env["HOME"]) / "work"
+    root.mkdir(parents=True, exist_ok=True)
+    for name in FAR[:-20]:
+        kit.seed(shell, f"ended-{name}", identity=name, cwd=str(root))
+    kit.seed(shell, "ended-long", identity=LONG, cwd=str(root))
+    for name in FAR[-20:]:
+        kit.seed(shell, f"ended-{name}", identity=name, cwd=str(root))
+    return shell
+
+
+def test_a_pinned_name_past_the_first_read_is_read_once_more_and_stands_first(far_desk, ui_contexts):
+    _unpin_all(far_desk)
+    for name in (FAR[0], "nobody-has-this-name"):
+        kit.session(far_desk).post(PIN_ACT, {"act": "add", "kind": "agent", "key": name, "label": name})
+    page = ui_contexts(far_desk).pages[0]
+    page.set_viewport_size({"width": 1440, "height": 900})
+    reads = []
+    page.on("request", lambda request: reads.append(request.url) if AGENTS in request.url else None)
+    page.goto("/m/ui/")
+    _expect_tiles(page, [FAR[0], FAR[-1]])
+    page.wait_for_timeout(1500)
+    limits = [re.search(r"limit=(\d+)", url).group(1) for url in reads]
+    assert limits[0] == "200" and limits.count(str(len(FAR) + 1)) == 1, limits
+    assert all(limit in ("200", str(len(FAR) + 1)) for limit in limits), limits
+    # The wider limit is kept: All agents lists every name, with no Show more.
+    view = _all_view(page)
+    expect(view.locator("tbody tr[data-agent]")).to_have_count(len(FAR) + 1)
+    expect(view.locator("[data-more]")).to_have_count(0)
+    _unpin_all(far_desk)
+
+
+@pytest.mark.render
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_all_agents_with_a_long_name_and_a_pin_cuts_off_no_text(far_desk, ui_contexts, ui_clip_check, scheme):
+    _unpin_all(far_desk)
+    kit.session(far_desk).post(PIN_ACT, {"act": "add", "kind": "agent", "key": FAR[-3], "label": FAR[-3]})
+    page = ui_contexts(far_desk).pages[0]
+    page.set_viewport_size({"width": 1280, "height": 900})
+    page.emulate_media(color_scheme=scheme)
+    page.goto("/m/ui/")
+    _expect_tiles(page, [FAR[-3]])
+    view = _all_view(page)
+    view.get_by_role("searchbox").fill("a-name-that")
+    expect(view.get_by_role("button", name=f"Pin {LONG}", exact=True)).to_be_attached()
+    view.get_by_role("searchbox").fill("far-2")
+    expect(view.get_by_role("button", name=f"Unpin {FAR[-3]}", exact=True)).to_be_attached()
+    view.get_by_role("searchbox").fill("")
+    expect(view.get_by_role("button", name=f"Pin {LONG}", exact=True)).to_be_attached()
+    ui_clip_check(page, widths=(390, 1280, 1920))
+    _unpin_all(far_desk)
