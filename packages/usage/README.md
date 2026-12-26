@@ -19,12 +19,13 @@ uv tool install moxi
 moxi install usage
 ```
 
-`moxi install usage` brings sessions with it. usage's optional extras are
-`turns` (Claude limits, Codex limits pulled from its app-server, the warn-at mark, the
-worker ceiling and the stop), `projects` (a session's project in the reports), `ui` (the page),
-`connector` (`refresh_usage` in the Claude apps, below) and `secrets` (the redaction
-`refresh_usage` names today's dearest sessions through, which `connector` brings), and
-`comms` (delivery of configured limit notices). Add
+`moxi install usage` brings sessions with it. usage's optional extras are `turns` (Claude
+limits, Codex limits pulled from its app-server, the warn-at mark, the worker ceiling and
+the stop), `projects` (a session's project in the reports), `ui` (the page), `connector`
+(`refresh_usage` in the Claude apps, below) and `secrets` (the redaction `refresh_usage`
+names today's dearest sessions through, which `connector` brings), `comms` (delivery of
+configured limit notices) and `launcher` (a doctor check of the usage store against the
+launcher's last queue observation, and an agent's own usage under `usage_cli = own`). Add
 one with `moxi install usage --with <extra>`. The install asks about none of them: it ends
 with a list of what is on, what is off and what isn't installed, and `moxi modules
 --choices usage` shows usage's part of it again. The core's README, at
