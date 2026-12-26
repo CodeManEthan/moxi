@@ -2466,6 +2466,8 @@ def _daemon(**fields):
     ("1", "203", ENDED, None),  # systemd's own: the program could not be run
     ("1", "200", ENDED, None),
     ("1", "245", ENDED, None),
+    ("1", "246", ENDED, None),
+    ("1", "247", ENDED, None),
     ("1", "199", ENDED, 199),  # below systemd's own codes: the program's
     ("1", "223", ENDED, 223),  # a gap the manual doesn't list
 ])
@@ -2587,8 +2589,14 @@ def _schedule(*values, loaded="loaded", ok=True):
     (["TimersMonotonic={ OnActiveUSec=15min ; next_elapse=1w 4d }",
       "TimersMonotonic={ OnUnitActiveUSec=15min ; next_elapse=1w 4d }"],
      "15m", (), (), None),
-    (["TimersMonotonic={ OnUnitActiveUSec=2h ; next_elapse=0 }"], "2h", (), (), None),
-    (["TimersMonotonic={ OnUnitActiveUSec=1h 30min ; next_elapse=0 }"], "90m", (), (), None),
+    (["TimersMonotonic={ OnUnitActiveUSec=2h ; next_elapse=0 }"],
+     None, (), (), "OnUnitActiveUSec=2h"),
+    (["TimersMonotonic={ OnActiveUSec=2h ; next_elapse=0 }",
+      "TimersMonotonic={ OnUnitActiveUSec=2h ; next_elapse=0 }"],
+     "2h", (), (), None),
+    (["TimersMonotonic={ OnActiveUSec=1h 30min ; next_elapse=0 }",
+      "TimersMonotonic={ OnUnitActiveUSec=1h 30min ; next_elapse=0 }"],
+     "90m", (), (), None),
     (["TimersCalendar={ OnCalendar=*-*-* 08..11:00:00 ; next_elapse=n/a }"],
      None, (), (), "*-*-* 08..11:00:00"),
     (["TimersMonotonic={ OnUnitActiveUSec=5min ; next_elapse=0 }",
@@ -2604,10 +2612,44 @@ def _schedule(*values, loaded="loaded", ok=True):
 def test_a_timers_schedule_in_a_declarations_form_or_systemds_words(values, every, at, days,
                                                                      text):
     read, run = _schedule(*values)
-    assert run.calls == [("show", "--property=Id,LoadState," + ",".join(
-        _systemd.TIMER_FIELDS), "a.timer")]
     assert (read.every, read.at, read.days, read.text, read.problem) == (
         every, at, days, text, None)
+    assert len(run.calls) == 1 and run.calls[0][0] == "show"
+
+
+@pytest.mark.parametrize("option", [
+    "AccuracyUSec=1min",
+    "DeferReactivation=yes",
+    "OnClockChange=yes",
+    "OnTimezoneChange=yes",
+    "Persistent=yes",
+    "RandomizedDelayUSec=30min",
+    "RandomizedOffsetUSec=10min",
+    "WakeSystem=yes",
+])
+def test_a_calendar_with_different_timing_keeps_the_native_schedule(option):
+    read, run = _schedule("TimersCalendar={ OnCalendar=*-*-* 03:15:00 ; next_elapse=n/a }",
+                          option)
+    assert (read.every, read.at, read.days, read.text) == (
+        None, (), (), f"*-*-* 03:15:00, {option}")
+    assert option.split("=")[0] in run.calls[0][1].removeprefix("--property=").split(",")
+
+
+def test_a_clock_or_zone_trigger_does_not_need_a_calendar_or_interval():
+    read, _ = _schedule("TimersCalendar=", "TimersMonotonic=", "OnClockChange=yes",
+                        "OnTimezoneChange=yes", "FixedRandomDelay=yes",
+                        "RandomizedDelayUSec=30min", "Persistent=no", "WakeSystem=no")
+    assert (read.every, read.at, read.text) == (
+        None, (), "OnClockChange=yes, OnTimezoneChange=yes, "
+        "FixedRandomDelay=yes, RandomizedDelayUSec=30min")
+
+
+def test_a_plain_calendar_with_declaration_defaults_stays_structured():
+    read, _ = _schedule("TimersCalendar={ OnCalendar=*-*-* 03:15:00 ; next_elapse=n/a }",
+                        "AccuracyUSec=1s", "DeferReactivation=no", "OnClockChange=no",
+                        "OnTimezoneChange=no", "Persistent=no", "RandomizedDelayUSec=0",
+                        "RandomizedOffsetUSec=0", "FixedRandomDelay=no", "WakeSystem=no")
+    assert (read.at, read.text) == (("03:15",), None)
 
 
 def test_a_schedule_that_cant_be_read_says_why():

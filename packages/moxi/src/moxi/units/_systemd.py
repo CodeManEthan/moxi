@@ -94,9 +94,10 @@ STATUS_PROPERTIES = ("Id,LoadState,ActiveState,SubState,MainPID,"
                      "ExecMainStatus,NRestarts,ControlGroup,UnitFileState,Triggers,"
                      "DropInPaths,InvocationID,NextElapseUSecRealtime,"
                      "NextElapseUSecMonotonic")
-#: The exit statuses systemd.exec's manual lists as the manager's own: a process it
+#: The exit statuses systemd uses for the manager's setup errors: a process it
 #: forked failed to set up before the unit's command ran (203 EXEC, 200 CHDIR, ...).
-SYSTEMD_EXIT_CODES = frozenset((*range(200, 223), *range(224, 234), *range(235, 244), 245))
+SYSTEMD_EXIT_CODES = frozenset(
+    (*range(200, 223), *range(224, 234), *range(235, 244), *range(245, 248)))
 #: `ExecMainCode`'s values: the main process exited, was killed, or dumped core.
 _EXITED, _KILLED, _DUMPED = "1", "2", "3"
 #: The seconds of each unit a systemd length prints (`1w 4d 1h 23min 2.9s`).
@@ -116,6 +117,18 @@ _MINUTES = re.compile(r"(?:(?P<h>[0-9]+)h ?)?(?:(?P<m>[0-9]+)min)?")
 TIMER_FIELDS = ("Triggers", "TimersCalendar", "TimersMonotonic", "OnClockChange",
                 "OnTimezoneChange", "Persistent", "AccuracyUSec", "RandomizedDelayUSec",
                 "FixedRandomDelay", "WakeSystem", "NeedDaemonReload")
+#: Timing modifiers and their values for timers rendered from a declaration.
+_TIMER_MODIFIERS = (
+    ("AccuracyUSec", "1s"),
+    ("DeferReactivation", "no"),
+    ("FixedRandomDelay", "no"),
+    ("Persistent", "no"),
+    ("RandomizedDelayUSec", "0"),
+    ("RandomizedOffsetUSec", "0"),
+    ("WakeSystem", "no"),
+)
+#: Newer timer properties used only by the schedule read.
+_SCHEDULE_FIELDS = (*TIMER_FIELDS, "DeferReactivation", "RandomizedOffsetUSec")
 #: A service's command properties `definition` keeps, each read in its `Ex` form (with
 #: the command's prefix flags) where the manager has one.
 EXEC_FIELDS = ("ExecCondition", "ExecStartPre", "ExecStart", "ExecStartPost", "ExecStop",
@@ -1470,13 +1483,13 @@ class SystemdBackend:
         return Definition(ref, self.name, tuple(fields))
 
     def schedule(self, ref: str, fence: Fence):
-        """`ref`'s schedule as the manager has it loaded, from the same `show` of its
-        `TIMER_FIELDS` that `definition` makes (`_read_schedule`)."""
+        """`ref`'s schedule as the manager has it loaded, from one `show` of its
+        triggers and timing modifiers."""
         from ._types import TimerSchedule
 
         if not ref.endswith(".timer"):
             return TimerSchedule(ref, self.name, problem=f"{ref} is not a .timer")
-        ran = fence.run("show", "--property=Id,LoadState," + ",".join(TIMER_FIELDS), ref)
+        ran = fence.run("show", "--property=Id,LoadState," + ",".join(_SCHEDULE_FIELDS), ref)
         if not ran.ok:
             return TimerSchedule(ref, self.name, problem=ran.failure())
         timer = _by_id(ran, [ref]).get(ref, {})
@@ -2534,18 +2547,26 @@ def _next_run(block: Mapping[str, list[str]]) -> float | None:
 
 
 def _read_schedule(ref: str, block: Mapping[str, list[str]], backend: str):
-    """A loaded `.timer`'s schedule from its `TimersCalendar` and `TimersMonotonic`, as
-    `moxi.units.schedule` gives it: the declaration's form when the triggers say exactly
-    what a declaration writes, else systemd's own words."""
+    """A loaded `.timer`'s schedule in declaration form when its triggers and timing
+    modifiers match a rendered declaration, else in systemd's own words."""
     from ._types import TimerSchedule
 
-    calendar = [next(g for g in m.groups() if g is not None)
-                for v in block.get("TimersCalendar", []) if (m := _CALENDAR.fullmatch(v))]
-    monotonic = [(m[1] or m[3], m[2] if m[1] else m[4])
-                 for v in block.get("TimersMonotonic", []) if (m := _MONOTONIC.fullmatch(v))]
-    if not calendar and not monotonic:
+    calendar = [(m[1] or m[2]) if (m := _CALENDAR.fullmatch(v))
+                else f"TimersCalendar={_unscheduled(v)}"
+                for v in block.get("TimersCalendar", []) if v]
+    monotonic = [(m[1] or m[3], m[2] if m[1] else m[4]) if (m := _MONOTONIC.fullmatch(v))
+                 else ("TimersMonotonic", _unscheduled(v))
+                 for v in block.get("TimersMonotonic", []) if v]
+    events = [f"{name}=yes" for name in ("OnClockChange", "OnTimezoneChange")
+              if _one(block, name) == "yes"]
+    if not (calendar or monotonic or events):
         return TimerSchedule(ref, backend)
-    text = ", ".join([*calendar, *(f"{name}={value}" for name, value in monotonic)])
+    modifiers = [f"{name}={value}" for name, plain in _TIMER_MODIFIERS
+                 if (value := _one(block, name)) not in ("", plain)]
+    text = ", ".join([*calendar, *(f"{name}={value}" for name, value in monotonic),
+                      *events, *modifiers])
+    if events or modifiers:
+        return TimerSchedule(ref, backend, text=text)
     if calendar and not monotonic:
         times, day_sets = set(), set()
         for spec in calendar:
@@ -2561,8 +2582,7 @@ def _read_schedule(ref: str, block: Mapping[str, list[str]], backend: str):
     elif monotonic and not calendar:
         lengths = {value for _, value in monotonic}
         names = {name for name, _ in monotonic}
-        if len(lengths) == 1 and names <= {"OnActiveUSec", "OnUnitActiveUSec"} and (
-                "OnUnitActiveUSec" in names):
+        if len(lengths) == 1 and names == {"OnActiveUSec", "OnUnitActiveUSec"}:
             every = _every(lengths.pop())
             if every is not None:
                 return TimerSchedule(ref, backend, every=every)

@@ -2190,13 +2190,13 @@ def test_a_real_foreign_task_read_as_a_daemon_tracks_its_process(tmp_path, recor
 
 # -- when a daemon ended, its exit, a timer's next run and its schedule -----------------------
 
-def _line(at, seconds, code, result="ran"):
+def _line(at, seconds, code, result="ran", **more):
     files.append_record(moxi.paths.Layout("demo").state_dir() / "runs.jsonl",
                         {"unit": "demo/relay", "at": at, "seconds": seconds,
-                         "result": result, "exit": code})
+                         "result": result, "exit": code, **more})
 
 
-def _relay(w, last_run="2026-01-01T00:00:00.0000000+00:00"):
+def _relay(w, last_run="2025-12-31T23:59:59.9000000+00:00"):
     relay = registered(w)
     w.sup.foreign[relay.ids[0]] = {"state": "Ready", "last_run": last_run,
                                    "last_result": 1, "enabled": True}
@@ -2219,6 +2219,25 @@ def test_a_run_line_older_than_the_tasks_last_start_gives_none(w):
     _line("2026-01-01T00:00:00Z", 0.5, 1)
     state = _relay(w, last_run="2026-01-01T01:00:00.0000000+00:00")
     assert (state.ended, state.exit) == (None, None)
+
+
+@pytest.mark.parametrize("fraction", ["0000000", "9000000"])
+def test_a_legacy_run_line_in_the_same_second_as_a_task_start_is_ambiguous(w, fraction):
+    _line("2026-01-01T00:00:00Z", 0.1, 3)
+    state = _relay(w, last_run=f"2026-01-01T00:00:00.{fraction}+00:00")
+    assert (state.ended, state.exit) == (None, None)
+
+
+@pytest.mark.parametrize("offset_s, ended, code", [
+    (0.125, None, None),
+    (0.75, None, None),
+    (0.875, START + 1.0, 3),
+])
+def test_a_precise_run_line_can_be_compared_with_a_task_start_in_the_same_second(
+        w, offset_s, ended, code):
+    _line("2026-01-01T00:00:00Z", 0.125, 3, started=START + offset_s)
+    state = _relay(w, last_run="2026-01-01T00:00:00.7500000+00:00")
+    assert (state.ended, state.exit) == (ended, code)
 
 
 def test_a_runtime_file_left_after_the_line_gives_none(w):
@@ -2312,6 +2331,14 @@ def test_a_marked_timer_gives_its_next_run_while_enabled(w):
     assert read.next_run is None
 
 
+def test_a_disabled_marked_timer_keeps_its_running_state_without_a_next_run(w):
+    snap = registered(w, "timer")
+    w.sup.foreign[snap.ids[0]] = {"state": "Running", "enabled": False, "next_run": NEXT}
+    [read] = w.backend.status([snap], w.fence)
+    assert (read.state, read.enabled, read.detail, read.next_run) == (
+        "active", True, "Running", None)
+
+
 def test_the_task_read_asks_for_the_next_run():
     from moxi.units._fence import TASKS_SCRIPT
 
@@ -2324,11 +2351,11 @@ def _task(triggers: str, *, enabled: str = "true") -> str:
             "</Settings><Actions><Exec><Command>x.exe</Command></Exec></Actions></Task>")
 
 
-def _calendar(at, days=None, enabled="true", extra=""):
+def _calendar(at, days=None, enabled="true", extra="", *, offset=""):
     by = ("<ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>" if days is None else
           "<ScheduleByWeek><DaysOfWeek>" + "".join(f"<{d} />" for d in days)
           + "</DaysOfWeek><WeeksInterval>1</WeeksInterval></ScheduleByWeek>")
-    return (f"<CalendarTrigger><StartBoundary>2026-01-01T{at}:00</StartBoundary>"
+    return (f"<CalendarTrigger><StartBoundary>2026-01-01T{at}:00{offset}</StartBoundary>"
             f"<Enabled>{enabled}</Enabled>{by}{extra}</CalendarTrigger>")
 
 
@@ -2340,8 +2367,13 @@ def _every(interval, extra=""):
 
 @pytest.mark.parametrize("xml, every, at, days", [
     (_task(_calendar("03:15")), None, ("03:15",), ()),
+    (_task(_calendar("03:15", offset="Z")), None, (), ()),
+    (_task(_calendar("03:15", offset="+05:30")), None, (), ()),
+    (_task(_calendar("03:15", ["Monday"], offset="-08:00")), None, (), ()),
     # One trigger on and one off: the one that is off is left out.
     (_task(_calendar("03:15") + _calendar("04:00", enabled="false")), None, ("03:15",), ()),
+    (_task(_calendar("03:15") + _calendar("04:00", enabled="false", offset="Z")),
+     None, ("03:15",), ()),
     (_task(_calendar("18:30", ["Monday", "Friday"]) + _calendar("08:00", ["Friday", "Monday"])),
      None, ("08:00", "18:30"), ("mon", "fri")),
     (_task(_calendar("08:00", ["Monday"]) + _calendar("09:00", ["Tuesday"])), None, (), ()),

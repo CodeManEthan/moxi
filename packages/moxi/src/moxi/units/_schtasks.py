@@ -60,6 +60,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import os
 import re
 import subprocess
@@ -906,8 +907,9 @@ class SchtasksBackend:
                 state = "active"
                 detail = ("listed; whether it is disabled could not be checked: "
                           + (why if tasks is None else f"the task read did not find {task}"))
-            next_run = _epoch(info.get("next_run")) if (
-                state == "active" and enabled is True) else None
+            next_run = None
+            if enabled is True and info.get("enabled") is not False:
+                next_run = _epoch(info.get("next_run"))
             return UnitState(state=state, detail=detail, enabled=enabled,
                              log=self.log(unit), next_run=next_run, **common)
         last = _newest_run(unit.module, unit.name)
@@ -1526,21 +1528,20 @@ def _process_exit(code) -> int | None:
 def _last_run_end(last: dict | None, info: dict | None,
                   runtime: Path) -> tuple[float | None, int | None]:
     """When Moxi's daemon task last stopped running and what it exited with, from its
-    gate's newest run line (`at` + `seconds`, and `exit`, None on a `not-started` line).
+    gate's newest run line (start + `seconds`, and `exit`, None on a `not-started` line).
 
-    A gate that was killed writes no line, so the line counts only when it is the last
-    run's: it isn't older than the task's `LastRunTime` (from `info`, the task read), and
-    no runtime file is left naming a process started after the line's run ended. Else,
-    or with no line or no `LastRunTime`, both are None."""
+    A gate that was killed writes no line. The recorded start must be later than the
+    task's `LastRunTime`. A whole-second `at` on a legacy line gives no evidence for
+    which run wrote it if the task also started in that second. A runtime file naming
+    a process started after the line's run ended makes both facts unknown as well."""
     if last is None or info is None:
         return None, None
-    at, seconds = _run_at(last.get("at")), last.get("seconds")
-    started = _epoch(info.get("last_run"))
-    if at is None or started is None or isinstance(seconds, bool) or not isinstance(
-            seconds, (int, float)):
-        return None, None
-    # The line's time is whole seconds, cut down; the task's start may carry a part.
-    if at < int(started):
+    at = last["started"] if "started" in last else _run_at(last.get("at"))
+    task_started = _epoch(info.get("last_run"))
+    seconds = last.get("seconds")
+    if (not isinstance(at, float) or not math.isfinite(at) or task_started is None
+            or at <= task_started or isinstance(seconds, bool)
+            or not isinstance(seconds, (int, float))):
         return None, None
     ended = at + seconds
     try:
@@ -1573,8 +1574,8 @@ def _run_at(value) -> float | None:
 
 _WEEK = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 _INTERVAL = re.compile(r"PT(?:(?P<h>[0-9]+)H)?(?:(?P<m>[0-9]+)M)?")
-_BOUNDARY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?P<h>[0-9]{2}):(?P<m>[0-9]{2}):00"
-                       r"(?:\.0+)?(?:Z|[+-][0-9]{2}:[0-9]{2})?")
+_LOCAL_BOUNDARY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?P<h>[0-9]{2}):(?P<m>[0-9]{2}):00"
+                             r"(?:\.0+)?")
 
 
 def _read_schedule(ref: str, text: str, backend: str):
@@ -1647,13 +1648,13 @@ def _trigger_every(trigger: ET.Element) -> str | None:
 
 
 def _calendar_trigger(trigger: ET.Element) -> tuple[str, tuple[str, ...]] | None:
-    """A `CalendarTrigger` that fires once a day, every day or weekly on its days, as
-    its `HH:MM` and its days in week order; None for any other."""
+    """A local `CalendarTrigger` that fires once a day, every day or weekly on its days,
+    as its `HH:MM` and its days in week order."""
     parts = _parts(trigger)
     if parts is None or "StartBoundary" not in parts:
         return None
     by = set(parts) - {"StartBoundary", "Enabled"}
-    found = _BOUNDARY.fullmatch((parts["StartBoundary"].text or "").strip())
+    found = _LOCAL_BOUNDARY.fullmatch((parts["StartBoundary"].text or "").strip())
     if found is None or len(by) != 1:
         return None
     at = f"{found['h']}:{found['m']}"

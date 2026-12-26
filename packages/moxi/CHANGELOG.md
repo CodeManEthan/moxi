@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Systemd timer schedules keep extra triggers and timing options in the native text.
+  Task Scheduler omits the next run for disabled tasks and leaves fixed-offset calendars
+  out of declaration fields. On Windows, a daemon's last end and exit require a run line
+  that can be matched to the task's latest start. Systemd setup errors 246 and 247 give
+  no program exit code.
 - `moxi.units.status` gives three more facts, each None where the system doesn't say it.
   A daemon that is not running has `ended`, when it last stopped, and `exit`, what its
   last process exited with (128 + the signal for one a signal ended). `exit` is never a

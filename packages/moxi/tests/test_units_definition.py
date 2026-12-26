@@ -842,7 +842,8 @@ def test_schedule_reads_the_timer_once_through_the_backend_here(tmp_path):
     with _backend.use(SystemdBackend(tmp_path)):
         read = units.schedule("backup.timer", runner=manager)
     assert (read.ref, read.backend, read.at, read.days, read.every, read.text) == (
-        "backup.timer", "systemd", ("03:15",), ("mon", "tue"), None, None)
+        "backup.timer", "systemd", (), (), None,
+        "Mon,Tue *-*-* 03:15:00, AccuracyUSec=1min, Persistent=yes")
     assert len(manager.calls) == 1 and manager.calls[0][-1] == "backup.timer"
 
 
