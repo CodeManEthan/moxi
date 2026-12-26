@@ -888,11 +888,11 @@ def test_a_rebuilt_batch_has_a_fresh_key_in_the_same_second(lists, looked):
 
 def test_batches_fit_the_comms_cap_and_keep_each_items_full_text_on_the_list(
         lists, looked):
-    MAX_CONTENT_LENGTH = pytest.importorskip("moxi_comms.record").MAX_CONTENT_LENGTH
+    max_length = pytest.importorskip("moxi_comms.record").MAX_CONTENT_LENGTH
 
     class BoundedComms(Comms):
         def tell(self, module, name, key, to, text, **options):
-            limit = MAX_CONTENT_LENGTH - len(f"From {name} to {to[0]}\n")
+            limit = max_length - len(f"From {name} to {to[0]}\n")
             self.answer = (lambda key, to: Told(key, "sent", [Send("sent")])
                            if len(text) <= limit else
                            Told(key, "incomplete", [Send("refused", code="too-long")]))
@@ -911,7 +911,7 @@ def test_batches_fit_the_comms_cap_and_keep_each_items_full_text_on_the_list(
         item_id = f"D{number}"
         bodies = [call["text"] for call in comms.calls if f"- {item_id} (" in call["text"]]
         assert len(bodies) == 1
-        if len(text) > MAX_CONTENT_LENGTH:
+        if len(text) > max_length:
             assert f"moxi rounds later list {PROJ}" in bodies[0]
         assert item_of(item_id).text == text and item_of(item_id).was_told(later.TOLD_DUE)
 
