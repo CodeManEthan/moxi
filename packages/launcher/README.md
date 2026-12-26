@@ -357,7 +357,8 @@ environment names a launch takes out.
 
 A Grok or Muse launch with an `identity` in a terminal or a slot runs behind comms'
 terminal wrapper, `moxi comms terminal --harness grok|muse --name NAME [--scope S]
-[--director D]... [--no-policy-directors] --cwd DIR --instructions-file F -- grok ...`,
+[--director D]... [--no-policy-directors] [--steered-by WHO] [--lead=NAME]
+--cwd DIR --instructions-file F -- grok ...`,
 so agents' messages reach the person's own Grok or Muse window; the tool's command line
 after `--` is the unnamed launch's, its brief, model and permission mode included. The
 instructions file holds the seat text: the identity block, the standing instructions and
@@ -547,9 +548,9 @@ slots' `max_slots` cap is reached, slots refuses the new slot and the launch end
 
 **A comms name on the ACP target.** A launch on `--target acp` with `--identity` runs
 comms' ACP wrapper, `moxi comms acp --harness H --name N`, with `--scope`, each
-`--director` and `--no-policy-directors` as the launch sets them, then the host's own
-words; the wrapper binds the name and then becomes turns' ACP host, so the session never
-runs without its name. The launch waits for the bind before it waits for the session: a
+`--director`, `--no-policy-directors`, `--steered-by` and `--lead` as the launch sets them
+(see "Who may steer it" under Presets), then the host's own words; the wrapper binds the
+name and then becomes turns' ACP host, so the session never runs without its name. The launch waits for the bind before it waits for the session: a
 wrapper that exits 75 ends the row `comms-no-answer` (or `comms-offline` when comms says
 its daemon isn't running), one that exits 3 ends it `identity-taken`, and no first turn is
 sent. A comms that isn't installed, or that has no such wrapper (`ACP_WRAPPER_FLAGS` in its
@@ -1095,9 +1096,46 @@ or project preset opts its sessions out with `takes_policy_directors = false` (n
 launcher passes comms' wrapper `--no-policy-directors`. The seat keeps its own `director`
 lines. `[defaults]` refuses the row by name (`per-seat`): one line there would opt every
 seat out. A launch with an identity that opts out is refused (`not-yet`) when the
-installed comms is older than policy directors; upgrade `moxi-comms`. `moxi launcher presets
-check` checks the whole file: types and values, rows whose module is missing, project keys,
-that an instructions file can be read, and that an agent role a preset names is found in
+installed comms is older than policy directors; upgrade `moxi-comms`.
+
+**Who may steer it.** `steered_by` (needs comms; `--steered-by` for one launch, Home's
+`Who may steer it` under Comms) says whose messages may go into the agent's running turn:
+`anyone`, `director` (its directors, or its lead where the launch declares none) or
+`nobody`. The operator can always steer. Messages from senders outside the policy wait
+until the turn ends. A selected seat or project preset overrides `[defaults]`. The typed
+flag overrides both. When the row is unset, comms' own default applies. The launcher
+passes comms' wrapper `--steered-by VALUE` after the director flags.
+A running agent takes a change only at its next launch. A resume or a relaunch keeps
+the value its launch recorded, and a fork starts with it unset. When the comms wrapper
+lacks `--steered-by` (`STEERED_BY_WRAPPERS` in its API), an unset row composes as before.
+`director` composes as before with one warning that anyone can steer the session
+until moxi-comms is upgraded, and `anyone` or `nobody` is refused (`not-yet`) with nothing
+started. A launch with no identity that chose it gets a warning, as `director` and `scope`
+do.
+
+**Who leads it.** The lead is the agent that counts as a launch's lead where it declares no
+director, for steering only: nothing that reads a launch's directors (notices, relaunch
+rights, keep-warm, the watch) reads it. It is found, never claimed: an agent's name comes
+from comms' proof of the asking process's session (`caller_identity`) or from the queue,
+never from a variable, a flag or an actor, and no launcher flag sets it. The launcher
+finds it once for each launch or preview with a comms name, records it with the launch
+(`lead` in its values) and passes it as one argument, `--lead=NAME`. With no declared
+director and no lead, `--lead=` tells the wrapper to start without a lead. A launch that
+names a director in its `director` row omits the lead argument. Comms' policy directors
+alone leave the lead argument in place. When the launcher asks comms for proof, it waits
+for the claim holder's answer or timeout. A failed lookup gives no lead and the launch
+goes on.
+
+| The launch | Its lead |
+| --- | --- |
+| a resume or a relaunch, by anyone (the session, a director, the watch, a repair, the page) | the lead its launch recorded; none where none is recorded |
+| one that declares a director | none |
+| a queued run | the name its job notifies (`--notify`, else the round step's lead, else `queue.notify_default`); none for the run's own name or a text that is no comms name |
+| one from Home or from another machine | none |
+| any other (typed in a shell or a slot, headless, a child, a fork) | the agent in whose session it was asked, as comms proves it; none from a person's terminal or where comms can't say |
+
+`moxi launcher presets check` checks the whole file: types and values, rows whose module is
+missing, project keys, that an instructions file can be read, and that an agent role a preset names is found in
 the harness's agent folders.
 
 **Launch defaults on the Settings page.** `[defaults]` shows on the Settings page as the
@@ -2512,8 +2550,8 @@ of the shipped catalogs carries one, and a row without one fails the catalog che
   last used); its fork runs the model the transcript last used, as a relaunch does, and
   the harness's default when none can be read;
 - `drop`: the rows about who the session is, what its first turn says and how it lives
-  and ends (its name, comms identity, posture, instructions, brief, handoff, keep-warm,
-  recycle and usage marks) are unset;
+  and ends (its name, comms identity, directors, who may steer it, posture,
+  instructions, brief, handoff, keep-warm, recycle and usage marks) are unset;
 - `own`: the rows the launcher composes for each launch (the session id, the resume, the
   target and slot) are composed again.
 
@@ -2522,8 +2560,9 @@ with a comms name takes a comms name of its own, the session's name with `-fork-
 first eight letters and digits of the fork's request id (`builder@acme` forks as
 `builder-fork-3f2a1b9c@acme`), checked with comms as any launch's name is, so the children
 it keeps (a subconscious that reports to its parent through comms among them) start as in
-any session. A fork comms' wrapper can't run here (headless, or Codex, where comms has no
-wrapper for it) takes none, with a warning; a child's fork takes none. Its environment is
+any session. Its lead is the agent that asked for the fork, where comms proves one, never
+the parent's lead, and its `steered_by` starts unset. A fork comms' wrapper can't run here
+(headless, or Codex, where comms has no wrapper for it) takes none, with a warning; a child's fork takes none. Its environment is
 built as a resume's is, from what the launch recorded, never from the shell that asks for
 the fork. Its row records `fork_of`, and its launch kind is `fork`; a resume of a fork is
 still one. A fork is pointed to no handoff at its start. It is refused when no launch holds
@@ -5643,8 +5682,11 @@ no session can take it.
 
 A launch with an identity runs under comms' wrapper, `moxi comms claude` or `moxi comms
 codex` (which needs turns' Codex host), in this terminal or a slot, or headless where
-comms' wrapper takes its headless flags (see below). Before anything is written the launcher asks comms about the name: one
-held by another session, reserved for a module or retired is refused (3), naming who or
+comms' wrapper takes its headless flags (see below). Each wrapper (`claude`, `codex`,
+`opencode`, `pi`, `acp`, `terminal`) gets `--name`, `--scope`, the director flags, then
+`--steered-by` and `--lead` where it takes them (see "Who may steer it" under Presets).
+Before anything is written the launcher asks comms about the name: one held by another
+session, reserved for a module or retired is refused (3), naming who or
 why. When comms can't reach its daemon, or gets an answer from it that it can't read, the
 launch is a try-again (75), since the wrapper would stop before the harness starts. A
 Codex launch with an identity takes no extra flags, since comms' Codex wrapper takes only

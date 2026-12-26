@@ -27,8 +27,12 @@ on `--brief`, and is refused where comms' wrapper takes no headless flags
     host         moxi-turns-codex-host --cwd <cwd> [--model M] --sandbox <S>
                    [--option ...] [extra flags] [--no-window]
     host, comms  moxi comms codex --name N [--scope S] [--director D ...]
-                   [--no-policy-directors] [--model M] --sandbox <S> [--option ...]
+                   [--no-policy-directors] [--steered-by WHO] [--lead=NAME]
+                   [--model M] --sandbox <S> [--option ...]
                    [--headless [--exit W ...] --brief <first turn>]
+
+`--steered-by` and `--lead` are who may steer the session and its lead, where comms'
+wrapper takes them (`common.director_words`).
 
 The host runs with its window (a headless launch's without one: `--no-window`, or comms'
 wrapper starts it so), and applies turns' launch additions itself; the launcher passes none. A Codex session under the host gets its identity block and instructions from
@@ -496,7 +500,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         argv = [ctx.moxi, "comms", HARNESS, "--name", identity]
         if scope:
             argv += ["--scope", scope]
-        argv += common.director_words(values, ctx)
+        argv += common.director_words(values, ctx, wrapper=HARNESS)
         argv += flags
         if headless:
             argv += common.headless_words(values, str(prompt))

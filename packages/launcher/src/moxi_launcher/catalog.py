@@ -256,6 +256,8 @@ LAUNCHER = "launcher"
 EXTRA = "extra_flags"
 #: The launcher row whose `false` opts a seat out of comms' policy directors.
 TAKES_POLICY = "takes_policy_directors"
+#: The launcher row that says who may steer a session in the middle of its turn.
+STEERED_BY = "steered_by"
 #: Flags with no row of their own that set what a posture row sets, per harness: the
 #: posture row each one stands in for. Passed on, each would change the posture without
 #: the posture check, so each is refused like that row, in every mode. Claude's two skip

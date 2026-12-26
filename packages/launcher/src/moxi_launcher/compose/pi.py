@@ -5,7 +5,11 @@ slot, `print` (`pi -p`) headless. With comms and an identity, comms' Pi wrapper 
 `pi`, with the `pi` argv after `--`:
 
     moxi comms pi --name N [--scope S] [--director D ...] [--no-policy-directors]
-      --session-id <U> [--headless [--exit W ...] --brief <first turn>] -- [pi flags]
+      [--steered-by WHO] [--lead=NAME] --session-id <U>
+      [--headless [--exit W ...] --brief <first turn>] -- [pi flags]
+
+`--steered-by` and `--lead` are who may steer the session and its lead, where comms'
+wrapper takes them (`common.director_words`).
 
 The wrapper asks turns for its additions itself, so the `pi` argv then carries
 neither `--session-id` nor them.
@@ -188,7 +192,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         argv = [ctx.moxi, "comms", HARNESS, "--name", identity]
         if scope:
             argv += ["--scope", scope]
-        argv += common.director_words(values, ctx)
+        argv += common.director_words(values, ctx, wrapper=HARNESS)
         argv += ["--session-id", ctx.session_id]
         if mode_ == "print":
             argv += common.headless_words(values, text or "")

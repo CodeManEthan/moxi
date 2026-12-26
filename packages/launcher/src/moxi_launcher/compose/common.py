@@ -43,7 +43,7 @@ from moxi.modules import CLAUDE_KEEP
 
 from .. import catalog, store
 from .. import identity as identity_mod
-from ..catalog import TAKES_POLICY
+from ..catalog import STEERED_BY, TAKES_POLICY
 from ..codex_trust import Trust
 from ..folder_trust import GitDirs
 from ..listeners import RELAUNCH_ENV, REQUEST_ENV
@@ -279,7 +279,12 @@ class Context:
     its Codex wrapper's per-launch settings and its headless flags, and
     `comms_codex_resume` whether that wrapper resumes a thread it is told to (read only
     for a resume). `comms_has_policy` says whether comms has policy directors, so its
-    wrappers take `--no-policy-directors` (`presets.comms_has_policy`). `comms_acp` is the
+    wrappers take `--no-policy-directors` (`presets.comms_has_policy`).
+    `comms_steered_by` names the wrappers, by the word after `moxi comms`, that take
+    `--steered-by` and `--lead` (`presets.comms_steered_by`), read for a launch with a
+    comms name, else empty. `lead` is the launch's lead, the agent that counts as its lead
+    where it declares no director, qualified as it was found (`lead.find`); None for a
+    launch with none. `comms_acp` is the
     set of host options comms' ACP wrapper hands on (`presets.comms_acp_flags`), read for
     an ACP launch with a comms name, else None. `pi_leg` is
     turns' answer to whether it can serve a Pi run's endpoint here
@@ -366,6 +371,8 @@ class Context:
     comms_codex_resume: bool = False
     comms_headless: bool = False
     comms_has_policy: bool = False
+    comms_steered_by: frozenset[str] = frozenset()
+    lead: str | None = None
     comms_acp: frozenset[str] | None = None
     pi_leg: bool | None = None
     grok_points: Mapping[str, object] | None = None
@@ -872,12 +879,29 @@ def headless_words(values: Mapping[str, object], brief: str) -> list[str]:
     return words + ["--brief", brief]
 
 
-def director_words(values: Mapping[str, object], ctx: Context) -> list[str]:
-    """The director flags of comms' wrapper: one `--director` per `director` value, in
-    order, then `--no-policy-directors` when the launch's `takes_policy_directors` is
-    false. A comms whose wrappers don't take that flag (`Context.comms_has_policy` false)
-    has no policy directors to opt out of, and such a launch is refused (`NotYet`)
-    rather than composed with a flag its wrapper refuses."""
+#: The `steered_by` values a comms without `--steered-by` can't give: there every sender
+#: steers, so only an unset row and `director` compose beside it.
+STEERING_NEEDS_FLAG = ("anyone", "nobody")
+#: The one warning of a launch set to `steered_by = director` beside such a comms.
+STEERED_BY_ANYONE = ("steered_by director is not applied: anyone can steer this session "
+                     "until moxi-comms is upgraded")
+
+
+def director_words(values: Mapping[str, object], ctx: Context, *,
+                   wrapper: str) -> list[str]:
+    """The director flags of comms' wrapper `wrapper` (the word after `moxi comms`): one
+    `--director` per `director` value, in order, then `--no-policy-directors` when the
+    launch's `takes_policy_directors` is false, then who may steer it. A comms whose
+    wrappers don't take that flag (`Context.comms_has_policy` false) has no policy
+    directors to opt out of, and such a launch is refused (`NotYet`) rather than composed
+    with a flag its wrapper refuses.
+
+    Where `wrapper` takes the steering flags (`Context.comms_steered_by`): `--steered-by`
+    with the `steered_by` row's value when it is set. A launch with no declared director
+    gets `--lead=NAME` with its lead (`Context.lead`) in the same argument. An empty
+    `--lead=` tells the wrapper to start with no lead. Beside a wrapper that takes neither,
+    an unset row and `director` add nothing (`steering_warning` says what `director` means there),
+    and `anyone` or `nobody` is refused (`NotYet`)."""
     words: list[str] = []
     for director in values.get("director") or ():
         words += ["--director", str(director)]
@@ -887,7 +911,30 @@ def director_words(values: Mapping[str, object], ctx: Context) -> list[str]:
                          "policy directors, which this comms does not have",
                          "upgrade moxi-comms, or leave takes_policy_directors out")
         words.append("--no-policy-directors")
+    steered = str(values.get(STEERED_BY) or "")
+    if wrapper not in ctx.comms_steered_by:
+        if steered in STEERING_NEEDS_FLAG:
+            raise NotYet(STEERED_BY, f"steered_by = {steered} needs comms' --steered-by: "
+                         "this comms can't say who may steer a session it starts",
+                         "upgrade moxi-comms, or leave steered_by out")
+        return words
+    if steered:
+        words += ["--steered-by", steered]
+    if not values.get("director"):
+        words.append(f"--lead={ctx.lead or ''}")
     return words
+
+
+def steering_warning(values: Mapping[str, object], ctx: Context,
+                     argv: Sequence[str]) -> str | None:
+    """The warning of a launch set to `steered_by = director` whose comms wrapper takes no
+    `--steered-by` (`STEERED_BY_ANYONE`), else None. The wrapper is the word after
+    `<moxi> comms` that starts `argv`; a launch not under comms' wrapper gets none."""
+    if values.get(STEERED_BY) != "director":
+        return None
+    if len(argv) < 3 or argv[0] != ctx.moxi or argv[1] != "comms":
+        return None
+    return None if argv[2] in ctx.comms_steered_by else STEERED_BY_ANYONE
 
 
 def commands(values: Mapping[str, object]) -> tuple[str, ...]:
@@ -1387,7 +1434,8 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "NO_SANDBOX", "SANDBOXES", "SANDBOX_SYSTEMS", "SHELL_PREFIX_ENV",
            "Sandbox", "SandboxRefused", "refuse_sandbox", "sandbox_of",
            "Context", "NoBrief", "NotYet", "PromptFile", "SETTINGS_SUFFIX",
-           "SKIP_BYPASS_WARNING", "SettingsFile", "TooLong", "TurnsAdditions",
+           "SKIP_BYPASS_WARNING", "STEERED_BY_ANYONE", "STEERING_NEEDS_FLAG",
+           "SettingsFile", "TooLong", "TurnsAdditions",
            "Unreadable", "agent_role", "base_env",
            "cache_row_problem",
            "cache_rows_set",
@@ -1406,4 +1454,5 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "settings_arg",
            "settings_content", "settings_file", "settings_path",
            "short_env",
-           "skip_key_owed", "stamps", "without_settings", "write_prompt", "write_settings"]
+           "skip_key_owed", "stamps", "steering_warning", "without_settings", "write_prompt",
+           "write_settings"]
