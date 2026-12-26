@@ -191,7 +191,7 @@ def walked_of_type(self, kind):
     return [event for event in self.history if event.get("type") == kind]
 
 
-def walked_strip_closed(self, token, summaries, open_acts, on_closed):
+def walked_strip_closed(self, token, summaries, open_acts, on_closed, *, since):
     made = {}
     found = [entry for acts in open_acts for entry in acts]
     newest = sorted(summaries, key=lambda pair: (
@@ -201,7 +201,7 @@ def walked_strip_closed(self, token, summaries, open_acts, on_closed):
                        reverse=True)
         tenth = times[board.STRIP_SIZE - 1] if len(times) >= board.STRIP_SIZE else None
         stat = token.stat(log.round_log(summary.log_dir))
-        if stat is None or (tenth is not None and ph._when(stat) < tenth):
+        if stat is None or (tenth is not None and ph._when(stat) < min(tenth, since)):
             break
         key = (stat, token.stat(token.config))
         kept = self.closed.get(summary.name)
@@ -212,7 +212,7 @@ def walked_strip_closed(self, token, summaries, open_acts, on_closed):
                 ph._log_once(exc, "reading a closed round for the strip failed")
                 continue
             kept = ph.Closed(key, tuple(board.strip_entries(part_)), ph._claims(part_),
-                             part_.seen)
+                             part_.seen, board.day_acts(part_, since))
         made[summary.name] = kept
         found += kept.acts
     return made
@@ -336,8 +336,11 @@ def test_the_board_is_the_one_the_walks_make_first_after_a_log_grew_and_at_a_git
             assert _value(walked) == found
 
     both()
+    # Every closed round whose log was written in the last day is read for the day's
+    # acts as well as the strip's: the old rounds' logs are stamped after the clock's
+    # now, so all of them are read, not only the strip's ten.
     assert [one for one in kept.closed if one.startswith("kestrel/old-")] == [
-        f"kestrel/old-{k:02d}" for k in range(12, 12 - board.STRIP_SIZE, -1)]
+        f"kestrel/old-{k:02d}" for k in range(12, -1, -1)]
     append(rich / "billing-export", "check.ran", stage="B1", step="check",
            commit=page_kit.TIP, argv=["false"], exit_code=1, duration_s=1.0,
            output="/scratch/check-3.log")

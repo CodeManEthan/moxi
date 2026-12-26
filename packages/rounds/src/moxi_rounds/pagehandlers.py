@@ -305,13 +305,15 @@ def _status(home: folders.Home, slug: str) -> str | None:
 class Closed:
     """A closed round the strip read, with no log or fold of it: the key it was read
     under (its log's stat and the config file's), its strip entries
-    (`board.strip_entries`), its history cut to what the workers read (`claims`) and
-    what was read of its builds (`seen`)."""
+    (`board.strip_entries`), its history cut to what the workers read (`claims`), what
+    was read of its builds (`seen`) and its build events of the last day (`day`,
+    `board.day_acts`)."""
 
     key: tuple
     acts: tuple
     claims: tuple
     seen: Mapping
+    day: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -1030,8 +1032,10 @@ class Board:
         for at, _place, row in sorted(failed, key=lambda one: one[:2], reverse=True):
             unreadable.insert(at, row)
         rows = {name: rows[name] for name in order if name in rows}
+        since = board.day_since(now)
         closed = self._strip_closed(token, closed_summaries,
-                                    [one.acts for one in rows.values()], on_closed)
+                                    [one.acts for one in rows.values()], on_closed,
+                                    since=since)
         listed = listing.rounds(given=given, now=now, read=reading,
                                 seen={name: one.seen for name, one in rows.items()},
                                 on_closed=on_closed, read_step=False)
@@ -1058,6 +1062,7 @@ class Board:
             doing=doing,
             recent=board.strip_of([entry for one in [*rows.values(), *closed.values()]
                                    for entry in one.acts], known),
+            acts=board.day_of([one.day for one in [*rows.values(), *closed.values()]], since),
             rounds=board.ordered(rounds), closed=_closed(ended), unreadable=unreadable,
             notices=_notices(queues),
             usual=_usual(given, by_round))
@@ -1095,10 +1100,11 @@ class Board:
                                 after=after)
         return list(zip(making, outcomes, strict=True))
 
-    def _strip_closed(self, token: Token, summaries, open_acts, on_closed) -> dict:
-        """The closed rounds the strip reads: newest log first, each while its log was
-        written at or after the oldest act of the strip found so far. `open_acts` holds
-        each open row's strip entries."""
+    def _strip_closed(self, token: Token, summaries, open_acts, on_closed, *,
+                      since: str) -> dict:
+        """The closed rounds the strip and the day's acts read: newest log first, each
+        while its log was written at or after the oldest act of the strip found so far,
+        or at or after `since`. `open_acts` holds each open row's strip entries."""
         made: dict[str, Closed] = {}
         # When each act of the rows found so far was written, newest first; the tenth
         # newest is `board.tenth_act`'s.
@@ -1110,7 +1116,7 @@ class Board:
             tenth = (times[board.STRIP_SIZE - 1] if len(times) >= board.STRIP_SIZE
                      else None)
             stat = token.stat(log.round_log(summary.log_dir))
-            if stat is None or (tenth is not None and _when(stat) < tenth):
+            if stat is None or (tenth is not None and _when(stat) < min(tenth, since)):
                 break
             key = (stat, token.stat(token.config))
             kept = self.closed.get(summary.name)
@@ -1123,7 +1129,7 @@ class Board:
                     _log_once(exc, "reading a closed round for the strip failed")
                     continue
                 kept = Closed(key, tuple(board.strip_entries(part_)), _claims(part_),
-                              part_.seen)
+                              part_.seen, board.day_acts(part_, since))
                 needs.let_go(log.round_log(summary.log_dir))
             made[summary.name] = kept
             times = sorted([*times, *_act_times(kept.acts)], reverse=True)
@@ -1390,7 +1396,7 @@ def _empty(now: str) -> dict:
             "work": [],
             "doing": [],
             "usual": {},
-            "recent": [], "rounds": [], "closed": [], "unreadable": []}
+            "acts": [], "recent": [], "rounds": [], "closed": [], "unreadable": []}
 
 
 def _usual(given: listing.Projects,
@@ -1530,6 +1536,42 @@ async def rounds(call: Any) -> dict:
     `behind` and `reading` as `Board.answer` gives them."""
     value = await BOARD.answer()
     return {"now": time.time(), **value}
+
+
+async def feed(call: Any) -> dict:
+    """`GET /api/feed`: what Home's right side reads of the board (`feed_of`), with the
+    server's `now`, and `mark`, `behind` and `reading` as `Board.answer` gives them;
+    before the first whole board those alone. The board is the one `GET /api/rounds`
+    answers from: the route reads nothing of its own."""
+    value = await BOARD.answer()
+    made = {"now": time.time(), "mark": value.get("mark"),
+            "behind": value.get("behind", False), "reading": value.get("reading")}
+    if "rounds" not in value:
+        return made
+    return {**made, **feed_of(value)}
+
+
+def feed_of(value: Mapping) -> dict:
+    """The feed's part of a board `value`: its `read_at` and `state`, its day's build
+    events (`acts`), the open questions and decisions its `counted` names, in that order,
+    each with its holder, id, text and time, and how many of its lines have an open
+    build (`live`)."""
+    waiting = value.get("waiting") or {}
+    counted = value.get("counted") or {}
+
+    def looked_up(listed: str) -> list[dict]:
+        by_address = {(one.get("holder"), one.get("id")): one
+                      for one in waiting.get(listed, ())}
+        found = (by_address.get((one.get("holder"), one.get("id")))
+                 for one in counted.get(listed, ()))
+        return [{key: one.get(key) for key in ("holder", "id", "text", "at")}
+                for one in found if one is not None]
+
+    live = sum(1 for round_ in value.get("rounds", ()) for line in round_.get("lines", ())
+               if line.get("building") is not None)
+    return {"read_at": value.get("read_at"), "state": value.get("state"),
+            "acts": list(value.get("acts", ())), "questions": looked_up("questions"),
+            "decisions": looked_up("decisions"), "live": live}
 
 
 def record(call: Any) -> dict:

@@ -15,6 +15,23 @@
   `ask` or `stuck`). The new module `stretches` works out from a round's log what a build
   was doing at every moment from its commission to its end, and `right_now` the places.
   The page looks the same.
+- Put-off work can be delivered after a machine takes over a pending send. Batches fit
+  in a Comms message and carry excess items to the next look. The all-project list
+  includes items written on other machines, unreadable-log alerts retry until delivery,
+  and an invalid calendar wait reports a usage error.
+- `moxi rounds later` keeps put-off work: `later add PROJECT|ROUND TEXT --until WAIT`
+  puts an item on the project's list, in the project's own log, with what it waits for: a
+  build (`proj/x:B3`), its install (`installed:proj/x:B3`), a round's close
+  (`round:proj/x`) or a date. `later wait`, `later done` and `later remove` set another
+  wait or end it, and `later list` shows the due items first, then the waiting ones;
+  `next ROUND` ends with a line for each due item. The helps and the README say that a
+  small fault never goes here but on the small-fix list. The look, run after every rounds
+  command that wrote and at each tick of the queue and pass of the notices timer, with no
+  switch, marks an item due once its wait came, can never come, or could not be read for
+  a day, and messages the first name of its owner, its round's lead, the project's lead
+  and comms' queue owner that can get mail, once, with a message that never expires.
+  Another machine that reads the same logs sends it once it has been due for a day and
+  nobody was told.
 - Commission retries put kind options before `--` and quote arguments for the
   current platform. A missing kind still lists the choices when the round log is
   unreadable, and the retry uses `KIND` when a suggestion needs the merge queue.
@@ -37,6 +54,16 @@
 - `cloud_check.full_wait_s` (default 1800 s) is how long a check waits for a full cloud
   before the machines `check_places` names after the cloud are asked too; 0 asks them
   as soon as it has to wait.
+- The start preview opens the rounds index read-only and counts the placed skill's
+  decoded YAML name and description. Its read deadline includes the time spent looking
+  up the time limit, and a recorded test fence refusal takes precedence over other errors.
+- rounds answers turns' start count (the group `moxi.turns.start_previews`, turns'
+  interface 16): `moxi_rounds.start_preview` gives a launch's start lines, read as a
+  start reads them less git, the seat's handoff and `start_skipped`, with each round's
+  short line from the index and counted from the last day, and the `moxi-rounds`
+  skill's line where it is placed for the agent's tool. A read late at the bound or
+  failing makes rounds unknown in the count. `start_lines.preview` and
+  `start_lines.listed` serve it; what a start gives is the same.
 - A stage that waits on purpose is called parked in every view: `next` prints `parked:
   own mark, record PTR` (a stage's own mark is `own mark`, the project's stays
   `project's mark`), and the list, `show`, the self-start's line, the driver and the
@@ -53,6 +80,10 @@
   machine's check line once it had its place. Each ticket holds its wait's tag, and a wait
   removes, rewrites or gives up only a ticket that holds it. A wait whose ticket is gone
   takes a new one where it stood, at its level, rank and priority, and says so.
+- Home's right side shows rounds' Live tile, the lines with an open build, over a feed of
+  the questions and decisions that wait on you and the builds' events of the last day,
+  which gains a line when a build moves, with no reload. The board gives those events as
+  `acts`, and the new `GET /api/feed` gives the side what it reads of the board.
 - A lane no longer refuses every check of a project after its first one there was cut off
   while git made the lane's repository. The repository is now made beside its name and
   renamed once it is whole, and one left half made earlier is made anew at the next check.

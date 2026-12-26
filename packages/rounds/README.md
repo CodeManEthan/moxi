@@ -52,6 +52,9 @@ checkers: when a design needs another pass, which tier does which step, when a d
 is major, how to cut slices, how to write a ruling or a question that reads cold, how
 to search past rulings and judge a design's searches, and what a re-check reads. The commands themselves come from `next`, the refusals and
 `--help`.
+Every agent that has the skill reads its line, `- moxi-rounds: <description>` from the
+front matter of the `SKILL.md` placed for its tool, at its start; turns' start count
+counts that line (see The start lines, under Notes).
 
 This version does not yet do:
 
@@ -76,6 +79,11 @@ lower-case letters, digits and `-`.
 | `moxi rounds fix group PROJECT [--open]` | the groups the list would make, and each waiting fix left out with why; with `--open`, make them: one round each in the flow `fix`, its note of the fixes, and its one stage commissioned |
 | `moxi rounds fix back PROJECT NAME --reason TEXT` | send a fix of a group back to wait, before the group's build has finished |
 | `moxi rounds fix off PROJECT NAME --reason TEXT` | take a waiting fix off the list |
+| `moxi rounds later add PROJECT\|ROUND TEXT --until WAIT... [--owner NAME] [--record PTR]` | put work off until what it waits for has come: on the project's list, with the round as its own when one is named; prints its id, what it waits for and who will hear (see Put-off work) |
+| `moxi rounds later wait PROJECT ID --until WAIT...` | set what an item waits for again; it belongs to this machine from then |
+| `moxi rounds later done PROJECT ID --record PTR` | end an item as done, with a pointer, a commit or the stage the work became |
+| `moxi rounds later remove PROJECT ID --reason TEXT [--record PTR]` | take an item off the list; one the user asked for goes only with a pointer to where they said it can |
+| `moxi rounds later list [PROJECT\|ROUND] [--due] [--ended] [--json]` | the items: the due ones first, then the waiting ones with what they wait for and their age |
 | `moxi rounds next [ROUND] [--json]` | what is done next: the step the round is at, then the first step not done of each other stage (and a stage's re-check that is ready while its check waits) and each other step of the round's own that is ready, each with who does it, what they read, the command that completes it and what it waits for, and for a stage with an open build the launcher's queue jobs of its step, its level where it is not plain and, for a parked stage, the command that releases it (see In the views, under Urgency levels and kinds); with no round, in a build's worktree, the round of the open build on the branch checked out there |
 | `moxi rounds queue [--repo KEY] [--resume \| --drop-undelivered] [--since WHEN] [--json]` | show each queue project's queue, its lander, a pause, the lander's failed passes in a row (see A pass that fails), the running batch, members and unresolved notice sources; start a lander where a member waits and none runs; with `--resume`, lift a pause; with `--drop-undelivered`, explicitly resolve every listed notice by appending dropped records without deleting the log; under each queue, how many of the repo's builds aren't completed, started or not, and in how many rounds, the started ones by step, and how many are new, landed and dropped since `--since` (6 hours back by default); each member says its level, kind and rank where it is not plain, and the builds out of the queue that keep a level ahead of the plain one are listed; `--json` prints those figures and the queue's levels, as data (see Builds not completed) |
 | `moxi rounds line --first ROUND STAGE [--as NAME]` | raise a waiting check ticket's priority above its peers, the tickets of its own level and rank, and record who set it; while a part of that build's pre-check holds a place, its run's next ticket takes the priority, and where none follows the raise is refused |
@@ -601,6 +609,80 @@ goes on the list, and a group comes out of it. While `notices.timer` is off noth
 a group by itself: `moxi rounds list` then ends with a line for each `"grouped"` project
 that has one due, and the doctor has a `small fixes` row for it, each with the command
 that makes it, `moxi rounds fix group PROJECT --open`.
+
+## Put-off work
+
+When work has to wait for something, write it down: `moxi rounds later add PROJECT|ROUND
+TEXT --until WAIT`. The item goes on its project's list, kept in the project's own log
+beside the small fixes', never in a round's: a round's close neither waits for it nor
+takes it away. Its id is `D<n>`, one count per project.
+
+**Which list.** A small fault never goes here, also when it has to wait for a build: put
+it on the project's small-fix list (`moxi rounds fix add PROJECT NAME ...`, with `--after
+ROUND:B<n>` for the build), or where the project keeps its small faults. If it keeps no
+such list, mend the fault now. `later add` can't tell a small fault from other work and
+refuses none for it: these are words for whoever picks the list.
+
+**What it can wait for** is something a record already says, or a date. A wait is read
+from a log, never from a sentence:
+
+| `--until` | Has come when | Can never come when |
+|---|---|---|
+| `proj/x:B3` (`B3` alone in the item's own round) | the stage is finished | it left the plan, or its round ended without it |
+| `installed:proj/x:B3` | finished, and each install step its landing left is done, or this environment's source record carries the landing | as above |
+| `round:proj/x` | the round closed | the round was dropped |
+| `2027-01-15`, `2027-01-15T09:00`, `3d`, `12h` | that time has passed (local time, kept in UTC) | never |
+
+Several `--until` mean all of them. A stage whose build was dropped while it stays in the
+plan still waits, since it can be commissioned again. What code can't read ("once the Mac
+test passes") goes in the item's words, with a date in `--until`: the day its owner is
+asked whether it has come; `later wait PROJECT D4 --until 3d` says not yet. Where the
+project's landings leave no install step in this environment, `add` says that
+`installed:` means no more than finished. `add` refuses words that only name a stage, a
+wait code can't read, a stage or round that isn't there, a wait that has come or can
+never come, and the same words open already from the same round.
+
+**Who hears of it.** One name at a time, the first of: the owner named with `--owner`;
+its round's lead, while the round is open; the project's lead; comms' queue owner. Leads
+are read when the message goes, so a changed lead is followed. `add` prints who would
+hear now. An item comes due when what it waits for has come, when one wait can never come,
+or after a day in which a wait couldn't be read.
+
+**What brings it back: the look.** It runs at the end of every rounds command that wrote
+something, at each tick of the launcher's queue and each pass of the notices timer,
+before any switch of the driver is read, and no switch turns it off; inside a finish it
+only leaves a mark for the landing's own look. It asks what is true now, so a date that
+passed while no look ran is found by the next. With no open item it costs one query of
+the index; a round's log is read again only when it changed, and every 30 minutes every
+project's log is read. It writes `later.due`, then `later.telling` (the items, the
+recipient, comms' key, the text) before the message goes and `later.told` after, so a
+look that dies is taken up by the next with the same key. The message never expires, and
+goes with comms' heads-up, so a name that is cold or gone also reaches a live lead.
+Only a name that can't get mail (never bound, send-only, or refused and retired, or a
+session's own name) passes the item to the next name. If that name already had a message
+in this look, the item waits for the next look. Other send failures leave the item with
+its name and a later look sends again under a new key, at most once an hour on the first
+day and once a day after. Each recipient gets one message per project per look, with up
+to 10 items that fit in a Comms message. An item too long for a message gets a preview
+and a command to read the full item. The machine that wrote an item sends for it;
+another machine that reads the same logs takes it over (`later.taken`) once it has been
+due for a day with no message delivered, and the first machine then sends nothing more
+for it. The look never fails the command it runs after: what it notices goes to stderr,
+so a command's output and its `--json` stay as they are.
+
+**How it ends.** `later done` with what shows it: a pointer, a commit, or the stage the
+work became, which must be in a plan. `later remove` with the reason; an item the user
+asked for (`add --record PTR`) goes only with a pointer to where they said it can.
+`later wait` is no end: the item waits anew, and its messages count from there.
+
+**Where it is seen.** `moxi rounds later list` shows the due items first, then the
+waiting ones with what they wait for and their age, of one project, one round or every
+project (`--json` as data). `moxi rounds next ROUND` ends with a line for each due item of
+the round, and of its project where the item has no round or nobody to tell.
+
+**What is not caught.** Only what is written down is an item. A "later" said in a chat or
+written in a sentence of a report is not caught: write the item before you say it, and
+quote its id.
 
 ## The design
 
@@ -6333,7 +6415,8 @@ command. Its routes, none open to the phone gateway:
 
 | Route | Gives |
 |---|---|
-| `GET /api/rounds` | the whole board, with what of the operator's is counted (`counted`), what each session and lead works on (`work`) and what each started build and unfinished design is doing (`doing`, below), with the server's clock and the board's `mark`; within 3 seconds, as the next paragraph says |
+| `GET /api/rounds` | the whole board, with what of the operator's is counted (`counted`), the build events of the last day (`acts`), what each session and lead works on (`work`) and what each started build and unfinished design is doing (`doing`, below), with the server's clock and the board's `mark`; within 3 seconds, as the next paragraph says |
+| `GET /api/feed` | what Home's right side reads of the same board: the build events of the last day (`acts`), the counted questions and decisions with their text and time, and how many lines have an open build (`live`); before the first whole board, the mark alone |
 | `GET /api/record` | one marker's record, a waiting item's or a round's card; `{"gone": true}` for a round no longer open, and `{"reading": true}` before the server's first whole board. A question answers in every state, with the ruling that put it there; a ruling (`what=ruling`) answers with the newest ruling that replaces it |
 | `GET /api/events` | the stream, topic `rounds`: not the board, but that it changed: its `mark`, when its files were read (`read_at`) and how far the first reading is (`reading`) |
 | `GET /api/name` | `?name=&since=&until=`: the rounds one agent's name leads or builds in, with the step each is at, their events from `since` to `until` (left out: to now), and the operator's open questions asked in that span that the name asked or that its rounds hold (below) |
@@ -6501,6 +6584,26 @@ A route that answers 404 reports nothing. The row's own `href` is absent, so it 
 this page. It reads `/api/rounds` and follows the topic `rounds`. It sends only item
 texts, round names and counts. On the phone, which reaches no route of rounds', it
 reports nothing.
+
+### Home's right side
+
+rounds' `panel-feed` component (`panel: "right"`, `order` 100) fills its part of Home's
+right side by ui's contract (ui's `docs/panels.md`) and draws nothing itself:
+
+- its tile, **Live**: how many of the board's lines have an open build, `builds` under it,
+  opening the feed's Live filter;
+- its feed items: each counted open question and each decision put to the operator, at
+  the time it was asked or raised, linked to its address on this page; and each build
+  event of the last day, at most 100: commissioned, handed in, a check, a verdict (a
+  fold-first one reads `sent back`), landed and dropped (kind `build`), and the merge
+  queue's joined, batched, landed and ejected (kind `landing`), titled `<round> <stage>`,
+  linked to the round, which this page opens also once it has closed. A build the queue
+  landed reads as one landing, the queue's own; its `finish` is left out.
+
+It reads `GET /api/feed`, which answers from the board the server already holds, and
+follows the topic `rounds`, so a build that moves gives the feed its line with no reload.
+A board rounds couldn't read, or a read that fails, sends nothing; a 404 takes the tile
+away. On the phone it reads and sends nothing.
 
 ### The session facts on Home
 
@@ -6964,6 +7067,21 @@ whose handoff or queue read is late gets `queue: not read in time`; where whethe
 is the tender isn't read in time, no queue line is given. Without the launcher, comms or
 a readable log, each line that needs it is left out or says so; a session's start never
 fails for them.
+
+turns' start count (turns' README, The start count) asks rounds what a launch's agent
+would get before the launch starts (`moxi_rounds.start_preview`), and gets up to two
+parts. The lines are read as a start reads them, by the same functions and within the
+same bound, for the request's name where comms is installed, else the comms name in its
+environment, and only while `rounds` is on turns' `start.order` in the request's
+environment; a headless launch gets none. Three reads are left out: the count runs no
+git, so each round shown has its short line from the index; it reads no seat handoff, so
+landings, failures and notices are counted from the last day (`in the last day`); and it
+asks nothing about a launch that doesn't exist yet. A read not done by the bound, or one
+that fails where a start logs and goes on, makes rounds unknown in the count. The skill's
+line counts where `moxi-rounds/SKILL.md` stands in the skills folder of the agent's tool
+(for OpenCode also `~/.claude/skills`, unless OpenCode's own switches turn that off) and
+the launch's `skills` setting keeps it. The count writes nothing, starts no program and
+logs nothing.
 
 ## Install
 

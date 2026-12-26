@@ -184,6 +184,7 @@ def test_the_checks_git_gets_no_variable_that_carries_settings(stand_in, tmp_pat
 @pytest.mark.slow
 @pytest.mark.touches(*GLOBS)
 def test_the_ignore_file_is_written_before_the_placement(app):
+    kit.use_pi()
     out = install.install()
     assert out.code == 0, out.text()
     for skills_dir in (app / ".claude" / "skills", app / ".codex" / "skills",
@@ -407,6 +408,7 @@ def test_moving_codex_skills_out_of_agents_moves_the_ignore_file_too(app):
     takes the placement and loadout's ignore file out of the old folder."""
     from moxi import config
 
+    kit.use_pi()
     config.set_value("loadout", PROJECT_DIRS,
                      {"codex": {"skills": ".agents/skills"}}, by="test")
     assert install.install().code == 0

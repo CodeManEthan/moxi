@@ -1,3 +1,3 @@
 {
-  "entries": {"page.js": "src/page.ts", "questions.js": "src/questions.ts", "session-facts.js": "src/session-facts.ts", "round.js": "src/round.ts", "answers.js": "src/answers.ts"}
+  "entries": {"page.js": "src/page.ts", "panel-feed.js": "src/panel-feed.ts", "questions.js": "src/questions.ts", "session-facts.js": "src/session-facts.ts", "round.js": "src/round.ts", "answers.js": "src/answers.ts"}
 }

@@ -2,9 +2,10 @@
 
     GET /api/rounds   the board: every open round as lines of its steps and overdue
                       stalls, what waits on the operator and what of it is counted
-                      (`counted`), unresolved queue notices, the builds last acted on
-                      and the closed rounds, how long building usually takes in each
-                      repo (`usual`), what each session and lead works on (`work`),
+                      (`counted`), unresolved queue notices, the build events of the
+                      last day (`acts`), the builds last acted on and the closed
+                      rounds, how long building usually takes in each repo
+                      (`usual`), what each session and lead works on (`work`),
                       what each started build and unfinished design is doing (`doing`),
                       with the server's `now` and the board's `mark`; `behind` true
                       for the last whole board while a newer one is made, and before
@@ -12,6 +13,11 @@
                       and `so_far`, what is read so far: what waits on the operator,
                       what of it is counted, the closed rounds, the queue notices and
                       the rows made so far
+    GET /api/feed     what Home's right side reads of the board: its state, the build
+                      events of the last day (`acts`), the counted open questions and
+                      decisions with their words and times, and how many lines have an
+                      open build (`live`), with `now` and the mark's keys as the board
+                      route gives them; before the first whole board, those alone
     GET /api/record   `?what=&round=&column=&stage=&id=`: one marker's record, one waiting
                       item's or one round's card, from the last gather; `gone` is true,
                       and `record` null, for a round no longer open or an item no longer
@@ -207,6 +213,14 @@ RECENT = lb.Out("table", items={
     "steps": WORDS, "cells": _list(CELL),
 })
 
+#: One build event of the last day: its round and project, its stage, its line in the
+#: round's log (`n`), when it was written, its kind (`build`, or `landing` for what the
+#: merge queue did) and the act in words.
+ACT = lb.Out("table", items={
+    "round": TEXT, "project": TEXT, "stage": TEXT, "n": INT, "at": TEXT, "kind": TEXT,
+    "act": lb.Out("string", mark="scrub"),
+})
+
 #: A wait of a stage's commission, as `moxi rounds next` gives it: where it comes from
 #: (`kind`, null for one rounds gives none), what it waits on (`subject`: a stage, a
 #: question, a need or a ruling id, null where it names none), and rounds' own words.
@@ -318,6 +332,7 @@ BOARD = {
     "today": TEXT, "home": _s("path"), "read_at": TEXT, "state": TEXT,
     "detail": _s("scrub"), "columns": _list(COLUMN), "waiting": WAITING,
     "counted": COUNTED,
+    "acts": _list(ACT),
     "recent": _list(RECENT), "rounds": _list(ROUND), "closed": _list(CLOSED),
     "unreadable": _list(UNREADABLE), "notices": _list(UNRESOLVED_NOTICE),
     "work": _list(WORK), "doing": _list(DOING),
@@ -541,6 +556,20 @@ ANSWERS_BODY = {
 }
 
 
+#: An open question or a decision the summary counts, as the feed route gives it: its
+#: holder and id, its text and when it was asked or raised.
+FEED_ENTRY = lb.Out("table", items={
+    "holder": TEXT, "id": TEXT, "text": _s("scrub"), "at": _s(),
+})
+
+#: What the feed route gives of the board: its state, the day's build events (`acts`),
+#: the counted open questions and decisions, and how many lines have an open build
+#: (`live`). Before the first whole board only `now` and the mark's keys.
+FEED = {
+    "read_at": TEXT, "state": TEXT, "acts": _list(ACT),
+    "questions": _list(FEED_ENTRY), "decisions": _list(FEED_ENTRY), "live": INT,
+}
+
 #: The record route's query: what the record is of (`step`, `card`, `question`,
 #: `decision`, `wait`, `ruling` or `switch`), the round (`<project>/<slug>`, or the project alone
 #: for a project-level item), and the column and stage of a step or the id of an item.
@@ -552,6 +581,8 @@ PAGE = lb.Page(
     routes=(
         lb.Route("/api/rounds", "read", "moxi_rounds.pagehandlers:rounds",
                  returns={"now": lb.Out("float"), **BOARD, **MARKED}),
+        lb.Route("/api/feed", "read", "moxi_rounds.pagehandlers:feed",
+                 returns={"now": lb.Out("float"), **FEED, **MARKED}),
         lb.Route("/api/record", "read", "moxi_rounds.pagehandlers:record",
                  query=RECORD_QUERY, returns={"gone": BOOL, "reading": BOOL, "record": RECORD}),
         lb.Route("/api/events", "read", "moxi_rounds.pagehandlers:events", stream=True,
@@ -574,6 +605,6 @@ PAGE = lb.Page(
     assets="web",
 )
 
-__all__ = ["ANSWERS_BODY", "BOARD", "CELL", "DRAFTS_MAX", "DRAFT_TEXT_MAX", "DROP_FACTS",
-           "MARKED", "MESSAGE", "NAMED", "NAMED_QUERY", "PAGE", "QUERY_MAX", "READING",
-           "RECEIPT", "RECORD", "RECORD_QUERY", "SO_FAR", "TOPIC"]
+__all__ = ["ACT", "ANSWERS_BODY", "BOARD", "CELL", "DRAFTS_MAX", "DRAFT_TEXT_MAX",
+           "DROP_FACTS", "FEED", "FEED_ENTRY", "MARKED", "MESSAGE", "NAMED", "NAMED_QUERY",
+           "PAGE", "QUERY_MAX", "READING", "RECEIPT", "RECORD", "RECORD_QUERY", "SO_FAR", "TOPIC"]

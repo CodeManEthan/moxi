@@ -4,9 +4,11 @@
 // it.
 
 import type { View, ViewGlobalFile, ViewItem, ViewRow } from "./feed.ts";
+import { FINE } from "./feed.ts";
 import { globalModeAct, removeAct, sectionOf, toggleAct } from "./acts-model.ts";
 import type { PageAct } from "./acts-model.ts";
-import { cellsOf, indexRows, refusedNames } from "./items-model.ts";
+import { cellsOf, indexRows, isOff, refusedNames } from "./items-model.ts";
+import type { CellView, Tone } from "./items-model.ts";
 import { actScope, copiesBack, scopeFlags } from "./placed-model.ts";
 import type { CopyBack } from "./placed-model.ts";
 import { harnessesLine, harnessWord, homeForm, sectionWord, stateWord } from "./words.ts";
@@ -25,10 +27,14 @@ export interface HarnessLine {
   harness: string;
   /** `Claude Code`. */
   label: string;
-  /** `placed`, `changed by hand`, …; null for a harness with only a note. */
+  /** `placed`, `changed by hand`, …, of the row that speaks for the item there; null for a
+   * harness with only a note. */
   word: string | null;
+  /** How the word is drawn, as in the item's cell. */
+  tone: Tone;
   /** Where it stands: `a link at ~/…`, `an entry in ~/…`; null where the table gives none. */
   where: string | null;
+  /** Why, of every row the item has there. */
   why: string | null;
   notes: string[];
   /** `Turn off`, `Turn on` or none. */
@@ -107,22 +113,27 @@ export function fromParts(from: string): { lead: string; rest: string | null } {
   return at < 0 ? { lead: body, rest: null } : { lead: body.slice(0, at), rest: body.slice(at + 3) };
 }
 
+/** Where a row in place stands: `a link at ~/…`, `an entry in ~/…`. */
+function standsAt(row: ViewRow, target: string | null): string | null {
+  if (row.form === "link" || row.form === "junction") return `a link at ${target}`;
+  if (row.form === "copy") return `a copy at ${target}`;
+  if (row.form === "generated") return `${target}, made from the source`;
+  if (row.form === "entry") return `an entry in ${target}`;
+  return target;
+}
+
 /** The word, where and why of one row, by the opened item's table. */
 export function rowWords(row: ViewRow, home: string | null, { refused = false } = {}): {
   word: string; where: string | null; why: string | null;
 } {
   const target = row.target === null ? null : homeForm(row.target, home);
   const harness = harnessWord(row.harness ?? "");
-  if (refused && row.state !== "ok" && row.state !== "off") {
+  if (refused && !FINE.has(row.state)) {
     return { word: "not placed", where: target, why: "Nothing in its section can be placed now; Placed says why." };
   }
   switch (row.state) {
-    case "ok":
-      if (row.form === "link" || row.form === "junction") return { word: "placed", where: `a link at ${target}`, why: null };
-      if (row.form === "copy") return { word: "placed", where: `a copy at ${target}`, why: null };
-      if (row.form === "generated") return { word: "placed", where: `${target}, made from the source`, why: null };
-      if (row.form === "entry") return { word: "placed", where: `an entry in ${target}`, why: null };
-      return { word: "placed", where: target, why: null };
+    case "ok": return { word: "placed", where: standsAt(row, target), why: null };
+    case "partly": return { word: stateWord(row), where: standsAt(row, target), why: row.reason || null };
     case "missing": return { word: "not placed", where: target, why: "Install places it here." };
     case "modified":
       if (row.form === "entry") {
@@ -150,6 +161,31 @@ export function rowWords(row: ViewRow, home: string | null, { refused = false } 
   }
 }
 
+/** `texts` as sentences in one line, each said once; null for none. */
+function sentences(texts: ReadonlyArray<string | null>): string | null {
+  const said = [...new Set(texts.filter((text): text is string => text !== null && text !== ""))];
+  if (said.length === 0) return null;
+  return said.map((text, at) => at < said.length - 1 && !/[.!?]$/.test(text) ? `${text}.` : text).join(" ");
+}
+
+/** The word, where and why of an item for one harness, from every row it has there: the
+ * word and place of the first, and why of each. `switched` is why it is off when the user
+ * switched it off, else null and its own row says why. */
+function cellWords(cell: CellView, switched: string | null, home: string | null, refused: boolean): {
+  word: string | null; where: string | null; why: string | null;
+} {
+  const off = isOff(cell);
+  const whys: Array<string | null> = [];
+  for (const row of cell.rows) {
+    if (row.state === "off") whys.unshift(switched ?? row.reason);
+    else if (off && row.state === "stale") whys.push("Install takes it out.");
+    else whys.push(rowWords(row, home, { refused: refused && !off }).why);
+  }
+  if (cell.rows.length === 0) return { word: cell.word, where: null, why: switched };
+  const { word, where } = rowWords(cell.rows[0], home, { refused: refused && !off });
+  return { word, where: word === "off" && switched !== null ? null : where, why: sentences(whys) };
+}
+
 /** The verb's words for a harness line's Replace, as the note shows it: `install
  * --replace=<id>` with the flags of the row's `applies`. */
 export function replaceArgv(open: ReplaceOpen): string[] {
@@ -164,7 +200,6 @@ export function noteLine(code: string, harness: string): string | null {
   if (code === "unconfirmed") {
     return `Experimental: no run has confirmed yet that ${word} reads the file as loadout writes it.`;
   }
-  if (code === "no-hooks") return "OpenCode takes no hooks";
   return null;
 }
 
@@ -189,27 +224,27 @@ export function openedItem(view: View, scope: string, kind: string, name: string
     const own = notes.map((n) => n.harness === cell.harness ? noteLine(n.code, n.harness) : null)
       .filter((line): line is string => line !== null);
     if (cell.word === null && own.length === 0) continue;
-    const row = cell.row;
-    const off = cell.word === "off";
-    let words: { word: string | null; where: string | null; why: string | null };
-    if (off) {
-      words = { word: "off", where: null, why: allOff ? "you switched it off for every harness"
-        : `you switched it off for ${harnessWord(cell.harness)}` };
-    } else if (row === null) {
-      words = { word: null, where: null, why: null };
-    } else {
-      words = rowWords(row, view.home, { refused });
+    const off = isOff(cell);
+    // Off by the user's own switch, which the page can turn on again; else by what the
+    // harness takes, which its row's reason says.
+    const switched = off && (allOff || item.disabled.includes(cell.harness));
+    const words = cellWords(cell, !switched ? null : allOff ? "you switched it off for every harness"
+      : `you switched it off for ${harnessWord(cell.harness)}`, view.home, refused);
+    const standing = cell.rows.filter((row) => row.state !== "off");
+    if (standing.some((row) => row.prior)) {
+      own.unshift(standing.every((row) => row.prior) ? "It was in your file before loadout, so it stays yours"
+        : "Part of it was in your file before loadout, so that part stays yours");
     }
-    if (row !== null && row.prior) own.unshift("It was in your file before loadout, so it stays yours");
-    const toggle = allOff || cell.word === null ? null
+    const toggle = allOff || cell.word === null || (off && !switched) ? null
       : off ? { label: "Turn on", act: toggleAct(kind, name, cell.harness, section, { on: true }) }
       : { label: "Turn off", act: toggleAct(kind, name, cell.harness, section, { on: false }) };
-    const id = row === null ? null : `${kind}:${name}@${cell.harness}`;
-    const replace = row !== null && row.replaceable && id !== null && row.applies !== null
-      ? { id, section: scope, row } : null;
-    const copyBack = row !== null && id !== null && copiesBack(row) ? { id, section: scope } : null;
-    lines.push({ harness: cell.harness, label: harnessWord(cell.harness), ...words, notes: own, toggle, replace,
-                 copyBack });
+    const id = `${kind}:${name}@${cell.harness}`;
+    // Each button is of the row that needs it, whichever row gives the word.
+    const over = cell.rows.find((row) => row.replaceable && row.applies !== null);
+    const replace = over === undefined ? null : { id, section: scope, row: over };
+    const copyBack = cell.rows.some(copiesBack) ? { id, section: scope } : null;
+    lines.push({ harness: cell.harness, label: harnessWord(cell.harness), ...words, tone: cell.tone, notes: own,
+                 toggle, replace, copyBack });
   }
   let enableAll: OpenedItem["enableAll"] = null;
   if (allOff) {

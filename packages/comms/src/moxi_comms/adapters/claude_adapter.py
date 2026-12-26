@@ -1253,7 +1253,7 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: Handle, *, say=None,
     `claude` still runs and the file is how its session learns that mail has stopped."""
     from moxi import exit as moxi_exit
 
-    from ..context import layer_one_form
+    from ..context import gets_start_text, layer_one_form, leaves_start_text_out
     from .binding import ToolToken
     from .word import BOUND, OFFLINE, exit_of, word_for
 
@@ -1265,6 +1265,10 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: Handle, *, say=None,
     if shim.tool_token is None:
         shim.layer_form = layer_one_form(os.environ)
         shim.tool_token = ToolToken.from_env()
+    # Read from the session's environment, which a respawned adapter and the Windows one
+    # are started with too.
+    shim.without_start_text = not gets_start_text(
+        off=leaves_start_text_out(os.environ), harness=HARNESS, writes_layer_one=False)
     adapter = ClaudeAdapter(shim, harness_pid, turns=turns, brief=brief,
                             exit_rule=exit_rule, launched=launched, unplaced=unplaced)
     adapter.on_headless_end = lambda cause, waiting, why: headless_mod.end(

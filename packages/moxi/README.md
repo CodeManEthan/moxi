@@ -48,6 +48,21 @@ A unit's declaration, an entry of `DAEMONS` or `TIMERS`, takes these keys:
 A run-time declaration (`UNITS_FROM`) may also give `argv` in place of `command`, `cwd`
 and `enabled`, and a timer there may have no `switch`.
 
+Two names give a person words about the module, each optional:
+
+- `SHORT_SUMMARY`: a few words that read on from the module's name, such as
+  `git hooks and one shared committer` for repo; at most 48 characters, with no full
+  stop. The core holds it to one non-empty line and to no length.
+- `SHOWN_ON`: for a module with no page of its own, the modules whose pages show its
+  work, each with the words read before that page's title, such as
+  `{"repo": "its snapshot shows"}` (read as "its snapshot shows on Git hooks"). Each key
+  is spelled as a module's name and each value is one non-empty line; whether the named
+  module is installed, or known, is the reader's to look at.
+
+Neither needs a raised `ANNOUNCES`: a core that doesn't know a name ignores it, so a
+module of any schema may give them. Only a new key inside a `DAEMONS`, `TIMERS` or
+`STORES` entry comes with a raised schema.
+
 ## What it needs
 
 - Linux. The core also has macOS and Windows code (launchd and Task Scheduler for
@@ -100,6 +115,15 @@ commands:
   install` and `moxi uninstall` run uv, which does too). A module the list marks
   `unreleased = true` is not on PyPI yet: `moxi install` refuses it unless `--from`
   gives its source.
+  In `moxi modules --json` the top-level `short_summary` is the core's own line,
+  `the core every module builds on`, and each module's object carries its
+  `short_summary` and `shown_on` as declared, empty when not. A catalogue row's
+  `requires` lists the modules it needs outright besides the core (`[]` for none; a row
+  without it leaves them unknown). In `moxi modules --available --json` each row's
+  `brings` is what installing it here would add beside it, sorted: `requires` followed
+  step by step, leaving out each module installed in any state, a broken one too, and
+  stopping there. It is `[]` for an installed module, and null when a row on the way
+  doesn't say what it requires or the way reaches a module the catalogue doesn't list.
 - `moxi install <module>` installs a module with the modules it requires, runs its setup,
   and offers each optional extra with a line saying what it enables. `--with`,
   `--without`, `--all` and `--none` answer ahead. `moxi install <module> --setup-only`
@@ -221,9 +245,15 @@ commands:
   stores, and exits 1 when a row fails. `--json` prints the rows as JSON, each with its
   `module`, `name`, `state`, `detail` and `fix`; an `off` row about a part that is not
   installed adds `needs`, naming it: a module (`projects`) or `<module>[<extra>]`
-  (`ui[gateway]`). `--costs` also measures each module's daemons. `--fix` ends each
-  Moxi memory scope whose waiter is gone. `moxi doctor --clear <module> <key>` removes a
-  record a program left for the doctor.
+  (`ui[gateway]`). A row that carries them adds `problem`, one plain sentence saying what
+  is wrong, and its fix in parts: `fix_words`, what to do in words, and `fix_command`,
+  the one command to run, quoted for this system's shell. `fix` is always the whole fix
+  as one text (`<words>. Run: <command>` for a fix in parts), null when there is none.
+  Each line of the plain report reads state, module, name, the problem when there is one,
+  the detail and the fix. `--costs` also measures each module's daemons. `--fix` ends
+  each Moxi memory scope whose waiter is gone. `moxi doctor --clear <module> <key>`
+  removes a record a program left for the doctor; the fix of a record's row names that
+  command.
   In an environment installed from a source tree that holds a source record (below), the
   doctor's `install source` row on module `moxi`, right after its setup versions row,
   compares the install with its branch: `ok` when it is level ("level with main at

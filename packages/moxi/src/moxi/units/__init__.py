@@ -32,6 +32,8 @@ file it did not mark unless told to move it aside (`replace=True`).
     armed_timers()                 the user's timers that are armed now (`ArmedTimers`)
     definition(ref)                what runs and when for one unit, as its supervisor
                                    holds it (`Definition`)
+    schedule(ref)                  when a timer runs, as its supervisor holds it, with
+                                   what is switched off left out (`TimerSchedule`)
     written(module, name)          the last complete unit write (`Written`)
     program(ref)                   the program and arguments the unit starts (`Program`)
     differs(module, name)          what differs between the unit and its last write
@@ -63,7 +65,7 @@ file it did not mark unless told to move it aside (`replace=True`).
     start_in_session(name, argv, env=, cwd=, output=)
                                    one job run once in that session (`SessionJob`)
 
-`plan`, `armed_timers`, `definition`, `program`, `differs`, `written`, `last_runs`,
+`plan`, `armed_timers`, `definition`, `schedule`, `program`, `differs`, `written`, `last_runs`,
 `wraps` and the pause calls change no unit and take no core lock; a pause write takes only its record's
 own lock. `status` changes no unit; it takes the core lock only when
 that lock is free, to drop a hold entry that was never placed. `apply`, `remove`,
@@ -124,7 +126,7 @@ from ._task import Registered, register_task, remove_task
 from ._types import (
     TASK_STATUS_CODES, Acted, Applied, ArmedTimers, DeclarationError, Declarations,
     Definition, DiffFile, Difference, LoadTry, Stopped, UnitChange, PathSource, Pause,
-    Program, PutBack, SearchPath, TakenPath, UnitState, Wrapped, Written)
+    Program, PutBack, SearchPath, TakenPath, TimerSchedule, UnitState, Wrapped, Written)
 from ._session import (SessionJob, SessionStartFailed, SessionUnavailable, has_session,
                        start_in_session)
 from ._wrap import unwrap, wrap, wraps
@@ -183,6 +185,33 @@ def definition(ref: str, *, runner=None) -> Definition:
         return impl.definition(ref, _apply.fence(impl, runner))
     except FenceError as exc:
         return Definition(ref, impl.name, problem=f"{ref}: {exc}; not read")
+
+
+def schedule(ref: str, *, runner=None) -> TimerSchedule:
+    """When the timer `ref` runs, as its supervisor holds it, with what is switched off
+    left out: a systemd `.timer`, a launchd label or a Task Scheduler task path, read
+    through the same one read `definition` makes (systemd `show` of the timer, the plist,
+    Task Scheduler `/query /xml`). It changes nothing and takes no lock.
+
+    `TimerSchedule` gives `every`, `at` and `days` in a declaration's form only when the
+    triggers that are on say exactly that; else, on systemd only, `text`, the manager's own
+    words; else neither. A launchd schedule that doesn't fit, one entry with both `Day`
+    and `Weekday` among them, gives neither; so does a Task Scheduler task with no trigger
+    on, or one that is off itself. A unit that can't be read gives `problem`, as
+    `definition` does. Raises `ValueError` for a ref that is no string, empty, or padded
+    with blank space."""
+    if not isinstance(ref, str) or not ref.strip() or ref != ref.strip():
+        raise ValueError(f"a unit's ref is a name with no blank space around it, not {ref!r}")
+    try:
+        impl = _backend.implementation()
+    except NotImplementedError as exc:
+        return TimerSchedule(ref, _backend.backend(), problem=str(exc))
+    if impl is None:
+        return TimerSchedule(ref, None, problem=NO_SUPERVISOR)
+    try:
+        return impl.schedule(ref, _apply.fence(impl, runner))
+    except FenceError as exc:
+        return TimerSchedule(ref, impl.name, problem=f"{ref}: {exc}; not read")
 
 
 def armed_timers(*, runner=None) -> ArmedTimers:
@@ -556,6 +585,7 @@ __all__ = [
     "TASK_STATUS_CODES",
     "TIMER_ON_REFUSED",
     "TakenPath",
+    "TimerSchedule",
     "UNITS_FROM_SECONDS",
     "UnitChange",
     "UnitState",
@@ -599,6 +629,7 @@ __all__ = [
     "remove_task",
     "restart",
     "resume",
+    "schedule",
     "search_path",
     "start",
     "start_in_session",

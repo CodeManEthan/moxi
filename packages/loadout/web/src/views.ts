@@ -22,7 +22,7 @@ export interface DriftView {
    * read is kept); or `gone` (a 404: loadout went away; nothing is drawn).
    */
   state: "loading" | "up" | "problem" | "failed" | "gone";
-  /** The count of items that aren't ok, or null when none is known. */
+  /** The count of items that need the user, or null when none is known. */
   count: number | null;
   /** The count's line, or null when none is known. */
   line: string | null;
@@ -34,10 +34,10 @@ export interface DriftView {
   note: string | null;
 }
 
-/** "Every item is ok.", "1 item isn't ok." or "3 items aren't ok." */
+/** "No item needs you.", "1 item needs you." or "3 items need you." */
 export function countLine(count: number): string {
-  if (count === 0) return "Every item is ok.";
-  return count === 1 ? "1 item isn't ok." : `${count} items aren't ok.`;
+  if (count === 0) return "No item needs you.";
+  return count === 1 ? "1 item needs you." : `${count} items need you.`;
 }
 
 export function driftView(data: FeedState<Drift>): DriftView {
