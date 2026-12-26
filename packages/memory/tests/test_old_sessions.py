@@ -8,7 +8,7 @@ import sqlite3
 from types import SimpleNamespace
 
 import pytest
-from moxi import config, modules, store
+from moxi import config, doctor, files, modules, store
 from moxi.config import ConfigError
 from moxi_sessions import api
 
@@ -91,9 +91,23 @@ def index_with(**meta):
             conn.close()
 
 
-def unreadable_index():
+def damaged_index():
     index_with(first_read=1)
     index.db_path(index.current()).write_bytes(b"no index at all" * 400)
+
+
+def index_with_no_schema():
+    index_with(first_read=1)
+    conn = sqlite3.connect(index.db_path(index.current()))
+    conn.executescript("PRAGMA user_version = 0;")
+    conn.close()
+
+
+def index_with_no_meta():
+    index_with(first_read=1)
+    conn = sqlite3.connect(index.db_path(index.current()))
+    conn.executescript("DROP TABLE meta;")
+    conn.close()
 
 
 def asked_before():
@@ -123,7 +137,8 @@ def imported_beside_setup():
     index_with(first_read=1, **{importer.IMPORTED_KEY: "/exports/a"})
 
 
-NOT_BEGUN = [setup_ran, store_from_before, index_with, unreadable_index, imported_beside_setup]
+NOT_BEGUN = [setup_ran, store_from_before, index_with, damaged_index, index_with_no_schema,
+             index_with_no_meta, imported_beside_setup]
 BEGUN = [lambda: index_with(first_read=1), lambda: index_with(listed__claude=3), asked_before,
          rebuild_cut_off, rebuild_killed,
          lambda: index_with(first_read=1, listed__claude=3,
@@ -189,6 +204,64 @@ def test_the_moment_is_never_moved(monkeypatch):
     assert by_setup() == by_child() == first
     os.unlink(index.pointer_path())     # an index gone and made again changes nothing
     assert by_child() == first
+
+
+# -- an index that can't be read just now ---------------------------------------------------
+
+@contextlib.contextmanager
+def lock_held():
+    """The generation's lock, held as a child holds it while it removes one."""
+    with files.lock(index.lock_path(index.current())):
+        yield
+
+
+@contextlib.contextmanager
+def held_by_sqlite():
+    """Another connection with the file to itself, so SQLite answers that it is busy."""
+    conn = sqlite3.connect(index.db_path(index.current()), isolation_level=None)
+    try:
+        conn.execute("PRAGMA journal_mode = DELETE")
+        conn.execute("BEGIN EXCLUSIVE")
+        yield
+    finally:
+        conn.close()
+
+
+@contextlib.contextmanager
+def written_by_a_newer_memory():
+    def set_version(version):
+        conn = sqlite3.connect(index.db_path(index.current()), isolation_level=None)
+        conn.execute(f"PRAGMA user_version = {version}")
+        conn.close()
+
+    set_version(len(index.SCHEMA) + 1)
+    yield
+    set_version(len(index.SCHEMA))
+
+
+@pytest.mark.parametrize("cant_be_read", [lock_held, held_by_sqlite,
+                                          written_by_a_newer_memory])
+def test_an_index_that_cant_be_read_now_settles_nothing(cant_be_read):
+    plant()
+    setup_ran()
+    index_with(first_read=1)
+    with cant_be_read():
+        assert ingest.main(["--walk"]) == 1
+        assert ingest.RECORD in (settings.state_dir() / doctor.RECORDS_FILE).read_text()
+        out = io.StringIO()
+        assert setup.setup(out=out) == 1
+        assert "can't record when memory was set up here" in out.getvalue()
+        assert setup.SETUP_LINE in out.getvalue()
+        assert setup.INGEST_LINE not in out.getvalue()
+        assert moment() is None and switch() == (True, config.DEFAULT)
+    assert not has_source()
+    assert by_setup() == moment() is not None
+    assert switch() == (True, config.DEFAULT)
+
+
+def has_source():
+    with index.open_read() as reader:
+        return reader.conn.execute("SELECT 1 FROM sources").fetchone() is not None
 
 
 def refuse_the_write(monkeypatch):

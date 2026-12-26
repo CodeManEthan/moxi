@@ -23,7 +23,8 @@
    no Claude Code, where neither its settings file nor the folder that holds it exists.
 4. **When memory was set up here.** Setup settles it (`moxi_memory.old_sessions.settle`),
    which says which sessions are old. Where it can't be settled, because the config can't
-   be read or written, setup says why, starts nothing and returns 1.
+   be read or written or the index can't be read just now, setup says why, starts nothing
+   and returns 1.
 5. **The first full ingest.** It offers to start it, detached, with the line to watch it.
 
 Redaction speed: setup says nothing about secrets' engine. The first full ingest runs
@@ -310,13 +311,17 @@ def auto_memory(ask: Callable[[str], str] | None, out: TextIO, env) -> bool:
 def settle(out: TextIO, env: Mapping[str, str] | None = None) -> float | None:
     """Step 4: the time memory was set up here, settled now if it wasn't; None when it
     can't be, with why printed."""
-    from moxi.config import ConfigError
+    import sqlite3
 
-    from . import old_sessions, state
+    from moxi.config import ConfigError
+    from moxi.store import StoreError
+
+    from . import index, old_sessions, state
 
     try:
         return old_sessions.settle(env, from_setup=True)
-    except (ConfigError, OSError, state.Late) as exc:
+    except (ConfigError, OSError, StoreError, sqlite3.Error, state.Late,
+            index.IndexUnreadable) as exc:
         _say(out, f"setup can't record when memory was set up here, so nothing is read: "
                   f"{exc}. Run it again with: {SETUP_LINE}")
         return None

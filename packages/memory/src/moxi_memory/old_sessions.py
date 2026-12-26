@@ -26,10 +26,12 @@ store held a session when it gained the moment's table, or there is an index tha
 import built. A read had begun when the index in use was ever listed for one (`listed.*`)
 or read whole (`first_read`), or when a request or a rebuild is waiting, running or was
 cut off. An import writes `first_read` itself, so on an imported index only a listing
-counts; and an index that can't be read shows no read.
+counts. A damaged index file, or one that holds no index, shows no read.
 
-The switch is written before the moment. When it can't be written, no moment is either,
-`settle()` raises, and the next call tries again.
+An index that can't be read just now (its lock stayed held, SQLite is busy) or that a newer
+memory wrote says nothing of a read, so nothing is settled from it. Nor is anything when the
+switch can't be written, which comes before the moment. `settle()` raises then, and the next
+call tries again.
 """
 
 from __future__ import annotations
@@ -65,8 +67,9 @@ def is_on(config) -> bool:
 def settle(env: Mapping[str, str] | None = None, *, from_setup: bool = False) -> float | None:
     """The moment (seconds since the epoch), settled now if it wasn't (the module's
     text). None only for a child (`from_setup` false) on a machine where memory was never
-    set up. Raises `moxi.config.ConfigError` or `OSError` when the config can't be read or
-    the switch can't be written; no moment is written then."""
+    set up. Raises, with no moment written, `moxi.config.ConfigError` or `OSError` when the
+    config can't be read or the switch can't be written, and `index.IndexUnreadable` or
+    `sqlite3.Error` when the index or the state store can't be read now."""
     from moxi import config, modules, store
 
     sc = state.connect(env)
@@ -91,6 +94,8 @@ def settle(env: Mapping[str, str] | None = None, *, from_setup: bool = False) ->
 
 
 def _seen_in_index(env) -> _Index:
+    import sqlite3
+
     from .importer import IMPORTED_KEY
 
     try:
@@ -98,14 +103,56 @@ def _seen_in_index(env) -> _Index:
     except index.IndexMissing:
         return _Index(is_sign=False, had_begun=False)
     except index.IndexUnreadable:
+        if not _holds_no_index(env):
+            raise
         return _Index(is_sign=True, had_begun=False)
-    with reader:
-        was_listed = reader.conn.execute(
-            "SELECT 1 FROM meta WHERE key GLOB 'listed.*' LIMIT 1").fetchone() is not None
-        if index.meta_get(reader.conn, IMPORTED_KEY) is not None:
-            return _Index(is_sign=was_listed, had_begun=was_listed)
-        return _Index(is_sign=True, had_begun=was_listed or index.meta_get(
-            reader.conn, "first_read") == "1")
+    try:
+        with reader:
+            was_listed = reader.conn.execute(
+                "SELECT 1 FROM meta WHERE key GLOB 'listed.*' LIMIT 1").fetchone() is not None
+            if index.meta_get(reader.conn, IMPORTED_KEY) is not None:
+                return _Index(is_sign=was_listed, had_begun=was_listed)
+            return _Index(is_sign=True, had_begun=was_listed or index.meta_get(
+                reader.conn, "first_read") == "1")
+    except sqlite3.DatabaseError as exc:
+        if not _is_damage(exc):
+            raise
+        return _Index(is_sign=True, had_begun=False)
+
+
+def _holds_no_index(env) -> bool:
+    """Whether the generation in use, which `index.open_read` couldn't read, is a damaged
+    file or holds no index. False for one that is only locked or busy, that a newer memory
+    wrote, or that can't be opened to tell."""
+    import sqlite3
+
+    from moxi import store
+
+    n = index.current(env)
+    if n is None:
+        return False
+    try:
+        conn = store.connect_read_only(index.db_path(n, env))
+    except store.StoreError:
+        return False
+    except sqlite3.DatabaseError as exc:
+        return _is_damage(exc)
+    try:
+        return index.schema_version(conn) < 1 or conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'"
+        ).fetchone() is None
+    except sqlite3.DatabaseError as exc:
+        return _is_damage(exc)
+    finally:
+        conn.close()
+
+
+def _is_damage(exc) -> bool:
+    """Whether an SQLite error says that the file is damaged or is no database."""
+    import sqlite3
+
+    return getattr(exc, "sqlite_errorcode", 0) & 0xFF in (sqlite3.SQLITE_CORRUPT,
+                                                          sqlite3.SQLITE_NOTADB)
 
 
 def _asked(sc) -> bool:
