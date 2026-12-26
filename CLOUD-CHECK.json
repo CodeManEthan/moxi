@@ -1,0 +1,25 @@
+{
+  "tip": "51825aee27f105ca86db3e96b2bbf49b47ab8057",
+  "base": "1afbf46ad78a2779ab75ac8dcc86e404dcb077c9",
+  "command": "uv run --locked moxi-dev check --base 1afbf46ad78a2779ab75ac8dcc86e404dcb077c9",
+  "exit": 0,
+  "packages": {
+    "sessions": "passed",
+    "usage": "passed",
+    "moxi-dev": "passed",
+    "memory": "passed",
+    "statusline": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "sessions": 37,
+    "usage": 3,
+    "moxi-dev": 16,
+    "memory": 4,
+    "statusline": 4
+  },
+  "duration_s": 1405.6,
+  "notes": "All static steps and the five suites passed, browser tests included. Sandbox git is 2.43.0 (git-core PPA blocked), older than 2.54; memory not capped (no systemd user manager)."
+}
