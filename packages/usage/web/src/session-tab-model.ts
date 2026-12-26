@@ -151,11 +151,6 @@ export interface WentTo {
   harness: string | null;
 }
 
-/**
- * What the session's cost went to: the four classes with a cost or unpriced tokens, the
- * dearest first and an unpriced one last; each with its share of the priced dollars for
- * the bar. Null when no class has either.
- */
 /** A class's shade in Overview's daily chart, so a class reads in the same colour on both;
  * a session's fresh input is that chart's `input`. */
 function seriesShade(key: string): number {
@@ -163,6 +158,11 @@ function seriesShade(key: string): number {
   return COST_SERIES.find((one) => one.key === series)?.shade ?? 0;
 }
 
+/**
+ * What the session's cost went to: the four classes with a cost or unpriced tokens, the
+ * dearest first and an unpriced one last; each with its share of the priced dollars for
+ * the bar. Null when no class has either.
+ */
 export function wentTo(report: Report<TermsRow, TermsTotal>): WentTo | null {
   if (report.rows.length === 0) return null;
   const total = report.total;
