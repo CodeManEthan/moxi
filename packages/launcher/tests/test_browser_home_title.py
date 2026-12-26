@@ -207,6 +207,38 @@ def test_the_title_follows_the_place_the_model_and_the_clock(page, shell, work_d
         page.clock.fast_forward("01:01")
 
 
+def test_the_title_reads_its_name_once_when_the_page_is_shown_again(page, shell, work_dir, unsaved):
+    save_template(shell, "<project>-tpl")
+    piece = kit.open_home(page)
+    expect(title(piece)).to_have_accessible_name(f"Title: {work_dir.name}-tpl")
+
+    # Count fetches as they start, after the box has handled each visibility change.
+    hidden, shown = piece.evaluate("""async (box) => {
+      const fetch = window.fetch;
+      let reads = 0;
+      window.fetch = (target, init) => {
+        if (new URL(target, location.href).pathname === "/m/launcher/api/name") reads += 1;
+        return fetch(target, init);
+      };
+      async function setVisibility(value) {
+        Object.defineProperty(document, "visibilityState", {configurable: true, value});
+        document.dispatchEvent(new Event("visibilitychange"));
+        await box.updateComplete;
+        return reads;
+      }
+      try {
+        const hidden = await setVisibility("hidden");
+        const shown = await setVisibility("visible");
+        return [hidden, shown - hidden];
+      } finally {
+        delete document.visibilityState;
+        window.fetch = fetch;
+      }
+    }""")
+    assert hidden == 0
+    assert shown == 1
+
+
 def perm_chip(piece):
     return piece.get_by_role("button", name=re.compile(r"^Permissions: "))
 

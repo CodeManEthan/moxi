@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Home's launch box refreshes the title when the page becomes visible again.
 - Home's launch box shows the session's title as its first line, the name a press now
   gives, read with Options closed and again each minute for a template with a date or a
   time. A press on it opens the template's editor there, under a `This launch` field. A

@@ -1710,9 +1710,12 @@ export class LauncherPrompt extends LitElement {
 
   #shown = (): void => {
     // The name's clock stops while the page is hidden and reads the name again once it is shown.
+    if (document.visibilityState !== "visible") {
+      this.#stopClock();
+      return;
+    }
     this.#nameKey = null;
     this.requestUpdate();
-    if (document.visibilityState !== "visible") return;
     void this.#readTargets();
     this.#readUnread();
   };
