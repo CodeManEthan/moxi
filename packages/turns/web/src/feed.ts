@@ -145,7 +145,6 @@ export function parseList(data: unknown): SessionList | null {
   if (detail !== null && detail !== undefined && typeof detail !== "string") return null;
   const rows = sessions.filter((row): row is Session =>
     typeof row === "object" && row !== null && typeof (row as Session).key === "string");
-  setHarnessNames((data as Record<string, unknown>).harness_names);
   return { listed, detail: detail ?? null, home: typeof home === "string" && home !== "" ? home : null,
            reach: parseReach(reach), sessions: rows };
 }
@@ -161,7 +160,7 @@ type Wait = (ms: number) => Promise<void>;
 const sleep: Wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
 /** Runs one read at a time and coalesces calls made during a read. An accepted topic
- * event makes a read already in flight obsolete. */
+ * event supersedes the value of a read already in flight. */
 export class Refresh {
   #read: (current: () => boolean) => Promise<void>;
   #running: Promise<void> | null = null;
@@ -217,8 +216,9 @@ export class Refresh {
  *   isn't the route's shape) is a failure. The last value is kept, and the next topic
  *   event or `refresh()` reads the route again.
  * - A topic event replaces the value at once while the last read succeeded and
- *   supersedes a read already in flight. Otherwise the feed reads the route again,
- *   which also sets the clock's offset.
+ *   supersedes the value of a read already in flight. A failure or 404 from that read
+ *   still updates the route state. If the topic value can't be used, the feed reads
+ *   the route again to recover the value and the clock's offset.
  */
 export class Feed<V> {
   /** The last value read, or null before the first. */
@@ -276,27 +276,31 @@ export class Feed<V> {
       return;
     }
     this.#refresh.supersede();
-    this.value = value;
+    this.#setValue(value, data);
     this.readAt = this.now();
     this.#onChange();
   }
 
+  #setValue(value: V, data: unknown): void {
+    this.value = value;
+    setHarnessNames((data as Record<string, unknown> | null)?.harness_names);
+  }
+
   async #once(current: () => boolean): Promise<void> {
     let answer = await this.#read();
-    for (let tries = 0; answer.status === 503 && tries < RETRIES && current(); tries += 1) {
+    for (let tries = 0; answer.status === 503 && tries < RETRIES && !this.#refresh.closed; tries += 1) {
       await this.#wait(RETRY_MS);
-      if (!current()) return;
+      if (this.#refresh.closed) return;
       answer = await this.#read();
     }
-    if (!current()) return;
-    const at = this.#clock();
-    this.loading = false;
+    if (this.#refresh.closed) return;
     const data = answer.data as Record<string, unknown> | null;
     const value = answer.status === 200 ? this.#parse(data) : null;
     const now = data?.now;
     if (value !== null && typeof now === "number" && Number.isFinite(now)) {
-      this.value = value;
-      this.offset = now - at;
+      if (!current()) return;
+      this.#setValue(value, data);
+      this.offset = now - this.#clock();
       this.readAt = now;
       this.failure = null;
       this.gone = false;
@@ -306,6 +310,7 @@ export class Feed<V> {
     } else {
       this.failure = { status: answer.status, why: failureWhy(answer.status) };
     }
+    this.loading = false;
     this.#onChange();
   }
 }

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Live sessions reports a failed read even when a newer update arrived during the read.
 - Home and Live sessions keep the latest request update when a read arrives late.
   Requests follow their owning endpoint even when harnesses return the same session id.
 - A session that holds a request open says so on Home and on Live sessions. A new Home row,
