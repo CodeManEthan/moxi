@@ -70,7 +70,7 @@ from typing import Protocol, runtime_checkable
 
 from ._fence import Fence, Ran
 from ._types import (
-    Acted, Applied, ArmedTimers, Definition, Difference, PathSource, Program, PutBack,
+    Acted, Applied, ArmedTimers, Definition, Difference, LogLine, PathSource, Program, PutBack,
     SearchPath, TimerSchedule, UnitChange, UnitState, Wrapped, Written)
 
 # The paths `backend()` reads. Tests point them into their tmp.
@@ -746,6 +746,15 @@ class Backend(Protocol):
 
     def release(self, ref: str, fence: Fence) -> Acted:
         """Remove `hold` from a foreign daemon, without starting it now."""
+        ...
+
+    def log_lines(self, unit: UnitRef, count: int,
+                  fence: Fence) -> tuple[tuple[LogLine, ...], str | None]:
+        """The newest `count` whole lines of `unit`'s log, oldest first, and the problem
+        that kept any from being read (`moxi.units.log_lines`): on systemd the journal of
+        the unit `log` names, read with the fence's `journal`; on launchd the file the
+        plist names; on Task Scheduler the gate's log, none for a foreign task. A log
+        that can't be read gives the problem, never an error."""
         ...
 
     def log(self, unit: UnitRef) -> str | None:

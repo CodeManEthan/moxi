@@ -1,9 +1,10 @@
 """Home's Sessions row on the phone, through a gateway-mode test shell reached by
 `PhoneBridge`: the row the phone sees, opened with no click, with the count beside its
-label, each session's where on its second line and no act, time or message; the one
-launcher route the phone reaches, which carries no message text; the row reading that
-route again every 30 s while the page is shown, and when it is shown again; and Home's
-Launches and Queue rows, which show nothing on the phone.
+label, each session's where on its second line and no act, time or message; the names Home
+is given for those sessions, which are the ones the row draws; the one launcher route the
+phone reaches, which carries no message text; Home reading that route again every 30 s
+while the page is shown, and when it is shown again; and Home's Launches and Queue rows,
+which show nothing on the phone.
 
 The shell runs the fake turns in turns' place and reads the real cache and sessions over
 transcripts the tests write; its launches are slot launches whose process is this test's
@@ -22,7 +23,7 @@ from moxi_dev.testing import wait_for
 from playwright.sync_api import expect
 
 import launcher_page_kit as kit
-from moxi_launcher import queue_store
+from moxi_launcher import queue_store, store
 
 pytest.importorskip("moxi_cache.api", reason="cache is not installed")
 pytest.importorskip("moxi_sessions.api", reason="sessions is not installed")
@@ -42,6 +43,9 @@ ANSWER = "The login form is fixed."
 PASS_MS = 30_000
 #: How often the phone's row reads the route again while it is shown (`running.ts`).
 POLL_MS = 30_000
+#: What reads the route on the phone's Home, each at that same pace: the row, and the
+#: component that gives Home the launches' names (`launch-names.ts`).
+READERS = 2
 
 
 @pytest.fixture(scope="module")
@@ -207,6 +211,7 @@ def test_the_running_route_answers_the_phone_without_the_message_and_the_stream_
     (entry,) = [entry for entry in data["sessions"] if entry["request_id"] == request_id]
     assert entry["activity"]["text"] is None and entry["activity"]["by"] == "agent"
     assert entry["activity"]["at"] and entry["name"] == "planner"
+    assert entry["has_recorded_name"] is True
     assert entry["harness_name"] == harnesses.display_name("claude", env=shell.env)
     assert entry["where"] == {"target": "slot", "slot": "3", "project_key": None,
                               "folder": "page"}
@@ -226,12 +231,16 @@ def test_the_running_route_answers_the_phone_without_the_message_and_the_stream_
                            "detail": "not exported: running"})
 
 
-#: Counts in the page each fetch of the launcher's running route, as the page makes it.
+#: Counts each fetch of the launcher's running route and records when it started.
 _COUNT_READS = """(() => {
   const real = window.fetch;
   window.__runningReads = 0;
+  window.__lastRunningReadMs = 0;
   window.fetch = function (target, init) {
-    if (String(target).endsWith("/m/launcher/api/running")) window.__runningReads += 1;
+    if (String(target).endsWith("/m/launcher/api/running")) {
+      window.__runningReads += 1;
+      window.__lastRunningReadMs = performance.now();
+    }
     return real.call(this, target, init);
   };
 })()"""
@@ -239,6 +248,13 @@ _COUNT_READS = """(() => {
 
 def _reads(page) -> int:
     return page.evaluate("() => window.__runningReads")
+
+
+def _reach(page, reads: int) -> None:
+    """Wait until the page has made `reads` fetches of the route: a component asked while
+    its last read is still out makes the next once that one is in."""
+    wait_for(lambda: _reads(page) == reads, WAIT_MS / 1000, interval=0.05,
+             what=lambda: f"{reads} reads of the route; made {_reads(page)}")
 
 
 def _seen(page, *, visible: bool) -> None:
@@ -250,7 +266,44 @@ def _seen(page, *, visible: bool) -> None:
     }""", visible)
 
 
-def test_on_the_phone_the_row_reads_again_every_30_s_while_shown_and_when_shown_again(
+def test_on_the_phone_home_has_the_names_the_row_draws_and_no_others(gw, phones, seeded):
+    shell, bridge, _ = gw
+    request_id = seeded("planner")
+    seeded("20261201-1614-hd-draft")
+    with kit.launch_log(shell) as conn:
+        store.set_title(conn, request_id, "Review release notes")
+    page = pair_page(phones(bridge), shell)
+    row = _entry(page).locator("moxi-launcher-running")
+    expect(row.locator("moxi-ui-row")).to_have_count(2)
+
+    def names() -> list[str]:
+        return sorted(row.evaluate("(el) => Object.values(el.facts ?? {}).map((fact) => fact.name)"))
+
+    wait_for(lambda: len(names()) == 2, WAIT_MS / 1000, interval=0.1,
+             what=lambda: f"the names Home was given; last {names()}")
+    drawn = row.locator("moxi-ui-row").evaluate_all("rows => rows.map((one) => one.getAttribute('name'))")
+    assert names() == sorted(drawn) == ["Review release notes", "hd-draft"]
+
+
+@pytest.mark.parametrize("first", ["row", "facts"])
+def test_the_phone_row_keeps_its_launch_name_when_a_resume_reaches_one_reader_first(gw, phones, first):
+    shell, bridge, _ = gw
+    context = phones(bridge)
+    kit.split_running(context, "running")
+    page = pair_page(context, shell)
+    running = _entry(page).locator("moxi-launcher-running")
+    kit.expect_handed_name(running, "planner")
+    expect(_session(page, "planner").locator(".name")).to_have_text("planner")
+
+    _seen(page, visible=False)
+    page.evaluate("first => window.runningSnapshots[first] = 'reviewer'", first)
+    _seen(page, visible=True)
+    row, fact = ("reviewer", "planner") if first == "row" else ("planner", "reviewer")
+    kit.expect_handed_name(running, fact)
+    expect(_session(page, row).locator(".name")).to_have_text(row)
+
+
+def test_on_the_phone_home_reads_again_every_30_s_while_shown_and_when_shown_again(
         gw, phones, seeded):
     shell, bridge, _ = gw
     seeded("planner")
@@ -259,26 +312,33 @@ def test_on_the_phone_the_row_reads_again_every_30_s_while_shown_and_when_shown_
     context.add_init_script(script=_COUNT_READS)
     page = pair_page(context, shell)
     expect(_entry(page).locator(".row .time")).to_have_text("1 running")
-    first = _reads(page)
-    assert first >= 1
+    # The count comes from the row's read. Wait for the facts reader to supply the name
+    # too, then let the read count settle: Home can reconnect the row during startup.
+    running = _entry(page).locator("moxi-launcher-running")
+    page.wait_for_function("el => Object.values(el.facts ?? {}).some(f => f.name === 'planner')",
+                           arg=running.element_handle(), timeout=WAIT_MS)
+    first = page.wait_for_function("""(readers) =>
+      window.__runningReads >= readers && performance.now() - window.__lastRunningReadMs >= 500
+        ? window.__runningReads : false
+    """, arg=READERS, timeout=WAIT_MS).json_value()
 
-    # The timers run as the clock moves on: one read 30 s after the row was placed, none
-    # before. The clock also runs on its own, a little since the row was placed.
+    # The timers run as the clock moves on: one read each 30 s after they were placed, none
+    # before. The clock also runs on its own, a little since then.
     page.clock.fast_forward("00:25")
     assert _reads(page) == first
     page.clock.fast_forward("00:06")
-    assert _reads(page) == first + 1
+    _reach(page, first + READERS)
 
     # Hidden, the page reads nothing however long it waits.
     _seen(page, visible=False)
     page.clock.fast_forward("02:00")
-    assert _reads(page) == first + 1
+    assert _reads(page) == first + READERS
 
     # Shown again, it reads at once, and every 30 s from then on.
     _seen(page, visible=True)
-    assert _reads(page) == first + 2
+    _reach(page, first + 2 * READERS)
     page.clock.fast_forward("00:30")
-    assert _reads(page) == first + 3
+    _reach(page, first + 3 * READERS)
 
 
 def test_the_phone_shows_no_launches_row_and_never_asks_for_the_launch_log(gw, phones, seeded):

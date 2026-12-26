@@ -218,9 +218,11 @@ PAGE = "moxi_launcher.page:PAGE"
 #: with the sessions running now and the queued jobs (whose `tools` section puts Home in its
 #: desk layout), the phone's Sessions row, the launch log in the desk's last section, the
 #: run queue, the Queue row, a block for the Modules page, under the launcher's Components,
-#: with each launched session's state, one session's state that any host may place, and its
-#: facts for the Projects page. Each script is a file the web build writes into the page
-#: server's assets.
+#: with each launched session's state, one session's state that any host may place, its
+#: facts for the Projects page, and two components that give Home facts by session.
+#: Home ranks the facts by `order`, with `session-titles` (25), then the name typed
+#: in the harness from sessions (30), then `launch-names` (50). Each script is a file
+#: the web build writes into the page server's assets.
 COMPONENTS = {
     "prompt": {"script": "prompt.js", "title": "Launch", "contract": 1, "place": "block",
                "home": True, "home_as": "main", "order": 10,
@@ -233,6 +235,14 @@ COMPONENTS = {
                 "doc": "The phone's sessions running now: how many, and opened, the first four",
                 "attributes": {"open": {"type": "bool",
                                         "doc": "set by Home while the row is shown opened"}}},
+    "launch-names": {"script": "launch-names.js", "title": "Launcher",
+                     "doc": "The name of each running launch, by session, for Home",
+                     "contract": 1, "place": "block", "home": True, "home_as": "facts",
+                     "about": "session", "order": 50},
+    "session-titles": {"script": "launch-names.js", "title": "Launcher",
+                       "doc": "Saved titles of running sessions, for Home",
+                       "contract": 1, "place": "block", "home": True, "home_as": "facts",
+                       "about": "session", "order": 25},
     "launches": {"script": "launches.js", "title": "Launches", "contract": 1,
                  "place": "block", "home": True, "home_as": "log", "order": 999,
                  "doc": "The launch log: the newest launches that ended, each with its state, "
