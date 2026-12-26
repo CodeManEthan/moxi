@@ -10,6 +10,8 @@ calls it needs when first called, so importing this module costs nothing anywher
   default owner) and its effective access list grants access to no one else.
 - `make_private_dir(path)` creates one such directory and leaves an existing one alone;
   `private_file(path)` creates a new file whose access list grants only the current user.
+- `open_shared(path)` opens a file to read it, as a descriptor, letting other processes
+  rename, replace and delete it meanwhile.
 - `user_sid()` is the current user's SID as text, `S-1-5-21-...`; `account_sid(name)` is
   the SID of the account a name stands for, or None when Windows can't resolve it.
 - `known_folder(name)` is one of the user's own folders (roaming and local application
@@ -58,7 +60,12 @@ _ERROR_INVALID_PARAMETER = 87
 _ERROR_LOCK_VIOLATION = 33
 _ERROR_ALREADY_EXISTS = 183
 _GENERIC_WRITE = 0x40000000
+_GENERIC_READ = 0x80000000
+_FILE_SHARE_ALL = 0x1 | 0x2 | 0x4
 _CREATE_NEW = 1
+_OPEN_EXISTING = 3
+_ERROR_FILE_NOT_FOUND = 2
+_ERROR_PATH_NOT_FOUND = 3
 _FILE_ATTRIBUTE_NORMAL = 0x80
 _SE_FILE_OBJECT = 1
 _OWNER_SECURITY_INFORMATION = 0x1
@@ -612,6 +619,31 @@ def private_file(path: str | os.PathLike) -> None:
         api.CloseHandle(handle)
     finally:
         api.LocalFree(descriptor)
+
+
+def open_shared(path: str | os.PathLike) -> int:
+    """A read-only descriptor of the file `path`, opened with every share mode, delete
+    included, so another process may rename, replace or delete the file while it is
+    open (Python's own `open` leaves delete out, and a rename of the file then fails).
+    Raises `FileNotFoundError` when nothing is at `path`, `OSError` for any other
+    failure."""
+    import errno
+    import msvcrt
+
+    api = _bind()
+    ctypes = api.ctypes
+    handle = api.CreateFileW(str(path), _GENERIC_READ, _FILE_SHARE_ALL, None,
+                             _OPEN_EXISTING, _FILE_ATTRIBUTE_NORMAL, None)
+    if handle is None or handle == ctypes.c_void_p(-1).value:
+        code = ctypes.get_last_error()
+        if code in (_ERROR_FILE_NOT_FOUND, _ERROR_PATH_NOT_FOUND):
+            raise FileNotFoundError(errno.ENOENT, "no such file", str(path))
+        raise _error(f"opening {path}", code)
+    try:
+        return msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except OSError:
+        api.CloseHandle(handle)
+        raise
 
 
 def _descriptor(sddl: str):

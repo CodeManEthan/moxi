@@ -68,6 +68,7 @@ from ._backend import (
     listen_address, socket_name, socket_place, socket_state)
 from ._fence import Fence, Ran
 from ._home import unit_env, home_tag
+from ._logs import journal_lines
 from ._types import (
     Acted, ArmedTimers, Definition, DiffFile, Difference, PathSource, Program, PutBack,
     SearchPath, UnitChange, UnitState, Wrapped, Written)
@@ -1481,6 +1482,23 @@ class SystemdBackend:
                     elif not (wrapped and _wrap_form(name, value, wrapped)):
                         fields.append((service, name, value))
         return Definition(ref, self.name, tuple(fields))
+
+    def log_lines(self, unit: UnitRef, count: int, fence: Fence):
+        """The journal's newest `count` entries of the unit the `log` hint names, one
+        more read first to see whether the oldest goes on from it."""
+        ran = fence.run("journal", self._journal_unit(unit), str(count + 1))
+        if not ran.ok:
+            return (), ran.failure()
+        return journal_lines(ran.stdout, count), None
+
+    @staticmethod
+    def _journal_unit(unit: UnitRef) -> str:
+        """The one unit whose journal holds `unit`'s output: a timer's service, as in
+        `log`, and a daemon's `.service`."""
+        if unit.kind == "timer":
+            return unit.ids[1] if len(unit.ids) > 1 else unit.ids[0]
+        services = [i for i in unit.ids if i.endswith(".service")]
+        return services[-1] if services else unit.ids[0]
 
     def schedule(self, ref: str, fence: Fence):
         """`ref`'s schedule as the manager has it loaded, from one `show` of its

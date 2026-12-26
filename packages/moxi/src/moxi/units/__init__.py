@@ -34,6 +34,9 @@ file it did not mark unless told to move it aside (`replace=True`).
                                    holds it (`Definition`)
     schedule(ref)                  when a timer runs, as its supervisor holds it, with
                                    what is switched off left out (`TimerSchedule`)
+    log_lines(module, name, count=)
+                                   the newest whole lines of a unit's log, a foreign
+                                   one's with module None (`LogLines`)
     written(module, name)          the last complete unit write (`Written`)
     program(ref)                   the program and arguments the unit starts (`Program`)
     differs(module, name)          what differs between the unit and its last write
@@ -65,8 +68,8 @@ file it did not mark unless told to move it aside (`replace=True`).
     start_in_session(name, argv, env=, cwd=, output=)
                                    one job run once in that session (`SessionJob`)
 
-`plan`, `armed_timers`, `definition`, `schedule`, `program`, `differs`, `written`, `last_runs`,
-`wraps` and the pause calls change no unit and take no core lock; a pause write takes only its record's
+`plan`, `armed_timers`, `definition`, `schedule`, `log_lines`, `program`, `differs`, `written`,
+`last_runs`, `wraps` and the pause calls change no unit and take no core lock; a pause write takes only its record's
 own lock. `status` changes no unit; it takes the core lock only when
 that lock is free, to drop a hold entry that was never placed. `apply`, `remove`,
 `put_back`, the acts, `resume`, `hold`, `release`, `wrap` and `unwrap` take the core lock
@@ -109,13 +112,14 @@ from pathlib import Path
 
 from ..config import switch_problem
 from . import _apply, _backend
-from ._act import disable, enable, restart, resume, start, stop
+from ._act import _marked_unit, disable, enable, foreign_unit, restart, resume, start, stop
 from ._apply import apply, apply_held, core_lock, remove
 from ._backend import Backend, backend
 from ._declare import UNITS_FROM_SECONDS, declarations, digest
 from ._home import unit_env, home_tag
 from ._hold import hold, release
 from ._listener import is_listener
+from ._logs import LOG_LINES_MAX
 from ._path import NOT_INSTALLED, NO_SUPERVISOR, recorded_path
 from ._pause import (PauseRecord, PauseUnreadable, end_all_pauses, end_pauses, has_run_out,
                      pause_of, pause_records, pauses, put_pause)
@@ -125,7 +129,7 @@ from ._status import last_runs, status
 from ._task import Registered, register_task, remove_task
 from ._types import (
     TASK_STATUS_CODES, Acted, Applied, ArmedTimers, DeclarationError, Declarations,
-    Definition, DiffFile, Difference, LoadTry, Stopped, UnitChange, PathSource, Pause,
+    Definition, DiffFile, Difference, LoadTry, LogLine, LogLines, Stopped, UnitChange, PathSource, Pause,
     Program, PutBack, SearchPath, TakenPath, TimerSchedule, UnitState, Wrapped, Written)
 from ._session import (SessionJob, SessionStartFailed, SessionUnavailable, has_session,
                        start_in_session)
@@ -212,6 +216,51 @@ def schedule(ref: str, *, runner=None) -> TimerSchedule:
         return impl.schedule(ref, _apply.fence(impl, runner))
     except FenceError as exc:
         return TimerSchedule(ref, impl.name, problem=f"{ref}: {exc}; not read")
+
+
+def log_lines(module: str | None, name: str, *, count: int, kind: str | None = None,
+              runner=None) -> LogLines:
+    """The newest `count` whole lines of a unit's log, oldest first: the daemon or timer
+    `name` of `module`, or with `module` None the foreign unit `name` (a systemd unit, a
+    launchd label, a task path; `kind` is the hint `status` takes). It changes nothing and
+    takes no lock.
+
+    On systemd it is the journal of the unit the `log` hint names (a timer's service),
+    read through the fence's read-only `journal` verb, each line with its time; an entry
+    too long for journalctl to give is one line marked `too_long`. On launchd it is the
+    end of the file the plist names, and on Task Scheduler the end of the gate's log;
+    a task Moxi didn't write has none. A file must be a regular file, and at most the
+    last 256 KiB of it are read, of a log that rolls on from its `.1`. Only whole lines
+    are given: none that the read began inside, and not a last line with no line end,
+    which may still be being written (`moxi.units._logs`).
+
+    `LogLines.problem` says why fewer lines, or none, were read. Raises `ValueError` for
+    a `count` that is not 1 to `LOG_LINES_MAX`, and for a `name` that is no string, empty,
+    or padded with blank space."""
+    if isinstance(count, bool) or not isinstance(count, int) or not (
+            1 <= count <= LOG_LINES_MAX):
+        raise ValueError(f"count is 1 to {LOG_LINES_MAX} lines, not {count!r}")
+    if not isinstance(name, str) or not name.strip() or name != name.strip():
+        raise ValueError(f"a unit's name has no blank space around it, not {name!r}")
+    ref = name if module is None else f"{module}/{name}"
+    if kind is not None and kind not in ("daemon", "timer"):
+        raise ValueError(f"kind is {kind!r}, not daemon or timer")
+    try:
+        impl = _backend.implementation()
+    except NotImplementedError as exc:
+        return LogLines(ref, _backend.backend(), problem=str(exc))
+    if impl is None:
+        return LogLines(ref, None, problem=NO_SUPERVISOR)
+    fence = _apply.fence(impl, runner)
+    unit = (foreign_unit(impl, name, fence, kind) if module is None
+            else _marked_unit(impl.marked(module), module, name))
+    if isinstance(unit, str):
+        return LogLines(ref, impl.name, problem=unit)
+    try:
+        lines, problem = impl.log_lines(unit, count, fence)
+    except FenceError as exc:
+        return LogLines(ref, impl.name, problem=f"{ref}: {exc}; not read")
+    return LogLines(ref, impl.name, tuple(lines), problem)
 
 
 def armed_timers(*, runner=None) -> ArmedTimers:
@@ -566,7 +615,10 @@ __all__ = [
     "Definition",
     "DiffFile",
     "Difference",
+    "LOG_LINES_MAX",
     "LoadTry",
+    "LogLine",
+    "LogLines",
     "NOT_INSTALLED",
     "NO_SUPERVISOR",
     "PathSource",
@@ -612,6 +664,7 @@ __all__ = [
     "ids",
     "is_listener",
     "last_runs",
+    "log_lines",
     "path_source",
     "pause_of",
     "pause_records",

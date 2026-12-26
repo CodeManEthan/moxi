@@ -78,6 +78,7 @@ from ._backend import ApplyIO, ReadError, Rendered, RenderError, Schedule, Spec,
 from ._fence import Fence, Ran, default_runner, task_refs_env
 from ._hold import place, settle_hold, take_off
 from ._home import home_tag
+from ._logs import file_lines
 from ._types import (
     TASK_STATUS_CODES, Acted, ArmedTimers, DeclarationError, Definition, DiffFile, Difference,
     PathSource, Program, PutBack, SearchPath, UnitChange, UnitState, Wrapped, Written)
@@ -987,6 +988,14 @@ class SchtasksBackend:
         if not text:
             return Definition(ref, self.name, problem=f"`{ran.command}` printed no XML")
         return Definition(ref, self.name, ((task, "xml", _definition_xml(text)),))
+
+    def log_lines(self, unit: UnitRef, count: int, fence: Fence):
+        """The newest `count` whole lines of the gate's `--log` file, read on from its
+        `.1`; a task Moxi didn't write has no log, since Task Scheduler keeps none."""
+        if not unit.marked:
+            return (), f"{unit.ids[0]}: Task Scheduler keeps no log of a task's output"
+        path = self.log_path(unit.module, unit.name)
+        return file_lines(path, path.with_name(path.name + ".1"), count)
 
     def schedule(self, ref: str, fence: Fence):
         """`ref`'s schedule from the same `/query /tn <task> /xml` that `definition`

@@ -89,6 +89,7 @@ from ._fence import Fence, Ran
 from ._fence import argv as _argv
 from ._hold import place, settle_hold, take_off
 from ._home import home_tag
+from ._logs import file_lines
 from ._types import (Acted, ArmedTimers, Definition, DiffFile, Difference, LoadTry, Program,
                      PutBack, SearchPath, UnitChange, UnitState, Wrapped, Written)
 
@@ -642,6 +643,18 @@ class LaunchdBackend:
                               problem=f"the plist at {path} can't be read as a plist")
         return Definition(ref, self.name, tuple(
             (ref, key, plist_json(body[key])) for key in sorted(body)))
+
+    def log_lines(self, unit: UnitRef, count: int, fence: Fence):
+        """The newest `count` whole lines of the file the plist names (`log`), read on
+        from its `.1` for a unit of Moxi's, whose log `moxi.log` rolls."""
+        found = self.log(unit)
+        if found is None:
+            return (), f"{unit.ids[0]}'s plist names no log file"
+        path = Path(found)
+        if not path.is_absolute():
+            return (), f"{unit.ids[0]}'s plist names the log {found}, not an absolute path"
+        return file_lines(path, path.with_name(path.name + ".1") if unit.marked else None,
+                          count)
 
     def schedule(self, ref: str, fence: Fence):
         """`ref`'s schedule from its plist, as `definition` reads it (`_read_schedule`).

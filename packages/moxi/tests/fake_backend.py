@@ -619,6 +619,9 @@ class FakeBackend:
 
         return TimerSchedule(ref, self.name, problem="the fake backend reads no schedule")
 
+    def log_lines(self, unit: UnitRef, count: int, fence: Fence):
+        return (), "the fake backend reads no log"
+
     def armed_timers(self, fence: Fence):
         from moxi.units import ArmedTimers
 

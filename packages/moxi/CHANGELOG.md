@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `moxi.units.log_lines(module, name, count=)`, new: the newest whole lines of a unit's
+  log, oldest first, at most 400, as `LogLines`; a foreign unit's with `module` None. On
+  systemd it reads the journal through a new read-only fence verb, each line with its
+  time. On launchd and Windows it reads at most the last 256 KiB of the log file, on from
+  its rolled `.1`, and only a regular file. A line the read began inside, a last line
+  with no line end, and a journal entry that goes on from one cut at journald's line
+  limit are left out; colour codes and control characters are taken out. On Windows the
+  file is opened so that the gate may roll it meanwhile.
 - Systemd timer schedules keep extra triggers and timing options in the native text.
   Task Scheduler omits the next run for disabled tasks and leaves fixed-offset calendars
   out of declaration fields. On Windows, a daemon's last end and exit require a run line

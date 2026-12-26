@@ -15,7 +15,10 @@ The closed sets:
   `show-environment` takes no argument and is read only. `timers` is the fixed, read-only
   list of active timer units.
   The units always follow `--`, and a unit name never starts with `-`, so no name is ever
-  read as an option. Also `loginctl show-user <user> -p Linger`, read only.
+  read as an option. Also `loginctl show-user <user> -p Linger`, read only, and
+  `journal <unit> <count>`, the read-only `journalctl --user -u <unit> -n <count> -q
+  --no-pager -o json --output-fields=MESSAGE,_LINE_BREAK`: one unit's newest entries, at
+  most `JOURNAL_MAX` of them, as JSON.
 - launchd: `launchctl` with `bootstrap gui/<uid> <plist>`, `bootout gui/<uid>/<label>`,
   `enable` and `disable` of `gui/<uid>/<label>`, `kickstart -k gui/<uid>/<label>`,
   `kill SIGTERM gui/<uid>/<label>` and `print gui/<uid>`; and `bootsession`, the fixed
@@ -59,6 +62,10 @@ TASK_REFS_ENV = "MOXI_TASK_REFS"
 #: split over more than one call.
 TASK_REFS_MAX = 32_767
 
+#: The most entries one journal read gives.
+JOURNAL_MAX = 1000
+
+JOURNALCTL = "journalctl"
 SYSTEMCTL = "systemctl"
 LOGINCTL = "loginctl"
 LAUNCHCTL = "launchctl"
@@ -308,6 +315,14 @@ def _linger(args: list[str]) -> list[str]:
     return [LOGINCTL, "show-user", args[0], "-p", "Linger"]
 
 
+def _journal(args: list[str]) -> list[str]:
+    if (len(args) != 2 or not _SYSTEMD_UNIT.fullmatch(args[0])
+            or not re.fullmatch(r"[1-9][0-9]{0,3}", args[1]) or int(args[1]) > JOURNAL_MAX):
+        raise _refuse("journal", args, f"one unit name and a count of 1 to {JOURNAL_MAX}")
+    return [JOURNALCTL, "--user", "-u", args[0], "-n", args[1], "-q", "--no-pager",
+            "-o", "json", "--output-fields=MESSAGE,_LINE_BREAK"]
+
+
 def _launchctl(verb: str, pattern: re.Pattern, *, head: tuple[str, ...] = (),
                plist: bool = False):
     def build(args: list[str]) -> list[str]:
@@ -375,6 +390,7 @@ _BUILDERS: dict[str, dict[str, Callable[[list[str]], list[str]]]] = {
         "show": _systemctl("show", properties=True),
         "show-environment": _show_env,
         "timers": _timers,
+        "journal": _journal,
         "linger": _linger,
     },
     "launchd": {
