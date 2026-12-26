@@ -498,6 +498,10 @@ behalf, and `moxi uninstall` removes what it wrote:
   nothing either: its run line reads `unreadable` with exit 3, as for a switch that
   can't be read, and carries `pause_file`, the record's path, which `moxi doctor` names.
   A daemon's gate never reads a pause record.
+  A command run by a timer or a daemon can ask which unit's run it is in with
+  `moxi.run.run_unit()`: the gate's command, and on Linux a wrapped timer's own command,
+  get `<module>/<name>` while that run is on, and what the run leaves running after it ends
+  gets None.
   `moxi.units.armed_timers()` reads the account's armed timer refs without changing them:
   user-side and transient systemd timers, scheduled plists in `~/Library/LaunchAgents`,
   or this user's time-triggered tasks outside Task Scheduler's Microsoft folder. Its
