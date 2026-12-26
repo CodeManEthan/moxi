@@ -112,6 +112,10 @@ memory = "moxi_memory.connector:PROVIDER"
 [project.entry-points."moxi.sessions.stored"]
 memory = "moxi_memory.start:stored"
 
+# The search of the prompts a person typed, for the Sessions page: `find_typed`.
+[project.entry-points."moxi.sessions.typed"]
+memory = "moxi_memory.typed:find_typed"
+
 # The recall brief a child preset names with brief_from = "memory.recall".
 [project.entry-points."moxi.launcher.briefs"]
 "memory.recall" = "moxi_memory.recall_brief:recall"

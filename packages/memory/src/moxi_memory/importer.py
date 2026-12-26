@@ -212,9 +212,15 @@ def _insert(conn, line, path, number, counts, newest) -> None:
         raise bad("time is not a number")
     common = (line["key"], line["harness"], line["session_id"])
     if tier == 1:
+        # An upsert, not a replace: SQLite runs no delete trigger for a row a replace
+        # takes out, so `rows_fts` and `typed` would keep the first line's text.
         conn.execute(
-            "INSERT OR REPLACE INTO rows (key, harness, session_id, agent_id, label, time, "
-            "turn_id, kind, text, writer) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO rows (key, harness, session_id, agent_id, label, time, "
+            "turn_id, kind, text, writer) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (key) DO UPDATE SET harness = excluded.harness, "
+            "session_id = excluded.session_id, agent_id = excluded.agent_id, "
+            "label = excluded.label, time = excluded.time, turn_id = excluded.turn_id, "
+            "kind = excluded.kind, text = excluded.text, writer = excluded.writer",
             (*common, line.get("agent_id"), line.get("label"), when, line.get("turn_id"),
              line["kind"], line["text"], line.get("writer")))
         counts["rows"] += 1
