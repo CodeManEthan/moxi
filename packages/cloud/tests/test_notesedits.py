@@ -2343,6 +2343,10 @@ NEAR_MISSES = [
       for name, how, last in (
           ("committed", ["git commit -qam two"], "later"), ("amended", [AMEND], "later"),
           ("committed, amended", ["git commit -qam two", "write a.md last", AMEND], "last"))),
+    case("a commit, its amend and a fixup of the same note, joined in one look",
+         ["write a.md m1", COMMIT, "write a.md m2", AMEND, "write a.md m3",
+          "git commit -qa --fixup HEAD", "git fetch -q",
+          "git -c sequence.editor=true rebase -q -i --autosquash origin/main"], {"a.md": "m3"}),
     *(case(f"a stash, a pull with a rebase, {name} and the pop",
            [*ACROSS[:-1], STASH, "look", ACROSS[-1], REBASE, how, "look", POP],
            {"a.md": "up/mine", "b.md": "mb"})
@@ -2398,6 +2402,9 @@ NEAR_MISSES = [
          [MINE, "look", STASH, "look", "write a.md later", "look", STASH, OLDER_POP, "look",
           *ON_TOPIC, "upstream a=newa/up", "git pull -q", "look", POP],
          {"a.md": "mine", "a.copy-2.md": "up/later"}),
+    case("an edit stashed and an older stash popped in one look, then that edit popped",
+         [MINE, "look", STASH, "look", "write a.md later", STASH, OLDER_POP, "look",
+          {"a.md": "mine"}, STASH, "look", OLDER_POP], {"a.md": "mine", "a.copy-2.md": "later"}),
     case("an edit committed on a branch, another stashed on main in that look, and popped",
          [MINE, "look", "git checkout -q -b topic", COMMIT, TO_MAIN, "write a.md later", STASH,
           "look", POP], {"a.md": "mine", "a.copy-2.md": "later"}),

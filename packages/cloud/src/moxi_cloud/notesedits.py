@@ -1487,12 +1487,11 @@ class _Judge:
         # and one that was amended before the one in its place, whose text has its own in it.
         # An earlier look may have seen that line, while the rebase stood open.
         lines = [read_line(line) for line in self.clone.log_lines() or ()]
-        joined = {line.old: line.new for line in lines
-                  if line.old in fresh and self.clone.is_joined(line)}
-        amended = {line.new: line.old for line in lines if line.new in fresh and line.amends}
+        joined = {line.old: line.new for line in lines if self.clone.is_joined(line)}
+        amended = {line.new: line.old for line in lines if line.amends}
         # One whose amend was joined is in the joined one as well.
         for new, old in reversed(amended.items()):
-            if new in joined and old in fresh:
+            if new in joined:
                 joined.setdefault(old, new)
         # What a joined one was made from, the one that joined it was too.
         went_on_to = _follow(self.went_on_to, joined)
