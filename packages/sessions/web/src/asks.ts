@@ -1,5 +1,6 @@
-// The desk's row summary of turns' open interactions, joined by session id.
+// The desk's row summary of turns' open interactions.
 import type { Interaction } from "./acp-model.ts";
+import { uniqueLiveById } from "./live.ts";
 import type { Live } from "./live.ts";
 import { charCount, cutAt } from "./views.ts";
 
@@ -11,6 +12,11 @@ const SEVERAL = "has several requests";
 export interface WaitingAsk {
   words: string | null;
   since: number | null;
+}
+
+export interface AskRows {
+  interactions: readonly Interaction[] | null | undefined;
+  now: number;
 }
 
 /** As turns words the requests a session holds open. Only the first line of a title
@@ -30,22 +36,28 @@ export function askDetail(ask: WaitingAsk, when: (at: number) => string): string
   return ask.words === null || ask.words === WAITING_ON_YOU ? since : `${ask.words} · ${since}`;
 }
 
-/** A session waits once, from its oldest visible request. A read that failed leaves
- * the count as the only fact. While the first read is out, wait for its answer. */
+/** Each harness/session waits once, from its oldest visible request. The records
+ * carry a bare id, so text needs one live owner. Before an interactions read
+ * answers there is no summary. With a failure and no snapshot, use each live row's own count. */
 export function waitingAsks(interactions: readonly Interaction[] | null | undefined,
                             live: Live | null, now: number): Map<string, WaitingAsk> {
   const waiting = new Map<string, WaitingAsk>();
   if (interactions === null) {
     for (const one of live?.sessions ?? []) {
-      if (one.session_id !== null && (one.facts?.interactions ?? 0) > 0) {
-        waiting.set(one.session_id, { words: null, since: null });
+      if (one.session_id !== null && one.harness !== "" && (one.facts?.interactions ?? 0) > 0) {
+        waiting.set(`${one.harness}/${one.session_id}`, { words: null, since: null });
       }
     }
   }
-  for (const one of interactions ?? []) {
+  if (!interactions?.length || live === null) return waiting;
+  const owners = uniqueLiveById(live.sessions);
+  for (const one of interactions) {
     if (one.session_id === null || one.closed_at !== null || one.opened_at + GRACE_S > now) continue;
-    const prior = waiting.get(one.session_id);
-    waiting.set(one.session_id, prior === undefined
+    const owner = owners.get(one.session_id);
+    if (owner === undefined || owner.harness === "") continue;
+    const key = `${owner.harness}/${one.session_id}`;
+    const prior = waiting.get(key);
+    waiting.set(key, prior === undefined
       ? { words: askWords([one]), since: one.opened_at }
       : { words: SEVERAL, since: Math.min(prior.since ?? one.opened_at, one.opened_at) });
   }

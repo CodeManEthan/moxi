@@ -1157,9 +1157,9 @@ export function runningGroup(state: ListState, read: RunningRead | null,
   const when = cacheWhen(state.today, times);
   const rows = entries.map((entry) => {
     const row = runningRowView(entry, state, { times, turnsPart: partOf(entry), cache, held });
-    return withAsk(row, asks?.get(row.session), when);
+    return withAsk(row, asks?.get(row.key), when);
   });
-  if (asks !== null) orderByAsk(rows, (row) => asks.get(row.session));
+  if (asks !== null) orderByAsk(rows, (row) => asks.get(row.key));
   for (const row of rows) taken.add(row.key);
   if (rows.length === 0) return { group: null, taken };
   return { group: { label: RUNNING, count: rows.length, note: RUNNING_NOTE, rows, line: null, reason: null }, taken };
@@ -1184,7 +1184,7 @@ function groupView(group: GroupState, state: ListState, times: Times, taken: Set
   const clocks = group.key === "recent" ? cache : null;
   const recentAsks = group.key === "recent" ? asks : null;
   const askOf = (row: ListRow) => row.held_in === undefined || row.held_in === "live"
-    ? recentAsks?.get(row.session) : undefined;
+    ? recentAsks?.get(keyOf(row)) : undefined;
   const when = cacheWhen(today, times);
   const view = (row: ListRow): RowView => {
     const drawn = withClock(rowView(row, on, today, state.opened.includes(keyOf(row)), times), clocks, today, times);

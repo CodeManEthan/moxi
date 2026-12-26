@@ -101,7 +101,8 @@ export function switchRows(facts: SwitchFacts, when: (at: number) => string): Sw
   if (launches === null) return [];
   const pairs = facts.live !== null ? pairsOf(launches, facts.live) : null;
   const entries = ordered(launches);
-  const askOf = (entry: RunningEntry) => facts.asks?.get(entry.session_id ?? "");
+  const askOf = (entry: RunningEntry) =>
+    entry.session_id === null ? undefined : facts.asks?.get(`${entry.harness}/${entry.session_id}`);
   return orderByAsk(entries, askOf).map((entry) => {
     const id = entry.session_id;
     const live = pairs?.get(entry.request_id) ?? null;
@@ -129,9 +130,9 @@ export function switchRows(facts: SwitchFacts, when: (at: number) => string): Sw
   });
 }
 
-/** A row as the picker's option says it: `builder-1 · slot 2 · atlas · question`. */
+/** A row's name and facts beside its request in the picker: `builder-1 · slot 2 · atlas · question`. */
 export function pickWords(row: SwitchRow): string {
-  return [row.name, row.waiting?.state, row.waiting?.detail, row.where, row.questions !== null ? "question" : null]
+  return [row.name, row.where, row.questions !== null ? "question" : null]
     .filter(Boolean).join(" · ");
 }
 

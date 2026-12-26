@@ -5,7 +5,7 @@ import {
 } from "/m/ui/client.js";
 import {
   actVisibility, agentName, callWords, chatReadNote, closedWords, hasUndrawableRequired, mergeChat, object,
-  parseChat, parseInteractions, parseLiveSessions, parseOptions, phoneAnswers, planEntries, prettyJson,
+  parseChat, parseLiveSessions, parseOptions, phoneAnswers, planEntries, prettyJson,
   questionErrors, questionFields, requestAgentName, toolBlocks,
 } from "./acp-model.ts";
 import type {
@@ -178,47 +178,40 @@ export class SessionsWaiting extends InteractionsElement {
     .who { margin: 0 0 5px; font-size: 13px; }
   `];
 
-  #interactions: Interaction[] = [];
+  static properties = { interactions: { attribute: false } };
+
+  interactions: readonly Interaction[] | null = null;
   #sessions: LiveSession[] = [];
-  #stops: (() => void)[] = [];
+  #stop: (() => void) | null = null;
 
   connectedCallback(): void {
     super.connectedCallback();
     if (!installed("turns")) return;
-    this.#stops.push(subscribe("turns", "interactions", (data) => {
-      const parsed = parseInteractions(data);
-      if (parsed !== null) { this.#interactions = parsed; this.requestUpdate(); }
-    }));
-    this.#stops.push(subscribe("turns", "sessions", (data) => {
+    const stop = subscribe("turns", "sessions", (data) => {
       const parsed = parseLiveSessions(data);
       if (parsed !== null) { this.#sessions = parsed; this.requestUpdate(); }
-    }));
-    void this.#read();
+    });
+    this.#stop = stop;
+    if (gateway()) return;
+    void api("turns", "api/sessions").then((answer) => {
+      if (this.#stop !== stop || answer.status !== 200) return;
+      const live = parseLiveSessions(answer.data);
+      if (live !== null) { this.#sessions = live; this.requestUpdate(); }
+    });
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    this.#stops.forEach((stop) => stop());
-    this.#stops = [];
-  }
-
-  async #read(): Promise<void> {
-    const interactionRead = api("turns", "api/interactions");
-    const sessionRead = gateway() ? null : api("turns", "api/sessions");
-    const [interactions, sessions] = await Promise.all([interactionRead, sessionRead]);
-    const parsed = interactions.status === 200 ? parseInteractions(interactions.data) : null;
-    if (parsed !== null) this.#interactions = parsed;
-    const live = sessions?.status === 200 ? parseLiveSessions(sessions.data) : null;
-    if (live !== null) this.#sessions = live;
-    this.requestUpdate();
+    this.#stop?.();
+    this.#stop = null;
   }
 
   render() {
-    if (!installed("turns") || this.#interactions.length === 0) return nothing;
+    if (this.interactions === null || this.interactions.length === 0) return nothing;
     const noPhoneActs = gateway() && !gatewayActs();
     return html`<section aria-labelledby="waiting-on-you"><h2 id="waiting-on-you">Waiting on you</h2>
       ${noPhoneActs ? html`<p class="dim">Requests can be shown here, but you can answer them only at the desk.</p>` : nothing}
-      <ol>${repeat(this.#interactions, (one) => one.interaction, (one) => {
+      <ol>${repeat(this.interactions, (one) => one.interaction, (one) => {
         const live = this.#sessions.find((row) => row.session_id === one.session_id) ?? null;
         const route = live !== null && one.session_id !== null ? `${live.harness}/${one.session_id}` : null;
         return html`<li><p class="who">${route !== null

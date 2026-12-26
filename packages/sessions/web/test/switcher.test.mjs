@@ -88,6 +88,19 @@ test("a fact whose module was not read is left out, and no launches read draws n
   assert.equal(idle[0].busy, "idle", "an idle session with no time says idle alone");
 });
 
+test("a waiting summary only leads the launch with the owning harness and session", () => {
+  const rows = switchRows({
+    launches: [launch("opencode", { harness: "opencode", session_id: ID }),
+               launch("grok", { harness: "grok", session_id: ID })],
+    harness: "opencode", session: ID, live: null, roster: null, questions: null,
+    asks: new Map([[`grok/${ID}`, { words: "asks: Verify the release", since: 3600 }]]),
+  }, clock);
+  assert.deepEqual(rows.map(({ key, waiting, current }) => [key, waiting, current]), [
+    ["grok", { state: "waiting on you", detail: "asks: Verify the release · since 01:00" }, false],
+    ["opencode", null, true],
+  ]);
+});
+
 const asked = (qualified, ids, since = 100) => ({
   qualified, since, questions: ids.map((id) => ({ holder: "atlas/tooltips", id, text: "Which page?", at: 200 })),
 });

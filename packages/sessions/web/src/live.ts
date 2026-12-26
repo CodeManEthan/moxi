@@ -180,6 +180,20 @@ export function liveRead(answer: Answer): LiveRead | null {
   return { value: null, failure: why };
 }
 
+/** Finds rows whose session id occurs exactly once. */
+export function uniqueLiveById<Row extends { session_id: string | null }>(rows: readonly Row[]): Map<string, Row> {
+  const unique = new Map<string, Row>();
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const id = row.session_id;
+    if (!id) continue;
+    if (seen.has(id)) unique.delete(id);
+    else unique.set(id, row);
+    seen.add(id);
+  }
+  return unique;
+}
+
 /**
  * The turns session of each running launch, by request id: only where one launch and one
  * turns session carry the same session id, as turns' panel pairs them. A launch with no
@@ -187,17 +201,11 @@ export function liveRead(answer: Answer): LiveRead | null {
  */
 export function pairsOf(entries: readonly RunningEntry[], liveValue: Live): Map<string, LiveSession> {
   const paired = new Map<string, LiveSession>();
-  const count = (ids: (string | null)[]): Map<string, number> => {
-    const seen = new Map<string, number>();
-    for (const id of ids) if (id) seen.set(id, (seen.get(id) ?? 0) + 1);
-    return seen;
-  };
-  const launches = count(entries.map((entry) => entry.session_id));
-  const sessions = count(liveValue.sessions.map((session) => session.session_id));
-  for (const entry of entries) {
-    const id = entry.session_id;
-    if (!id || launches.get(id) !== 1 || sessions.get(id) !== 1) continue;
-    paired.set(entry.request_id, liveValue.sessions.find((session) => session.session_id === id) as LiveSession);
+  const launches = uniqueLiveById(entries);
+  const sessions = uniqueLiveById(liveValue.sessions);
+  for (const [id, entry] of launches) {
+    const session = sessions.get(id);
+    if (session !== undefined) paired.set(entry.request_id, session);
   }
   return paired;
 }

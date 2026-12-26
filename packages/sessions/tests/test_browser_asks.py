@@ -38,12 +38,18 @@ class Requests(Switch):
         self.page = page
         self.requests = requests
         self.status = 200
+        self.held_reads = []
+        self.hold_reads = False
         page.add_init_script(f"{_DROP_TURNS};({_SEND_INTERACTIONS})(null);")
         page.route("**/m/turns/api/interactions", self._interactions)
         page.route("**/m/turns/api/answer", self._answer)
 
     def _interactions(self, route):
-        route.fulfill(status=self.status, json={"interactions": self.requests or []})
+        snapshot = {"interactions": self.requests or []}
+        if self.hold_reads:
+            self.held_reads.append((route, snapshot))
+        else:
+            route.fulfill(status=self.status, json=snapshot)
 
     def _answer(self, route):
         key = route.request.post_data_json["interaction"]
@@ -69,6 +75,58 @@ def clock(at, ui_times):
     return f"{moment.hour % 12 or 12}:{moment.minute:02} {'AM' if moment.hour < 12 else 'PM'}"
 
 
+@pytest.mark.parametrize("stale_open", [False, True], ids=["after-open", "after-close"])
+def test_topic_wins_over_a_held_initial_interactions_read(full_shell, ui_contexts, ui_times, stale_open):
+    page = ui_times.context(full_shell, viewport=DESK).pages[0]
+    ask = request_for("p1", "Verify the release", int(time.time()) - 61)
+    stubs = Requests(page, [ask] if stale_open else [])
+    stubs.hold_reads = True
+    with page.expect_request("**/m/turns/api/interactions"):
+        page.goto("/m/sessions/")
+    waiting = page.locator(PANEL).locator("moxi-sessions-waiting")
+    card = waiting.get_by_role("article", name="Verify the release")
+    expect(running(page).first).to_have_attribute("name", "builder-1")
+    stubs.requests = [ask]
+    stubs.publish()
+    expect(card).to_be_visible()
+    expect(running(page).first).to_have_attribute("name", "kestrel")
+    if stale_open:
+        stubs.requests = []
+        stubs.publish()
+        expect(card).to_have_count(0)
+        expect(running(page).first).to_have_attribute("name", "builder-1")
+
+    stubs.hold_reads = False
+    for route, snapshot in stubs.held_reads:
+        route.fulfill(json=snapshot)
+    expect(page.locator("#moxi-panel[data-reading]")).to_have_count(0)
+    if stale_open:
+        expect(card).to_have_count(0)
+    else:
+        expect(card).to_be_visible()
+    expect(running(page).first).to_have_attribute("name", "builder-1" if stale_open else "kestrel")
+    assert len(stubs.held_reads) == 1
+
+
+def test_the_open_picker_marks_an_unselected_waiting_session(full_shell, ui_contexts, ui_times):
+    page = ui_times.context(full_shell, viewport=_PHONE).pages[0]
+    opened = int(time.time()) - 61
+    Requests(page, [request_for("p1", "Verify the release", opened)])
+    open_session(page, sid(1), _PHONE)
+    pick = picker(page)
+    trigger = pick.get_by_text(re.compile(r"^Session.*builder-1"))
+    trigger.press("Enter", timeout=5000)
+    option = pick.get_by_role("link", name=re.compile("^kestrel"))
+    expect(option).to_be_visible()
+    expect(option).not_to_have_attribute("aria-current", "page")
+    expect(option.locator('moxi-ui-mark[state="yours"]')).to_be_visible()
+    expect(option.get_by_text("waiting on you")).to_have_css("font-weight", "600")
+    expect(option.get_by_text(f"asks: Verify the release · since {clock(opened, ui_times)}")).to_be_visible()
+    option.press("Escape")
+    expect(option).to_be_hidden()
+    expect(trigger).to_be_focused()
+
+
 def test_an_open_request_leads_the_list_column_and_picker_until_answered(full_shell, ui_contexts, ui_times):
     page = ui_times.context(full_shell, viewport=DESK).pages[0]
     opened = int(time.time()) - 61
@@ -91,10 +149,13 @@ def test_an_open_request_leads_the_list_column_and_picker_until_answered(full_sh
     expect(column.first.locator('moxi-ui-mark[state="yours"]')).to_be_visible()
     page.set_viewport_size(_PHONE)
     pick = picker(page)
-    expect(pick.get_by_role("combobox")).to_have_value(f"claude/{sid(2)}")
-    expect(pick.locator("option").first).to_contain_text(f"kestrel · waiting on you · {detail}")
-    expect(pick.locator('moxi-ui-mark[state="yours"]')).to_be_visible()
-    expect(pick.get_by_text(detail, exact=True)).to_be_visible()
+    trigger = pick.get_by_text(re.compile(r"^Session.*kestrel"))
+    expect(pick.locator(':scope > [data-line="ask"]').get_by_text(detail, exact=True)).to_be_visible()
+    trigger.click()
+    choices = pick.get_by_role("link")
+    expect(choices.first).to_have_attribute("aria-current", "page")
+    expect(choices.first.get_by_text(detail, exact=True)).to_be_visible()
+    trigger.press("Escape")
 
     waiting = page.locator(PANEL).locator("moxi-sessions-waiting")
     with page.expect_response("**/m/turns/api/answer"):
@@ -102,9 +163,10 @@ def test_an_open_request_leads_the_list_column_and_picker_until_answered(full_sh
     assert stubs.requests == []
     stubs.publish()
     expect(waiting.get_by_role("heading", name="Waiting on you")).to_have_count(0)
-    expect(pick.locator("option").first).to_contain_text("builder-1")
     expect(pick.get_by_text(detail, exact=True)).to_have_count(0)
-    expect(pick.get_by_role("combobox")).to_have_value(f"claude/{sid(2)}")
+    trigger.click()
+    expect(choices.first).to_contain_text("builder-1")
+    expect(choices.nth(1)).to_have_attribute("aria-current", "page")
     expect(switcher(page).locator('moxi-ui-mark[state="yours"]')).to_have_count(0)
     ui_times.check(page)
     page.goto("/m/sessions/")
@@ -140,7 +202,12 @@ def test_a_missing_interactions_read_leaves_the_count(full_shell, ui_contexts, u
     expect(row.locator('[data-label="State"]')).to_have_text("waiting on you")
     open_session(page, sid(2))
     expect(switcher(page).get_by_role("listitem").first.locator('[data-line="ask"]')).to_have_text("waiting on you")
-    expect(picker(page).locator("option").first).to_have_text("kestrel · waiting on you · slot 3 · atlas")
+    page.set_viewport_size(_PHONE)
+    pick = picker(page)
+    pick.get_by_text(re.compile(r"^Session.*kestrel")).click()
+    choice = pick.get_by_role("link").first
+    expect(choice).to_contain_text("kestrel · slot 3 · atlas")
+    expect(choice.locator('[data-line="ask"]')).to_have_text("waiting on you")
 
 
 @pytest.fixture
@@ -165,7 +232,7 @@ def ui_contexts(ui_contexts, request):
 
 @pytest.mark.render
 @pytest.mark.parametrize("ask_case", ["one", "several", "long"])
-def test_waiting_rows_fit_the_list_column_and_picker(full_shell, ui_contexts, ui_render, ask_case):
+def test_waiting_rows_fit_the_list_column_and_picker(full_shell, ui_contexts, ui_render, ui_width_check, ask_case):
     page = ui_contexts(full_shell, viewport=DESK).pages[0]
     page.goto("/m/sessions/")
     words = {"one": "asks: Verify the release", "several": "has several requests", "long": f"asks: {_LONG}"}[ask_case]
@@ -174,3 +241,8 @@ def test_waiting_rows_fit_the_list_column_and_picker(full_shell, ui_contexts, ui
     open_session(page, sid(2))
     expect(switcher(page).get_by_text(re.compile(re.escape(words)))).to_be_visible()
     ui_render(page, module="sessions", route=f"claude/{sid(2)}#requests-{ask_case}")
+    page.set_viewport_size(_PHONE)
+    pick = picker(page)
+    pick.get_by_text(re.compile(r"^Session.*kestrel")).click()
+    expect(pick.get_by_role("link", name=re.compile("^kestrel")).get_by_text(re.compile(re.escape(words)))).to_be_visible()
+    ui_width_check(page, width=_PHONE["width"])

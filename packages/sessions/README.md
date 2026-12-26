@@ -1723,7 +1723,8 @@ picked under its own name. A session started by hand has no row there; the list 
 At the column's foot, with turns installed, turns' `Live sessions` links turns' page. With
 nothing running, a failed read of the launches, or without launcher, none of this is drawn.
 At the desk, the column and picker put sessions with an open ACP request first, in the
-same order as Running on the list, and give the request's words and time.
+same order as Running on the list. Each waiting session's row shows the diamond, request
+text and time in the column and the open picker.
 
 The first line has `Sessions`, which goes back to the list (as it was left, when the
 session was opened from it), the session's name, where it runs and `Refresh`. Where

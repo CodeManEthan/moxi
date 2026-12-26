@@ -47,19 +47,20 @@ const draw = (state, options = {}) => listView(state, { times: UTC, ...options }
 const names = (rows) => rows.map((one) => one.session);
 
 test("an open request leads an Active recently row and leaves other groups in their order", () => {
-  const state = stateOf([recent([row("a", NOW), row("b", NOW - 5)]),
+  const state = stateOf([recent([row("a", NOW), row("b", NOW - 5), row("b", NOW - 6, { harness: "opencode" })]),
                          day("2026-11-07", [row("c", NOW - 86400)])]);
   const asks = new Map([
-    ["b", { words: "asks: Check the release", since: at("2026-11-08 19:02") }],
-    ["c", { words: "asks: Check yesterday's note", since: at("2026-11-08 19:00") }],
+    ["claude/b", { words: "asks: Check the release", since: at("2026-11-08 19:02") }],
+    ["claude/c", { words: "asks: Check yesterday's note", since: at("2026-11-08 19:00") }],
   ]);
   const groups = draw(state, { asks }).groups;
-  assert.deepEqual(names(groups[0].rows), ["b", "a"]);
+  assert.deepEqual(groups[0].rows.map((row) => row.key), ["claude/b", "claude/a", "opencode/b"]);
   assert.deepEqual(groups[0].rows[0].state, {
     mark: "yours", words: "waiting on you", heavy: true, more: "asks: Check the release · since 19:02",
   });
+  assert.equal(groups[0].rows[2].state.mark, "off");
   assert.equal(groups[1].rows[0].state.mark, "off");
-  assert.deepEqual(names(draw(state).groups[0].rows), ["a", "b"]);
+  assert.deepEqual(names(draw(state).groups[0].rows), ["a", "b", "b"]);
 });
 
 /**

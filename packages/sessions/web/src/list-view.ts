@@ -66,8 +66,8 @@
 // turns says of its session (`live.ts`): its state word and what is busy, its trouble,
 // and, opened, turns' `Now`, `Agents` and `Prompt box` lines; the summary counts the rows
 // working. In every state of the list the header also links turns' page, worded with its
-// title (`Live sessions`). At the desk the list also reads turns' open interactions and
-// follows its topic. A session with an open request leads its group with the request.
+// title (`Live sessions`). The page's open-interactions snapshot lets a session with an
+// open request lead its group with the request.
 // The phone draws no live State details or link.
 //
 // With cache installed, at the desk, the list also reads cache's `/api/clocks` when it
@@ -92,7 +92,8 @@ import {
 } from "/m/ui/client.js";
 
 import { addressLine, LIST_PATH, memoryOf, readAddress, withMemory } from "./address.ts";
-import { AsksFeed } from "./asks-feed.ts";
+import { waitingAsks } from "./asks.ts";
+import type { AskRows } from "./asks.ts";
 import { Feed } from "./feed.ts";
 import "./upload.ts";
 import { UPLOAD } from "./upload-model.ts";
@@ -268,8 +269,12 @@ export class SessionsList extends LitElement {
   static styles = [kitStyles, STYLES];
 
   static properties = {
+    askRows: { attribute: false },
     line: { type: String },
   };
+
+  askRows: AskRows | null = null;
+  refreshAsks?: () => void;
 
   /** A line shown above the list: why the address that led here shows the list. */
   line: string | null = null;
@@ -322,7 +327,6 @@ export class SessionsList extends LitElement {
   #turnsOut = false;
   #turnsAgain = false;
   #stopTurns: (() => void) | null = null;
-  #asks: AsksFeed | null = null;
   /** cache's records as last read, one read at a time; the topic's stop; and the wait for
    * the next warm record's cold time. */
   #clocks: Clocks | null = null;
@@ -394,8 +398,6 @@ export class SessionsList extends LitElement {
     }
     if (this.#readsTurns()) {
       this.#stopTurns = subscribe("turns", LIVE_TOPIC, (data) => this.#takeTurns(data));
-      this.#asks = new AsksFeed(() => this.requestUpdate());
-      void this.#asks.refresh();
     }
     if (this.#readsCache()) this.#stopClocks = subscribe("cache", CLOCKS_TOPIC, (data) => this.#takeClocks(data));
     if (this.#readsComms()) {
@@ -440,8 +442,6 @@ export class SessionsList extends LitElement {
     this.#stopTurns?.();
     this.#stopTurns = null;
     this.#turnsRead = null;
-    this.#asks?.close();
-    this.#asks = null;
     this.#stopClocks?.();
     this.#stopClocks = null;
     this.#clocks = null;
@@ -461,7 +461,7 @@ export class SessionsList extends LitElement {
     this.#reader?.readList();
     void this.#readRunning();
     void this.#readTurns();
-    void this.#asks?.refresh();
+    this.refreshAsks?.();
     void this.#readRoster();
   }
 
@@ -962,9 +962,11 @@ export class SessionsList extends LitElement {
     const now = clocks !== null ? serverNow(clocks, Date.now() / 1000) : null;
     this.#waitForCold(now);
     const roster = this.#roster;
+    const asks = this.askRows === null ? null
+      : waitingAsks(this.askRows.interactions, this.#turnsRead?.value ?? null, this.askRows.now);
     const view = listView(state, { times, launcher: installed("launcher"), running: this.#running,
                                    readsTurns: this.#readsTurns(), turnsRead: this.#turnsRead,
-                                   asks: this.#asks?.waiting(this.#turnsRead?.value ?? null) ?? null,
+                                   asks,
                                    cache: clocks !== null && now !== null ? { clocks, now } : null,
                                    held: roster !== null ? (session) => heldOf(roster, session) : null });
     const filters = filterLine(state, this.#filters(), { times, projects: this.#projects() });

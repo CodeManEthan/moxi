@@ -2,10 +2,10 @@ import { api, subscribe } from "/m/ui/client.js";
 
 import { parseInteractions } from "./acp-model.ts";
 import type { Interaction } from "./acp-model.ts";
-import { nextAskAt, waitingAsks } from "./asks.ts";
-import type { Live } from "./live.ts";
+import { nextAskAt } from "./asks.ts";
+import type { AskRows } from "./asks.ts";
 
-/** The desk's open-interactions read. The topic takes precedence over a route read
+/** The page's open-interactions read. The topic takes precedence over a route read
  * that was already out. Closing the reader drops late answers and the grace timer. */
 export class AsksFeed {
   #value: Interaction[] | null | undefined;
@@ -15,9 +15,11 @@ export class AsksFeed {
   #closed = false;
   #stop: () => void;
   #changed: () => void;
+  #trackRows: boolean;
 
-  constructor(changed: () => void) {
+  constructor({ changed, trackRows }: { changed: () => void; trackRows: boolean }) {
     this.#changed = changed;
+    this.#trackRows = trackRows;
     this.#stop = subscribe("turns", "interactions", (data) => {
       const value = parseInteractions(data);
       if (value === null) {
@@ -36,14 +38,19 @@ export class AsksFeed {
     try {
       const answer = await api("turns", "api/interactions");
       if (this.#closed || revision !== this.#revision) return;
-      this.#replace(answer.status === 200 ? parseInteractions(answer.data) : null);
+      const value = answer.status === 200 ? parseInteractions(answer.data) : null;
+      if (value !== null || this.#value === undefined) this.#replace(value);
     } finally {
       this.#reading = false;
     }
   }
 
-  waiting(live: Live | null) {
-    return waitingAsks(this.#value, live, Date.now() / 1000);
+  get interactions(): readonly Interaction[] | null | undefined {
+    return this.#value;
+  }
+
+  get rows(): AskRows {
+    return { interactions: this.#value, now: Date.now() / 1000 };
   }
 
   close(): void {
@@ -60,7 +67,7 @@ export class AsksFeed {
   #wake(): void {
     clearTimeout(this.#timer);
     const now = Date.now() / 1000;
-    const next = nextAskAt(this.#value ?? [], now);
+    const next = this.#trackRows ? nextAskAt(this.#value ?? [], now) : null;
     if (next !== null) {
       const delay_ms = Math.min(Math.ceil((next - now) * 1000), 2 ** 31 - 1);
       this.#timer = setTimeout(() => this.#wake(), delay_ms);

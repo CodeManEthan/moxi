@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Sessions keeps the Waiting on you cards and row summaries in sync after an ACP request
+  opens or closes. Waiting sessions carry their diamond and heavier text in the open picker.
 - At the desk, a session with an open ACP request rises to the top of its group and
   shows what it asks and since when in the Sessions list, running column and picker.
 - On the phone, a permission request and a chat tool row show the kind of call in place of
