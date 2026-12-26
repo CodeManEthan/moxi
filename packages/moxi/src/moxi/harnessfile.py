@@ -163,10 +163,12 @@ def backup(  # noqa: MX1 -- keep is a count of backups, not a duration
         path: Path, backups: Path, data: bytes, keep: int) -> Path:
     """Keep `data`, file `path`'s bytes before a write, as `backups/<stamp>-<name>` (the
     folder made private, the file 0600), and prune that name's backups to the newest
-    `keep`."""
+    `keep`. The stamp is one reading of the clock, its UTC second and then its nine
+    digits of nanoseconds, so the names sort in the order the backups were made."""
     backup_dir = private_dir(backups)
+    seconds, nanos = divmod(time.time_ns(), 10**9)
     stamp = time.strftime(  # noqa: MX7 -- a backup file name
-        "%Y%m%dT%H%M%S", time.gmtime()) + f"{time.time_ns() % 10**9:09d}"
+        "%Y%m%dT%H%M%S", time.gmtime(seconds)) + f"{nanos:09d}"
     out = backup_dir / f"{stamp}-{path.name}"  # noqa: MX7 -- stamp is a backup file name
     atomic_write(out, data, mode=0o600)
     mine = sorted(p for p in backup_dir.iterdir() if p.name.endswith("-" + path.name))
