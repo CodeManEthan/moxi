@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `/m/ui/client.js` defines `<moxi-ui-toggle>`, an on/off switch: the element is the
+  switch, with its state, its name from `label` and one tab stop; `disabled` and
+  `tone="danger"` as the Settings page drew them; a click, or Space or Enter once a press,
+  sends `moxi-toggle-change` with `{on}`, and the page sets `on`. The Settings page draws a
+  `bool` and each entry of a switch table as one, looking and working as before. The
+  README's "The popover and the switch" has its attributes and its event.
 - On Home's desk layout the column narrows to the room beside a main piece's side panel, so
   the panel covers none of it, and on the phone a `log` section's component is a row.
 - Home reads up to 12 figures from a row's report, up from 6, so a tools section's job
