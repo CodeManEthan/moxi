@@ -684,7 +684,7 @@ switch, a question and a waiting item are never copied onto the list. What holds
 once a build has landed becomes one item, due at once, written by the finish in the same
 write as `finish.done`: what the build's newest hand-in says is still `owed`, in its own
 words, and the open findings its checker left for `later`, by key ("B7 landed. Its
-builder says this is still owed: ... Its checker left B7.L2 and B7.L5 for later.").
+builder says this is still owed: ... Its checker left ... for later.").
 `owed: none`, or a hand-in with no block, is nothing, and a build that leaves nothing
 writes no item and brings no message. A finish run again, or cut off and taken up,
 writes no second item. The item never refuses, holds or shrinks the finish: where it
