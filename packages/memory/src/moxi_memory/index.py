@@ -324,6 +324,16 @@ def current(env: Mapping[str, str] | None = None) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def pointer_fault(env: Mapping[str, str] | None = None) -> str | None:
+    """Why no read or rebuild can start, when the pointer is there and can't be read now;
+    None when it can, or there is none."""
+    try:
+        current(env)
+    except PointerUnreadable as exc:
+        return str(exc)
+    return None
+
+
 def generations(env: Mapping[str, str] | None = None) -> list[int]:
     """Every generation number with a database or lock file on disk, in order."""
     try:
@@ -760,7 +770,8 @@ def _remove(n: int, env) -> bool:
     """Remove generation `n`'s files if its lock can be taken exclusively at once, the
     lock file last, after its lock is let go: Windows removes no file a process has open.
     One a reader has open there at that moment is left, and `generations` lists the
-    number by it until a later child's removal takes it."""
+    number by it until a later child's removal takes it. So is a generation whose files a
+    program that takes no lock of memory's has open there."""
     from moxi import files
 
     lock = lock_path(n, env)
@@ -770,6 +781,10 @@ def _remove(n: int, env) -> bool:
             for suffix in _DB_SUFFIXES:
                 Path(f"{db}{suffix}").unlink(missing_ok=True)
     except files.LockTimeout:
+        return False
+    except PermissionError:
+        if os.name != "nt":
+            raise
         return False
     try:
         lock.unlink(missing_ok=True)
@@ -799,7 +814,8 @@ def _has_table(conn, name: str) -> bool:
 
 __all__ = ["INDEX_DIR", "POINTER", "WRITER_LOCK", "REBUILD_LOCK", "TOKENIZER", "SCHEMA",
            "IndexMissing",
-           "IndexUnreadable", "PointerUnreadable", "StateUnreadable", "WriterBusy", "SnapshotIndex",
+           "IndexUnreadable", "PointerUnreadable", "StateUnreadable", "WriterBusy",
+           "SnapshotIndex", "pointer_fault",
            "SNAPSHOT_AT_KEY", "Rebuilding", "Reader", "hold_shared",
            "Writer", "index_dir",
            "db_path", "lock_path", "pointer_path", "writer_lock_path", "rebuild_lock_path",

@@ -362,7 +362,7 @@ def first_ingest(ask: Callable[[str], str] | None, out: TextIO, moment: float,
     from moxi import config
     from moxi.config import ConfigError
 
-    from . import importer, old_sessions, settings
+    from . import importer, index, old_sessions, settings
     from .clock import show
 
     try:
@@ -382,6 +382,10 @@ def first_ingest(ask: Callable[[str], str] | None, out: TextIO, moment: float,
                 f"sessions from before {show(moment)}." if turned_off else
                 "Old sessions are off: memory doesn't read sessions from before "
                 f"{show(moment)}, and this install doesn't change that.")
+        fault = index.pointer_fault(env)
+        if fault is not None:
+            _say(out, f"{said} The index can't be read now ({fault}).")
+            return True
         _say(out, f"{said} New ones are read. To read the old ones too: "
                   f"{old_sessions.ENABLE_LINE}")
         return True

@@ -484,21 +484,11 @@ def _is_index_lost() -> bool:
     return is_lost
 
 
-def _pointer_fault() -> str | None:
-    """Why no read or rebuild can start, when the file that names the index in use can't be
-    read; None when it can, or there is none."""
-    from . import index
-
-    try:
-        index.current()
-    except index.PointerUnreadable as exc:
-        return str(exc)
-    return None
-
-
 def _check_pointer() -> None:
     """Raise `_CantRead` when a child would stop at the file that names the index in use."""
-    fault = _pointer_fault()
+    from . import index
+
+    fault = index.pointer_fault()
     if fault is not None:
         raise _CantRead(f"nothing was started. {fault}")
 
@@ -595,7 +585,7 @@ def _set_old_sessions(*, on: bool) -> None:
 
 
 def _enable_old_sessions(args, out, prog: str) -> int:
-    from . import start
+    from . import index, start
     from .setup import SETUP_LINE
 
     _set_old_sessions(on=True)
@@ -604,6 +594,9 @@ def _enable_old_sessions(args, out, prog: str) -> int:
         return codes.OK
     try:
         moment = _settled()
+        fault = index.pointer_fault()
+        if fault is not None:
+            raise _CantRead(fault)
         if moment is not None:
             start.start_walk(asked=True)
     except (_CantRead, OSError) as exc:
@@ -721,6 +714,7 @@ def _prompt_note_line(summary: dict[str, object]) -> str:
 
 
 def _status(args, out, prog: str) -> int:
+    from . import index
     from . import status as stat
 
     s = stat.status()
@@ -810,7 +804,7 @@ def _status(args, out, prog: str) -> int:
               f"identity, {sessions['without_identity']} without", file=out)
     else:
         print("sessions: none recorded yet", file=out)
-    if s.index != stat.OK and s.rebuilding is None and _pointer_fault() is None:
+    if s.index != stat.OK and s.rebuilding is None and index.pointer_fault() is None:
         print("run `moxi memory reindex` to build the index; it runs in the background",
               file=out)
     return codes.OK if s.index == stat.OK else codes.ERROR

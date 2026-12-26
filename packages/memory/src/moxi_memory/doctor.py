@@ -319,8 +319,10 @@ def _roots_row(harnesses) -> Row:
     try:
         with index.open_read() as reader:
             records = roots.read_all(reader.conn)
-    except (index.IndexMissing, index.IndexUnreadable):
+    except index.IndexMissing:
         return Row(MODULE, "folders", "off", "no index yet, so no folder has been walked")
+    except index.IndexUnreadable:
+        return Row(MODULE, "folders", "off", "the index can't be read, as its row says")
     records = status.against_config({h: records.get(h, []) for h in harnesses
                                      if h in records})
     lines = roots.lines(records)

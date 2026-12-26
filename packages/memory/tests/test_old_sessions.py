@@ -29,6 +29,8 @@ from moxi_memory import (cli, clock, importer, index, ingest, links, old_session
 T = api.testing
 
 
+#: An export's folder: a path with a drive on Windows, where the config takes no other.
+EXPORTS = os.path.abspath("/exports/a")
 #: The modules whose setup the core records as run here.
 SET_UP = set()
 
@@ -263,7 +265,7 @@ def test_setup_that_turns_old_sessions_off_and_then_fails_says_both(monkeypatch)
 
 def test_setup_that_turns_old_sessions_off_beside_an_import_says_so():
     setup_ran()
-    config.set_value("memory", importer.FROM_KEY, "/exports/a", by="test")
+    config.set_value("memory", importer.FROM_KEY, EXPORTS, by="test")
     said = said_by_setup()
     assert switch() == (False, config.FILE)
     assert (f"{setup.TURNED_OFF}, so sessions from before {clock.show(moment())} are left "
@@ -1108,7 +1110,15 @@ def test_what_cant_read_the_pointer_names_it_and_no_rebuild(on, moment_past, spa
         code, out, err = memory(capsys, *argv)
         assert code == 1 and str(pointer) in out + err, argv
         assert "reindex` " not in out + err and old_sessions.ENABLE_LINE not in out + err, argv
+    assert memory(capsys, "old-sessions", "disable")[0] == 0
+    said = said_by_setup()
+    assert str(pointer) in said and "New ones are read" not in said
+    code, out, err = memory(capsys, "old-sessions", "enable")
+    assert code == 1 and str(pointer) in err and "didn't start" in err and out == ""
+    turn_switch(on=on)
     assert spawned == []
+    walked = next(row for row in memory_doctor.rows() if row.name == "folders")
+    assert "can't be read" in walked.detail
     said = {row.name: row for row in memory_doctor.rows() if row.name in ("index", "ingest")}
     assert str(pointer) in said["index"].detail and "can't be read" in said["ingest"].detail
     assert "no index yet" not in said["ingest"].detail
@@ -1616,7 +1626,7 @@ def test_the_commands_before_setup_set_the_switch_and_name_no_date(verb, value, 
 
 @pytest.mark.parametrize("verb, value", [("enable", True), ("disable", False)])
 def test_the_commands_on_an_imported_index_start_nothing(verb, value, spawned, capsys):
-    config.set_value("memory", importer.FROM_KEY, "/exports/a", by="test")
+    config.set_value("memory", importer.FROM_KEY, EXPORTS, by="test")
     code, out, _ = memory(capsys, "old-sessions", verb)
     assert code == 0 and switch() == (value, config.FILE)
     assert "came from the export in" in out and setup.UNSET_IMPORT_LINE in out
@@ -1699,7 +1709,7 @@ def test_asking_for_a_read_after_an_update_settles_first(argv, spawned, capsys):
 @pytest.mark.parametrize("argv", ASKS, ids=" ".join)
 def test_asking_for_a_read_of_an_imported_index_names_the_switch_only_when_off(
         argv, moment_past, spawned, capsys):
-    config.set_value("memory", importer.FROM_KEY, "/exports/a", by="test")
+    config.set_value("memory", importer.FROM_KEY, EXPORTS, by="test")
     code, out, _ = memory(capsys, *argv)
     assert code == 1 and "Old sessions" not in out
     turn_switch(on=False)
