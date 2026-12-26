@@ -916,6 +916,25 @@ text, removes its small outcome records after 90 days, and `moxi memory status` 
 the last seven days. To compare noted sessions with others, keep `reminder.enabled` on: the
 note opens with the reminder's sentence, so both groups then see it.
 
+A launch that goes without memory's start text (it names `memory` among the start texts
+it leaves out, as turns' `start_text_off` reads them) gets no reminder at any prompt
+either: not alone, not in place of a note that failed or came late, and not where
+memory's settings can't be read. Its prompt note still comes, by the same switches and
+waits, and opens with a line of its own in place of the reminder's sentence; the lines
+under it are the same:
+
+```text
+memory: parts of this prompt that past sessions mention (sessions, last time; a count, not a decision):
+```
+
+Its record says `none` where the reminder would have come. The start rows still write the
+session's row and identity, and each turn still starts the ingest.
+
+Before a launch, turns' start count asks memory what the start would give
+(`moxi_memory.start_preview`): the same start line and list, the sessions' kept lines
+included, read from the two stores without changing them. SQLite may leave its own `-shm`
+file and an empty `-wal` file beside a store it reads.
+
 None of these tells a session to run a command its launch refuses it, as a launcher
 child's `parent_refuse` does for its parent session (turns' `refused_command` reads the
 session's refusal stamp):
@@ -1651,6 +1670,48 @@ a snapshot: `snapshot_plan`, `make_snapshot_run`, `SnapshotPlan`, `SnapshotRun`,
 
 A search only reads: it never takes the lock an ingest writes under, and a rebuild that
 switches the index under it leaves the old one for it to read to the end.
+
+### Typed prompts
+
+The index keeps a small table, `typed`, of the prompts a person typed: each tier 1 row of
+kind `user` whose writer is `person`, in a main session (never a subagent's), with its
+harness, session, time and text. Triggers on the rows table keep it in step with every
+row ingest, a rebuild, an import or a snapshot's cut writes, changes or deletes,
+so a row that stops or starts being a typed one leaves or joins it. It has no full-text
+index.
+
+`moxi_memory.typed.find_typed(text, *, timeout_s)` searches it, for the Sessions page; memory
+declares it as the entry point `memory` of the group `moxi.sessions.typed`. It cuts
+`text` at its blanks into words and finds the sessions with a typed prompt holding every
+word, in any order, anywhere in a word, upper and lower case alike: `%`, `_` and a NUL
+stand for themselves, and a word with characters outside ASCII is compared case-folded in
+Python. A text of any length is searched; past its first 32 ASCII words, the rest are
+compared in Python, case folded as SQLite folds ASCII.
+It reads `typed` alone, never the rows table, opens the index read-only and takes no
+writer lock: at most 100 ms on 10,000 typed prompts and 500 ms on 100,000.
+
+- A dict maps `(harness, session id)` to a `Typed` (`time`, `text`) of that session's
+  newest matching prompt; `{}` means no match. An empty `text`, or one of blanks only,
+  gives `{}` and so says only that the search is ready.
+- None means memory can't answer now: there is no index, its first full read hasn't
+  finished, its schema has no `typed` table, or it or a file of it can't be read or
+  opened. While a rebuild runs, the index from before it answers.
+- `TimeoutError` means `timeout_s` ran out, while the index was opened or waited for,
+  while its query ran (the query is interrupted) or while the words were compared in
+  Python; it is never None, so a caller that keeps what it knows on `TimeoutError` and
+  drops it on None never mixes the two. Every wait, for the index's lock, for SQLite's
+  and for a second try, lasts only what is left of `timeout_s`.
+
+Left out at the read, whatever writer the harness marked: a prompt that opens with the
+launcher's first line of a brief or a handoff (`Brief from launcher, launched by `,
+`Handoff from launcher, launched by `, `Handoff from launcher, relaunched by `), also
+inside the `<file ...>` tag Pi wraps an attached file in; with `<command-name>` or
+`<command-message>` (a slash command's wrapper) or an output wrapper sessions names
+(`opens_with_output`); and on Pi, with `<file name="` or `<skill name="`, since Pi puts an
+attached file's or a called skill's whole body before the typed words in one message.
+Blanks before the opening are skipped. A prompt that holds such a text further on is
+found, and a session whose newest match is left out answers with its newest one that
+isn't.
 
 ## In the Claude apps
 

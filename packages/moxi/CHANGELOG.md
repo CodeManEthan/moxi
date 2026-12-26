@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Announcement schema 6 adds a `DAEMONS` or `TIMERS` entry's words for a person, each
+  optional and one line: `title` (at most 40 characters), `purpose` (at most 160) and,
+  for a daemon only, `needed_by` (at most 160). A module that gives one without
+  announcing 6 is broken with the reason, and so is an empty, multi-line, too long or
+  non-text value, or `needed_by` on a timer; a run-time declaration is held to the same
+  rules. The unit's `Spec` in `moxi.units` carries them, None when not given. No unit
+  file and no declaration digest holds them, so adding or changing one rewrites no unit
+  and ends no approval. The README says how the announcement schema works.
+  If a module announces 6, a core capped at schema 5 refuses the whole module.
+- `moxi.proc.lower_priority`, new: a program that works in the background calls it to give
+  way to what you are doing. It lowers its own process, and what that starts afterwards,
+  to nice 10 on Linux and macOS and to the below-normal priority class on Windows. It
+  never raises a priority that is already lower, and returns False where the system
+  refuses.
+- `moxi install MODULE --set KEY=VALUE`, new: sets one of the module's settings before its
+  setup runs, checked as `moxi config set` checks it. `--set OTHER:KEY=VALUE` does the
+  same for an extra or a required module the install sets up. A value that is refused
+  stops that module's setup and the install exits 1. An install question answered this
+  way isn't asked. A timer's switch isn't taken: the refusal names the `moxi config set`
+  to run once the module is installed.
 - `moxi.harnessfile.backup` names a backup from one reading of the clock, so a backup made
   as a second turns sorts after the ones before it and is not the one pruned.
 - `moxi uninstall` keeps every module the uninstalled one pulled in, and names each that

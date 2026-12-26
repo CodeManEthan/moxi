@@ -195,9 +195,13 @@ test("an opened row's own read and the slots' read parse, and a wrong field refu
                   runs: [{ at: "2026-11-03T02:00:00Z", result: "ran", exit: 0, seconds: 1.9 },
                          { at: null, result: null, exit: null, seconds: null }] };
   assert.deepEqual(parseOne(value), { runs: value.runs, log: value.log, unit: value.unit, units: value.units,
-                                      today: value.today, approve: null, put_back: null, restarted: null });
+                                      today: value.today, approve: null, put_back: null, restarted: null,
+                                      switch_label: null });
   assert.equal(parseOne({ ...value, today: null }).today, null);
-  for (const bad of [{ row: {} }, { runs: [{ at: 1 }] }, { units: [null] }, { today: { runs: 1 } }, { log: 3 }]) {
+  assert.equal(parseOne({ ...value, switch_label: "Watch the caches" }).switch_label, "Watch the caches");
+  assert.equal(parseOne({ ...value, switch_label: null }).switch_label, null);
+  for (const bad of [{ row: {} }, { runs: [{ at: 1 }] }, { units: [null] }, { today: { runs: 1 } }, { log: 3 },
+                     { switch_label: 3 }]) {
     assert.equal(parseOne({ ...value, ...bad }), null, JSON.stringify(bad));
   }
   const ends = { read: true, why: null, sessions: [{ slot: 1, label: "fix it" }, { slot: 2, label: null }], open: 1, jobs: 0 };

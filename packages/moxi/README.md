@@ -23,6 +23,31 @@ Every module's code is a folder under `packages/` in one repository,
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), and its issues go to that
 repository's tracker: [CodeManEthan/moxi/issues](https://github.com/CodeManEthan/moxi/issues).
 
+### A module's announcement
+
+A module announces itself to the core in a small module of its own (`moxi.modules` lists
+the names it may define). `ANNOUNCES` is the announcement schema it is written to. A key
+that came with a raised schema is refused, and the module is broken, while the module
+announces less. A core that reads up to an older schema than a module announces refuses
+the whole module, with the reason to upgrade moxi, since the rest of its announcement may
+use keys that core does not know. So a release of a module whose `ANNOUNCES` rose raises
+its floor on the core to the release that reads that schema.
+
+A unit's declaration, an entry of `DAEMONS` or `TIMERS`, takes these keys:
+
+- both: `command`, `args`, `doc` (the unit's own line, which its unit file carries),
+  `platforms`, `switch`, and `stop` (a timer's from schema 3);
+- a daemon's: `upgrade`, `memory_high`, `memory_swap_max`, `socket`, `slice` (schema 4)
+  and `stop_command` (schema 5);
+- a timer's: `every` or `at`, and `days`;
+- the words a person reads, from schema 6, each one line: `title` (at most 40
+  characters), `purpose` (one sentence, at most 160) and, a daemon's only, `needed_by`
+  (what stops working without it, at most 160). No unit file and no declaration digest
+  holds them, so adding or changing one rewrites no unit and ends no approval.
+
+A run-time declaration (`UNITS_FROM`) may also give `argv` in place of `command`, `cwd`
+and `enabled`, and a timer there may have no `switch`.
+
 ## What it needs
 
 - Linux. The core also has macOS and Windows code (launchd and Task Scheduler for
@@ -102,6 +127,16 @@ commands:
   default, one line counts the choices left for the Settings page or `moxi config set`,
   and a later install at a terminal asks them. A question whose setting `needs` a module
   that isn't installed waits for that module: it isn't asked or counted until then.
+  `--set KEY=VALUE` sets one of the module's settings before its setup runs, so setup
+  already goes by it: `moxi install memory --set recall.max_points=3`. Give it once per
+  setting, and write `--set MODULE:KEY=VALUE` for an extra or a required module that the
+  same install sets up. The value is checked as `moxi config set` checks it; one that is
+  refused stops that module's setup, and the install exits 1. An install question whose
+  setting you give this way isn't asked. A timer's switch is refused, since an install
+  turns no timer on for you, and so is a value for a module the install didn't set up:
+  each names the command to run instead. When an install stops before a value was set, it
+  names the value, and the command it prints to go on gives it again. `--set` also works
+  when you run the install again for a module that is already there.
   In a plain environment `moxi install` runs the same from every folder: it reads your
   own uv settings, and a relative `--from` path still starts where you are. An index
   named only in a project's own `pyproject.toml` or `uv.toml` isn't used by `moxi

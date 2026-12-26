@@ -96,8 +96,8 @@ def test_check_by_cloud_reads_with_the_cloud_check_defaults(write_config):
     assert checking.by_cloud(read, "proj-a") and not checking.by_ci(read, "proj-a")
     assert settings.cloud_check(read, "proj-a") == {
         "branch": "claude/cloud-check-{slug}-{stage}-{tip8}", "wait_s": 4500,
-        "remote": "origin", "packages_max": 0, "not_packages": (), "start": "",
-        "at_once": 2, "push_env": {}}
+        "full_wait_s": 1800, "remote": "origin", "packages_max": 0, "not_packages": (),
+        "start": "", "at_once": 2, "push_env": {}}
 
 
 @pytest.mark.parametrize("table, key, said", [
@@ -126,6 +126,8 @@ def test_check_by_cloud_reads_with_the_cloud_check_defaults(write_config):
           ("start", "1", "task's name"), ("start", "true", "task's name"),
           ("at_once", "0", "1 or more"), ("at_once", "true", "1 or more"),
           ("at_once", "2.0", "1 or more"), ("at_once", '"2"', "1 or more"),
+          ("full_wait_s", "-1", "0 or more"), ("full_wait_s", "true", "0 or more"),
+          ("full_wait_s", '"30"', "0 or more"),
           ("push_env", '"A=b"', "environment variables"),
           ("push_env", "{ A = 1 }", "environment variables"),
           ("push_env", '{ "A=B" = "c" }', "environment variables"),
@@ -136,6 +138,24 @@ def test_the_config_check_refuses_a_check_in_the_cloud_it_can_t_read(table, key,
         settings.check_text(f"[projects.proj-a]\n{table}")
 
     assert key in str(caught.value) and said in str(caught.value)
+
+
+@pytest.mark.parametrize("bad", ["-0.5", "false", '"1800"'])
+def test_a_full_wait_s_that_is_no_number_of_seconds_is_refused_with_its_fix(bad):
+    with pytest.raises(ConfigError) as caught:
+        settings.check_text(f'[projects.proj-a]\nland = "queue"\ncheck_by = "cloud"\n{CHECK}'
+                            f"cloud_check = {{ full_wait_s = {bad} }}\n")
+
+    assert "cloud_check.full_wait_s" in str(caught.value)
+    assert "1800 by default, 0 to ask them at once" in str(caught.value)
+
+
+@pytest.mark.parametrize("given", ["0", "0.0", "30", "2.5"])
+def test_a_full_wait_s_of_0_or_more_is_read(write_config, given):
+    write_config(f'[projects.proj-a]\nland = "queue"\ncheck_by = "cloud"\n{CHECK}'
+                 f"cloud_check = {{ full_wait_s = {given} }}\n")
+
+    assert settings.cloud_check(settings.load(), "proj-a")["full_wait_s"] == float(given)
 
 
 def test_the_branch_is_filled_in_and_counts_its_runs():

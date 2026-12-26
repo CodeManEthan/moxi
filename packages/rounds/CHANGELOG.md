@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- Commission retries put kind options before `--` and quote arguments for the
+  current platform. A missing kind still lists the choices when the round log is
+  unreadable, and the retry uses `KIND` when a suggestion needs the merge queue.
+- Scripts that run `moxi rounds commission` must pass `--kind`. Use `--kind work`
+  for the plain level with the shipped kinds. A missing flag lists the configured
+  kinds and gives a command to retry.
+- A survivors group outside a hunt is treated as an ordinary batch: it is built on the
+  newest running batch when that one takes a stack, else on the target's head as before,
+  and it ends without waiting for its CI once the target's change can't be carried past it.
+- Reversing an interrupted project park or release repairs the merge queue.
+  A project mark reports inaccessible rounds and queue lock timeouts, continues
+  through the other rounds, and shows how to retry. Repeating a park still
+  prints the leave command for a build in a running batch.
+- Parking a project parks its covered open builds. Releasing the project restores
+  the levels it parked. A project parked before this version parks none of its open
+  builds until its mark is written again.
+- A check whose cloud session was sent records its result beside a worktree that holds
+  changes not committed, whether it waits, starts again at that tip or reads once; such
+  changes still refuse a new request, its push, `--again` and a run on a machine.
+- `cloud_check.full_wait_s` (default 1800 s) is how long a check waits for a full cloud
+  before the machines `check_places` names after the cloud are asked too; 0 asks them
+  as soon as it has to wait.
 - A stage that waits on purpose is called parked in every view: `next` prints `parked:
   own mark, record PTR` (a stage's own mark is `own mark`, the project's stays
   `project's mark`), and the list, `show`, the self-start's line, the driver and the

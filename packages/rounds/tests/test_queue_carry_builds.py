@@ -300,8 +300,11 @@ def test_a_survivors_group_beside_the_carried_batch_is_left_alone_and_nothing_is
     lander_pass()
     upper = batch_of(OTHER)
     assert upper.on == lower.id and len(upper.members) == 2
+    # At the cap the survivors are built on the target's head, beside the lower batch.
+    configure_cap(configure, 1)
     joining.leave(OTHER, "B1", by="coder")
     lander_pass()
+    configure_cap(configure, 3)
     survivors = batch_of(THIRD)
     assert survivors.role == batching.SURVIVORS and survivors.on is None
     repo.commit("hand.txt", "a hand commit on main")

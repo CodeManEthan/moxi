@@ -17,7 +17,8 @@ uninstall` of the first module instead (`Uninstaller._run`, under the same hold)
 teardown in a child; the environment is a fake plain one whose package step only logs.
 
 The child runs steps 4 to 6 only when `MOXITEST_LATER` is set; otherwise it logs that it
-reached them.
+reached them. With `MOXITEST_KILLED` set it is killed as it reaches the settings it was
+given.
 
 The child is `python -m moxi._settle` with the fake backend put in place first: its unit
 files under the box's `units` directory, its supervisor's state in a JSON file, so the
@@ -203,11 +204,12 @@ def parent(argv: list[str]) -> int:
     subprocess.Popen.send_signal = send_signal
 
     def run_settle(python, module, *, replace=False, teardown=False, install_skills=None,
-                   accept_diff=False):
+                   accept_diff=False, values=()):
         child = [sys.executable, str(HERE), "child"]
         child += ["--teardown", module] if teardown else [module]
         child += ["--replace"] if replace else []
         child += ["--skills"] if install_skills else []
+        child += [f"--set={key}={value}" for key, value in values]
         note("parent", settle=module)
         outcome = _settle.run_child(child)
         note("parent", outcome=outcome.code, signals=[int(s) for s in outcome.signals])
@@ -240,7 +242,8 @@ def parent(argv: list[str]) -> int:
         else:
             args = install._parser("moxi install").parse_args(
                 [names[0], "--none"] + (["--replace"] if replace else [])
-                + (["--skills"] if "--skills" in argv else []))
+                + (["--skills"] if "--skills" in argv else [])
+                + [a for a in argv if a.startswith("--set=")])
             installer = install.Installer(args)
             installer.env = SimpleNamespace(python=sys.executable)
             try:
@@ -290,6 +293,8 @@ def child(argv: list[str]) -> int:
     _backend._override.append(backend())
     if not os.environ.get("MOXITEST_LATER"):
         _settle._later_steps = lambda step: note("child", later=step.module) or 0
+    if os.environ.get("MOXITEST_KILLED"):
+        _settle._set_values = lambda step: os.kill(os.getpid(), signal.SIGKILL)
     real = _settle._on_signal
 
     def logged(signum, frame):
