@@ -3,8 +3,8 @@
 The file is `pins/pins.json` in the shell's state directory, `{"version": 1, "pins":
 [{"kind", "key", "label", "at"}, ...]}` in the order they were pinned or moved. A pin is
 told by its `kind` and `key` together. `kind` is lower-case words joined by hyphens, at
-most `KIND_MAX` characters; `key` is one line, not blank, at most `KEY_MAX`; `label` is
-one line, not blank, at most `LABEL_MAX`; `at` is when it was pinned, UTC,
+most `KIND_MAX` characters; `key` and `label` are nonblank lines of UTF-8 text, at most
+`KEY_MAX` and `LABEL_MAX` characters respectively; `at` is when it was pinned, UTC,
 `YYYY-MM-DDTHH:MM:SSZ`. Any kind word is kept, whether or not a module announces it.
 
 Reading: a missing file is an empty list. A file that is not JSON, not this form, or of
@@ -91,17 +91,23 @@ def is_kind(value: object) -> bool:
 
 
 def _one_line(value: object, cap: int) -> bool:
-    return (isinstance(value, str) and len(value) <= cap and value.strip() != ""
-            and len(value.splitlines()) == 1)
+    if (not isinstance(value, str) or len(value) > cap or not value.strip()
+            or len(value.splitlines()) != 1):
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def is_key(value: object) -> bool:
-    """Whether `value` is a pin's key: one line, not blank, at most `KEY_MAX`."""
+    """Whether `value` is a pin's key: one nonblank UTF-8 line, at most `KEY_MAX`."""
     return _one_line(value, KEY_MAX)
 
 
 def is_label(value: object) -> bool:
-    """Whether `value` is a pin's label: one line, not blank, at most `LABEL_MAX`."""
+    """Whether `value` is a pin's label: one nonblank UTF-8 line, at most `LABEL_MAX`."""
     return _one_line(value, LABEL_MAX)
 
 

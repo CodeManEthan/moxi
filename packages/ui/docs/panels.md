@@ -145,9 +145,10 @@ as its store `pins`. The file is `{"version": 1, "pins": [{"kind", "key", "label
 "at"}]}`, in the order the pins were made or moved. `kind` is lower-case words joined by
 hyphens, at most 32 characters. `key` is one line, not blank, at most 300: an id of the
 thing within its kind, never a path on disk. `label` is one line, not blank, at most 200:
-the words a page shows for it. `at` is when it was pinned, in UTC. A pin is told by its
-kind and key together. Any kind is kept, announced or not, so a page may keep pins of a
-kind of its own. There is no limit on how many are kept.
+the words a page shows for it. Keys and labels must be valid UTF-8. `at` is when it was
+pinned, in UTC. A pin is identified by its kind and key together. Any kind is kept,
+announced or not, so a page may keep pins of a kind of its own. There is no limit on how
+many are kept.
 
 Every change locks the file, reads it and replaces it in one step. A file that is not
 JSON, not this form, or of another version is set aside, as it is, beside it as
@@ -202,10 +203,15 @@ kind, the first by module name stands.
 
 `/m/ui/client.js` exports three calls. `pins(fn)` calls `fn` with the list of pins now and
 at every change, and gives the function that ends it. `pin(kind, key, label)` and
-`unpin(kind, key)` resolve with `{ok, text}`, `text` being the refusal's words, or `No
-answer from the shell. Nothing was changed.` when no answer came. All callers of a tab
-share one subscription to `ui.pins`, and the value an act answers with reaches them at
-once. The calls show nothing themselves.
+`unpin(kind, key)` resolve with `{ok, text}`. A refusal gives its words in `text`. If the
+shell gives no answer, `text` says `No answer from the shell. Look whether it is pinned
+before you try again.` A server error also asks you to check the pin before trying again.
+All callers of a tab share one subscription to `ui.pins`. They also hear an act's answer
+if no push arrived while the request was out. The calls show nothing themselves.
+
+`pin()` and the control shorten stored labels over 200 characters to the first 199
+characters followed by an ellipsis. The control uses the full label in its accessible
+name. A key over 300 characters leaves the control empty.
 
 `<moxi-ui-pin kind key label>` is one quiet button in a row: `Pin`, or `Pinned` while the
 thing is pinned, named `Pin <label>` or `Unpin <label>`, and the same width in both

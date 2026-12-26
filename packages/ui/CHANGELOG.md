@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Pinning accepts long names and shortens their stored labels. The shell refuses invalid
+  UTF-8 pin text, the control keeps newer updates over delayed act replies, and uncertain
+  replies ask you to check the pin before retrying.
 - A person can pin a thing from any page. The shell keeps the pins in `pins/pins.json` in
   its state directory, a declared store, reads them at `GET /m/ui/api/pins` and changes
   them with `POST /m/ui/api/pin` (`add`, `remove`, `move`), and sends them as the topic

@@ -254,6 +254,17 @@ def test_one_bad_entry_or_a_second_of_one_kind_and_key_is_left_out_alone(tmp_pat
     assert value == {"pins": [good, other], "state": "ok", "aside": None}
 
 
+def test_pins_with_lone_surrogates_are_left_out_before_the_next_write(tmp_path):
+    path = tmp_path / PINS_DIR / PINS_FILE
+    good = _entry("round", "r1", "Round 😀")
+    _write(path, _doc(good, _entry("round", "bad\ud800"), _entry("round", "r2", "bad\udc00")))
+    held = _pins(tmp_path)
+    assert held.value() == {"pins": [good], "state": "ok", "aside": None}
+    asyncio.run(held.add("round", "r3", "Three"))
+    asyncio.run(held.move("round", "r3", ("round", "r1")))
+    assert read_file(path) == [_entry("round", "r3", "Three"), good]
+
+
 def test_six_hundred_pins_are_all_kept_and_all_in_the_answer(tmp_path):
     held = _pins(tmp_path)
     path = held.path
@@ -411,6 +422,18 @@ def test_the_routes_answer_and_refuse(ui_shells):
     not_json = _raw(shell, "/m/ui/api/settings/unset", b"{not json")
     assert not_json == 400 and _raw(shell, "/m/ui/api/pin", b"{not json") == not_json
     assert session.get("/m/ui/api/pins") == (200, value)
+
+
+@pytest.mark.parametrize("field", ["key", "label", "before_key"])
+def test_the_pin_route_refuses_lone_surrogates(ui_shells, field):
+    shell = ui_shells()
+    body = {"act": "add", "kind": "round", "key": "r1", "label": "One"}
+    if field == "before_key":
+        body = {"act": "move", "kind": "round", "key": "r1", "before_kind": "round"}
+    body[field] = "bad\ud800"
+    status, data = shell.session().post("/m/ui/api/pin", body)
+    assert status == 400 and data["error"].endswith(f": {field}")
+    assert shell.session().get("/m/ui/api/pins") == (200, EMPTY)
 
 
 def test_a_file_that_cant_be_read_is_a_422_and_unavailable(ui_shells, tmp_path):

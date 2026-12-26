@@ -854,7 +854,7 @@ export declare class WaitClock {
 }
 /**
  * Calls `fn` with the shell's pins, `[{kind, key, label, at}]` in their order: now, when
- * the tab has heard them, and at every change, from any tab, browser or the act. Gives the
+ * the tab has heard them, and at every change from the push topic or an act. Gives the
  * function that ends it; call it in `disconnectedCallback`. Every caller of a tab shares
  * one subscription to `ui.pins`, open while at least one listens. It shows nothing. Throws
  * a TypeError when `fn` is no function.
@@ -862,11 +862,13 @@ export declare class WaitClock {
 export declare function pins(fn: (pins: Pin[]) => void): () => void;
 /**
  * Pins the thing of `kind` and `key` under `label`, at the end of the shell's pins; one
- * pinned already keeps its place and takes `label`. Any kind is kept. Resolves with
- * `{ok, text}`, `text` being the refusal's words, or `No answer from the shell. Nothing was
- * changed.` when no answer came. The pins it answers with reach the callers of `pins` at
- * once. It shows nothing. Throws a TypeError for an argument that is not a string, or is
- * blank.
+ * pinned already keeps its place and takes `label`. Labels over 200 characters end with
+ * an ellipsis in place of the 200th character. Any kind is kept. Resolves with
+ * `{ok, text}`. If the result is unknown, `text` asks you to check the pin before trying
+ * again, as in `No answer from the shell. Look whether it is pinned before you try again.`
+ * A refusal gives its words in `text`. Callers of `pins` hear the act's list if no push
+ * came in while the request was out. It shows nothing. Throws a TypeError for an argument
+ * that is not a string, or is blank.
  */
 export declare function pin(kind: string, key: string, label: string): Promise<PinAnswer>;
 /** Unpins the thing of `kind` and `key`; one that is not pinned is no error. Resolves and

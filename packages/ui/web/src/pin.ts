@@ -14,11 +14,13 @@
 // It draws nothing, and asks for nothing, while no installed module announces its kind
 // (`pin_kind`), unless it carries `own`: then the page that placed it shows that kind's
 // pins itself. It draws nothing on the phone, through the gateway, nor without a kind, a
-// key and a label. It follows a change of the modules.
+// key and a label. A key over 300 characters also hides the control. It follows a change
+// of the modules.
 //
 // A press pins or unpins; while its request is out the button is `aria-disabled`, keeps
 // the focus and takes no second press. After pinning a toast says `Pinned <label>.` with
-// `Undo`, which unpins; unpinning shows no toast; a refusal shows its words in a toast.
+// `Undo`, which unpins. A successful unpin shows no toast. A failed or uncertain answer
+// shows its message in a toast.
 // A click on it, or Enter or Space on it, doesn't reach the row around it. `toggle()`
 // does what a press does.
 
@@ -34,17 +36,19 @@ export interface Pin {
   at: string;
 }
 
-/** What `pin` and `unpin` resolve with: `text` is the refusal's words, "" when `ok`. */
+/** What `pin` and `unpin` resolve with. `text` is the message to show, or "" when `ok`. */
 export interface PinAnswer {
   ok: boolean;
   text: string;
 }
 
 /** The words for an act that got no answer. */
-export const NO_ANSWER = "No answer from the shell. Nothing was changed.";
+export const NO_ANSWER = "No answer from the shell. Look whether it is pinned before you try again.";
 
 const KIND = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const KIND_MAX = 32;
+const KEY_MAX = 300;
+const LABEL_MAX = 200;
 const LINE_BREAK = /[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/;
 
 /** Whether `value` is a pin's kind: lower-case words joined by hyphens, at most 32. */
@@ -55,6 +59,13 @@ export function isPinKind(value: unknown): value is string {
 /** Whether `value` is one line and not blank, as a pin's key and label are. */
 export function isPinText(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== "" && !LINE_BREAK.test(value);
+}
+
+/** Shortens a label to the store's limit, counting Unicode code points. */
+export function pinLabel(label: string): string {
+  if (label.length <= LABEL_MAX) return label;
+  const characters = Array.from(label);
+  return characters.length <= LABEL_MAX ? label : `${characters.slice(0, LABEL_MAX - 1).join("")}…`;
 }
 
 /** The pins of a value of `ui.pins` or of the pin act's answer, or null when it holds
@@ -72,10 +83,12 @@ export function isPinned(pins: readonly Pin[], kind: string, key: string): boole
   return pins.some((item) => item.kind === kind && item.key === key);
 }
 
-/** The words for a pin act's answer that is no 200: the shell's refusal, or the line for
- * no answer. */
+/** The words for a refusal or an act whose result is unknown. */
 export function refusalText(status: number, data: unknown): string {
   if (status === 0) return NO_ANSWER;
+  if (status < 400 || status >= 500) {
+    return `The shell returned status ${status}. Look whether it is pinned before you try again.`;
+  }
   const refused = (data as { refused?: unknown } | null)?.refused;
   if (typeof refused === "string" && refused.trim() !== "") return refused;
   return `The shell refused the change (status ${status}). Nothing was changed.`;
@@ -185,7 +198,8 @@ export function definePin(deps: PinDeps): void {
     async toggle(): Promise<void> {
       const what = this.#what();
       if (what === null || this.#busy) return;
-      const [kind, key, label] = what;
+      const [kind, key, name] = what;
+      const label = pinLabel(name);
       const pinning = !this.#isPinned;
       this.#busy = true;
       this.#button.setAttribute("aria-disabled", "true");
@@ -215,6 +229,7 @@ export function definePin(deps: PinDeps): void {
       const key = this.getAttribute("key");
       const label = this.getAttribute("label");
       if (deps.gateway() || !isPinKind(kind) || !isPinText(key) || !isPinText(label)) return null;
+      if (key.length > KEY_MAX && Array.from(key).length > KEY_MAX) return null;
       if (!this.hasAttribute("own") && !deps.announced(kind)) return null;
       return [kind, key, label];
     }

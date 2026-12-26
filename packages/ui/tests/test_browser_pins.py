@@ -374,12 +374,26 @@ def test_a_refusal_shows_its_words_in_a_toast(shell, desk):
     press(_button(desk, "Pin Round 1"))
     expect(_toasts(desk).filter(has_text=refused)).to_have_count(1)
     expect(_button(desk, "Pin Round 1")).to_be_focused()
-    desk.unroute("**/m/ui/api/pin")
-    desk.route("**/m/ui/api/pin", lambda route: route.abort())
-    press(_button(desk, "Pin Round 1"))
-    expect(_toasts(desk).filter(has_text="No answer from the shell. Nothing was changed.")).to_have_count(1)
-    desk.unroute("**/m/ui/api/pin")
     assert _kept(shell) == []
+
+
+@pytest.mark.parametrize(("status", "opening"), [
+    (0, "No answer from the shell."),
+    (500, "The shell returned status 500."),
+])
+def test_an_uncertain_pin_answer_asks_you_to_check_before_retrying(desk, status, opening):
+    _open(desk, "rows")
+
+    def on_pin(route):
+        if status == 0:
+            route.abort()
+        else:
+            route.fulfill(status=status, json={"refused": "Nothing was changed."})
+
+    desk.route("**/m/ui/api/pin", on_pin)
+    press(_button(desk, "Pin Round 1"))
+    message = f"{opening} Look whether it is pinned before you try again."
+    expect(_toasts(desk).filter(has_text=message)).to_have_count(1, timeout=5_000)
 
 
 def test_a_pin_shows_in_a_second_page_and_a_second_context_with_no_reload(shell, ui_contexts):
@@ -398,6 +412,30 @@ def test_a_pin_shows_in_a_second_page_and_a_second_context_with_no_reload(shell,
     expect(_button(other, "Unpin Round 2")).to_be_attached()
     press(_button(other, "Unpin Round 2"))
     expect(_button(one, "Pin Round 2")).to_be_attached()
+
+
+def test_a_delayed_pin_answer_does_not_replace_a_newer_push(shell, desk):
+    _open(desk, "rows")
+    held = []
+
+    def on_pin(route):
+        held.append((route, route.fetch(timeout=5_000)))
+
+    desk.route("**/m/ui/api/pin", on_pin)
+    press(_button(desk, "Pin Round 1"))
+    first = _button(desk, "Unpin Round 1")
+    expect(first).to_have_attribute("aria-disabled", "true")
+    route, answer = held[0]
+    assert [item["key"] for item in answer.json()["pins"]] == ["r1"]
+    status, _ = shell.session().post("/m/ui/api/pin", {"act": "add", "kind": "round", "key": "r2",
+                                                       "label": "Round 2"})
+    assert status == 200
+    second = _button(desk, "Unpin Round 2")
+    expect(second).to_be_attached(timeout=5_000)
+    route.fulfill(response=answer)
+    expect(first).not_to_have_attribute("aria-disabled", "true")
+    expect(second).to_be_attached(timeout=5_000)
+    assert _kept(shell) == ["round:r1", "round:r2"]
 
 
 def test_pin_shows_on_hover_on_focus_and_where_the_row_asks_and_pinned_always(shell, desk):
@@ -420,7 +458,31 @@ def test_pin_shows_on_hover_on_focus_and_where_the_row_asks_and_pinned_always(sh
     assert _opacity(desk, "r1") == "1", "Pinned always shows"
 
 
+def test_pressing_a_pin_with_a_long_label_keeps_whole_characters(shell, desk):
+    _open(desk, "rows")
+    prefix = "a" * 198 + "😀"
+    label = prefix + "Round One"
+    desk.locator('li[data-key="r1"] moxi-ui-pin').evaluate(
+        '(el, label) => el.setAttribute("label", label)', label)
+    press(_button(desk, f"Pin {label}"))
+    expect(_button(desk, f"Unpin {label}")).to_be_attached(timeout=5_000)
+    status, value = shell.session().get("/m/ui/api/pins")
+    assert status == 200
+    assert [(item["key"], item["label"]) for item in value["pins"]] == [("r1", prefix + "…")]
+
+
 # --- where it draws nothing --------------------------------------------------------------
+
+
+def test_a_key_over_300_characters_draws_no_control(desk):
+    _open(desk, "rows")
+    row = desk.locator('li[data-key="r1"]')
+    control = row.locator("moxi-ui-pin")
+    key = "😀" * 300
+    control.evaluate('(el, key) => el.setAttribute("key", key)', key)
+    expect(row.get_by_role("button", name="Pin Round 1")).to_be_attached()
+    control.evaluate('(el, key) => el.setAttribute("key", key)', key + "x")
+    expect(row.get_by_role("button")).to_have_count(0, timeout=5_000)
 
 
 def test_a_kind_no_module_announces_draws_nothing_unless_own(shell, ui_contexts):
@@ -509,8 +571,18 @@ def test_the_calls_pin_unpin_and_pins(shell, desk):
         assert desk.evaluate(_THROWS, [name, args]) == "TypeError", (name, args)
     desk.route("**/m/ui/api/pin", lambda route: route.abort())
     assert desk.evaluate(_CALL, ["pin", ["round", "k", "l"]]) == {
-        "ok": False, "text": "No answer from the shell. Nothing was changed."}
+        "ok": False, "text": "No answer from the shell. Look whether it is pinned before you try again."}
     desk.unroute("**/m/ui/api/pin")
+
+
+def test_pin_shortens_a_long_label_to_200_characters(shell, desk):
+    _open(desk, "plain")
+    prefix = "😀" * 199
+    assert desk.evaluate(_CALL, ["pin", ["round", "r1", prefix + "tail"]]) == {"ok": True, "text": ""}
+    assert desk.evaluate(_CALL, ["pin", ["round", "r2", prefix + "x"]]) == {"ok": True, "text": ""}
+    status, value = shell.session().get("/m/ui/api/pins")
+    assert status == 200
+    assert [item["label"] for item in value["pins"]] == [prefix + "…", prefix + "x"]
 
 
 # --- the look ----------------------------------------------------------------------------

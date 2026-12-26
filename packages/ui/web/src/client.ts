@@ -64,7 +64,7 @@ import { defineHarness } from "./harness.ts";
 import { defineIcon, ICON_NAMES as ICONS } from "./icon.ts";
 import { defineEmpty } from "./empty.ts";
 import { defineNotice } from "./notice.ts";
-import { definePin, pinsOf, refusalText } from "./pin.ts";
+import { definePin, pinLabel, pinsOf, refusalText } from "./pin.ts";
 import { kitSheet } from "./kit.ts";
 import { defineSpark } from "./spark.ts";
 import { definePopover } from "./popover.ts";
@@ -1459,6 +1459,7 @@ let pinsText: string | null = null;
 let pinsHeld: Pin[] = [];
 const pinsCallers = new Set<{ fn: (pins: Pin[]) => void }>();
 let pinsStop: (() => void) | null = null;
+let pinsPushRevision = 0;
 
 /** Takes a value of `ui.pins`, or the pin act's answer, and tells each caller of `pins`
  * when its list differs from the one last heard. */
@@ -1480,7 +1481,7 @@ function wordArgument(call: string, name: string, value: unknown): void {
 
 /**
  * Calls `fn` with the shell's pins, `[{kind, key, label, at}]` in their order: now, when
- * the tab has heard them, and at every change, from any tab, browser or the act. Gives the
+ * the tab has heard them, and at every change from the push topic or an act. Gives the
  * function that ends it; call it in `disconnectedCallback`. Every caller of a tab shares
  * one subscription to `ui.pins`, open while at least one listens. It shows nothing. Throws
  * a TypeError when `fn` is no function.
@@ -1492,7 +1493,10 @@ export function pins(fn: (pins: Pin[]) => void): () => void {
   if (pinsStop === null) {
     // Held before the subscription opens, so a value it gives at once is taken.
     pinsStop = () => {};
-    pinsStop = subscribe("ui", "pins", takePins);
+    pinsStop = subscribe("ui", "pins", (value) => {
+      pinsPushRevision += 1;
+      takePins(value);
+    });
   } else if (pinsText !== null) {
     fn(pinsHeld.map((item) => ({ ...item })));
   }
@@ -1506,25 +1510,29 @@ export function pins(fn: (pins: Pin[]) => void): () => void {
 }
 
 async function pinAct(body: Record<string, string>): Promise<PinAnswer> {
+  const revision = pinsPushRevision;
   const answer = await api("ui", "api/pin", body);
   if (answer.status !== 200) return { ok: false, text: refusalText(answer.status, answer.data) };
-  takePins(answer.data);
+  // A push heard while the act was out may already give a later state.
+  if (revision === pinsPushRevision) takePins(answer.data);
   return { ok: true, text: "" };
 }
 
 /**
  * Pins the thing of `kind` and `key` under `label`, at the end of the shell's pins; one
- * pinned already keeps its place and takes `label`. Any kind is kept. Resolves with
- * `{ok, text}`, `text` being the refusal's words, or `No answer from the shell. Nothing was
- * changed.` when no answer came. The pins it answers with reach the callers of `pins` at
- * once. It shows nothing. Throws a TypeError for an argument that is not a string, or is
- * blank.
+ * pinned already keeps its place and takes `label`. Labels over 200 characters end with
+ * an ellipsis in place of the 200th character. Any kind is kept. Resolves with
+ * `{ok, text}`. If the result is unknown, `text` asks you to check the pin before trying
+ * again, as in `No answer from the shell. Look whether it is pinned before you try again.`
+ * A refusal gives its words in `text`. Callers of `pins` hear the act's list if no push
+ * came in while the request was out. It shows nothing. Throws a TypeError for an argument
+ * that is not a string, or is blank.
  */
 export async function pin(kind: string, key: string, label: string): Promise<PinAnswer> {
   wordArgument("pin", "kind", kind);
   wordArgument("pin", "key", key);
   wordArgument("pin", "label", label);
-  return await pinAct({ act: "add", kind, key, label });
+  return await pinAct({ act: "add", kind, key, label: pinLabel(label) });
 }
 
 /** Unpins the thing of `kind` and `key`; one that is not pinned is no error. Resolves and
