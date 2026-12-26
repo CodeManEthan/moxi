@@ -2,6 +2,7 @@
 `moxi uninstall`, and how the parent starts and waits for that child.
 
     python -m moxi._settle MODULE [--replace [--accept-diff]] [--skills | --no-skills]
+                                  [--set=KEY=VALUE]...
                                                    the settle step of one module
     python -m moxi._settle --setup-only MODULE     a module's SETUP alone, then its record
     python -m moxi._settle MODULE --units-only [--replace]
@@ -24,14 +25,17 @@ so the lock stays held until the child exits; on Windows the lock is freed when 
 parent dies.
 
 The settle step, in order: the home move (`moxi.home.move`) into the step's own stop
-record; the module's `SETUP`; then the units: `plan`, each timer switch with its
-`units.json` entry, `apply`. Those three run in a `try` whose `finally` starts again
-exactly the units the move stopped (`moxi.units.resume`), on every path: a refusal, a
-failed stop or rename, a failed `SETUP`, a plan that refuses or keeps the unit, an
-interrupt. A start the supervisor refuses is printed with the command that starts it by
-hand, left as a doctor record, and the install exits 1. That record clears when a later
-start of the unit succeeds, or when a later settle step ends clean and the unit then runs
-or was removed or disabled by that step; a clean step with the unit still down keeps it.
+record; the settings the install was given (`--set`, `_set_values`); the module's `SETUP`;
+then the units: `plan`, each timer switch with its `units.json` entry, `apply`. Those run
+in a `try` whose `finally` starts again exactly the units the move stopped
+(`moxi.units.resume`), on every path: a refusal, a failed stop or rename, a setting that
+is refused, a failed `SETUP`, a plan that refuses or keeps the unit, an interrupt. What
+became of each setting is left for the parent in `install-values.json` (`_tell`), so that
+the command the install prints to go on gives again each one that wasn't written. A
+start the supervisor refuses is printed with the command that starts it by hand, left as a
+doctor record, and the install exits 1. That record clears when a later start of the unit
+succeeds, or when a later settle step ends clean and the unit then runs or was removed or
+disabled by that step; a clean step with the unit still down keeps it.
 
 Skills, install questions and the `moxi.installs` listeners come after the `finally`
 (`_later_steps`), in that order, so a listener sees the run's units and placements.
@@ -40,11 +44,12 @@ module's skills are asked about only while it has no placement, and a placement 
 or failed makes the step exit 1, as does a skill whose folder name is not a skill name
 (`moxi-<name>`), which is not placed while the module's others are. They
 run unless the move refused (other than for an old directory that is a link to a
-relative path), `SETUP` failed, or steps 1 to 3 raised; a unit the plan refused, or a
-start the `finally` couldn't make, leaves them to run and the step exits 1. Each install
-question (`QUESTIONS`) is asked once per module and recorded in `questions.json`
-(`moxi._questions`): a key the config file already sets is recorded without a question
-or a write. A key whose setting `needs` a module that isn't present is left alone until
+relative path), a `--set` value was refused, `SETUP` failed, or steps 1 to 3 raised; a
+unit the plan refused, or a start the `finally` couldn't make, leaves them to run and the
+step exits 1. Each install question (`QUESTIONS`) is asked once per module and recorded in
+`questions.json` (`moxi._questions`): a key the config file already sets is recorded
+without a question or a write, and a key the install was given with `--set` was recorded
+as it was set. A key whose setting `needs` a module that isn't present is left alone until
 that module is: not asked, recorded or counted. A key the module names in `QUESTIONS_YES`
 is asked `[Y/n]`, an empty answer being yes; every other is asked `[y/N]`. A key that is
 one of the module's timer switches is asked only of a run that passes the person test
@@ -108,7 +113,7 @@ import os
 import signal
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
@@ -122,6 +127,13 @@ NOT_RUN = 4
 #: The file in the core's state directory that holds the version each module's `SETUP`
 #: last ran at: `{"<module>": {"version": <str or null>, "at": <UTC>}}`.
 SETUP_FILE = "setup.json"
+#: The file in the core's state directory where a settle child given settings (`--set`)
+#: leaves what became of each, for the install that waits for it (`take_told`).
+VALUES_FILE = "install-values.json"
+#: What became of a setting an install was given: written; refused as it was typed; or
+#: refused with the `moxi config set` that sets it named. One that came to none of these,
+#: because the step ended first or the write failed, is LEFT.
+SET, REFUSED, NAMED, LEFT = "set", "refused", "named", "left"
 #: The `moxi install` flag that runs an installed module's `SETUP` alone and records it,
 #: installing nothing. Every line that names the command takes it from `setup_command`.
 SETUP_ONLY = "--setup-only"
@@ -290,11 +302,13 @@ class Outcome:
 
 def child_argv(python: str, module: str, *, replace: bool = False,
                accept_diff: bool = False, teardown: bool = False, setup_only: bool = False,
-               units_only: bool = False, install_skills: bool | None = None) -> list[str]:
+               units_only: bool = False, install_skills: bool | None = None,
+               values: Sequence[tuple[str, str]] = ()) -> list[str]:
     """The settle child's command line (or the teardown child's, the `--setup-only`
     child's or the `--units-only` child's). `install_skills` is the install's answer
     ahead to the skills question: True for `--skills`, False for `--no-skills`, None to
-    ask."""
+    ask. `values` are the module's settings the install was given (`--set`), each a key
+    and its value as typed."""
     from .units import UNITS_ONLY
 
     argv = [str(python), "-P", "-m", "moxi._settle"]
@@ -309,6 +323,7 @@ def child_argv(python: str, module: str, *, replace: bool = False,
         argv.append("--accept-diff")
     if install_skills is not None:
         argv.append("--skills" if install_skills else "--no-skills")
+    argv += [f"--set={key}={value}" for key, value in values]
     return argv
 
 
@@ -459,6 +474,43 @@ def _change_setup(fn) -> None:
     files.update(setup_path(), edit)
 
 
+# -- the settings an install was given ---------------------------------------------------------
+
+def values_path():
+    """`install-values.json`'s path."""
+    from . import paths
+
+    return paths.core().state_dir() / VALUES_FILE
+
+
+def forget_told() -> None:
+    """Remove what an earlier child left in `install-values.json`."""
+    values_path().unlink(missing_ok=True)
+
+
+def take_told() -> list[str]:
+    """What became of each setting the last child was given, in their order, and remove
+    the file. Shorter than what it was given where the child ended first; empty when it
+    left nothing."""
+    import json
+
+    try:
+        told = json.loads(values_path().read_text(encoding="utf-8"))
+        forget_told()
+    except (OSError, ValueError):
+        return []
+    return told if isinstance(told, list) else []
+
+
+def set_words(label: str, value: str, state: str) -> list[str]:
+    """The words that give a setting again in a printed `moxi install`: none for one that
+    was written or whose own command was named, and no value for one that was refused, so
+    that the command isn't taken until the person puts it right."""
+    if state == LEFT:
+        return ["--set", f"{label}={value}"]
+    return ["--set", label] if state == REFUSED else []
+
+
 # -- the settle step ---------------------------------------------------------------------------
 
 @dataclass
@@ -482,9 +534,17 @@ class Settle:
     #: The install's answer ahead to the skills question (`--skills` True,
     #: `--no-skills` False), or None to ask.
     skills: bool | None = None
+    #: The module's settings the install was given (`--set`), each a key and its value as
+    #: typed, in the order given.
+    values: Sequence[tuple[str, str]] = ()
+    #: What became of each of `values` so far, in their order (`_tell`).
+    told: list[str] = field(default_factory=list)
+    #: The line of a move that left the old directory in place and the step running, held
+    #: until the settings are written, since it names the command to run again.
+    move_line: str | None = None
     #: Whether steps 4 to 6 run after the `finally`: not after a move that refused
-    #: (other than the relative link above), a failed `SETUP`, or an exception in steps 1
-    #: to 3.
+    #: (other than the relative link above), a `--set` value that was refused, a failed
+    #: `SETUP`, or an exception in steps 1 to 3.
     later: bool = True
     #: The command a failed `SETUP`'s line says to run again; None for
     #: `moxi install <module>`.
@@ -523,9 +583,10 @@ def _record_keys(module: str, found) -> None:
 
 
 def settle(module: str, *, replace: bool = False, accept_diff: bool = False,
-           install_skills: bool | None = None) -> int:
-    """Run `module`'s settle step in this process; returns the exit code: 0, 1 on a
-    failure, `INTERRUPTED` on a stop request."""
+           install_skills: bool | None = None,
+           values: Sequence[tuple[str, str]] = ()) -> int:
+    """Run `module`'s settle step in this process, setting `values` before its `SETUP`;
+    returns the exit code: 0, 1 on a failure, `INTERRUPTED` on a stop request."""
     from . import modules
 
     found = modules.load(module)
@@ -535,7 +596,7 @@ def settle(module: str, *, replace: bool = False, accept_diff: bool = False,
         return 1
     _record_keys(module, found)
     step = Settle(module, found, replace, setup_version(module), skills=install_skills,
-                  accept_diff=accept_diff)
+                  accept_diff=accept_diff, values=values)
     try:
         try:
             try:
@@ -576,7 +637,7 @@ def _steps(step: Settle) -> bool:
     """Steps 1 to 3; True when each went through. Sets the steps flag first and clears
     it as its last act."""
     _state.raising = True
-    ok = _move(step) and _setup(step)
+    ok = _move(step) and _set_values(step) and _setup(step)
     if not ok:
         step.later = False
     ok = ok and _units(step)
@@ -597,7 +658,10 @@ def _move(step: Settle) -> bool:
         with held():
             home.move(step.module, step.stopped, replace=step.replace, say=say)
     except home.MoveError as exc:
-        say(exc.line, err=True)
+        if exc.only_move and step.values:
+            step.move_line = exc.line
+        else:
+            say(_with_values(step, exc.line), err=True)
         if exc.only_move:
             # Nothing was stopped or moved, and the old directory is still read in
             # place, so setup and the units go on; the install still exits 1.
@@ -605,6 +669,118 @@ def _move(step: Settle) -> bool:
             return True
         return False
     return True
+
+
+def _set_values(step: Settle) -> bool:
+    """Between steps 1 and 2: the settings the install was given (`--set`), in the order
+    given, so that `SETUP` reads them. The first one refused stops the step: a later value
+    is not written, and `SETUP` doesn't run."""
+    try:
+        for key, value in step.values:
+            if not _set_value(step, key, value):
+                say(f"setup {step.module}: not run, because {key} was not set", err=True)
+                return False
+        return True
+    finally:
+        if step.move_line is not None:
+            say(_with_values(step, step.move_line), err=True)
+
+
+def _tell(step: Settle, state: str) -> None:
+    """Note what became of the next of the step's settings, for this step and for the
+    install that waits for it. A note that can't be written is left out: the install then
+    names the setting as not written, and setting it twice does no harm."""
+    import json
+
+    from . import files
+
+    step.told.append(state)
+    try:
+        files.atomic_write(values_path(), json.dumps(step.told))
+    except OSError:
+        pass
+
+
+def _is_timer_switch(module: str, key: str) -> bool:
+    from .units import _turn_on
+
+    return any(kind == "timer" for kind, *_ in _turn_on._switches(module, key))
+
+
+def _with_values(step: Settle, line: str) -> str:
+    """`line` with the `moxi install` it names giving again each of the step's settings
+    that isn't written. A timer's switch is left out, since no install takes it."""
+    from .terminal import pasted_line
+
+    words = []
+    for index, (key, value) in enumerate(step.values):
+        state = step.told[index] if index < len(step.told) else LEFT
+        if state != LEFT or not _is_timer_switch(step.module, key):
+            words += set_words(key, value, state)
+    if not words:
+        return line
+    for flags in ([], ["--replace"]):
+        command = ["moxi", "install", step.module, *flags]
+        line = line.replace(f"`{' '.join(command)}`", f"`{pasted_line([*command, *words])}`")
+    return line
+
+
+def _set_value(step: Settle, key: str, value: str) -> bool:
+    """Set `key` to `value`, as typed, the way `moxi config set` does: a run that isn't
+    the person's own turns no daemon on, a change the module keeps for the operator is
+    asked of them, and a row of a table goes through its hook. The switch of a timer is
+    refused to anyone (`timer_switch_text`). A daemon the key switches waits for the unit
+    step, which comes after `SETUP`. A key that is one of the module's install questions
+    is recorded as answered, so it isn't asked."""
+    from . import _operator_change, _questions, config
+    from .exit import TEMPFAIL
+    from .terminal import pasted_line
+    from .units import _turn_on
+
+    module = step.module
+    command = ["moxi", "config", "set", module, key, value]
+    state = REFUSED
+    if _is_timer_switch(module, key):
+        refused, state = timer_switch_text(pasted_line(command)), NAMED
+    else:
+        refused = _turn_on.refusal(module, key, "set", value)
+        if refused is None:
+            passed = _operator_change.gate(module, key, "set", value, argv=command,
+                                           request=None)
+            if not passed.go:
+                refused = passed.text
+                state = LEFT if passed.code == TEMPFAIL else REFUSED
+    if refused is not None:
+        _tell(step, state)
+        say(f"{module}: {key} not set: {refused}", err=True)
+        return False
+    warnings: list[str] = []
+    try:
+        with held():
+            if config.table_of(module, key) is not None:
+                _, warnings = config.change_table(module, key, "set", value,
+                                                  by="moxi install")
+            else:
+                config._change(module, key, "set", value, by="moxi install", text=True)
+            if key in step.found.questions:
+                _questions.record(module, key)
+            _tell(step, SET)
+    except config.ConfigError as exc:
+        # A held lock, or a file that isn't TOML, is no fault of the value's.
+        _tell(step, LEFT if exc.exit_code == TEMPFAIL or exc.key is None else REFUSED)
+        say(f"{module}: {key} not set: {exc}", err=True)
+        return False
+    say(f"{module}: {key} set (by moxi install)")
+    for line in warnings:
+        say(f"warning: {line}")
+    return True
+
+
+def timer_switch_text(command: str) -> str:
+    """Why an install given a timer's switch (`--set`) doesn't set it. `command` is the
+    `moxi config set` that does."""
+    return (f"it is a timer's switch, and an install turns no timer on for you. Once the "
+            f"module is installed, run: {command}")
 
 
 def _setup(step: Settle) -> bool:
@@ -1704,6 +1880,8 @@ def _parse(argv: list[str]):
     answer = parser.add_mutually_exclusive_group()
     answer.add_argument("--skills", dest="skills", action="store_true", default=None)
     answer.add_argument("--no-skills", dest="skills", action="store_false")
+    parser.add_argument("--set", dest="values", action="append", default=[],
+                        type=lambda text: tuple(text.split("=", 1)))
     return parser.parse_args(argv)
 
 
@@ -1730,7 +1908,7 @@ def main(argv: list[str] | None = None,
         if args.units_only:
             return units_only(args.module, replace=args.replace)
         return settle(args.module, replace=args.replace, accept_diff=args.accept_diff,
-                      install_skills=args.skills)
+                      install_skills=args.skills, values=args.values)
     finally:
         _ignore_signals()
 

@@ -127,6 +127,16 @@ commands:
   default, one line counts the choices left for the Settings page or `moxi config set`,
   and a later install at a terminal asks them. A question whose setting `needs` a module
   that isn't installed waits for that module: it isn't asked or counted until then.
+  `--set KEY=VALUE` sets one of the module's settings before its setup runs, so setup
+  already goes by it: `moxi install memory --set recall.max_points=3`. Give it once per
+  setting, and write `--set MODULE:KEY=VALUE` for an extra or a required module that the
+  same install sets up. The value is checked as `moxi config set` checks it; one that is
+  refused stops that module's setup, and the install exits 1. An install question whose
+  setting you give this way isn't asked. A timer's switch is refused, since an install
+  turns no timer on for you, and so is a value for a module the install didn't set up:
+  each names the command to run instead. When an install stops before a value was set, it
+  names the value, and the command it prints to go on gives it again. `--set` also works
+  when you run the install again for a module that is already there.
   In a plain environment `moxi install` runs the same from every folder: it reads your
   own uv settings, and a relative `--from` path still starts where you are. An index
   named only in a project's own `pyproject.toml` or `uv.toml` isn't used by `moxi
