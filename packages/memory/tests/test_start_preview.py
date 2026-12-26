@@ -147,10 +147,17 @@ def most(parts):
 def test_an_agents_preview_is_its_start_with_five_two_and_no_past_sessions(
         comms, conn, shop, count):
     comms("planner")
-    own_sessions(conn, count + 1 if count == 5 else count)
+    own_sessions(conn, count)
+    if count == 5:
+        listed(conn, "claude", "older", identity="planner", newest=at(FIVE[-1][1]) - 1)
+        stored = table.agent_sessions(conn, "planner", None, limit=6)
+        assert [row.session_id for row in stored] == [sid for sid, _ in FIVE] + ["older"]
     listed(conn, "codex", "theirs", identity="builder", newest=at(FIVE[0][1]))
     parts = start_preview.preview(request(shop, name="planner"))
     assert len(parts) == (2 if count else 1)
+    if count:
+        rows = parts[1].text.splitlines()[1:]
+        assert [row.split()[1] for row in rows] == [sid for sid, _ in FIVE[:count]]
     assert joined(parts) == started(event(shop))
 
 
@@ -317,6 +324,21 @@ def test_most_chars_is_a_real_starts_text_with_five_of_the_longest_sessions(comm
     assert before[0].most_chars == len(whole) == most(after)
     assert after[0].most_chars == len(after[0].text)
     assert all(p.most_chars >= len(p.text) for p in after)
+
+
+def test_most_chars_counts_the_join_when_the_list_exceeds_the_estimate(conn, shop):
+    from moxi_sessions import api as sessions
+
+    for sid, stamp in FIVE:
+        rollout_id = f"rollout-{stamp}-{sid}"
+        listed(conn, "codex", rollout_id, identity="planner", newest=at(stamp))
+        assert sessions.save_description("codex", rollout_id, LONGEST_LINE) is True
+
+    parts = start_parts(request(shop, name="planner"), wait_s=TURNS_WAIT_S)
+    _, listing_part = parts.answers["memory"].parts
+    assert len(listing_part.text) > start_preview.most_list_chars("planner")
+    [row] = [row for row in start_cost(parts).rows if row.name == "memory"]
+    assert row.most_chars == row.uncut_chars
 
 
 def test_most_chars_is_the_lines_own_length_where_sessions_read_is_refused(comms, conn,
@@ -530,11 +552,9 @@ def test_the_modules_import_without_turns():
 # -- the stores stay as they were -----------------------------------------------------
 
 def tree(*roots):
-    """Every entry under `roots`, by path: a folder, or a file's bytes."""
+    """Every entry under `roots`, by path, with file bytes and symlink targets."""
     found = {}
-    for root in dict.fromkeys(Path(r) for r in roots):
-        if not root.exists():
-            continue
+    for root in roots:
         for path in sorted(root.rglob("*")):
             if path.is_symlink():
                 found[str(path)] = ("link", os.readlink(path))
@@ -542,20 +562,21 @@ def tree(*roots):
                 found[str(path)] = "dir"
             elif path.is_file():
                 found[str(path)] = path.read_bytes()
+            else:
+                found[str(path)] = path.lstat().st_mode
     return found
 
 
-def home_tree():
-    layout = Layout("memory")
-    return tree(Path.home(), layout.state_root(), layout.config_root(),
-                layout.cache_root(), layout.data_root())
+@pytest.fixture
+def home_tree(tmp_path, fence):
+    """Snapshot the test's profile, all module homes and the runtime directory."""
+    return lambda: tree(tmp_path.resolve(), fence.short)
 
 
-def assert_kept(before):
+def assert_kept(before, after):
     """The folders of `home_tree` are as `before` had them, but for SQLite's own files
     beside the two stores a preview reads: a new or a changed `-shm`, and a new, empty
     `-wal`."""
-    after = home_tree()
     for read in (state.path(), lines_store()):
         shm, wal = f"{read}-shm", f"{read}-wal"
         if shm in after:
@@ -628,7 +649,7 @@ def in_delete_mode(path):
 
 @pytest.mark.parametrize("kind", ["closed", "held", "left", "delete"])
 def test_both_stores_and_their_pending_changes_keep_their_bytes(comms, conn, shop, caplog,
-                                                                kind):
+                                                                home_tree, kind):
     from moxi_sessions import api as sessions
 
     comms("planner")
@@ -639,8 +660,9 @@ def test_both_stores_and_their_pending_changes_keep_their_bytes(comms, conn, sho
         own_sessions(conn, 2, line=KEPT_LINE)
         keep_as(kind, (conn, lines_conn))
         before = home_tree()
+        assert str(lines_store()) in before
         parts = both(request(shop, name="planner"), caplog)
-        assert_kept(before)
+        assert_kept(before, home_tree())
         assert parts.answers["notes"].reason is None
         text = joined(parts.answers["memory"].parts)
         assert text.count(KEPT_LINE) == 2
@@ -649,20 +671,20 @@ def test_both_stores_and_their_pending_changes_keep_their_bytes(comms, conn, sho
         lines_conn.close()
 
 
-def test_with_no_line_ever_kept_sessions_store_is_not_made(conn, shop, caplog):
+def test_with_no_line_ever_kept_sessions_store_is_not_made(conn, shop, caplog, home_tree):
     """sessions notes the missing store at debug level, and nothing else is logged."""
     own_sessions(conn, 2)
     before = home_tree()
     caplog.set_level(logging.DEBUG)
     assert len(start_preview.preview(request(shop, name="planner"))) == 2
-    assert_kept(before)
+    assert_kept(before, home_tree())
     assert not lines_store().exists()
     assert {(r.name, r.levelno) for r in caplog.records} <= {
         ("moxi.sessions", logging.DEBUG)}
 
 
 @pytest.mark.parametrize("version", [1, len(state.SCHEMA) + 1], ids=["older", "newer"])
-def test_an_older_and_a_newer_store_stay_as_they_were(shop, caplog, version):
+def test_an_older_and_a_newer_store_stay_as_they_were(shop, caplog, home_tree, version):
     from moxi_sessions import api as sessions
 
     make_store(min(version, len(state.SCHEMA)), [("own", "planner", 20.0)])
@@ -674,10 +696,10 @@ def test_an_older_and_a_newer_store_stay_as_they_were(shop, caplog, version):
     before = home_tree()
     parts = both(request(shop, name="planner"), caplog)
     assert len(parts.answers["memory"].parts) == (2 if version == 1 else 1)
-    assert_kept(before)
+    assert_kept(before, home_tree())
 
 
-def test_no_store_at_all_stays_none(shop, caplog):
+def test_no_store_at_all_stays_none(shop, caplog, home_tree):
     before = home_tree()
     parts = both(request(shop, name="planner"), caplog)
     assert len(parts.answers["memory"].parts) == 1
@@ -685,7 +707,7 @@ def test_no_store_at_all_stays_none(shop, caplog):
     assert not state.path().parent.exists()
 
 
-def test_a_snapshot_seats_env_writes_no_ledger(conn, shop, caplog):
+def test_a_snapshot_seats_env_writes_no_ledger(conn, shop, caplog, home_tree):
     from moxi_memory import snapshot
 
     own_sessions(conn, 2, line=KEPT_LINE)
@@ -696,7 +718,7 @@ def test_a_snapshot_seats_env_writes_no_ledger(conn, shop, caplog):
     env = {**os.environ, "MOXI_MEMORY_SNAPSHOT": str(run_dir)}
     parts = both(request(shop, name="planner", env=env), caplog)
     assert parts.answers["memory"].reason is None
-    assert_kept(before)
+    assert_kept(before, home_tree())
     assert not snapshot.ledger_path().exists()
 
 
@@ -727,7 +749,7 @@ def previewed_during(monkeypatch, req, caplog, *, before_query=None, after_query
 @pytest.mark.parametrize("closes", [True, False], ids=["closed", "open"])
 @pytest.mark.parametrize("moment", ["before_query", "after_query"])
 def test_a_writer_that_commits_while_the_preview_reads_changes_nothing_in_its_answer(
-        monkeypatch, conn, shop, caplog, moment, closes):
+        monkeypatch, conn, shop, caplog, home_tree, moment, closes):
     """The answer is whole, the one of the moment the read began, and the next has the
     change. Nothing but the writer's own change is left."""
     own_sessions(conn, 2, line=KEPT_LINE)

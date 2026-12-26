@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The maximum text size in an agent's start preview includes the separator even when
+  its session list exceeds the estimate.
+
 - memory answers turns' start count (the `moxi.turns.start_previews` group) with its
   start line and its list of past sessions with their kept lines, built by the functions
   its start rows use, read before the launch from stores it leaves as they were, and with

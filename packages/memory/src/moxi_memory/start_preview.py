@@ -92,7 +92,7 @@ def preview(request) -> list | None:
             line_most = len(line) + len(START_JOIN) + most_list_chars(name)
         else:
             line_most = len(line)
-            list_most = max(len(START_JOIN) + most_list_chars(name), len(text))
+            list_most = len(START_JOIN) + max(most_list_chars(name), len(text))
     parts = [StartPart(kind="text", text=line, most_chars=line_most, note=NOTE,
                        if_off=if_off)]
     if text is not None:

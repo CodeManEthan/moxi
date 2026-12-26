@@ -233,25 +233,45 @@ def test_a_config_that_cannot_be_read_raises(alpha):
         ask(str(alpha))
 
 
-def _tree(root):
-    return {str(p): ("dir" if p.is_dir() else p.read_bytes())
-            for p in sorted(root.rglob("*")) if not p.is_symlink()}
+def _tree(*roots):
+    found = {}
+    for root in roots:
+        for path in sorted(root.rglob("*")):
+            if path.is_symlink():
+                found[str(path)] = ("link", os.readlink(path))
+            elif path.is_dir():
+                found[str(path)] = "dir"
+            elif path.is_file():
+                found[str(path)] = path.read_bytes()
+            else:
+                found[str(path)] = path.lstat().st_mode
+    return found
 
 
-def test_the_preview_changes_nothing_starts_nothing_and_logs_nothing(alpha, caplog):
+def test_the_preview_changes_nothing_starts_nothing_and_logs_nothing(alpha, caplog,
+                                                                    tmp_path, fence):
     import logging
 
-    from notes_kit import add_project, no_subprocess
+    from notes_kit import add_project, no_subprocess, projects_store
 
     add_project("beta", repo(home() / "code" / "beta"))
+    roots = (tmp_path.resolve(), fence.short)
+    store = projects_store()
     caplog.set_level(logging.DEBUG)
-    before = _tree(home())
+    before = _tree(*roots)
+    assert str(store) in before
     caplog.clear()
     with no_subprocess():
         assert ask(str(alpha)) is not None
         assert ask(str(home() / "code" / "beta" / "not-yet")) is not None
     assert [r.getMessage() for r in caplog.records] == []
-    assert _tree(home()) == before
+    after = _tree(*roots)
+    shm, wal = f"{store}-shm", f"{store}-wal"
+    if isinstance(after.get(shm), bytes):
+        before[shm] = after[shm]
+    if wal not in before and after.get(wal) == b"":
+        before[wal] = b""
+    assert after == before
 
 
 def test_turns_counts_notes_and_shows_its_row_off_with_its_words(alpha):
