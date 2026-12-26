@@ -5,6 +5,7 @@ kind, a change's reason and actor, and a rank's range."""
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -364,9 +365,12 @@ def test_run_raises_every_refusal_at_once(a_round, queued):
 
 def test_only_the_commands_that_set_a_kind_import_the_guards():
     """The guards are run by the commands that set a build's kind or level, and by no
-    other module of rounds."""
+    other module of rounds; the lander reads only the words of a red target's fix."""
     source_dir = Path(kind_guards.__file__).parent
     naming = sorted(path.name for path in source_dir.rglob("*.py")
                     if path.name != "kind_guards.py"
                     and "kind_guards" in path.read_text(encoding="utf-8"))
-    assert naming == ["commissioning.py", "level_asks.py", "marking.py", "ruling.py"]
+    assert naming == ["batching.py", "commissioning.py", "level_asks.py", "marking.py",
+                      "ruling.py", "start_kinds.py", "starting.py"]
+    lander = (source_dir / "batching.py").read_text(encoding="utf-8")
+    assert set(re.findall(r"kind_guards\.(\w+)", lander)) == {"red_target_fix"}

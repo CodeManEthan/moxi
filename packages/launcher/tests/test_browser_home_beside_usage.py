@@ -1,12 +1,13 @@
-"""Home's Sessions row beside usage's real Usage row, in a browser, through real shells that
-start the launcher's and usage's real page servers: Home puts a row that needs the user
-above one that needs nothing, whichever of the two is ordered first.
+"""Home's tool boxes beside usage's real Usage row, in a browser, through real shells that
+start the launcher's and usage's real page servers: on the desk Home hands the Claude Code
+box what usage's row says of Claude's plan, its meters and its note, while the box's session
+line says the session's own state.
 
-The Sessions row is ordered above the Usage row. In one shell a limit filling before its
-reset makes the Usage row need the user while the one session running is ordinary, so
-the Usage row rises above it. In another the session waits on a subagent while its cache
-is warm and nothing keeps it warm, and the limits are steady, so the Sessions row needs
-the user and the Usage row does not.
+In one shell a limit filling before its reset makes the Usage row need the user while the
+one session running is ordinary: the box shows usage's note and the line says `running`. In
+another the session waits on a subagent while its cache is warm and nothing keeps it warm,
+and the limits are steady: the box shows the two meters and the line says when the session
+goes cold. The tool boxes report no need of their own either way.
 
 Each shell runs the fake turns in turns' place, as `test_browser_home_running.py` does,
 and holds usage's plan readings under its own home. usage is an optional module of the
@@ -36,9 +37,9 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(240, method="thread"),
                                  reason="a launch's process is read through the process "
                                         "table, and usage's row is checked on Linux")]
 
-SESSIONS, USAGE, HEALTH = "launcher.running", "usage.row", "ui.health"
-#: Home's Launches row, last of its rows, which the seeded launch puts there.
-LAUNCHES = "launcher.launches"
+USAGE = "usage.row"
+#: The tool boxes' component.
+TOOLS = "moxi-launcher-tools"
 #: Seconds within which a joiner pass reads a change in a session (`JOIN_EVERY` and a pass).
 PASS_MS = 30_000
 
@@ -137,27 +138,15 @@ def _home(page):
     return page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")
 
 
-def _line(page, key: str):
-    return _home(page).locator(f".entry[data-row='{key}'] .row")
-
-
-def _shown(page) -> list[str]:
-    """The rows in sight, top first."""
-    return _home(page).locator(".entry").evaluate_all(
-        """entries => entries.filter((entry) => entry.getBoundingClientRect().height > 0)
-             .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)
-             .map((entry) => entry.dataset.row)""")
+def _box(page):
+    return _home(page).locator(f"{TOOLS} section.box[data-tool='claude']")
 
 
 def _check_launchers(page, times) -> None:
-    """No time in the launcher's two rows that the formatter didn't write under `times`."""
-    for key in (SESSIONS, LAUNCHES):
-        times.check(_home(page).locator(f".entry[data-row='{key}']"))
-
-
-def _expect_order(page, keys: list[str]) -> None:
-    wait_for(lambda: _shown(page) == keys, WAIT_S, interval=0.05,
-             what=lambda: f"the rows {keys}; seen {_shown(page)}")
+    """No time in the tool boxes or the Launches section that the formatter didn't write
+    under `times`."""
+    for name in (TOOLS, "moxi-launcher-launches"):
+        times.check(_home(page).locator(name))
 
 
 def _expect_needs(page, want: dict[str, int]) -> None:
@@ -179,27 +168,28 @@ def _home_of(times, shell: Shell):
     return page
 
 
-def test_a_row_that_needs_the_user_rises_above_the_row_ordered_first_usage_or_sessions(
+def test_the_claude_box_shows_usages_note_and_meters_beside_its_sessions_own_state(
         shells, ui_times, ui_contexts):
-    # A limit fills before its reset; the session running is ordinary. The Sessions row is
-    # ordered first, and the Usage row rises above it because it needs the user.
+    # A limit fills before its reset; the session running is ordinary. Usage's row needs
+    # the user, and its note goes to Claude Code's box; the session's line says `running`.
     filling = shells(FILLING)
     request_id = filling.seed("planner")
     kit.published(filling.shell, "running", lambda data: any(
         entry["request_id"] == request_id and entry["activity"] and entry["waits"] is None
         for entry in data["sessions"]))
     page = _home_of(ui_times, filling)
-    expect(_line(page, USAGE).locator(".fact .heavy")).to_have_text(
-        re.compile(r"^Claude 5-hour limit fills "))
-    expect(_line(page, SESSIONS).locator(".fact")).to_have_text("1 running")
-    expect(_line(page, SESSIONS).locator(".fact .heavy")).to_have_count(0)
-    _expect_needs(page, {"moxi-usage-row": 40, "moxi-launcher-running": 0})
-    _expect_order(page, [USAGE, SESSIONS, HEALTH, LAUNCHES])
+    box = _box(page)
+    expect(box.locator(".note")).to_contain_text(re.compile(r"5-hour.*fills "))
+    line = box.locator(f"li[data-request='{request_id}']")
+    expect(line.locator(".s")).to_have_text("running")
+    expect(line.locator(".s.heavy")).to_have_count(0)
+    _expect_needs(page, {"moxi-usage-row": 40, "moxi-launcher-tools": 0})
+    expect(_home(page).locator(f".entry[data-row='{USAGE}'] .row:visible")).to_have_count(0)
     _check_launchers(page, ui_times)
 
     # The other way round: the limits are steady, and the session waits on a subagent
-    # while its cache is warm and nothing keeps it warm. The Sessions row needs the user
-    # and stays above the Usage row, which needs nothing.
+    # while its cache is warm and nothing keeps it warm. The box shows the two meters, and
+    # the line says when the session goes cold.
     steady = shells(STEADY)
     request_id = steady.seed("reviewer", waits=True)
     data = kit.published(steady.shell, "running", lambda data: any(
@@ -209,11 +199,13 @@ def test_a_row_that_needs_the_user_rises_above_the_row_ordered_first_usage_or_se
         for entry in data["sessions"]))
     [until] = [entry["cache"]["until"] for entry in data["sessions"] if entry["request_id"] == request_id]
     page = _home_of(ui_times, steady)
-    expect(_line(page, SESSIONS).locator(".fact .heavy")).to_have_text(
-        f"reviewer goes cold at {kit.clock_text(until, ui_times)}", timeout=PASS_MS)
-    expect(_line(page, USAGE).locator(".fact")).to_have_text(
-        re.compile(r"^Claude 5-hour 30%, resets .+ · weekly 60%$"))
-    expect(_line(page, USAGE).locator(".fact .heavy")).to_have_count(0)
-    _expect_needs(page, {"moxi-usage-row": 0, "moxi-launcher-running": 20})
-    _expect_order(page, [SESSIONS, USAGE, HEALTH, LAUNCHES])
+    box = _box(page)
+    line = box.locator(f"li[data-request='{request_id}']")
+    expect(line.locator(".s.heavy")).to_have_text(f"goes cold {kit.clock_text(until, ui_times)}",
+                                                  timeout=PASS_MS)
+    expect(line.locator(".s")).to_have_attribute("title", re.compile(r"^waiting on 1 subagent(, est\.)?$"))
+    expect(box.locator(".meter")).to_have_count(2)
+    expect(box.locator(".meter b")).to_have_text(["30%", "60%"])
+    expect(box.locator(".note")).to_have_count(0)
+    _expect_needs(page, {"moxi-usage-row": 0, "moxi-launcher-tools": 0})
     _check_launchers(page, ui_times)

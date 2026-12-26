@@ -5,32 +5,28 @@ Each surface with an edge is read from its computed style inside the page's shad
 the width, a solid style, and a colour equal to a probe in the same root painted with the
 listed theme token. Non-surfaces (lines inside one row, menu and popover choices, popover
 layout, charts and small marks) read no edge. Every table draws a line under its header row
-and under each body row but the last, and Overview's and Windows' tables are drawn in the
-kit's table look; Token kinds' rows are divided the same way; the
+and under each body row but the last, and Overview's, Windows', Sessions' and Projects'
+tables are drawn in the kit's table look; Token kinds' rows are divided the same way; the
 Prices tab's unpriced line is edged on three sides beside its warning bar; and every
-section divider, notice band, range menu, input, select, button, badge and status line
+section divider, notice band, range menu, box, input, select, button, chip and status line
 keeps its edge. The sessions table's sticky header and the bill's sticky Model column are
 read again after the rows scroll down and the bill sideways, from a 1 px screenshot clip of
 the line."""
 
 from __future__ import annotations
 
-import json
 import math
-import os
 import re
 import struct
 import sys
-import time
 import zlib
 from pathlib import Path
 
 import pytest
-from moxi import modules
 from playwright.sync_api import expect
 
-from tab_shells import (DEAREST, HAIKU, READINGS, SECOND, SESSIONS, SONNET, build_index, open_tab,
-                        run, seed_readings, seed_shell, session_id, view_of)
+from tab_shells import (DEAREST, HAIKU, READINGS, SECOND, SESSIONS, SONNET, build_index, has_cache, open_tab,
+                        put_clock, run, seed_readings, seed_shell, session_id, view_of)
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(240, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -116,7 +112,7 @@ READ_TABLE = """(table) => {
       cells: [...row.cells].map((cell) => {
         const cs = getComputedStyle(cell);
         return { bottom: [cs.borderBottomWidth, cs.borderBottomStyle, cs.borderBottomColor], color: cs.color,
-                 classes: [...cell.classList], align: cs.textAlign,
+                 classes: [...cell.classList], align: cs.textAlign, col: cell.dataset.col ?? null,
                  others: ["top", "left", "right"].filter((side) =>
                    cs.getPropertyValue(`border-${side}-style`) !== "none"
                    && cs.getPropertyValue(`border-${side}-width`) !== "0px") };
@@ -132,26 +128,6 @@ SET_THEME = """([theme, mode]) => {
 }"""
 
 FRAMES = "() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))"
-
-
-def has_cache() -> bool:
-    return any(found.name == "cache" for found in modules.scan())
-
-
-def put_clock(shell, session: str, *, cold: bool) -> None:
-    """Writes cache's clock record for a Claude session as cache's watcher does: cold since
-    an hour ago, or warm for most of an hour more."""
-    now = time.time()
-    last = now - 7200 if cold else now - 60
-    record = {"v": 1, "session": session, "harness": "claude", "pid": 4242,
-              "kind": "cold" if cold else "warm", "last_request": last, "ttl": 3600,
-              "read_at": now, "seen_at": now, "code": None, "warn_before": 900,
-              "stale_after": 3600}
-    records_dir = shell.runtime_dir("cache") / "clock"
-    records_dir.mkdir(parents=True, exist_ok=True)
-    tmp = records_dir / f"{session}.tmp"
-    tmp.write_text(json.dumps(record))
-    os.replace(tmp, records_dir / f"{session}.json")
 
 
 @pytest.fixture(scope="module")
@@ -234,15 +210,17 @@ def assert_table(table, *, label: str, rows: int = 1, ends: bool = True) -> dict
     return read
 
 
-def assert_kit_table(table, *, label: str, rows: int = 1) -> None:
+def assert_kit_table(table, *, label: str, rows: int = 1, ends: bool = True, sorted_by: str | None = None) -> None:
     """`assert_table` on a table drawn in the kit's look: `moxi-table` in place of the
-    page's own `tbl`, numbers right-aligned by `moxi-num` in place of `n`, the header dim,
-    and the first column's words in the text colour and the others' dim."""
-    read = assert_table(table, label=label, rows=rows)
+    page's own `tbl`, numbers right-aligned by `moxi-num` in place of `n`, the header dim
+    but the one in the text colour whose `data-col` is `sorted_by`, and the first column's
+    words in the text colour and the others' dim."""
+    read = assert_table(table, label=label, rows=rows, ends=ends)
     assert "moxi-table" in read["classes"] and "tbl" not in read["classes"], f"{label}: classes {read['classes']}"
     tokens = read["tokens"]
     for cell in read["head"][-1]["cells"]:
-        assert cell["color"] == tokens["text-dim"], f"{label} header: {cell['color']}"
+        want = tokens["text"] if sorted_by is not None and cell["col"] == sorted_by else tokens["text-dim"]
+        assert cell["color"] == want, f"{label} header {cell['col']}: {cell['color']}, want {want}"
     for at, row in enumerate(read["body"]):
         for k, cell in enumerate(row["cells"]):
             assert "n" not in cell["classes"], f"{label} row {at} cell {k}: classes {cell['classes']}"
@@ -416,7 +394,8 @@ def test_sessions_table_keeps_its_header_line_while_the_rows_scroll(page):
     expect(chips).to_have_text([re.compile(rf"^{name} \d+$") for name in ("This window", "Running now", "Last 30 days")])
     chips.last.click()
     expect(table.locator("tbody tr[data-row]").nth(14)).to_be_attached(timeout=15_000)
-    expect(table.locator(".badge").first).to_be_visible()
+    badge = table.locator("[data-part=badge]").first
+    expect(badge).to_be_visible()
     # Read the range menu and its custom-day inputs before the sticky-header screenshots,
     # so the open menu never covers the header cell.
     tab.locator("[data-filter=range] button.pick").click()
@@ -438,24 +417,27 @@ def test_sessions_table_keeps_its_header_line_while_the_rows_scroll(page):
         show(page, theme, mode, width)
         label = f"sessions {name}@{width}"
         scroll_to(page, box)
-        assert_table(table, label=label, rows=3, ends=False)
+        assert_kit_table(table, label=label, rows=3, ends=False, sorted_by="cost")
+        assert_edges(box.locator("xpath=.."), all_round("border-strong"), label=f"rows box {label}")
+        assert_edges(tab.locator("[data-filter=range] button.pick"), all_round("border-strong"),
+                     label=f"range button {label}")
         chosen = table.locator("tbody tr.on td").first
         info = assert_edges(chosen, {"bottom": ("1px", "border")}, label=f"chosen row {label}")
-        assert info["background"] == chosen.evaluate(READ_EDGES, ["bg-raised"])["tokens"]["bg-raised"], label
+        assert info["background"] == chosen.evaluate(READ_EDGES, ["bg-sunken"])["tokens"]["bg-sunken"], label
         assert_edges(tab.locator("select[data-filter=place]"), all_round("border-strong"),
                      label=f"place select {label}")
         assert_edges(tab.locator("select[data-filter=model]"), all_round("border-strong"),
                      label=f"model select {label}")
         assert_edges(tab.locator(".find input, input[type=search]").first, all_round("border-strong"),
                      label=f"find {label}")
-        assert_edges(table.locator(".badge").first, all_round("border-strong"), label=f"badge {label}")
-        line_under(page, head, "border", label=f"{label} header at rest")
+        assert_edges(badge, all_round("border"), label=f"badge {label}")
+        line_under(page, head, "border-strong", label=f"{label} header at rest")
         scroll_to(page, box, top=200)
         assert box.evaluate("(el) => el.scrollTop") >= 150, f"{label}: the rows did not scroll"
-        line_under(page, head, "border", label=f"{label} header scrolled")
+        line_under(page, head, "border-strong", label=f"{label} header scrolled")
     scroll_to(page, box, top=1_000_000)
     expect(table.locator("tbody tr:last-child[data-row]")).to_have_count(1)
-    assert_table(table, label="sessions at the end", rows=3)
+    assert_kit_table(table, label="sessions at the end", rows=3, sorted_by="cost")
 
 
 def test_projects_table(page):
@@ -465,18 +447,24 @@ def test_projects_table(page):
     expect(table.locator("tbody tr").first).to_be_visible()
     # A range wider than This window draws the current-window shade behind each chart's spark;
     # picking custom next keeps that range in force while showing the date inputs.
-    view.locator(".prange").select_option("30d")
+    select = view.locator("[data-part=range]")
+    select.select_option("30d")
     expect(view.locator(".plot .shade").first).to_be_visible()
-    view.locator(".prange").select_option("custom")
-    expect(view.locator(".pcustom input").first).to_be_visible()
+    select.select_option("custom")
+    custom = view.locator("[data-part=custom]")
+    expect(custom.locator("input").first).to_be_visible()
     for theme, mode, name, width in views():
         show(page, theme, mode, width)
         label = f"projects {name}@{width}"
-        assert_table(table, label=label, rows=3)
+        assert_kit_table(table, label=label, rows=3)
+        assert_edges(table.locator("xpath=../.."), all_round("border-strong"), label=f"places box {label}")
+        assert_edges(view.locator("[data-part=charts] [data-chart]").first.locator("xpath=../.."),
+                     all_round("border-strong"), label=f"charts box {label}")
         assert_edges(view.locator(".plot").first, {"bottom": ("1px", "border")}, label=f"plot {label}")
         assert_edges(view.locator(".plot .shade").first, {}, label=f"plot shade {label}")
-        assert_edges(view.locator(".prange").first, all_round("border-strong"), label=f"range {label}")
-        assert_edges(view.locator(".pcustom input").first, all_round("border-strong"), label=f"custom input {label}")
+        assert_edges(select, all_round("border-strong"), label=f"range {label}")
+        assert_edges(custom.locator("input").first, all_round("border-strong"), label=f"custom input {label}")
+        assert_edges(custom.get_by_role("button", name="Set"), all_round("border-strong"), label=f"set {label}")
 
 
 def test_prices_tables_unpriced_line_and_the_bills_model_column(page):

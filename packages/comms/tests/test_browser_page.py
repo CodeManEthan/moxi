@@ -29,7 +29,9 @@ import re
 import time
 import urllib.parse
 import uuid
+from datetime import datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from playwright.sync_api import expect
@@ -89,6 +91,8 @@ B = "builder-1"
 T = r"\d{1,2}:\d\d(?: [AP]M)?"
 #: A cold Claude session: its last request two hours ago, past the hour's lifetime.
 COLD_AGE_S = 2 * 3600
+#: How long a Claude session's cache stays warm after its last request.
+WARM_S = 3600
 PAGE = "/m/comms/"
 needs_launcher = pytest.mark.skipif(importlib.util.find_spec("moxi_launcher") is None,
                                     reason="the launcher module is not installed here")
@@ -132,6 +136,18 @@ def cold_shim(rig, who: dict) -> Any:
     """A shim whose session's cache went cold: its last request two hours ago."""
     session_id = str(uuid.uuid4())
     write_transcript(session_id, COLD_AGE_S)
+    return rig.shim(**who, session_id=session_id)
+
+
+def warm_today_shim(rig, who: dict, zone: str) -> Any:
+    """A shim whose session's cache is warm until a time that is still today in `zone`. A
+    request made now keeps it warm for an hour, so in the last hour of a day its request
+    lies far enough back that the hour ends a second before midnight."""
+    now = time.time()
+    today = datetime.fromtimestamp(now, ZoneInfo(zone))
+    midnight = (today + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    session_id = str(uuid.uuid4())
+    write_transcript(session_id, max(0.0, now + WARM_S + 1 - midnight.timestamp()))
     return rig.shim(**who, session_id=session_id)
 
 
@@ -301,7 +317,8 @@ def address(page) -> str:
 # --- the durable expiry list ---------------------------------------------------------------
 
 
-def test_expiry_notices_are_visible_newest_first(page_shell, rig, ui_contexts):
+def seed_expiry_notices() -> None:
+    """Two copies that expired undelivered: one queued to its owner, one its owner refused."""
     conn = store.open_write()
     try:
         with transaction(conn):
@@ -317,17 +334,144 @@ def test_expiry_notices_are_visible_newest_first(page_shell, rig, ui_contexts):
     finally:
         conn.close()
 
+
+def test_expiry_notices_are_framed_by_kind_newest_first(page_shell, rig, ui_contexts):
+    seed_expiry_notices()
     shell = page_shell()
     page, root, _ = open_page(shell, ui_contexts, [])
     expect(page).to_have_url(PAGE)
-    rows = root.locator('[data-group="expiry-notices"] moxi-ui-row')
-    expect(rows).to_have_count(2)
-    expect(rows.first).to_have_attribute("name", R)
-    expect(rows.first).to_have_attribute("where", f"message 102 · from {P}")
-    expect(rows.first).to_have_attribute("fact", "refused · fleet-lead")
-    expect(rows.first).to_have_attribute(
-        "lead", re.compile(r"^Expired 2027-01-16 (?:1:30 PM|13:30) · credential missing$"))
-    expect(rows.nth(1)).to_have_attribute("fact", "queued · fleet-lead · unbound")
+    notices = root.locator('[data-group="expiry-notices"] moxi-ui-notice')
+    expect(notices).to_have_count(2)
+    # The refused copy fails; the queued one waits on its owner. Each copy is a line of
+    # its notice's folded detail.
+    refused, queued = notices.first, notices.nth(1)
+    expect(refused).to_have_attribute("kind", "failure")
+    expect(refused).to_have_attribute("summary", "1 message copy expired and couldn't be handed to an owner")
+    expect(refused.locator("li")).to_have_text(re.compile(
+        rf"^{R} · message 102 · from {P} · refused · fleet-lead · Expired 2027-01-16 (?:1:30 PM|13:30)"
+        r" · credential missing$"))
+    expect(queued).to_have_attribute("kind", "waiting")
+    expect(queued.locator("li")).to_have_text(re.compile(r" · queued · fleet-lead · unbound · Expired "))
+    expect(refused.locator("li")).to_be_hidden()
+    refused.get_by_role("button", name="Show the copy").click()
+    expect(refused.locator("li")).to_be_visible()
+
+
+#: The lines an element's text takes, a mark before it left out.
+LINES = """(at) => {
+  const words = document.createRange();
+  words.selectNodeContents(at);
+  const middles = [...words.getClientRects()].filter((box) => box.width > 0).map((box) => box.top + box.height / 2);
+  return middles.sort((a, b) => a - b).filter((y, i) => i === 0 || y - middles[i - 1] > 10).length;
+}"""
+#: The lines of each of a row's shown cells that shows words, its acts left out.
+CELL_LINES = """(row) => [...row.querySelectorAll(':scope > [role="cell"]:not(.c-acts)')]
+  .filter((cell) => cell.checkVisibility() && cell.textContent.trim() !== "").map(%s)""" % LINES
+
+
+# The Comms page's render test: with `--ui-shots` it shoots the page for the render judge.
+@pytest.mark.render
+@pytest.mark.timeout(300, method="thread")
+def test_the_roster_is_one_table_with_marks_and_the_notices_are_framed(
+        page_shell, rig, ui_contexts, ui_render, ui_times):
+    seed_expiry_notices()
+    # A time tomorrow carries its day, and such a cell may take two lines.
+    warm_today_shim(rig, PLANNER, ui_times.zone)
+    warm_today_shim(rig, REVIEWER, ui_times.zone)
+    bound(rig, P, R)
+    ask_him(rig, "critic", "Which branch?")
+    send(rig, R, "The cursor commit is in.", "--posture", "none", who=PLANNER)
+    shell = page_shell()
+    roster_kit.current(shell, holding([P, R]))
+    page, root, _ = open_page(shell, ui_contexts, [])
+    expect(root.locator("h1")).to_have_text("Comms")
+    expect(root.locator('[data-line="summary"]')).to_have_text("3 agents · 1 waiting on you · 2 in a session")
+    # One table, by role: its column labels, then one row a name, a mark before each state.
+    table = root.get_by_role("table", name="Agents")
+    expect(table.get_by_role("columnheader")).to_have_text(["Name", "State", "Where", "Mail and cache", "Acts", "Open"])
+    expect(table.locator("moxi-ui-row")).to_have_count(3)
+    critic = agent(root, "critic")
+    expect(critic).to_have_attribute("layout", "table")
+    expect(critic.get_by_role("cell")).to_have_count(6)
+    # The name that wants your reply waits on you: the diamond and heavier words.
+    expect(critic.locator("moxi-ui-mark")).to_have_attribute("state", "yours")
+    expect(critic.locator(".c-fact .moxi-need")).to_have_text("waiting for your reply")
+    expect(critic.locator(".c-state")).to_have_text(re.compile(rf"^wrote to you {T}$"))
+    expect(critic.locator(".c-acts button")).to_have_text(["Reply", "Message"])
+    # Beside the last message's time a name with nothing waiting says no mail.
+    expect(agent(root, R).locator(".c-state")).to_have_text(re.compile(rf"^no mail · last message {T}$"))
+    # A name a session holds with nothing waiting is idle.
+    expect(agent(root, R).locator("moxi-ui-mark")).to_have_attribute("state", "idle")
+    # The chevron opens the row in place; its act stays a small button in its cell.
+    chevron = critic.get_by_role("button", name="Open critic")
+    expect(chevron).to_have_attribute("aria-expanded", "false")
+    chevron.click()
+    expect(critic.get_by_role("button", name="Close critic")).to_have_attribute("aria-expanded", "true")
+    expect(critic.locator('[data-part="opened"]')).to_have_count(1)
+    # Which kind of reply it wants is in the opened row's mail.
+    critic.locator('[data-action="all-mail"]').click()
+    expect(critic.locator(".tm .h")).to_have_text([re.compile(rf"^critic · {T} · wants one reply$")])
+    critic.get_by_role("button", name="Close critic").click()
+    expect(critic.locator('[data-part="opened"]')).to_have_count(0)
+    expect(root.locator('[data-group="expiry-notices"] moxi-ui-notice')).to_have_count(2)
+    # From 1024 px each row is one line, Where gone and shown; on a phone the foot keeps its
+    # time whole.
+    rows = table.locator("moxi-ui-row")
+    page.set_viewport_size({"width": 1024, "height": 900})
+    expect(agent(root, P).locator(".c-where")).to_be_hidden()
+    assert [rows.nth(at).evaluate(CELL_LINES) for at in range(3)] == [[1, 1, 1], [1, 1, 1], [1, 1, 1]]
+    page.set_viewport_size({"width": 1280, "height": 900})
+    for name in (P, R):
+        expect(agent(root, name).locator(".c-where")).to_contain_text("started")
+    assert [rows.nth(at).evaluate(CELL_LINES) for at in range(3)] == [[1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1]]
+    page.set_viewport_size({"width": 390, "height": 900})
+    assert root.locator('[data-line="answering"]').evaluate(LINES) == 1
+    page.set_viewport_size({"width": 1280, "height": 900})
+    # No text or control cut off at 390 to 1920 px, the band hidden and shown; or, with
+    # `--ui-shots`, the page shot for the judge.
+    ui_render(page, module="comms")
+
+
+#: A row's cells that carry a label and show something: each one's label, and what its
+#: `::before` draws.
+CELL_LABELS = """(row) => [...row.querySelectorAll(':scope > [role="cell"][data-label]')]
+  .filter((cell) => cell.checkVisibility() && cell.textContent.trim() !== "")
+  .map((cell) => [cell.dataset.label, getComputedStyle(cell, "::before").content])"""
+
+
+def test_the_roster_drops_where_under_960_px_and_is_a_card_at_390_px(page_shell, rig, ui_contexts):
+    rig.shim(**PLANNER)
+    rig.shim(**REVIEWER)
+    bound(rig, P, R)
+    ask_him(rig, "critic", "Which branch?")
+    shell = page_shell()
+    roster_kit.current(shell, holding([P, R]))
+    page, root, _ = open_page(shell, ui_contexts, [])
+    page.set_viewport_size({"width": 1920, "height": 1080})
+    table = root.get_by_role("table", name="Agents")
+    labels = table.locator(".moxi-labels")
+    where_label = labels.locator(".c-where")
+    critic = agent(root, "critic")
+    expect(critic.locator(".c-fact .moxi-need")).to_have_text("waiting for your reply")
+    expect(where_label).to_be_visible()
+    assert {content for _, content in critic.evaluate(CELL_LABELS)} == {"none"}
+    # The table's box is narrower than 960 px: Where goes from the labels and every row.
+    page.set_viewport_size({"width": 900, "height": 900})
+    expect(where_label).to_be_hidden()
+    expect(labels).to_be_visible()
+    for one in table.locator("moxi-ui-row").all():
+        expect(one.locator(".c-where")).to_be_hidden()
+    # At 390 px the column labels go; each cell that shows something says its own label first.
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(labels).to_be_hidden()
+    shown = critic.evaluate(CELL_LABELS)
+    assert [label for label, _ in shown] == ["State", "Mail and cache"], shown
+    assert all(content == f'"{label}"' for label, content in shown), shown
+    # Stacked: the state under the name, its acts under the state.
+    name, state, acts = (critic.locator(cls).bounding_box() for cls in (".c-name", ".c-state", ".c-acts"))
+    assert state["y"] >= name["y"] + name["height"] - 1, (name, state)
+    assert acts["y"] >= state["y"] + state["height"] - 1, (state, acts)
+    expect(critic.get_by_role("button", name="Reply")).to_be_visible()
 
 
 # --- M1: who can I message, and in which session ------------------------------------------------
@@ -565,7 +709,7 @@ def test_a_loud_row_is_a_plain_warning_with_message_alone(page_shell, rig, ui_co
     expect(row).to_have_attribute("fact-heavy", "")
     expect(row).to_have_attribute("lead", "waiting on 2 agents")
     expect(row).not_to_have_attribute("note", re.compile(r"Not kept warm"))
-    acts = row.locator('[slot~="acts"]')
+    acts = row.locator(".c-acts > *")
     expect(acts).to_have_count(1)
     expect(acts).to_have_attribute("data-action", "message")
     expect(row.locator('[data-action="keep-warm"]')).to_have_count(0)
@@ -573,7 +717,7 @@ def test_a_loud_row_is_a_plain_warning_with_message_alone(page_shell, rig, ui_co
     # A read of `running` again changes nothing.
     roster_kit.show_tab(page)
     expect(row).to_have_attribute("lead", "waiting on 2 agents")
-    expect(row.locator('[slot~="acts"]')).to_have_count(1)
+    expect(row.locator(".c-acts > *")).to_have_count(1)
 
 
 # --- M4: who owes a reply, to him and between agents -----------------------------------------
@@ -594,7 +738,7 @@ def test_who_owes_a_reply_to_him_and_between_agents(page_shell, rig, ui_contexts
     expect(rows.first).to_have_attribute("data-name", "critic")
     critic = agent(root, "critic")
     expect(critic).to_have_attribute("fact", "waiting for your reply")
-    expect(critic).to_have_attribute("lead", re.compile(rf"^wrote to you {T}, wants one reply$"))
+    expect(critic).to_have_attribute("lead", re.compile(rf"^wrote to you {T}$"))
     expect(critic.locator("button.do")).to_have_text(["Reply", "Message"])
     # Between agents: the asker's row says whom it waits on, and its opened row the thread.
     planner = agent(root, P)
@@ -903,7 +1047,7 @@ def test_each_address_opens_its_piece_and_writing_one_adds_no_history(page_shell
     entries = page.evaluate("history.length")
     agent(root, R).locator('[data-action="message"]').click()
     assert address(page) == "agent/reviewer"
-    agent(root, R).locator('[data-action="close"]').click()
+    agent(root, R).get_by_role("button", name=f"Close {R}").click()
     assert address(page) == ""
     root.locator('[data-action="show-others"]').click()
     assert address(page) == "others"
@@ -1057,7 +1201,8 @@ def test_markup_in_a_message_is_drawn_as_text(page_shell, rig, ui_contexts):
     expect(root.locator('[data-line="waiting"] .msg')).to_contain_text(MARKUP)
     today.first.locator('[data-action="open-thread"]').click()
     expect(root.locator('[data-part="thread"] .tm p.msg')).to_have_text([MARKUP])
-    assert page.evaluate(_TAGS_UNDER, ["img", "b", "script"]) == []
+    # The summary line's counts are the page's own `<b>`s; no other is drawn.
+    assert page.evaluate(_TAGS_UNDER, ["img", "b", "script"]) == ["b"] * root.locator(".moxi-summary b").count()
     assert page.evaluate("() => window.markupRan") is None
 
 
@@ -1074,16 +1219,21 @@ ALLOWED = {"text", "text-dim", "text-faint", "border", "border-strong", "bg", "b
 #: element.
 REACHED = """async () => {
   const panel = document.querySelector("#moxi-panel > moxi-comms-page");
-  function* tree(root) {
+  // Each node with whether it is a status mark or in one: the one place a state may show
+  // its colour.
+  function* tree(root, mark = false) {
     for (const node of root.querySelectorAll("*")) {
-      yield node;
-      if (node.shadowRoot) yield* tree(node.shadowRoot);
+      const inMark = mark || node.localName === "moxi-ui-mark";
+      yield [node, inMark];
+      if (node.shadowRoot) yield* tree(node.shadowRoot, inMark);
     }
   }
   let focused = document.activeElement;
   while (focused?.shadowRoot?.activeElement) focused = focused.shadowRoot.activeElement;
   focused?.blur?.();
-  const nodes = [panel, ...tree(panel.shadowRoot), ...tree(panel)];
+  const placed = [[panel, false], ...tree(panel.shadowRoot), ...tree(panel)];
+  const nodes = placed.map(([node]) => node);
+  const marked = new Set(placed.filter(([, inMark]) => inMark).map(([node]) => node));
   const props = ["color", "background-color", "background-image", "border-top-color",
                  "border-right-color", "border-bottom-color", "border-left-color",
                  "text-decoration-color", "box-shadow", "fill", "stroke", "stop-color"];
@@ -1101,13 +1251,14 @@ REACHED = """async () => {
       for (const name of rule.style) if (name.startsWith("--moxi-")) names.add(name.slice(7));
     }
   }
-  const what = (node) => node.localName + (node.dataset?.action ? `[${node.dataset.action}]` : "")
+  const what = (node) => (marked.has(node) ? "mark " : "") + node.localName + (node.dataset?.action ? `[${node.dataset.action}]` : "")
     + (node.className && typeof node.className === "string" ? `.${node.className.split(" ").join(".")}` : "");
   await frames();
   const before = colours();
   const reached = {};
   for (const token of [...names].sort()) {
-    if (/^(font|radius|gap)/.test(token)) continue;
+    // Sizes, not colours: a size set to a colour moves the row under the pointer.
+    if (/^(font|radius|gap|space|page-width|control-height|row-height|strip-width)/.test(token)) continue;
     panel.style.setProperty(`--moxi-${token}`, "rgb(1, 2, 3)");
     await frames();
     const after = colours();
@@ -1169,15 +1320,19 @@ def test_the_page_fits_both_widths_in_both_themes_and_only_send_takes_the_accent
     box = root.locator('[data-part="box"][data-to="reviewer"]')
     box.locator("textarea").fill("Is the cursor fix safe to ship?")
     expect(box.locator('[data-action="send"]')).to_have_class("go")
-    expect(root.get_by_role("heading")).to_have_count(0)
+    expect(root.get_by_role("heading", level=1)).to_have_text("Comms")
     texts = set()
     for scheme in ("light", "dark"):
         page.emulate_media(color_scheme=scheme)
         seen = page.evaluate(f"({REACHED})()")
         texts.add(seen["text"])
         reached = seen["reached"]
+        # A state's colour shows on a status mark alone.
+        states = {token for token in reached if token.startswith("state-")}
+        for token in states:
+            assert all(where.startswith("mark ") for where in reached[token]), (scheme, token, reached[token])
         refused = {token: where for token, where in reached.items()
-                   if token not in ALLOWED | {"accent", "on-accent"}}
+                   if token not in ALLOWED | states | {"accent", "on-accent"}}
         assert not refused, f"{scheme}: colour from {refused}"
         for token in ("accent", "on-accent"):
             assert reached.get(token) and all(where.startswith("button[send].go ")

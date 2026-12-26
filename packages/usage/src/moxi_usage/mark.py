@@ -1016,7 +1016,7 @@ def _number(value) -> bool:
 
 
 def bound_thresholds(point, *, hard_mark: str | None, reported_window: int | None,
-                     provider: str | None = None, env=None) -> int | None:
+                     provider: str | None = None, env=None, table=None) -> int | None:
     """Work out `point`'s percent marks, then cap its other marks at 90% of its context
     window and return that bound.
 
@@ -1030,14 +1030,15 @@ def bound_thresholds(point, *, hard_mark: str | None, reported_window: int | Non
     price (`point.estimate` set), the other marks are first estimated and capped by
     `moxi_usage.estimates.apply`, which returns None; a model the table prices goes
     straight on here, with no search. If the point still has no restart point, only
-    `hard_mark` takes the bound; the other marks stay unavailable.
+    `hard_mark` takes the bound; the other marks stay unavailable. `table` is the model
+    table; left out, the table in effect.
     """
     from .thresholds import window_percent
 
     shares = {name: n for name in point.marks
               if (n := window_percent(name)) is not None}
     if shares:
-        _bound_percents(point, shares, reported_window, provider, env)
+        _bound_percents(point, shares, reported_window, provider, env, table)
         if len(shares) == len(point.marks):
             return None
     if point.estimate is not None:
@@ -1050,7 +1051,8 @@ def bound_thresholds(point, *, hard_mark: str | None, reported_window: int | Non
 
     from .models import context_window
 
-    window = context_window(point.model, reported_window, provider=provider, env=env)
+    window = context_window(point.model, reported_window, provider=provider, env=env,
+                            table=table)
     if (window is UNKNOWN or isinstance(window, bool)
             or not isinstance(window, (int, float)) or window <= 0):
         return None
@@ -1077,7 +1079,8 @@ def _window_size(value) -> int | None:
     return None
 
 
-def _percent_window(point, reported_window, provider, env) -> tuple[int, str | None]:
+def _percent_window(point, reported_window, provider, env, table=None
+                    ) -> tuple[int, str | None]:
     """The window `point`'s percent marks are measured against, as `moxi usage context`
     measures it, and None; or a borrowed or assumed one and the words that say so.
 
@@ -1098,26 +1101,27 @@ def _percent_window(point, reported_window, provider, env) -> tuple[int, str | N
             from .models import context_window
 
             found = _window_size(context_window(model_id or UNKNOWN, None,
-                                                provider=provider, env=env))
+                                                provider=provider, env=env, table=table))
     if found is not None:
         return found, None
     from . import estimates
 
     if held is not None:
         table = held.table
-    else:
+    elif table is None:
         from .models import table as current
 
         table = current(env)
     return estimates.percent_window(model_id, table=table, provider=provider, env=env)
 
 
-def _bound_percents(point, shares: dict[str, int], reported_window, provider, env) -> None:
+def _bound_percents(point, shares: dict[str, int], reported_window, provider, env,
+                    table=None) -> None:
     """Set each percent mark of `shares` (mark to n) on `point` to n% of its window;
     nothing for a point with no call."""
     if not point.calls:
         return
-    window, words = _percent_window(point, reported_window, provider, env)
+    window, words = _percent_window(point, reported_window, provider, env, table)
     for name, n in shares.items():
         found = point.marks[name]
         found.tokens = -(-window * n // 100)         # whole numbers: floats run one high

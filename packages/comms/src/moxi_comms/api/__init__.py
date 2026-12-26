@@ -14,7 +14,9 @@ loads the interface it needs to tell an older comms without it.
 Everything named here is public and pinned by comms' own tests; anything else in
 `moxi_comms` is private. A Moxi module reaches only this module (the contract check
 refuses the rest); `moxi_comms.adapter` is the other public surface, for adapters built
-outside comms.
+outside comms. The names of `moxi_comms.session_names` are written there and are the same
+objects here; comms offers that module to memory in the extension group
+`moxi.memory.session_names`, so asking for the caller's name needn't load this one.
 
 **Sending.** There is one send path, and `moxi comms send` renders what it returns.
 
@@ -278,6 +280,11 @@ every other refusal and comms' `unknown` end the send.
   `--exit` values, in order); raises `ValueError` with the wrapper's words for a value
   the wrapper would refuse, and for a harness `HEADLESS` doesn't name. Its `cold_gap` says whether the rule warns that mail sent
   once the cache is cold waits for the name's next holder.
+* `leaves_start_text_out(env)`: whether the session with this launch environment goes
+  without comms' start text: its launch named comms under turns' `START_TEXT_OFF_ENV`.
+  comms then gives it no layer one, at a start or in a wrapper's instructions file, and
+  tells it no joins and leaves; messages arrive as in any session. A comms without this
+  name gives its text all the same where its own wrapper writes it.
 * `BIND_WAIT`: the longest a wrapper the launcher starts waits for its bind, in seconds,
   read from the wrappers' own waits, the ACP and terminal wrapper's included.
 * `DaemonError`, `DaemonOffline`: what a read raises when the daemon refuses or is down.
@@ -303,6 +310,7 @@ from .. import checks as _checks
 from .. import delivered as _delivered
 from .. import claimfile as _claimfile
 from .. import config as _config
+from .. import constants as _constants
 from .. import directors as _directors
 from .. import directory as _directory
 from .. import kinds as _kinds
@@ -317,19 +325,17 @@ from .. import sending as _sending
 from .. import teller as _teller
 from .. import wire as _wire
 from .. import words as _words
-from ..adapters import acp_wrapper as _acp_wrapper
-from ..adapters import codex_wrapper as _codex_wrapper
-from ..adapters import opencode_wrapper as _opencode_wrapper
-from ..adapters import session as _claude_wrapper
 from ..adapters.headless import HEADLESS, parse_exit
 from ..claimhold import ClaimServer
-from ..client import DaemonError, DaemonOffline
 from ..constants import (BACKEND_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, DIRECTORS_ENV,
                          GLOBAL_ENV, MOCK_BACKEND_ENV, NAME_ENV, OPERATOR_ENV,
                          POLICY_DIRECTORS_ENV, PROJECT_ENV, SCOPE_ENV, SECRET_PREFIX_ENV, SHELL_REACH_ENV,
                          SHIM_SOCKET_ENV, TOKEN_ENV, TOKEN_STORE_ENV, URL_ENV)
+from ..context import leaves_start_text_out
 from ..scoping import GLOBAL, NAME_RE, is_auto_name, qualify, split_tag
 from ..ring import RINGING_STATES, Ringing
+from ..session_names import (READ_DEADLINE, DaemonError, DaemonOffline, caller_identity,
+                             session, session_of)
 from .operator import RING_WAIT_MAX_S as OPERATOR_RING_WAIT_MAX_S
 from .operator import OperatorTell, tell_operator
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
@@ -346,7 +352,7 @@ CODEX_RESUME = True
 TERMINAL_WRAPPER = True
 
 #: The options `moxi comms acp` hands to turns' ACP host as given (interface 12).
-ACP_WRAPPER_FLAGS = _acp_wrapper.ACP_WRAPPER_FLAGS
+ACP_WRAPPER_FLAGS = _constants.ACP_WRAPPER_FLAGS
 
 #: The harnesses whose wrapper takes `--name`, scope and director flags, and turns'
 #: host flags.
@@ -366,14 +372,11 @@ ENDS_ON_BIND_TIMEOUT = frozenset({
 
 #: The longest the hosted wrappers wait for their bind, in seconds.
 BIND_WAIT = max(
-    _acp_wrapper.READY_WAIT_S,
-    _claude_wrapper.READY_WAIT,
-    _codex_wrapper.READY_WAIT,
-    _opencode_wrapper.READY_WAIT,
+    _constants.ACP_READY_WAIT_S,
+    _constants.CLAUDE_READY_WAIT_S,
+    _constants.CODEX_READY_WAIT_S,
+    _constants.OPENCODE_READY_WAIT_S,
 )
-
-#: A read's default wait for the daemon, in seconds.
-READ_DEADLINE = 10.0
 
 #: What `posture` may be: a new send states one; a reply may leave it None.
 POSTURES = (_machine_line.POSTURE_NONE, _machine_line.POSTURE_OPTIONAL,
@@ -1079,58 +1082,6 @@ def _words_refusal(name: str, tier: str, attribution: str, text: str, words,
     return f"it doesn't end in a {_words.SIGIL} line."
 
 
-def session(identity: str, *, timeout_s: float = READ_DEADLINE) -> dict:
-    """Which live session sits behind one bound name: the daemon's `session` answer
-    (`bound`, `adapter`, `session_id`, `bound_at`, the cache read, ...). An unbound name
-    answers `bound` False. Raises `DaemonOffline` or `DaemonError`."""
-    client = _daemon(timeout_s)
-    try:
-        answer = client.call("session", {"identity": str(identity)})
-    finally:
-        client.close()
-    return {k: v for k, v in answer.items() if k not in ("id", "ok")}
-
-
-def session_of(identity: str, *, timeout_s: float = READ_DEADLINE) -> str | None:
-    """The live session id behind the bound name `identity`, as its adapter reports it;
-    None when the name isn't bound (a reserved name never is) or its binding has
-    reported no session id yet. Raises what `session` raises."""
-    answer = session(identity, timeout_s=timeout_s)
-    sid = answer.get("session_id")
-    return sid if answer.get("bound") and isinstance(sid, str) and sid else None
-
-
-def caller_identity(env=None) -> str | None:
-    """The qualified identity the calling process's own session holds, or None.
-
-    It is proven by the claim holder, never read from a name variable: the claim socket
-    `env` names (else this process's environment) answers `claim` only to a process
-    inside its session, checked on the connecting process, so an environment copied from
-    another session proves nothing. None for no socket named, a path outside comms'
-    runtime directory, an adapter that doesn't answer, a caller outside the session, and
-    a claim that isn't bound or carries a refusal. It never returns the token, raises
-    nothing for those cases, and asks the daemon nothing."""
-    from ..claimfile import BOUND
-    from ..claimhold import AdapterMismatch, ClaimUnreachable, call, socket_from_env
-    from ..paths import OutsideRuntime
-
-    try:
-        path = socket_from_env(env)
-    except OutsideRuntime:
-        return None
-    if not path:
-        return None
-    try:
-        answer = call(path, "claim", timeout=READ_DEADLINE)
-    except (AdapterMismatch, ClaimUnreachable):
-        return None
-    if (not answer.get("ok") or answer.get("state") != BOUND
-            or answer.get("line") is not None):
-        return None
-    qualified = (answer.get("claim") or {}).get("qualified")
-    return qualified if isinstance(qualified, str) and qualified else None
-
-
 @dataclass(frozen=True)
 class Agent:
     """A bound name: its binding as the daemon holds it, the directors its session runs
@@ -1676,6 +1627,7 @@ __all__ = [
     "end_replies",
     "keeps_marked_replies",
     "keeps_person_mark",
+    "leaves_start_text_out",
     "queue_owner",
     "replies_to",
     "effective", "POLICY_DIRECTORS_ENV",

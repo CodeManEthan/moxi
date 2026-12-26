@@ -241,10 +241,13 @@ def test_a_dir_whose_socket_is_gone_goes_too(turns_env):
     assert not dead.exists()
 
 
-def test_a_live_endpoint_is_never_swept(make_endpoint):
+def test_a_live_endpoint_is_never_swept(make_endpoint, connect):
     ep, _ = make_endpoint()
     assert protocol.sweep(ep.dir, ep.address) == "live"
-    assert protocol.read_hello(ep.dir) is not None and os.path.lexists(ep.address)
+    assert protocol.read_hello(ep.dir) is not None
+    # Asked by a connect, which waits its turn: while a Windows pipe has no free instance,
+    # a look at its name finds nothing.
+    connect(ep)
 
 
 @_POSIX_SOCKET
@@ -331,6 +334,24 @@ def test_a_short_root_keeps_every_internal_socket_in_the_dir(
         assert protocol.endpoint_socket(dead, name) == str(dead / name)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="a pipe's lock files are Windows' alone")
+def test_an_older_turns_dead_endpoint_goes_with_both_its_pipe_lock_files(turns_env):
+    """A dead endpoint an older turns left on Windows has a `hello.json`, no life lock
+    file, and the free lock files of its pipe and of its `-hooks` pipe. The list sweeps
+    the folder and both lock files."""
+    from moxi_turns.codex_hooks import HOOKS_SUFFIX
+
+    dead, address = _dead_v2("fake-older")
+    locks = [ipc.lock_path(address),
+             ipc.lock_path(ipc.address("turns", "fake-older" + HOOKS_SUFFIX))]
+    for lock in locks:
+        Path(lock).write_text("")
+    assert not os.path.lexists(protocol.life_lock(dead))
+    assert turns.sessions() == []
+    assert not dead.exists()
+    assert [lock for lock in locks if os.path.lexists(lock)] == []
+
+
 def test_a_starting_dir_has_no_hello_and_is_listed_as_such(turns_env):
     starting = runtime() / "v2" / "fake-starting"
     starting.mkdir(parents=True)
@@ -362,7 +383,15 @@ def test_a_dir_left_with_no_hello_goes_once_its_endpoint_is_gone(turns_env):
         child.wait(PROC_WAIT_S)
         child.stdin.close()
         child.stdout.close()
-    assert turns.sessions() == []
+    # A venv's python.exe on Windows starts the real Python as a child of its own, which
+    # can hold the life lock a moment longer than the process killed here.
+    deadline = time.monotonic() + PROC_WAIT_S
+    while True:
+        assert turns.sessions() == []
+        if sys.platform != "win32" or not left.exists():
+            break
+        assert time.monotonic() < deadline, f"{left} was never swept"
+        time.sleep(0.05)
     assert not left.exists()
     assert list((runtime() / "v2").iterdir()) == []
 

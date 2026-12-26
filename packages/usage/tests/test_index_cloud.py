@@ -387,6 +387,22 @@ def test_an_index_made_before_the_cloud_lane_keeps_its_archives_order(tmp_path, 
     assert won_by_lane() == {"archive:one": 21, index.CLOUD: 1000}
 
 
+def test_a_copy_indexed_under_an_older_rank_takes_the_lanes_rank(tmp_path, monkeypatch):
+    """A copy that is not read again still takes the cloud lane's rank of now, in a pass
+    of another lane too, and keeps its claims."""
+    copy(work_dir(tmp_path, "w")).write()
+    with monkeypatch.context() as old:
+        old.setattr(index, "CLOUD_RANK", index.CLOUD_RANK - 1)
+        run()
+    ranks = "SELECT DISTINCT rank FROM files WHERE lane = ?"
+    assert rows(ranks, index.CLOUD) == [{"rank": index.CLOUD_RANK - 1}]
+    before = won_by_lane()
+
+    run(lanes=["claude"])
+    assert rows(ranks, index.CLOUD) == [{"rank": index.CLOUD_RANK}]
+    assert won_by_lane() == before == {index.CLOUD: 21}
+
+
 def test_the_schema_step_claims_every_key_again(tmp_path):
     """A store whose claims were settled in the order before the cloud lane yields its
     copy's keys to the other lane's file once its schema moves."""

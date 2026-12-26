@@ -172,8 +172,9 @@ What this module gives the rest of the launcher:
   `when` and `offered_with` state, each refused with its own words, and the rules no row
   states: a scratch launch can't recycle itself (`refuse_scratch_recycle`), a set
   `warn_at` is `off` or a warning mark (`refuse_warn_mark`), a `stop_at` is a multiple
-  `<k>x` past a `warn_at` multiple (`refuse_stop_mark`), and a `hand_in_root` names an
-  existing folder (`refuse_hand_in_root`).
+  `<k>x` past a `warn_at` multiple (`refuse_stop_mark`), a `hand_in_root` names an
+  existing folder (`refuse_hand_in_root`), and `start_text_off` leaves the launcher's own
+  start text alone (`start_text.refuse`).
 - `Row.check(value)` and `Row.tokens(mode, value, cwd=...)`: a value checked against its
   row, and the tokens one mode spells it as.
 - `fit(harness, mode, values, chosen)`: the modes rule. A composed command carries only
@@ -701,8 +702,6 @@ PASSTHROUGH_REASONS = {
         }),
     },
 }
-
-PASSTHROUGH_CLASSES = frozenset({"none", "one", "optional", "prompt", "several"})
 
 
 @dataclass(frozen=True)
@@ -2734,9 +2733,10 @@ def refuse_values(harness: str, values: Mapping[str, object], *,
       `offered_with` row is at its default, which leaves it nothing to do.
 
     A row not in `values` is not offered here and is not looked at. First come
-    `refuse_scratch_recycle`, `refuse_warn_mark`, `refuse_stop_mark` and
-    `refuse_hand_in_root`, so a launch, its preview, `presets check` and a preset's save
-    all refuse those in their own words. Run limits are checked
+    `refuse_scratch_recycle`, `refuse_warn_mark`, `refuse_stop_mark`,
+    `refuse_hand_in_root` and `start_text.refuse`, so a launch, its preview,
+    `presets check` and a preset's save all refuse those in their own words. Run limits
+    are checked
     here too, so a preset and a typed launch reject the same negative or unsupported
     value."""
     refuse_scratch_recycle(values)
@@ -2744,8 +2744,9 @@ def refuse_values(harness: str, values: Mapping[str, object], *,
     refuse_warn_mark(values)
     refuse_stop_mark(values)
     refuse_hand_in_root(values)
-    from . import run_limit
+    from . import run_limit, start_text
 
+    start_text.refuse(values)
     run_limit.refuse(harness, values)
     avail = _available(available)
     chosen = frozenset(chosen)
@@ -2936,14 +2937,6 @@ def _met(need: When, values: Mapping[str, object], avail: Callable[[str], bool],
 
 
 # -- conditions -----------------------------------------------------------------------
-
-def native_windows() -> bool:
-    """Whether this is native Windows, by the test slots' own `supported()` makes: WSL2
-    reads as Linux here."""
-    import sys
-
-    return sys.platform in ("win32", "cygwin")
-
 
 def slots_here() -> bool:
     """Whether slots run here: slots is installed and its `supported()` says so."""

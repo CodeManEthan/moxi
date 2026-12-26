@@ -8,9 +8,10 @@
 2. **The listings.** Each lane lists its sources through sessions' `sources(...)`:
    `claude` (live transcripts, subagent and workflow agent files, rank 0), `codex`
    (rollouts, rank 1), `opencode` (the database, one row per session, rank 2), `muse`,
-   `grok`, `antigravity` and `pi` (session files, ranks 3 to 6), `cloud` (the stored
-   copies of cloud Claude Code sessions, rank 7; below) and one `archive:<id>` lane per
-   `claude.archive_roots` row (ranks 8 on, in config order).
+   `grok`, `antigravity` and `pi` (session files, ranks 3 to 6), `copilot` (one file per
+   session, which holds the lines of every agent of the session, rank 7), `cloud` (the
+   stored copies of cloud Claude Code sessions, rank 8; below) and one `archive:<id>`
+   lane per `claude.archive_roots` row (ranks 9 on, in config order).
    **The cloud lane** reads sessions' store of cloud session copies: the Claude Code root
    of `held_in` `CLOUD` that sessions' `roots` gives (`cloud_root`), which it gives only
    while the store's folder is there, so a machine with no store has no such lane. It is
@@ -47,12 +48,13 @@
    indexed before its account's sign-in changed is put right without a read. The OpenCode
    database has no reuse key: the pass always reads it from its stored cursor, which
    costs little when nothing changed.
-   **Archive ranks.** Before any lane runs, every row of every archive lane in the config
-   takes that lane's rank now, in one transaction with the claim of its keys, whether
-   the lane runs in this pass or not and whether it is online, offline or held. So when
-   the ranks move (the config reorders its archive roots, or a new lane before them
-   moves every archive rank one on) no archive row keeps its old rank between passes, and two
-   archives holding the same session keep the order their config gives.
+   **The late lanes' ranks.** Before any lane runs, every row of the cloud lane and of
+   every archive lane in the config takes that lane's rank now, in one transaction with
+   the claim of its keys, whether the lane runs in this pass or not and whether it is
+   online, offline or held. So when the ranks move (the config reorders its archive roots,
+   or a new lane before them moves each of these ranks one on) none of these rows keeps its
+   old rank between passes, and two archives holding the same session keep the order their
+   config gives.
 4. **The read.** Otherwise `records_since(source, cursor)` until the batch is complete, in
    one `moxi.store.transaction` per source: on `reset` the source's requests go first,
    each request is upserted on `(file_id, key)` so one that comes again replaces its
@@ -122,6 +124,16 @@ that read sets it. So the first pass after an upgrade, or after sessions raises 
 version, reads every source again, in worker processes when there are more than
 `POOL_ABOVE`. A row left out as imported holds no loads and is never read for them.
 
+**Every agent of a Copilot file.** A source is read with `helpers=True`, which changes
+nothing for any harness but Copilot, whose one file per session holds every agent's
+lines: the file is listed once, as the session's `main` row with no agent, and read once
+for all its agents, each request row keeping its record's `agent_id` (None for the main
+agent). A helper is never listed or read as a source of its own, so its requests are in
+its session's sums once. A cursor made by a read with other `helpers` starts over, with
+`reset`, and the source's rows go first, as above. A compaction marker is kept only when
+its record names no agent, since a mark has no agent and a helper's compaction would
+otherwise read as the session's.
+
 **Rebuild.** `rebuild=True` reads every listed source again from no cursor, keeps held
 rows as they are and every row's `project`, and ends with one claim over every key. A
 rebuild, or a pass with more than `POOL_ABOVE` sources to read from no cursor, reads them
@@ -163,17 +175,19 @@ MUSE = "muse"
 GROK = "grok"
 ANTIGRAVITY = "antigravity"
 PI = "pi"
+COPILOT = "copilot"
 ARCHIVE_PREFIX = "archive:"
 #: The lane of the stored copies of cloud Claude Code sessions (`store.CLOUD_LANE`).
 CLOUD = store.CLOUD_LANE
 
 #: The rank of each live lane; the cloud lane takes `CLOUD_RANK`, and archive lanes take
 #: `ARCHIVE_RANK` on, in config order. A rank is an order only: the cloud lane ranks
-#: after every live lane, every archive lane after the cloud lane, and a pass gives each
-#: archive lane's rows the rank its config place gives now (`_rank_archives`).
-RANKS = {CLAUDE: 0, CODEX: 1, OPENCODE: 2, MUSE: 3, GROK: 4, ANTIGRAVITY: 5, PI: 6}
-CLOUD_RANK = 7
-ARCHIVE_RANK = 8
+#: after every live lane, every archive lane after the cloud lane, and a pass gives the
+#: rows of both kinds of lane the rank their lane has now (`_rank_late_lanes`).
+RANKS = {CLAUDE: 0, CODEX: 1, OPENCODE: 2, MUSE: 3, GROK: 4, ANTIGRAVITY: 5, PI: 6,
+         COPILOT: 7}
+CLOUD_RANK = 8
+ARCHIVE_RANK = 9
 #: The sessions interface whose roots name the cloud store (`roots`, `CLOUD`) and whose
 #: `cloud` module says what a stored copy lacks (`lacks_of`, `NO_SUBAGENTS`).
 CLOUD_INTERFACE = 18
@@ -370,16 +384,17 @@ class Got:
 
 
 def read_source(task: Task) -> Got:
-    """Read one file source from `task.cursor` until sessions says the batch is complete.
-    Never writes; runs in a worker process as well as in the pass's own. An `Unreadable`
-    source comes back with `error` set."""
+    """Read one file source from `task.cursor` until sessions says the batch is complete,
+    every agent's records of a Copilot file (`helpers=True`, which changes nothing for
+    another harness). Never writes; runs in a worker process as well as in the pass's
+    own. An `Unreadable` source comes back with `error` set."""
     from moxi_sessions import api as sessions
 
     got = Got()
     cursor = task.cursor
     try:
         while True:
-            batch = sessions.records_since(task.entry, cursor, kinds=KINDS)
+            batch = sessions.records_since(task.entry, cursor, kinds=KINDS, helpers=True)
             if batch.reset:
                 got.reset = True
                 got.rows.clear()
@@ -421,6 +436,8 @@ def _take(got: Got, records: Iterable[Any], *, lane: str, path: str) -> None:
             if isinstance(title, str) and title:
                 got.title = title
         elif kind == "marker" and record.marker == store.COMPACTION:
+            if record.harness == COPILOT and record.agent_id is not None:
+                continue                          # a helper's: a mark has no agent
             line = store.marker_line(record)
             if line is not None:
                 mark = store.mark_row(record, seq=line)
@@ -632,7 +649,7 @@ def pass_(*, lanes: Iterable[str] | None = None, rebuild: bool = False,
         _read_spans(run)
         if wanted is None:
             _drop_unconfigured(run, {lane.id for lane in every})
-        _rank_archives(run, every)
+        _rank_late_lanes(run, every)
         for lane in chosen:
             if run.cancelled():
                 break
@@ -771,18 +788,18 @@ def _drop_unconfigured(run: _Pass, configured: set[str]) -> None:
     run.result.dropped_lanes.extend(sorted(lanes_gone))
 
 
-def _rank_archives(run: _Pass, lanes: Iterable[Lane]) -> None:
-    """Step 3's archive ranks: every row of each archive lane in `lanes` whose rank is
-    not its lane's now takes it, listed or not, and the claim of its keys is worked out
-    again, all in one transaction."""
+def _rank_late_lanes(run: _Pass, lanes: Iterable[Lane]) -> None:
+    """Step 3's ranks of the lanes after the live ones: every row of the cloud lane and of
+    each archive lane in `lanes` whose rank is not its lane's now takes it, listed or not,
+    and the claim of its keys is worked out again, all in one transaction."""
     import moxi.store
 
-    archives = [lane for lane in lanes if lane.archive]
-    if not archives:
+    late = [lane for lane in lanes if lane.archive or lane.id == CLOUD]
+    if not late:
         return
     touched: set[int] = set()
     with moxi.store.transaction(run.conn):
-        for lane in archives:
+        for lane in late:
             moved = [row[0] for row in run.conn.execute(
                 "SELECT id FROM files WHERE lane = ? AND rank != ?", (lane.id, lane.rank))]
             for file_id in moved:

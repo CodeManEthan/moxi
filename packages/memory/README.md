@@ -1,8 +1,8 @@
 # moxi-memory
 
 Moxi's memory module lets an agent search its past sessions. It keeps a keyword index of
-the transcripts Claude Code, Codex, OpenCode, Pi, Grok Build, Muse Code and Antigravity
-write, read where each harness keeps them, and tells every session at its start that the
+the transcripts Claude Code, Codex, OpenCode, Pi, Grok Build, Muse Code, Antigravity and
+GitHub Copilot CLI write, read where each harness keeps them, and tells every session at its start that the
 search is there.
 
 1. **It indexes what was written in each session.** The messages a person or an agent
@@ -87,8 +87,8 @@ line. A search for one word is a single search.
   (`time.zone`). A weekday with no date, such as `Wed 23:58`, is refused: give the date.
   A bare number of four digits or fewer, such as `2026`, is refused rather than read as a
   moment in 1970; give `2026-01-01` for a year.
-- `--harness H`: only `claude`, `codex`, `opencode`, `pi`, `grok`, `muse` or `antigravity`
-  sessions.
+- `--harness H`: only `claude`, `codex`, `opencode`, `pi`, `grok`, `muse`, `antigravity` or
+  `copilot` sessions.
 - `--results`: search the ends of tool results too.
 - `--subagents`: search subagent sessions too, which are indexed only while
   `index.include_subagents` is on.
@@ -572,7 +572,7 @@ search`, and names no snapshot.
 A path is judged as written and by its real path, so a link into a live place, a bare
 word that is one and a `..` after one are followed. The guard reads a call's paths with
 sessions' reader, the one its transcript-read guard uses, in its strict reading (see
-[sessions' README](https://github.com/CodeManEthan/moxi/blob/moxi-memory-v0.1.1/packages/sessions/README.md#the-roots-a-call-reaches)).
+[sessions' README](https://github.com/CodeManEthan/moxi/blob/moxi-memory-v0.1.2/packages/sessions/README.md#the-roots-a-call-reaches)).
 A shell command running `moxi sessions` passes whatever paths its own arguments name,
 since in a seat sessions reads only through the cut list; its assignments and redirects
 are judged like any command's.
@@ -717,8 +717,8 @@ Codex host and an OpenCode session under turns' host (experimental in turns) get
 through turns. A Codex session started by hand, outside turns, gets none of them, but its
 transcript is still indexed by the catch-up walk. A Pi session gets none of them either:
 no install places turns' Pi extension yet and Moxi launches no Pi session, so Pi sessions
-are indexed by the catch-up walk alone. So are Grok, Muse and Antigravity sessions, which
-turns has no start for.
+are indexed by the catch-up walk alone. So are Grok, Muse, Antigravity and Copilot
+sessions, which turns has no start for.
 
 At each start, resume, `/clear` and compaction, one line:
 
@@ -918,17 +918,33 @@ Claude Code's SDK or `codex exec`, a command line typed at the prompt (`/clear`)
 user messages in Codex and OpenCode are in tier 1, and a program's text submitted as a
 user turn there can't be told apart from a person's.
 
-Subagents are Claude Code's subagent files, the threads a Codex thread spawned, and
-OpenCode's child sessions. Pi has none: each Pi session is a main session. A Pi fork's
-file starts with a copy of its parent's entries; memory leaves that copy out, so a fork's
-rows are its own turns and the copied part is found once, under the parent (and not at
-all when the parent's file is gone or in a folder memory doesn't read). Grok's, Muse's
-and Antigravity's readers don't link a subagent to its parent, so each of their sessions
-is a main session, one a subagent ran included, and the turns a Grok fork copied from its
-parent are found under both. A subagent that ran as an earlier memory's recall fork is
-never indexed, even with `index.include_subagents` on: it holds a copy of its parent's
-conversation. memory knows it by the fork id in the old recall log, and takes out any
-rows of it read before that id was written.
+Subagents are Claude Code's subagent files, the threads a Codex thread spawned,
+OpenCode's child sessions, Grok's, Muse's and Copilot's helpers, and the Antigravity
+conversations another one's tracking files name. Pi has none: each Pi session is a main
+session. A Pi fork's file starts with a copy of its parent's entries; memory leaves that
+copy out, so a fork's rows are its own turns and the copied part is found once, under the
+parent (and not at all when the parent's file is gone or in a folder memory doesn't read).
+A Grok helper is a session of its own in Grok's folders that its parent's folder ties to
+it: every read, the walk's, a reindex's and one of the parent's or of the helper's own
+id, files it under its topmost parent's id with its own id as the agent. While the tie
+can't be read (the parent's folder is gone), a helper the index already files under its
+parent stays there and doesn't come back as a session of its own. A helper the index
+doesn't hold, since `index.include_subagents` was off when memory last read or rebuilt,
+is taken for a main session once that tie is gone. Each walk puts right a Grok helper
+the index holds under another session, as a session of its own or under its own id: with
+`index.include_subagents` on its file is read again, so its rows move under the parent
+and its tails go; with it off its rows, tails and source leave the index. Either way it
+leaves the session table. A Grok session that no folder ties is a main session, and the
+turns a Grok fork copied from its parent are found under both. A Muse helper's file, in
+its session's `subagent` folder, is that session's. A Copilot session's helpers, a
+helper's own helpers included, write into the session's one `events.jsonl`: each is read
+on its own and filed under the session's id with its own agent id, and a helper whose
+parent can't be told is not indexed. An Antigravity subagent is filed under its own id,
+with that id as the agent, by the walk, and under its parent by a read of the parent's
+session. A subagent that ran as an earlier memory's recall fork is never indexed, even
+with `index.include_subagents` on: it holds a copy of its parent's conversation. memory
+knows it by the fork id in the old recall log, and takes out any rows of it read before
+that id was written.
 
 A terminal recall's answers are not indexed either. On Claude Code each answer reaches
 the main session as a background task's notice (`<task-notification>`) whose
@@ -939,20 +955,23 @@ command's, are indexed as before; a message that holds several notices keeps all
 the recall's. A notice that comes in before its fork's id reaches the log is still left
 out when memory reads the log again within a minute of the notice.
 
-### Grok, Muse and Antigravity files
+### Grok, Muse, Antigravity and Copilot files
 
-Nothing says a Grok, Muse or Antigravity session file only grows, so memory never reads
+Nothing says a Grok, Muse, Antigravity or Copilot session file only grows, so memory never reads
 on from where it stopped in one. Each time such a file has changed, memory reads it from
 its start to its end and then, in one step, leaves the index holding exactly what that
 read gave: turns that left the file leave search too. A read that fails or is killed
 changes nothing, and the next walk reads the file again. Turns a harness leaves in its
 file after a rewind stay searchable, and a prompt whose turn never started isn't indexed.
 A walk lists files modified since the last one, so a file put back with an older time is
-read by the next `moxi memory reindex`.
+read by the next `moxi memory reindex`. A Copilot file holds the lines of every agent of
+its session; memory reads it once per agent, the helpers first, and each read replaces
+that agent's rows alone. A helper that is no longer in the file leaves the index. When a
+helper's read fails, the file is read again at the next walk, though it hasn't changed.
 
 The first walk after memory learns of them reads the sessions already on the machine,
 with no reindex. memory reads them only through a sessions module whose readers for them
-are right (its interface 13 for Grok and Muse, 15 for Antigravity). With an older one it
+are right (its interface 13 for Grok and Muse, 15 for Antigravity, 21 for Copilot). With an older one it
 reads and records nothing of them, and `moxi doctor memory` says to update sessions where
 their store is there. Where a harness has no store on the machine and nothing in the
 index, setup, the doctor and the text of `moxi memory status` don't mention it.
@@ -960,12 +979,13 @@ index, setup, the doctor and the text of `moxi memory status` don't mention it.
 Antigravity's files don't say which folder a session ran in, so its sessions have no
 project: a search limited to a project doesn't find them, and one that isn't does.
 
-A config that already sets `harnesses` keeps its list. To add the three:
+A config that already sets `harnesses` keeps its list. To add the four:
 
 ```text
 moxi config set memory harnesses --add grok
 moxi config set memory harnesses --add muse
 moxi config set memory harnesses --add antigravity
+moxi config set memory harnesses --add copilot
 ```
 
 ### Project labels
@@ -1267,7 +1287,7 @@ effect at the next read.
 
 | key | default | what |
 |---|---|---|
-| `harnesses` | `["claude", "codex", "opencode", "pi", "grok", "muse", "antigravity"]` | the harnesses whose transcripts are indexed |
+| `harnesses` | `["claude", "codex", "opencode", "pi", "grok", "muse", "antigravity", "copilot"]` | the harnesses whose transcripts are indexed |
 | `index.include_subagents` | `false` | index subagent sessions too, searched only with `--subagents` |
 | `index.tail_chars` | `1000` | how many characters from the end of each tool result tier 2 keeps; at least 1 |
 | `redact.sets` | `["credentials", "broad"]` | the secrets sets every stored text is redacted with; at least one |
@@ -1489,7 +1509,7 @@ or one of its chat sets can't run (python-stdnum removed, say), the tool refuses
 1 to 500 characters, cut into at most 64 tokens as `moxi memory search` cuts them),
 `project` (a project label), `since` (what `--since` reads: an age such as `7d` or
 `12h`, a time as the tool's text shows one, a day, or an ISO 8601 time),
-`harness` (`claude`, `codex`, `opencode`, `pi`, `grok`, `muse` or `antigravity`),
+`harness` (`claude`, `codex`, `opencode`, `pi`, `grok`, `muse`, `antigravity` or `copilot`),
 `results`, `subagents`, `scratch` and `forks` (each off by default, as the flags of
 `moxi memory search`), and `limit` (1 to 20, default 8).
 Each hit gives `session` (the main session's id, which `read_session` opens), `agent`
@@ -1675,7 +1695,7 @@ and `refusal`, never the words, the context or the label.
 
 What a chat that reads these tools can do with what it read, and what redaction doesn't
 catch, is in the connector's
-[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-memory-v0.1.1/packages/connector/docs/security.md).
+[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-memory-v0.1.2/packages/connector/docs/security.md).
 Read it before you turn the tools on.
 
 ## Install
@@ -1709,4 +1729,4 @@ The extra `secrets` names that set, `moxi-secrets[personal-data]`, and adds noth
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-memory-v0.1.1/packages/memory/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-memory-v0.1.2/packages/memory/LICENSE).

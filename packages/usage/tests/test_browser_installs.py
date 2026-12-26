@@ -112,7 +112,7 @@ def test_the_full_install_draws_each_piece_its_modules_give(full, ui_contexts):
     expect(header_of(panel).filter(has_text=re.compile(r"^Cache$"))).to_have_count(1)
     expect(header_of(panel).filter(has_text=re.compile(r"^To resume$"))).to_have_count(1)
     row = sessions_tab(panel).locator(f'tr[data-row="claude/{FIRST}"]')
-    expect(row.locator("td[data-col=cache]")).to_have_text(re.compile(r"^warm for \d+ m more$"))
+    expect(row.locator("td[data-col=cache]")).to_have_text(re.compile(r"^warm \d+ m more$"))
     row.get_by_role("link").click()
     acts = panel.locator("[data-part=session-tab]")
     expect(acts.get_by_role("link", name="Open in Sessions")).to_have_attribute(

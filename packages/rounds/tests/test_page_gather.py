@@ -336,6 +336,33 @@ def test_the_first_reading_is_counted_and_told_at_most_every_two_seconds(kit):
     assert len(published) == 2
 
 
+def test_a_round_counts_as_read_once_its_part_is_made_or_failed(kit, monkeypatch):
+    monkeypatch.setattr(ph, "READING_EVERY_S", 0.0)
+    board_ = ph.Board(clock=Clock())
+    published = _published(board_)
+    real, held, all_held, go = ph._make, [], threading.Event(), threading.Event()
+
+    def make(name, *args, **kwargs):
+        held.append(name)
+        if len(held) == 3:
+            all_held.set()
+        go.wait(10)
+        if name == held[0]:
+            raise ValueError("this round's part can't be made")
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr(ph, "_make", make)
+    asker = threading.Thread(target=board_.current, daemon=True)
+    asker.start()
+    assert all_held.wait(10)
+    # Every part is being made and none is done: nothing counts as read yet.
+    assert board_.reading == {"done": 0, "of": 3}
+    go.set()
+    asker.join(10)
+    told = [one["reading"]["done"] for one in published if one["reading"] is not None]
+    assert told == [0, 1, 2, 3]
+
+
 def test_a_held_first_gather_answers_how_far_it_is_and_then_the_board_behind(
         kit, monkeypatch):
     monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 0.2)

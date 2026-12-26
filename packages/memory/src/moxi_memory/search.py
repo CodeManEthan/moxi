@@ -344,7 +344,8 @@ def search(query: str, *, project: str | None = None,
 
     `project` keeps hits of that project label, `since` those at or after that time
     (seconds since the epoch, or a datetime), `harness` those of that harness
-    (`claude`, `codex`, `opencode`, `pi`, `grok`, `muse` or `antigravity`). `results`
+    (`claude`, `codex`, `opencode`, `pi`, `grok`, `muse`, `antigravity` or `copilot`).
+    `results`
     searches tier 2, the ends of tool results, too; `subagents` subagent rows too; `scratch` scratch-kind sessions too;
     `forks` fork-kind sessions too.
 

@@ -13,6 +13,7 @@ verb's output for the same send.
 
 from __future__ import annotations
 
+import ast
 import inspect
 import os
 import re
@@ -204,6 +205,19 @@ def test_load_finds_comms_and_its_api():
     assert not modules.load("comms", interface=1).ok
 
 
+def test_a_comms_whose_api_does_not_import_is_broken(monkeypatch):
+    """A caller goes on without a comms that reads broken, so an API that can't be
+    imported is found by the load itself, not at the first use of a name."""
+    monkeypatch.setitem(sys.modules, "moxi_comms.api", None)
+    modules.reset()
+    try:
+        found = modules.load("comms", interface=2)
+    finally:
+        modules.reset()
+    assert found.state == modules.BROKEN and found.api is None
+    assert "importing its API module moxi_comms.api failed" in found.reason
+
+
 def test_interface_2_holds_its_names():
     assert set(api.__all__) == {
         "INTERFACE", "send", "check", "Sender", "SendResult", "Recipient", "Refusal",
@@ -230,7 +244,8 @@ def test_interface_2_holds_its_names():
         "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED",
         "tell_operator", "OperatorTell", "OPERATOR_RING_WAIT_MAX_S",
         "chat_link", "ChatLink", "operator_words", "OperatorWords",
-        "keeps_person_mark", "end_replies", "keeps_marked_replies"}
+        "keeps_person_mark", "end_replies", "keeps_marked_replies",
+        "leaves_start_text_out"}
     for name in api.__all__:
         assert hasattr(api, name), name
     assert api.ClaimServer is ClaimServer
@@ -580,6 +595,44 @@ def test_importing_the_api_imports_nothing_of_the_connector():
                           env=dict(os.environ), timeout=60)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "[]"
+
+
+def test_loading_the_api_loads_no_launch_wrapper():
+    """Every hook and command that asks comms something loads the api first, so it brings
+    in no wrapper that starts a harness, and nothing of turns, which each of them loads."""
+    code = ("import sys\n"
+            "from moxi import modules\n"
+            "assert modules.load('comms').api.BIND_WAIT\n"
+            "print(sorted(n for n in sys.modules if n.split('.')[0] == 'moxi_turns' "
+            "or n == 'moxi_comms.adapters.session' "
+            "or n.startswith('moxi_comms.adapters.') and n.endswith('_wrapper')))")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          env=dict(os.environ), timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "[]"
+
+
+def test_the_entry_memory_reads_loads_none_of_the_rest_of_the_api():
+    """The caller's name, the session behind a name and their errors come through the
+    entry in memory's group without `moxi_comms.api` and what it loads."""
+    code = ("import sys\n"
+            "from moxi import modules\n"
+            "(entry,) = modules.extensions('moxi.memory.session_names', module='comms')\n"
+            "names = entry.load()\n"
+            "assert names.caller_identity({}) is None\n"
+            "try:\n"
+            "    names.session_of('nobody')\n"
+            "except names.DaemonOffline:\n"
+            "    pass\n"
+            "print(sorted(n for n in sys.modules if n.startswith('moxi_comms.')))\n")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          env=dict(os.environ), timeout=60)
+    assert done.returncode == 0, done.stderr
+    loaded = set(ast.literal_eval(done.stdout))
+    assert "moxi_comms.session_names" in loaded
+    assert not loaded & {f"moxi_comms.{name}" for name in (
+        "adapters", "api", "cache", "checks", "config", "directory", "grants", "mcp",
+        "record", "ring", "sending", "store", "teller")}, loaded
 
 
 def test_api_tokens_holds_the_store_calls():

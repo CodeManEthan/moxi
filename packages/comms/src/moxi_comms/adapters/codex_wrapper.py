@@ -62,7 +62,8 @@ What the wrapper does, in order:
      the host never starts under a name the daemon hasn't bound, and the adapter, finding
      nobody waiting for its word, lets the name go;
   5. writes layer one, the thread's developer instructions, to a 0600 file in that
-     directory;
+     directory; a launch that goes without comms' start text
+     (`context.leaves_start_text_out`) gets no file, and its host's line names none;
   6. execs `moxi-turns-codex-host` (found by `moxi.paths.script`, never on PATH) with
      the line and `--instructions-file`. The host keeps this process's pid, so it is the
      session's process in the terminal, and the adapter finds its session with
@@ -127,7 +128,8 @@ from moxi import files as moxi_files
 from .. import directors as directors_mod
 from ..claimhold import CLAIM_SOCKET_ENV
 from ..config import ConfigError
-from ..context import BARE_COMMS, comms_command, own_script
+from ..constants import CODEX_READY_WAIT_S
+from ..context import BARE_COMMS, comms_command, leaves_start_text_out, own_script
 from ..mcp.additions import SHELL_REACH_ENV, SHELL_REACH_OFF, TOKEN_ENV
 from ..paths import claim_socket, codex_threads_dir, log_dir
 from ..scoping import GLOBAL, NAME_RE, qualify
@@ -145,7 +147,7 @@ PROG = "moxi-comms-codex"
 HOST = "moxi-turns-codex-host"
 #: How long the wrapper waits for the adapter's word. A launch whose bind isn't answered
 #: in this time ends with `moxi.exit.TEMPFAIL` and never starts the host.
-READY_WAIT = 15.0
+READY_WAIT = CODEX_READY_WAIT_S
 #: The option comms always sets: Codex's multi-agent mode off.
 MULTI_AGENT_OFF = "agents.enabled=false"
 #: The sandbox a launch gets when it names neither a sandbox nor a profile.
@@ -443,7 +445,7 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
                   comms_path_class=None if choice is None else choice.path_class,
                   tools_url=tools_url,
                   tools_why=tools_why, resume=read["resume"], exit_rule=exit_rule,
-                  brief=brief)
+                  brief=brief, start_text_off=leaves_start_text_out(os.environ))
 
 
 def reach_note(launch: Launch) -> str | None:
@@ -486,6 +488,8 @@ def print_plan(launch: Launch, host_line: list, out=None) -> None:
     if options.get("model"):
         say(f"  model      {options['model']}")
     plan_comms(launch.comms_path, say)
+    if launch.start_text_off:
+        say(hosted_wrapper.START_TEXT_OFF_LINE)
     if launch.tools_url is not None:
         say(f"  tools      {launch.tools_url} (token in {TOKEN_ENV}, minted at launch)")
     say(f"  claim      {launch.claim_socket}")
@@ -570,7 +574,7 @@ def main(argv=None, prog: str = PROG) -> int:
     except FileNotFoundError:
         host = None
     print_plan(launch, launch.host_argv(host or HOST))
-    if launch.comms_path is None:
+    if launch.comms_path is None and launch.writes_layer_one:
         print(f"{prog}: this environment has no `moxi` script; layer one names a bare "
               f"`{BARE_COMMS}`, which the agent's PATH decides", file=sys.stderr)
     if launch.tools_url is None:
@@ -661,7 +665,9 @@ def _write_layer_one(launch: Launch, env: dict, roster=None) -> None:
     """Layer one into the session's directory. A launch carrying comms' tools gets its
     tools form: the tools first, the CLI last as the fallback, or not at all when the
     shell can't reach comms. The director sentence keys on the launch's own directors,
-    not the policy ones."""
+    not the policy ones. Nothing for a launch that goes without comms' start text."""
+    if not launch.writes_layer_one:
+        return
     from ..context import layer_one_form
     from .codex import fetch_roster, layer_one_text
 
@@ -691,7 +697,7 @@ def launch_spec(launch: Launch) -> dict:
         else str(launch.agent.thread_file)
     return {"agent": agent, "cwd": launch.cwd, "key": launch.key,
             "comms_path": launch.comms_path, "comms_path_class": launch.comms_path_class,
-            "resume": launch.resume,
+            "resume": launch.resume, "start_text_off": launch.start_text_off,
             "exit": list(launch.exit_rule.values) if launch.headless else None}
 
 
@@ -705,7 +711,8 @@ def launch_of(spec: dict) -> Launch:
                     flags=[], options={}, window=False, key=spec["key"],
                     comms_path=spec.get("comms_path"),
                     comms_path_class=spec.get("comms_path_class"),
-                    resume=spec.get("resume"))
+                    resume=spec.get("resume"),
+                    start_text_off=bool(spec.get("start_text_off")))
     if spec.get("exit") is not None:
         launch.exit_rule = headless_mod.parse_exit(spec["exit"], harness="codex")
         launch.brief = launch.brief_path.read_text(encoding="utf-8")
@@ -924,6 +931,7 @@ def _adapter_process(launch: Launch, env: dict, harness_pid: int, handle,
     adapter = CodexAdapter(launch.agent, harness_pid=harness_pid,
                            claim_socket=launch.claim_socket, comms_path=launch.comms_path,
                            comms_path_class=launch.comms_path_class,
+                           layer_one=launch.writes_layer_one,
                            wait_when_held=False, resume=launch.resume,
                            brief=launch.brief, exit_rule=launch.exit_rule,
                            launched=launched)

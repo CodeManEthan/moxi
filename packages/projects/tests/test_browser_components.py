@@ -140,13 +140,13 @@ def test_the_page_keeps_the_contract_and_opens_its_add_in_the_panel(seeded, ui_p
     # With services, sessions, launcher, loadout and turns installed, the page places each
     # one's `project-facts` component, which reads that module's routes; of turns, only its
     # component's own script, route and topic.
-    check = ui_component_check(ui_page, "projects", "page", keep=True,
+    check = ui_component_check(ui_page, "projects", "page", keep=True, tokens=("text",),
                                allow=("services", "sessions", "launcher", "loadout", "turns", "usage",
                                "comms", "repo"))
     assert not turns_asked(check.requests), turns_asked(check.requests)
     assert check.element == "moxi-projects-page"
-    # The shell's top line names the page; the page draws no heading of its own.
-    expect(check.locator.locator("h1")).to_have_count(0)
+    # The page draws its own header in the kit's frame.
+    expect(check.locator.locator("h1.moxi-title")).to_have_text("Projects")
     expect(check.locator.locator('moxi-ui-row[data-key="alpha"]')).to_have_count(1)
     # No add form is placed on it: `Add a project` opens the panel.
     expect(check.locator.locator("moxi-projects-add")).to_have_count(0)

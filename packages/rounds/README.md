@@ -76,8 +76,8 @@ lower-case letters, digits and `-`.
 | `moxi rounds fix group PROJECT [--open]` | the groups the list would make, and each waiting fix left out with why; with `--open`, make them: one round each in the flow `fix`, its note of the fixes, and its one stage commissioned |
 | `moxi rounds fix back PROJECT NAME --reason TEXT` | send a fix of a group back to wait, before the group's build has finished |
 | `moxi rounds fix off PROJECT NAME --reason TEXT` | take a waiting fix off the list |
-| `moxi rounds next [ROUND] [--json]` | what is done next: the step the round is at, then the first step not done of each other stage (and a stage's re-check that is ready while its check waits) and each other step of the round's own that is ready, each with who does it, what they read, the command that completes it and what it waits for, and for a stage with an open build the launcher's queue jobs of its step; with no round, in a build's worktree, the round of the open build on the branch checked out there |
-| `moxi rounds queue [--repo KEY] [--resume \| --drop-undelivered] [--since WHEN] [--json]` | show each queue project's queue, its lander, a pause, the lander's failed passes in a row (see A pass that fails), the running batch, members and unresolved notice sources; start a lander where a member waits and none runs; with `--resume`, lift a pause; with `--drop-undelivered`, explicitly resolve every listed notice by appending dropped records without deleting the log; under each queue, how many of the repo's builds aren't completed, started or not, and in how many rounds, the started ones by step, and how many are new, landed and dropped since `--since` (6 hours back by default); `--json` prints those figures alone, as data (see Builds not completed) |
+| `moxi rounds next [ROUND] [--json]` | what is done next: the step the round is at, then the first step not done of each other stage (and a stage's re-check that is ready while its check waits) and each other step of the round's own that is ready, each with who does it, what they read, the command that completes it and what it waits for, and for a stage with an open build the launcher's queue jobs of its step, its level where it is not plain and, for a held stage, the command that releases it (see In the views, under Urgency levels and kinds); with no round, in a build's worktree, the round of the open build on the branch checked out there |
+| `moxi rounds queue [--repo KEY] [--resume \| --drop-undelivered] [--since WHEN] [--json]` | show each queue project's queue, its lander, a pause, the lander's failed passes in a row (see A pass that fails), the running batch, members and unresolved notice sources; start a lander where a member waits and none runs; with `--resume`, lift a pause; with `--drop-undelivered`, explicitly resolve every listed notice by appending dropped records without deleting the log; under each queue, how many of the repo's builds aren't completed, started or not, and in how many rounds, the started ones by step, and how many are new, landed and dropped since `--since` (6 hours back by default); each member says its level, kind and rank where it is not plain, and the builds out of the queue that keep a level ahead of the plain one are listed; `--json` prints those figures and the queue's levels, as data (see Builds not completed) |
 | `moxi rounds line --first ROUND STAGE [--as NAME]` | raise a waiting check ticket's priority above its peers, the tickets of its own level and rank, and record who set it; while a part of that build's pre-check holds a place, its run's next ticket takes the priority, and where none follows the raise is refused |
 | `moxi rounds line --hold REPO --name NAME [--workers N] [--wait-s S] -- COMMAND...` | run a command of your own in one place of the machine's check line, in this folder, and exit as it did; with `--wait-s`, give up after that many seconds in line, with nothing run and exit code 3 (see The machine's check lock) |
 | `moxi rounds land --repo KEY` | run a queue project's lander; `finish`, `next` and `queue` start it, and it exits at once when another holds the repo's lock |
@@ -94,7 +94,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds ask ROUND\|PROJECT ID --prepared FILE` | record an answer prepared for a question on record, from the `answer` block in FILE (see Questions); anyone may, and no gate reads it |
 | `moxi rounds ask ROUND --adopt P<n> [--record PTR]` | bring a question of the project's list into the round |
 | `moxi rounds ask PROJECT --move ROUND:Q<n> [--record PTR]` | put a round's question on the project's list |
-| `moxi rounds rule ROUND --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR [--reason TEXT] [--stages B<n>[,...]] [--tags LIST]` | record a ruling of the round, as `C<n>`; `--stages` names the stages it applies to, when not all, and `--tags` its tags (see Tags); every form of `rule` takes `--tags` |
+| `moxi rounds rule ROUND --text TEXT [--said SAID unless PTR is comms:<digits>] [--build-kind KIND] --record PTR [--reason TEXT] [--stages B<n>[,...]] [--tags LIST]` | record a ruling of the round, as `C<n>`; `--stages` names the stages it applies to, when not all, and `--tags` its tags (see Tags); every form of `rule` takes `--tags`. `--build-kind` is needed while the round has a stage not yet commissioned and no kind (see Urgency levels and kinds) |
 | `moxi rounds rule ROUND --standing --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR [--scope SPEC] [--tags LIST]`, `rule PROJECT --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR [--scope SPEC] [--tags LIST]` | record a standing ruling in the project's register, as `S<n>` |
 | `moxi rounds rule ROUND\|PROJECT Q<n>\|P<n> (--text TEXT [--said SAID unless PTR is comms:<digits>] \| --chose K) --record PTR` | answer a question; the question's asker is told, when it is a comms name other than yours |
 | `moxi rounds rule ROUND\|PROJECT Q<n>\|P<n> --answered-by REF` | close a question an earlier ruling answers, REF being `C<n>` or `S<n>` of the same round or project, or `<project>/<slug>:C<n>` (see Closing a question an earlier ruling answers) |
@@ -108,7 +108,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds rule ROUND skip-precheck:B<n> --record PTR` | let one stage's check run without the pre-check's gate (see The pre-check, under Config); the check's record names the ruling's pointer. Taken back, the gate applies again |
 | `moxi rounds rule ROUND skip-action:B<n>=ID --record PTR` | say that the finish action `ID` is not run for one stage: `finish` treats it as done and writes no record of it; the way out of a command that ran but whose result was lost, or that can't pass again |
 | `moxi rounds rule ROUND flow:NAME --record PTR` | move the round to another flow, whichever it is |
-| `moxi rounds rule ROUND ... --build-kind KIND --record PTR` | record the kind of build the round's work is, on a plain ruling or an answer to a question; a kind whose level asks puts the operator its question, and hurry words in the ruling's words (`--said`, the ask included, or `--text`) put a question whether the work goes first (see Urgency levels and kinds) |
+| `moxi rounds rule ROUND ... --build-kind KIND --record PTR` | record the kind of build the round's work is, on a plain ruling or an answer to a question; a kind whose level asks puts the operator its question, and hurry words in the ruling's words (`--said`, the ask included, or `--text`) put a question whether the work goes first (see Urgency levels and kinds). A plain ruling needs it while the round has a stage not yet commissioned and no kind; an answer never does |
 | `moxi rounds rule ROUND kind:KIND --record PTR` | open a configured kind that declares `needs_ruling` to the round's builds, so `mark --kind KIND` may give it; `revoke:` takes it back (see Urgency levels and kinds) |
 | `moxi rounds rule ROUND credit:B<n> --record PTR` | credit to a stage's open build what its target gained by a fast-forward no reading of the build's explains: the build then reads `merged`, until `revoke:` takes the credit back |
 | `moxi rounds rule ROUND B<n>.M<k>=accept\|reject --record PTR [--text TEXT [--said SAID unless PTR is comms:<digits>]]` | rule a decision a build's report declared; a rejected one is a waiting item until its fix is marked done |
@@ -122,7 +122,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds mark ROUND B<n> --needs <project>/<slug>:B<m>[,...]` | make a stage wait for builds of other rounds too; anyone may add one |
 | `moxi rounds mark ROUND B<n> --park\|--release --record PTR\|--reason TEXT` | park one stage, said at `PTR` or for the reason given, or release it by name; a stage with an open build is parked by its level, and released to its kind's level or the one it had; a commission releases it too |
 | `moxi rounds mark PROJECT --park\|--release --record PTR\|--reason TEXT` | park every stage of a project, later rounds and stages included, or release the project |
-| `moxi rounds mark ROUND B<n> --start-builder NAME`, `--start-queued --brief FILE [--harness H[,H...]]`, `--start-clear` | say ahead what the self-start gives the stage: its builder, and the body of a queued builder's brief, sized now; `--start-clear` takes both back |
+| `moxi rounds mark ROUND B<n> --start-builder NAME`, `--start-queued --brief FILE [--harness H[,H...]]`, `--start-kind KIND [--unblocks REF] [--reason TEXT] [--record PTR]`, `--start-clear` | say ahead what the self-start gives the stage: its builder, the body of a queued builder's brief, sized now, and its kind, its guards run now; `--start-clear` takes all of it back |
 | `moxi rounds mark ROUND --flow NAME` | move the round up to a heavier flow, or to its own flow's steps as the config has them now |
 | `moxi rounds mark ROUND --lead NAME` | record the agent who leads the round now; naming the lead it has already writes nothing |
 | `moxi rounds mark ROUND C<n> --tags LIST`, `mark PROJECT S<n> --tags LIST` | set a ruling's tags from now on, `""` for none; anyone may, with no pointer, on a round that ended and on a ruling replaced or taken back too (see Tags) |
@@ -152,8 +152,8 @@ lower-case letters, digits and `-`.
 | `moxi rounds serve [--probe]` | the far side of a lane, which a lane's machine runs when another machine sends it a check over ssh; not typed by hand. With `--probe` it answers the doctor's round trip (see Lanes) |
 | `moxi rounds switch ROUND (--key MODULE:KEY \| --what TEXT) --how TEXT --needs lead\|operator [--stage B<n>]`, `switch ROUND N<n> [--stage B<n>] [--how TEXT] [--needs lead\|operator]` | record a switch, something that must be done after landing before the work runs as built, and print its id; with `N<n>`, attach a stage or say `how` or `needs` again (see Switches) |
 | `moxi rounds installed` | close the install steps this environment carries: when its source record's state is done, mark done each open install step of every open round whose prefix and host are this environment's and whose landing the record carries; prints each step closed, or `nothing closed` (see Switches) |
-| `moxi rounds show ROUND [--json]` | one round: status, lead, flow, the step it is at, what its close waits for, its design and stages, its switches, its builds (for a build not finished, where it was started, its workers and the newest record of each finish action at its head, with its state and landing; for every build, what its finish left behind, each as `kept worktree`, `kept scratch`, `kept shots`, `kept branch` or `kept merge checkout` with where it is, why and its line, and in `--json` under the build's `kept`; and its open findings the checker left for later, under `left for later`, in `--json` the build's `later`), questions by state, rulings, verdicts and history |
-| `moxi rounds list [PROJECT] [--closed] [--lead NAME] [--json]` | the open rounds, each with its step and its counts, or with `--closed` the ended ones, each with how and when it ended; `--lead` keeps it to the rounds NAME leads (its own lead, else its project's, any `@scope` left off); an open round's line also names its stalls, its held jobs, its stages ready with nobody on them for `ready_notice_days` (see the ready list, under the round notice timer) and its holds; each row of `--json` also has the round's `lead` and `ready_stages` |
+| `moxi rounds show ROUND [--json]` | one round: status, lead, flow, the step it is at, what its close waits for, its design and stages, its switches, its builds (for a build not finished, where it was started, its workers and the newest record of each finish action at its head, with its state and landing; for every build, what its finish left behind, each as `kept worktree`, `kept scratch`, `kept shots`, `kept branch` or `kept merge checkout` with where it is, why and its line, and in `--json` under the build's `kept`; and its open findings the checker left for later, under `left for later`, in `--json` the build's `later`; for an open build, its level and the changes to it, what the merge queue takes it at and the launcher's jobs tied to it, see In the views, under Urgency levels and kinds), questions by state, rulings, verdicts and history |
+| `moxi rounds list [PROJECT] [--closed] [--lead NAME] [--json]` | the open rounds, each with its step and its counts, or with `--closed` the ended ones, each with how and when it ended; `--lead` keeps it to the rounds NAME leads (its own lead, else its project's, any `@scope` left off); an open round's line also names its stalls, its held jobs, its stages ready with nobody on them for `ready_notice_days` (see the ready list, under the round notice timer), its builds' levels, the kinds ruled open to it and its holds; each row of `--json` also has the round's `lead`, `ready_stages`, `levels` and `kinds_ruled` |
 | `moxi rounds list [PROJECT] --waiting [--json]` | what waits on the operator, the operator's own items first, then agents' work (see What waits on the operator) |
 | `moxi rounds list [PROJECT] --waiting --summary [--json]` | one line that counts the operator's own items, by kind and by project, or `Nothing waits on you.`; reads no git |
 | `moxi rounds list [PROJECT] --numbers [--json]` | the numbers of the closed rounds, summed key by key; a dropped round's are not summed |
@@ -942,7 +942,9 @@ API's `build_levels`, unless its build finished: a finished stage, like the list
 at none whatever mark covers it.
 
 `next` says `on hold: stage's mark, record PTR`, `project's mark`, or `level parked`
-for a build parked by its level (`reason TEXT` where the mark gave no pointer). The list
+for a build parked by its level (`reason TEXT` where the mark gave no pointer), and under
+it `release:` the command that releases it: `moxi rounds mark ROUND B<n> --level LEVEL
+--reason TEXT` for a level, `--release --record PTR` for a mark. The list
 groups held stages on the round's line, and `show` gives the same line under the round's
 stages. The list's JSON row and `show --json` have `on_hold`, a list of `stage`,
 `whose` (`stage`, `project` or `level`), `record`, `by`, `at`, `reason`, and for a level
@@ -1077,6 +1079,35 @@ writes the block and brief again, queues the build unless it is marked for the q
 already, and tells the lead, who hears it once. A build given its worker by hand
 meanwhile is left alone. A design that lists again a need the operator took off does
 not add it back.
+
+A self-started build has a kind, chosen under the commission's lock from the log as it
+reads there: the kind a lead set ahead with `mark ROUND B<n> --start-kind KIND
+[--unblocks REF] [--reason TEXT] [--record PTR]`, else the round's kind, else
+`defaults.start_kind` (`work` as shipped; a project's own table may set it). A kind that
+can't be given (not configured, with no configured level, or refused by one of its guards
+for the stage, including a guard that can't read another round) is passed over for the
+next, and with none the build has no kind and goes in at the plain level, as before
+kinds. The self-start is never refused and never waits for the sake of a kind: a level
+that asks does what its `unanswered` declares, `wait` read as `below`, with its question
+on the round's record, so a later yes raises the build. The commission records where the
+kind came from (`kind_from`: `stage`, `round` or `config`) and each kind passed over
+(`passed_over`), the block says it below its `level:` line, and the line told ends
+`; it goes in at normal, kind work: the configured start kind; change it with moxi rounds
+mark ROUND B<n> --kind KIND --reason TEXT` (`while Q1 is open` while a question about its
+level is, and with no kind `the plain level, with no kind (passed over: ...)`). A builder
+never changes its own build's level, and with no builder named ahead the round's lead is
+the builder, so then the line says who runs the command: `change it (as NAME: the
+operator or a lead other than LEAD, its builder) with moxi rounds mark ROUND B<n> --kind
+KIND --reason TEXT --as NAME`. The block of a self-started build names its builder the
+same way in its kind's line and in how a parked build is released. A taken-up start says the same from the log, or `; it stands at low now, kind
+work` where a later level line stands. A kind whose level never runs is commissioned at
+that level and nothing is queued: the lead is told once that nothing builds it until a
+lead releases it, and the first pass after the release writes the brief, queues the
+build where a body was given ahead and tells the usual line. `--start-kind` holds the
+kind to its guards and to the rule on a kind at another level than the round's kind at
+the mark, and a level that asks puts its question then, with `--record` as its origin
+(refused without one), or names the open one; `--rank` is no start mark. A start kind
+alone gives no start ahead: the stage stays on the ready list until it starts.
 
 **The driver.** With `defaults.drive` on (off as shipped; a project's own table may set
 it), rounds runs the steps of a build that need no judgment by itself, through the verbs
@@ -2123,6 +2154,17 @@ Words copied from a comms message print as `said: ...`. Words whoever recorded t
 typed with `--said` print as `said (typed): ...`, so a reader can tell the two apart. A
 ruling recorded before `said_from` was kept prints `said: ...`, as it always did.
 
+In a round with a kind and a stage not yet commissioned, a plain ruling, a correction of
+one and an answer end their block with the level the round's work goes in at, so the
+operator can name another in a word (see Urgency levels and kinds):
+
+```text
+Recorded as C2: Search reads the live notes only
+said (typed): "Live ones only, as before"
+tags: none
+goes in at: normal (kind work, the round's kind); say another level to change it
+```
+
 The same lines go under a ruling wherever rounds prints one: `show` (and `show --json`,
 as `said`, `said_from` and `answers`, the question's or decision's `id`, `text`, the key
 it `chose` and that option's `line`), the round note and the project's `rulings.md`, the
@@ -2321,7 +2363,7 @@ answers Q1: Should a title match always rank above a body match?
 chose b: Only an exact title match
 closed alpha/ranking: nothing is left for its close to wait for
 $ moxi rounds list --closed
-alpha/ranking   closed at 2026-11-10T10:00:33Z   flow design   design: publishable@v1   open questions: 0   parked: 0
+alpha/ranking   closed at 2026-11-10T10:00:33Z   flow design   design: publishable@v1   open questions: 0   parked questions: 0
 ```
 
 The ruling above answered the round's last open question, so its write closed the
@@ -2723,26 +2765,35 @@ is urgent) to the round's log, prints the build's position, and returns. A build
 level on record joins with it at every join, in both: its `level`, `as_set` and `rank`,
 and `urgent` false. A build already
 queued at its tip joins nothing new; one queued at an older tip leaves as moved and
-joins again at the back. `finish --urgent` marks the build urgent (`queue.urgent` in
-the round's log, with who passed it) and joins it ahead of every member that is not
-urgent; urgent members are batched only with each other, and even while the queue is
-paused. The mark belongs to the build, not to one join: every later finish of it joins
-urgent, with `--urgent` or without, through an ejection, a move of its branch, a split, a
-pause and every check again, until it lands or is dropped. The mark counts only while
-the build has no level on record (see Urgency levels and kinds): once a `build.level` of
-its stage stands after its commission, whether written before the mark or after it, the
-round's log no longer reads the build as urgent, and `show`, `next` and `queue` no
-longer say it stays urgent. `finish --urgent` on a build with a level on record, its
-own or one a level that asks gave it while the operator's answer is out, is refused
-before anything is written, with the fix `moxi rounds mark ROUND B<n> --level LEVEL
---reason TEXT`; a plain finish of it joins at its level.
-`finish --urgent` on a build with no level on record,
-already waiting at its tip and not urgent, makes that member urgent where it stands, so it
-is taken ahead of every member that is not. While the mark holds, `show` gives the
-build's queue line with who marked it, `next` and `queue` say it stays urgent when it is
-out of the queue (`queue` lists it under `urgent, out of the queue`), and the lander's
-notices of its ejection or of a red batch it is in say it stays urgent and that its fix
-job is queued with `moxi launcher queue add --urgent`. `finish --leave` takes the build out at once, and says so when it was inside a
+joins again at the back. A build's level says how urgent it is (see Urgency levels and
+kinds), and it changes by `mark`: `finish` takes no `--urgent`, for any build, in a
+queue project or not, and refuses it before anything is written, with the fix `moxi
+rounds mark ROUND B<n> --level LEVEL --reason TEXT`; a build with a level on record, its
+own or one a level that asks gave it while the operator's answer is out, is told it has
+one. An urgent mark (`queue.urgent` in the round's log, with who made it) stands only in
+a log from before levels, made there by `finish --urgent`, and nothing rewrites one. A
+build so marked joins ahead of every member that is not urgent; urgent members are
+batched only with each other, and even while the queue is paused. The mark belongs to
+the build, not to one join: every finish of it joins urgent, with no flag, through an
+ejection, a move of its branch, a split, a pause and every check again, until it lands or
+is dropped; the flag on it is refused with the fix `moxi rounds finish ROUND B<n>`. The
+mark counts only while the build has no level on record: once a `build.level` of its
+stage stands after its commission, whether written before the mark or after it, the
+round's log no longer reads the build as urgent, `show`, `next` and `queue` no longer
+say it stays urgent, and a plain finish of it joins at its level. While the mark holds,
+`show` gives the build's queue line with who marked it, `next` and `queue` say it stays
+urgent when it is out of the queue (`queue` lists it under `urgent, out of the queue`),
+and the lander's notices of its ejection or of a red batch it is in say it stays urgent
+and that its fix job is queued with `moxi launcher queue add --urgent`. The same notices
+about a build at a level that is not plain (`levels.is_plain`) say the level it stays at,
+in `levels.words`, and how its fix is built: `It stays critical (kind red-main, rank 2)
+until it lands or is dropped: queue its fix job with moxi launcher queue add --brief-file
+FILE --round ROUND --stage B<n> --step build, then finish it again.` (a job tied to the
+build walks at its level); at a level that never runs, `It is parked (kind backlog):
+nothing builds its fix until a lead releases it with moxi rounds mark ROUND B<n> --level
+LEVEL --reason TEXT.` The level is the one the build's round says now; where the round
+can't be read, the member's own level and rank, with no kind. A plain build's notices
+say neither. `finish --leave` takes the build out at once, and says so when it was inside a
 running batch, which the lander builds again without it. A direct finish in a queue
 project is refused: `land is queue: finish enqueues`.
 
@@ -3341,7 +3392,18 @@ notice that no name received (no lead, the builder not held, every send refused,
 failed or, after an hour of tries, unsent) goes once to the project's `director`, naming
 who it could not reach and why; a member ejected for a conflict, once
 the member it conflicts with lands, is ejected or leaves, with what to do now; a pause or
-a wait on the target's checkout to the project's `director`. Each logical message uses
+a wait on the target's checkout to the project's `director`. The pause's notice names
+what still lands until it is resumed, as the lander takes it: the builds at each
+configured level that declares `lands_while_paused` (`Only builds at critical land`),
+with `and those marked urgent before levels` while a member in the queue stands in the
+old urgent place, and `No build lands` when nothing does; `moxi rounds queue` says the
+same under `paused:`. A red target's notices, to its owner, to each covered lead and to
+the director, say how its fix is made: `Commission the fix with --kind red-main
+(critical), or give it to a build that is open: moxi rounds mark ROUND B<n> --kind
+red-main --reason TEXT.`, naming the kinds that declare `needs_target_red` in the
+config's order (with none, the kinds whose level runs alone; with none of those, the
+kinds of the first level in order that a kind gives), and the queue keeps landing builds
+that add no new failure. Each logical message uses
 one shared teller key and every resolved recipient's result is recorded in the queue
 file as `told`. While a queue owner is set, a landing is not sent to the round's lead:
 the owner and the Landed line carry it, and the lead still hears of an ejection or a
@@ -3370,7 +3432,7 @@ that landing did not go to. The notice timer retries one comms couldn't take, an
 `notices.timer` off each lander pass does. With `landed_to` empty (as shipped) nothing is sent.
 
 `moxi rounds queue [--repo KEY]` shows each queue project's queue: whether a lander
-runs, a pause and its reason, each running batch and its CI reading (a run still
+runs, a pause, its reason and what still lands meanwhile, each running batch and its CI reading (a run still
 running is named; a stacked batch says `on` and the lower batch's id, or `on` the
 lower batch's id`'s merge` when it was built on that batch's merge; a batch whose
 carry's check runs says `carry check at` the merge `onto` the head, `running for` how
@@ -3645,7 +3707,15 @@ the zone and clock Moxi's config sets.
   `waiting_to_land`, `quiet`), `not_started`, `new`, `landed`, `dropped` and
   `started_since`;
 - `started_by` (each name with its count of `started_since`), `started_in_fix_rounds`
-  and `unread`.
+  and `unread`;
+- the queue's levels: `hold`, the critical hold (null while it is off, else its
+  member's `round` and `stage`, the running `batch` it is in or null, and `finishing`,
+  each batch it lets finish first with its `left_s` and `until`); `members`, in the
+  queue's order, each with its `position`, `round`, `stage`, `tip`, `state`, `batch`,
+  `level` (null at none), `kind`, `rank`, `runs`, `old_urgent` and `batch_level`; and
+  `out`, the builds out of the queue that the lines list, each with its `round`,
+  `stage`, `tip`, `state`, `reason`, and its `level`, `kind`, `rank` and `old_urgent`
+  as its round's log says them now (see In the views, under Urgency levels and kinds).
 
 A build there is `round`, `stage`, `flow` (its round's now), `commissioned_at` (null
 while not started), `ended_at` (null while not completed) and `added_by` (null where no
@@ -3653,8 +3723,8 @@ lead and no commission names anyone), its times UTC. `steps` and `started_since`
 commission order, and the other lists in the order their builds were new. `--json` is
 refused with `--resume` or `--drop-undelivered`.
 
-The figures read every round's log of every project once, and ask git and GitHub
-nothing. A log that can't be read is named on a line of its own, `not counted: ROUND,
+The figures, and the levels the lines and `--json` give, read every round's log of every
+project once, and each queue file once, and ask git and GitHub nothing. A log that can't be read is named on a line of its own, `not counted: ROUND,
 its log can't be read: REASON` (three at most, then how many more; `unread` holds them
 all), and nothing of it is counted; a project whose rounds folder can't be worked out is
 named the same way. Neither changes the exit code.
@@ -4115,6 +4185,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `defaults.hurry_words` | `["urgent", "urgently", "asap", "right away", "immediately", "hurry", "rush", "top priority"]` | words and short phrases in the words (`--said`, the ask included) or the sentence of a ruling given with `--build-kind` that put the hurry question, for a kind at the plain level or a lower one; `[]` turns the question off (see Urgency levels and kinds) |
 | `defaults.widening_words` | `["standing", "always", "never", "every time", "each time", "from now on", "without asking", "on its own", "permanently", "for good"]` | words and short phrases a ruling's `--text` sentence is flagged for when neither the operator's words nor the ask hold them; flagged, never refused; `[]` turns the check off (see Words that widen a ruling) |
 | `defaults.start_when_ready` | `false` | commission every stage by itself once what it waits for has finished, and tell the round's lead (see the self-start, under Stages) |
+| `defaults.start_kind` | `"work"` | the kind of a stage the self-start commissions when no kind was set ahead for it and its round has none; a kind that can't be given leaves the build with no kind, at the plain level; the config check refuses a value set to name no configured kind; a project's `start_kind` replaces it (see the self-start, under Stages) |
 | `defaults.drive` | `false` | let the driver queue a build's check, fixes and re-checks by itself (see The driver, under Stages) |
 | `defaults.drive_fix_passes` | `2` | the fix passes the driver queues for a build since its last `publishable` verdict before it tells the lead; at least 0 |
 | `defaults.land_command` | `[]` | argv words the queue runs to land a build whose finish the driver marked, with `{round}`, `{slug}`, `{stage}` and `{worktree}` filled; empty, the driver never lands |
@@ -5543,15 +5614,15 @@ refuses only automatic polling; the check keeps trying locally and retries that 
 the 30-second cadence until it is updated.
 
 **On the lane's machine.** `serve` keeps one bare repository per sending machine and
-project in rounds' cache folder there (`lanes/repos/`), drops refs no send has named for
-14 days, makes each run's tree under `lanes/trees/` and removes it at the run's end; a
-tree that a killed `serve` left is removed by a later run there once nothing of its run
-still runs. A run holds a place of that machine's own check lock, whose holder record
-names the round, the stage and the machine that sent it (`from_host`); that machine's
-doctor shows them. The lane adds no fence: the check runs with the same environment
-rules as here, and what keeps a project's tests off a home folder is the project's own
-test fence. On a lane whose home folder is synced elsewhere, a check that writes outside
-its tree writes into the sync.
+project in rounds' cache folder there (`lanes/repos/`), made anew when it is missing or
+was left half made, drops refs no send has named for 14 days, makes each run's tree
+under `lanes/trees/` and removes it at the run's end; a tree that a killed `serve` left
+is removed by a later run there once nothing of its run still runs. A run holds a place
+of that machine's own check lock, whose holder record names the round, the stage and the
+machine that sent it (`from_host`); that machine's doctor shows them. The lane adds no
+fence: the check runs with the same environment rules as here, and what keeps a
+project's tests off a home folder is the project's own test fence. On a lane whose home
+folder is synced elsewhere, a check that writes outside its tree writes into the sync.
 
 **The lane's own scheduled work.** `shared_lock` in `[lanes.<name>]`, `<name>` the
 machine's, is the path, on
@@ -5683,14 +5754,15 @@ shipped default, and nothing in rounds reads a level's or a kind's name to decid
 to do, only what the table declares. `moxi config rounds init` writes both defaults.
 This version ships the tables, their check, two reads in the read API (interface
 11), the lander's order by level, joins and check tickets that carry a build's level,
-the refusal of a parked build's check, and `moxi rounds mark ROUND B<n> --kind`,
-`--level` and `--rank`, the command that sets a build's level (see Setting a level).
+the refusal of a parked build's check, `moxi rounds mark ROUND B<n> --kind`,
+`--level` and `--rank`, the command that sets a build's level (see Setting a level),
+and the views that say it (see In the views).
 A build nothing sets a level on stands where it stood before.
 
 **The lander's order.** A queue member carries the level its join, or a later `level`
 event in the queue file, records, with the `as_set` it was recorded with and its rank;
 a member with neither stands at the plain level, rank 0. A member marked urgent
-(`finish --urgent`) with no level on record is old urgent and keeps the place it had
+before levels with no level on record is old urgent and keeps the place it had
 before levels; once a member has a level, an urgent mark moves nothing. The lander
 takes waiting members in four bands: a member at a level that runs alone, the first
 one by itself and only while no batch runs, built on the target's head and recorded
@@ -5721,16 +5793,16 @@ while the operator's answer is out), its `rank` within the level, what it unbloc
 that agreed to a level that asks (`agreed`), the level question it was written under
 while the operator's answer is out (`asked`) and who set it (`by`). A `queue.join` of a
 build with a level on record may name the `level` it joined at, with its `as_set` and
-`rank`, and a `stage.start_set` the `kind` given ahead for a stage's self-start. `mark`
-and the operator's answer to a level question write a `build.level`; no command writes a
-`stage.start_set` yet, and the reads take a level as it stands on record.
+`rank`, and a `stage.start_set` the `kind` given ahead for a stage's self-start, with
+what it unblocks, the lead's reason and its pointer. `mark` and the operator's answer to
+a level question write a `build.level`; `mark ROUND B<n> --start-kind KIND` writes the
+kind of a `stage.start_set`, and the reads take a level as it stands on record.
 
 **What joins and tickets carry.** `finish` in a queue project reads the build's level in
 the read of its gates. A build with a level on record joins with it at every join (the
 first, after its branch moved, and a finish again after an ejection, a leave or a hold):
 its `level`, its `as_set` as recorded, `keeps_urgent_place` included, and its `rank`, in
-the queue file's `join` and in `queue.join` alike, with `urgent` false; `finish --urgent`
-on it is refused, and a finish again of a member already waiting at its tip writes
+the queue file's `join` and in `queue.join` alike, with `urgent` false, and a finish again of a member already waiting at its tip writes
 nothing about its level. A build with no level joins
 as before, with none of these fields. Every ticket a check takes in the machine's check
 line (a check waiting, a coordinated check's, a restored one, each pre-check part's)
@@ -5830,6 +5902,52 @@ later ruling with no `--build-kind` is not checked. `rule` prints `ROUND's work:
 KIND (given by C<n>), level LEVEL`, with `agreed by` the ruling that agreed to it, and
 the questions put or named.
 
+**A kind owed.** While a round has a stage not yet commissioned (one built here with no
+build open or finished: never commissioned, its build dropped, on hold or waiting) and no
+ruling that names a kind stands, `moxi rounds rule` refuses a plain ruling of the round
+that gives no `--build-kind`, with nothing written and exit 3, listing the kinds
+configured in the config's order, each with its level and doc, and the command:
+
+```text
+moxi rounds rule: refused, with nothing written:
+  - alpha/search has stages not yet commissioned and no kind for its work; the kinds are: red-main (critical): a fix to a red target, lander (critical): a fix to the lander or the merge queue, ..., backlog (parked): backlog and design-only work; it never builds until released
+    run: moxi rounds rule alpha/search --text TEXT [--said SAID unless PTR is comms:<digits>] --build-kind KIND --record PTR
+```
+
+The other commands the same refusal prints, for a missing pointer or a stage the round
+doesn't have, carry `--build-kind KIND` too. Never refused for want of a kind: an answer
+to a question (`--text`, `--chose` or `--answered-by`); a correction with `--supersedes`;
+a ruling of an item (`revoke:`, `park:`, `narrow:`, `withdraw:`, a skip, `flow:`,
+`credit:`, `unstage:`, `unafter:`, `kind:`, a decision, a switch); a standing ruling; a
+round with no stage declared, or whose stages each have an open or finished build, left
+the plan or stand for a child round; and a round that has ended, which refuses a new
+ruling as it always has. Once a kind stands no ruling needs the flag, even when the kind
+is no longer configured; taking back the ruling that gave it leaves the round owing one
+again. Only the command line refuses: a call of `ruling.rule`, the page and the connector
+record what they always did, and the page's and the connector's message to the lead puts
+`--build-kind KIND` in the command for a plain ruling and lists the kinds.
+
+While a round has a kind and a stage not yet commissioned, a plain ruling, a correction
+of one and an answer to a question print, last in their block, the level the round's work
+goes in at, as a commission with the round's kind takes it, read from the log once the
+ruling is written:
+
+```text
+goes in at: normal (kind work, the round's kind); say another level to change it
+goes in at: priority, and critical once Q1 is answered yes (kind red-main, the round's kind); say another level to change it
+goes in at: critical, once Q1 is answered yes (kind lander, the round's kind); say another level to change it
+goes in at: no level (kind old, the round's kind, or its level is no longer configured); give a kind with --build-kind KIND
+```
+
+The second is a level that asks with no yes on record: what its `unanswered` gives until
+then (`below`: the level `below` gives), and the level itself once its question is
+answered yes. `target-red` adds `or while its target reads red` after `yes` for a kind
+that needs its target red, `reason` adds `or when its commission gives a reason`, and
+`wait` gives the third. With no question about that level open, `once it has a yes`
+stands in place of `once Q1 is answered yes`. After a no, or an answer to a hurry
+question, the line gives the level answered; an open hurry question changes nothing
+until it is answered.
+
 **A kind at commission.** `moxi rounds commission ROUND B<n> --builder NAME --kind KIND
 [--rank N] [--unblocks REF] [--reason TEXT]` gives the build its kind when it is made.
 `--rank`, `--unblocks` and `--reason` go only with `--kind`, and are refused before
@@ -5849,7 +5967,7 @@ commission makes nothing, puts the question alone (a stage declared with `--repo
 `--branch` needs `--record PTR` for it, and the question names no stage) and is refused
 naming it. The kind, its level, `as_set`, rank, `unblocks` and `reason` go in
 `build.commissioned`, and a `build.level` line after it in the same append is what every
-reader of levels acts on, so `finish --urgent` is refused for such a build. The block
+reader of levels acts on, so its level changes by `mark`. The block
 names them in one line, `level: normal, kind work, rank 0`, and at a level that never runs
 says how the build is released (`moxi rounds mark ROUND B<n> --kind KIND --reason TEXT`).
 Below the block the command prints the question put or named, as `mark` does. With no
@@ -5857,7 +5975,10 @@ Below the block the command prints the question put or named, as `mark` does. Wi
 kind, one line names the round's kind and the `mark` that gives it. `brief` prints the
 block as it was, and `level now: LEVEL, kind KIND, rank N` among what changed since where
 a mark or an answer moved it. A release of a parked build with a kind gives it the level
-a commission would. The self-start commissions with no kind. Every `moxi rounds
+a commission would. The self-start commissions with a kind it chooses, or none where none
+can be given (see The self-start, under Stages), and its build then has a level on
+record too, and `mark --level` changes it. Every
+`moxi rounds
 commission` line rounds prints carries `--kind`: the round's kind where that kind's
 guards pass, with `--unblocks REF` when the kind names what it unblocks, otherwise
 `--kind KIND` and the configured kinds, each `name (level): doc` (once under a ready
@@ -5930,15 +6051,69 @@ them.
 `moxi config rounds check` refuses a table that breaks a rule, naming it: the order
 must read the levels that run alone, then the batched ones, then the one that never
 runs; exactly one level runs never; exactly one is plain; a never level neither asks nor
-lands while paused; a name is lower-case letters, digits and dashes. It also names each open
+lands while paused; a name is lower-case letters, digits and dashes; `defaults.start_kind`,
+and a project's own `start_kind`, name a configured kind, except the shipped value where
+nobody set it, which a `[kinds]` table without that kind leaves for the self-start to pass
+over. It also names each open
 build whose recorded level is no longer configured, or now declares other values, and
 still passes: a build keeps what its level declared when it was set, so a config edit
 never moves an open build. Only that command prints the note, not `moxi config set` or
 the doctor, and a round whose log can't be read is left out of it.
 
+**In the views.** `show`, `list`, `next` and `queue` say a build's level, its kind and
+its rank, and write nothing. The words come from one place: the level's name, then its
+kind and its rank in brackets, each left out where it has none or is 0, as `critical
+(kind red-main, rank 2)`, `priority (kind ruled)` or `normal (rank 2)`; a build marked
+urgent with no level on record is `urgent (marked before levels)`. What the level does
+is read from the `as_set` its line recorded, never from its name. A plain build, one
+with no level on record and no urgent mark, or one whose `as_set` stands at the plain
+level with rank 0, adds nothing to any view, whatever its kind, but the `merge queue:`
+line of `show` where the merge queue holds it at another level.
+
+- `show` gives an open build that is not plain a `level:` line, with `agreed: C<n>`
+  where a ruling agreed to it, `asked the user as Q<n>` while the level question it was
+  written under is open, and `no longer configured; kept as set: ...` or `now declares
+  other values; kept as set: ...` where the config moved since; at the level that never
+  runs, a `release:` line with the `mark` that releases it; then each change since the
+  commission, oldest first: `changed by NAME at WHEN to LEVEL: REASON, record PTR`. Where
+  the merge queue holds the build otherwise, one `merge queue:` line says how, the first
+  that fits: `in batch N at LEVEL until it ends`, `takes it as urgent, marked before
+  levels`, `keeps the urgent place it had before levels` or `takes it at LEVEL`; `merge
+  queue: not read (REASON)` where the queue file can't be read. Each of the launcher's
+  jobs tied to an open build is a line `builder queue: job ID (STEP) STATE`, with `, at
+  LEVEL` where the launcher walks it at a level that is not plain, or for a build that
+  is not plain `; walks it without levels` from a launcher that reads none and `; the
+  launcher gives it no level`; `builder queue: not read (REASON)` follows the builds
+  where the launcher's queue can't be read, and nothing where the launcher isn't
+  installed. The history says `B2: LEVEL, reason TEXT, record PTR` for each
+  `build.level` that is not plain, and the stage alone, as before, for a plain one.
+  `show --json` gives each build `level` (null with no level on record and no urgent
+  mark, else `level`, `kind`, `rank`, `as_set`, `configured`, `agreed`, `asked`,
+  `old_urgent`, `kept`, `plain` and `release`), `level_changes`, `merge_queue`
+  (`unread`, `member`, null with none waiting, and `said`; null for a build not open)
+  and `jobs` (null for a build not open), and the round `builder_queue_unread`; the
+  command reads the queue files and the launcher's queue, once each, for a round with
+  an open build.
+- `list` gives an open round with a build that is not plain and does not stand at the
+  level that never runs (its hold says that) a `levels: B2 critical (kind red-main, rank
+  2), B5 urgent (marked before levels)` part, and a round with a standing `kind:KIND`
+  ruling a `kind ruled: KIND` part; both read from the index, which rebuilds them from
+  the log where it is stale. Its count of parked questions is `parked questions: N`.
+- `next` gives a stage with an open build that is not plain a `level:` line under its
+  head, unless the level holds it, and a held stage the `release:` line under `on hold:`.
+- `queue` says each member's level after its tip where it is not plain, an old urgent
+  member as before (`urgent (by NAME)`), `in batch N at LEVEL until it ends` for a
+  member whose batch was built at another level, and `not taken until released` for a
+  member at the level that never runs. It reads each round's log once for the level its
+  round says, so a kind is named only where the round names the member's level too.
+  Below the members, the builds the queue put out (ejected or left) whose round still
+  gives them a level ahead of the plain one are listed under `ahead of the plain level,
+  out of the queue:`, each with the level it keeps when it is finished again, beside
+  the old urgent builds it already listed.
+
 ## The page
 
-With the `ui` extra (`moxi-ui` 0.2.9 or later, Moxi's browser UI shell), rounds has a
+With the `ui` extra (`moxi-ui` 0.2.10 or later, Moxi's browser UI shell), rounds has a
 page in the shell, at `/m/rounds/`, listed as Rounds among the daily pages. It shows
 every open round as one line of its steps, the steps in columns lined up across rounds,
 with a line under it for each build in flight. Reading it writes nothing; at a desk the
@@ -6261,7 +6436,11 @@ Who records each answer:
   says that TEXT names the item, that the item stays open until it is accepted or
   rejected, answered, or marked done, and that a plain ruling applies to every stage
   unless `--stages LIST` narrows it, so in a round with a design it holds up commissions
-  until a fold cites it. Words on an item of a round that has ended get no command, and
+  until a fold cites it. In a round that has a stage not yet commissioned and no kind,
+  the command is `moxi rounds rule ROUND --text TEXT --said SAID --build-kind KIND
+  --record page:rounds/<act id>@<time>`, and a line under it says what KIND is and lists
+  the kinds; the way out from a correction of a taking back of a plain ruling names
+  `--build-kind KIND` the same way. Words on an item of a round that has ended get no command, and
   the message and the receipt say that such a round takes no new ruling. For a
   correction, the message quotes the words and gives the command that records the
   agent's wording of them at the page's own act, `moxi rounds rule ROUND [ITEM] --text TEXT --said
@@ -6420,7 +6599,7 @@ the configured levels in order, each `{"name", "order", "runs", "plain", "asks",
 "doc"}`. `build_levels(stages)` takes a list of `(round, stage)` and gives one answer
 for each, in order: for an open build with a level on record, `{"level", "as_set",
 "order", "rank", "configured", "old_urgent": false}`, `as_set` being what the level
-declared when it was set; for an open build marked urgent (`finish --urgent`) and with
+declared when it was set; for an open build marked urgent before levels and with
 no level on record, the plain level at rank 0 with `old_urgent: true`; else None, for a
 stage with no open build or whose build has neither. A build is open from its commission
 until it lands or ends, in a round that is open; a level and an urgent mark are read
@@ -6522,7 +6701,9 @@ message says that the words came through the connector, whose sign-in shows that
 user's app was connected and not who was speaking, and that the Claude app wrote them
 down. The user's words on an item that is not a question go the same way, with the
 command for a plain ruling that `TEXT` makes name the item, `--text TEXT --said SAID
---record page:connector/<act>@<time>`, and the item stays open; a correction of a
+--record page:connector/<act>@<time>` (`--text TEXT --said SAID --build-kind KIND
+--record ...`, with the kinds listed, in a round that has a stage not yet commissioned
+and no kind), and the item stays open; a correction of a
 ruling no second ruling replaces, and words on an item of an ended round, get no command
 but the reason, as on the page. For a correction and for the user's words on any item,
 the quote above the command, the one SAID stands for, is `said`; a `words` that differs from it is shown
@@ -6658,4 +6839,4 @@ lists the other modules.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-rounds-v0.1.6/packages/rounds/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-rounds-v0.1.7/packages/rounds/LICENSE).

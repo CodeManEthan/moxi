@@ -118,8 +118,12 @@ def unresolved(queue: queue_file.Queue) -> list[dict]:
             and (one.get("delivery") != OFFLINE or one.get("teller_key"))]
 
 
-def unresolved_rows(*, env=None) -> list[dict]:
-    """Every repo's unresolved queue notice as a page-safe row."""
+def unresolved_rows(*, env=None,
+                    read: Callable[[str], queue_file.Queue | None] | None = None
+                    ) -> list[dict]:
+    """Every repo's unresolved queue notice as a page-safe row. `read` gives each
+    repo's queue, by the repo's name, for a caller that read them already; a repo it
+    gives None for has no rows. Each queue is read whole when it is left out."""
     root = queue_file.queue_dir("placeholder", env).parent
     if not root.is_dir():
         return []
@@ -127,7 +131,9 @@ def unresolved_rows(*, env=None) -> list[dict]:
     for entry in sorted(root.iterdir(), key=lambda path: path.name):
         if not entry.is_dir():
             continue
-        queue = queue_file.read(entry.name, env)
+        queue = queue_file.read(entry.name, env) if read is None else read(entry.name)
+        if queue is None:
+            continue
         for one in unresolved(queue):
             rows.append({
                 "repo": entry.name, "line": source_line(queue, one),

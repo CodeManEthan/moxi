@@ -165,7 +165,7 @@ class ClaimHolder:
         #: the adapter owes (`owed.Ledger.owed_rows`). None: this holder's adapter keeps
         #: no ledger, and `owed` is null.
         self.owed_reader = None
-        #: One register in flight: the supervisor's, or a `reregister`'s.
+        #: One register in flight: the launch's, or the supervisor's.
         self.register_lock = threading.Lock()
         #: What `end` runs on a headless claim: the adapter's end of its session, called
         #: on a thread of its own. None answers `end` as on a claim that is not headless.

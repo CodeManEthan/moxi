@@ -370,7 +370,7 @@ def test_opencode_permissions_and_mcp_go_in_opencode_json(lo):
     out = install.install()
     assert out.code == 0, out.text()
     data = read(harness.settings_file("opencode"))
-    assert data["permission"] == {"bash": {"git status*": "allow", "rm -rf*": "deny"},
+    assert data["permission"] == {"bash": {"git status *": "allow", "rm -rf *": "deny"},
                                   "edit": "ask"}
     assert data["mcp"]["docs"] == {"type": "remote", "url": "https://example.invalid/mcp"}
     assert any("not for opencode" in n for n in out.notes)

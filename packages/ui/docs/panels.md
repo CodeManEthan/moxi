@@ -73,10 +73,11 @@ unchanged. While the side panels are drawn, Home reserves the part of that width
 right side does not already cover. The reserve is 0 when the side covers the panel or
 when the panel is closed. The column centres in the page area less that reserve. It
 moves only while at least 700 px of the page area remain. Otherwise the options panel
-lies over the page and the column stays where it is.
+lies over the page and the column stays where it is. On the desk layout, whose column
+narrows to its room, 600 px are enough.
 
 With no side panel drawn, Home keeps its present rule. The column moves aside once the
-window is 1100 px or wider.
+window is 1100 px or wider, and on the desk layout once 600 px are left beside the panel.
 
 While the options panel is open it covers the right side, its strip, and the right
 toggle. The right toggle then does nothing, and so does `panels.open`. Closing the

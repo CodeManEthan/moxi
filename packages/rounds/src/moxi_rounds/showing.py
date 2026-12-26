@@ -64,6 +64,19 @@ an open install step reads as landed, not installed yet, with that step's id and
 A finished stage with any other open switch reads as landed, still off, with those
 ids. Nothing here reads the config, so who owes a step is not shown.
 
+Each open build is shown with its level, as `levels.words` says it, unless it is plain
+(`levels.is_plain`) and its level was never changed: the ruling that agreed to it or the
+question the operator's answer to it waits on, what a level gone from the config or
+declaring other values now keeps (`levels.kept_words`), the mark that releases a build
+at the level that never runs, and each later level line of the build, oldest first, who
+changed it, when, to what and why; the first line of a build commissioned with a kind is
+its commission's and no change. With `reads_queues` (`moxi rounds show` asks for it, and
+nothing else does), the repo's merge queue and the launcher's queue are read too, once
+each for the round and not at all for a round with no open build: a line where the
+member in the queue file holds another reading of the build's level than the round's
+log, the one the queue acts on, and one for each open launcher job tied to the build
+(`queue_read.tied`), with the level the launcher walks it at.
+
 **A later kind of record** (a stage, a build, a waiting item) is a row of `SECTIONS`:
 its key, what it reads from a `Shown`, and how that reads as lines. What a round is
 doing now, its current step, is in the head as `steps.current` gives it, with each open
@@ -82,9 +95,9 @@ from moxi import store, times
 
 from . import (answering, builds, checking, checklist, ci, closing, decisions,
                done_when, drift, findings, finish_actions, folders, hand_in,
-               index, leads, log, numbers, on_hold,
-               open_builds, places, queue_log, questions, sizing, skips, small_fixes,
-               step_workers,
+               index, leads, levels, log, needs, numbers, on_hold,
+               open_builds, places, queue_file, queue_log, queue_read, questions, sizing,
+               skips, small_fixes, step_workers,
                steps, switches, tracing, versions, waits, workers)
 from . import settings as own
 from . import state as states
@@ -113,7 +126,9 @@ class Shown:
     read as each is asked). `others` reads the other rounds of the project a trace row
     cites (`tracing.rounds_of`), None where none are read. `reads_core` says its
     switches are shown as the core reads their keys on this machine; without it they
-    are shown from the log alone."""
+    are shown from the log alone. `reads_queues` says its open builds are shown with
+    what the repo's merge queue and the launcher's queue hold of them; without it
+    neither is read."""
 
     name: str
     project: str
@@ -130,14 +145,19 @@ class Shown:
     heads: Snapshots | None = None
     others: Callable[[str], states.State | None] | None = None
     reads_core: bool = False
+    reads_queues: bool = False
 
 
 def show(name: str, *, settings=None, refresh: bool = True,
-         reads_core: bool = False) -> Shown:
+         reads_core: bool = False, reads_queues: bool = False) -> Shown:
     """The round `name`, `<project>/<slug>`, as its log gives it now. `settings` is
     what `settings.load()` gives, read now when left out. With `refresh` false the
     index is left as it is, and nothing at all is written. With `reads_core` its
-    switches are shown as the core reads their keys (`Shown.reads_core`).
+    switches are shown as the core reads their keys (`Shown.reads_core`), and with
+    `reads_queues` its open builds with what the merge queue and the launcher's queue
+    hold of them (`Shown.reads_queues`). Inside `needs.reading()` the round's log and its
+    project's are each folded once while unchanged, and the project's fold is shared by
+    its rounds (`needs.round_state`, `needs.project_state`).
 
     Raises `Refused` for a project's key, `BadName` or `BadArgument` for a name that
     is neither, `UnknownProject` or `NoFolder` for a project with no rounds folder,
@@ -152,7 +172,7 @@ def show(name: str, *, settings=None, refresh: bool = True,
             "rounds are listed", f"moxi rounds list {name}")])
     project, slug = folders.split(name)
     settings = own.load() if settings is None else settings
-    home = folders.home(project, settings)
+    home = needs.home(project, settings)
     found = {"name": f"{home.project}/{slug}", "project": home.project, "slug": slug,
              "round_dir": home.round_dir(slug)}
     try:
@@ -162,14 +182,15 @@ def show(name: str, *, settings=None, refresh: bool = True,
         if summary.unreadable is not None:
             return Shown(**found, unreadable=summary.unreadable)
         # The whole state is the log's; the index answers only the summary of it.
-        state = states.fold(log.read_round(log.round_log(home.round_dir(slug))))
+        # Inside `needs.reading()` the fold is the block's while the log is unchanged.
+        state = needs.round_state(log.round_log(home.round_dir(slug)))
     except NoLog:
         raise NoRound(found["name"]) from None
     except Unreadable as exc:
         return Shown(**found, unreadable=exc)
     register, register_unreadable = None, None
     try:
-        register = states.fold(log.read(log.project_log(home.rounds_dir)))
+        register = needs.project_state(log.project_log(home.rounds_dir))
     except NoLog:
         register = states.State()
     except Unreadable as exc:
@@ -179,7 +200,7 @@ def show(name: str, *, settings=None, refresh: bool = True,
                  on_closed=lambda round_name: questions.is_closed(round_name, settings),
                  settings=settings, project_lead=home.lead,
                  others=tracing.rounds_of(home.project, home.rounds_dir),
-                 reads_core=reads_core)
+                 reads_core=reads_core, reads_queues=reads_queues)
 
 
 def _refreshed(home: folders.Home, slug: str) -> index.Summary:
@@ -362,6 +383,12 @@ def history_of(event: dict, *, here: bool = False) -> str | None:
         of = ", ".join([f"{event.get('stage')}: {event.get('state')}",
                         *([f"record {event['record']}"] if event.get("record") else []),
                         *([f"reason {event['reason']}"] if event.get("reason") else [])])
+    if event.get("type") == levels.LEVEL and not levels.is_plain(
+            event.get("level"), event.get("as_set") or {}, _rank(event)):
+        of = ", ".join([f"{event.get('stage')}: " + levels.words(
+            event.get("level"), event.get("kind"), _rank(event)),
+            *([f"reason {event['reason']}"] if event.get("reason") else []),
+            *([f"record {event['record']}"] if event.get("record") else [])])
     if event.get("type") == "design.frozen":
         of = f"v{event.get('version')}"
     if event.get("type") == "thread.decided":
@@ -541,10 +568,21 @@ def _builds(found: Shown) -> list:
     the builds it shares commits with, or the problem that kept it from being read; its
     newest hand-in (`hand_in`, None for none); for the stage's current build, its
     standing in its queue (`queue`) and who marked it urgent while the mark holds
-    (`urgent_by`)."""
+    (`urgent_by`); for an open build its level (`level`, `_level_of`) and its later
+    level lines (`level_changes`). `merge_queue` and `jobs` are None here: `data` fills
+    them in where the round is read with `reads_queues`."""
     every = builds.builds(found.state)
     if not every:
         return []
+    table: list[tuple] = []
+
+    def configured() -> tuple:
+        # The levels are read once, for the first open build.
+        if not table:
+            table.append(levels.configured(own.load() if found.settings is None
+                                           else found.settings))
+        return table[0]
+
     known = workers.read({found.name: found.state.history, **_other_logs(found)})
     events = {event["n"]: event for event in found.state.history}
     read = open_builds.of_round(found.name, [one.repo for one in every if one.ended is None],
@@ -581,6 +619,7 @@ def _builds(found: Shown) -> list:
                "briefs": sizing.verifications_of(found.state, one),
                "drift": None, "finish": [], "kept": kept_of(found.state, one),
                "queue": None, "urgent_by": None,
+               "level": None, "level_changes": [], "merge_queue": None, "jobs": None,
                "hand_in": (hand_in.of_build(found.state, one) or [None])[-1]}
         if builds.current(found.state, one.stage) == one:
             standing = queue_log.standing(found.state, one.stage)
@@ -588,6 +627,8 @@ def _builds(found: Shown) -> list:
             row["urgent_by"] = queue_log.urgent_by(found.state, one.stage)
             row["check_request"] = check_request(found.state, one.stage)
             row["check_unfinished"] = check_unfinished(found.state, one.stage)
+            if levels.open_build(found.state, one.stage) == one:
+                row["level"], row["level_changes"] = _level_of(found, one, configured())
         build_id = workers.build_id(found.state, one)
         row["started_in"] = known.started_in(found.name, build_id)
         row["workers"] = known.of(found.name, build_id)
@@ -614,6 +655,209 @@ def _builds(found: Shown) -> list:
                               "fix": "moxi projects list"}
         listed.append(row)
     return listed
+
+
+def _rank(line: Mapping) -> int:
+    rank = line.get("rank", 0)
+    return rank if isinstance(rank, int) and not isinstance(rank, bool) else 0
+
+
+def _level_of(found: Shown, build: builds.Build,
+              configured: tuple) -> tuple[dict | None, list[dict]]:
+    """The level of an open build and its later level lines. The level is None for a
+    build with none on record and no urgent mark from before levels; else `{"level",
+    "kind", "rank", "as_set", "configured", "agreed", "asked", "old_urgent", "kept",
+    "plain", "release"}`: `configured` whether the config still declares the level as it
+    was set, `kept` what the level keeps where it does not (`levels.kept_words`),
+    `asked` the question its line names while that is open, `plain` whether the build is
+    plain (`levels.is_plain`), and `release` the mark that releases a build at the level
+    that never runs. Each later line is `{"by", "at", "level", "kind", "rank", "reason",
+    "record", "agreed"}`, oldest first; a commission with a kind writes the first line,
+    which is no change."""
+    facts = levels.of_build(found.state, build.stage)
+    lines = [event for event in found.state.history
+             if event.get("type") == levels.LEVEL and event.get("stage") == build.stage
+             and event["n"] > build.n]
+    commissioned = next((event for event in found.state.history
+                         if event["n"] == build.n), {})
+    if lines and commissioned.get("kind"):
+        lines = lines[1:]
+    changes = [{"by": line.get("by") or line.get("actor"), "at": line.get("at"),
+                "level": line.get("level"), "kind": line.get("kind"), "rank": _rank(line),
+                "reason": line.get("reason"), "record": line.get("record"),
+                "agreed": line.get("agreed")} for line in lines]
+    if facts is None or (facts["level"] is None and not facts["old_urgent"]):
+        return None, changes
+    record = facts["record"] or {}
+    asked = record.get("asked")
+    question = next((one for one in found.state.questions if one.id == asked), None)
+    open_now = (question is not None and questions.current(
+        question, found.state, on_closed=found.on_closed) == questions.OPEN)
+    kept = None if facts["record"] is None else levels.kept_words(configured, record)
+    never = facts["level"] is not None and facts["as_set"].get("runs") == on_hold.NEVER
+    return {"level": facts["level"], "kind": facts["kind"], "rank": facts["rank"],
+            "as_set": facts["as_set"], "configured": kept is None,
+            "agreed": record.get("agreed"), "asked": asked if open_now else None,
+            "old_urgent": facts["old_urgent"], "kept": kept,
+            "plain": levels.plain_facts(facts),
+            "release": (f"moxi rounds mark {found.name} {build.stage} --level LEVEL "
+                        "--reason TEXT") if never else None}, changes
+
+
+def level_shown(one: Mapping) -> bool:
+    """Whether a build's lines say its level: it is not plain, or its level was
+    changed."""
+    level = one.get("level")
+    return level is not None and (not level["plain"] or bool(one.get("level_changes")))
+
+
+def level_lines(one: Mapping) -> list[str]:
+    """What a build's lines say of its level (`level_shown`), each without its indent:
+    the level line, the release of a build at the level that never runs, and each
+    change, oldest first, indented two more."""
+    level = one["level"]
+    said = "level: " + levels.words(level["level"], level["kind"], level["rank"],
+                                    old_urgent=level["old_urgent"])
+    if level.get("agreed"):
+        said += f", agreed: {level['agreed']}"
+    if level.get("asked"):
+        said += f", asked the user as {level['asked']}"
+    if level.get("kept"):
+        said += f", {level['kept']}"
+    lines = [said]
+    if level.get("release"):
+        lines.append(f"release: {level['release']}")
+    for change in one.get("level_changes", ()):
+        line = (f"  changed by {change['by']} at {times.moment(change['at'])} to "
+                + levels.words(change["level"], change["kind"], change["rank"]))
+        if change.get("reason"):
+            line += f": {change['reason']}"
+        if change.get("record"):
+            line += f", record {change['record']}"
+        if change.get("agreed"):
+            line += f", agreed: {change['agreed']}"
+        lines.append(line)
+    return lines
+
+
+def _with_queues(found: Shown, shown_as: dict) -> None:
+    """Fill in each open build's `merge_queue` and `jobs`, and the round's
+    `builder_queue_unread`, from one read of the queue file of each repo with an open
+    build and one read of the launcher's queue for the round; nothing for a round with
+    no open build."""
+    opened = {build.n for build in (levels.open_build(found.state, stage)
+                                    for stage in dict.fromkeys(
+                                        one.stage for one in builds.builds(found.state)))
+              if build is not None}
+    rows = [one for one in shown_as["builds"] if one["n"] in opened]
+    if not rows:
+        return
+    middle: list[str] = []
+
+    def plain_name() -> str:
+        if not middle:
+            middle.append(levels.plain(levels.configured(
+                own.load() if found.settings is None else found.settings)).name)
+        return middle[0]
+
+    queues: dict[str, object] = {}
+    for one in rows:
+        if one["repo"] not in queues:
+            try:
+                queues[one["repo"]] = queue_file.read(one["repo"])
+            except (OSError, ValueError) as exc:
+                queues[one["repo"]] = str(exc) or type(exc).__name__
+        one["merge_queue"] = _merge_queue(queues[one["repo"]], found.name, one,
+                                          plain_name)
+    since = min((str(checking.commission_of(found.state, build).get("at") or "")
+                 for build in builds.builds(found.state) if build.n in opened),
+                default="")
+    jobs_read = queue_read.read(since or log.stamp())
+    shown_as["builder_queue_unread"] = jobs_read.reason
+    for one in rows:
+        one["jobs"] = [] if not jobs_read.ok else [
+            _job(job, plain_name) for job in jobs_read.jobs
+            if queue_read.is_open(job) and queue_read.tied(
+                job, name=found.name, stage=one["stage"],
+                places=(one["worktree"],) if isinstance(one["worktree"], str)
+                and one["worktree"] else ())]
+
+
+def _job(job, plain_name: Callable[[], str]) -> dict:
+    """A launcher job tied to a build as `show` gives it: `queue_read.entry`'s, with its
+    `level` (`levels_read`: whether the row has the key at all, `level_plain` whether
+    the level it names is the plain one)."""
+    has_level = (("level" in job) if isinstance(job, Mapping)
+                 else hasattr(job, "level"))
+    level = queue_read.field(job, "level")
+    return {**queue_read.entry(job), "level": level, "levels_read": has_level,
+            "level_plain": level is None or level == plain_name()}
+
+
+def _merge_queue(queue, name: str, one: dict, plain_name: Callable[[], str]) -> dict:
+    """What the repo's merge queue holds of the build `one`: `unread`, why the queue
+    file can't be read (None when it was read), the `member` waiting in it (None with
+    none), and `said`, the one reading the queue acts on where it holds another than
+    the round's log, first that fits (None where they agree)."""
+    if isinstance(queue, str):
+        return {"unread": queue, "member": None, "said": None}
+    member = queue.member(name, one["stage"])
+    if member is None or not member.waiting:
+        return {"unread": None, "member": None, "said": None}
+    level = one.get("level") or {}
+    round_level = level.get("level")
+    round_rank = level.get("rank", 0)
+    round_urgent = bool(level.get("old_urgent"))
+    now = round_level or plain_name()
+    keeps = (member.level is not None
+             and member.as_set.get("keeps_urgent_place") is True)
+    differs = ((member.level or plain_name(), member.rank, member.old_urgent, keeps)
+               != (now, round_rank, round_urgent,
+                   round_level is not None
+                   and (level.get("as_set") or {}).get("keeps_urgent_place") is True))
+    said = None
+    if (member.state == queue_file.IN_BATCH
+            and (member.batch_level or plain_name()) != now):
+        said = (f"in batch {member.batch} at {member.batch_level or plain_name()} "
+                "until it ends")
+    elif member.old_urgent and not round_urgent:
+        said = "takes it as urgent, marked before levels"
+    elif differs and keeps:
+        said = "keeps the urgent place it had before levels"
+    elif differs:
+        kind = level.get("kind") if member.level == round_level else None
+        said = "takes it at " + levels.words(member.level or plain_name(), kind,
+                                             member.rank)
+    return {"unread": None, "said": said,
+            "member": {"state": member.state, "batch": member.batch,
+                       "level": member.level, "rank": member.rank,
+                       "old_urgent": member.old_urgent,
+                       "batch_level": member.batch_level}}
+
+
+def merge_queue_line(one: Mapping) -> str | None:
+    """The build's `merge queue:` line, without its indent; None where nothing is said."""
+    found = one.get("merge_queue")
+    if not found:
+        return None
+    if found.get("unread"):
+        return f"merge queue: not read ({found['unread']})"
+    return None if found.get("said") is None else f"merge queue: {found['said']}"
+
+
+def job_line(one: Mapping, job: Mapping) -> str:
+    """One launcher job tied to the build, as `builder queue: job ID (STEP) STATE`, then
+    the level the launcher walks it at where that is not the plain one, or, on a build
+    that is not plain, that the launcher gives it none."""
+    said = f"builder queue: job {job['job']} ({job['step']}) {job['state']}"
+    plain_build = (one.get("level") or {}).get("plain", True)
+    if job.get("level") is not None and not job.get("level_plain"):
+        said += f", at {job['level']}"
+    elif not plain_build and not job.get("levels_read"):
+        said += "; walks it without levels"
+    elif not plain_build and job.get("level") is None:
+        said += "; the launcher gives it no level"
+    return said
 
 
 def finish_actions_of(state: states.State, build: builds.Build,
@@ -888,6 +1132,12 @@ def _build_lines(listed: list) -> list[str]:
             lines.append(f"    {queued_line(one)}")
         lines += [f"    {key}: {one[key]}" for key in ("worktree", "scratch")
                   if one[key] is not None]
+        if level_shown(one):
+            lines += [f"    {line}" for line in level_lines(one)]
+        merged = merge_queue_line(one)
+        if merged is not None and (level_shown(one) or one["merge_queue"]["said"]):
+            lines.append(f"    {merged}")
+        lines += [f"    {job_line(one, job)}" for job in one.get("jobs") or ()]
         for run in [one.get("check"), *one.get("step_runs", ())]:
             if run is not None:
                 lines.append(f"    {check_line(run)}, {_run_source(run)}")
@@ -1527,7 +1777,11 @@ def data(found: Shown) -> dict:
     """The round as data: what `as_text` writes, for a program to read."""
     if found.unreadable is not None:
         return _head(found)
-    return {**_head(found), **{section.key: section.data(found) for section in SECTIONS}}
+    shown_as = {**_head(found), "builder_queue_unread": None,
+                **{section.key: section.data(found) for section in SECTIONS}}
+    if found.reads_queues:
+        _with_queues(found, shown_as)
+    return shown_as
 
 
 def as_json(found: Shown) -> str:
@@ -1589,6 +1843,10 @@ def as_text(found: Shown) -> str:
                      f"{found.register_unreadable.reason}")
     for section in SECTIONS:
         lines += ["", *section.lines(shown_as[section.key])]
+        unread = shown_as["builder_queue_unread"]
+        if (section.key == "builds" and unread is not None
+                and unread != queue_read.NOT_INSTALLED_WORDS):
+            lines.append(f"builder queue: not read ({unread})")
     return "\n".join(lines) + "\n"
 
 
@@ -1599,4 +1857,4 @@ __all__ = ["ci_line", "Shown", "Section", "SECTIONS", "show", "data", "as_json",
            "check_request", "check_request_line",
            "check_places_left", "check_unfinished", "check_unfinished_line",
            "ci_read", "build_verdict", "command_steps", "finish_actions_of", "kept_of",
-           "kept_line"]
+           "kept_line", "job_line", "level_lines", "level_shown", "merge_queue_line"]

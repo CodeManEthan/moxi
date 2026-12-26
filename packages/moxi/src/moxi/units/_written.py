@@ -5,6 +5,20 @@ A row holds every file Moxi wrote for the unit, a systemd daemon's socket files 
 A missing file is an empty record. A file that can't be read, isn't this shape, or carries
 a newer version raises `WriteRecordError` to every reader and writer, so nothing writes
 over a record it could not read.
+
+A row may carry three more keys, for the core alone:
+
+    printed      the task's XML as Task Scheduler printed it right after Moxi registered
+                 it (Windows), a string; kept while the row's text stays the same
+    load_again   the mark that launchd may still run what it loaded before a put-back
+                 wrote the plist: {"id", "at", "boot", "asid"}, `boot` the machine's
+                 boot session and `asid` the login's audit session as read when it was
+                 set, each None when it could not be read
+    load_tried   how the last detached restart went: {"id", "mark", "at", "ok",
+                 "answer", "boot", "asid"}, `mark` the id of the mark it read at its start
+
+Every write of a row keeps `load_again` and `load_tried`; only a `bootstrap` that loaded
+the plist takes them off (`take_load_again`, `end_load_again`).
 """
 
 from __future__ import annotations
@@ -102,6 +116,10 @@ def record(change: UnitChange) -> None:
             entry["person"] = True
         if change.kind == "daemon" and isinstance(old, dict) and "sockets" in old:
             entry["sockets"] = old["sockets"]
+        if isinstance(old, dict):
+            _keep_core_keys(old, entry)
+            if "printed" in old and old.get("text") == entry["text"]:
+                entry["printed"] = old["printed"]
         data[key] = entry
 
     _change(write)
@@ -140,14 +158,99 @@ def mark_person(module: str, name: str, digest: str) -> None:
         key = f"{module}/{name}"
         entry = data.get(key)
         if not isinstance(entry, dict) or entry.get("digest") != digest:
-            sockets = entry.get("sockets") if isinstance(entry, dict) else None
+            old = entry if isinstance(entry, dict) else {}
             entry = {"digest": digest}
-            if sockets is not None:
-                entry["sockets"] = sockets
+            if old.get("sockets") is not None:
+                entry["sockets"] = old["sockets"]
+            _keep_core_keys(old, entry)
             data[key] = entry
         entry["person"] = True
 
     _change(mark)
+
+
+#: The keys of a row every write keeps (see the module docstring).
+_KEPT = ("load_again", "load_tried")
+
+
+def _keep_core_keys(old: dict, entry: dict) -> None:
+    for name in _KEPT:
+        if name in old:
+            entry[name] = old[name]
+
+
+def row(module: str, name: str) -> dict:
+    """The raw row of ``module/name``, an empty dict for none; `WriteRecordError` for a
+    record it can't read. Changes nothing."""
+    entry = _read().get(f"{module}/{name}")
+    return entry if isinstance(entry, dict) else {}
+
+
+def keep_printed(module: str, name: str, text: str | None) -> None:
+    """Keep ``text``, what Task Scheduler printed of the task right after it was
+    registered, in the unit's row; None drops what was kept. A unit with no row is left
+    without one."""
+    def keep(data: dict) -> None:
+        entry = data.get(f"{module}/{name}")
+        if not isinstance(entry, dict):
+            return
+        if text is None:
+            entry.pop("printed", None)
+        else:
+            entry["printed"] = text
+
+    if text is None and "printed" not in row(module, name):
+        return
+    _change(keep)
+
+
+def set_load_again(module: str, name: str, mark: dict) -> None:
+    """Put the mark ``mark`` (`{"id", "at", "boot", "asid"}`) on the unit's row, in place
+    of any earlier one. A unit with no row is left without one."""
+    def put(data: dict) -> None:
+        entry = data.get(f"{module}/{name}")
+        if isinstance(entry, dict):
+            entry["load_again"] = dict(mark)
+
+    _change(put)
+
+
+def take_load_again(module: str, name: str) -> bool:
+    """Take the mark and how its last restart went off the unit's row, after a
+    `bootstrap` that loaded the plist; True when there was a mark. Reads first and
+    writes only when there is one."""
+    if "load_again" not in row(module, name):
+        return False
+
+    def take(data: dict) -> None:
+        entry = data.get(f"{module}/{name}")
+        if isinstance(entry, dict):
+            entry.pop("load_again", None)
+            entry.pop("load_tried", None)
+
+    _change(take)
+    return True
+
+
+def end_load_again(where: Path, module: str, name: str, tried: dict) -> None:
+    """How a detached restart went, written to the record at ``where`` under the file's
+    own lock. When its `bootstrap` loaded the plist (``tried["ok"]``) and the row still
+    carries the mark the restart read at its start (``tried["mark"]``), the mark and
+    `load_tried` are taken off; otherwise ``tried`` becomes the row's `load_tried`, and a
+    mark a later put-back set stays."""
+    def end(data: dict) -> None:
+        entry = data.get(f"{module}/{name}")
+        if not isinstance(entry, dict):
+            return
+        mark = entry.get("load_again")
+        if tried.get("ok") is True and isinstance(mark, dict) and (
+                mark.get("id") == tried.get("mark")):
+            entry.pop("load_again", None)
+            entry.pop("load_tried", None)
+            return
+        entry["load_tried"] = dict(tried)
+
+    _change(end, where)
 
 
 def for_ref(impl, ref: str) -> Written | None:
@@ -262,43 +365,47 @@ def forget(module: str) -> None:
     _change(drop)
 
 
-def _read() -> dict[str, dict]:
+def _read(where: Path | None = None) -> dict[str, dict]:
+    where = path() if where is None else where
     try:
-        raw = path().read_bytes()
+        raw = where.read_bytes()
     except FileNotFoundError:
         return {}
     except OSError as exc:
-        raise WriteRecordError(path(), f"could not be read: {exc}") from exc
-    return _rows(raw)
+        raise WriteRecordError(where, f"could not be read: {exc}") from exc
+    return _rows(raw, where)
 
 
-def _rows(raw: bytes | None) -> dict[str, dict]:
+def _rows(raw: bytes | None, where: Path | None = None) -> dict[str, dict]:
     """The rows of the file's bytes; `WriteRecordError` unless it is this version's shape."""
     if raw is None:
         return {}
+    where = path() if where is None else where
     try:
         data = json.loads(raw)
     except ValueError as exc:
-        raise WriteRecordError(path(), f"is not JSON ({exc})") from exc
+        raise WriteRecordError(where, f"is not JSON ({exc})") from exc
     version = data.get("version") if isinstance(data, dict) else None
     if not isinstance(version, int) or isinstance(version, bool) or version < 1:
-        raise WriteRecordError(path(), "has no schema version Moxi reads")
+        raise WriteRecordError(where, "has no schema version Moxi reads")
     if version > VERSION:
-        raise WriteRecordError(path(), f"is at schema version {version}, newer than the "
-                                       f"{VERSION} this Moxi knows; upgrade moxi")
+        raise WriteRecordError(where, f"is at schema version {version}, newer than the "
+                                      f"{VERSION} this Moxi knows; upgrade moxi")
     rows = data.get("units")
     if not isinstance(rows, dict):
-        raise WriteRecordError(path(), "has no table of units")
+        raise WriteRecordError(where, "has no table of units")
     return rows
 
 
-def _change(fn: Callable[[dict], None]) -> None:
+def _change(fn: Callable[[dict], None], where: Path | None = None) -> None:
     from .. import files
 
+    where = path() if where is None else where
+
     def edit(old: bytes | None) -> bytes:
-        rows = _rows(old)
+        rows = _rows(old, where)
         fn(rows)
         data = {"units": rows, "version": VERSION}
         return (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
-    files.update(path(), edit)
+    files.update(where, edit)

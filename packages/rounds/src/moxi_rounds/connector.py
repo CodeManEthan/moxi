@@ -8,9 +8,8 @@ to the Rounds page's act engine, served by default. Offered through one entry po
 
 Only the host loads this module, and nothing else in rounds imports it. It uses nothing of
 the host but its provider interface, reached through `moxi.modules.load("connector",
-interface=2)` (`_interface`); no import statement in rounds names the host's package. When
-only interface 1 is offered, the provider gives no section and its status row says so.
-When neither loads, importing this module raises `ImportError` with the reason.
+interface=8)` (`_interface`); no import statement in rounds names the host's package. When
+the host doesn't offer it, importing this module raises `ImportError` with the reason.
 
 The section reads `moxi_rounds.api.operator_items()` and nothing else, so it runs no
 git. That read runs `moxi config <module> show --json` once for each module that has an
@@ -75,13 +74,10 @@ from . import telling
 from .errors import (BadArgument, BadName, NoFolder, NoRound, Refused, RoundsError,
                      UnfencedTest, UnknownProject)
 
-#: The host's module name, the interface the section needs, and the one it falls back to.
+#: The host's module name, and the interface the provider needs: the one whose `Provider`
+#: says what it does with a grant's identity.
 MODULE = "connector"
-INTERFACE = 2
-FALLBACK = 1
-#: The host's interface that reads what a provider does with a grant's identity: this
-#: provider acts as no identity, so its tools answer the same whatever the grant.
-IDENTITY_INTERFACE = 8
+INTERFACE = 8
 #: The interfaces of secrets and sessions the section reads them at.
 SECRETS_INTERFACE = 1
 SESSIONS_INTERFACE = 7
@@ -263,24 +259,15 @@ class Off(Exception):
         self.reason = reason
 
 
-def _no_identity() -> dict[str, str]:
-    """`identity="none"` while the host offers `IDENTITY_INTERFACE`; nothing for an older
-    host, whose `Provider` has no such field."""
-    return {"identity": "none"} if modules.load(MODULE, interface=IDENTITY_INTERFACE).ok else {}
-
-
-def _interface() -> tuple[Any, int]:
-    """The host's provider interface and its number: 2, else 1. Only the host loads this
-    module, so the host is installed whenever this runs; one that offers neither raises
+def _interface() -> Any:
+    """The host's provider interface. Only the host loads this module, so the host is
+    installed whenever this runs; one that doesn't offer `INTERFACE` raises
     `ImportError`."""
     found = modules.load(MODULE, interface=INTERFACE)
     if found.ok and found.api is not None:
-        return found.api, INTERFACE
-    older = modules.load(MODULE, interface=FALLBACK)
-    if older.ok and older.api is not None:
-        return older.api, FALLBACK
+        return found.api
     raise ImportError(f"rounds' connector provider needs the connector module, interface "
-                      f"{INTERFACE} or {FALLBACK}: {found.reason or found.state}")
+                      f"{INTERFACE}: {found.reason or found.state}")
 
 
 def _load(name: str, interface: int, why: str) -> Any:
@@ -1381,7 +1368,7 @@ class Questions:
     and `now` give `operator_items()`, `chat_redact`, `cut_local` and the time ages are
     read at (a test hands in its own)."""
 
-    def __init__(self, api: Any, interface: int = INTERFACE, *,
+    def __init__(self, api: Any, *,
                  items: Callable[[], Mapping[str, Any]] = _operator_items,
                  secrets: Callable[[], Callable[..., str]] = chat_redact,
                  sessions: Callable[[], Callable[..., str]] = cut_local,
@@ -1390,7 +1377,6 @@ class Questions:
                  notes: Callable[[], str | None] = notes_root,
                  rounds: Callable[[str], Path | None] = round_dir):
         self.api = api
-        self.interface = interface
         self.items = items
         self.secrets = secrets
         self.sessions = sessions
@@ -1447,12 +1433,7 @@ class Questions:
         return reading(lines=lines, counts=counts, unscanned=unscanned)
 
     def status(self) -> list[tuple[str, str, str]]:
-        """The `questions` row: `warn` when the connector offers no interface 2 or the
-        section is off, with why; else `ok`."""
-        if self.interface < INTERFACE:
-            return [("questions", "warn",
-                     f"the connector offers interface {self.interface} only, so rounds "
-                     "gives startup no section; it needs moxi-connector 0.1.1 or later")]
+        """The `questions` row: `warn` when the section is off, with why; else `ok`."""
         try:
             self.redaction()
         except Off as exc:
@@ -2211,20 +2192,15 @@ class Questions:
                  api.Tool(SHOW_TOOL, SHOW_DESCRIPTION, SHOW_INPUT, self.show_round,
                           output_schema=SHOW_OUTPUT, annotations=ANNOTATIONS,
                           title="Show a round"),)
-        if self.interface < INTERFACE:
-            return api.Provider(tools=tools, start=self.start, stop=self.stop,
-                                status=self.status, **_no_identity())
+        # It acts as no identity: its tools and section answer the same whatever the grant.
         return api.Provider(tools=tools, start=self.start, stop=self.stop, status=self.status,
-                            section=api.Section(KIND, TITLE, self.read), **_no_identity())
+                            section=api.Section(KIND, TITLE, self.read), identity="none")
 
 
-def build(api: Any = None, interface: int | None = None, **kw: Any):
-    """A provider over the interface `api` (the host's, by default), at `interface`:
-    `(Questions, Provider)`."""
-    if api is None:
-        api, found = _interface()
-        interface = found if interface is None else interface
-    questions = Questions(api, INTERFACE if interface is None else interface, **kw)
+def build(api: Any = None, **kw: Any):
+    """A provider over the interface `api` (the host's, by default): `(Questions,
+    Provider)`."""
+    questions = Questions(_interface() if api is None else api, **kw)
     return questions, questions.provider()
 
 
@@ -2242,7 +2218,6 @@ __all__ = [
     "ANSWER_TOOL",
     "CUT",
     "DESCRIPTION",
-    "FALLBACK",
     "INTERFACE",
     "KIND",
     "LINE_MAX_CHARS",

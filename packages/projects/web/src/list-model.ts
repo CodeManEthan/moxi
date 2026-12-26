@@ -1,13 +1,16 @@
 // The Projects page's list, worked out with no DOM so the Node tests can read it: what
-// each project's row draws in each of `<moxi-ui-row>`'s attributes, from projects' own
-// list and the facts components' reports. Every string here goes into the page as text.
+// each project's row draws in the boxed table, its status mark, its problem note, its
+// header counts and its notices, from projects' own list and the facts components'
+// reports. Every string here goes into the page as text.
 
 import type { Times } from "/m/ui/client.js";
 
+import type { ListState } from "./address.ts";
+import { NOT_ANSWERING } from "./address.ts";
 import { claimedBelow, inOrder, partText } from "./claims.ts";
 import type { Report } from "./facts.ts";
 import type { Listed } from "./feed.ts";
-import { homeForm, kindWord, lastActive } from "./words.ts";
+import { homeForm, kindName, kindWord, lastActive } from "./words.ts";
 
 /** Line two's heavy words for a root that is not a directory. */
 export const MISSING = "Its folder doesn't exist";
@@ -19,6 +22,26 @@ export const MISSING_RANK = 30;
 export const NOT_USED = "not used yet";
 /** The phrases of a line are joined by this. */
 export const JOIN = " · ";
+
+/** Which plain `<moxi-ui-mark>` state a project row draws before its name. */
+export type MarkState = "idle" | "off" | "yours" | "failed";
+
+/** One column of the Projects table. */
+export interface Column {
+  key: "project" | "folder" | "kind" | "status" | "active" | "act";
+  label: string;
+  numeric?: boolean;
+}
+
+/** The Projects table's columns, in order. */
+export const COLUMNS: readonly Column[] = [
+  { key: "project", label: "Project" },
+  { key: "folder", label: "Folder" },
+  { key: "kind", label: "Kind" },
+  { key: "status", label: "Status" },
+  { key: "active", label: "Last active", numeric: true },
+  { key: "act", label: "" },
+];
 
 /** What the list is drawn from, beside the projects. */
 export interface ListFacts {
@@ -34,17 +57,33 @@ export interface ListFacts {
   times: Times;
 }
 
-/** One project's row: its attributes, its act and what orders it. */
+/** One project's row: its table cells, status mark, problem note, act and what orders it. */
 export interface ProjectRow {
   key: string;
   /** `name`: the key. */
   name: string;
+  /** `root`: the folder in `~` form. */
+  root: string;
+  /** `kind`: the kind's name for the Kind column (`code project`, `agent's home`, ...). */
+  kind: string;
   /** `where`: the `~` root, then ` · <kind word>` for a kind other than a code project. */
   where: string;
   /** `fact`: `last active <when>`, `not used yet`, or null. */
   fact: string | null;
   /** In `acts-one`: `Open`, or `Close` while the row is open. */
   act: "Open" | "Close";
+  /** The plain status mark before the project name. */
+  mark: MarkState;
+  /** Whether the row carries a problem or needs attention (heavy leading words). */
+  need: boolean;
+  /** The problem line drawn under the row (`<moxi-ui-row note>`), or null. */
+  note: string | null;
+  /** Heavy status words drawn in the Status cell when not already in `note`. */
+  statusLead: string | null;
+  /** Ranked non-heavy parts and warnings (plus extra heavy parts when missing) for Status. */
+  statusRest: string | null;
+  /** Dim trailing facts (running count, cost, ...) for Status. */
+  statusTail: string | null;
   /** `lead`, with `lead-heavy`: line two's heavy parts. */
   lead: string | null;
   /** `lead-more`, dim: the missing folder's fix. */
@@ -53,7 +92,7 @@ export interface ProjectRow {
   rest: string | null;
   /** `tail`, dim: the other parts. */
   tail: string | null;
-  /** `Change folder` in the `acts` slot, beside the missing folder's words. */
+  /** `Change folder` in the closed row's Act cell, beside a missing folder. */
   changeFolder: boolean;
   /** The root is not a directory now. */
   missing: boolean;
@@ -61,6 +100,28 @@ export interface ProjectRow {
   rank: number | null;
   /** The newest activity any report gave the key, epoch seconds; null for none. */
   at: number | null;
+}
+
+/** What the page header's summary line shows. */
+export interface HeaderSummary {
+  /** Number shown in the count phrase (`<countN> project(s)`). */
+  countN: number;
+  countWord: "project" | "projects";
+  /** Full count string (`<n> project(s)`), matching `view.count`. */
+  count: string;
+  /** Number of projects whose folder is missing. */
+  missing: number;
+  /** Number of other projects that need attention (ranked parts). */
+  attention: number;
+  /** Number of projects folded under `Earlier`. */
+  earlier: number;
+}
+
+/** One failure notice for the page's non-up states. */
+export interface NoticeView {
+  state: "down" | "refused" | "gone";
+  summary: string;
+  cause: string | null;
 }
 
 /** The newest `at` any report gives `key`, or null. */
@@ -144,21 +205,71 @@ export function projectRow(project: Listed, facts: ListFacts): ProjectRow {
   const ranks = parts.flatMap((part) => (part.rank === null ? [] : [part.rank]));
   if (missing) ranks.push(MISSING_RANK);
 
+  const heavyRanked = heavy.some((part) => part.rank !== null);
+  const rank = ranks.length === 0 ? null : Math.min(...ranks);
+  const leadText = missing ? MISSING : joined(lead.map((part) => part.text));
+  const leadMore = missing ? MISSING_FIX : null;
+  const restText = joined([...(missing ? lead : []), ...rest].map((part) => part.text));
+  const tailText = joined(tail.map((part) => part.text));
+  const mark: MarkState = missing || heavyRanked ? "failed"
+    : rank !== null ? "yours"
+    : fact === NOT_USED ? "off"
+    : "idle";
+  const need = missing || rank !== null;
+  const note = missing ? `${MISSING}${JOIN}${MISSING_FIX}`
+    : heavyRanked && leadText !== null ? leadText
+    : null;
+  const statusLead = missing || note !== null ? null : leadText;
+
   return {
     key: project.key,
     name: project.key,
+    root,
+    kind: kindName(project.kind),
     where: kind === null ? root : `${root}${JOIN}${kind}`,
     fact,
     act: open === project.key ? "Close" : "Open",
-    lead: missing ? MISSING : joined(lead.map((part) => part.text)),
-    leadMore: missing ? MISSING_FIX : null,
-    rest: joined([...(missing ? lead : []), ...rest].map((part) => part.text)),
-    tail: joined(tail.map((part) => part.text)),
+    mark,
+    need,
+    note,
+    statusLead,
+    statusRest: restText,
+    statusTail: tailText,
+    lead: leadText,
+    leadMore,
+    rest: restText,
+    tail: tailText,
     changeFolder: missing,
     missing,
-    rank: ranks.length === 0 ? null : Math.min(...ranks),
+    rank,
     at,
   };
+}
+
+/** The header's summary counts from the full project list and current view. */
+export function headerOf(projects: readonly Listed[], view: ListView, facts: ListFacts): HeaderSummary {
+  const all = projects.map((project) => projectRow(project, facts));
+  const missing = all.filter((row) => row.missing).length;
+  const attention = all.filter((row) => !row.missing && row.rank !== null).length;
+  const countN = view.shownOf !== null ? view.rows.length + view.earlier.length : projects.length;
+  return {
+    countN,
+    countWord: countN === 1 ? "project" : "projects",
+    count: view.count,
+    missing,
+    attention,
+    earlier: view.earlier.length,
+  };
+}
+
+/** The failure notice for a non-up list state, or null when no notice is drawn. */
+export function noticeOf(state: ListState): NoticeView | null {
+  if (state.state === "down") return { state: "down", summary: state.line ?? NOT_ANSWERING, cause: null };
+  if (state.state === "refused") {
+    return { state: "refused", summary: state.line ?? "Projects' store couldn't be read.", cause: null };
+  }
+  if (state.state === "gone") return { state: "gone", summary: "Projects is no longer installed.", cause: null };
+  return null;
 }
 
 /**

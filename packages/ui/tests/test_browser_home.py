@@ -20,7 +20,9 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from moxi import modules
+from moxi_dev.testing import wait_for
 from moxi_ui.checks import CHECKS_FILE
+from moxi_ui.testing import WAIT_S
 from moxi_ui.testing.browser import tab
 from playwright.sync_api import expect
 
@@ -30,8 +32,8 @@ from fixture_kit import CHECK_FIX as FIX
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(90, method="thread")]
 
-# The doctor runs `moxi doctor --json` in a child; give it longer than a click.
-DOCTOR_MS = 30_000
+# The doctor runs `moxi doctor --json` in a child; a slow machine takes over 30 s for it.
+DOCTOR_MS = 60_000
 
 SENTENCE = "Nothing needs you."
 # A clock time as Health words it, by the clock on the shell's root (`ui_times`).
@@ -598,9 +600,10 @@ def test_copy_puts_a_checks_fix_on_the_clipboard(kept_shell, ui_contexts, ui_tim
     assert page.evaluate("navigator.clipboard.readText()") == FAIL["fix"]
 
 
+@pytest.mark.timeout(210, method="thread")    # two runs of the doctor
 def test_a_failing_check_of_a_real_run_shows_on_health_and_check_again_runs_the_doctor(
         ui_shells, ui_contexts, fixture_site):
-    shell = ui_shells(site=[fixture_site], checks=True)
+    shell = ui_shells(site=[fixture_site], checks=True, leave_out=["launcher"])
     fixture_kit.fail_check(shell)
     page = ui_contexts(shell).pages[0]
     home = _home(page)
@@ -675,10 +678,12 @@ _SHOW = """(hidden) => {
 }"""
 
 
+@pytest.mark.timeout(150, method="thread")    # one run of the doctor
 def test_health_asks_again_when_the_document_is_shown_and_an_old_run_starts_a_new_one(
         ui_shells, ui_contexts, ui_times, fixture_site):
     old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600))
-    shell = ui_shells(kept={"at": old, "rows": [PASS]}, site=[fixture_site], checks=True)
+    shell = ui_shells(kept={"at": old, "rows": [PASS]}, site=[fixture_site], checks=True,
+                      leave_out=["launcher"])
     fixture_kit.fail_check(shell)
     ui_times.apply(shell)
     context = ui_contexts(shell, sign_in=False, **ui_times.context_args)
@@ -853,6 +858,35 @@ def test_a_tools_component_turns_on_the_desk_with_the_sections_in_order_and_no_r
     _say(page, "row-one", {"parts": [{"text": "quiet"}]})
     expect(home.get_by_text("quiet")).to_have_count(0)
     assert home.locator("moxi-ui-home-count").bounding_box()["width"] == 1120
+
+
+def test_the_desks_column_narrows_beside_a_side_panel_and_keeps_clear_of_the_windows_edge(desk_shell, ui_contexts):
+    page = _desk(desk_shell, ui_contexts)
+    side = _home(page).locator("moxi-fixture-main").get_by_test_id("side")
+
+    def column() -> tuple[float, float]:
+        box = _home(page).bounding_box()
+        return box["x"], box["x"] + box["width"]
+
+    for width in (1024, 1280, 1400, 1520, 1920):
+        page.set_viewport_size({"width": width, "height": 900})
+        room = min(1120, width - 64)
+        centred = ((width - room) / 2, (width + room) / 2)
+        assert column() == centred
+        page.evaluate(_SIDE, {"width": 400})
+        expect(side).to_be_visible()
+        beside = min(1120, width - 400 - 64)
+        assert column() == ((width - 400 - beside) / 2, (width - 400 + beside) / 2)
+        assert column()[0] >= 32 and column()[1] <= side.bounding_box()["x"] - 32
+        page.evaluate(_SIDE, {"width": 0})
+        assert column() == centred
+    # Under 600 px beside the panel the column stays and the panel lies over the page, and
+    # it moves again as the window grows with the panel still shown.
+    page.set_viewport_size({"width": 999, "height": 900})
+    page.evaluate(_SIDE, {"width": 400})
+    assert column() == (32, 967)
+    page.set_viewport_size({"width": 1000, "height": 900})
+    wait_for(lambda: column() == (32, 568), WAIT_S, what=lambda: f"the column beside the panel, not {column()}")
 
 
 def test_the_number_is_the_list_and_also_stands_at_its_end(desk_shell, ui_contexts):

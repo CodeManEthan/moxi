@@ -90,11 +90,16 @@ OPENCODE_REPLY = "Renamed it in four files."
 LEFT_OUT = re.compile(r"\b(running|working|busy|warm|cold|waiting|slot|held|turn \d|prompts|effort|Answer|"
                       r"Project|Comms|Cache|Cost|by hand)\b|\$")
 
+#: The list's column labels, drawn whatever the records carry.
+TABLE_WORDS = frozenset({"Session", "Folder", "State", "Last message", "Cache", "Harness", "Open"})
+#: A stored session's state words, which say it is not running.
+STORED_STATE = re.compile(r"^not running in Moxi(?: · \d+ subagents?)?$")
+
 START_LINE = "This is the start of the session."
 
 #: What the list's link to turns' page adds to a step: before the count, or alone where
 #: no filter line is drawn.
-TURNS_LINK = (["[a]", "Live sessions", "·"], ["[a]", "Live sessions"])
+TURNS_LINK = (["[a]", "Live sessions", "<moxi-ui-icon>"],)
 
 #: What a page shows, top to bottom: each run of text, each control, each element with a
 #: name of its own, and each row with the facts the list gave it. A slot shows what is
@@ -298,7 +303,8 @@ def on_both(installs, ui_contexts):
     on the full one, each in a context of its own. A walk returns what the page showed at
     each of its steps; the two must be the same but for the full install's link to turns'
     page and the session page's `Questions 0`, and hold no element that is not sessions'
-    own or the kit's row, switch, segment and frame. Returns what was shown."""
+    own or the kit's empty state, frame, icon, mark, row, segment and switch. Returns what
+    was shown."""
     def run(walk, **context_args) -> list:
         seen = {}
         for name, shell in installs.items():
@@ -321,8 +327,10 @@ def on_both(installs, ui_contexts):
         for step in seen["full"]:
             placed = {line for line in step if line.startswith("<")}
             assert placed <= {"<moxi-sessions-page>", "<moxi-sessions-list>", "<moxi-sessions-thread>",
-                              "<moxi-ui-row>", "<moxi-ui-switch>", "<moxi-ui-segment>", "<moxi-ui-frame>"}, placed
-            said = [line for line in step if not line.startswith("row ") and LEFT_OUT.search(line)]
+                              "<moxi-ui-empty>", "<moxi-ui-frame>", "<moxi-ui-icon>", "<moxi-ui-mark>",
+                              "<moxi-ui-row>", "<moxi-ui-segment>", "<moxi-ui-switch>"}, placed
+            said = [line for line in step if not line.startswith("row ") and line not in TABLE_WORDS
+                    and not STORED_STATE.match(line) and LEFT_OUT.search(line)]
             assert said == []
         return seen["full"]
 
@@ -393,17 +401,20 @@ def test_the_last_hours_work_is_under_active_recently_with_no_running_group_or_l
         named = row(view, "claude", sid(TOOLTIPS))
         expect(named.locator(".name")).to_have_text("fix-tooltips")
         expect(named.locator(".where")).to_have_text("proj-a")
-        expect(named.locator(".l2")).to_have_text(re.compile(
-            rf"^\s*2 subagents\s*·\s*(?:yesterday )?{clock}\s*You:\s*" + re.escape(TOOLTIPS_PROMPT) + r"\s*$"))
+        expect(named.locator(".c-state")).to_have_text(re.compile(r"^\s*not running in Moxi · 2 subagents\s*$"))
+        expect(named.locator(".c-time")).to_have_text(re.compile(rf"^(?:yesterday )?{clock}$"))
+        expect(named).to_have_attribute("said-by", "you")
+        expect(named).to_have_attribute("rest", TOOLTIPS_PROMPT)
         # An unnamed one is told by its folder and when it started.
         unnamed = row(view, "claude", sid(PARSER))
         expect(unnamed.locator(".name")).to_have_text(
             re.compile(rf"^proj-b · started {day_word(moment - 2100)} {clock}$"))
-        expect(unnamed.locator(".l2")).to_have_text(re.compile(r"You:\s*" + re.escape(PARSER_PROMPT)))
+        expect(unnamed).to_have_attribute("rest", PARSER_PROMPT)
         # One nobody typed in is its name alone: no reply stands in for a typed message.
         quiet = row(view, "claude", sid(SCRATCH))
         expect(quiet.locator(".name")).to_have_text(re.compile(r"^scratch · started "))
-        expect(quiet.locator(".l2")).to_be_hidden()
+        expect(quiet).not_to_have_attribute("said-by", re.compile(""))
+        expect(quiet.locator(".c-time")).to_be_empty()
         expect(view.get_by_text(SCRATCH_REPLY)).to_have_count(0)
 
         # What a program started in the last hour is not this group's: it is counted
@@ -417,7 +428,9 @@ def test_the_last_hours_work_is_under_active_recently_with_no_running_group_or_l
         named_groups = view.locator("section").evaluate_all("all => all.map((one) => one.dataset.group)")
         assert all(re.fullmatch(r"recent|earlier|\d{4}-\d\d-\d\d", key) for key in named_groups), named_groups
         expect(view.locator("moxi-ui-row[fact]")).to_have_count(0)
-        expect(recent.locator("moxi-ui-row [slot='acts']")).to_have_text(["Open", "Open"])
+        expect(recent.locator("moxi-ui-row .c-state moxi-ui-mark")).to_have_count(3)
+        for mark in recent.locator("moxi-ui-row .c-state moxi-ui-mark").all():
+            expect(mark).to_have_attribute("state", "off")
         ui_times.check(view)
         return [shown(page)]
 
@@ -501,8 +514,8 @@ def test_last_weeks_session_is_found_by_day_filter_and_id_but_not_by_a_project(o
         expect(day.locator("moxi-ui-row")).to_have_count(10)
         expect(target.locator(".name")).to_have_text("release-notes")
         expect(target.locator(".where")).to_have_text("proj-b")
-        expect(target.locator(".l2")).to_have_text(
-            re.compile(r"^\s*1 subagent\s*·.*You:\s*" + re.escape(RELEASE_PROMPT) + r"\s*$"))
+        expect(target.locator(".c-state")).to_have_text(re.compile(r"^\s*not running in Moxi · 1 subagent\s*$"))
+        expect(target).to_have_attribute("rest", RELEASE_PROMPT)
         steps.append(shown(page))
 
         # What programs started yesterday is one line under the day, opened and shut.
@@ -550,7 +563,9 @@ def test_last_weeks_session_is_found_by_day_filter_and_id_but_not_by_a_project(o
         # There are three filters; without projects the first is by folder.
         expect(view.locator("[data-filter]")).to_have_count(3)
         expect(view.locator('[data-part="filters"]')).to_have_text(
-            re.compile(rf"^\s*Folder\s*all.*Harness\s*all.*When\s*any time.*{ALL} sessions\s*·\s*Upload\s*$", re.S))
+            re.compile(r"^\s*Folder\s*all.*Harness\s*all.*When\s*any time▾?\s*$", re.S))
+        expect(view.locator('[data-part="summary"]')).to_have_text(f"{ALL} sessions")
+        expect(view.locator('[data-part="acts"]').get_by_role("button", name="Upload")).to_be_visible()
 
         # By the find field: a folder's name, then an id; a session a program started
         # weeks ago is found by its id too.

@@ -18,6 +18,10 @@ from . import headless as headless_mod
 from .word import BOUND, await_word, exit_of
 
 
+#: What a plan says of a launch that goes without comms' start text.
+START_TEXT_OFF_LINE = "  start text comms' own is off for this launch"
+
+
 def sessions_dir(env=None) -> Path:
     """The runtime parent of the directories made for wrapped sessions."""
     return runtime_root(env) / "comms-sessions"
@@ -41,6 +45,10 @@ class HostedLaunch:
     resume: str | None = None
     exit_rule: headless_mod.ExitRule | None = None
     brief: str | None = None
+    #: Whether the launch goes without comms' start text (`context.leaves_start_text_out`).
+    start_text_off: bool = False
+    #: The caller's own instructions file, for a wrapper that takes one; None for none.
+    caller_instructions_path: str | None = None
 
     KIND: ClassVar[str] = "hosted"
     INSTRUCTIONS_NAME: ClassVar[str] = "instructions.md"
@@ -64,6 +72,25 @@ class HostedLaunch:
         return self.dir / self.INSTRUCTIONS_NAME
 
     @property
+    def writes_layer_one(self) -> bool:
+        """Whether the wrapper writes layer one to the host's instructions file."""
+        return not self.start_text_off
+
+    @property
+    def host_instructions(self) -> str | None:
+        """The instructions file the host is given: the wrapper's own, which holds layer
+        one, else the caller's file as it is, else None."""
+        if self.writes_layer_one:
+            return str(self.instructions)
+        return self.caller_instructions_path
+
+    @property
+    def instructions_args(self) -> list[str]:
+        """The host's words for `host_instructions`; none when there is no file."""
+        path = self.host_instructions
+        return [] if path is None else ["--instructions-file", path]
+
+    @property
     def brief_path(self) -> Path:
         return self.dir / self.BRIEF_NAME
 
@@ -72,8 +99,7 @@ class HostedLaunch:
         return log_dir() / f"{self.KIND}-{self.key}.log"
 
     def host_argv(self, host) -> list[str]:
-        return [str(host), "--cwd", self.cwd, *self.flags,
-                "--instructions-file", str(self.instructions)]
+        return [str(host), "--cwd", self.cwd, *self.flags, *self.instructions_args]
 
     def write(self) -> Path:
         """Make the session's private runtime directory and return it."""
@@ -209,5 +235,5 @@ def adapter_stdio(env: dict, log_path, *, stdin_lifeline: bool = False) -> None:
                         format="%(asctime)s %(name)s %(levelname)s %(message)s")
 
 
-__all__ = ["HostedLaunch", "_open_log", "adapter_stdio", "headless_plan", "launch",
-           "sessions_dir"]
+__all__ = ["HostedLaunch", "START_TEXT_OFF_LINE", "_open_log", "adapter_stdio",
+           "headless_plan", "launch", "sessions_dir"]

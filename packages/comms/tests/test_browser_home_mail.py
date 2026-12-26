@@ -70,6 +70,13 @@ def _clear_claims() -> None:
         path.unlink()
 
 
+@pytest.fixture(scope="module")
+def ui_shell_options():
+    """The shell without launcher, whose tool boxes would turn Home's desk on: these tests
+    look at Home's rows."""
+    return {"leave_out": ["launcher"]}
+
+
 @pytest.fixture(autouse=True)
 def shell(ui_shell, monkeypatch):
     """The module's shell, the rig's daemon the one its comms page server asks."""
@@ -154,7 +161,7 @@ def test_a_click_on_the_comms_row_opens_comms_page(shell, rig, ui_contexts, ui_t
     _line(page, COMMS).click()
     expect(page).to_have_url(f"{shell.url}/m/comms/")
     expect(page.locator("#moxi-panel > moxi-comms-page [data-part=foot]")).to_be_visible()
-    expect(page.locator("#moxi-panel > moxi-comms-page h1")).to_have_count(0)
+    expect(page.locator("#moxi-panel > moxi-comms-page h1")).to_have_text("Comms")
     ui_times.check(target=page.locator("#moxi-panel > moxi-comms-page"))
 
 

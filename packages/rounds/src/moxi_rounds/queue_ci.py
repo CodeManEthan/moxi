@@ -97,6 +97,7 @@ from functools import partial
 from pathlib import Path
 
 from moxi import config, files, proc
+from moxi import git as core_git
 
 from . import check_line, check_temp, checking, ci, gitreads, rebuilding, retesting
 from . import failures as failing
@@ -389,6 +390,8 @@ gh_repo = ci.gh_repo
 
 
 def _said(argv: Sequence[str], *, cwd, timeout_s: float | None) -> Said:
+    if argv[0] == "git":
+        return _git_said(argv, cwd=cwd, timeout_s=timeout_s)
     try:
         done = proc.run(list(argv), timeout_s=timeout_s, env=gitreads.git_env(), cwd=cwd,
                         stdin_data="")
@@ -400,6 +403,16 @@ def _said(argv: Sequence[str], *, cwd, timeout_s: float | None) -> Said:
     said = "\n".join(part.strip() for part in (done.stdout or "", done.stderr or "")
                      if part.strip())
     return Said(done.returncode, said)
+
+
+def _git_said(argv: Sequence[str], *, cwd, timeout_s: float) -> Said:
+    answer = gitreads.entered(cwd, gitreads.remote(cwd, *argv[1:], timeout_s=timeout_s))
+    if answer.state == core_git.TIMED_OUT:
+        return Said(1, f"{shlex.join(argv)} gave no answer in {timeout_s:g} seconds",
+                    ran_out=True)
+    if answer.state == core_git.NOT_RUN:
+        return Said(1, f"{shlex.join(argv)} could not run: {answer.error}")
+    return Said(answer.code, gitreads.printed(answer))
 
 
 def _log_failed(argv: Sequence[str], log: Said) -> ci.ReadFailed:
