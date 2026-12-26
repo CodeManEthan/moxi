@@ -75,8 +75,9 @@ test("the hook: From with its command in ~ form, the trust note, OpenCode takes 
   assert.equal(opened.from, "From loadout.toml · runs python3 ~/my-loadout/hooks/guard_rm.py before each Bash call");
   assert.deepEqual(line(opened, "codex").notes,
                    ["Codex runs a new hook only once you trust it in Codex, and loadout can't tell whether you have."]);
-  assert.deepEqual(brief(line(opened, "opencode")), ["OpenCode", null, null, null]);
-  assert.deepEqual(line(opened, "opencode").notes, ["OpenCode takes no hooks"]);
+  assert.deepEqual(brief(line(opened, "opencode")), ["OpenCode", "off", null,
+                                                              "OpenCode takes no hooks; it extends by plugins"]);
+  assert.deepEqual(line(opened, "opencode").notes, []);
   assert.equal(line(opened, "opencode").toggle, null);
   const hook = (event, matcher) => fromLine(item({ kind: "hook", what: { event, matcher, command: "x", url: null,
                                                                          allow: null, ask: null, deny: null } }), HOME);

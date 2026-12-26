@@ -345,14 +345,10 @@ def test_item_notes_name_each_entry_the_sentences_name(lo):
     assert notes == {
         ("hook", "guard-rm", "codex", "trust"),
         ("hook", "guard-rm", "codex", "unconfirmed"),
-        ("hook", "guard-rm", "opencode", "no-hooks"),
-        ("hook", "guard-rm", "pi", "writes-nothing"),
         ("permissions", "git-reads", "codex", "unconfirmed"),
         ("permissions", "ls-reads", "codex", "unconfirmed"),
         ("permissions", "git-reads", "opencode", "unconfirmed"),
         ("permissions", "ls-reads", "opencode", "unconfirmed"),
-        ("permissions", "git-reads", "pi", "writes-nothing"),
-        ("permissions", "ls-reads", "pi", "writes-nothing"),
         ("mcp", "docs", "opencode", "unconfirmed"),
     }
     # The sentences stay for the terminal.

@@ -154,7 +154,11 @@ def test_hooks_and_permissions_go_to_each_harness_one_write_per_file(lo, monkeyp
     writes.clear()
     again = install.install()
     assert again.code == 0 and writes == []
-    assert set(install.status().rows and [r.state for r in install.status().rows]) == {"ok"}
+    after = states(install.status())
+    # Pi takes neither kind.
+    assert {key for key, state in after.items() if state != "ok"} == {
+        ("hook", "guard-rm", "pi"), ("permissions", "git-reads", "pi")}
+    assert set(after.values()) == {"ok", "off"}
 
 
 def test_a_raised_timeout_is_modified_and_replace_rewrites_it(lo):
@@ -374,7 +378,9 @@ def test_opencode_permissions_and_mcp_go_in_opencode_json(lo):
     assert data["permission"] == {"bash": {"git status *": "allow", "rm -rf *": "deny"},
                                   "edit": "ask"}
     assert data["mcp"]["docs"] == {"type": "remote", "url": "https://example.invalid/mcp"}
-    assert any("not for opencode" in n for n in out.notes)
+    hook = next(r for r in out.rows if (r.kind, r.harness) == ("hook", "opencode"))
+    assert (hook.state, hook.reason) == ("off", "OpenCode takes no hooks; it extends by plugins")
+    assert not any("guard-rm" in n and "opencode" in n for n in out.notes)
     data["permission"]["edit"] = "allow"
     harness.settings_file("opencode").write_text(json.dumps(data))
     assert states(install.status())[("permissions", "git-reads", "opencode")] == "modified"
@@ -502,7 +508,7 @@ def test_a_file_shaped_otherwise_is_refused_for_its_harness_alone(lo, shape):
     said = [line for line in out.lines if str(path) in line]
     assert len(said) == 1 and "loadout leaves it" in said[0]
     assert {r.state for r in out.rows if r.harness == harness_name
-            and r.kind in ("hook", "permissions")} == {"blocked"}
+            and r.kind in ("hook", "permissions") and r.state != "off"} == {"blocked"}
     # Every other harness's entries are written and recorded, and the skill is placed.
     recorded = {(r["harness"], r["kind"]) for r in ledger.read()["entries"]}
     other = "codex" if harness_name == "claude" else "claude"

@@ -10,6 +10,10 @@
 - Fixed: a table such as `edit` in `opencode.json` whose entries had been put in another
   order still read `ok`, although OpenCode obeys the last one that matches. It now reads
   `stale`, and the next install puts it right.
+- An item of a kind a harness has no place for now has a row of its own there, `off` with the
+  reason: a hook for OpenCode, and a hook or permission rule for Pi. Before, only a note at
+  the end said so. The page shows the reason too, and no longer says you switched off an item
+  that the harness doesn't take, nor offers to turn it on.
 - Which harnesses loadout writes for, and what each one takes, is now one table in its code,
   and the folders come from the core's harness table. Every file, state and note stays as it
   was.

@@ -452,7 +452,7 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
         want.state, want.reason = "off", "disabled"
         return want
     if kind == "agent" and harness in takes.ROWS and takes.ROWS[harness].agent.form is None:
-        want.state, want.reason = "off", takes.ROWS[harness].agent.note
+        want.state, want.reason = "off", takes.ROWS[harness].agent.off
         return want
     refusal = plan.refused.get(section.name) if section.where == "key" else None
     if refusal is not None:

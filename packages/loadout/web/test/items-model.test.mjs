@@ -47,8 +47,8 @@ test("cells: placed, dim off, blank where not listed, the state word heavy", () 
   const release = rowOf(view, "release-checklist").cells;
   assert.deepEqual([release[1].word, release[1].tone], ["not placed", "heavy"]);
   assert.equal(release[0].tone, "plain");
-  // A hook has no OpenCode row: blank.
-  assert.deepEqual(words(rowOf(view, "guard-rm").cells), ["placed", "placed", null]);
+  // OpenCode takes no hooks, which its row says.
+  assert.deepEqual(words(rowOf(view, "guard-rm").cells), ["placed", "placed", "off"]);
 });
 
 test("an item off for every harness reads off where it has no row", () => {
@@ -124,7 +124,7 @@ test("past twelve items a section folds by kind, cells counted", () => {
   assert.deepEqual(skills.map((c) => [c.text, c.tone]), [["10 placed", "plain"], ["8 of 9", "heavy"],
                                                          ["3 placed", "plain"]]);
   assert.deepEqual(mine.kinds[4].cells.map((c) => c.text), ["2 placed", "1 · 1 off", "2 placed"]);
-  assert.deepEqual(mine.kinds[2].cells.map((c) => c.text), ["1 placed", "1 placed", null]);
+  assert.deepEqual(mine.kinds[2].cells.map((c) => c.text), ["1 placed", "1 placed", "1 off"]);
   assert.equal(mine.kinds[0].rows.length, 10);
   // Twelve items don't fold.
   assert.equal(itemsView(fullView()).groups[0].kinds, null);

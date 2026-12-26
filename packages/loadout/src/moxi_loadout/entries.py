@@ -216,9 +216,9 @@ class Run:
 
 #: The codes of an item's notes: Codex runs a new hook only once trusted (`trust`),
 #: no run has confirmed the harness reads the entry as loadout writes it
-#: (`unconfirmed`), OpenCode takes no hooks (`no-hooks`), and loadout writes nothing
-#: for that harness (`writes-nothing`).
-NOTE_CODES = ("trust", "unconfirmed", "no-hooks", "writes-nothing")
+#: (`unconfirmed`), and loadout writes nothing for that harness, one of the user's own
+#: (`writes-nothing`).
+NOTE_CODES = ("trust", "unconfirmed", "writes-nothing")
 
 
 # -- what the manifest wants ---------------------------------------------------------------
@@ -248,6 +248,10 @@ def wanted(manifest, loadout_dir, rows: dict, run: Run, records=()) -> tuple[lis
                 if h not in hz.HARNESSES:
                     run.notes.append(f"{kind} {name}: loadout writes nothing for {h}")
                     run.note_item(item, h, "writes-nothing")
+                    continue
+                how = takes.ROWS[h].kind(kind)
+                if how.form is None:
+                    run.rows.append(Row(USER, kind, name, h, "off", how.off))
                     continue
                 try:
                     out += _build(kind, name, table, h, loadout_dir, run)
@@ -285,11 +289,11 @@ class _Reject(Exception):
 
 
 def _build(kind, name, table, h, loadout_dir, run) -> list[Entry]:
-    """The entries of one item for harness `h`, by the writer its row names; none, and the
-    row's note, for a kind it doesn't take."""
+    """The entries of one item for harness `h`, by the writer its row names, and the row's
+    note."""
     item = f"{kind}:{name}"
     how = takes.ROWS[h].kind(kind)
-    out = [] if how.form is None else WRITERS[how.form](item, name, table, h, loadout_dir, run)
+    out = WRITERS[how.form](item, name, table, h, loadout_dir, run)
     if how.note:
         run.notes.append(how.note.format(name=name))
         run.note_item(item, h, how.code)

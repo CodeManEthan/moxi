@@ -164,7 +164,6 @@ export function noteLine(code: string, harness: string): string | null {
   if (code === "unconfirmed") {
     return `Experimental: no run has confirmed yet that ${word} reads the file as loadout writes it.`;
   }
-  if (code === "no-hooks") return "OpenCode takes no hooks";
   return null;
 }
 
@@ -191,8 +190,11 @@ export function openedItem(view: View, scope: string, kind: string, name: string
     if (cell.word === null && own.length === 0) continue;
     const row = cell.row;
     const off = cell.word === "off";
+    // Off by the user's own switch, which the page can turn on again; else by what the
+    // harness takes, which its row's reason says.
+    const switched = off && (allOff || item.disabled.includes(cell.harness));
     let words: { word: string | null; where: string | null; why: string | null };
-    if (off) {
+    if (switched) {
       words = { word: "off", where: null, why: allOff ? "you switched it off for every harness"
         : `you switched it off for ${harnessWord(cell.harness)}` };
     } else if (row === null) {
@@ -201,7 +203,7 @@ export function openedItem(view: View, scope: string, kind: string, name: string
       words = rowWords(row, view.home, { refused });
     }
     if (row !== null && row.prior) own.unshift("It was in your file before loadout, so it stays yours");
-    const toggle = allOff || cell.word === null ? null
+    const toggle = allOff || cell.word === null || (off && !switched) ? null
       : off ? { label: "Turn on", act: toggleAct(kind, name, cell.harness, section, { on: true }) }
       : { label: "Turn off", act: toggleAct(kind, name, cell.harness, section, { on: false }) };
     const id = row === null ? null : `${kind}:${name}@${cell.harness}`;

@@ -36,7 +36,8 @@ and `moxi loadout status` says what has drifted.
    Claude's `settings.json`, Codex's `hooks.json` and a rules file of its own, OpenCode's
    `opencode.json` (permission rules and MCP servers; OpenCode takes no hooks, since it
    extends by plugins), and Pi's `mcp.json`. Pi takes MCP servers only: loadout writes no
-   Pi hook or permission entry. With turns installed, a Pi MCP name that a Moxi launch
+   Pi hook or permission entry. An item of a kind a harness doesn't take reads `off` there,
+   with the reason, and the exit code stays 0. With turns installed, a Pi MCP name that a Moxi launch
    registers is refused, including each contributing module's own name, so the file
    cannot shadow the launch's server. MCP servers for Claude and Codex go through their
    CLIs. Each file
