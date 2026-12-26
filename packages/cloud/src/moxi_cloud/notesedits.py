@@ -188,6 +188,8 @@ class Clone:
         self.git_dir, self.common_dir, self.log, self.index = map(Path, lines)
         self._trees: dict[str, tuple[dict[str, str], frozenset[str]]] = {}
         self._fixed: dict[str, str | None] = {}
+        self._parents: dict[str, list[str]] = {}
+        self._replaced: dict[str, set[str]] = {}
         self._origin_tips: list[str] | None = None
 
     def read(self, *args: str, stdin_data: bytes | None = None) -> bytes:
@@ -239,8 +241,10 @@ class Clone:
         return self._tree(commit)[1]
 
     def parents(self, commit: str) -> list[str]:
-        out = self.read("rev-list", "--parents", "-n1", commit, "--").decode("ascii")
-        return out.split()[1:]
+        if commit not in self._parents:
+            out = self.read("rev-list", "--parents", "-n1", commit, "--").decode("ascii")
+            self._parents[commit] = out.split()[1:]
+        return self._parents[commit]
 
     def is_ancestor(self, older: str | None, newer: str | None) -> bool:
         if older is None or newer is None:
@@ -250,28 +254,47 @@ class Clone:
             raise NotCounted(ran.line())
         return ran.ok
 
-    def is_on_line(self, older: str | None, newer: str | None, branch: str | None) -> bool:
+    def is_on_line(self, older: str | None, newer: str | None) -> bool:
         """Whether `older` is on the line of the commit `newer`: one of its ancestors, or a
-        commit that an amend or a rebase of `branch` replaced by one on the line, or an
+        commit that an amend or a rebase of a branch replaced by one on the line, or an
         ancestor of that. What `older` has is then in `newer`."""
-        if self.is_ancestor(older, newer):
-            return True
         if older is None or newer is None:
             return False
-        replaced = {(line.old, line.new) for line in map(read_line, self.log_lines() or ())
-                    if line.amends or self.is_joined(line)}
-        if branch:
-            replaced |= {(line.old, line.new) for line in self._ref_log(branch)
-                         if line.step == "finish"}
-        todo = [newer]
-        while todo:
-            on_line = todo.pop()
-            for pair in [pair for pair in replaced if self.is_ancestor(pair[1], on_line)]:
-                if self.is_ancestor(older, pair[0]):
-                    return True
-                replaced.remove(pair)
-                todo.append(pair[0])
-        return False
+        return self.is_ancestor(older, newer) or older in self._read_replaced(newer)
+
+    def _read_replaced(self, newer: str) -> set[str]:
+        """The commits on the line of `newer` that aren't its ancestors."""
+        if newer in self._replaced:
+            return self._replaced[newer]
+        pairs = {(line.old, line.new) for line in map(read_line, self.log_lines() or ())
+                 if line.amends or self.is_joined(line)}
+        pairs |= {(line.old, line.new) for branch in self.branches()
+                  for line in self._ref_log(branch) if line.step == "finish"}
+        pairs = {pair for pair in pairs if None not in pair}
+        # One call for all of them: a branch amended often has many. What it doesn't name is
+        # an ancestor of `newer`.
+        parents = {}
+        if pairs:
+            for row in self.read("rev-list", "--ignore-missing", "--parents", "--stdin",
+                                 stdin_data=_lines([*{side for pair in pairs for side in pair},
+                                                    f"^{newer}"])).decode("ascii").splitlines():
+                commit, *parents[commit] = row.split()
+        found: set[str] = set()
+        while on_line := {pair for pair in pairs if pair[1] in found or pair[1] not in parents}:
+            pairs -= on_line
+            todo = [old for old, _ in on_line]
+            while todo:
+                commit = todo.pop()
+                if commit in parents and commit not in found:
+                    found.add(commit)
+                    todo += parents[commit]
+        self._replaced[newer] = found
+        return found
+
+    def changes(self, commit: str | None, note: str) -> bool:
+        """Whether `commit` changes `note`: its text there isn't its parent's."""
+        return commit is not None and (
+            self.texts(commit).get(note) != self.texts(self._parent(commit)).get(note))
 
     def is_joined(self, line: Line) -> bool:
         """Whether a rebase's `line` replaced the commit before it: by a fixup, a squash or
@@ -506,9 +529,13 @@ class Memory:
     unread: list[str] = field(default_factory=list)
     #: Per note that waited at the last look, the text git had put into its file.
     waited: dict[str, str | None] = field(default_factory=dict)
+    #: Per stash entry, for the notes it holds: the texts it was made from, as the look that
+    #: first saw it found them.
+    stash_from: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     #: Where a clash stood at the last look with no command open, as a stash pop leaves it:
-    #: per note the text git was merging into HEAD's, also of the notes that didn't clash.
-    popping: dict[str, str] = field(default_factory=dict)
+    #: per note, also of those that didn't clash, the text git was merging into HEAD's and
+    #: what that was made from.
+    popping: dict[str, list[str]] = field(default_factory=dict)
     #: Notes written on a branch that has no commit yet.
     unborn: list[str] = field(default_factory=list)
     #: Notes a sparse checkout hid.
@@ -920,8 +947,6 @@ class _Judge:
         self.popped = [entry for entry in memory.stash if entry not in look.stash]
         self.is_quiet = (look.has_log and not memory.is_recovered and self.stash_stood
                          and self._only_commits())
-        #: What a stash pop that clashed was merging, per note.
-        self.popping = self._read_popping()
         #: The log's new lines, an open or ended rebase as one line, and the commits they
         #: brought, each group with the old tip of the rebase that made it.
         self.steps: list[Line] = []
@@ -942,6 +967,9 @@ class _Judge:
     def run(self) -> tuple[Memory, bool]:
         look, was = self.look, self.was
         self._read_lines()
+        #: What the stash's entries were made from, and what a pop that clashed was merging.
+        self.stash_from = self._read_stash_from()
+        self.popping = self._read_popping()
         self._undo_aborted()
         found = [text for tips, old in self.tips for text in self._read_commits(tips, old)]
         opening = self.command is not None and was.command is None
@@ -971,7 +999,7 @@ class _Judge:
             opens=sorted(look.opens), rebase=self.rebase, command=self.command,
             given_up=self.given_up, given_back=self.given_back, refused=self.refused,
             unread=sorted(unread), waited={note: self._put_by_git(note) for note in look.waits},
-            popping=self.popping,
+            stash_from=self.stash_from, popping=self.popping,
             unborn=[] if look.head else sorted(self.unborn), hidden=sorted(look.hidden),
             made=sorted(path for path in self.made if path in self.home.texts)), by_log
 
@@ -1076,7 +1104,7 @@ class _Judge:
             old, new = rebase["before"] or was.head, rebase["tips"][-1]
             self.steps.append(Line(
                 old, new, "", "rebase", step="open", loose=last is not None and last.loose,
-                same_branch=goes_on and self.clone.is_on_line(old, new, look.branch)))
+                same_branch=goes_on and self.clone.is_on_line(old, new)))
             self.rebase = {**rebase, "before": None, "at": look.rebase_step}
         else:
             self._quit_rebase()
@@ -1129,19 +1157,21 @@ class _Judge:
             return None
         return (self.was.waited[note] if note in self.was.waited else self.before.get(note))
 
-    def _put_there(self, note: str, until: Line | None = None) -> str | None:
+    def _put_there(self, note: str, until: Line | None = None,
+                   stood: str | None = None) -> str | None:
         """The text the file had after git's last move, or its last one before the line
-        `until`. None when that can't be known. Git carries an open edit only between commits
-        that have the same text of the note: over any other move a stash brought it."""
+        `until`, or when HEAD first `stood` on that commit. None when that can't be known. Git
+        carries an open edit only between commits that have the same text of the note: over
+        any other move a stash brought it."""
         text, position = self._last(note), self.was.head
         if until is None and self._is_untaken(note):
             text = self.clone.texts(position).get(note)     # what threw the edit away put it there
         for line in self.steps:
             if line.old != position:            # git moved with no line, to another commit
-                text = self.clone.texts(line.old).get(note)
-            position = line.new
-            if line is until:
+                text, position = self.clone.texts(line.old).get(note), line.old
+            if line is until or stood is not None and position == stood:
                 break
+            position = line.new
             old, new = (self.clone.texts(side).get(note) for side in (line.old, line.new))
             if line.stays:
                 if line.loose and self._is_added(note):
@@ -1156,6 +1186,9 @@ class _Judge:
         if until is not None:
             if self._is_added(note, until):
                 return self.clone.texts(until.old).get(note)
+        elif stood is not None:
+            if position != stood:
+                return None
         elif self._is_added(note) or position != self.look.head:
             return self.head.get(note)
         return None if text == _UNKNOWN else text
@@ -1215,6 +1248,35 @@ class _Judge:
         stood_at, stands_at = was.rebase.get("at"), self.look.rebase_step
         return None not in (stood_at, stands_at) and stood_at != stands_at
 
+    def _read_stash_from(self) -> dict[str, dict[str, list[str]]]:
+        """What each stash entry was made from. An entry takes the file as it is, so its text
+        has in it what the file had when the entry was made. The first new one that holds a
+        note took what was there; one after it was made from HEAD's text."""
+        out = {entry: self.was.stash_from[entry] for entry in self.look.stash
+               if entry in self.was.stash_from}
+        taken: set[str] = set()
+        for entry in self.added:
+            texts, before, stood = self.clone.stashed(entry)
+            made_from = {}
+            for note in sorted(texts.keys() | before.keys() | self.now.keys()):
+                if note in taken or not self.clone.stash_holds(entry, note):
+                    continue
+                taken.add(note)
+                had = [self._put_there(note, stood=stood),
+                       *self._joined_by_pop(note, stood, stood)]
+                own = (None, before.get(note), self.clone.stash_text(entry, note))
+                if had := [text for text in dict.fromkeys(had) if text not in own]:
+                    made_from[note] = had
+            if made_from:
+                out[entry] = made_from
+        return out
+
+    def _applied(self, note: str, text: str | None) -> list[str]:
+        """For a text that a stash entry has: what that entry was made from. `git stash apply`
+        leaves the entry there."""
+        return [had for entry, made_from in self.stash_from.items() if note in made_from
+                and self.clone.stash_text(entry, note) == text for had in made_from[note]]
+
     def _made_from(self, note: str) -> tuple[list[str | None], str | None]:
         """The texts the file's text was made from, and the commit it was made on."""
         if self._is_begun_over(note):
@@ -1225,12 +1287,14 @@ class _Judge:
             is_in = self._went_on() and not self._is_untaken(note)
             texts = [self._last(note) if is_in else None, put_there]
         if note not in self.was.hidden:
-            texts += [self.clone.texts(commit).get(note) for commit in self.look.brings]
-            if self.look.brings or self._popped_into(note):
-                texts += self._by_sides(note, [self.look.head, *self.look.brings])
+            brings = [commit for commit in self.look.brings if self._is_brought(commit, note)]
+            texts += [self.clone.texts(commit).get(note) for commit in brings]
+            if brings or self._popped_into(note):
+                texts += self._by_sides(note, [self.look.head, *brings])
         texts += self._popped_into(note)
-        texts += [self.popping[note]] if note in self.popping else []
+        texts += self.popping.get(note, [])
         texts += self._popped_back(note)
+        texts += self._applied(note, self.now.get(note))
         # In a stopped merge the file may have the other side's text, made in its history.
         sides = (self.look.head,
                  *(self.look.brings[:1] if "MERGE_HEAD" in self.look.opens else ()))
@@ -1243,13 +1307,27 @@ class _Judge:
         the look an entry went, git doesn't tell."""
         if self._is_added(note, until):     # popped and stashed again: it isn't in the file
             return []
-        stood_on, made = (until.old, until.new) if until else (self.look.head, self.look.head)
+        return self._joined_by_pop(note, *(
+            (until.old, until.new) if until else (self.look.head, self.look.head)))
+
+    def _is_brought(self, commit: str, note: str) -> bool:
+        """Whether what `commit`, an open merge's or an open rebase's step's, has of `note` is
+        joined to HEAD's. A step brings what its commit changed. What the commit has from those
+        before it is there only if a step has brought it: not when that one was skipped."""
+        if "MERGE_HEAD" in self.look.opens or not self.rebase or self.clone.changes(commit, note):
+            return True
+        return self.head.get(note) != self.clone.texts(self.rebase["tips"][0]).get(note)
+
+    def _joined_by_pop(self, note: str, stood_on: str | None,
+                       made: str | None) -> list[str | None]:
+        """The texts that the entries which went away brought to `note` as it was in
+        `stood_on`, on the line of `made`: each entry's own, and those it was made from."""
         texts = []
         for entry in self.popped:
             stashed, before, commit = self.clone.stashed(entry)
-            if before.get(note) == self.clone.texts(stood_on).get(note) or self.clone.is_on_line(
-                    commit, made, self.look.branch):
-                texts.append(stashed.get(note))
+            if (before.get(note) == self.clone.texts(stood_on).get(note)
+                    or self.clone.is_on_line(commit, made)):
+                texts += [stashed.get(note), *self.was.stash_from.get(entry, {}).get(note, ())]
         return texts
 
     def _is_begun_over(self, note: str) -> bool:
@@ -1263,8 +1341,9 @@ class _Judge:
             text = clone.texts(self.look.brings[0]).get(note)
             return text != self.head.get(note) and text not in clone.history(head, note)
         picked = clone.commit("CHERRY_PICK_HEAD") if "CHERRY_PICK_HEAD" in self.look.opens else None
-        return picked is not None and (
-            clone.texts(picked).get(note) != clone.texts(clone.commit(f"{picked}^")).get(note))
+        # A pick of a text HEAD has already changes nothing.
+        return clone.changes(picked, note) and (
+            clone.texts(picked).get(note) != self.head.get(note))
 
     def _has_begun(self) -> bool:
         """Whether the open command began since the last look, or in a row of picks the pick
@@ -1275,18 +1354,20 @@ class _Judge:
         return not self.look.in_rebase and "brings" in was and (
             was["brings"] != self.command["brings"])
 
-    def _read_popping(self) -> dict[str, str]:
-        """Where a stash's pop has clashed, the text the entry has of each note it holds: git
-        merged the others into their files as well. The entry is the newest that has the texts
-        git was merging where the clash stands."""
+    def _read_popping(self) -> dict[str, list[str]]:
+        """Where a stash's pop has clashed, the text the entry has of each note it holds, and
+        what that was made from: git merged the others into their files as well. The entry is
+        the newest that has the texts git was merging where the clash stands."""
         merging = self.look.merging if self.command is None else {}
         for entry in reversed(self.look.stash) if merging else ():
             texts = self.clone.texts(entry)
             if all(texts.get(note) == text for note, text in merging.items()):
                 held = {note: self.clone.stash_text(entry, note) for note in self.now
                         if self.clone.stash_holds(entry, note)}
-                return {**{note: text for note, text in held.items() if text}, **merging}
-        return dict(merging)
+                had = self.stash_from.get(entry, {})
+                return {note: [text, *had.get(note, ())]
+                        for note, text in (held | merging).items() if text}
+        return {note: [text] for note, text in merging.items()}
 
     def _popped_into(self, note: str, until: Line | None = None) -> list[str]:
         """The text a stash pop clashed with, for one that settles the clash: only commits
@@ -1296,7 +1377,7 @@ class _Judge:
                 break
             if not line.made_commit:
                 return []
-        return [self.was.popping[note]] if note in self.was.popping else []
+        return list(self.was.popping.get(note, ()))
 
     def _by_sides(self, note: str, commits: Iterable[str | None]) -> list[str]:
         """For a text made of several lines: for each line whose own text of the note home
@@ -1343,10 +1424,18 @@ class _Judge:
         joined = {line.old: line.new for line in lines
                   if line.old in fresh and self.clone.is_joined(line)}
         amended = {line.new: line.old for line in lines if line.new in fresh and line.amends}
+        # One whose amend was joined is in the joined one as well.
+        for new, old in reversed(amended.items()):
+            if new in joined and old in fresh:
+                joined.setdefault(old, new)
         # What a joined one was made from, the one that joined it was too.
         went_on_to = _follow(self.went_on_to, joined)
         within = {_follow(commit, joined): stood
                   for commit, stood in reversed(self.within.items())} | self.within
+        passed_on: dict[str | None, list[Line]] = {}
+        for commit in joined:
+            if commit in by_line:
+                passed_on.setdefault(_follow(commit, joined), []).append(by_line[commit])
         for new, old in amended.items():
             if old in fresh and new in fresh and fresh.index(old) > fresh.index(new):
                 fresh.remove(old)
@@ -1377,13 +1466,13 @@ class _Judge:
                     brought.is_new = True
                     line, made_from, stood = by_line.get(commit), list(before), set(before)
                     if line:                    # made from the file, as the session had it
-                        there = self._put_there(note, line)
-                        made_from = [self._last(note) if self._went_on(line) else None, there,
+                        made_from = [*self._taken_from(note, line),
                                      *(before if len(parents) > 1 else ()),
-                                     self.clone.texts(within.get(commit)).get(note),
-                                     *self._popped_into(note, line),
-                                     *self._popped_back(note, line)]
-                        stood = {there}
+                                     self.clone.texts(within.get(commit)).get(note)]
+                        stood = {self._put_there(note, line)}
+                    for joined_line in passed_on.get(commit, ()):
+                        if self.clone.changes(joined_line.new, note):
+                            made_from += self._taken_from(note, joined_line)
                     if commit == went_on_to and not self._is_untaken(note):
                         made_from.append(self._last(note))
                     if len(parents) > 1 or old_tip or self._popped_into(note, line):
@@ -1397,6 +1486,13 @@ class _Judge:
                          if had is not None and had in stood), None)
                 out.append(brought)
         return out
+
+    def _taken_from(self, note: str, line: Line) -> list[str | None]:
+        """The texts of `note` that the commit of a `commit` line was made from, as it took the
+        note from the file."""
+        return [self._last(note) if self._went_on(line) else None, self._put_there(note, line),
+                *self._popped_into(note, line), *self._popped_back(note, line),
+                *self._applied(note, self.clone.texts(line.new).get(note))]
 
     def _send_commits(self, brought: list[_Brought]) -> None:
         """Send home the last of the new texts made from one another; it was made from what
@@ -1468,6 +1564,10 @@ class _Judge:
         this look, if no parent of the commit has it but the file, HEAD or a later commit of
         this look does."""
         state = self.now.get(note) if note not in self.look.waits else None
+        # Where a rebase has stopped, an earlier text than the commit's is a step's: git begins
+        # none over an open edit.
+        is_open = state != self.head.get(note) and not (
+            self.look.in_rebase and state in parents)
         stashed = [self.clone.texts(entry).get(note) for entry in self.added
                    if self.clone.stash_holds(entry, note)]
         here = {state, self.head.get(note), *stashed,
@@ -1475,7 +1575,7 @@ class _Judge:
         had = [self.home_before[path] for path in self.home.family(note)
                if path in self.home_before]
         return [text for text in (
-            state if state != self.head.get(note) else None, *stashed,
+            state if is_open else None, *stashed,
             *(text for text in had if text in here and text not in parents)) if text]
 
     def _was_sent(self, note: str, text: str) -> bool:
@@ -1625,7 +1725,8 @@ class _Judge:
     def _only_aborted(self) -> bool:
         """Whether this look shows nothing after the end of a command that was aborted."""
         return (self.stash_stood and self.look.head == self.was.command["head"]
-                and not any(line.made_commit or line.kind == "move" for line in self.look.lines))
+                and not any(line.made_commit or line.kind == "move" or line.step == "finish"
+                            for line in self.look.lines))
 
     def _stood_before(self, note: str) -> str | None:
         """The state of `note` before the command that stood open at the last look."""
@@ -1642,10 +1743,10 @@ class _Judge:
             return
         lines = [line for line in self.look.lines if line.kind != "renamed"]
         ends = next((position for position, line in enumerate(lines)
-                     if line.made_commit or line.kind == "move" or (
+                     if line.made_commit or line.kind == "move" or line.step == "finish" or (
                          line.new == command["head"] and (line.loose or line.step == "abort"))),
                     None)
-        if ends is None or lines[ends].made_commit or lines[ends].kind == "move":
+        if ends is None or not (lines[ends].loose or lines[ends].step == "abort"):
             return
         for note in self.now.keys() | self.before.keys():
             state, was, stood = self.now.get(note), self.before.get(note), self._stood_before(note)
