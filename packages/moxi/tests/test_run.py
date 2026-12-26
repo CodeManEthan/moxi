@@ -1172,45 +1172,40 @@ def test_a_mark_that_is_not_the_gate_s_names_no_unit(demo, value):
     assert run.run_unit({**os.environ, "MOXI_RUN_UNIT": value}) is None
 
 
+@POSIX
 def test_a_killed_gate_s_command_is_in_no_run(demo, tmp_path):
-    from moxi import proc as mproc
+    import psutil
 
-    seen, env = tmp_path / "seen.json", None
-    gate_proc = subprocess.Popen([*GATE, "--record", "demo/snapshot", "--", *py(f"""
+    seen, after, go = tmp_path / "seen.json", tmp_path / "after.json", tmp_path / "go"
+    command = py(f"""
         import json, os, pathlib, time
+        from moxi.run import run_unit
         part = pathlib.Path({str(seen) + '.part'!r})
         part.write_text(json.dumps(dict(os.environ)))
         os.replace(part, {str(seen)!r})
-        time.sleep(60)
-        """)])
+        deadline = time.monotonic() + 60
+        while not pathlib.Path({str(go)!r}).exists():
+            if time.monotonic() >= deadline:
+                raise SystemExit("timed out waiting for the test")
+            time.sleep(0.02)
+        part = pathlib.Path({str(after) + '.part'!r})
+        part.write_text(json.dumps(run_unit()))
+        os.replace(part, {str(after)!r})
+        """)
+    argv = [*GATE, "--record", "demo/snapshot", "--", *command]
+    gate_proc = subprocess.Popen(argv)
     try:
         _wait_for(seen.exists)
         env = json.loads(seen.read_text())
         assert run.run_unit(env) == "demo/snapshot"
-        _unit, pid, started = env["MOXI_RUN_UNIT"].split(" ")
-        named = mproc.ProcId(int(pid), float(started))
-        import psutil
-        psutil.Process(named.pid).kill()           # the gate itself, never its command
-        _wait_for(lambda: not mproc.alive(named))
-        assert run.run_unit(env) is None
-    finally:
+        assert psutil.Process(gate_proc.pid).cmdline()[1:] == argv[1:]
         gate_proc.kill()
+        assert gate_proc.wait(timeout=20) == -signal.SIGKILL
+    finally:
+        go.touch()
         gate_proc.wait(timeout=20)
-        _end_command(env)
-
-
-def _end_command(env: dict | None) -> None:
-    """End what a test's gate left running, by the variable it set: its command."""
-    import psutil
-
-    if env is None:
-        return
-    for found in psutil.process_iter(["environ"]):
-        try:
-            if (found.info["environ"] or {}).get("MOXI_RUN_UNIT") == env["MOXI_RUN_UNIT"]:
-                found.kill()
-        except psutil.Error:
-            continue
+    _wait_for(after.exists)
+    assert json.loads(after.read_text()) is None
 
 
 def test_a_child_that_outlives_its_gate_is_in_no_run(demo, tmp_path):
@@ -1261,6 +1256,30 @@ def test_a_wrapped_run_is_found_by_its_invocation_until_its_result(on, monkeypat
     assert run.run_unit({**os.environ}) is None
 
 
+def test_a_result_that_cannot_unlink_the_stamp_empties_it(on, monkeypatch):
+    monkeypatch.setenv("INVOCATION_ID", INVOCATION)
+    monkeypatch.setenv("SERVICE_RESULT", "exit-code")
+    monkeypatch.setenv("EXIT_CODE", "exited")
+    monkeypatch.setenv("EXIT_STATUS", "4")
+    assert run.main(COND) == 0
+    assert run.run_unit() == "demo/backup"
+    path = stamp()
+    unlink = os.unlink
+
+    def unlink_elsewhere(file, *args, **kwargs):
+        if file == path:
+            raise PermissionError("cannot unlink the start stamp")
+        return unlink(file, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "unlink", unlink_elsewhere)
+        assert run.main(RESULT) == 0
+    assert path.read_bytes() == b""
+    assert run.run_unit() is None
+    [line] = lines()
+    assert (line["result"], line["exit"], line["service_result"]) == ("ran", 4, "exit-code")
+
+
 def test_a_skipped_wrapped_run_is_in_no_run(demo, monkeypatch):
     monkeypatch.setenv("INVOCATION_ID", INVOCATION)
     assert run.main(COND) == 1                     # off
@@ -1291,14 +1310,19 @@ def test_a_dead_mark_falls_back_to_the_invocation(on, monkeypatch):
 def test_only_a_start_stamp_names_a_unit(demo):
     units_dir = run.stamp_path("demo", "backup").parent
     held = json.dumps({"at": "2026-01-01T00:00:00Z", "mono": 1.0, "invocation": INVOCATION})
-    for file_name in ("demo-backup.json", "demo.start", "Demo-backup.start",
-                      "demo-Backup.start", "demo-backup.start.part"):
+    # The two with a capital differ from the real stamp in more than case: where the file
+    # system ignores case, the real one would be written into them and keep their name.
+    for file_name in ("demo-backup.json", "demo.start", "Demo-other.start",
+                      "demo-Other.start", "demo-backup.start.part"):
         files.atomic_write(units_dir / file_name, held)
     files.atomic_write(units_dir / "demo-broken.start", "{not json")
     files.atomic_write(units_dir / "demo-listed.start", json.dumps([INVOCATION]))
     (units_dir / "demo-folder.start").mkdir()
     env = {**os.environ, "INVOCATION_ID": INVOCATION}
     assert run.run_unit(env) is None
+    for record in ({}, {"at": 0, "mono": 1.0}, {"at": "2026-01-01T00:00:00Z", "mono": []}):
+        files.atomic_write(stamp(), json.dumps({**record, "invocation": INVOCATION}))
+        assert run.run_unit(env) is None
     files.atomic_write(units_dir / "demo-backup.start", held)
     assert run.run_unit(env) == "demo/backup"
     assert run.run_unit({**os.environ, "INVOCATION_ID": ""}) is None

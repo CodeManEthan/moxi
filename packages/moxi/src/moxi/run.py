@@ -84,23 +84,22 @@ command: systemd runs the service's own `ExecStart` between them.
   record), a stamp it can't write or a stale one it can't remove (a `not-started` line).
 - `--result` is the drop-in's `ExecStopPost=`, which systemd runs after every run of the
   service, a skipped one too. With no stamp it writes nothing, so a run `--condition`
-  turned away is counted once, by `--condition`. With a stamp it removes the stamp and
-  writes one run line from systemd's variables: `$EXIT_CODE` `exited` is `ran` with
+  turned away is counted once, by `--condition`. With a stamp it removes the stamp or
+  empties it in place if removal fails. It writes one run line from systemd's variables:
+  `$EXIT_CODE` `exited` is `ran` with
   `$EXIT_STATUS` as the exit, `killed` or `dumped` is `ran` with 128 + the signal
   `$EXIT_STATUS` names, and unset is `not-started` with 127. `$SERVICE_RESULT`
   `exec-condition` (a condition after the gate's skipped the run) writes nothing. Its line
   also carries `service_result`, the raw `$SERVICE_RESULT`. It always exits 0, a bad
   argument list included, so it never changes the run's own result.
 
-`run_unit(env)` answers which unit's run a process is in. A process counts for a run
-only while that run is on, since what a run leaves running (a child that outlives it, a
-server it started) keeps the run's environment long after:
+`run_unit(env)` answers which unit's run a process is in. What a run leaves running
+(a child that outlives it, a server it started) keeps the run's environment.
 
 - the unit `MOXI_RUN_UNIT` names, while the gate it names still runs (`moxi.proc.alive`:
   a gate that ended or was killed, and a later process given its number, are not it);
-- else the unit whose start stamp holds the process's `INVOCATION_ID`: a wrapped
-  timer's run, whose own command has no gate around it, from its `--condition` until its
-  `--result` removes the stamp;
+- else the unit in the asking process's Moxi home whose start stamp holds its
+  `INVOCATION_ID`, from its `--condition` until its `--result` clears the stamp;
 - else None.
 
 A run line's `exit` is what the first form would exit with for that outcome (0 for `off`
@@ -874,6 +873,17 @@ def condition(args: Args, env: Mapping[str, str] | None = None) -> int:
     return 0
 
 
+def _clear_start_stamp(stamp: Path) -> None:
+    """Remove the start stamp, or empty it in place if it cannot be unlinked."""
+    if _remove(stamp):
+        return
+    try:
+        with stamp.open("r+b") as fh:
+            fh.truncate(0)
+    except OSError:
+        pass
+
+
 def result(args: Args, env: Mapping[str, str] | None = None) -> int:
     """`--result`, a wrap's `ExecStopPost=`: the run line from systemd's variables when
     `--condition` left a stamp. Always 0."""
@@ -885,9 +895,9 @@ def result(args: Args, env: Mapping[str, str] | None = None) -> int:
         return 0
     except (OSError, UnicodeDecodeError) as exc:
         _say(f"cannot read the start stamp {stamp}: {exc}")  # noqa: MX7 -- stamp names a file
-        _remove(stamp)
+        _clear_start_stamp(stamp)
         return 0
-    _remove(stamp)
+    _clear_start_stamp(stamp)
     try:
         started = json.loads(text)
         at, mono = started["at"], float(started["mono"])
@@ -914,9 +924,12 @@ def result(args: Args, env: Mapping[str, str] | None = None) -> int:
 
 def run_unit(env: Mapping[str, str] | None = None) -> str | None:
     """Which unit's run the process with `env` (this process's own by default) is in, as
-    `<module>/<name>`, or None. It names a unit only while that run is on: the unit
-    `RUN_UNIT_ENV` names while the gate it names still runs, else the unit whose start
-    stamp holds `INVOCATION_ID`, else None."""
+    `<module>/<name>`, or None. It reads `RUN_UNIT_ENV` while the gate it names runs.
+    Otherwise it looks for a start stamp holding `INVOCATION_ID` among units in the
+    asking process's Moxi home. If a wrapped command keeps a different home, it gets None.
+    If the user manager dies during a run, `--result` never runs and the stamp can still
+    name its unit until the next `--condition` or until the runtime directory is cleared.
+    """
     effective_env = os.environ if env is None else env
     marked = _gated_unit(effective_env.get(RUN_UNIT_ENV) or "")
     if marked is not None:
@@ -961,7 +974,9 @@ def _stamped_unit(invocation: str, env: Mapping[str, str]) -> str | None:
             record = json.loads((units_dir / file_name).read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, ValueError, RecursionError):
             continue
-        if isinstance(record, dict) and record.get("invocation") == invocation:
+        if (isinstance(record, dict) and record.get("invocation") == invocation
+                and isinstance(record.get("at"), str)
+                and type(record.get("mono")) in (int, float)):
             return f"{module}/{name}"
     return None
 

@@ -4,10 +4,9 @@
 
 - `moxi.run.run_unit(env)`, new: which unit's run a process is in, as `<module>/<name>`,
   or None. The gate gives its command `MOXI_RUN_UNIT` (`moxi.run.RUN_UNIT_ENV`), naming the
-  unit and the gate's own process, which counts only while that gate runs; a wrapped
-  systemd timer's `--condition` keeps the run's `INVOCATION_ID` in its start stamp until
-  `--result` removes it. What a run leaves running after it ends is in no run. No unit file
-  changes.
+  unit and the gate's own process, which counts only while that gate runs. For a wrapped
+  systemd timer, the lookup finds `INVOCATION_ID` in the asking process's Moxi home until
+  `--result` clears the start stamp. No unit file changes.
 - `moxi.paths.socket_path` and `moxi.ipc.address` take `make=False` to resolve a short
   Unix socket address without creating its directory or changing its permissions.
 - `moxi.owned.Processes.using` looks a folder up in the sorted paths of the processes it
