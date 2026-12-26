@@ -1222,7 +1222,8 @@ def test_each_role_is_told_the_commits_it_was_not_to_make(usage, tmp_path, role,
 
 
 @pytest.mark.parametrize(("step_role", "checks"), [
-    ("checker", True), ("check", True), ("builder", False), ("lead", False), (None, False)])
+    ("checker", True), ("check", True), ("judge", True), ("builder", False), ("lead", False),
+    (None, False)])
 def test_a_brief_with_no_fixed_line_is_read_by_its_round_steps_role(
         usage, brief, tmp_path, step_role, checks):
     job = started(usage, brief, tmp_path, git_dir=True)
@@ -1232,6 +1233,38 @@ def test_a_brief_with_no_fixed_line_is_read_by_its_round_steps_role(
     fixed = fix_brief(tmp_path, "build").read_text(encoding="utf-8")
     assert tick._checks(dataclasses.replace(
         job, brief=fixed, settings={**job.settings, round_step.ROUND_STEP: step})) is False
+
+
+@pytest.mark.parametrize("by", ["brief", "round step"])
+@pytest.mark.parametrize(("made", "told"), [(0, False), (1, True)])
+def test_a_judge_is_told_only_a_commit_it_was_not_to_make(usage, brief, tmp_path, by, made,
+                                                          told):
+    """A judge writes a report and commits nothing, whether its brief's rounds line or its
+    round step's role names it: none is as expected, and any commit is told."""
+    job = started(usage, fix_brief(tmp_path, "judge") if by == "brief" else brief, tmp_path,
+                  git_dir=True)
+    if by == "round step":
+        step = {"round": "proj/r", "stage": "B1", "step": "judge-pictures", "role": "judge"}
+        conn = store.connect()
+        try:
+            queue_store.update(conn, job.seq,
+                               settings={**job.settings, round_step.ROUND_STEP: step})
+        finally:
+            conn.close()
+    oids = [commit(Path(job.cwd), f"change {n}") for n in range(made)]
+    end_row(job.request_id, 0)
+    run_tick(usage, comms=Comms())
+    assert find("j").state == "done"
+    conn = store.connect()
+    try:
+        notices = [event.detail["text"] for event in queue_store.events(conn, job.seq)
+                   if event.kind == "notice" and "commits, where" in event.detail["text"]]
+    finally:
+        conn.close()
+    assert len(notices) == int(told)
+    if told:
+        assert "ended done with 1 commits, where none is expected" in notices[0]
+        assert oids[0][:12] in notices[0]
 
 
 def test_commits_across_continuations_are_counted_once(usage, brief, tmp_path):

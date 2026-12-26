@@ -519,17 +519,23 @@ def _end_tree(row: store.LaunchRow) -> str:
 
 
 def orphaned_children(conn) -> list[store.LaunchRow]:
-    """Live child launches whose parent endpoint has ended or is no longer recorded."""
+    """Live child launches whose parent endpoint has ended or is no longer recorded,
+    newest first. Only the launches that may run with a parent are looked at
+    (`store.candidates`), and only the live orphans' rows are read whole, in the same read
+    transaction."""
     from . import live
 
-    found = []
-    for row in store.running(conn):
-        if not row.child_of or not live.alive(row):
-            continue
-        parent = store.resolve(conn, row.child_of)
-        if parent is None or (parent.endpoint and store.endpoint_gone(parent.endpoint)):
-            found.append(row)
-    return found
+    with store.read_together(conn):
+        children = [one for one in store.candidates(conn) if one.child_of]
+        is_alive = live.alive_now()
+        found = []
+        for child in children:
+            if not is_alive(child):
+                continue
+            parent = store.resolve(conn, child.child_of)
+            if parent is None or (parent.endpoint and store.endpoint_gone(parent.endpoint)):
+                found.append(child.request_id)
+        return store.rows_of(conn, found)
 
 
 def end_orphaned_children(conn, *, ending: Callable[[store.LaunchRow], Any] | None = None) \
