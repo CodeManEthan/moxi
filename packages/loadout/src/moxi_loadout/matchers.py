@@ -4,9 +4,9 @@ matchers by a rule of its own.
 The two rules differ. Claude takes a matcher of letters, digits, `_`, `-`, spaces, `,` and `|`
 alone for a list of whole names, split at `|` or `,`; the harness takes one of letters,
 digits, `_` and `|` for such a list, split at `|`. Each takes any other for a pattern that may
-be found anywhere in a name. (Claude reads `FileChanged` and `StopFailure` more narrowly; no
-harness here starts a hook on those.) So `Edit, Write` is two names there and a pattern that
-finds nothing here.
+be found anywhere in a name. (Claude has events whose matcher it reads more narrowly, a
+changed file's for one; no harness here starts a hook on those.) So `Edit, Write` is two names
+there and a pattern that finds nothing here.
 
 An MCP tool has another name there too: Claude keeps a `-` of its server's or its own name,
 and the harness writes `_`. A pattern doesn't say which tools it was written for, so
