@@ -847,6 +847,25 @@ text, removes its small outcome records after 90 days, and `moxi memory status` 
 the last seven days. To compare noted sessions with others, keep `reminder.enabled` on: the
 note opens with the reminder's sentence, so both groups then see it.
 
+A launch that goes without memory's start text (it names `memory` among the start texts
+it leaves out, as turns' `start_text_off` reads them) gets no reminder at any prompt
+either: not alone, not in place of a note that failed or came late, and not where
+memory's settings can't be read. Its prompt note still comes, by the same switches and
+waits, and opens with a line of its own in place of the reminder's sentence; the lines
+under it are the same:
+
+```text
+memory: parts of this prompt that past sessions mention (sessions, last time; a count, not a decision):
+```
+
+Its record says `none` where the reminder would have come. The start rows still write the
+session's row and identity, and each turn still starts the ingest.
+
+Before a launch, turns' start count asks memory what the start would give
+(`moxi_memory.start_preview`): the same start line and list, read from the session table
+without changing it, with the sessions' kept lines left out of the list and counted in
+the most it grows to.
+
 None of these tells a session to run a command its launch refuses it, as a launcher
 child's `parent_refuse` does for its parent session (turns' `refused_command` reads the
 session's refusal stamp):

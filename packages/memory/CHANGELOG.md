@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- memory answers turns' start count (the `moxi.turns.start_previews` group) with its
+  start line and its list of past sessions, built by the functions its start rows use,
+  read before the launch from a store it leaves as it was, and with the most the text
+  grows to for an agent with a name. A launch that goes without memory's start text
+  (turns' `start_text_off`) gets no reminder at its prompts either; its prompt note
+  still comes, opening with `memory: parts of this prompt that past sessions mention`,
+  and `weigh.note` takes `opens_with_reminder=False` for it.
+
 - `moxi memory export` reads a relative local remote address, one with a leading dot or a
   bare name such as `proj-remote.git`, from the folder git reads it from, the top of its
   work tree, on the project's side and the export folder's, so a relative `origin` of the
