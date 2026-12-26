@@ -68,6 +68,7 @@ _STEP = re.compile(r" \((start|pick|continue|finish|abort|reword|edit|squash|fix
                    r"|exec|break|label|skip)\)(?::|$)")
 #: The steps that may put a commit in the place of the one before it.
 _JOINING = frozenset(("fixup", "squash", "continue"))
+_COMMIT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _LEFT_DETACHED = re.compile(r"checkout: moving from [0-9a-f]{40,64} to ")
 _COPY = r"\.copy-[0-9]+"
 #: What origin's branches hold and ever held, by a clone's common git folder: what it was
@@ -674,8 +675,9 @@ class Look:
     hidden: frozenset[str]
     #: Notes whose index entry is assume-unchanged, skip-worktree or unmerged.
     marked: frozenset[str]
-    #: Per note in a clash, settled in its file or not, the text git was merging into HEAD's.
-    merging: dict[str, str]
+    #: Per note in a clash, settled in its file or not, the text git was merging into HEAD's;
+    #: None where that side had deleted it.
+    merging: dict[str, str | None]
     #: Notes whose file isn't what the index has. One git left there in a clash isn't among them.
     unstaged: frozenset[str]
     #: Notes with a change in the file alone, or untracked: git's index has HEAD's text, or none.
@@ -690,6 +692,8 @@ class Look:
     rebase_step: str | None
     #: The commits an open merge or rebase brings.
     brings: tuple[str, ...]
+    #: The commits an open rebase has yet to replay.
+    to_replay: tuple[str, ...]
     #: An index lock older than `LEFT_LOCK_S` is there.
     left_lock: bool
 
@@ -766,7 +770,8 @@ def read_look(clone: Clone, memory: Memory, home: Iterable[str]) -> Look:
         in_rebase=rebase_dir is not None,
         rebase_step=rebase_dir and _first_word(
             clone.git_dir / rebase_dir / _STEP_COUNTS[rebase_dir]),
-        brings=tuple(filter(None, brings)), left_lock=left_lock, **files)
+        brings=tuple(filter(None, brings)), to_replay=_read_todo(clone) if rebase_dir else (),
+        left_lock=left_lock, **files)
     if _marks(clone) != (lock, before):
         raise NotCounted("a git command ran meanwhile")
     if None in look.states.values() and not clone.is_listed():
@@ -774,17 +779,28 @@ def read_look(clone: Clone, memory: Memory, home: Iterable[str]) -> Look:
     return look
 
 
-def _read_index(clone: Clone) -> tuple[dict[str, tuple[str, str]], dict[str, str]]:
+def _read_todo(clone: Clone) -> tuple[str, ...]:
+    """The commits on the list of what an open rebase has yet to do."""
+    try:
+        rows = (clone.git_dir / "rebase-merge/git-rebase-todo").read_text("utf-8", "replace")
+    except OSError:
+        return ()
+    words = (word for row in rows.splitlines() if not row.startswith("#")
+             for word in row.split()[1:3] if _COMMIT_ID.fullmatch(word))
+    return tuple(words)
+
+
+def _read_index(clone: Clone) -> tuple[dict[str, tuple[str, str]], dict[str, str | None]]:
     """The notes whose index entry isn't an ordinary one: git's letter for it and its text.
-    And of each note in a clash, the text git was merging into HEAD's."""
+    And of each note in a clash, the text git was merging into HEAD's, if it had one."""
     out, merging = {}, {}
     for row in clone.read("ls-files", "-v", "-s", "-z", "--", NOTES_DIR).split(b"\0"):
         meta, _, path = row.partition(b"\t")
         if meta and not meta.startswith(b"H"):
             letter, _, blob, stage = meta.decode("ascii").split(" ")
             out[os.fsdecode(path)] = letter, blob
-            if stage == "3":
-                merging[os.fsdecode(path)] = blob
+            if stage != "0":
+                merging[os.fsdecode(path)] = blob if stage == "3" else None
     return out, merging
 
 
@@ -1313,8 +1329,14 @@ class _Judge:
     def _is_brought(self, commit: str, note: str) -> bool:
         """Whether what `commit`, an open merge's or an open rebase's step's, has of `note` is
         joined to HEAD's. A step brings what its commit changed. What the commit has from those
-        before it is there only if a step has brought it: not when that one was skipped."""
-        if "MERGE_HEAD" in self.look.opens or not self.rebase or self.clone.changes(commit, note):
+        before it is there only if a step has brought it: not when that one was skipped, or is
+        yet to be replayed."""
+        if "MERGE_HEAD" in self.look.opens or not self.rebase:
+            return True
+        if any(self.clone.changes(other, note) and self.clone.is_ancestor(other, commit)
+               for other in self.look.to_replay):
+            return False
+        if self.clone.changes(commit, note):
             return True
         return self.head.get(note) != self.clone.texts(self.rebase["tips"][0]).get(note)
 
@@ -1324,10 +1346,11 @@ class _Judge:
         `stood_on`, on the line of `made`: each entry's own, and those it was made from."""
         texts = []
         for entry in self.popped:
-            stashed, before, commit = self.clone.stashed(entry)
+            _, before, commit = self.clone.stashed(entry)
             if (before.get(note) == self.clone.texts(stood_on).get(note)
                     or self.clone.is_on_line(commit, made)):
-                texts += [stashed.get(note), *self.was.stash_from.get(entry, {}).get(note, ())]
+                texts += [self.clone.stash_text(entry, note),
+                          *self.was.stash_from.get(entry, {}).get(note, ())]
         return texts
 
     def _is_begun_over(self, note: str) -> bool:
@@ -1367,7 +1390,7 @@ class _Judge:
                 had = self.stash_from.get(entry, {})
                 return {note: [text, *had.get(note, ())]
                         for note, text in (held | merging).items() if text}
-        return {note: [text] for note, text in merging.items()}
+        return {note: [text] for note, text in merging.items() if text}
 
     def _popped_into(self, note: str, until: Line | None = None) -> list[str]:
         """The text a stash pop clashed with, for one that settles the clash: only commits

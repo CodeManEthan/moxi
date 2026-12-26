@@ -1281,6 +1281,17 @@ CASES = [
     case("a new note edited on and stashed in one look",
          ["write n.md fresh", "look", "write n.md later", "git stash -u", "look", POP],
          {"n.md": "later"}),
+    *(case(f"a new note stashed, popped and {name} in one look",
+           ["write n.md fresh", "look", "git stash -u", "look", POP, "write n.md later", *how],
+           {"n.md": "later"})
+      for name, how in (("edited on", []), ("committed", ["git add -A", COMMIT]))),
+    *(case(f"a stash that deletes a note origin changed, {name}",
+           ["delete b.md", "look", MINE, "look", *steps], {"a.md": "up/mine"})
+      for name, steps in (
+          ("popped after a pull", [STASH, "look", "upstream a=newa/up b=ub", MERGE, "look", POP]),
+          ("by a pull with an autostash",
+           ["upstream a=newa/up b=ub",
+            "git pull -q --no-rebase --autostash origin main"]))),
     case("an edit stashed and another from HEAD's text stashed too",
          [MINE, "look", STASH, "write a.md later", STASH, "look", POP],
          {"a.md": "mine", "a.copy-2.md": "later"}),
@@ -2332,6 +2343,13 @@ NEAR_MISSES = [
             {"a.md": "m2", "k.md": "mk"}, "write k.md both", "git add -A", GO_ON],
            {"a.md": "m2", "k.md": "both"})
       for name, how in (("", "--merge"), (", by --apply", "--apply"))),
+    case("a fixup that clashes before a later commit is replayed",
+         ["write a.md m1", COMMIT, "look", "write a.md m2", "write k.md k1", COMMIT, "look",
+          "write k.md k2", "git commit -qa --fixup HEAD~1", "look", "upstream a=newa/up",
+          "git fetch -q", "git -c sequence.editor=true rebase -q -i --autosquash origin/main",
+          "look", {"a.md": "m2", "a.copy-2.md": "up/m1", "k.md": "k2"},
+          "write k.md k2", "git add -A", GO_ON, "write k.md k2", "git add -A", GO_ON],
+         {"a.md": "up/m2", "k.md": "k2"}),
     case("a pick of what HEAD has, over an open edit written in that look",
          ["write a.md m1", COMMIT, "look", MINE, "look", "write a.md later",
           "git cherry-pick HEAD"], {"a.md": "later"}),
