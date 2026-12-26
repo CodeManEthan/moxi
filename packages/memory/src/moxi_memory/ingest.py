@@ -212,6 +212,14 @@ request, takes no lock and reads no transcript.
 (`moxi_memory.old_sessions.settle`). Where setup hasn't run and nothing shows an earlier
 memory, it does nothing either: setup starts the first read.
 
+**Old sessions left out.** With config `ingest.old_sessions` off, `run` gives the child the
+time memory was set up here (`not_before`), whatever its mode. `rows.convert`, which makes
+every row and tail read from a transcript, then leaves out each line from before it, and
+every folder is listed from it on (`Ingest._list_from`), which only saves work: a source
+opened for another reason goes through the same `convert`. What the index holds stays, in
+a file read whole too (`_put_exactly`). The generation is marked, and a child that finds
+the mark with the switch on reads everything again (`moxi_memory.old_sessions`).
+
 A failure that stops a child (config memory can't use, a redaction set that can't run) is
 left as the doctor record `ingest`, which the next child that finishes clears.
 """
@@ -529,10 +537,11 @@ class Ingest:
     def __init__(self, conn, sc, config, *, mode: str = "walk", fresh: bool = False,
                  relabel: bool = False, launcher: links.Link | None = None,
                  rebuilding: bool = False, prior: Any = _OWN,
-                 started: float | None = None):
+                 started: float | None = None, not_before: float | None = None):
         """`rebuilding` for a rebuild's run, whose `prior` is the generation it replaces
         (None when there is none); a walk's `prior` is `conn` itself. A run reads folder
-        records and what memory read from under a folder in `prior`."""
+        records and what memory read from under a folder in `prior`. `not_before` is the
+        time before which a line is old and left out, None when old lines are read."""
         self.conn = conn
         self.prior = conn if prior is _OWN else prior
         self.rebuilding = rebuilding
@@ -569,7 +578,11 @@ class Ingest:
         self.held_back = tuple(h for h in config["harnesses"] if h not in self.harnesses)
         self.subagents = bool(config["index.include_subagents"])
         self.policy = rows.Policy(tuple(config["redact.sets"]),
-                                  int(config["index.tail_chars"]))
+                                  int(config["index.tail_chars"]), not_before)
+        #: A rebuild that takes in what was left out of the generation it replaces: what
+        #: it copies from there counts as not read, so the next walk reads it.
+        self.unread_copies = (rebuilding and self.prior is not None and not_before is None
+                              and old_sessions.is_marked(self.prior))
         self.fresh = fresh
         self.relabel = relabel
         self._launcher = launcher
@@ -1103,6 +1116,7 @@ class Ingest:
             out.rows += got.rows
             out.tails += got.tails
             out.secret_calls |= got.secret_calls
+            out.left_out |= got.left_out
             if got.newest is not None:
                 out.newest = (got.newest if out.newest is None
                               else max(out.newest, got.newest))
@@ -1116,13 +1130,21 @@ class Ingest:
 
     def _replace(self, harness: str, skey: str, role: Role, got: rows.Converted,
                  cursor: str, reuse: str | None, *, held_in: str) -> None:
-        """Leave the index holding for one source exactly what `got` holds."""
+        """Leave the index holding for one source exactly what `got` holds, and beside it
+        the stored rows and tails of the lines `got` left out as old, each row under the
+        session and agent the source has now."""
         self.report.rows += _put_exactly(
             self.conn, "rows", harness, skey,
-            [{**vars(r), "held_in": held_in} for r in got.rows])
+            [{**vars(r), "held_in": held_in} for r in got.rows], keep=got.left_out)
         self.report.tails += _put_exactly(
             self.conn, "tails", harness, skey,
-            [{**vars(t), "failed": int(t.failed), "held_in": held_in} for t in got.tails])
+            [{**vars(t), "failed": int(t.failed), "held_in": held_in} for t in got.tails],
+            keep=got.left_out)
+        self.conn.executemany(
+            "UPDATE rows SET session_id = ?, agent_id = ? WHERE key = ? "
+            "AND (session_id IS NOT ? OR agent_id IS NOT ?)",
+            [(role.main, role.agent, key, role.main, role.agent)
+             for key in sorted(got.left_out)])
         self.conn.execute("DELETE FROM secret_calls WHERE harness = ? AND source = ?",
                           (harness, skey))
         self.conn.executemany(
@@ -1344,16 +1366,32 @@ class Ingest:
                 since[str(_api().root(harness))] = float(last)
         return since
 
+    def _list_from(self, harness: str,
+                   last_walks: dict[str, float] | None) -> dict[str, float] | None:
+        """The time `corpus` lists each folder from: its last walk (`last_walks`, None in a
+        full read), and with old sessions left out no earlier than the time before which a
+        line is old, for every folder."""
+        from_time = self.policy.not_before
+        if from_time is None:
+            return last_walks
+        listed = {str(root.path): from_time for root in _api().roots(harness)}
+        for path, walked_at in (last_walks or {}).items():
+            listed[path] = max(walked_at, from_time)
+        return listed
+
     def _walk_harness(self, harness: str, *, full: bool) -> None:
         api = _api()
         records = roots.read(self.prior, harness) if self.prior is not None else []
+        if self.unread_copies:
+            records = roots.never_listed(records)
         self.records[harness] = records
         held_at = {r.path: r.held_entries_at for r in records}
         retry = {r.path: r.retry for r in records}
         self.began.setdefault(harness, time.time())   # a second pass keeps the first's
         try:
             since = None if full else self._since(harness, records)
-            listings = api.corpus(harness, since=since, heads=True)
+            listings = api.corpus(harness, since=self._list_from(harness, since),
+                                  heads=True)
         except Exception as exc:  # noqa: BLE001 - an error in every folder of the harness
             self.failed[harness] = f"sessions can't list this harness's folders: {exc}"
             return
@@ -1886,9 +1924,7 @@ class Ingest:
         srcs = old.execute("SELECT harness, source, session_id, cursor, reuse, read "
                            "FROM sources WHERE harness = ? AND session_id = ?",
                            (harness, session_id)).fetchall()
-        self.conn.executemany(
-            "INSERT OR IGNORE INTO sources (harness, source, session_id, cursor, reuse, "
-            "read) VALUES (?, ?, ?, ?, ?, ?)", srcs)
+        self._put_sources(srcs)
         for _, source, *_ in srcs:
             self.conn.executemany(
                 "INSERT OR IGNORE INTO secret_calls (harness, source, call_id) "
@@ -2000,17 +2036,28 @@ class Ingest:
 
     def _copy_source(self, old, harness: str, source: str) -> None:
         """Copy one `sources` row, with its cursor and reuse, and its secret-path calls."""
-        self.conn.executemany(
-            "INSERT OR IGNORE INTO sources (harness, source, session_id, cursor, reuse, "
-            "read) VALUES (?, ?, ?, ?, ?, ?)",
-            old.execute("SELECT harness, source, session_id, cursor, reuse, read "
-                        "FROM sources WHERE harness = ? AND source = ?",
-                        (harness, source)).fetchall())
+        self._put_sources(old.execute(
+            "SELECT harness, source, session_id, cursor, reuse, read "
+            "FROM sources WHERE harness = ? AND source = ?", (harness, source)).fetchall())
         self.conn.executemany(
             "INSERT OR IGNORE INTO secret_calls (harness, source, call_id) "
             "VALUES (?, ?, ?)", old.execute(
                 "SELECT harness, source, call_id FROM secret_calls "
                 "WHERE harness = ? AND source = ?", (harness, source)).fetchall())
+
+
+    def _put_sources(self, stored: list[tuple]) -> None:
+        """Write copied `sources` rows, each with its cursor and reuse; without them, but
+        for a compressed rollout, in a rebuild that takes in what was left out of the
+        generation they come from."""
+        if self.unread_copies:
+            compressed = json.dumps(COMPRESSED)
+            stored = [(harness, source, session_id, None,
+                       reuse if reuse == compressed else None, read)
+                      for harness, source, session_id, _, reuse, read in stored]
+        self.conn.executemany(
+            "INSERT OR IGNORE INTO sources (harness, source, session_id, cursor, reuse, "
+            "read) VALUES (?, ?, ?, ?, ?, ?)", stored)
 
 
 def _longest(paths, skey: str) -> str | None:
@@ -2101,14 +2148,17 @@ def key_range(harness: str, skey: str) -> tuple[str, str]:
 
 
 def _put_exactly(conn, table_name: str, harness: str, skey: str,
-                 wanted: list[dict[str, Any]]) -> int:
+                 wanted: list[dict[str, Any]], *,
+                 keep: set[str] | frozenset[str] = frozenset()) -> int:
     """Leave `table_name` (`rows` or `tails`) holding for one source exactly `wanted`, each
-    a row's columns by name: delete each stored one whose key isn't among them, and write
-    each that is new or differs in any column. Returns how many it wrote."""
+    a row's columns by name: delete each stored one whose key is neither among them nor in
+    `keep`, and write each that is new or differs in any column. Returns how many it
+    wrote."""
     given = {row["key"] for row in wanted}
     gone = [(key,) for (key,) in conn.execute(
         f"SELECT key FROM {table_name} WHERE key >= ? AND key < ?",
-        key_range(harness, skey)) if key not in given and _named_source(key) == skey]
+        key_range(harness, skey)) if key not in given and key not in keep
+        and _named_source(key) == skey]
     conn.executemany(f"DELETE FROM {table_name} WHERE key = ?", gone)
     if not wanted:
         return 0
@@ -2170,7 +2220,8 @@ TRIGGERS = ("turn", "gone", "walk")
 WAITING = "waiting"
 
 
-def _rebuild(w, *, env, relabel: bool, config, launcher) -> Report:
+def _rebuild(w, *, env, relabel: bool, config, launcher,
+             not_before: float | None) -> Report:
     """Build a new generation from every source of every folder that answers, under the
     held writer lock `w`; keep what can't be known gone; switch to it; and drop from the
     session table each session it found no source for.
@@ -2207,10 +2258,12 @@ def _rebuild(w, *, env, relabel: bool, config, launcher) -> Report:
             sc = state.connect(env)
             try:
                 try:
+                    if not_before is not None:
+                        old_sessions.mark(conn, not_before)
                     job = Ingest(conn, sc, config, mode="relabel" if relabel else "rebuild",
                                  fresh=True, relabel=relabel, launcher=launcher,
                                  rebuilding=True, prior=old.conn if old else None,
-                                 started=started)
+                                 started=started, not_before=not_before)
                     job.walk(full=True)
                     job.walk_again()
                     job.take_out_broken()
@@ -2253,15 +2306,21 @@ def _rebuild(w, *, env, relabel: bool, config, launcher) -> Report:
 
 
 def _do(w, mode: str, harness: str | None, session_id: str | None, *, env, config,
-        launcher) -> Report:
-    """One mode's work under the held writer lock `w`."""
+        launcher, not_before: float | None) -> Report:
+    """One mode's work under the held writer lock `w`. `not_before` is the time before
+    which a line is old and left out, None when old lines are read."""
     if mode in ("rebuild", "relabel"):
         return _rebuild(w, env=env, relabel=mode == "relabel", config=config,
-                        launcher=launcher)
+                        launcher=launcher, not_before=not_before)
     conn = w.connect()
     sc = state.connect(env)
     try:
-        job = Ingest(conn, sc, config, mode=mode, fresh=mode == "all", launcher=launcher)
+        if not_before is None:
+            old_sessions.take_in_again(conn)
+        else:
+            old_sessions.mark(conn, not_before)
+        job = Ingest(conn, sc, config, mode=mode, fresh=mode == "all", launcher=launcher,
+                     not_before=not_before)
         if mode in ("turn", "gone"):
             job.read_session(harness, session_id)
         if mode in ("gone", "walk"):
@@ -2316,13 +2375,18 @@ def run(mode: str, harness: str | None = None, session_id: str | None = None, *,
         from .start import spawn as then
     if mode not in (*TRIGGERS, *state.KINDS, WAITING):
         raise ValueError(f"{mode!r} is not a mode of the ingest child")
-    config = settings.read(env) if config is None else config
+    given = config
+    config = settings.read(env) if given is None else given
     from .importer import imported_from
 
     if imported_from(config) is not None:
         return Report(mode, imported=True)
-    if old_sessions.settle(env) is None:
+    moment = old_sessions.settle(env)
+    if moment is None:
         return Report(mode, not_set_up=True)
+    if given is None:
+        config = settings.read(env)     # settling may have turned old sessions off
+    not_before = None if old_sessions.is_on(config) else moment
     kind = mode if mode in state.KINDS and (asked or mode not in TRIGGERS) else None
     if kind is not None:
         sc = state.connect(env)
@@ -2336,12 +2400,12 @@ def run(mode: str, harness: str | None = None, session_id: str | None = None, *,
             held = True
             if kind is None and mode != WAITING:
                 report = _do(w, mode, harness, session_id, env=env, config=config,
-                             launcher=launcher)
+                             launcher=launcher, not_before=not_before)
             else:
                 taken = _take(env)
                 report = (Report(mode, idle=True) if taken is None else
                           _do(w, taken.kind, None, None, env=env, config=config,
-                              launcher=launcher))
+                              launcher=launcher, not_before=not_before))
     except index.WriterBusy:
         if held:
             raise
@@ -2369,7 +2433,7 @@ def rebuild(*, env: Mapping[str, str] | None = None, relabel: bool = False,
     return report
 
 
-def main(argv: list[str] | None = None) -> int:
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="moxi-memory-ingest",
                                      description="Read session transcripts into memory's "
                                                  "index. Started detached by memory.")
@@ -2384,6 +2448,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--asked", action="store_true",
                         help="with --walk: someone asked for it, so a held lock "
                              "doesn't lose it")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _parser()
     args = parser.parse_args(argv)
     if args.asked and not args.walk:
         parser.error("--asked goes with --walk only")

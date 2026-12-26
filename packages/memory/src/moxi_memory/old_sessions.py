@@ -32,10 +32,21 @@ An index that can't be read just now (its lock stayed held, SQLite is busy) or t
 memory wrote says nothing of a read, so nothing is settled from it. Nor is anything when the
 switch can't be written, which comes before the moment. `settle()` raises then, and the next
 call tries again.
+
+**With the switch off** the ingest child reads as ever but for this: a line written before
+the moment, or at no known time, gives no row (`rows.Policy.not_before`), and folders are
+listed from the moment on. What the index already holds stays.
+
+**The index's mark.** `meta` key `LEFT_OUT_KEY` holds the moment of a generation from which
+a child left old lines out; a child with the switch off writes it before it reads anything
+(`mark`). Under it a folder listed from the moment on counts as listed whole. A child that
+finds the mark and the switch on clears, in one transaction, what says that a source or a
+folder was read (`take_in_again`), so the walks after it read everything from the start.
 """
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Mapping
 from typing import NamedTuple
@@ -44,6 +55,8 @@ from . import index, settings, state
 
 #: The config key of the switch.
 KEY = "ingest.old_sessions"
+#: The `meta` key of a generation from which a child left old lines out: the moment.
+LEFT_OUT_KEY = "left_out_before"
 #: Who the config's history names when `settle` turns the switch off.
 BY = "moxi memory setup"
 
@@ -91,6 +104,40 @@ def settle(env: Mapping[str, str] | None = None, *, from_setup: bool = False) ->
             return moment
     finally:
         sc.close()
+
+
+def mark(conn, moment: float) -> None:
+    """Write on the generation `conn` opens that lines from before `moment` are left out
+    of it."""
+    if index.meta_get(conn, LEFT_OUT_KEY) is None:
+        index.meta_set(conn, LEFT_OUT_KEY, moment)
+
+
+def is_marked(conn) -> bool:
+    """Whether a child left old lines out of the generation `conn` opens."""
+    return index.meta_get(conn, LEFT_OUT_KEY) is not None
+
+
+def take_in_again(conn) -> None:
+    """Make the next walks read every source of a marked generation from its start: clear
+    each source's cursor and reuse value (a compressed rollout, which is never read, keeps
+    its), each folder's last walk, the counts of what was listed and `first_read`, then
+    the mark, in one transaction. Does nothing to a generation with no mark."""
+    from moxi import store
+
+    from . import roots
+    from .ingest import COMPRESSED
+
+    if not is_marked(conn):
+        return
+    with store.transaction(conn):
+        conn.execute("UPDATE sources SET cursor = NULL, reuse = NULL "
+                     "WHERE reuse IS NOT ?", (json.dumps(COMPRESSED),))
+        for harness, records in roots.read_all(conn).items():
+            roots.write(conn, harness, roots.never_listed(records))
+        conn.execute("DELETE FROM meta WHERE key GLOB 'last_walk.*' "
+                     "OR key GLOB 'listed.*' OR key = ?", (LEFT_OUT_KEY,))
+        index.meta_set(conn, "first_read", 0)
 
 
 def _seen_in_index(env) -> _Index:
@@ -161,4 +208,5 @@ def _asked(sc) -> bool:
             or state.read_unfinished(sc) is not None)
 
 
-__all__ = ["BY", "KEY", "is_on", "settle"]
+__all__ = ["BY", "KEY", "LEFT_OUT_KEY", "is_marked", "is_on", "mark", "settle",
+           "take_in_again"]

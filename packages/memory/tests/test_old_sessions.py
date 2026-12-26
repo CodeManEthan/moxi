@@ -1,10 +1,17 @@
 """Old sessions: when memory was set up is settled once, by setup or an ingest child, and
-an update starts no read of old sessions where none had begun."""
+an update starts no read of old sessions where none had begun; and with the switch off no
+line from before that time enters the index, whatever starts the read, while what it holds
+stays."""
 
+import ast
 import contextlib
+import inspect
 import io
 import os
+import re
 import sqlite3
+import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -12,7 +19,9 @@ from moxi import config, doctor, files, modules, store
 from moxi.config import ConfigError
 from moxi_sessions import api
 
-from moxi_memory import importer, index, ingest, links, old_sessions, settings, setup, state
+from moxi_memory import api as memory_api
+from moxi_memory import (importer, index, ingest, links, old_sessions, roots, settings, setup,
+                         start, state)
 
 T = api.testing
 
@@ -302,3 +311,340 @@ def test_a_switch_written_without_its_moment_is_left_and_the_moment_written():
     assert moment() is None and switch() == (False, config.FILE)
     assert by_child() is not None
     assert len(config.history("memory", old_sessions.KEY)) == 1
+
+
+# -- with the switch off --------------------------------------------------------------------
+
+HARNESSES = ["claude", "codex", "opencode", "pi", "grok", "muse", "antigravity", "copilot"]
+
+
+@pytest.fixture
+def moment_past(monkeypatch):
+    """Memory was set up an hour ago, in a home with no launcher; the moment."""
+    monkeypatch.setattr(links, "launcher", lambda: links.Link(links.NONE))
+    at = time.time() - 3600
+    sc = state.connect()
+    state.write_moment(sc, at)
+    sc.close()
+    return at
+
+
+def turn_switch(*, on):
+    config.set_value("memory", old_sessions.KEY, on, by="test")
+
+
+def run(mode="walk", harness=None, sid=None, **over):
+    """One child under the switch as it is, or in a config with `over`."""
+    given = {**settings.read(), **over} if over else None
+    return ingest.run(mode, harness, sid, config=given, asked=mode == "walk",
+                      launcher=links.Link(links.NONE), then=lambda args: None)
+
+
+class Chat:
+    """A made-up session of one harness, begun at `at`. `say` adds a prompt and an answer
+    that hold a word, `at` or later, and writes the file."""
+
+    def __init__(self, harness, at, serial=0):
+        from test_ingest_whole import session
+
+        self.harness = harness
+        root = api.root(harness)
+        sid = f"0190b000-0000-7000-8000-00000000e1a{serial}"
+        if harness == "opencode":
+            self.db = T.OpenCodeDb(os.path.dirname(root), start=at)
+            self.made = self.db.session()
+            sid = self.made.id
+        elif harness == "codex":
+            self.made = T.CodexRollout(root, thread_id=sid, start=at)
+            self.made.turn()
+        elif harness == "claude":
+            self.made = T.ClaudeTranscript(root, session_id=sid, start=at)
+            self.made._count = serial * 1000        # no two sessions share a line's id
+        elif harness == "pi":
+            self.made = T.PiSession(root, session_id=sid, start=at)
+        else:
+            self.made = session(harness, session_id=sid, start=at)
+        self.sid = sid
+
+    def say(self, word, at=None):
+        made = self.made
+        if at is not None and self.harness == "opencode":
+            self.db.clock = int(at * 1000)
+        elif at is not None:
+            made.clock = at
+        if self.harness == "opencode":
+            made.user(f"{word} question")
+            answer = made.assistant()
+            answer.text(f"{word} answer")
+            answer.complete()
+            made.update()               # OpenCode stamps the session with each message
+            self.db.write()
+            return self
+        if self.harness in ("claude", "codex", "pi"):
+            made.user(f"{word} question")
+            made.assistant(f"{word} answer")
+        else:
+            made.turn(word)
+        made.write()
+        return self
+
+
+def held_words(*words):
+    """Those of `words` the index holds in a row or a tail."""
+    with index.open_read() as reader:
+        texts = [text for (text,) in reader.conn.execute(
+            "SELECT text FROM rows UNION ALL SELECT text FROM tails")]
+    return {word for word in words if any(word in text for text in texts)}
+
+
+def table_sessions():
+    sc = state.connect()
+    try:
+        return {sid for (sid,) in sc.execute("SELECT session_id FROM sessions")}
+    finally:
+        sc.close()
+
+
+def first_read():
+    with index.open_read() as reader:
+        return index.meta_get(reader.conn, "first_read")
+
+
+def by_child_with(*args):
+    return lambda old, new: ingest.main(list(args))
+
+
+def each_session(start_one):
+    """A path that reads one session: run on the old one and on the new one."""
+    def path(old, new):
+        for chat in (old, new):
+            start_one(chat.harness, chat.sid)
+    return path
+
+
+def waiting_request(kind):
+    def path(old, new):
+        sc = state.connect()
+        state.ask(sc, kind)
+        sc.close()
+        ingest.main(["--waiting"])
+    return path
+
+
+def event(name):
+    return lambda harness, sid: start.fire(
+        SimpleNamespace(event=name, harness=harness, session_id=sid))
+
+
+#: Every way a read starts, each with how the test runs it: the child's modes, what
+#: `moxi_memory.start` offers, and the kinds of request that can wait.
+PATHS = {
+    ("child", "turn"): each_session(lambda h, sid: ingest.main(["--turn", h, sid])),
+    ("child", "gone"): each_session(lambda h, sid: ingest.main(["--gone", h, sid])),
+    ("child", "walk"): by_child_with("--walk"),
+    ("child", "all"): by_child_with("--all"),
+    ("child", "rebuild"): by_child_with("--rebuild"),
+    ("child", "relabel"): by_child_with("--relabel"),
+    ("child", "waiting"): waiting_request("walk"),
+    ("start", "spawn"): lambda old, new: start.spawn(["--walk", "--asked"]),
+    ("start", "start_turn"): each_session(start.start_turn),
+    ("start", "start_gone"): each_session(start.start_gone),
+    ("start", "start_walk"): lambda old, new: start.start_walk(asked=True),
+    ("start", "start_all"): lambda old, new: start.start_all(),
+    ("start", "start_rebuild"): lambda old, new: start.start_rebuild(relabel=True),
+    ("start", "start_waiting"): waiting_request("all"),
+    ("start", "stored"): lambda old, new: start.stored(old.harness, [old.sid]),
+    ("start", "fire"): each_session(event("gone")),
+    **{("kind", kind): waiting_request(kind) for kind in state.KINDS},
+}
+
+
+def test_every_way_a_read_starts_has_its_test():
+    modes = set(re.findall(r"--([a-z]+)", ingest._parser().format_usage())) - {"asked"}
+    started = {name for name in start.__all__ if inspect.isfunction(getattr(start, name))}
+    assert set(PATHS) == ({("child", mode) for mode in modes}
+                          | {("start", name) for name in started}
+                          | {("kind", kind) for kind in state.KINDS})
+
+
+@pytest.mark.parametrize("path", PATHS, ids="-".join)
+def test_with_the_switch_off_no_old_session_is_read_whatever_starts_it(
+        path, moment_past, monkeypatch):
+    monkeypatch.setattr(start, "spawn", ingest.main)
+    turn_switch(on=False)
+    old = Chat("claude", moment_past - 9000).say("oldword")
+    new = Chat("claude", moment_past + 60, serial=1).say("newword")
+    PATHS[path](old, new)
+    assert held_words("oldword", "newword") == {"newword"}
+    assert table_sessions() == {new.sid}
+
+
+#: The functions that make rows of a transcript or write any, each with why no old line
+#: gets in by it.
+MAKES_ROWS = {
+    "ingest.py read_source": "its policy leaves old lines out",
+    "ingest.py _gather": "its policy leaves old lines out",
+}
+WRITES_ROWS = {
+    "ingest.py _put_exactly": "what `convert` made",
+    "ingest.py _write": "what `convert` made",
+    "ingest.py _copy_one": "a copy of what the index held",
+    "ingest.py _copy_unread_one": "a copy of what the index held",
+    "importer.py _insert": "the export the person named",
+    "snapshot_index.py purge": "only tidies the text tables of a snapshot's copy",
+}
+
+
+def functions_that(matches):
+    """Each function of the package holding a syntax node `matches` takes, the innermost,
+    as `<file> <name>`."""
+    found = set()
+    for path in sorted(Path(ingest.__file__).parent.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        within = {}
+        for outer in ast.walk(tree):       # an inner function comes after its outer one
+            if isinstance(outer, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                within.update(dict.fromkeys(ast.walk(outer), outer.name))
+        found |= {f"{path.name} {within.get(node)}" for node in ast.walk(tree)
+                  if matches(node)}
+    return found
+
+
+def test_only_the_listed_functions_make_rows_of_a_transcript():
+    def reads(node):
+        return isinstance(node, ast.Call) and (
+            getattr(node.func, "attr", getattr(node.func, "id", None))
+            in ("convert", "records_since"))
+
+    assert functions_that(reads) == set(MAKES_ROWS)
+
+
+def test_only_the_listed_functions_write_rows():
+    def writes(node):
+        if isinstance(node, ast.JoinedStr):
+            text = "".join(part.value if isinstance(part, ast.Constant) else "{}"
+                           for part in node.values)
+        else:
+            text = node.value if isinstance(node, ast.Constant) else None
+        return isinstance(text, str) and re.search(
+            r"(INSERT|REPLACE)[A-Z ]* INTO (rows|tails|\{\})", text) is not None
+
+    found = functions_that(writes)
+    assert {name for name in found if not name.startswith("index.py")} == set(WRITES_ROWS)
+
+
+@pytest.mark.parametrize("harness", HARNESSES)
+def test_a_session_that_crosses_the_moment_is_read_from_it_on(harness, moment_past):
+    turn_switch(on=False)
+    chat = Chat(harness, moment_past - 9000).say("beforeword")
+    chat.say("afterword", moment_past + 60)
+    run()
+    assert held_words("beforeword", "afterword") == {"afterword"}
+    assert table_sessions() == {chat.sid} and first_read() == "1"
+    turn_switch(on=True)                    # and opening the gate reads the rest
+    run()
+    assert held_words("beforeword", "afterword") == {"beforeword", "afterword"}
+    assert first_read() == "1"
+
+
+@pytest.mark.parametrize("mode", ["walk", "all", "gone"])
+@pytest.mark.parametrize("harness", HARNESSES)
+def test_what_was_read_before_the_switch_went_off_stays(harness, mode, moment_past):
+    chat = Chat(harness, moment_past - 9000).say("beforeword")
+    run()
+    turn_switch(on=False)
+    chat.say("afterword", time.time() + 60)      # after the walk above
+    run(mode, *((harness, chat.sid) if mode == "gone" else ()))
+    assert held_words("beforeword", "afterword") == {"beforeword", "afterword"}
+
+
+def test_an_old_session_opened_by_name_gets_no_row_in_the_session_table(moment_past):
+    turn_switch(on=False)
+    old = Chat("claude", moment_past - 9000).say("oldword")
+    run("turn", "claude", old.sid)
+    assert held_words("oldword") == set() and table_sessions() == set()
+
+
+def test_a_secret_file_read_before_the_moment_gives_no_tail_after_it(moment_past):
+    turn_switch(on=False)
+    t = T.ClaudeTranscript(api.root("claude"), start=moment_past - 60)
+    call = t.request().tool_use("Read", {"file_path": "/work/project/.env"})
+    t.clock = moment_past + 60
+    t.tool_result(call, "hiddenword")
+    t.user("newword")
+    t.write()
+    run()
+    assert held_words("hiddenword", "newword") == {"newword"}
+
+
+def test_a_read_cut_off_after_the_switch_went_on_goes_on(moment_past, monkeypatch):
+    """The marked index is opened in one step, so a kill before the walk ends leaves the
+    next walk to read the rest."""
+    turn_switch(on=False)
+    chats = [Chat("claude", moment_past - 9000 + n, serial=n).say(f"old{n}word")
+             for n in range(3)]
+    run()
+    with index.open_read() as reader:
+        assert old_sessions.is_marked(reader.conn)
+    turn_switch(on=True)
+    real, read = ingest.Ingest.read_source, []
+
+    def killed_at_the_second(self, *args, **kw):
+        if read:
+            raise KeyboardInterrupt
+        read.append(real(self, *args, **kw))
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ingest.Ingest, "read_source", killed_at_the_second)
+        with pytest.raises(KeyboardInterrupt):
+            run()
+    assert first_read() == "0"
+    with index.open_read() as reader:
+        assert not old_sessions.is_marked(reader.conn)
+        assert not any(rec.listed_whole for recs in roots.read_all(reader.conn).values()
+                       for rec in recs)
+    assert len(held_words("old0word", "old1word", "old2word")) == 1
+    run()
+    assert held_words("old0word", "old1word", "old2word") == {
+        "old0word", "old1word", "old2word"}
+    assert table_sessions() == {chat.sid for chat in chats} and first_read() == "1"
+
+
+@contextlib.contextmanager
+def root_gone(tmp_path):
+    grok_dir, away = Path(api.root("grok")), tmp_path / "away"
+    grok_dir.rename(away)
+    yield
+    away.rename(grok_dir)
+
+
+@contextlib.contextmanager
+def sessions_too_old(tmp_path):
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ingest, "reader_is_right", lambda harness: harness != "grok")
+        yield
+
+
+@pytest.mark.parametrize("cant_read", [root_gone, sessions_too_old])
+def test_a_rebuild_with_the_switch_on_hides_nothing_left_out_before(
+        cant_read, moment_past, tmp_path):
+    """What it copies from a marked index, of a harness it can't read, is read from its
+    start once the harness can be read."""
+    turn_switch(on=False)
+    chat = Chat("grok", moment_past - 9000).say("beforeword")
+    chat.say("afterword", moment_past + 60)
+    run()
+    turn_switch(on=True)
+    with cant_read(tmp_path):
+        run("rebuild")
+        assert held_words("beforeword", "afterword") == {"afterword"}
+    run()
+    assert held_words("beforeword", "afterword") == {"beforeword", "afterword"}
+
+
+def test_with_the_switch_on_a_read_leaves_no_mark(moment_past):
+    chats = [Chat(harness, moment_past - 9000).say("oldword") for harness in HARNESSES]
+    run()
+    with index.open_read() as reader:
+        assert not old_sessions.is_marked(reader.conn)
+    assert table_sessions() == {chat.sid for chat in chats}

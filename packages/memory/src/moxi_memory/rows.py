@@ -69,6 +69,12 @@ fork is left out, so no search finds an earlier recall's answer, which restates 
 sessions' text. A message of several notices keeps the others, and one left with none
 gives no row. Every other notice, a subagent's or a background command's, stays.
 
+**Old lines.** With `Policy.not_before` set, a line written before that time gives no row
+and no tail, and neither does one whose time isn't known. It is the last test before a
+text is redacted, so all else a line tells is still noted: a secret-path call keeps its
+result out though the call is old. `Converted.left_out` holds the keys left out by it, and
+`newest` then counts only the rows and tails made.
+
 **The key.** A row's key names one record: the harness, then the line's own id where the
 harness writes one (Claude Code's `uuid`, OpenCode's row id) or else the source and the
 line's place in it, then the record's place among the records sessions gives for that
@@ -119,11 +125,14 @@ UNSCANNED = "[REDACTED:unscanned]"
 
 @dataclass(frozen=True)
 class Policy:
-    """How rows are made: the secrets sets every text is redacted with, and how many
-    characters of a tool result tier 2 keeps."""
+    """How rows are made: the secrets sets every text is redacted with, how many
+    characters of a tool result tier 2 keeps, and the time (seconds since the epoch) from
+    which on a line gives a row or a tail, None when every line may (the module's "Old
+    lines")."""
 
     sets: tuple[str, ...]
     tail_chars: int
+    not_before: float | None
 
 
 @dataclass(frozen=True)
@@ -198,12 +207,15 @@ class Placed:
 @dataclass
 class Converted:
     """What one batch of records gave: the rows, the tails, the call ids found to be
-    secret-path calls, and the newest record time (None when no record had one)."""
+    secret-path calls, the newest record time (None when no record had one), and the keys
+    of the rows and tails left out as old, with whose `not_before` set `newest` is the
+    newest time of the rows and tails alone."""
 
     rows: list[Row] = field(default_factory=list)
     tails: list[Tail] = field(default_factory=list)
     secret_calls: set[str] = field(default_factory=set)
     newest: float | None = None
+    left_out: set[str] = field(default_factory=set)
 
 
 # -- redaction and the cut ------------------------------------------------------------
@@ -513,12 +525,14 @@ def convert(records: Iterable[Any], *, source_key: str, main_id: str,
             continue
         key = next(in_rows)
         when = _known(record.time)
-        if isinstance(when, (int, float)):
+        if isinstance(when, (int, float)) and policy.not_before is None:
             out.newest = when if out.newest is None else max(out.newest, when)
         common = {"key": key, "harness": record.harness, "session_id": main_id,
                   "label": label, "time": float(when) if isinstance(when, (int, float))
                   else None, "turn_id": None if _known(record.turn_id) is None
                   else str(record.turn_id)}
+        is_old = policy.not_before is not None and (
+            common["time"] is None or common["time"] < policy.not_before)
         if record.kind == "message":
             wrote = writer(record)
             if not tier_one_message(record, wrote):
@@ -529,6 +543,9 @@ def convert(records: Iterable[Any], *, source_key: str, main_id: str,
                 body = without_recall_answers(body, lambda tid, at=at: recall_fork(tid, at))
                 if body is None or not body.strip():
                     continue
+            if is_old:
+                out.left_out.add(key)
+                continue
             text = keep_head(body, MESSAGE_CHARS, policy.sets)
             out.rows.append(Row(**common, agent_id=agent_id, kind=record.role, text=text,
                                 writer=wrote))
@@ -543,6 +560,10 @@ def convert(records: Iterable[Any], *, source_key: str, main_id: str,
                 if call_id is not None:
                     known_secret.add(str(call_id))
                     out.secret_calls.add(str(call_id))
+            if is_old:
+                out.left_out.add(key)
+                continue
+            if path is not None:
                 text = keep_head(f"{name}({path})", TOOL_CHARS, policy.sets)
             else:
                 summary = record.summary or f"{name}()"
@@ -562,8 +583,14 @@ def convert(records: Iterable[Any], *, source_key: str, main_id: str,
             output = record.output if isinstance(record.output, str) else ""
             if not output.strip():
                 continue
+            if is_old:
+                out.left_out.add(key)
+                continue
             text = keep_tail(output, policy.tail_chars, policy.sets)
             out.tails.append(Tail(**common, failed=record.is_error is True, text=text))
+    if policy.not_before is not None:
+        out.newest = max((made.time for made in (*out.rows, *out.tails)
+                          if made.time is not None), default=None)
     return out
 
 

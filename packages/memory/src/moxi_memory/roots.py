@@ -48,7 +48,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 #: The meta key of a harness's folder records, before the harness's name.
@@ -150,6 +150,12 @@ def write(conn, harness: str, records: list[Root]) -> None:
                  (PREFIX + harness, json.dumps([r.to_json() for r in records])))
 
 
+def never_listed(records: list[Root]) -> list[Root]:
+    """Copies of `records` with no last walk and not listed whole, so the next walk lists
+    each folder whole."""
+    return [replace(rec, last_walk_at=None, listed_whole=False) for rec in records]
+
+
 def held(conn, harness: str, root: str) -> int:
     """How many sources the index holds that memory read from under `root`: a file below
     it (by the system's separator), or an OpenCode session of the database `root`."""
@@ -204,4 +210,4 @@ def lines(records) -> list[str]:
 
 
 __all__ = ["PREFIX", "COWORK", "CLOUD", "OFFLINE", "FAILED", "EMPTY", "Root", "read",
-           "read_all", "write", "held", "not_read_yet", "lines"]
+           "read_all", "write", "never_listed", "held", "not_read_yet", "lines"]
