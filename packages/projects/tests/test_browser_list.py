@@ -3,7 +3,9 @@ projects there are and where each is (each a row with its key and its folder in 
 form), which was last worked in (by the fixture's times, bad news first, and by key
 without them), and the folder that doesn't exist, with `Change folder`. The page places
 the fixture's `project-facts` in a hidden host with every project and the opened one's
-key, and draws its report; a failed read draws the list without the fixture's parts.
+key, and draws its report; a failed read draws the list without the fixture's parts. Each
+row's pin control, by mouse and by keyboard, neither opens nor closes the row; the earlier
+projects' rows have it, and the rows that are no project and a removed project's line don't.
 """
 
 from __future__ import annotations
@@ -330,3 +332,146 @@ def test_a_failed_read_draws_the_list_without_the_fixtures_parts(fixture_shell, 
     expect_order(panel, BY_ACTIVITY)
     expect(row(panel, "atlas-api").locator('[data-line="status"]')).to_have_text("2 running · $8.49 today")
     ui_times.check(panel)
+
+
+# --- pins --------------------------------------------------------------------------------
+
+PINS = "/m/ui/api/pins"
+PIN_ACT = "/m/ui/api/pin"
+
+
+def unpin_all(shell) -> None:
+    session = shell.session()
+    status, value = session.get(PINS)
+    assert status == 200, value
+    for item in value["pins"]:
+        session.post(PIN_ACT, {"act": "remove", "kind": item["kind"], "key": item["key"]})
+
+
+def kept(shell) -> list[tuple[str, str]]:
+    status, value = shell.session().get(PINS)
+    assert status == 200, value
+    return [(item["kind"], item["key"]) for item in value["pins"]]
+
+
+def pin_control(item, word: str, key: str):
+    return item.get_by_role("button", name=f"{word} {key}", exact=True)
+
+
+def shown(control) -> str:
+    return control.evaluate("(button) => getComputedStyle(button).opacity")
+
+
+def count_toggles(panel) -> None:
+    panel.locator("moxi-ui-row").evaluate_all("""rows => {
+      window.__toggles = 0;
+      for (const row of rows) row.addEventListener("moxi-row-toggle", () => { window.__toggles += 1; });
+    }""")
+
+
+def toggles(panel) -> int:
+    return panel.page.evaluate("() => window.__toggles")
+
+
+@pytest.fixture
+def pins_page(small_shell, ui_contexts):
+    """The small install's page with no pin kept, before the test and after it."""
+    unpin_all(small_shell)
+    yield ui_contexts(small_shell).pages[0]
+    unpin_all(small_shell)
+    kit.seed(small_shell, with_notes=False)
+
+
+def test_a_project_is_pinned_and_unpinned_by_mouse_and_by_keyboard_and_its_row_stays_shut(
+        small_shell, pins_page):
+    panel = open_list(pins_page)
+    count_toggles(panel)
+    # Every row has the control beside its name, quiet until the row is hovered.
+    expect(panel.locator('section[data-part="projects"] moxi-ui-row .c-project moxi-ui-pin')).to_have_count(7)
+    orbit = row(panel, "orbit-cli")
+    pins_page.mouse.move(1, 1)
+    assert shown(pin_control(orbit, "Pin", "orbit-cli")) == "0"
+    orbit.locator('[data-line="folder"]').hover()
+    assert shown(pin_control(orbit, "Pin", "orbit-cli")) == "1"
+    pin_control(orbit, "Pin", "orbit-cli").click()
+    expect(pin_control(orbit, "Unpin", "orbit-cli")).to_be_focused()
+    expect(orbit).not_to_have_attribute("open", "")
+    assert kept(small_shell) == [("project", "orbit-cli")]
+    pins_page.mouse.move(1, 1)
+    expect(orbit.locator("moxi-ui-pin")).to_have_text(re.compile("Pinned"))
+    # The keyboard alone: from the row before, Tab reaches the control; Enter pins, Space
+    # unpins, and the focus stays on it.
+    row(panel, "lumen-docs").get_by_role("button", name="Open lumen-docs").focus()
+    expect(pin_control(orbit, "Unpin", "orbit-cli")).not_to_be_focused()
+    pins_page.keyboard.press("Tab")
+    expect(pin_control(orbit, "Unpin", "orbit-cli")).to_be_focused()
+    pins_page.keyboard.press("Enter")
+    expect(pin_control(orbit, "Pin", "orbit-cli")).to_be_focused()
+    assert shown(pin_control(orbit, "Pin", "orbit-cli")) == "1", "Pin shows while it holds the focus"
+    assert kept(small_shell) == []
+    harbor = row(panel, "harbor-infra")
+    row(panel, "atlas-api").get_by_role("button", name="Open atlas-api").focus()
+    pins_page.keyboard.press("Tab")
+    expect(pin_control(harbor, "Pin", "harbor-infra")).to_be_focused()
+    pins_page.keyboard.press(" ")
+    expect(pin_control(harbor, "Unpin", "harbor-infra")).to_be_focused()
+    assert kept(small_shell) == [("project", "harbor-infra")]
+    # No press on the control opened or closed a row, and the list's order is today's.
+    expect(panel.locator("moxi-ui-row[open]")).to_have_count(0)
+    assert toggles(panel) == 0
+    expect_order(panel, BY_KEY)
+    # The mouse unpins too.
+    pin_control(harbor, "Unpin", "harbor-infra").click()
+    expect(pin_control(harbor, "Pin", "harbor-infra")).to_be_focused()
+    assert kept(small_shell) == []
+    assert toggles(panel) == 0
+
+
+def test_a_removed_projects_line_has_no_control(small_shell, pins_page):
+    pins_page.goto("/m/projects/remove/orbit-cli")
+    panel = pins_page.locator("#moxi-panel > moxi-projects-page")
+    step = row(panel, "orbit-cli").locator('[data-part="remove"]')
+    expect(step).to_have_attribute("data-state", "ask")
+    step.get_by_role("button", name="Remove from Moxi").click()
+    gone = panel.locator('[data-part="removed"]')
+    expect(gone).to_have_count(1)
+    expect(gone.locator("moxi-ui-pin")).to_have_count(0)
+    expect(panel.locator('section[data-part="projects"] moxi-ui-row moxi-ui-pin')).to_have_count(6)
+
+
+#: Thirteen projects more than the seven, so the list folds the ones not used lately.
+TOOLS = tuple(kit.Row(f"tool-{n:02}", f"code/tool-{n:02}", "project", None, (), f"notes/code/tool-{n:02}")
+              for n in range(1, 14))
+
+
+def test_the_earlier_projects_rows_have_the_control_and_the_rows_that_are_no_project_none(fixture_shell, timed_page, ui_times):
+    unpin_all(fixture_shell)
+    kit.seed(fixture_shell, kit.SEVEN + TOOLS)
+    try:
+        now = time.time()
+        timed_page.clock.set_fixed_time(now)
+        report = kit.full_report(fixture_shell, now, ui_times.clock)
+        for n, tool in enumerate(TOOLS[:6]):
+            report["projects"][tool.key] = {"at": int(now - 3600 * (n + 1))}
+        for tool in TOOLS[6:]:
+            report["projects"][tool.key] = {"at": int(now - 40 * 86_400)}
+        kit.say(fixture_shell, report)
+        panel = open_list(timed_page)
+        earlier = panel.locator('section[data-part="earlier"]')
+        earlier.get_by_role("button", name="Show").click()
+        folded = earlier.locator("moxi-ui-row")
+        expect(folded).to_have_count(len(TOOLS) - 6)
+        expect(folded.locator(".c-project moxi-ui-pin")).to_have_count(len(TOOLS) - 6)
+        count_toggles(panel)
+        tool = earlier.locator(f'moxi-ui-row[data-key="{TOOLS[-1].key}"]')
+        pin_control(tool, "Pin", TOOLS[-1].key).click()
+        expect(pin_control(tool, "Unpin", TOOLS[-1].key)).to_be_focused()
+        expect(tool).not_to_have_attribute("open", "")
+        assert toggles(panel) == 0
+        assert kept(fixture_shell) == [("project", TOOLS[-1].key)]
+        loose = panel.locator('section[data-part="folders"]')
+        expect(loose.locator("moxi-ui-row").first).to_be_visible()
+        expect(loose.locator("moxi-ui-pin")).to_have_count(0)
+    finally:
+        unpin_all(fixture_shell)
+        kit.seed(fixture_shell)

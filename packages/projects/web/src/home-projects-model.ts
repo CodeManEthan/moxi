@@ -2,9 +2,9 @@
 // launcher's optional `/api/running` and `/api/launches` answers, ordering projects by
 // last activity (running now first, then newest launch or project time), formatting each
 // tile's subtitle truthfully (`N running`, `last used <date>`, `changed <date>` or
-// `added <date>`) through ui's shared time formatter, measuring how many tiles fit one
-// row at the column's width, and building the link that opens a project on the Projects
-// page.
+// `added <date>`) through ui's shared time formatter, putting the pinned projects first,
+// measuring how many tiles fit one row at the column's width, and building the link that
+// opens a project on the Projects page.
 
 import type { Times } from "/m/ui/client.js";
 
@@ -221,11 +221,36 @@ export function projectTiles(projects: readonly ProjectEntry[],
   return tiles;
 }
 
-/** Home's Projects row for `projects` at column width `widthPx`. */
+/** The kind of a project's pin among the shell's pins; its key and label are the project's
+ * key. */
+export const PIN_KIND = "project";
+
+/** A pin as the row reads it: its kind and key. */
+export interface PinOf {
+  kind: string;
+  key: string;
+}
+
+/** `tiles` with the pinned projects first, in the pins' order, then the rest in the order
+ * given. A pin of a project `tiles` doesn't hold is passed over; a key is compared as it
+ * is written. */
+export function pinnedFirst(tiles: readonly ProjectTile[], pins: readonly PinOf[]): ProjectTile[] {
+  const byKey = new Map(tiles.map((tile) => [tile.key, tile]));
+  const keys = [...new Set(pins.filter((one) => one.kind === PIN_KIND).map((one) => one.key))];
+  const first = keys.flatMap((key) => {
+    const tile = byKey.get(key);
+    return tile === undefined ? [] : [tile];
+  });
+  const taken = new Set(first);
+  return [...first, ...tiles.filter((tile) => !taken.has(tile))];
+}
+
+/** Home's Projects row for `projects` at column width `widthPx`: the pinned projects
+ * (`pins`) first, then the rest as `projectTiles` orders them, as many as fit. */
 export function homeProjectsView(projects: readonly ProjectEntry[], widthPx: number,
-                                 options: { now: number; times: Times }): HomeProjectsView {
+                                 options: { now: number; times: Times }, pins: readonly PinOf[] = []): HomeProjectsView {
   const columns = tilesThatFit(widthPx);
-  const ordered = projectTiles(projects, options);
+  const ordered = pinnedFirst(projectTiles(projects, options), pins);
   return {
     total: projects.length,
     columns,

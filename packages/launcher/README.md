@@ -5293,8 +5293,16 @@ no needs. The phone's gateway reaches none of those routes: there the component 
 nothing and reports nothing, so the phone's Home shows no Launches list.
 
 **The Agents row on Home.** On Home's desk, the `agents` component is one row of agents:
-anyone started by name. Running agents come first, newest start first, then the rest by
-their last start, as many as fit the row, then `All N agents` and `New agent`. Each tile
+anyone started by name. Pinned agents come first, in the order they were pinned; then
+running agents, newest start first, then the rest by their last start, as many as fit the
+row, then `All N agents` and `New agent`. A pin is ui's: of the kind `agent`, its key and
+label the agent's name, kept with the shell's other pins and heard on the topic `ui.pins`,
+so a pin made in another tab moves the tiles at once with no other request; a pin whose
+agent the read doesn't hold draws nothing and stays. The first tiles wait for the pins at
+most 500 ms after the row's own read, so they don't change places as the page opens. When
+a pinned name is one of the names only the log knows that the read left out, the row reads
+once more with a `limit` that takes them all in, and keeps it, once for each set of pins.
+A tile carries no pin control. Each tile
 has the agent's name, where it works and its state (`running`, the word Home's facts give
 its session, `not running` or `folder missing`; words a fact gives under `@<name>`, comms'
 `waiting on you`, come first while the agent runs, with ui's amber diamond), with `Open` (its newest launch,
@@ -5302,10 +5310,18 @@ its session, `not running` or `folder missing`; words a fact gives under `@<name
 `All N agents`, or `#agents` (`/m/ui/#agents`), opens All agents in place: search, the
 filters All, Running, Own folder and In a project, a row per agent with where its settings
 come from when two sources hold its name, and the helpers (child presets) at its foot.
+Each agent's row has ui's `<moxi-ui-pin>` beside its name, `Pin` or `Pinned`, named `Pin
+<name>` or `Unpin <name>`; `Pin` shows while the row is hovered or holds the focus, and
+always on a device without hover. Pinning changes the row on Home, not All agents' order;
+the helpers have no pin.
 `#agents?project=<key>` opens it on the agents that work in that project only, with
 `In <key>` and `Show all` beside the filters; a key no agent works in shows none.
 `New agent` saves a seat preset under the name, its comms name the same, in its own
-folder, in one of your projects or with no set place. `Its own folder`, offered and picked
+folder, in one of your projects or with no set place. `Pin it to Home`, ticked as the form
+opens, pins the agent once the save is answered as saved, also when the form was closed
+meanwhile; a refused save, or one whose outcome isn't known, pins nothing. When the pin is
+refused or not answered, the line under the row says the agent was saved, then what the pin
+came to. `Its own folder`, offered and picked
 while projects can make one and its agents folder is set and can be used, makes a folder
 with the agent's name in the agents folder, adds it to projects as a project of kind
 `agent`, and saves the seat preset that starts there, in one press; when any of the three

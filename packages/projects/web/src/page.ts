@@ -11,7 +11,9 @@
 // - One boxed table (`role="table"`), with columns Project (plain status mark and key),
 //   Folder (in `~` form), Kind, Status (what other modules report), Last active, Act
 //   (`Change folder` on a closed row whose folder is missing), and the row element's
-//   chevron. Under 960 px of box Kind goes first, then Folder under 800 px (both stay
+//   chevron. The Project cell also holds `<moxi-ui-pin own>` of the kind `project`,
+//   beside the name, shown while the row is hovered or holds the focus; it pins the
+//   project to the front of Home's Projects row, and a press on it doesn't reach the row. Under 960 px of box Kind goes first, then Folder under 800 px (both stay
 //   readable in the opened row); at 720 px and under each row is a stacked card with its
 //   column labels. Each row is a `<moxi-ui-row layout="table">`: its chevron (or a click
 //   on its line) opens it in place, and its `note` draws the problem line under a missing
@@ -20,7 +22,7 @@
 //   by latest activity, with an open row keeping its place.
 // - `Earlier` (past twelve projects with an all-activity source): a boxed fold under the
 //   main table for projects not used in 30 days, with `Show`/`Hide` revealing the same
-//   table columns.
+//   table columns and the same pin.
 // - Folders that are not projects: a second section under the list (`Not a project`, or
 //   `Worked in this week` when there is no project), in its own box, each folder an
 //   activity source said was worked in, newest first, with `Add` at the right, which opens
@@ -86,6 +88,7 @@ import {
 } from "./feed.ts";
 import type { Kinds, Listed, Listing, Refusal } from "./feed.ts";
 import { factsModules, FirstOrder, givenOf, HeldReports, presentModules } from "./frame.ts";
+import { PIN_KIND } from "./home-projects-model.ts";
 import { COLUMNS, headerOf, HOLD_MS, JOIN, listView, noticeOf } from "./list-model.ts";
 import type { HeaderSummary, ListView, ProjectRow } from "./list-model.ts";
 import {
@@ -225,6 +228,12 @@ const STYLES = css`
   .projects-table .c-act, .folders-table .c-act { display: flex; justify-content: flex-end; align-items: center; }
   .projects-table [slot="cell"] .moxi-button, .folders-table [slot="cell"] .moxi-button { white-space: nowrap; }
   .projects-table moxi-ui-row[open] { background: var(--moxi-bg); }
+  /* The project's cell: its mark and name, which wrap, and its pin beside them; Pin shows
+     while the row is hovered or holds the focus. */
+  .projects-table .c-project { display: flex; align-items: center; gap: 4px; }
+  .projects-table .c-project .moxi-state { flex: 0 1 auto; min-width: 0; }
+  .projects-table .c-project moxi-ui-pin { margin-left: auto; }
+  .projects-table moxi-ui-row:hover, .projects-table moxi-ui-row:focus-within { --moxi-pin-shown: 1; }
 
   /* Folders that are not projects: Folder, Activity, Last active, Act (no chevron). */
   .folders-table { --moxi-row-columns: minmax(0, 1.8fr) minmax(0, 1.6fr) minmax(0, 1.2fr) 64px; }
@@ -1011,7 +1020,8 @@ export class ProjectsPage extends LitElement {
         @moxi-row-toggle=${() => { if (acts) this.#toggle(project); }}>
       <div slot="cell" role="cell" class="c-project"><span class="moxi-state"><moxi-ui-mark plain
         state=${row.mark}></moxi-ui-mark><span class=${row.need ? "moxi-need" : "p-name"}
-        data-line="name">${row.name}</span></span></div>
+        data-line="name">${row.name}</span></span><moxi-ui-pin own kind=${PIN_KIND} key=${row.key}
+        label=${row.key}></moxi-ui-pin></div>
       <div slot="cell" role="cell" class="c-folder" data-label="Folder"><span data-line="folder">${row.root}</span></div>
       <div slot="cell" role="cell" class="c-kind" data-label="Kind"><span data-line="kind">${row.kind}</span></div>
       <div slot="cell" role="cell" class="c-status" data-label=${hasStatus ? "Status" : nothing}>${hasStatus
