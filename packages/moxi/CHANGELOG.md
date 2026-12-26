@@ -41,6 +41,8 @@
   stops that module's setup and the install exits 1. An install question answered this
   way isn't asked. A timer's switch isn't taken: the refusal names the `moxi config set`
   to run once the module is installed.
+- The documentation for `moxi.store.connect_read_only` explains when SQLite can
+  create WAL and SHM sidecars.
 - `moxi.harnessfile.backup` names a backup from one reading of the clock, so a backup made
   as a second turns sorts after the ones before it and is not the one pruned.
 - `moxi uninstall` keeps every module the uninstalled one pulled in, and names each that

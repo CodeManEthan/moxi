@@ -24,6 +24,16 @@
 - `cloud_check.full_wait_s` (default 1800 s) is how long a check waits for a full cloud
   before the machines `check_places` names after the cloud are asked too; 0 asks them
   as soon as it has to wait.
+- The start preview opens the rounds index read-only and counts the placed skill's
+  decoded YAML name and description. Its read deadline includes the time spent looking
+  up the time limit, and a recorded test fence refusal takes precedence over other errors.
+- rounds answers turns' start count (the group `moxi.turns.start_previews`, turns'
+  interface 16): `moxi_rounds.start_preview` gives a launch's start lines, read as a
+  start reads them less git, the seat's handoff and `start_skipped`, with each round's
+  short line from the index and counted from the last day, and the `moxi-rounds`
+  skill's line where it is placed for the agent's tool. A read late at the bound or
+  failing makes rounds unknown in the count. `start_lines.preview` and
+  `start_lines.listed` serve it; what a start gives is the same.
 - A stage that waits on purpose is called parked in every view: `next` prints `parked:
   own mark, record PTR` (a stage's own mark is `own mark`, the project's stays
   `project's mark`), and the list, `show`, the self-start's line, the driver and the

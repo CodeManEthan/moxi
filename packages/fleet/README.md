@@ -97,6 +97,11 @@ The role and the paths, with every module present and the longest owner, are at 
 so the not-installed line goes before any module's line, and the Broken line, which comes
 first, stays.
 
+turns' start count (turns' README, The start count) asks fleet for this text before a
+launch, and fleet gives the same text, built by the same function, for a launch whose
+`lead_fleet` setting is true, or, where the launch has no such setting, whose environment
+carries `MOXI_FLEET_LEAD`; for any other launch it gives nothing.
+
 The text names no person and no particular machine. Your own lines for your lead (who
 works on what, your names, your relay) go in your seat's own instructions file, which the
 launcher gives the session beside this text.
@@ -114,8 +119,10 @@ launcher gives the session beside this text.
 
 `moxi`, Moxi's core, whose module scan and catalogue the tool list reads; and
 `moxi-turns`, which delivers the start row. fleet imports no other module: it reads each
-one's announcement through `moxi.modules`, never its library. The launcher's `fleet` extra
-is the other side: it offers the `lead_fleet` row.
+one's announcement through `moxi.modules`, never its library, but for turns' part type,
+`StartPart`, which its start preview takes from `moxi.modules.load("turns",
+interface=16)`, and gives nothing without. The launcher's `fleet` extra is the other
+side: it offers the `lead_fleet` row.
 
 ## License
 
