@@ -1,5 +1,6 @@
 """The order of OpenCode's permission rules, worked out on plain values: what `entries`
-reads from `opencode.json` and from the ledger. Nothing here reads or writes a file.
+reads from `opencode.json` and from the ledger. Nothing here reads or writes a file; the
+home folder, which a pattern may start with, comes from the environment.
 
 OpenCode goes by the last rule that matches. In the order kept here the stricter of two
 rules for one command holds, whoever wrote it, as in Claude and Codex.
@@ -65,7 +66,9 @@ def strictest_first(want: list, records: list) -> list:
 
 
 class Rule(NamedTuple):
-    """One action of `permission`: `key` is the path of the entry that holds it."""
+    """One action of `permission`: `key` is the path of the entry that holds it. `pattern`
+    is the one OpenCode compares, the home folder filled in; `key` and `text` have it as the
+    file spells it."""
 
     key: tuple
     tool: str
@@ -82,13 +85,24 @@ def rules(permission: dict) -> list[Rule]:
             key = (*BASH, pattern) if tool == BASH[-1] else (BASH[0], tool)
             text = (f'"{pattern}": "{action}" in {tool}' if isinstance(value, dict)
                     else f'"{tool}": "{action}"')
-            out.append(Rule(key, tool, pattern, ranks(action)[0], text))
+            out.append(Rule(key, tool, _at_home(pattern), ranks(action)[0], text))
     return out
 
 
+def _at_home(pattern: str) -> str:
+    """`pattern` with the home folder where OpenCode puts it, for a pattern inside a tool's
+    table and not for a tool's name: for `~` alone or before a slash, and for `$HOME` at the
+    start, whatever follows it. `~you` and a `~` before a backslash stay, on Windows too."""
+    if pattern == "~" or pattern.startswith("~/"):
+        return os.path.expanduser("~") + pattern[1:]
+    if pattern.startswith("$HOME"):
+        return os.path.expanduser("~") + pattern[len("$HOME"):]
+    return pattern
+
+
 def overlap(one: str, other: str) -> bool:
-    """Whether some text matches both patterns: `*` is any text, `?` one character, and a
-    ` *` at the end also matches nothing."""
+    """Whether some text matches both patterns, a tool's name or a `Rule.pattern`: `*` is
+    any text, `?` one character, and a ` *` at the end also matches nothing."""
     ends = [[p, p[:-2]] if p.endswith(" *") else [p] for p in map(_folded, (one, other))]
     return any(_meet(a, b) for a in ends[0] for b in ends[1])
 

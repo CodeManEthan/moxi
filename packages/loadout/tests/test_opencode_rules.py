@@ -964,6 +964,140 @@ def test_a_pattern_covers_another_when_it_matches_all_the_other_does(one, other,
     assert opencode_rules.covers(one, other) is surely
 
 
+# -- the home folder in a pattern ------------------------------------------------------------
+
+@pytest.fixture
+def me(lo, tmp_path, monkeypatch) -> str:
+    """The home folder of the test, as OpenCode finds it on each system."""
+    home = tmp_path / "me"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    return str(home)
+
+
+def filled(pattern: str, me: str) -> str:
+    """`pattern` with the home folder where OpenCode 1.19.5 puts it, in a table of a tool."""
+    if pattern == "~" or pattern.startswith("~/"):
+        return me + pattern[1:]
+    return me + pattern[5:] if pattern.startswith("$HOME") else pattern
+
+
+def reads(me: str, path_there: str, tool: str) -> str | None:
+    """What OpenCode makes of `path_there`, in the home folder: the last rule that matches."""
+    found, text = None, f"{me}/{path_there}".replace("\\", "/")
+    for name, value in permission().items():
+        if matches(name, tool):
+            for pattern, action in (value if isinstance(value, dict) else {"*": value}).items():
+                if matches(filled(pattern, me).replace("\\", "/"), text):
+                    found = action
+    return found
+
+
+def table(tool: str, *entries: tuple[str, str]) -> str:
+    return native(f"{tool} = {{ " + ", ".join(
+        f"{json.dumps(p)} = {json.dumps(a)}" for p, a in entries) + " }")
+
+
+@pytest.mark.parametrize("given, compared", [
+    ("~", "HERE"), ("~/s/*", "HERE/s/*"), ("$HOME", "HERE"), ("$HOME/s/*", "HERE/s/*"),
+    ("$HOME\\s", "HERE\\s"), ("$HOMEs", "HEREs"), ("~you/s", "~you/s"), ("~\\s", "~\\s"),
+    ("a ~/s", "a ~/s"), ("a $HOME/s", "a $HOME/s"), ("${HOME}/s", "${HOME}/s"), ("*", "*")])
+def test_a_pattern_is_compared_with_the_home_filled_in(me, given, compared):
+    [found] = opencode_rules.rules({"read": {given: "deny"}})
+    assert found.pattern == compared.replace("HERE", me)
+    assert found.text == f'"{given}": "deny" in read'
+    [shell] = opencode_rules.rules({"bash": {given: "deny"}})
+    assert shell.key == ("permission", "bash", given) and shell.pattern == found.pattern
+    [whole] = opencode_rules.rules({given: "deny"})   # a tool's name is read as it stands
+    assert (whole.tool, whole.pattern) == (given, "*")
+
+
+@pytest.mark.parametrize("tool, limit, laxer, there", [
+    ("read", "$HOME/s/*", "~/s/*", "s/x"), ("read", "~/s/*", "$HOME/s/*", "s/x"),
+    ("read", "~/s/*", "HERE/s/*", "s/x"), ("read", "HERE/s/*", "$HOME/s/*", "s/x"),
+    ("external_directory", "~/.ssh/*", "HERE/*", ".ssh/x"),
+    ("external_directory", "HERE/.ssh/*", "~/*", ".ssh/x")])
+def test_a_limit_a_later_spelling_of_the_home_undoes_reads_partly(
+        lo, me, tool, limit, laxer, there):
+    limit, laxer = limit.replace("HERE", me), laxer.replace("HERE", me)
+    items(lo, a=table(tool, (limit, "deny"), (laxer, "allow")))
+    for out in (install.install(), install.status()):
+        ok(out)
+        assert states(out) == {("a", "partly")}
+        [line] = named(out)
+        assert f'"{limit}": "deny" in {tool}' in line and f'"{laxer}": "allow" in {tool}' in line
+    assert list(permission()[tool]) == [limit, laxer]   # written as the item spells them
+    assert reads(me, there, tool) == "allow"
+    items(lo, a=table(tool, (laxer, "allow"), (limit, "deny")))
+    ok(install.install())
+    assert states(install.status()) == {("a", "ok")} and reads(me, there, tool) == "deny"
+
+
+@pytest.mark.parametrize("laxer", ["~you/s/*", "~\\s/*", "/elsewhere/s/*", "$HOMEs/*", "~"])
+def test_a_later_pattern_outside_what_the_limit_covers_leaves_it_ok(lo, me, laxer):
+    items(lo, a=table("read", ("~/s/*", "deny"), (laxer, "allow")))
+    ok(install.install())
+    out = install.status()
+    assert states(out) == {("a", "ok")} and not named(out)
+    assert reads(me, "s/x", "read") == "deny"
+
+
+def test_an_ask_finds_its_place_between_the_persons_other_spellings(lo, me):
+    mine = {f"{me}/bin/x *": "allow", "$HOME/bin/rm *": "deny"}
+    have({"bash": mine})
+    items(lo, a=table("bash", ("~/bin/*", "ask")))
+    ok(install.install())
+    assert [k for k, _ in bash()] == [f"{me}/bin/x *", "~/bin/*", "$HOME/bin/rm *"]
+    assert states(install.status()) == {("a", "ok")}
+    assert reads(me, "bin/x", "bash") == "ask" and reads(me, "bin/rm y", "bash") == "deny"
+    items(lo, "none", none="")
+    ok(install.install())
+    assert permission() == {"bash": mine}
+
+
+def test_the_persons_own_entry_that_undoes_another_spelling_is_named(lo, me):
+    have({"bash": {f"{me}/bin/*": "deny", "$HOME/bin/x *": "allow"}})
+    items(lo, a=table("bash", ("~/bin/x *", "ask")))
+    out = install.install()
+    ok(out)
+    [line] = named(out)
+    assert '"~/bin/x *": "ask"' in line and 'your "$HOME/bin/x *": "allow"' in line
+    assert states(install.status()) == {("a", "partly")}
+    assert reads(me, "bin/rm", "bash") == "deny"
+
+
+def test_the_persons_entry_in_another_spelling_covers_a_rule_after_their_wildcard(lo, me):
+    have({"ba*": "deny", "bash": {f"{me}/bin/*": "allow"}})
+    items(lo, a=table("bash", ("~/bin/x *", "ask")))
+    ok(install.install())
+    assert states(install.status()) == {("a", "ok")}
+    assert reads(me, "bin/x", "bash") == "ask" and reads(me, "bin/y", "bash") == "allow"
+
+
+@pytest.mark.parametrize("listed", [("a", "b"), ("b", "a")])
+def test_of_two_items_one_pattern_in_two_spellings_the_stricter_holds(lo, me, listed):
+    items(lo, *listed, a=table("bash", ("~/bin/x *", "deny")),
+          b=table("bash", ("$HOME/bin/x *", "allow")))
+    ok(install.install())
+    assert bash() == [("$HOME/bin/x *", "allow"), ("~/bin/x *", "deny")]
+    assert states(install.status()) == {("a", "ok"), ("b", "ok")}
+    assert reads(me, "bin/x", "bash") == "deny"
+
+
+@pytest.mark.parametrize("theirs, mine, decides_it", [
+    ("deny", "ask", "deny"), ("deny", "allow", "deny"), ("ask", "allow", "ask"),
+    ("allow", "ask", "ask"), ("allow", "deny", "deny"), ("ask", "deny", "deny")])
+def test_beside_the_persons_same_pattern_in_another_spelling_the_stricter_holds(
+        lo, me, theirs, mine, decides_it):
+    have({"bash": {f"{me}/bin/x *": theirs}})
+    items(lo, a=table("bash", ("~/bin/x *", mine)))
+    ok(install.install())
+    assert dict(bash()) == {f"{me}/bin/x *": theirs, "~/bin/x *": mine}
+    assert states(install.status()) == {("a", "ok")}
+    assert reads(me, "bin/x", "bash") == decides_it
+
+
 # -- what a preview shows ------------------------------------------------------------------------------
 
 def test_a_preview_shows_the_order_the_write_makes(lo):

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fixed: two patterns for OpenCode that spell the home folder differently, such as
+  `~/.ssh/*` and `$HOME/.ssh/*` or the folder's full path, were taken for patterns of two
+  places. A deny read `ok` though a later allow undid it, and an ask could go after your own
+  deny and lift it. They are now compared as OpenCode compares them, with the home folder
+  filled in, and still written as you spelled them.
 - A new state, `partly`: an item is in place and doesn't hold in full in that harness. Its
   reason names the part, the exit code stays 0, and `status --json` says in `mendable`
   whether you can mend it. A permission rule for OpenCode that a later, laxer one overrules

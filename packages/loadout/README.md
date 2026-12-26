@@ -68,7 +68,9 @@ and `moxi loadout status` says what has drifted.
    holds only after it, and an allow there would lift it.
 
    A shell rule for `curl` is written `curl *`, which OpenCode reads as `curl` alone or
-   with arguments. An item's own `bash` table under its `opencode` key follows the same
+   with arguments. A pattern in a table that is `~`, or starts with `~/` or `$HOME`, is
+   compared with your home folder filled in, as OpenCode reads it, and is written as you
+   spelled it. An item's own `bash` table under its `opencode` key follows the same
    order, so an allow in it is no exception to a deny. For an exception, take the deny out
    of the item and run `moxi loadout install`, since a deny of loadout's goes last and
    would still win. Then write both in your own `opencode.json`, the deny and after it the
