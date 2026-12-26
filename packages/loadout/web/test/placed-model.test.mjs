@@ -3,7 +3,9 @@ import test from "node:test";
 
 import { copyBackAct } from "../src/acts-model.ts";
 import { actArgv, actScope, COPY_BACK, copyBackOf, placedView, problemsOf, verdictLine } from "../src/placed-model.ts";
-import { ATLAS, FOLDER, fullView, HOME, row, USER, withRow } from "./fixtures.mjs";
+import {
+  ATLAS, FOLDER, fullView, HOME, OVERRULED, partlyView, row, USER, withRow,
+} from "./fixtures.mjs";
 
 const one = (view) => {
   const problems = problemsOf(view);
@@ -293,4 +295,21 @@ test("no copy-back on any other problem, nor on two edited copies that could dif
                 { state: "blocked", edited: true, form: "copy", replaceable: true });
   assert.equal(one(two).copyBack, null);
   assert.equal(copyBackOf([]), null);
+});
+
+test("holds partly: it needs you with what mends it and no act, while you can mend it", () => {
+  const view = partlyView(true);
+  assert.deepEqual(lines(one(view)), ["The permission rule git-reads is in place and holds only partly", "holds partly",
+                                      "Your items · OpenCode", OVERRULED, null]);
+  const placed = placedView(view);
+  assert.equal(placed.verdict, "1 placement needs you");
+  assert.equal(placed.others, "The other 26 are placed as you chose");
+});
+
+test("holds partly where you can't mend it: nothing needs you, and it is counted in place", () => {
+  const view = partlyView(false);
+  assert.deepEqual(placedView(view).problems, []);
+  assert.equal(placedView(view).verdict, "Everything is placed and unchanged");
+  const placed = placedView(missing(view, ["codex"]));
+  assert.deepEqual([placed.verdict, placed.others], ["1 placement needs you", "The other 26 are placed as you chose"]);
 });

@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { parseView } from "../src/feed.ts";
 import { FOLD_PAST, harnessCounts, itemsView, kindCell, modeWord } from "../src/items-model.ts";
-import { ATLAS, fullView, HARNESSES, item, row, rowsFor, withRow } from "./fixtures.mjs";
+import { ATLAS, fullView, HARNESSES, item, partlyView, row, rowsFor, withRow } from "./fixtures.mjs";
 
 const words = (cells) => cells.map((cell) => cell.word);
 const rowOf = (view, name, group = 0) => itemsView(view).groups[group].rows.find((r) => r.name === name);
@@ -12,6 +12,7 @@ test("the view parses, and a field of the wrong type refuses it", () => {
   const view = fullView();
   assert.deepEqual(parseView(view), view);
   assert.equal(parseView({ ...view, rows: [{ ...view.rows[0], applies: 3 }] }), null);
+  assert.equal(parseView({ ...view, rows: [{ ...view.rows[0], mendable: "yes" }] }), null);
   assert.equal(parseView({ ...view, sections: [{ ...ATLAS, refused: { cause: "busy" } }] }), null);
   assert.equal(parseView({ ...view, global: null }), null);
   for (const field of ["present", "shown"]) {
@@ -159,4 +160,15 @@ test("a harness nothing is listed for is left out of the counts", () => {
   const view = fullView({ harnesses: [...HARNESSES, "gemini"] });
   assert.deepEqual(harnessCounts(itemsView(view)).map((c) => c.harness), HARNESSES);
   assert.equal(itemsView(view).groups[0].rows[0].cells.length, 4);
+});
+
+test("holds partly: heavy and short of placed while you can mend it, else plain and in place", () => {
+  for (const [mendable, tone, text] of [[true, "heavy", "0 of 1"], [false, "plain", "1 placed"]]) {
+    const view = partlyView(mendable);
+    const cell = rowOf(view, "git-reads").cells[2];
+    assert.deepEqual([cell.word, cell.tone], ["holds partly", tone]);
+    assert.equal(kindCell([cell]).text, text);
+    const count = harnessCounts(itemsView(view)).find((one) => one.harness === "opencode");
+    assert.equal(count.listed - count.placed, mendable ? 1 : 0);
+  }
 });

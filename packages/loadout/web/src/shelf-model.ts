@@ -67,16 +67,24 @@ function unread(item: ViewItem, view: View): string[] {
     && note.name === item.name).map((note) => note.harness);
 }
 
+/** The harnesses whose row of `item` is in `state`; for a permission rule, Codex's row of
+ * its rules file counts as the item's. */
+function harnessesIn(state: string, item: ViewItem, view: View): string[] {
+  return view.rows.filter((row) => row.state === state && row.scope === item.scope && row.kind === item.kind
+    && (row.name === item.name || (row.covers ?? []).includes(item.name)))
+    .map((row) => row.harness).filter((harness): harness is string => harness !== null);
+}
+
 function gets(item: ViewItem, view: View): string[] {
   const listed = item.harnesses === null ? view.harnesses : item.harnesses;
   if (item.disabled.includes("*")) return [];
-  const notRead = unread(item, view);
+  const notRead = [...unread(item, view), ...harnessesIn("off", item, view)];
   return listed.filter((harness) => !item.disabled.includes(harness) && !notRead.includes(harness));
 }
 
-/** The note on a row only where a shown harness doesn't get the item, by why: `Claude Code
- * only` (listed for it alone), `Off for Codex` (turned off there), `not read by Codex`
- * (listed and on, but the harness reads none of its kind). */
+/** The note on a row only where a shown harness doesn't get the item: `Claude Code only`
+ * (listed for it alone), `Off for Codex` (turned off there), `not read by Codex` (listed
+ * and on, but Codex's agents are off), `not for Pi` (loadout has no place for it there). */
 function limitNote(item: ViewItem, given: string[], view: View): string | null {
   const missing = view.shown.filter((harness) => !given.includes(harness));
   if (missing.length === 0) return null;
@@ -91,22 +99,33 @@ function limitNote(item: ViewItem, given: string[], view: View): string | null {
   if (off.length > 0) parts.push(`Off for ${joinAnd(off.map(harnessWord))}`);
   const unreadShown = missing.filter((harness) => listed.includes(harness) && notRead.includes(harness));
   if (unreadShown.length > 0) parts.push(`not read by ${joinAnd(unreadShown.map(harnessWord))}`);
+  const noPlace = missing.filter((harness) => listed.includes(harness) && !off.includes(harness)
+    && !notRead.includes(harness));
+  if (noPlace.length > 0) parts.push(`not for ${joinAnd(noPlace.map(harnessWord))}`);
   if (parts.length === 0) return null;
   const note = parts.join(" · ");
   return note.charAt(0).toUpperCase() + note.slice(1);
+}
+
+/** The note on a row where the item is in place and part of it doesn't hold: `Holds only
+ * partly for OpenCode`. */
+function partlyNote(item: ViewItem, view: View): string | null {
+  const names = harnessesIn("partly", item, view).filter((harness) => view.shown.includes(harness));
+  return names.length === 0 ? null : `Holds only partly for ${joinAnd(names.map(harnessWord))}`;
 }
 
 function rowOf(item: ViewItem, summary: ItemSummary | undefined, view: View,
                show: string | null): ShelfRow {
   const given = gets(item, view);
   const project = item.scope === "user" ? null : item.scope;
+  const notes = [limitNote(item, given, view), partlyNote(item, view)].filter((note) => note !== null);
   return {
     key: keyOf(item.scope, item.kind, item.name), scope: item.scope, kind: item.kind,
     name: item.name, kind_word: item.kind === "skill" ? null : kindWord(item.kind),
     description: summary?.description ?? null,
     description_chars: summary?.description_chars ?? 0,
     changed_at: summary?.changed_at ?? null, uncommitted: summary?.uncommitted ?? false,
-    gets: given, note: limitNote(item, given, view),
+    gets: given, note: notes.length === 0 ? null : notes.join(" · "),
     dimmed: show !== null && !given.includes(show), project, stray: null, use: null,
   };
 }
@@ -251,7 +270,7 @@ export const YOURS = "Yours";
 
 /** A shelf row's cells, the Loads column's apart: its name, its kind's word (for a skill
  * too), what it does (the description's first sentence, whole), its note (who doesn't get
- * it, and `Not committed yet`, joined ` · `), and when it changed (its stamp, which the
+ * it, where it holds only partly, and `Not committed yet`, joined ` · `), and when it changed (its stamp, which the
  * page words), each "" or null for none. */
 export interface RowCells {
   name: string;

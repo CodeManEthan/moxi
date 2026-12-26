@@ -24,7 +24,7 @@ const TARGETS = {
 export const row = (over) => {
   const base = {
     scope: "user", kind: "skill", name: "tidy-notes", harness: "claude", state: "ok", reason: "",
-    target: null, replaceable: false, form: "link", edited: false, covers: null, prior: false,
+    target: null, replaceable: false, mendable: false, form: "link", edited: false, covers: null, prior: false,
     applies: "section", ignores: false, ...over,
   };
   if (!("target" in over) && base.harness in TARGETS && base.kind && base.name) {
@@ -92,6 +92,14 @@ export function fullView(over = {}) {
     ...over,
   };
 }
+
+/** The reason of a rule for OpenCode that a later, laxer one overrules. */
+export const OVERRULED = '"git push *": "deny" in bash doesn\'t hold in full: your "b*": "allow" stands after it, and '
+  + "OpenCode goes by the last rule that matches; move yours above it";
+
+/** The full install with git-reads holding partly in OpenCode. */
+export const partlyView = (mendable) => withRow(fullView(), { name: "git-reads", harness: "opencode" },
+                                                { state: "partly", mendable, reason: OVERRULED });
 
 /** `view` with the row matching `match` changed by `over`. */
 export function withRow(view, match, over) {

@@ -20,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -384,6 +385,21 @@ def test_global_answers_what_global_show_json_prints_and_whether_the_mode_is_cho
     assert [{k: f[k] for k in ("file", "changes", "diff")} for f in body["files"]] == [
         {k: f[k] for k in ("file", "changes", "diff")} for f in shown["files"]]
     assert any(f["changes"] for f in body["files"])
+
+
+@pytest.mark.parametrize("mendable", [True, False])
+def test_drift_counts_an_item_that_holds_partly_only_while_the_user_can_mend_it(
+        lo, monkeypatch, mendable):
+    from moxi_loadout import harness
+
+    harness.home("claude").mkdir(parents=True, exist_ok=True)
+    assert install.install().code == 0
+    done = install.status()
+    [row] = [r for r in done.rows if r.harness == "claude"]
+    done.rows[done.rows.index(row)] = replace(row, state="partly", reason="in part",
+                                              mendable=mendable)
+    monkeypatch.setattr("moxi_loadout.pagehandlers._status", lambda: done)
+    assert read("/api/drift")["count"] == int(mendable)
 
 
 def test_drift_counts_the_items_not_ok_and_notes_a_difference_without_counting_it(

@@ -123,8 +123,8 @@ and `moxi loadout status` says what has drifted.
     pieces out.
 11. `status`, `add`, `remove`, `enable`, `disable` and `list` show or change the manifest,
     each with `--json`, and `moxi doctor` shows loadout's rows: the manifest, entries
-    not ok, the global file, hook programs, the projects link, the git hook pieces, the
-    push and Codex's switches. `add --harness H` (it may repeat) lists the item for those harnesses
+    that need you, the global file, hook programs, the projects link, the git hook pieces,
+    the push and Codex's switches. `add --harness H` (it may repeat) lists the item for those harnesses
     only, in that section alone: the section's `disabled` switches it off for each other
     harness, so `enable` and `disable` change it later, and `remove` takes those switches
     out with the item. A plain `add` is for every harness. The line `add` prints names the
@@ -401,8 +401,8 @@ which Windows PowerShell 5.1 runs too. Paths are single-quoted, a `'` in one dou
 
 With the `ui` extra (`moxi-ui`, the browser UI shell), loadout has a page in the shell,
 at `/m/loadout/`, and a block on the shell's home that counts the items that
-aren't ok and links to the page. An item counts once, however many of its harnesses
-aren't ok. The page is a shelf of everything in the loadout: what each item tells an
+need you and links to the page. An item counts once, however many of its harnesses
+need you. The page is a shelf of everything in the loadout: what each item tells an
 agent, which harnesses get it, where it came from and what changed. What needs you rises
 to the top in heavier words, without a warning colour.
 
@@ -415,8 +415,10 @@ the row then stands open, and its chevron closes the pane.
 
 - **What needs you** says what drifted, one line per problem: the item and one word for its
   state (`changed`, `in the way`, `not placed`, `out of date`, `would be committed`,
-  `can't be read`), its section, harnesses and why, then the fix with its act, Install
-  or Replace. An edit in a harness's copy (`changed`, `Copy your edit into the folder to
+  `can't be read`, `holds partly`), its section, harnesses and why, then
+  the fix with its act, Install or Replace. An item that holds partly (`partly` in
+  `status`) is here only when you can mend it: the fix is then the row's reason, since no
+  install does it. An edit in a harness's copy (`changed`, `Copy your edit into the folder to
   keep it, or put the folder's version back`) also offers `Copy your edit into the
   folder`, which runs `copy-back` for that harness at once; under it, the page names
   where each of the folder's files it wrote over is kept, and the problem then reads `out
@@ -439,8 +441,9 @@ the row then stands open, and its chevron closes the pane.
   row is a card. Find reads names, descriptions and projects. The Show lens dims what a
   harness does not get, `Unused` and `Claude only` filter, and items sort by name or
   recent change. The note says only where a harness doesn't get an item (`Claude Code
-  only`, `Off for Codex`, or `Not read by Codex` for an agent while Codex's agents switch
-  is off) and when the folder's change to it isn't committed yet.
+  only`, `Off for Codex`, `Not read by Codex` for an agent while Codex's agents switch
+  is off, or `Not for Pi` where loadout has no place for it), where one holds only partly
+  (`Holds only partly for OpenCode`) and when the folder's change to it isn't committed yet.
 - **Use** is there only with usage installed, at the desk, and for skills only: how often
   a harness loaded each one, as a skill, in the last 30 days (usage's README says what a
   load is). A row shows a sparkline and the count, the pane the sessions and the last
@@ -461,8 +464,9 @@ the row then stands open, and its chevron closes the pane.
 - When usage's count is over 10 minutes old the page asks it, once for each count, to read
   the transcripts again.
 - **The reading pane** shows who holds the item and when it last changed, the full
-  description, one lane per harness, placement paths, conversion losses, source files and
-  sizes, and the last five commits. It renders the source safely as Markdown; `Read it
+  description, one lane per harness, placement paths, why an item is off or holds only
+  partly there, conversion losses, source files and sizes, and the last five commits.
+  It renders the source safely as Markdown; `Read it
   as` switches to a harness's generated form. A hook, permission rule or MCP server shows
   what it writes instead. The global pane shows each harness's composed instructions.
   `j` and `k` walk the shelf, Enter reads, `o` pops the pane into a read-only window,

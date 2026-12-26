@@ -7,6 +7,13 @@
   whether you can mend it. A permission rule for OpenCode that a later, laxer one overrules
   reads so, where it read `ok` with a note; so does an item's own table, such as `edit`,
   whose later entry undoes its deny or ask.
+- The page and the doctor know that state. On the page such an item reads `holds partly`,
+  with the reason; one you can mend stands under What needs you with what mends it, and
+  one you can't is only marked. `moxi doctor` warns of one you can mend and says how.
+- The page's shelf says `Not for Pi` (or another harness) of an item loadout has no place
+  for there, and the Show lens dims it. Before, it looked as if the harness got it.
+- The block on the shell's home counts the items that need you, and says so: `2 items need
+  you`, where it said `2 items aren't ok`.
 - Fixed: a table such as `edit` in `opencode.json` whose entries had been put in another
   order still read `ok`, although OpenCode obeys the last one that matches. It now reads
   `stale`, and the next install puts it right.

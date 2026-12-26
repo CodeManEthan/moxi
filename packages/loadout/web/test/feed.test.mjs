@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  Feed, FINE, parseDrift, parseItem, parseItems, parseJob, parseKeptLines, parseProjects, parseSourceDir,
+  Feed, FINE, needsYou, parseDrift, parseItem, parseItems, parseJob, parseKeptLines, parseProjects, parseSourceDir,
   RETRIES, STATES,
 } from "../src/feed.ts";
 
@@ -88,9 +88,17 @@ test("a refresh while one runs reads once more after it", async () => {
 });
 
 test("the states and the fine ones are the page server's", () => {
-  assert.deepEqual([...STATES], ["ok", "missing", "stale", "modified", "blocked", "would-commit",
+  assert.deepEqual([...STATES], ["ok", "partly", "missing", "stale", "modified", "blocked", "would-commit",
                                  "bad-source", "off"]);
-  assert.deepEqual([...FINE].sort(), ["off", "ok"]);
+  assert.deepEqual([...FINE].sort(), ["off", "ok", "partly"]);
+});
+
+test("what needs the user: any state not fine, and a partly row they can mend", () => {
+  const needs = STATES.filter((state) => needsYou({ state, mendable: false }));
+  assert.deepEqual(needs, ["missing", "stale", "modified", "blocked", "would-commit", "bad-source"]);
+  assert.equal(needsYou({ state: "partly", mendable: true }), true);
+  // A row of a job that ran before rows said it.
+  assert.equal(needsYou({ state: "partly" }), false);
 });
 
 test("drift reads its count and note, and refuses a count that isn't a whole number", () => {

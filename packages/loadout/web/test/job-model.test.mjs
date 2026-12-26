@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { parseJob } from "../src/feed.ts";
 import { followLine, jobLine, keptLines, showView } from "../src/job-model.ts";
-import { ATLAS, fullView, HOME, USER } from "./fixtures.mjs";
+import { ATLAS, fullView, HOME, OVERRULED, USER } from "./fixtures.mjs";
 
 const LINE = "loadout: section atlas-api is named by a project key; install projects, or moxi install projects";
 const plain = (over) => ({ scope: "user", kind: "skill", name: "tidy-notes", harness: "claude", state: "ok",
@@ -143,4 +143,17 @@ test("the line for the job the page follows: running, ended, refused or lost", (
                `${command}: can't be read now (no answer); it may still be running`);
   // A job read as ended keeps how it ended, whatever stopped the reads after.
   assert.equal(followLine(job({}), command, fullView(), { lost: "no answer" }).ended, "done");
+});
+
+test("a row that holds partly never makes a run read refused, and Show names what mends it", () => {
+  const view = small();
+  const partly = (mendable) => plain({ kind: "permissions", name: "git-reads", harness: "opencode", state: "partly",
+                                       reason: OVERRULED, mendable });
+  const section = plain({ scope: "atlas-api", kind: "section", name: "atlas-api", harness: "*", state: "blocked", reason: LINE });
+  const run = (over, ...rows) => jobLine(job(over, { rows }), view);
+  assert.deepEqual([run({}, partly(true)).ended, run({}, partly(true)).hasMore], ["done", true]);
+  assert.equal(run({}, partly(false)).hasMore, false);
+  assert.equal(run({ exit: 3 }, partly(true), section).ended, "done, but the section atlas-api still can't be placed");
+  const show = showView(job({}, { rows: [partly(true)] }), view);
+  assert.deepEqual(show.problems.map((p) => [p.word, p.fix]), [["holds partly", OVERRULED]]);
 });

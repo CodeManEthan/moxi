@@ -176,6 +176,12 @@ class Row:
     replaceable: bool = False
     mendable: bool = False
 
+    @property
+    def needs_you(self) -> bool:
+        """The person has something to do about it: any state not in `FINE`, or a `partly`
+        row they can mend."""
+        return self.state not in FINE or self.mendable
+
     def line(self) -> str:
         where = "" if self.scope in (None, USER) else f" in project {self.scope}"
         text = f"{self.state:<12} {self.kind} {self.name} for {self.harness}{where}"

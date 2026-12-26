@@ -18,7 +18,8 @@
     GET  /api/replace-preview  what a Replace of one row would do: the case, the diff,
                           where the copy goes, what the diff leaves out
     GET  /api/projects    the projects a project section can name by key
-    GET  /api/drift       how many items aren't `ok` or `off`
+    GET  /api/drift       how many items need the user: any state but `ok`,
+                          `partly` and `off`, or a `partly` one they can mend
     GET  /api/job         one page job: running, done (with its outcome) or interrupted
     POST /api/add         `moxi loadout add KIND NAME [--project P] [--harness H]...`, as a
                           job (202)

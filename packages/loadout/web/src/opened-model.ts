@@ -4,9 +4,11 @@
 // it.
 
 import type { View, ViewGlobalFile, ViewItem, ViewRow } from "./feed.ts";
+import { FINE } from "./feed.ts";
 import { globalModeAct, removeAct, sectionOf, toggleAct } from "./acts-model.ts";
 import type { PageAct } from "./acts-model.ts";
 import { cellsOf, indexRows, refusedNames } from "./items-model.ts";
+import type { Tone } from "./items-model.ts";
 import { actScope, copiesBack, scopeFlags } from "./placed-model.ts";
 import type { CopyBack } from "./placed-model.ts";
 import { harnessesLine, harnessWord, homeForm, sectionWord, stateWord } from "./words.ts";
@@ -27,6 +29,8 @@ export interface HarnessLine {
   label: string;
   /** `placed`, `changed by hand`, …; null for a harness with only a note. */
   word: string | null;
+  /** How the word is drawn, as in the item's cell. */
+  tone: Tone;
   /** Where it stands: `a link at ~/…`, `an entry in ~/…`; null where the table gives none. */
   where: string | null;
   why: string | null;
@@ -107,22 +111,27 @@ export function fromParts(from: string): { lead: string; rest: string | null } {
   return at < 0 ? { lead: body, rest: null } : { lead: body.slice(0, at), rest: body.slice(at + 3) };
 }
 
+/** Where a row in place stands: `a link at ~/…`, `an entry in ~/…`. */
+function standsAt(row: ViewRow, target: string | null): string | null {
+  if (row.form === "link" || row.form === "junction") return `a link at ${target}`;
+  if (row.form === "copy") return `a copy at ${target}`;
+  if (row.form === "generated") return `${target}, made from the source`;
+  if (row.form === "entry") return `an entry in ${target}`;
+  return target;
+}
+
 /** The word, where and why of one row, by the opened item's table. */
 export function rowWords(row: ViewRow, home: string | null, { refused = false } = {}): {
   word: string; where: string | null; why: string | null;
 } {
   const target = row.target === null ? null : homeForm(row.target, home);
   const harness = harnessWord(row.harness ?? "");
-  if (refused && row.state !== "ok" && row.state !== "off") {
+  if (refused && !FINE.has(row.state)) {
     return { word: "not placed", where: target, why: "Nothing in its section can be placed now; Placed says why." };
   }
   switch (row.state) {
-    case "ok":
-      if (row.form === "link" || row.form === "junction") return { word: "placed", where: `a link at ${target}`, why: null };
-      if (row.form === "copy") return { word: "placed", where: `a copy at ${target}`, why: null };
-      if (row.form === "generated") return { word: "placed", where: `${target}, made from the source`, why: null };
-      if (row.form === "entry") return { word: "placed", where: `an entry in ${target}`, why: null };
-      return { word: "placed", where: target, why: null };
+    case "ok": return { word: "placed", where: standsAt(row, target), why: null };
+    case "partly": return { word: stateWord(row), where: standsAt(row, target), why: row.reason || null };
     case "missing": return { word: "not placed", where: target, why: "Install places it here." };
     case "modified":
       if (row.form === "entry") {
@@ -210,8 +219,8 @@ export function openedItem(view: View, scope: string, kind: string, name: string
     const replace = row !== null && row.replaceable && id !== null && row.applies !== null
       ? { id, section: scope, row } : null;
     const copyBack = row !== null && id !== null && copiesBack(row) ? { id, section: scope } : null;
-    lines.push({ harness: cell.harness, label: harnessWord(cell.harness), ...words, notes: own, toggle, replace,
-                 copyBack });
+    lines.push({ harness: cell.harness, label: harnessWord(cell.harness), ...words, tone: cell.tone, notes: own,
+                 toggle, replace, copyBack });
   }
   let enableAll: OpenedItem["enableAll"] = null;
   if (allOff) {

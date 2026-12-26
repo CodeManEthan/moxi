@@ -10,7 +10,7 @@
 // edited ignore file are problems too.
 
 import type { View, ViewRow, ViewSection } from "./feed.ts";
-import { FINE } from "./feed.ts";
+import { needsYou } from "./feed.ts";
 import {
   harnessCounts, isRulesRow, itemKey, itemsView, refusedNames, scopeOf,
 } from "./items-model.ts";
@@ -145,6 +145,7 @@ function sentenceOf(kind: Kind, word: string, row: ViewRow, sectionLabel: string
       return kind === "removal" ? `${subject} is no longer listed and still placed` : `${subject} is out of date`;
     case "would be committed": return `git would commit ${lower(subject)} in ${sectionLabel}`;
     case "can't be read": return `${subject} can't be read from your folder`;
+    case "holds partly": return `${subject} is in place and holds only partly`;
     default: return `${subject} reads ${word}`;
   }
 }
@@ -168,10 +169,13 @@ function whyOf(kind: Kind, row: ViewRow, harnesses: string, home: string | null)
   return null;
 }
 
-/** The fix line and the act it offers, by the table's row for the problem's first row. */
-function fixOf(kind: Kind, word: string, row: ViewRow, harnesses: readonly string[]): {
+/** The fix line and the act it offers, by the table's row for the problem's first row. An
+ * item that holds partly gives each row's reason, which says what mends it: no run does. */
+function fixOf(kind: Kind, word: string, rows: readonly ViewRow[], harnesses: readonly string[]): {
   fix: string; act: "install" | "replace" | null;
 } {
+  const row = rows[0];
+  if (word === "holds partly") return { fix: [...new Set(rows.map((r) => r.reason))].join(". "), act: null };
   if (kind === "ignore") return { fix: row.reason, act: null };
   if (word === "not placed") return { fix: `Install places it ${forHarnesses(harnesses)}`, act: "install" };
   if (word === "out of date") {
@@ -274,7 +278,7 @@ export function problemsOf(view: View): Problem[] {
   const listed = new Set(view.items.map((item) => itemKey(item.scope, item.kind, item.name)));
   const groups = new Map<string, { kind: Kind; word: string; rows: ViewRow[] }>();
   for (const row of view.rows) {
-    if (FINE.has(row.state)) continue;
+    if (!needsYou(row)) continue;
     if (row.scope !== null && refused.has(row.scope)) continue;
     const kind = kindOf(row, listed);
     const word = kind === "ignore" ? "changed" : stateWord(row);
@@ -295,7 +299,7 @@ export function problemsOf(view: View): Problem[] {
     const whys = [...new Set(rows.map((r) => whyOf(kind, r, named, view.home)).filter((w): w is string => w !== null))];
     const where = [label, named, whys.join("; ")].filter((part) => part !== "").join(" · ");
     const sentence = sentenceOf(kind, word, row, label, named, view.home);
-    const { fix, act } = fixOf(kind, word, row, harnesses);
+    const { fix, act } = fixOf(kind, word, rows, harnesses);
     out.push({ key, item: kind === "ignore" ? JSON.stringify(["ignore", row.name]) : itemKey(row.scope, row.kind, row.name),
                section: row.scope, kind: row.kind, name: row.name, word, sentence, where, fix, fixNote: null,
                act: actOf(act, rows, view.rows), copyBack: kind === "item" ? copyBackOf(rows) : null, copy: null,
@@ -325,7 +329,8 @@ export function verdictLine(problems: readonly Problem[]): string {
 }
 
 /** The line over the problems: `N placements need you`, a placement being one item for one
- * harness, listed and not turned off, that isn't placed; the verdict's words when none is
+ * harness, listed and not turned off, that isn't placed or holds partly where they can
+ * mend it; the verdict's words when none is
  * short and something else needs the user (a removal, an edited ignore file). */
 export function needsLine(problems: readonly Problem[], counts: readonly HarnessCount[]): string {
   const short = counts.reduce((sum, count) => sum + count.listed - count.placed, 0);

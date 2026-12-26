@@ -6,7 +6,9 @@ import {
   fromLine, fromParts, openedGlobal, openedItem, replaceArgv, rowWords, tildeCommand, whatLines,
 } from "../src/opened-model.ts";
 import { problemsOf } from "../src/placed-model.ts";
-import { ATLAS, FOLDER, fullView, HOME, item, row, USER, withRow } from "./fixtures.mjs";
+import {
+  ATLAS, FOLDER, fullView, HOME, item, OVERRULED, partlyView, row, USER, withRow,
+} from "./fixtures.mjs";
 
 const line = (opened, harness) => opened.lines.find((l) => l.harness === harness);
 const brief = (l) => [l.label, l.word, l.where, l.why];
@@ -207,4 +209,14 @@ test("a lane whose copy was edited offers Copy your edit beside Replace, and no 
     opened = openedItem(withRow(fullView(), { name: "tidy-notes", harness: "codex" }, fields), "user", "skill", "tidy-notes");
     assert.equal(line(opened, "codex").copyBack, null, JSON.stringify(fields));
   }
+});
+
+test("holds partly: where it stands and its reason, heavy only while you can mend it", () => {
+  for (const [mendable, tone] of [[true, "heavy"], [false, "plain"]]) {
+    const shown = line(openedItem(partlyView(mendable), "user", "permissions", "git-reads"), "opencode");
+    assert.deepEqual(brief(shown), ["OpenCode", "holds partly", "an entry in ~/.config/opencode/opencode.json", OVERRULED]);
+    assert.deepEqual([shown.tone, shown.toggle.label, shown.replace], [tone, "Turn off", null]);
+  }
+  // It stands there though nothing in its section can be placed now.
+  assert.equal(rowWords(row({ state: "partly", form: "link", reason: "r" }), HOME, { refused: true }).why, "r");
 });

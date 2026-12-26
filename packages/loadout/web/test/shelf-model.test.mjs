@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { placedView } from "../src/placed-model.ts";
 import { globalCells, keptView, rowCells, shelf, shelfTables, summaryOf } from "../src/shelf-model.ts";
-import { fullView, withRow } from "./fixtures.mjs";
+import { fullView, partlyView, withRow } from "./fixtures.mjs";
 
 test("the shelf groups yours, module, project and stray items", () => {
   const data = fullView();
@@ -164,4 +164,16 @@ test("the header's summary: the items, the placements that need you and the item
                "9 items · 2 placements need you · 1 for Claude Code alone");
   const one = withRow(fullView(), { name: "tidy-notes", scope: "user", harness: "codex" }, { state: "missing" });
   assert.equal(summaryOf(one, placedView(one).problems.length, 0), "9 items · 1 placement needs you");
+});
+
+test("a harness with no place for an item doesn't get it, and one it holds partly in does", () => {
+  const find = (view, name, show = null) => shelf(view, null, { show }).rows.find((row) => row.name === name);
+  const hook = find(fullView(), "guard-rm", "opencode");
+  assert.deepEqual([hook.gets, hook.note, hook.dimmed], [["claude", "codex"], "Not for OpenCode", true]);
+  for (const mendable of [true, false]) {
+    const rule = find(partlyView(mendable), "git-reads", "opencode");
+    assert.deepEqual([rule.gets.length, rule.note, rule.dimmed], [3, "Holds only partly for OpenCode", false]);
+  }
+  assert.match(summaryOf(partlyView(true), 1, 0), /1 placement needs you/);
+  assert.doesNotMatch(summaryOf(partlyView(false), 0, 0), /need/);
 });

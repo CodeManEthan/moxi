@@ -4,6 +4,7 @@
 // items a section folded by kind. No DOM, so the Node tests read it.
 
 import type { ItemNote, View, ViewItem, ViewRow, ViewSection } from "./feed.ts";
+import { needsYou } from "./feed.ts";
 import {
   counted, harnessWord, kindFolded, KIND_WORDS, kindWord, sectionWord, stateWord, YOUR_ITEMS,
 } from "./words.ts";
@@ -11,7 +12,8 @@ import {
 /** A section folds by kind when it lists more items than this. */
 export const FOLD_PAST = 12;
 
-/** How a cell's word is drawn: `plain` (placed), `dim` (off) or `heavy` (weight 600). */
+/** How a cell's word is drawn: `plain` (in place, with nothing for the user to do), `dim`
+ * (off) or `heavy` (weight 600: it needs the user). */
 export type Tone = "plain" | "dim" | "heavy";
 
 /** One item for one harness of the table. */
@@ -123,9 +125,14 @@ export function refusedNames(view: Pick<View, "sections">): Set<string> {
 function cellOf(harness: string, row: ViewRow | null, refused: boolean): CellView {
   if (row === null) return { harness, word: null, tone: "plain", row };
   const word = stateWord(row, { refused });
-  const tone: Tone = word === "placed" ? "plain" : word === "off" ? "dim" : "heavy";
+  const tone: Tone = word === "off" ? "dim" : needsYou(row) ? "heavy" : "plain";
   return { harness, word, tone, row };
 }
+
+/** Whether a cell's item is in place there with nothing for the user to do: `placed`, or
+ * `holds partly` where they can't mend it. */
+const inPlace = (cell: Pick<CellView, "word" | "tone">): boolean =>
+  cell.word === "placed" || (cell.word === "holds partly" && cell.tone !== "heavy");
 
 /** The item's cells, one per harness of the table. A harness the item has no row for is
  * blank, or `off` when the item is listed for it and switched off there. */
@@ -173,7 +180,7 @@ function itemRow(item: ViewItem, view: View, index: RowIndex, refused: boolean):
 export function kindCell(cells: readonly CellView[]): { text: string | null; tone: Tone } {
   const off = cells.filter((cell) => cell.word === "off").length;
   const on = cells.filter((cell) => cell.word !== null && cell.word !== "off");
-  const placed = on.filter((cell) => cell.word === "placed").length;
+  const placed = on.filter(inPlace).length;
   if (on.length === 0) return off === 0 ? { text: null, tone: "plain" } : { text: `${off} off`, tone: "dim" };
   if (placed < on.length) return { text: `${placed} of ${on.length}`, tone: "heavy" };
   return { text: off === 0 ? `${on.length} placed` : `${on.length} · ${off} off`, tone: "plain" };
@@ -245,7 +252,7 @@ export function itemsView(view: View): ItemsView {
 }
 
 /** One harness's counts: items listed for it and not off (the global file as one), and of
- * those the ones placed. */
+ * those the ones in place with nothing for the user to do. */
 export interface HarnessCount {
   harness: string;
   listed: number;
@@ -264,7 +271,7 @@ export function harnessCounts(items: ItemsView): HarnessCount[] {
       for (const cell of cells) {
         if (cell.word === null || cell.word === "off") continue;
         listed += 1;
-        if (cell.word === "placed") placed += 1;
+        if (inPlace(cell)) placed += 1;
       }
     }
     if (listed > 0) out.push({ harness, listed, placed });
