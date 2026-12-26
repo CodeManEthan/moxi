@@ -1,0 +1,22 @@
+{
+  "tip": "e917bf76f15fe874c367a752da9ef5aaede7c1af",
+  "base": "5d61ea2ee8a458b5f65fd688a1324a68879ff1d7",
+  "command": "uv run --locked moxi-dev check --base 5d61ea2ee8a458b5f65fd688a1324a68879ff1d7",
+  "exit": 1,
+  "packages": {
+    "launcher": "failed"
+  },
+  "failed_ids": [
+    "packages/launcher/tests/test_browser_title.py::test_an_empty_title_gives_the_name_back_and_escape_keeps_nothing"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 9
+  },
+  "duration_s": 1384,
+  "failure_text": {
+    "packages/launcher/tests/test_browser_title.py::test_an_empty_title_gives_the_name_back_and_escape_keeps_nothing": "E       AssertionError: Locator expected to have text ''\nE       Actual value: plan \nE       Call log:\nE         - Expect \"to_have_text\" locator(\"#moxi-panel > moxi-ui-page moxi-ui-home\").locator(\"moxi-launcher-tools\").locator(\"section.box[data-tool='claude']\").locator(\"li[data-request='tools-35fd4c05']\").locator(\".n a\") with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-ui-page moxi-ui-home\").locator(\"moxi-launcher-tools\").locator(\"section.box[data-tool='claude']\").locator(\"li[data-request='tools-35fd4c05']\").locator(\".n a\")\nE           43 \u00d7 locator resolved to <a href=\"/m/sessions/claude/30836761-78cd-43d1-9498-b01e25e03b74\" title=\"20261225-2010-plan \u00b7 launch tools-35fd4c05 \u00b7 opus \u00b7 slot 3 \u00b7 kestrel\">\u2026</a>\nE              - unexpected value \"plan\"\nE       \nE       Aria snapshot:\nE       - link \"plan\":\nE         - /url: /m/sessions/claude/30836761-78cd-43d1-9498-b01e25e03b74"
+  },
+  "notes": "launcher: 1 failed, 14314 passed, 9 skipped; the failure repeated on its lone rerun. git 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 linked as 1248; browser tests ran."
+}
