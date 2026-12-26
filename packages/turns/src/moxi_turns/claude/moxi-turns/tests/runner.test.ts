@@ -486,7 +486,7 @@ describe('the report queue', () => {
     expect(w.got).toEqual([])
     await w.hello()
     expect(w.kinds()).toEqual(['session', 'turn.start', 'turn.complete'])
-    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.20' })
+    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.22' })
     expect(w.reports().map(r => r.seq)).toEqual([1, 2, 3])
     expect(w.reports()[2]).toEqual({ seq: 3, kind: 'turn.complete', turn_id: 't1', reason: 'answer', is_aborted: false, answer: 'done.' })
   })
@@ -506,17 +506,21 @@ describe('the report queue', () => {
     expect(done).toBe(true)
   })
 
-  test('a send that keeps failing is dropped after 5 tries, and the next report goes', async ($: E, on) => {
+  test('a report dropped after 5 tries owes even an empty ask set', async ($: E, on) => {
     const w = world(on)
     await attached($, w)
     w.answers['/report'] = 'fail'
     void turnStart($, 't1')
     await w.clock.advance(1000)
-    const tries = w.got.filter(g => g.path === '/report' && g.body.kind === 'turn.start').length
-    expect(tries).toBe(5)
+    const tries = w.reports().filter(r => r.kind === 'turn.start')
+    expect(tries).toHaveLength(5)
+    expect(w.kinds()).not.toContain('asks')
     w.answers['/report'] = {}
     await turnEnd($, 't1')
-    expect(w.kinds().at(-1)).toBe('turn.complete')
+    await w.clock.settle()
+    const [landed, resend] = w.reports().slice(1 + tries.length)
+    expect(landed).toEqual(expect.objectContaining({ kind: 'turn.complete', seq: Number(tries[0]!.seq) + 1 }))
+    expect(resend).toEqual({ kind: 'asks', seq: Number(landed!.seq) + 1, asks: [] })
   })
 })
 
@@ -1026,7 +1030,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     await sessionStart($)
     expect(w.stateWrites).toContainEqual({ key: 'session', value: RECORD })
     // A fresh start has nothing kept yet, so its session report names no path.
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.20' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.22' })
   })
 
   test("a clear's ready keeps the new session's path in place of the old", async ($: E, on) => {
@@ -1049,7 +1053,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     const w = world(on)
     w.keptSession = RECORD
     await attached($, w)
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.20', transcript_path: '/p/S-1.jsonl' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.22', transcript_path: '/p/S-1.jsonl' })
     expect(readies(w)).toEqual([])
   })
 
@@ -1118,7 +1122,7 @@ describe('the session record: the open turn carried across a reload', () => {
     const w = world(on)
     w.keptSession = { session_id: 'S-1', turn_id: 'T1' }
     await attached($, w)
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.20', turn_id: 'T1' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.22', turn_id: 'T1' })
     // The carried turn is the runner's open turn: a typed prompt does not open one.
     await $.classic.UserPromptSubmit({ session_id: 'S-1', prompt: 'hi' })
     expect(w.got.find(g => g.body.event === 'prompt')?.body.opens).toBe(false)

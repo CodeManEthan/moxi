@@ -9,6 +9,9 @@ from a sentence:
                                       done, or this environment's own source record
                                       carries the landing (`install_steps.carry`)
     round:<project>/<slug>            the round closed; never, once it was dropped
+    <project>/<slug>:N<n>             the switch's turn-on step is done
+    <project>/<slug>:Q<n>             the round's question is ruled, following moves
+    <project>:P<n>                    the project's question is ruled, following moves
     a date                            that moment has passed; it is never past reach
 
 A date is given as `2027-01-15` (the day's start), `2027-01-15T09:00`, both in local
@@ -34,9 +37,9 @@ from pathlib import Path
 
 from moxi import times
 
-from . import builds, folders, needs, switches
+from . import builds, folders, log, needs, questions, switches
 from . import state as states
-from .errors import BadArgument, RoundsError, UnfencedTest
+from .errors import BadArgument, NoLog, RoundsError, UnfencedTest
 
 #: The four answers.
 COME = "come"
@@ -49,6 +52,8 @@ STAGE = "stage"
 INSTALLED = "installed"
 ROUND = "round"
 DATE = "date"
+QUESTION = "question"
+SWITCH = "switch"
 
 #: The prefixes a wait is written with.
 INSTALLED_PREFIX = "installed:"
@@ -56,6 +61,7 @@ ROUND_PREFIX = "round:"
 
 _STAGE_ALONE = re.compile(r"B[1-9][0-9]*")
 _ROUND = re.compile(r"[^\s/:]+/[a-z0-9-]+")
+_PROJECT = re.compile(r"[^\s/:]+")
 _SPAN = re.compile(r"([1-9][0-9]*)([dh])")
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _DAY_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?")
@@ -67,7 +73,9 @@ CANT_READ = ("code can't read that: put it in the item's words, and give in --un
              "the date to ask again (2027-01-15, 3d)")
 #: The forms a wait takes, for a refusal.
 FORMS = ("a build (<project>/<slug>:B<n>, or B<n> in the item's round), "
-         "installed:<project>/<slug>:B<n>, round:<project>/<slug>, or a date "
+         "installed:<project>/<slug>:B<n>, round:<project>/<slug>, a switch "
+         "(<project>/<slug>:N<n>), a question (<project>/<slug>:Q<n> or "
+         "<project>:P<n>), or a date "
          "(2027-01-15, 2027-01-15T09:00, 3d, 12h)")
 
 
@@ -79,7 +87,9 @@ class Reach:
     an install may change with no log written). `dropped` lists the line of each
     dropped build of a waited-for stage still in its plan. `carried` says that an
     `installed:` wait came only because this environment carries its open install
-    steps, which another machine can't see."""
+    steps, which another machine can't see. `missing` says the named record isn't in
+    its log. `other_logs` holds the paths and stamps of any logs a moved question
+    led to, read before their contents."""
 
     wait: str
     answer: str
@@ -88,6 +98,8 @@ class Reach:
     kept: bool = False
     dropped: tuple[int, ...] = ()
     carried: bool = False
+    missing: bool = False
+    other_logs: tuple[tuple[Path, needs.Stamp | None], ...] = ()
 
 
 def kind_of(wait: str) -> str:
@@ -99,6 +111,14 @@ def kind_of(wait: str) -> str:
         return ROUND
     if needs.is_need(wait):
         return STAGE
+    name, _, record = wait.rpartition(":")
+    if _ROUND.fullmatch(name):
+        if switches.ID.fullmatch(record):
+            return SWITCH
+        if questions.ROUND_ID.fullmatch(record):
+            return QUESTION
+    if _PROJECT.fullmatch(name) and questions.PROJECT_ID.fullmatch(record):
+        return QUESTION
     if _UTC.fullmatch(wait):
         return DATE
     raise ValueError(f"{wait!r} is not a wait")
@@ -123,6 +143,11 @@ def parse(text: str, *, round_name: str | None = None, now_s: float | None = Non
             return f"{prefix}{rest}"
     if given.startswith(ROUND_PREFIX) and _ROUND.fullmatch(given[len(ROUND_PREFIX):]):
         return given
+    try:
+        if kind_of(given) in (QUESTION, SWITCH):
+            return given
+    except ValueError:
+        pass
     now_s = time.time() if now_s is None else now_s
     span = _SPAN.fullmatch(given)
     if span or _UTC.fullmatch(given) or _DAY.fullmatch(given) or _DAY_TIME.fullmatch(given):
@@ -163,8 +188,29 @@ def round_of(wait: str) -> str | None:
         return None
     if kind == ROUND:
         return wait[len(ROUND_PREFIX):]
+    if kind in (QUESTION, SWITCH):
+        name = wait.rpartition(":")[0]
+        return name if "/" in name else None
     stage_wait = wait[len(INSTALLED_PREFIX):] if kind == INSTALLED else wait
     return needs.split(stage_wait)[0]
+
+
+def _subject_log(name: str, settings) -> Path:
+    if "/" in name:
+        return needs.log_of(name, settings=settings)
+    return log.project_log(needs.home(name, settings).rounds_dir)
+
+
+def log_of(wait: str, *, settings=None) -> Path | None:
+    """The log a kept wait reads first, None for a date or an unknown wait."""
+    try:
+        kind = kind_of(wait)
+    except ValueError:
+        return None
+    name = round_of(wait)
+    if name is None and kind == QUESTION:
+        name = wait.rpartition(":")[0]
+    return None if name is None else _subject_log(name, settings)
 
 
 def read(wait: str, *, settings=None, now_s: float | None = None,
@@ -181,6 +227,17 @@ def read(wait: str, *, settings=None, now_s: float | None = None,
         if now_s >= at:
             return Reach(wait, COME, f"{times.moment(wait)} has passed")
         return Reach(wait, WAITING, f"it waits until {times.moment(wait)}")
+    if kind in (QUESTION, SWITCH):
+        subject, _, record = wait.rpartition(":")
+        try:
+            path = _subject_log(subject, settings)
+            if kind == QUESTION:
+                return _question(wait, subject, record, path, settings)
+            return _switch(wait, subject, record, path)
+        except UnfencedTest:
+            raise
+        except RoundsError as exc:
+            return Reach(wait, UNREAD, f"{subject} can't be read: {exc.reason}")
     name = round_of(wait)
     try:
         path = needs.log_of(name, settings=settings)
@@ -215,6 +272,75 @@ def read(wait: str, *, settings=None, now_s: float | None = None,
     if kind == STAGE:
         return Reach(wait, COME, f"{stage} of {name} finished", log=path)
     return _installed(wait, name, stage, path, prefix)
+
+
+def _switch(wait: str, name: str, record: str, path: Path) -> Reach:
+    folded = needs.round_state(path)
+    one = switches.find(folded, record)
+    if one is None:
+        known = ", ".join(switch.id for switch in switches.of_round(folded))
+        said = f"its switches are {known}" if known else "it has no switches"
+        return Reach(wait, NEVER, f"{name} has no switch {record}; {said}",
+                     log=path, missing=True)
+    if one.state == switches.NOT_SWITCH:
+        return Reach(wait, NEVER, f"{wait} is not a switch", log=path)
+    if one.left:
+        return Reach(wait, NEVER, f"{wait}'s stage {one.stage} left its plan", log=path)
+    if one.answer == switches.OFF:
+        return Reach(wait, NEVER, f"{wait} was ruled off", log=path)
+    if one.state == switches.DONE:
+        return Reach(wait, COME, f"{wait} was turned on", log=path)
+    if folded.status != states.OPEN:
+        return Reach(wait, NEVER, f"{name} ended with {record} still off", log=path)
+    return Reach(wait, WAITING, f"{wait} has not been turned on", log=path, kept=True)
+
+
+def _question(wait: str, name: str, record: str, path: Path, settings) -> Reach:
+    first = path
+    seen = set()
+    other_logs = {}
+    while (path, record) not in seen:
+        seen.add((path, record))
+        here = f"{name}:{record}"
+        try:
+            if "/" in name:
+                folded = needs.round_state(path)
+            else:
+                try:
+                    folded = needs.project_state(path)
+                except NoLog:
+                    folded = states.State()
+            one = questions.find(folded, record)
+            if one is None:
+                if other_logs or len(seen) > 1:
+                    return Reach(wait, UNREAD, f"{wait} moved to {here}, which is missing")
+                known = ", ".join(question.id for question in folded.questions)
+                said = f"its questions are {known}" if known else "it has no questions"
+                return Reach(wait, NEVER, f"{name} has no question {record}; {said}",
+                             log=first, missing=True)
+            if one.state == questions.RULED:
+                return Reach(wait, COME, f"{here} was ruled", log=first)
+            if one.state == questions.WITHDRAWN:
+                return Reach(wait, NEVER, f"{here} was withdrawn", log=first)
+            if one.state != questions.MOVED:
+                if "/" in name and folded.status != states.OPEN:
+                    return Reach(wait, NEVER, f"{name} ended without ruling {record}",
+                                 log=first)
+                return Reach(wait, WAITING, f"{here} has not been ruled", log=first,
+                             kept=True, other_logs=tuple(other_logs.items()))
+            moved = one.moved_to or ""
+            destination = f"{name.partition('/')[0]}:{moved}" if ":" not in moved else moved
+            if kind_of(destination) != QUESTION:
+                break
+            name, _, record = destination.rpartition(":")
+            path = _subject_log(name, settings)
+            if path != first and path not in other_logs:
+                other_logs[path] = needs.stamp(path)
+        except RoundsError as exc:
+            return Reach(wait, UNREAD, f"{here} can't be followed: {exc.reason}")
+        except ValueError:
+            break
+    return Reach(wait, UNREAD, f"{wait}'s move can't be followed from {here}")
 
 
 def _installed(wait: str, name: str, stage: str, path: Path, prefix: str | None) -> Reach:
@@ -262,7 +388,11 @@ def stage_in_plan(name: str, stage: str, *, settings=None) -> tuple[bool, str]:
 def project_of(wait: str) -> str | None:
     """The project a kept wait reads, as written, None for a date."""
     name = round_of(wait)
-    return None if name is None else folders.split(name)[0]
+    if name is None:
+        project, _, record = wait.rpartition(":")
+        return project if _PROJECT.fullmatch(project) and questions.PROJECT_ID.fullmatch(
+            record) else None
+    return folders.split(name)[0]
 
 
 __all__ = ["COME", "WAITING", "NEVER", "UNREAD", "STAGE", "INSTALLED", "ROUND", "DATE",

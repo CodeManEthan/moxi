@@ -163,6 +163,9 @@ def test_the_board_fits_its_shape_and_holds_every_kind_of_row(kit):
     assert dropped["on"] == {"step": "dropped", "state": "done"}
     assert all({"text", "code", "weight"} <= set(part)
                for one in value["rounds"] for part in one["phrase"])
+    assert all(set(one) == set(page.DOING.items) for one in value["doing"])
+    assert {(one["round"], one["stage"]) for one in value["doing"]} >= {
+        (BUSY, "B1"), (SMALL, "B1"), (FRESH, None)}
 
 
 def test_counted_is_what_the_summary_counts_and_the_board_still_fits_its_shape(kit):
@@ -292,8 +295,8 @@ def test_a_board_in_state_error_counts_nothing_has_no_work_and_fits_its_shape(ki
     assert value["state"] == "error"
     assert conforms(value, lb.Out("table", items={"now": lb.Out("float"), **page.BOARD, **page.MARKED}))
     assert set(value) == {"now", *page.BOARD, *page.MARKED} - {"so_far"}
-    assert (value["counted"], value["work"]) == (
-        {"questions": [], "decisions": [], "jobs": 0, "switches": 0}, [])
+    assert (value["counted"], value["work"], value["doing"]) == (
+        {"questions": [], "decisions": [], "jobs": 0, "switches": 0}, [], [])
     assert ph._empty("2026-01-02T00:00:00Z")["counted"] == value["counted"]
 
 

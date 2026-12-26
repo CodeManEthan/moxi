@@ -48,6 +48,12 @@ default = ""
 doc = "The export folder moxi memory import built the index from. While it is set, the ingest child reads no transcripts of this machine, whatever starts it; unset it to index transcripts again."
 read = "use"
 
+[ingest.old_sessions]
+type = "bool"
+default = true
+doc = "Read sessions from before memory was set up on this machine too. Off keeps them out, whatever starts a read; what was read before stays searchable."
+read = "use"
+
 [weigh.glue]
 type = "path"
 default = ""

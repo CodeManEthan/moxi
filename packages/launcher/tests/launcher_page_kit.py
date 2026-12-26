@@ -245,6 +245,52 @@ def published(shell: Any, topic: str, check: Callable[[dict], bool]) -> dict:
         return events.until(lambda got, data: got == name and check(data))[1]
 
 
+SPLIT_CLAIM = "claude/split-session"
+
+
+def split_running(context: Any, row_script: str) -> None:
+    """Give each Home reader its own running snapshot for a single resumed session."""
+    context.add_init_script(script="""(() => {
+      const rowScript = ROW_SCRIPT;
+      const claim = CLAIM;
+      const read = window.fetch;
+      window.runningSnapshots = { row: "planner", facts: "planner" };
+      window.fetch = (target, init) => {
+        const url = new URL(target, location.href);
+        if (url.pathname === "/m/ui/api/push" && rowScript === "tools") {
+          const topics = url.searchParams.get("topics").split(",");
+          // The snapshots come from separate route reads in this test.
+          const others = topics.filter((topic) => topic !== "launcher.running");
+          if (others.length !== topics.length) {
+            if (others.length === 0) return Promise.resolve(new Response("", {
+              headers: {"Content-Type": "text/event-stream"},
+            }));
+            url.search = `?topics=${others.join(",")}`;
+            return read(url, init);
+          }
+        }
+        if (url.pathname !== "/m/launcher/api/running") return read(target, init);
+        const stack = new Error().stack;
+        const from = stack.includes("/m/launcher/launch-names.js:") ? "facts"
+          : stack.includes(`/m/launcher/${rowScript}.js:`) ? "row" : null;
+        if (from === null) return read(target, init);
+        const name = window.runningSnapshots[from];
+        return Promise.resolve(Response.json({state: "up", sessions: [{
+          name, has_recorded_name: true, request_id: name,
+          harness: "claude", harness_name: "Claude Code", session_id: claim.split("/")[1],
+          started_at: "2026-03-01T10:00:00Z", where: {folder: "kestrel"},
+        }]}));
+      };
+    })()""".replace("ROW_SCRIPT", json.dumps(row_script)).replace("CLAIM", json.dumps(SPLIT_CLAIM)))
+
+
+def expect_handed_name(component: Any, name: str) -> None:
+    """Wait for Home to hand this name to the component and for its render to finish."""
+    component.page.wait_for_function("([el, claim, name]) => el.facts?.[claim]?.name === name",
+                                     arg=[component.element_handle(), SPLIT_CLAIM, name], timeout=5_000)
+    component.evaluate("el => el.updateComplete")
+
+
 def holding_launch(request_id: str) -> Callable[[dict], bool]:
     """A `launches` check: the newest page holds `request_id`'s row."""
     return lambda data: any(row["request_id"] == request_id for row in data["launches"])

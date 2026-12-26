@@ -453,10 +453,14 @@ def _wait(wait_s: float | None, *, needed: bool) -> float:
     return answer_wait_s()
 
 
-def _resolve_enabled(found, enabled, path: str, *, wait_s: float | None
+def _resolve_enabled(found, enabled, path: str, *, wait_s: float | None, judge=None
                      ) -> dict[str, Resolution]:
-    """Every enabled kind's resolution. Tests the archives related to `path` once."""
-    from .guard import BLOCKED, BLOCKED_HELD, judge, owned
+    """Every enabled kind's resolution. Tests the archives related to `path` once, by
+    `judge` (`guard.judge` when None)."""
+    from . import guard
+    from .guard import BLOCKED, BLOCKED_HELD, owned
+
+    judge = guard.judge if judge is None else judge
 
     if _under_held_archive(found, path):
         return {kind.name: Resolution(None, "blocked", BLOCKED_HELD) for kind in enabled}
@@ -521,9 +525,12 @@ def kind_dir(name: str, path, *, wait_s: float | None = None) -> Resolution:
     return Resolution(None, "off")
 
 
-def kind_dirs(path, *, wait_s: float | None = None) -> dict[str, Resolution]:
+def kind_dirs(path, *, wait_s: float | None = None, judge=None) -> dict[str, Resolution]:
     """Every enabled kind's folder for a session in `path`, by kind name in kind order,
-    from one read of projects. `wait_s` is as for `kind_dir`. Raises as `kind_dir` does."""
+    from one read of projects. `wait_s` is as for `kind_dir`. `judge` stands in for
+    `guard.judge`, which answers each archive the lookup tests, when given: called as it
+    is, with the `(kind name, archive)` pairs and `wait_s`, it gives each archive's
+    `moxi.archives.ArchiveAnswer`. Raises as `kind_dir` does."""
     from . import kinds
 
     path = _absolute(path)
@@ -531,7 +538,7 @@ def kind_dirs(path, *, wait_s: float | None = None) -> dict[str, Resolution]:
     enabled = [kind for kind in found if kind.enabled]
     if not enabled:
         return {}
-    return _resolve_enabled(found, enabled, path, wait_s=wait_s)
+    return _resolve_enabled(found, enabled, path, wait_s=wait_s, judge=judge)
 
 
 # --- finding an item ----------------------------------------------------------------------

@@ -50,7 +50,7 @@ def test_the_runner_reports_the_version_its_manifest_names():
 #: runs a user-scope plugin from a cache kept per version, so a runner on a new leg, or a
 #: runner changed on the same leg, needs a new version, or an install made before it keeps
 #: running the old one.
-RUNNER_VERSION_OF_LEG = {6: "0.3.20"}
+RUNNER_VERSION_OF_LEG = {6: "0.3.22"}
 
 
 def test_the_runner_speaks_the_endpoints_leg_under_the_version_named_for_it():
@@ -62,6 +62,15 @@ def test_the_runner_speaks_the_endpoints_leg_under_the_version_named_for_it():
     found = claude_setup._LEG_LINE.search(source)       # as the doctor reads a cached copy
     assert found is not None and int(found.group(1)) == LEG
     assert manifest["version"] == RUNNER_VERSION_OF_LEG[LEG]
+
+
+def test_the_runner_names_no_event_an_older_claude_code_lacks():
+    """Claude Code refuses a whole module that names an event it doesn't have, and the
+    runner holds turns' guards: it hears the state only through `session.*`."""
+    source = (CLAUDE_DIR / "moxi-turns" / "hooks" / "register.ts").read_text()
+    for name in ("session.state", "tool.run", "session.stop"):
+        assert f"on('{name}'" not in source and f'on("{name}"' not in source
+    assert "on('session.*', { status: ['busy', 'waiting', 'idle'] }" in source
 
 
 def test_endpoint_json_is_never_tracked():

@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- The start count uses the running daemon's tool descriptions and honors Codex's
+  network overrides. It leaves short socket directories alone and reports a busy
+  daemon as unknown after one connection attempt.
+- turns' start count (`moxi.turns.start_previews`) now gets what a named launch reads of
+  comms at its start: the block of how to use its mail, on Claude Code through the start
+  list and on Codex, OpenCode, an ACP host and turns' terminal host in the session's
+  instructions, and the six message tools' names and definitions where the launch carries
+  them. The count changes nothing: it reads the daemon only, within 1.2 s, and never
+  starts it. The tools' names, descriptions and input schemas now live in
+  `moxi_comms.mcp.definitions`, which loads no MCP library.
+
+- A session's adapter tells the daemon its steer setting on `bind` (`steering`) and, once
+  it has found its session, whether that session takes a message mid-turn
+  (`takes_steer`). `moxi comms send --interrupt`, `reply`, `--check`, comms' `send` and
+  `reply` tools and the connector's `send` with words ask the daemon, which answers by
+  `directors.may_steer`, and print a `NOTE:` for each recipient whose setting or session
+  keeps the message out of its running turn; the message is sent all the same, and a send
+  that didn't ask to steer is answered as before. `Recipient.steers` says it per
+  recipient. `moxi comms agents` shows `steered by` where told, `--seats` the lead and
+  `interrupt delivers at idle` for every session that takes no message mid-turn, and
+  `agents --json`, `api.Agent` and `api.RosterRow` carry `steered_by`, `lead` and
+  `takes_steer`. An older daemon or adapter that tells nothing leaves the sender told
+  nothing. Interface 14.
 - `moxi comms acp` and `moxi comms terminal` take `--steered-by` and `--lead` too, with
   the same checks, lookup of the lead and `steered by` line as the other wrappers; on
   `terminal` they go before the `--`. A `[codex]` or `[opencode]` roster row takes

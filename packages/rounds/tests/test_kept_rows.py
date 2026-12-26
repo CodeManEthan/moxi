@@ -23,7 +23,7 @@ from test_page_gather_work import NEEDING, TALLY, Clock, fresh, rich  # noqa: F4
 
 from moxi_rounds import (at_once, board, build_count, by_name, checking, folders,
                          gitreads, kept_rows, leads, log, open_builds, opening, queue_file,
-                         step_workers, switches, trial)
+                         step_workers, stretches, switches, trial)
 from moxi_rounds import state as states
 
 ph = pytest.importorskip("moxi_rounds.pagehandlers")
@@ -293,6 +293,36 @@ def test_a_worktree_made_dirty_gives_a_new_board_s_at_the_git_pass(built, made):
     after = _same_closed(board_, clock, made)
     assert made == [trial_kit.ROUND]
     assert after != before
+
+
+def test_a_commit_only_git_knows_of_changes_what_a_kept_build_is_doing(
+        round_dir, built, made):  # noqa: F811
+    """Claimed again after its report passed, a build waits for a check once a commit
+    came after what was checked, which its log doesn't say."""
+    tree, boards, _real = built
+    [commissioned] = [one for one in log.read(log.round_log(round_dir))
+                      if one["type"] == "build.commissioned"]
+    append(round_dir, "build.claimed", stage="B1", build=commissioned["build"],
+           role="builder", harness="claude", session="S1", act="A1")
+    append(round_dir, "build.handed_in", stage="B1", state="done", block=True,
+           tip=tree.rev())
+    checking.check(trial_kit.ROUND, "B1", by="coder")
+    board_ = boards()
+    clock = board_.clock
+
+    def step() -> str:
+        [entry] = [one for one in _same_closed(board_, clock, made)["doing"]
+                   if one["stage"] == "B1"]
+        return entry["step"]
+
+    assert step() == stretches.MERGING
+    before = log.round_log(round_dir).read_bytes()
+    tree.commit("later.txt", "a commit after the check\n")
+    made.clear()
+    clock.now_s += ph.GIT_PASS_S
+    assert step() == stretches.TO_CHECK
+    assert made == [trial_kit.ROUND]
+    assert log.round_log(round_dir).read_bytes() == before
 
 
 def test_landings_give_a_new_board_s_and_leave_no_answers_behind(repo, built, made):

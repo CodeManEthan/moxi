@@ -10,8 +10,9 @@ makes the strip; makes what waits on the operator and the closed rounds from the
 listing, with no git; works out what each session and lead works on (`work`,
 `session_work.work`) from each open round's work, kept beside its part, the workers of
 every round read and the queue of each queue repo with an open build, each read once
-(see The queues, below); makes what of what waits the summary counts (`counted`,
-`listing.counted_rows`); and works out each project's usual building time (`usual`, by
+(see The queues, below); works out from the same rounds' work what each started build and
+unfinished design is doing and where it stands (`doing`, `right_now.doing`); makes what
+of what waits the summary counts (`counted`, `listing.counted_rows`); and works out each project's usual building time (`usual`, by
 repo, `usual_time.usual`) from the span items of every round the listing gives, open,
 closed or dropped, so no log is folded for it, and a round whose log can't be read
 gives none. A repo with too few build times and an open build still with its builder
@@ -148,7 +149,7 @@ from . import kept_rows
 from . import listing, log, needs, notices, queue_file, telling
 from . import open_builds, pageacts, paths, questions, showing, waits, workers
 from . import usual_time
-from . import ci_times, lander, session_work
+from . import ci_times, lander, right_now, session_work
 from . import tracing
 from . import settings as own
 from . import state as states
@@ -1051,9 +1052,14 @@ class Board:
         work = session_work.work(held_work, known,
                                  self._members(settings, held_work, queues),
                                  ci_times.when(now))
+        doing = right_now.doing(
+            held_work, on_hold={name: one["on_hold"] for name, one in given_of.items()},
+            parked_projects={one.project for one in listed.rounds if one.is_project_parked},
+            now=ci_times.when(now))
         rounds = [one.value for one in rows.values()]
         value.update(
             columns=columns, waiting=waiting, counted=_counted(waited), work=work,
+            doing=doing,
             recent=board.strip_of([entry for one in [*rows.values(), *closed.values()]
                                    for entry in one.acts], known),
             acts=board.day_of([one.day for one in [*rows.values(), *closed.values()]], since),
@@ -1388,6 +1394,7 @@ def _empty(now: str) -> dict:
                         "waits": [], "switches": [], "parked": 0},
             "counted": {"questions": [], "decisions": [], "jobs": 0, "switches": 0},
             "work": [],
+            "doing": [],
             "usual": {},
             "acts": [], "recent": [], "rounds": [], "closed": [], "unreadable": []}
 
