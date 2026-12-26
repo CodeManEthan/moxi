@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `moxi_launcher.api.saved_asking(harness, cwd, env)` (interface 18) reads what Claude
+  Code, Codex, Grok, Muse and OpenCode have saved about asking and their sandbox, in the
+  administrator's, the person's and, with a `cwd`, that project's files, and gives each
+  value, the weightiest first, each permission rule and each file it couldn't read, as a
+  `SavedReading` of `SavedValue` and `SavedRule`. It judges nothing. `moxi doctor`'s
+  `asking.<harness>` rows read through it, and the Claude Code row counts a
+  `permissions.defaultMode` in the managed settings before the user's and names the
+  managed file.
 - More names nothing called are gone from the Python modules:
   `catalog.PASSTHROUGH_CLASSES` and `native_windows`, `store.set_run_job` and
   `entries_log`, and `fork_base_for` of a rotation entry, whose `fork_bases_for` gives
