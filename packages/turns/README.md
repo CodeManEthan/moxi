@@ -1708,6 +1708,33 @@ are unknown with none on record. The answer holds sizes, names and short notes, 
 text. The count starts no agent, calls no listener, runs no program, writes no file, logs
 nothing and uses no network.
 
+The count also says what the tool reads of the person's own at each start, apart from
+Moxi's text: `cost.own_files`, an `OwnFiles`. It lists each instruction file the launch's
+tool reads in its folder (`CLAUDE.md`, `AGENTS.md` and the like), in the order the tool
+reads them, each an `OwnFile` with its `path` as the tool reaches it, its `scope`
+(`every-project` or `this-folder`), its `chars` and rounded `tokens` as the tool passes
+it on, a `reason` when it has no size, and `needs_approval` for a file Claude Code reads
+only once the person allows it. `total_chars` and `total_tokens` sum them, and `gaps`
+names what is missing and has no path to show. It stands outside the rows, the total,
+the room and `at_least`, and `off` and `reached` don't change it.
+
+| Tool | Read for every project | Read for this folder |
+| --- | --- | --- |
+| Claude Code | the managed `CLAUDE.md` and `claudeMd` text; `CLAUDE.md` and `rules/**/*.md` in its own folder | from the highest folder down: `CLAUDE.md`, `.claude/CLAUDE.md`, `.claude/rules/**/*.md`, `CLAUDE.local.md`; `AGENTS.md` where no `CLAUDE.md` is (`instructionFiles` changes that); `@` imports four hops deep; less `claudeMdExcludes`, its switches and `--setting-sources` |
+| Codex | the first of `AGENTS.override.md` and `AGENTS.md` in its own folder that isn't blank | one file a folder from the project's root down, within `project_doc_max_bytes`; none in an untrusted project |
+| OpenCode | `AGENTS.md` in its own folder, else `~/.claude/CLAUDE.md` | the first of `AGENTS.md`, `CLAUDE.md`, `CONTEXT.md` up to the repository's top, and the files its configs' `instructions` name |
+
+What isn't known is said, never 0: a file that is there and can't be measured (a pipe, one
+over 4 MiB, one with a NUL byte, one without read rights) has no size and a reason; a web
+address or a filled-in entry in OpenCode's instructions, a path on the network, and a
+bound reached (32 MiB read, 1,000 files, 20,000 folder entries, the wait) are gaps; any
+of them makes `at_least` true. A config file that decides which files are read and can't
+be read makes the whole answer not known (`is_known` false, `reason` naming the file), and
+so does any other tool. Settings a company's server sends and macOS's managed profiles are
+not read. The search runs on a thread of its own beside the previews, under the same
+wait; it writes nothing, runs no program and uses no network. The answer holds paths,
+sizes and short reasons, never a file's text, a setting's value or an address.
+
 At the end of each start, turns records for the harness and each entry that answered how
 many characters it had before any cut and how many were kept text, the time and the
 folder, never the text, in `start-sizes.json` in turns' state folder. It writes on a
@@ -1842,9 +1869,9 @@ The panel itself sends nothing: sending or queueing a message, interrupting or
 cancelling a turn, answering an interaction, changing an offered option and releasing
 a self-started turn are on the Sessions page's live chat, each shown only when the
 session offers it. Through the phone gateway, turns sends open requests and the live chat
-without anything that holds a tool's input: a permission request comes as its kind of call
-and its options' kinds, a tool call as its kind, status and output text, and a question
-whole. Its page server finds sessions by rescanning turns'
+without anything that holds a tool's input or its output: a permission request comes as its
+kind of call and its options' kinds, a tool call as its kind and status, and a question
+whole. Your messages and the agent's own replies come too. Its page server finds sessions by rescanning turns'
 runtime directory every 2 s and holds one watch per session; turns adds no daemon for it.
 With `moxi-sessions` installed, the Sessions page shows each running session's state from
 this list, and `Live sessions` leaves the shell's band of pages; `/m/turns/` still opens

@@ -23,12 +23,14 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import contextlib
 import json
 import logging
 import math
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Iterator
 from typing import Any
 
 from moxi import modules
@@ -37,6 +39,7 @@ from . import client
 from .acp.chat import has_run
 from .page import CHAT_TOPIC, INTERACTIONS_TOPIC, TOPIC
 from .pagereader import Reader
+from .results import ERROR_CAPABILITY
 
 _ui = modules.load("ui", interface=3)
 if not _ui.ok:
@@ -84,6 +87,18 @@ def _session(session_id: str):
             found.close()
         raise lb.Refused("that session is no longer live")
     return found
+
+
+@contextlib.contextmanager
+def _refused_unless_offered(what: str) -> Iterator[None]:
+    """Refuse the request when the session says it does not offer `what`, as one in a
+    terminal has no chat. Any other error passes."""
+    try:
+        yield
+    except client.TurnsError as exc:
+        if exc.code != ERROR_CAPABILITY:
+            raise
+        raise lb.Refused(f"this session does not offer {what}") from None
 
 
 #: What a tool call does in plain words, by its ACP kind, and the words for any other kind.
@@ -152,8 +167,9 @@ def _interaction_row(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def _contents(item: dict[str, Any]) -> tuple[str | None, str | None]:
-    """A chat item's `content` and `whole_content`. Only text is output, and only once the
-    call has run: a diff is an edit's input, a terminal block or a link names what the call
+    """A chat item's `content` and `whole_content`, both for the desk alone: the gateway
+    sends the phone neither. In `content`, only text is output, and only once the call has
+    run: a diff is an edit's input, a terminal block or a link names what the call
     was given, and an agent may put the input's own text in a call's content before it runs.
     `content_ran` says whether the call had run when the content was written; an item of a
     host that doesn't say is taken by its status."""
@@ -214,12 +230,13 @@ def interactions(call: Any) -> dict[str, Any]:
 
 
 def chat(call: Any) -> dict[str, Any]:
-    return _chat_row(_reader().open_chat(call.query["session"],
-                                         int(call.query.get("since") or 0)))
+    with _refused_unless_offered("chat"):
+        return _chat_row(_reader().open_chat(call.query["session"],
+                                             int(call.query.get("since") or 0)))
 
 
 def options(call: Any) -> dict[str, Any]:
-    with _session(call.query["session"]) as found:
+    with _refused_unless_offered("options"), _session(call.query["session"]) as found:
         return {"options": [json.dumps(row, sort_keys=True) for row in found.options()]}
 
 

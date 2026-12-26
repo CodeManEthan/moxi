@@ -96,9 +96,15 @@ out of the harness. This package is turns' whole public API, the announcement's
     cost = turns.start_cost(parts, *, off=(), reached=True)
                               # StartCost(harness, rows, total_chars, total_tokens,
                               # at_least, room_chars, used_chars, later_chars,
-                              # later_tokens, unlisted, reached): one count of the start,
-                              # a StartCostRow per package part; as_dict() is plain JSON
-                              # with no text in it
+                              # later_tokens, unlisted, reached, own_files): one count
+                              # of the start, a StartCostRow per package part;
+                              # as_dict() is plain JSON with no text in it
+    cost.own_files            # OwnFiles(is_known, reason, files, total_chars,
+                              # total_tokens, at_least, gaps): the instruction files of
+                              # the person's own (CLAUDE.md, AGENTS.md) Claude Code, Codex
+                              # or OpenCode reads at each start, an OwnFile(path, scope,
+                              # chars, tokens, reason, needs_approval) each; outside the
+                              # total, the same whatever `off` and `reached` say
     turns.rounded_tokens(chars)   # characters as tokens, rounded as the count shows them
     turns.KeptText(text)      # a start row's answer the start keeps whole: its length
                               # comes off the total first, cut only when kept texts
@@ -309,6 +315,7 @@ _WHERE = {
     **dict.fromkeys(("codex_rate_limits", "CodexLimits"), "codex_appserver"),
     "FORK_OF_ENV": "fork_context",
     "OLD_CODE_LINE_ENV": "old_code",
+    **dict.fromkeys(("OwnFile", "OwnFiles"), "own_files"),
     **dict.fromkeys(("start_plan", "StartPlan", "StartEntry", "SMALLEST_START_CHARS",
                      "START_TEXT_OFF_ENV", "start_text_off"), "listeners"),
     **dict.fromkeys((
@@ -374,6 +381,8 @@ __all__ = [
     "opencode_command_lookup",
     "opencode_points",
     "pi_leg_available",
+    "OwnFile",
+    "OwnFiles",
     "codex_rate_limits", "CodexLimits", "start_plan", "StartPlan", "StartEntry",
     "SMALLEST_START_CHARS",
     "START_TEXT_OFF_ENV",

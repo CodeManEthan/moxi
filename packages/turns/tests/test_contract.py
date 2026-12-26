@@ -62,6 +62,9 @@ def test_the_start_count_is_public_and_importing_the_package_loads_none_of_it():
              "rounded_tokens", "start_cost", "start_parts"}
     assert count <= set(moxi_turns.__all__)
     assert {moxi_turns._WHERE[name] for name in count} == {"startcost"}
+    own = {"OwnFile", "OwnFiles"}
+    assert own <= set(moxi_turns.__all__)
+    assert {moxi_turns._WHERE[name] for name in own} == {"own_files"}
     loaded = subprocess.run(
         [sys.executable, "-P", "-c", "import sys, moxi_turns\n"
          "print(sorted(m for m in sys.modules if m.startswith(('moxi_turns', 'moxi.'))))"],

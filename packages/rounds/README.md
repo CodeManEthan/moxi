@@ -3172,8 +3172,7 @@ old merge ends (`the merge it stood on, <id>, was given up`) and its members are
 on the new one. When the carried batch lands, the next lands by fast-forward with no
 carry check. The carry's own check is not touched: builds use the lander's worktree,
 the check runs in the carry's. Survivors built on the merge land after the carried batch
-by fast-forward; if it ends, they end with it and wait again in their places, to be built
-on the target's head.
+by fast-forward; if it ends, they end with it and wait again in their places.
 
 Source groups (survivors of a departure, a red batch's rest, suspect, halves and
 confirmation groups, a released hold, and each-alone groups and role-less join-order
@@ -3181,7 +3180,11 @@ halves recorded by an older lander) run beside other
 batches, are built whatever `batches_at_once` says, and run alone. Nothing stacks while
 a source group runs or an unbuilt one remains, except a survivors group outside a hunt:
 a batch stacks on it by the same rule as on any batch, and it then counts against
-`batches_at_once`, so with the default of 1 nothing stacks on it. Stacking is eager,
+`batches_at_once`, so with the default of 1 nothing stacks on it. Such a survivors group
+is itself built as a stack is, on the newest running batch, when that one takes a stack
+and lands on the same target: it lands after that batch and ends with it. With no such
+place it is built on the target's head at once, as every other source group is.
+Stacking is eager,
 so the first member to join while one slot is open may run as a one-member batch.
 While the queue is paused, a group with no urgent member is not built, and it keeps no urgent member waiting.
 

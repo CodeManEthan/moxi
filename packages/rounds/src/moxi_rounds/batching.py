@@ -258,11 +258,11 @@ target still at `H` (moved again, the next pass carries onto the new head from t
 start), and the checkout is fast-forwarded to `K`. Each member's landing is its merge in
 `K`. A refused carry ends the batch `the target moved`, and the next pass builds it
 again. The path rule (`carry_rule`) is also asked of a batch whose CI still reads
-pending, outside a critical hold, with no rerun of its red path and built of no red
-batch's group (a hunt's halves keep their run), as soon as its target moved off `M` to
-an `H` that `M` is an ancestor of (`refused_while_running`): a shared path or a path
-both change ends it there, its `carry` recorded with `reading` pending, so it is built
-again without waiting for its run. One the rule carries, or whose rule git cannot read,
+pending, outside a critical hold, with no rerun of its red path and built of no group
+but a survivors group outside a hunt (a hunt's halves keep their run), as soon as its
+target moved off `M` to an `H` that `M` is an ancestor of (`refused_while_running`): a
+shared path or a path both change ends it there, its `carry` recorded with `reading`
+pending, so it is built again without waiting for its run. One the rule carries, or whose rule git cannot read,
 goes on as before. A red batch is never carried. A lander killed after the `carry`
 event lands that `K` on the next pass when the target is still at its `onto` and `K` is
 in git; one killed after the fast-forward resumes the member finishes, as it does when
@@ -370,9 +370,13 @@ too or for any other cause, the batch on it ends as well (`cascade`) and its mem
 wait again at their places. Source groups are built whatever the cap and run alone:
 nothing stacks while one runs or remains unbuilt, except on a survivors group outside a
 hunt (what is left of a batch a member left), which takes a stack as any batch does and
-then counts against the cap, and the stack beside a hunt below. During a carry's check
-a survivors group outside a hunt is built only as a stack is, on the newest batch's
-place (**Carry**), and in a full pass on the target's head.
+then counts against the cap, and the stack beside a hunt below. A survivors group
+outside a hunt is itself treated as an ordinary batch (`_survivors_outside_hunt`). A full
+pass builds it, before the waiting members it goes before, on the newest running batch
+where a stack may stand (`survivors_place`), recorded `on` that batch and ended with it
+(`cascade`); with no such place it is built on the target's head at once, whatever the
+cap. During a carry's check it is built only as a stack is, on the newest batch's place
+(**Carry**). Every other source group is built on the target's head.
 
 **Beside a hunt** (`build_beside`). A tree of batches that holds one ended `halved`
 and still has one running is a hunt (`queue_file.Trees`). In a pass
@@ -401,9 +405,10 @@ batch that ends without landing ends it too (`cascade`). Once no hunt runs, `sta
 takes over with its own rule.
 A hold released into a hunt is built as that hunt's own group, with no cap.
 A source group whose target moved, or that lost a member at the re-read, ends naming
-its remaining members as one group, which the next pass rebuilds on the target's head.
-Role-less halves of an old split keep that regroup rule. A `half`, `each-alone` or
-`confirmation` group that ends with no verdict (absent, paused, a carry that failed, or
+its remaining members as one group (`regroups_of`): a survivors group outside a hunt as a
+survivors group again, any other as a group with no role, which the next pass rebuilds on
+the target's head. Role-less halves of an old split keep that regroup rule. A `half`,
+`each-alone` or `confirmation` group that ends with no verdict (absent, paused, a carry that failed, or
 a target that moved before a red group asked for its comparison) is rebuilt with its
 role and group id.
 While the queue is paused, a group with no urgent member is not built and keeps no
@@ -994,25 +999,33 @@ def _goes_first(queue: queue_file.Queue, groups, *, idle: bool) -> list:
             if any(order(one) <= order(first) for one in members)]
 
 
+def _survivors_outside_hunt(queue: queue_file.Queue, source: tuple[str, int],
+                            role: str | None) -> bool:
+    """Whether the group `source` names, of `role`, is a survivors group whose source
+    batch belongs to no hunt (`queue_file.Trees.hunting`): what is left of a batch a
+    member left. It is treated as an ordinary batch: it stands on the newest batch when
+    that one takes a stack, and it ends early once its target's change can't be carried
+    past it (`_Pass.refused_while_running`). Any other group (a half, suspect, rest,
+    each-alone or confirmation group, a survivors group of a hunt, or one with no role)
+    is judged against the target's own head, and a base that hasn't landed would falsify
+    that comparison."""
+    batch = queue.batch(source[0])
+    return batch is not None and role == SURVIVORS and not queue.trees().hunting(batch)
+
+
 def _carry_group(queue: queue_file.Queue,
                  groups) -> tuple[bool, tuple[str, int] | None]:
     """Whether a short pass builds while `groups` wait (`queue_file.Queue.regrouped`)
     during a carry's check, and the source of the group it builds, None for the waiting
-    members. Every group must be a survivors group whose source batch belongs to no hunt
-    (`queue_file.Trees.hunting`), which is built on the newest batch's place as a stack
-    is. Any other group (a half, suspect, rest, each-alone or confirmation group, a
-    survivors group of a hunt, or one with no role) is judged against the target's own
-    head, and a base that hasn't landed would falsify that comparison, so while one
-    waits nothing is built. The group built is the first that goes before the waiting
-    members (`_goes_first`) and keeps a member `_grouped` builds; with none going first
-    the waiting members are stacked and the groups built at a later pass, and with one
-    going first that keeps no member nothing is built."""
-    trees = queue.trees()
-    for source, _members in groups:
-        batch = queue.batch(source[0])
-        if (batch is None or queue.group_fields(source).get("role") != SURVIVORS
-                or trees.hunting(batch)):
-            return False, None
+    members. Every group must be a survivors group outside a hunt
+    (`_survivors_outside_hunt`), which is built on the newest batch's place as a stack
+    is; while any other group waits nothing is built. The group built is the first that
+    goes before the waiting members (`_goes_first`) and keeps a member `_grouped` builds;
+    with none going first the waiting members are stacked and the groups built at a later
+    pass, and with one going first that keeps no member nothing is built."""
+    if not all(_survivors_outside_hunt(queue, source, queue.group_fields(source).get("role"))
+               for source, _members in groups):
+        return False, None
     first = _goes_first(queue, groups, idle=False)
     if not first:
         return True, None
@@ -1899,10 +1912,11 @@ class _Pass:
 
     def batches(self, queue: queue_file.Queue) -> None:
         """Advance each running batch in the landing order, cascade a batch whose lower
-        batch did not land, build each waiting group, and build a beside batch, a stack
-        beside a hunt, a stack, or take waiting members. While the critical hold is on,
-        each batch built of others is decided first (`held_step`), and only the member
-        the hold is for is built (`build_alone`)."""
+        batch did not land, build each waiting group (a survivors group outside a hunt
+        where `survivors_place` says, any other on the target's head), and build a beside
+        batch, a stack beside a hunt, a stack, or take waiting members. While the critical
+        hold is on, each batch built of others is decided first (`held_step`), and only
+        the member the hold is for is built (`build_alone`)."""
         running = queue.trees().landing_order()
         held = carrying(self.carry_place)
         for batch in running:
@@ -1939,10 +1953,12 @@ class _Pass:
             members, alone = _grouped(members, paused=paused is not None,
                                       started_idle=not running and not built)
             if members:
-                fields = queue_file.read(self.repo, self.env).group_fields(source)
-                self.build(queue_file.read(self.repo, self.env), members, source=source,
+                latest = queue_file.read(self.repo, self.env)
+                fields = latest.group_fields(source)
+                self.build(latest, members, source=source,
                            role=fields.get("role"), group_id=fields.get("group_id"),
-                           alone=alone)
+                           alone=alone,
+                           **({} if alone else self.survivors_place(latest, source)))
                 built = True
                 if alone:
                     return
@@ -2246,39 +2262,27 @@ class _Pass:
 
     def stack(self, queue: queue_file.Queue, running: list[queue_file.Batch], *,
               group: tuple[str, int] | None = None) -> None:
-        """Build one batch on the newest running candidate when fewer than
-        `batches_at_once` batches run, a survivors group among them counting, no other
-        source group runs, and that candidate may take a stack (`stackable`). A
-        survivors group of a hunt's tree runs alone like the hunt's other groups. While a
-        carry's check runs, the count leaves out a batch whose deciding jobs are over
-        (`queue_file.deciding_jobs_run`), and the batch is built on the newest batch's
-        place (`place_after`); otherwise on its recorded place when it has one. At a
-        `batches_at_once` of 1 nothing stacks. The batch is of the members `take_batched`
-        gives, or, with `group` (a survivors group `_carry_group` named during a carry's
-        check), of that group's members as `_grouped` builds them, with its `source`,
-        `role` and `group_id`; a waiting group counts as members waiting."""
-        counted = [one for one in running
-                   if not self.building or queue_file.deciding_jobs_run(one)]
-        if self.batches_at_once < 2 or len(counted) >= self.batches_at_once:
-            return
-        trees = queue.trees()
-        if any(one.source is not None
-               and (one.role != SURVIVORS or trees.hunting(one)) for one in running):
-            return
+        """Build one batch where `stack_place` says a stack may stand, if anywhere. The
+        batch is of the members `take_batched` gives, or, with `group` (a survivors group
+        `_carry_group` named during a carry's check), of that group's members as
+        `_grouped` builds them, with its `source`, `role` and `group_id`; a waiting group
+        counts as members waiting. Making the places of a carry's check can end a
+        survivors batch, whose group is then asked for as `_carry_group` does, so it is
+        built before the members it goes before."""
         waiting = group is not None or bool(take_batched(queue))
         if not waiting and not self.building:
             return
-        if self.building:
-            found = self.place_after(queue, merge=waiting)
-            if found is None:
-                return
-            below, base = found
-            queue = queue_file.read(self.repo, self.env)
-        else:
-            below = running[-1]
-            base = self.places(queue).get(below.id) or str(below.candidate)
-        if not self.stackable(below):
+        found = self.stack_place(queue, running, merge=waiting)
+        if found is None:
             return
+        below, base = found
+        if self.building:
+            queue = queue_file.read(self.repo, self.env)
+            groups = queue.regrouped()
+            if group is None and groups:
+                builds, group = _carry_group(queue, groups)
+                if not builds:
+                    return
         if group is not None:
             members = next((found for source, found in queue.regrouped()
                             if source == group), [])
@@ -2293,6 +2297,51 @@ class _Pass:
         members = take_batched(queue)
         if members:
             self.build(queue, members, base=base, target=below.target, on=below.id)
+
+    def stack_place(self, queue: queue_file.Queue, running: list[queue_file.Batch], *,
+                    merge: bool = True) -> tuple[queue_file.Batch, str] | None:
+        """The newest of the `running` batches and the commit a batch stacked on it is
+        built on, when fewer than `batches_at_once` batches run, a survivors group among
+        them counting, no other source group runs, and that batch may take a stack
+        (`stackable`); else None. A survivors group of a hunt's tree runs alone like the
+        hunt's other groups. The commit is the batch's recorded place when it has one,
+        else its candidate. While a carry's check runs, the count leaves out a batch whose
+        deciding jobs are over (`queue_file.deciding_jobs_run`), and the commit is the
+        newest batch's place, made when missing unless `merge` is false (`place_after`).
+        At a `batches_at_once` of 1 nothing stacks."""
+        counted = [one for one in running
+                   if not self.building or queue_file.deciding_jobs_run(one)]
+        if not running or self.batches_at_once < 2 or len(counted) >= self.batches_at_once:
+            return None
+        trees = queue.trees()
+        if any(one.source is not None
+               and (one.role != SURVIVORS or trees.hunting(one)) for one in running):
+            return None
+        if self.building:
+            found = self.place_after(queue, merge=merge)
+            if found is None:
+                return None
+            below, base = found
+        else:
+            below = running[-1]
+            base = self.places(queue).get(below.id) or str(below.candidate)
+        return (below, base) if self.stackable(below) else None
+
+    def survivors_place(self, queue: queue_file.Queue, source: tuple[str, int]) -> dict:
+        """The `base`, `target` and `on` a full pass builds the group `source` with: for
+        a survivors group outside a hunt (`_survivors_outside_hunt`), where `stack_place`
+        says a stack may stand now, when that batch lands on the target the group's own
+        batch was built for. Empty for any other group and when there is no such place:
+        the group is built on the target's head at once, so it waits for no place."""
+        batch = queue.batch(source[0])
+        if batch is None or not _survivors_outside_hunt(
+                queue, source, queue.group_fields(source).get("role")):
+            return {}
+        found = self.stack_place(queue, queue.running_batches())
+        if found is None or found[0].target != batch.target:
+            return {}
+        below, base = found
+        return {"base": base, "target": below.target, "on": below.id}
 
     def stackable(self, batch: queue_file.Batch) -> bool:
         """Whether a new batch may be built on `batch` now: never on one built alone,
@@ -4107,10 +4156,7 @@ class _Pass:
                 else:
                     self.diagnose(batch, members, failures)
             elif moved and not requested:
-                groups = self.restart_groups(batch)
-                self.end_batch(batch, MOVED_WHY,
-                               regroups=None if groups else self.regroups_of(batch),
-                               groups=groups)
+                self.end_moved(batch)
             else:
                 self.wait(self.waits_for(target, batch.main), batch)
             return
@@ -5406,16 +5452,26 @@ class _Pass:
         fix = kind_guards.red_target_fix(self.settings)
         return "" if fix is None else f" {fix}"
 
-    def regroups_of(self, batch: queue_file.Batch) -> list | None:
-        """For a half of a split, its members still in it, as the one group to rebuild;
-        None for a batch that is no half, or a half no member is still in."""
+    def regroups_of(self, batch: queue_file.Batch) -> dict:
+        """How `end_batch` names the members still in a source group's batch when it ends
+        with no fault found in them: as one group with no role (`regroups`), or for a
+        survivors group outside a hunt (`_survivors_outside_hunt`) as a survivors group
+        again, with its id (`groups`). With no role that one would take no stack and keep
+        every build during a carry's check off until it lands; the role changes nothing
+        in how the batch built of it is tested or judged. Empty for a batch of no source
+        group, whose members wait in their places, and for one no member is still in."""
         if batch.source is None:
-            return None
+            return {}
         queue = queue_file.read(self.repo, self.env)
         group = [[name, stage, tip] for name, stage, tip in batch.members
                  if (one := queue.member(name, stage)) is not None
                  and one.state == queue_file.IN_BATCH and one.batch == batch.id]
-        return [group] if group else None
+        if not group:
+            return {}
+        if _survivors_outside_hunt(queue, batch.source, batch.role):
+            return {"groups": [{"id": batch.group_id or f"{batch.id}:{SURVIVORS}",
+                                "role": SURVIVORS, "members": group}]}
+        return {"regroups": [group]}
 
     def restart_groups(self, batch: queue_file.Batch) -> list[dict] | None:
         """Keep a half, each-alone or confirmation role across an end with no verdict."""
@@ -5553,12 +5609,16 @@ class _Pass:
         off its base to `head` and the carry's path rule (`carry_rule`) already refuses
         it, so it is built again now and not when its run is green. Only a batch whose
         base is an ancestor of `head` is asked, which leaves out one stacked on a batch
-        that has not landed or that landed carried, and only one built of no red batch's
-        group (no `source`), so a hunt's halves keep their run; one the rule carries, or
-        whose rule git cannot read, goes on. The refusal is recorded as a `carry` with
-        `reading` pending. Whether the batch ended."""
+        that has not landed or that landed carried, and only one built of no group (no
+        `source`) or of a survivors group outside a hunt (`_survivors_outside_hunt`), so
+        a hunt's halves keep their run; one the rule carries, or whose rule git cannot
+        read, goes on. The refusal is recorded as a `carry` with `reading` pending.
+        Whether the batch ended."""
         if (head is None or head == batch.main or self.declared is None or self.short
-                or batch.source or batch.id in self.carry_held):
+                or batch.id in self.carry_held):
+            return False
+        if batch.source and not _survivors_outside_hunt(
+                queue_file.read(self.repo, self.env), batch.source, batch.role):
             return False
         git = QueueGit(self.root)
         try:
@@ -6209,10 +6269,12 @@ class _Pass:
         self.run_event(batch, CARRY, **fields)
 
     def end_moved(self, batch: queue_file.Batch) -> None:
-        """End the batch because the target moved, so the next pass builds it again."""
+        """End the batch because the target moved, so the next pass builds it again: a
+        half, each-alone or confirmation group with its role, any other source group as
+        `regroups_of` names it."""
         groups = self.restart_groups(batch)
         self.end_batch(batch, MOVED_WHY,
-                       regroups=None if groups else self.regroups_of(batch), groups=groups)
+                       **({"groups": groups} if groups else self.regroups_of(batch)))
 
     def carry_of(self, commit) -> dict:
         """The carried `carry` event whose merge is `commit`; empty when none is."""
@@ -6301,7 +6363,7 @@ class _Pass:
         git = QueueGit(self.root)
         if git.branch(target) != expected:
             if onto is None:
-                self.end_batch(batch, MOVED_WHY, regroups=self.regroups_of(batch))
+                self.end_batch(batch, MOVED_WHY, **self.regroups_of(batch))
             return False
         queue = queue_file.read(self.repo, self.env)
         failed = []
@@ -6322,7 +6384,7 @@ class _Pass:
                 failed.append(f"{name} {stage}")
         if failed:
             self.end_batch(batch, "rebuilt without " + ", ".join(failed),
-                           regroups=self.regroups_of(batch))
+                           **self.regroups_of(batch))
             return False
         if waited:
             return False

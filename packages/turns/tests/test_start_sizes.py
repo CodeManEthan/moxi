@@ -217,6 +217,46 @@ def test_an_unwritable_state_path_leaves_the_starts_text_as_it_is():
     assert start_sizes.read("claude") == {}
 
 
+def test_a_write_whose_thread_cannot_start_leaves_nothing_to_wait_for(monkeypatch, caplog):
+    def refuse(self):
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(threading.Thread, "start", refuse)
+        assert start_sizes.record_later("claude", None, {"alpha": (5, 5)}, ["alpha"]) is None
+    assert start_sizes.wait_written(0.0)
+    said = [r for r in caplog.records if r.name == "moxi.turns.start_sizes"]
+    assert len(said) == 1 and "could not record" in said[0].getMessage()
+    # The next write goes as any other.
+    assert start_sizes.record_later("claude", None, {"alpha": (5, 5)}, ["alpha"]) is not None
+    assert _recorded()["alpha"].chars == 5
+
+
+def test_a_wait_while_a_write_is_being_started_waits_for_it(monkeypatch):
+    real, waits, starting = threading.Thread.start, [], threading.Event()
+
+    def start(self):
+        if self.name == "turns-start-sizes":
+            starting.set()
+            time.sleep(0.2)              # the waiter below asks in this gap
+        real(self)
+
+    def wait():
+        starting.wait(5.0)
+        try:
+            waits.append(start_sizes.wait_written(5.0))
+        except RuntimeError as exc:
+            waits.append(exc)
+
+    waiter = threading.Thread(target=wait, name="waiter")
+    waiter.start()
+    monkeypatch.setattr(threading.Thread, "start", start)
+    start_sizes.record_later("claude", None, {"alpha": (5, 5)}, ["alpha"])
+    waiter.join(10.0)
+    assert waits == [True]
+    assert start_sizes.read("claude")["alpha"].chars == 5
+
+
 def test_the_record_holds_no_word_of_any_text():
     start_targets.ANSWERS.update({"alpha": [f"{MARK} plain", KeptText(f"{MARK} kept")],
                                   "beta": MARK * 500})

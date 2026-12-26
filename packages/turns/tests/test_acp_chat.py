@@ -751,6 +751,22 @@ def test_the_reader_opens_a_chat_over_one_socket_line_whole(turns_env, tmp_path,
         assert [item["id"] for item in opened["items"]] == ids
         assert opened["cursor"] == 12
 
+
+def test_a_late_read_never_sets_an_open_chats_item_back(turns_env, tmp_path, page_reader):
+    with hosted(tmp_path) as (host, _):
+        until(lambda: page_reader.value()["sessions"])
+        page_reader.open_chat(host.session_id)
+        [held] = page_reader._held.values()  # noqa: SLF001
+        older = {"id": "tool:a", "kind": "tool", "status": "in_progress", "cursor": 3}
+        newer = {**older, "status": "completed", "cursor": 5}
+        for first, second in ((older, newer), (newer, older)):
+            held.chat.clear()
+            page_reader._on_chat(held, (first,), first["cursor"])  # noqa: SLF001
+            page_reader._on_chat(held, (second,), second["cursor"])  # noqa: SLF001
+            [chat] = page_reader.chats()
+            assert (chat["items"], chat["cursor"]) == ([newer], 5)
+
+
 def answered(reader, host, delivery_id, interaction):
     """The reader's one open chat, once it holds the delivery, the interaction and the
     agent's answer to it, at the host's cursor; else None."""
