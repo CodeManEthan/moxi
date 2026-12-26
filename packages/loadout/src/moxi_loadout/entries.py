@@ -29,7 +29,8 @@ entries as they stand, and only a dropped or disabled item plans a remove. Per e
   file its harness has in use now is that file's, and goes on under the path in use: two
   account folders with links to one `CLAUDE.md` or `settings.json` share its records. An
   entry the person had first in a file of theirs stays theirs when the folder of an account
-  loadout wrote the same entry for comes to link to that file. What loadout wrote for an
+  loadout wrote the same entry for comes to link to that file. Theirs with another value is
+  another entry, and what loadout wrote stays loadout's. What loadout wrote for an
   account no longer in use is taken out of that account's file, unless another account's
   folder reaches the file too: while the item is wanted, its entry and record there stand.
 - **Shared**: two items that write one entry each keep a record, and the entry goes with
@@ -716,6 +717,12 @@ def _plain(value):
     return {k: v for k, v in value.items() if k != "type" and v not in ([], {}, None)}
 
 
+def _equal(kind: str, found, value) -> bool:
+    """Whether what a file holds is what loadout would write there: an MCP server as
+    `_plain` compares it, any other entry as `_holds` does."""
+    return _plain(found) == _plain(value) if kind == "mcp" else _holds(kind, found, value)
+
+
 # -- planning ------------------------------------------------------------------------------
 
 def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None) -> Run:
@@ -818,8 +825,10 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None) -> Run:
 def _in_use(records: list) -> list:
     """`records` with one path for each real file: the one the harness has in use now, else
     the first record's. Where one path's record says loadout wrote an entry and another's
-    says the person had it first (`prior`), one of them holds (`_persons`). Of two records
-    that become one, loadout's stays when it holds, else the one that needed no change."""
+    says the person had the same one first (`prior`), with the same value (`_same_value`),
+    one of them holds (`_persons`); with another value loadout's record stays loadout's. Of
+    two records that become one, loadout's stays when it holds, else the one that needed no
+    change."""
     from moxi.accounts import path_key
 
     paths: dict[tuple, str] = {}
@@ -836,8 +845,8 @@ def _in_use(records: list) -> list:
     out, moved, lost = [], [], []
     for r, file in spelled:
         if not r.get("prior") and any(
-                at != file and all(x.get(k) == r.get(k) for k in where) and _persons(at, file)
-                for x, at in firsts):
+                at != file and all(x.get(k) == r.get(k) for k in where)
+                and _same_value(x, r, at) and _persons(at, file) for x, at in firsts):
             lost.append({**r, "prior": True})
         else:
             (out if r.get("file") == file else moved).append(r)
@@ -849,6 +858,17 @@ def _in_use(records: list) -> list:
         elif out[twin].get("prior") and not r.get("prior"):
             out[twin] = r
     return out
+
+
+def _same_value(first: dict, wrote: dict, at: str) -> bool:
+    """Whether `first`, the record of what the person had in the file `at`, and loadout's
+    record `wrote` of the same place hold the same value, by what each file held
+    (`written`). An MCP server the person spelled otherwise than its CLI does is still the
+    same (`_equal`) where `at` is the file itself. Where `at` is a link, the file may hold
+    either spelling, so there only the very same one counts."""
+    kind, theirs, ours = wrote.get("kind"), first.get("written"), wrote.get("written")
+    return _holds(kind, theirs, ours) or (
+        kind == "mcp" and _equal(kind, theirs, ours) and _in_place(at))
 
 
 def _persons(first: str, wrote: str) -> bool:
@@ -1055,8 +1075,7 @@ def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
                       "rewrites it")
     if found is _MISSING:
         return Action(e, rec, "add")
-    equal = _plain(found) == _plain(value) if e.kind == "mcp" else _holds(e.kind, found, value)
-    if equal:
+    if _equal(e.kind, found, value):
         return Action(e, rec, "ok", prior=_shared_prior(records, e))
     if claimed:
         return Action(e, rec, "update", over=True)

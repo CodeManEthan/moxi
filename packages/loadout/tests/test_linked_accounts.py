@@ -11,7 +11,7 @@ from pathlib import Path
 import loadout_kit as kit
 import pytest
 from moxi_dev.testing import console_script, need_symlinks
-from test_entries import FAKE_CLAUDE, FAKE_CODEX
+from test_entries import FAKE_CLAUDE, FAKE_CODEX, opencode_row
 
 from moxi import config, paths, place
 from moxi_loadout import cli, entries, harness, install, ledger, teardown
@@ -466,6 +466,131 @@ def test_what_loadout_wrote_in_a_file_stays_its_own_when_others_link_to_it(
     kit.manifest(lo, MANAGED + USER)
     run()
     assert held(a)[1:] == (False, False)
+
+
+#: One entry of each kind whose value can change under its key: the harness, its folder's
+#: variable, the file, the manifest that lists it, the file's text and two values.
+CHANGING = {
+    "server": ("claude", "CLAUDE_CONFIG_DIR", ".claude.json",
+               lambda v: '[user]\nmcp = ["docs"]\n[mcp.docs]\ncommand = "uvx"\n'
+                         f'args = ["{v}"]\nharnesses = ["claude"]\n',
+               lambda v: {"mcpServers": {"docs": {
+                   "type": "stdio", "command": "uvx", "args": [v], "env": {}}}},
+               "docs-1", "docs-2"),
+    "hook": ("claude", "CLAUDE_CONFIG_DIR", "settings.json",
+             lambda v: '[user]\nhooks = ["guard"]\n' + HOOK + f"timeout = {v}\n",
+             lambda v: {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+                 {"type": "command", "command": "guard", "timeout": v}]}]}},
+             5, 9),
+    "rule": ("opencode", "OPENCODE_CONFIG_DIR", "opencode.json",
+             lambda v: '[user]\npermissions = ["net"]\n[permissions.net]\n'
+                       f'harnesses = ["opencode"]\n{v} = [{{ shell = ["curl"] }}]\n',
+             lambda v: {"permission": {"bash": {"curl *": v}}},
+             "ask", "deny"),
+}
+
+
+class Changing:
+    """One of `CHANGING` in three accounts: `a` and `b` with links to one file, where
+    loadout wrote the old value, and `c` with a file of its own, where the person wrote the
+    new one before the manifest took it up."""
+
+    def __init__(self, kind: str, lo: Path, tmp_path: Path, monkeypatch):
+        need_symlinks()
+        (self.harness, self.var, self.name, self.listing, self.text,
+         self.old, self.new) = CHANGING[kind]
+        self.lo, self.monkeypatch = lo, monkeypatch
+        self.dirs = {name: tmp_path / name for name in "abc"}
+        if self.harness == "opencode":   # it takes no listed accounts, only its own folder
+            opencode_row()
+            self.dirs["b"] = harness.opencode_xdg_home()
+        else:
+            list_accounts(tmp_path, *self.dirs, of=self.harness)
+        self.shared = tmp_path / "shared.json"
+        self.shared.write_text("{}", encoding="utf-8")
+        for account_dir in self.dirs.values():
+            account_dir.mkdir(parents=True, exist_ok=True)
+        self.link(self.shared, "a", "b")
+
+    def file(self, name: str) -> Path:
+        return self.dirs[name] / self.name
+
+    def link(self, to: Path, *names: str) -> None:
+        for name in names:
+            self.file(name).unlink(missing_ok=True)
+            self.file(name).symlink_to(to)
+
+    def use(self, name: str) -> None:
+        self.monkeypatch.setenv(self.var, str(self.dirs[name]))
+
+    def write_both(self, by_hand: dict) -> None:
+        self.use("a")
+        kit.manifest(self.lo, self.listing(self.old))
+        run()
+        assert self.held("a") == self.text(self.old)
+        self.use("c")
+        self.file("c").write_text(json.dumps(by_hand), encoding="utf-8")
+        kit.manifest(self.lo, self.listing(self.new))
+        run()
+
+    def drop(self) -> install.Outcome:
+        kit.manifest(self.lo, "[user]\n")
+        return install.install()
+
+    def held(self, name: str) -> dict:
+        data = json.loads(self.file(name).read_text(encoding="utf-8"))
+        return {k: v for k, v in data.items() if v}
+
+    def priors(self) -> list[bool]:
+        return [r["prior"] for r in ledger.read()["entries"]
+                if r["harness"] == self.harness and Path(r["file"]).name == self.name]
+
+
+@pytest.mark.parametrize("name", ["a", "c"])
+@pytest.mark.parametrize("kind", CHANGING)
+def test_another_value_of_the_persons_leaves_loadouts_entry_its_own(
+        lo, tmp_path, monkeypatch, kind, name):
+    entry = Changing(kind, lo, tmp_path, monkeypatch)
+    entry.write_both(entry.text(entry.new))
+    entry.link(entry.shared, "c")   # the person's file is gone, and their value with it
+    entry.use(name)
+    run()
+    assert entry.held(name) == entry.text(entry.new) and entry.priors() == [False]
+    assert entry.drop().code == 0
+    assert entry.held(name) == {} and entry.priors() == []
+
+
+@pytest.mark.parametrize("name", ["a", "c"])
+@pytest.mark.parametrize("kind", CHANGING)
+def test_another_value_of_the_persons_stays_when_others_link_to_their_file(
+        lo, tmp_path, monkeypatch, kind, name):
+    entry = Changing(kind, lo, tmp_path, monkeypatch)
+    entry.write_both(entry.text(entry.new))
+    entry.link(entry.file("c"), "a", "b")
+    entry.use(name)
+    install.install()   # may call it `modified`, but leaves it
+    assert entry.held("c") == entry.text(entry.new)
+    entry.drop()
+    assert entry.held("c") == entry.text(entry.new)
+
+
+@pytest.mark.parametrize("name", ["a", "c"])
+@pytest.mark.parametrize("theirs", [True, False], ids=["their-file", "loadouts-file"])
+def test_one_server_the_person_spelled_otherwise_is_whose_file_it_is_in(
+        lo, tmp_path, monkeypatch, theirs, name):
+    entry = Changing("server", lo, tmp_path, monkeypatch)
+    entry.old = entry.new
+    by_hand = {"mcpServers": {"docs": {"command": "uvx", "args": [entry.new]}}}
+    entry.write_both(by_hand)   # no `type` and no `env`, which the CLI adds
+    if theirs:
+        entry.link(entry.file("c"), "a", "b")
+    else:
+        entry.link(entry.shared, "c")
+    entry.use(name)
+    run()
+    assert entry.priors() == [theirs]
+    assert entry.drop().code == 0
+    assert entry.held(name) == (by_hand if theirs else {})
 
 
 @pytest.mark.parametrize("linked", ["", "home", "account", "rules", "file"])
