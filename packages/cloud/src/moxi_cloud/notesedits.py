@@ -513,9 +513,10 @@ class Memory:
     rebase: dict | None = None
     #: The command git stands open in: `head`, HEAD before it; the notes before it, as the
     #: commit `last` and what `differs` from it; `had`, per note home's copies and what
-    #: home had given up before the first change since; `apart`, the notes whose change at
-    #: the last look was in the file alone, in a rebase only those HEAD doesn't have; and
-    #: `brings`, the commit a merge and the one a pick brings.
+    #: home had given up before the first change since; `brought`, per note the texts new
+    #: since; `apart`, the notes whose change at the last look was in the file alone, in a
+    #: rebase only those HEAD doesn't have; and `brings`, the commit a merge and the one a
+    #: pick brings.
     command: dict | None = None
     #: What home gave up for the hand's older text or deletion, per note: the `copy`, the
     #: `texts` it had, in order, what the hand `put` there last, and per text how many
@@ -987,10 +988,10 @@ class _Judge:
         self.stash_from = self._read_stash_from()
         self.popping = self._read_popping()
         self._undo_aborted()
-        found = [text for tips, old in self.tips for text in self._read_commits(tips, old)]
         opening = self.command is not None and was.command is None
         # What was done before the command, in the look that first sees it open, isn't its.
         self.is_commands = not opening
+        found = [text for tips, old in self.tips for text in self._read_commits(tips, old)]
         texts_before = dict(self.home.texts)
         self._send_commits(found)
         by_log = self.home.texts != texts_before
@@ -1046,6 +1047,8 @@ class _Judge:
 
     def _note_seen(self, note: str, text: str) -> None:
         self.seen.setdefault(note, []).append(text)
+        if self.command and self.is_commands:
+            self.command["brought"].setdefault(note, []).append(text)
 
     # -- proof
 
@@ -1267,11 +1270,13 @@ class _Judge:
     def _read_stash_from(self) -> dict[str, dict[str, list[str]]]:
         """What each stash entry was made from. An entry takes the file as it is, so its text
         has in it what the file had when the entry was made, where the file shows that it took
-        it: git puts HEAD's text back then, and `git stash apply` the entry's. An entry may hold
-        a note's staged part alone, or be another work tree's. Of two new ones that hold a note
-        nothing tells which took the file."""
+        it: git puts HEAD's text back then, and `git stash apply` the entry's. A pop that clashes
+        shows it too, as git begins one only over HEAD's text. An entry may hold a note's staged
+        part alone, or be another work tree's. Of two new ones that hold a note nothing tells
+        which took the file."""
         out = {entry: self.was.stash_from[entry] for entry in self.look.stash
                if entry in self.was.stash_from}
+        clashing = self._find_clashing()
         for entry in self.added:
             texts, before, stood = self.clone.stashed(entry)
             if self._times_at(stood) > 1:       # which text it took isn't known then
@@ -1279,7 +1284,7 @@ class _Judge:
             made_from = {}
             for note in sorted(texts.keys() | before.keys() | self.now.keys()):
                 holders = [new for new in self.added if self.clone.stash_holds(new, note)]
-                if holders != [entry] or self.now.get(note) not in (
+                if holders != [entry] or entry != clashing and self.now.get(note) not in (
                         self.head.get(note), self.clone.stash_text(entry, note)):
                     continue
                 if self._is_committed_after(note, stood):
@@ -1421,24 +1426,30 @@ class _Judge:
         return not self.look.in_rebase and "brings" in was and (
             was["brings"] != self.command["brings"])
 
-    def _read_popping(self) -> dict[str, list[str]]:
-        """Where a stash's pop has clashed, the text the entry has of each note it holds, and
-        what that was made from: git merged the others into their files as well. The entry is
-        the newest that has the texts git was merging where the clash stands, one dropped
-        since the last look too. It counts for a note only as one that went away does. Where no
-        entry has them any more, what an earlier look found holds while the clash stands, and
-        what a command brought that was quit in its clash."""
+    def _find_clashing(self) -> str | None:
+        """The stash entry whose pop stands in a clash: the newest that has the texts git was
+        merging where the clash stands, one dropped since the last look too."""
         merging = self.look.merging if self.command is None else {}
-        entries = [*reversed(self.look.stash), *reversed(self.popped)]
-        for entry in entries if merging else ():
+        for entry in (*reversed(self.look.stash), *reversed(self.popped)) if merging else ():
             texts = self.clone.texts(entry)
             if all(texts.get(note) == text for note, text in merging.items()):
-                held = {note: self.clone.stash_text(entry, note) for note in self.now
-                        if self.clone.stash_holds(entry, note)}
-                had = self.stash_from.get(entry) or self.was.stash_from.get(entry, {})
-                return {note: [text, *had.get(note, ())]
-                        for note, text in (held | merging).items()
-                        if text and self._has_stashed(entry, note, self.look.head, self.look.head)}
+                return entry
+        return None
+
+    def _read_popping(self) -> dict[str, list[str]]:
+        """Where a stash's pop has clashed, the text the entry has of each note it holds, and
+        what that was made from: git merged the others into their files as well. The entry
+        counts for a note only as one that went away does. Where no entry has the texts of the
+        clash any more, what an earlier look found holds while the clash stands, and what a
+        command brought that was quit in its clash."""
+        merging = self.look.merging if self.command is None else {}
+        if entry := self._find_clashing():
+            held = {note: self.clone.stash_text(entry, note) for note in self.now
+                    if self.clone.stash_holds(entry, note)}
+            had = self.stash_from.get(entry) or self.was.stash_from.get(entry, {})
+            return {note: [text, *had.get(note, ())]
+                    for note, text in (held | merging).items()
+                    if text and self._has_stashed(entry, note, self.look.head, self.look.head)}
         if self.was.command is not None and self.stash_stood:   # a command quit in its clash
             return {note: [text] for note, text in merging.items() if text}
         return {note: list(texts) for note, texts in self.was.popping.items()
@@ -1779,8 +1790,9 @@ class _Judge:
                "brings": [self.clone.commit(name) for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD")]}
         if was.command is None:
             return {"head": look.stood_on or look.head, "last": was.head,
-                    "differs": dict(was.differs), "had": {}, **now}
-        return {**was.command, "had": dict(was.command["had"]), **now}
+                    "differs": dict(was.differs), "had": {}, "brought": {}, **now}
+        brought = {note: list(texts) for note, texts in was.command["brought"].items()}
+        return {**was.command, "had": dict(was.command["had"]), "brought": brought, **now}
 
     def _is_aborted(self, note: str, state: str | None, was: str | None) -> bool:
         """Whether a command was closed and took back its change of `note`'s file just now."""
@@ -1844,10 +1856,11 @@ class _Judge:
 
     def _undo(self, note: str) -> None:
         had = self.was.command["had"][note]
-        for path in self.home.family(note):
-            text = self.home.texts.pop(path)
+        # Home lacks them again, so each text the command brought is new again.
+        lost = [self.home.texts.pop(path) for path in self.home.family(note)]
+        for text in dict.fromkeys(lost + self.was.command["brought"].get(note, [])):
             if text not in had["texts"].values() and text in self.seen.get(note, ()):
-                self.seen[note].remove(text)    # home lacks it again, so it is new again
+                self.seen[note].remove(text)
         for path, text in had["texts"].items():
             self._place(note, path, text)
         self.given_up.pop(note, None)
