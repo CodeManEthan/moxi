@@ -1,6 +1,7 @@
 """What the phone is sent of an ACP session's requests and chat, through a real gateway: a
 shell in gateway mode, its own redaction, and a host with a stand-in agent whose tool input
-and output hold a made-up secret wherever an agent may repeat it."""
+and output hold a made-up secret wherever an agent may repeat it. A Claude Code session's
+asks, from a stand-in runner, reach the desk alone."""
 
 from __future__ import annotations
 
@@ -12,10 +13,17 @@ from pathlib import Path
 
 import pytest
 
+from claude_runner import FakeRunner, pipe_pair
+from conftest import end_endpoint
 from moxi.paths import Layout
 from moxi_dev.testing import short_dir
+from moxi_turns import claude_leg as leg
+from moxi_turns import protocol
 from moxi_turns.acp.host import launch
 from moxi_turns.acp.profiles import test_profile as make_test_profile
+from moxi_turns.claude_endpoint import ClaudeHarness
+from moxi_turns.endpoint import Endpoint
+from moxi_turns.listeners import Registry
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32",
                                 reason="moxi.ipc's named pipe server comes later")
@@ -210,3 +218,83 @@ def test_the_phone_is_sent_a_questions_title_and_form(hosted):
     sent = request_of(phone, sid)
     assert (sent["kind"], sent["title"]) == ("question", "Which colour?")
     assert json.loads(sent["schema"])["properties"] == {"colour": {"type": "string"}}
+
+
+@pytest.fixture
+def claude_asking(gateway, turns_env, monkeypatch):
+    """The gateway's desk and phone with a Claude Code endpoint and its stand-in runner."""
+    shell, phone, root = gateway
+    monkeypatch.setenv("MOXI_TURNS_RUNTIME_DIR", str(root))
+    r, w = pipe_pair()
+    harness = ClaudeHarness(w, pid=os.getpid())
+    ep = Endpoint(harness, registry=Registry())
+    ep.prepare()
+    harness.serve(str(ep.dir / protocol.MOD_SOCK))
+    runner = FakeRunner(r)
+    harness.first_line()
+    runner.wait_first()
+    runner.session("s-claude")
+    ep.open()
+    yield shell.session(), phone, runner
+    end_endpoint(ep)
+    w.close()
+
+
+def claude_ask(ask_id: str, command: str) -> dict:
+    return {"ask": ask_id, "kind": "permission", "title": command,
+            "detail": {"kind": "Bash", "rawInput": {"command": command}},
+            "agent_id": None, "opened_at": 100.0}
+
+
+def row_of(reader, session_id: str, until) -> dict:
+    """The session's row in `/api/sessions` once `until` holds for it."""
+    deadline = time.monotonic() + WAIT_S
+    while True:
+        status, data = reader.get("/m/turns/api/sessions")
+        rows = [row for row in data["sessions"] if row["session_id"] == session_id] \
+            if status == 200 else []
+        if rows and until(rows[0]):
+            return rows[0]
+        assert time.monotonic() < deadline, (status, data)
+        time.sleep(0.1)
+
+
+def test_a_claude_code_ask_is_on_the_desk_alone_and_in_no_answer_or_stream_of_the_phone(
+        claude_asking):
+    desk, phone, runner = claude_asking
+    runner.report(leg.R_ASKS, asks=[claude_ask("L-1", f"git push {SECRET}")])
+    row = row_of(desk, "s-claude", lambda row: row["asks"] == ["claude:L-1"])
+    assert row["facts"]["interactions"] is None
+    status, data = desk.get("/m/turns/api/asks")
+    assert status == 200
+    [ask] = [one for one in data["asks"] if one["session_id"] == "s-claude"]
+    assert (ask["kind"], ask["title"], ask["options"], ask["schema"]) == (
+        "permission", "Use a tool", [], None)
+    assert ask["detail"]["title"] == f"git push {SECRET}"
+    assert json.loads(ask["detail"]["rawInput"]) == {"command": f"git push {SECRET}"}
+    status, data = desk.get("/m/turns/api/interactions")
+    assert status == 200 and data["interactions"] == []
+
+    # One ask in the other's place: the ids in the row change, and the desk reads its text.
+    runner.report(leg.R_ASKS, asks=[claude_ask("L-2", "git fetch")])
+    row_of(desk, "s-claude", lambda row: row["asks"] == ["claude:L-2"])
+    status, data = desk.get("/m/turns/api/asks")
+    assert [one["detail"]["title"] for one in data["asks"]
+            if one["session_id"] == "s-claude"] == ["git fetch"]
+    runner.report(leg.R_ASKS, asks=[claude_ask("L-3", f"git push {SECRET}")])
+    row_of(desk, "s-claude", lambda row: row["asks"] == ["claude:L-3"])
+
+    status, data = phone.get("/m/turns/api/interactions")
+    assert status == 200 and data["interactions"] == []
+    status, data = phone.get("/m/turns/api/asks")
+    assert status != 200 and SECRET not in json.dumps(data, default=str)
+    pushed = {}
+    for topic in ("sessions", "interactions"):
+        with phone.stream(f"/m/ui/api/push?topics=turns.{topic}", timeout=WAIT_S) as events:
+            _, pushed[topic] = events.until(lambda name, data, topic=topic:
+                                            name == f"turns.{topic}"
+                                            and (topic != "sessions" or "s-claude" in json.dumps(data)))
+    assert SECRET not in json.dumps(pushed)
+    assert [one["asks"] for one in pushed["sessions"]["sessions"]
+            if one["session_id"] == "s-claude"] == [None]
+    assert pushed["interactions"] == []

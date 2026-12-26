@@ -66,8 +66,9 @@ from . import _path
 from ._backend import (
     ApplyIO, ReadError, Rendered, RenderError, Spec, UnitRef, enabled_by_socket,
     listen_address, socket_name, socket_place, socket_state)
-from ._fence import Fence, Ran
+from ._fence import JOURNAL_MAX, Fence, Ran
 from ._home import unit_env, home_tag
+from ._logs import journal_lines
 from ._types import (
     Acted, ArmedTimers, Definition, DiffFile, Difference, PathSource, Program, PutBack,
     SearchPath, UnitChange, UnitState, Wrapped, Written)
@@ -1481,6 +1482,26 @@ class SystemdBackend:
                     elif not (wrapped and _wrap_form(name, value, wrapped)):
                         fields.append((service, name, value))
         return Definition(ref, self.name, tuple(fields))
+
+    def log_lines(self, unit: UnitRef, count: int, fence: Fence):
+        """Whole lines from the end of the unit's journal, with earlier entries read
+        up to the fence's limit to establish line boundaries for each stream."""
+        target = self._journal_unit(unit)
+        if target is None:
+            return (), f"{unit.name}: its service could not be identified"
+        ran = fence.run("journal", target, str(JOURNAL_MAX))
+        if not ran.ok:
+            return (), ran.failure()
+        return journal_lines(ran.stdout, count), None
+
+    @staticmethod
+    def _journal_unit(unit: UnitRef) -> str | None:
+        """A timer's service, when identified, or a daemon's own journal."""
+        if unit.kind == "timer":
+            services = [name for name in unit.ids[1:] if name.endswith(".service")]
+            return services[0] if len(services) == 1 else None
+        services = [i for i in unit.ids if i.endswith(".service")]
+        return services[-1] if services else unit.ids[0]
 
     def schedule(self, ref: str, fence: Fence):
         """`ref`'s schedule as the manager has it loaded, from one `show` of its

@@ -4,6 +4,8 @@
 
 import type { ApiResult } from "/m/ui/client.js";
 
+import type { EarlierHistory, TodayHistory } from "./history-model.ts";
+
 /** A command line the page offers to copy; the page runs none. */
 export interface Command {
   label: string;
@@ -116,6 +118,7 @@ export interface RepoRow {
   specs: SpecRow[];
   specs_problem: string | null;
   records: RecordRow[];
+  history?: TodayHistory | null;
   /** The lines `moxi repo rules` prints under its heading, less the commit-proof line;
    * null when they can't be built. */
   rules: string[] | null;
@@ -258,7 +261,20 @@ function parseRepo(data: unknown): RepoRow | null {
     if (!isList(data[key]) || !(data[key] as unknown[]).every(isRow)) return null;
   }
   if (!isList(data.own_hooks) || !data.own_hooks.every((event) => typeof event === "string")) return null;
+  const history = data.history;
+  if (history != null && (!isRow(history) || !isList(history.counts) || !isList(history.entries))) {
+    return { ...data, history: null } as unknown as RepoRow;
+  }
   return data as unknown as RepoRow;
+}
+
+/** A read of the earlier days, or null when their history isn't available. */
+export function parseHistory(data: unknown): EarlierHistory | null {
+  if (!isRow(data) || !isRow(data.history)) return null;
+  const history = data.history;
+  const days = history.days;
+  if (!isList(days) || !days.every((day) => isRow(day) && typeof day.day === "string" && isList(day.entries))) return null;
+  return history as unknown as EarlierHistory;
 }
 
 /** A list of rows under `key`, `[]` when the answer has none, or null when it isn't one. */

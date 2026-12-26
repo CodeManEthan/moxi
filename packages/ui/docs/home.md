@@ -272,6 +272,7 @@ this.dispatchEvent(new CustomEvent("moxi-home-facts", {
 | `name` | Optional. A name to show for the thing, on one line. |
 | `mark` | Optional. `working` or `idle`; another word is left out. |
 | `words` | Optional. The state's word. |
+| `yours` | Optional. `true` when `words` say the thing waits on the person, such as `waiting on you`; any other value, or `yours` with no `words`, is left out. |
 | `figures` | Optional. At most 6, each in a row figure's shape: a session's context. |
 | `work` | Optional. `{text, href?}`: the one line of what the thing works on, and where it links. |
 | `since` | Optional. An ISO time: when the thing's current state began. |
@@ -284,10 +285,11 @@ What Home does with them:
 
 - **Merged by key.** Home joins every facts component's facts of one kind by key. Two that
   give one field of one key: the lower `order` wins, then the module and name that sort
-  first.
+  first. `yours` goes with `words`: a key takes it only from the component whose `words`
+  it takes.
 - **Handed as data.** Home sets the result as the `facts` property of every row component
   whose `about` is the same kind: an object by key, each value
-  `{name?, mark?, words?, figures?, work?, since?, notes?}`, with no prototype. A component
+  `{name?, mark?, words?, yours?, figures?, work?, since?, notes?}`, with no prototype. A component
   whose `about` lists both kinds gets one object with the keys of both, which never meet. It sets it once the component is
   placed, `{}` while there are no facts, and again each time the facts change; a report
   that changes nothing sets nothing.
@@ -295,7 +297,8 @@ What Home does with them:
   a facts component gave, every figure of every row report that names that harness, in the
   rows' order; and `notes`: every item at `needs` 40 or more that names it.
 
-The row draws a fact in its own rows with ui's own elements, `<moxi-ui-mark>` for `mark`.
+The row draws a fact in its own rows with ui's own elements, `<moxi-ui-mark>` for `mark`,
+and `<moxi-ui-mark state="yours">` beside the words of a fact with `yours`.
 Its own state for a thing wins over a fact's `mark`; a fact's `name` wins over its own
 name. With no fact for a thing it draws what it would without facts.
 

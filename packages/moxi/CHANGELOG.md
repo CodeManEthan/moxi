@@ -2,8 +2,26 @@
 
 ## Unreleased
 
+- `moxi doctor` keeps the rows a module's check gave before its 10 seconds ran out. Before,
+  one slow row at the end lost them all. The row that says the check did not finish still
+  fails, and now says how many rows came and that the rest was not looked at.
 - `moxi.paths.socket_path` and `moxi.ipc.address` take `make=False` to resolve a short
   Unix socket address without creating its directory or changing its permissions.
+- `moxi.owned.Processes.using` looks a folder up in the sorted paths of the processes it
+  read, in place of comparing it with each one, so asking about thousands of folders no
+  longer takes a minute. Its answer is the same.
+- Unit log reads track journal continuations by stream and join rolled files only
+  after checking that the files still belong to the same roll. A systemd timer whose
+  service cannot be identified returns a log problem.
+- `moxi.units.log_lines(module, name, count=)`, new: the newest whole lines of a unit's
+  log, oldest first, at most 400, as `LogLines`; a foreign unit's with `module` None. On
+  systemd it reads the journal through a new read-only fence verb, each line with its
+  time. On launchd and Windows it reads at most the last 256 KiB of the log file, on from
+  its rolled `.1`, and only a regular file. A line the read began inside, a last line
+  with no line end, and a journal entry that goes on from one cut at journald's line
+  limit are left out; colour codes and control characters are taken out. On Windows the
+  file is opened so that the gate may roll it meanwhile, and the gate's roll now waits
+  up to a second for a read of its `.1` to end instead of dropping that output.
 - Systemd timer schedules keep extra triggers and timing options in the native text.
   Task Scheduler omits the next run for disabled tasks and leaves fixed-offset calendars
   out of declaration fields. On Windows, a daemon's last end and exit require a run line

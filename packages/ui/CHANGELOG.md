@@ -7,6 +7,22 @@
 - Home's desk shows its sections from the top down as they fill in, each once those above it
   have reported, or after a second, so a late answer no longer pushes a row away from under
   the pointer; and a press counts though the page moved its link or button before the release.
+- Keep focus while moving pins or reading new strip reports, move focus to a nearby
+  control when its pin disappears, and keep long strip labels within the window. Restore
+  the Escape order for ordinary popovers over a side. A cancelled drag leaves the next
+  click alone, and fractional pin counts are ignored.
+
+- While a module announces a kind of pin, Home's left side opens with a Pinned section at
+  its top: each pin's row drawn by its kind's block (`moxi-pin-state`), `Pin` and a finder
+  that asks each kind what fits the text typed (`moxi-pin-options`), `Remove`, Alt+Up and
+  Alt+Down or a drag to put the pins in another order, 12 rows before `Show all`, a line
+  for a pins file that can't be read, and an item per pin on the closed side's strip with
+  its state and count. The section hears `ui.pins` on the tab's one subscription; the
+  phone reads the pins and changes none. The icon set gains `pin`. No shipped module
+  announces a kind, so every page looks as it did.
+- A Home fact may carry `yours: true` beside its `words`, to say the words are a need of
+  the person's. Home hands it on with the words of the component whose words it hands, and
+  leaves out any other value or a `yours` with no words.
 - `/m/ui/client.js` defines `<moxi-ui-toggle>`, an on/off switch: the element is the
   switch, with its state, its name from `label` and one tab stop; `disabled` and
   `tone="danger"` as the Settings page drew them; a click, or Space or Enter once a press,

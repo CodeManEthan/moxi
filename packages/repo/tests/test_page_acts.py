@@ -136,6 +136,7 @@ def written(repo: Path) -> tuple:
 def test_the_plan_reads_and_the_three_acts_are_plain_acts():
     routes = {r["path"]: r for r in loopback().export(page.PAGE)["routes"]}
     assert {path: (r["kind"], r["gateway"], r["stream"]) for path, r in routes.items()} == {
+        "/api/history": ("read", False, False),
         "/api/repos": ("read", False, False), "/api/plan": ("read", False, False),
         "/api/add": ("act", False, False), "/api/enable": ("act", False, False),
         "/api/refresh": ("act", False, False)}

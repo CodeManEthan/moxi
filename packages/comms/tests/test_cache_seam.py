@@ -103,7 +103,7 @@ def test_no_import_in_comms_names_cache_s_package():
     """Only `load` reaches cache; the contract's lint refuses an import of an
     optional module, and this holds it for every file of the package too."""
     for path in SRC.rglob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text())):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             names = ([a.name for a in node.names] if isinstance(node, ast.Import)
                      else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
             assert not any(n.split(".")[0] == "moxi_cache" for n in names), path

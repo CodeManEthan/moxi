@@ -33,7 +33,8 @@ import os
 import stat
 import sys
 import time
-from collections.abc import Callable, Iterable, Mapping
+from bisect import bisect_left
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -60,20 +61,42 @@ class Processes:
 
     def __init__(self, *, skip: frozenset[int] = frozenset(), reads=None):
         self._table: list[tuple[int, str, tuple[str, ...]]] | None = None
+        self._sorted: list[tuple[str, int, int]] | None = None
         self._skip = skip
         self._reads = reads
 
     def using(self, at: Iterable[Path]) -> list[str]:
         """Each process with a path at or under one of `at`, as `pid <n> (<name>):
-        <path>`."""
-        dirs_at = {_folded(str(one)).rstrip(os.sep) for one in at}
-        found = []
-        for pid, name, used in self._read():
-            for one in used:
-                if any(_under(one, at_dir) for at_dir in dirs_at):
-                    found.append(f"pid {pid} ({name}): {one}")
-                    break
-        return found
+        <path>`, the first such path it was read with. Cheap to ask again for many
+        folders: each is looked up in the sorted paths."""
+        table = self._read()
+        first: dict[int, int] = {}
+        for at_dir in {_folded(str(one)).rstrip(os.sep) for one in at}:
+            for process_i, path_i in self._at_or_under(at_dir):
+                first[process_i] = min(path_i, first.get(process_i, path_i))
+        return [f"pid {table[process_i][0]} ({table[process_i][1]}): "
+                f"{table[process_i][2][path_i]}"
+                for process_i, path_i in sorted(first.items())]
+
+    def _at_or_under(self, at_dir: str) -> Iterator[tuple[int, int]]:
+        """Where in the table each path stands that is `at_dir` or starts with it and a
+        separator: its process's index, and its own among that process's paths."""
+        if self._sorted is None:
+            self._sorted = sorted(
+                (_folded(path), process_i, path_i)
+                for process_i, (_pid, _name, used) in enumerate(self._read())
+                for path_i, path in enumerate(used))
+        paths = self._sorted
+        # Two runs: "/a-b" sorts between "/a" and "/a/b".
+        for i in range(bisect_left(paths, (at_dir,)), len(paths)):
+            if paths[i][0] != at_dir:
+                break
+            yield paths[i][1:]
+        below = at_dir + os.sep
+        for i in range(bisect_left(paths, (below,)), len(paths)):
+            if not paths[i][0].startswith(below):
+                break
+            yield paths[i][1:]
 
     def _read(self) -> list[tuple[int, str, tuple[str, ...]]]:
         if self._table is None:
@@ -83,11 +106,6 @@ class Processes:
 
 def _folded(path: str) -> str:
     return os.path.normcase(path)
-
-
-def _under(path: str, parent_dir: str) -> bool:
-    path = _folded(path)
-    return path == parent_dir or path.startswith(parent_dir + os.sep)
 
 
 def process_table(*, skip: frozenset[int] = frozenset(), reads=None

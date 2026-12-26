@@ -89,6 +89,68 @@ def test_the_points_row_says_what_evidence_there_is_without_a_bundle():
     assert "bundle" not in found.detail
 
 
+def write_requests(conn, path, keys, **fields):
+    """One source's file row, its requests by key, and the claim step for them."""
+    touched = set()
+    with moxi.store.transaction(conn):
+        file_id = store.upsert_file(
+            conn, lane="claude", path=path, touched=touched,
+            **{"harness": "claude", "rank": 0, "kind": "main", "read_at": 1.0, **fields})
+        store.upsert_requests(conn, file_id, [
+            store.RequestRow(key=key, seq=key, ts=100.0, model="m", response_model=None,
+                             provider=None, input=10, cache_read=0, cache_write=0,
+                             cache_write_1h=0, output=5, reasoning=None,
+                             service_tier=None, speed=None, harness_cost=None,
+                             sidechain=0, synthetic=0, turn_id=None, agent_id=None,
+                             unknown=None) for key in keys], touched=touched)
+        store.claim(conn, touched)
+
+
+def attributed_requests():
+    return int(row("points").detail.split("; ")[1].split(" attributed requests")[0])
+
+
+def test_the_points_row_counts_each_request_an_account_holds_the_claim_of_once():
+    conn = store.open_index()
+    try:
+        write_requests(conn, "/none.jsonl", [1, 2, 3], first_ts=1.0)
+        assert attributed_requests() == 0
+        write_requests(conn, "/later-copy.jsonl", [2, 3], first_ts=9.0,
+                       usage_account_id="work")
+        assert attributed_requests() == 0       # accounts there, and no claim of theirs
+        write_requests(conn, "/own.jsonl", [4, 5, 6], first_ts=2.0,
+                       usage_account_id="work")
+        write_requests(conn, "/own-copy.jsonl", [5, 6, 7], first_ts=3.0,
+                       usage_account_id="home")
+        assert attributed_requests() == 4
+        assert conn.execute("SELECT count(*) FROM claimed "
+                            "WHERE usage_account_id IS NOT NULL").fetchone()[0] == 4
+    finally:
+        conn.close()
+
+
+def test_the_points_row_reads_neither_the_claimed_view_nor_the_won_index(monkeypatch):
+    store.open_index().close()
+    opened, statements = doctor.open_index, []
+
+    def traced(env=None):
+        found = opened(env)
+        found.conn.set_trace_callback(statements.append)
+        return found
+
+    monkeypatch.setattr(doctor, "open_index", traced)
+    row("points")
+
+    [counted] = [one for one in statements if "usage_account_id IS NOT NULL" in one]
+    conn = store.open_index()
+    try:
+        steps = [found[3] for found in conn.execute(f"EXPLAIN QUERY PLAN {counted}")]
+    finally:
+        conn.close()
+    assert steps == ["SEARCH f USING COVERING INDEX files_usage_account "
+                     "(usage_account_id>?)", "SEARCH r USING PRIMARY KEY (file_id=?)"]
+
+
 def test_the_rows_write_nothing():
     list(doctor.rows(now=NOW))
     assert not store.index_path().exists()

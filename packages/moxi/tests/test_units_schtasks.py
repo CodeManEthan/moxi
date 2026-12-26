@@ -2395,3 +2395,93 @@ def test_a_tasks_schedule_from_the_triggers_that_are_on(w, xml, every, at, days)
     read = w.backend.schedule("\\Backups\\Daily", w.fence)
     assert (read.every, read.at, read.days, read.text, read.problem) == (
         every, at, days, None, None)
+
+
+#: Whether this run is on one of GitHub's own Windows runners, a machine thrown away after
+#: the run: the one place a test registers tasks without being asked to. Read at import,
+#: since the test fence takes `GITHUB_ACTIONS` out of the environment a test sees.
+ON_GITHUB_WINDOWS = (sys.platform == "win32" and os.environ.get("GITHUB_ACTIONS") == "true"
+                     and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted")
+
+
+@pytest.mark.skipif(not ON_GITHUB_WINDOWS,
+                    reason="registers real tasks: only on GitHub's own Windows runners, "
+                           "never on a person's machine")
+def test_on_githubs_windows_the_reads_of_real_tasks_give_next_run_exit_and_schedule(
+        tmp_path, monkeypatch):
+    """Registers a marked timer, daily at 03:15, and a foreign daemon whose action exits
+    3, each under `\\\\MoxiTest\\\\` with a name of its own, and reads them through the
+    backend: the timer's next run and schedule, no next run once it is disabled, and the
+    daemon's exit once it has ended. Both are deleted whatever happens. A task the
+    runner's account may not register skips with what Task Scheduler answered."""
+    import secrets
+    import time
+
+    from moxi.units._fence import Fence as RealFence
+
+    monkeypatch.setenv("MOXI_TEST_REAL_SUPERVISOR", "1")
+    owner = SchtasksBackend(task_dir="\\MoxiTest\\")
+    other = SchtasksBackend()
+    fence = RealFence("schtasks")
+    module = "t" + secrets.token_hex(4)
+    timer_task = owner.task(module, "probe")
+    daemon_task = f"\\MoxiTest\\{module}-exits"
+    account = owner.user()
+
+    def task_xml(*, source: str, triggers: str, command: str, arguments: str) -> str:
+        return ('<?xml version="1.0" encoding="UTF-16"?>\n'
+                f'<Task version="1.2" xmlns="{NS}"><RegistrationInfo><Source>{source}'
+                f"</Source></RegistrationInfo>{triggers}<Principals><Principal id=\"Author\">"
+                f"<UserId>{account}</UserId><LogonType>S4U</LogonType>"
+                "<RunLevel>LeastPrivilege</RunLevel></Principal></Principals><Settings>"
+                "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"
+                "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"
+                "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"
+                "<Enabled>true</Enabled></Settings><Actions Context=\"Author\"><Exec>"
+                f"<Command>{command}</Command><Arguments>{arguments}</Arguments>"
+                "</Exec></Actions></Task>\n")
+
+    def register(task: str, text: str) -> None:
+        xml = tmp_path / f"{task.rpartition(chr(92))[2]}.xml"
+        xml.write_bytes(text.encode("utf-16"))
+        ran = fence.run("/create", task, str(xml))
+        if not ran.ok:
+            pytest.skip(f"Task Scheduler refused to register {task} here: {ran.failure()}")
+
+    try:
+        register(timer_task, task_xml(
+            source=f"moxi unit: {module}/probe",
+            triggers=("<Triggers><CalendarTrigger><StartBoundary>2026-01-01T03:15:00"
+                      "</StartBoundary><ScheduleByDay><DaysInterval>1</DaysInterval>"
+                      "</ScheduleByDay></CalendarTrigger></Triggers>"),
+            command="cmd.exe", arguments="/c exit 0"))
+        register(daemon_task, task_xml(source="a foreign task", triggers="",
+                                       command="cmd.exe", arguments="/c exit 3"))
+        timer = UnitRef(module, "probe", "timer", (timer_task,))
+        now = time.time()
+        [state] = owner.status([timer], fence)
+        assert state.state == "active" and state.next_run is not None, state
+        assert now < state.next_run <= now + 25 * 3600, state
+        # Task Scheduler fires in the machine's own zone.
+        assert datetime.fromtimestamp(state.next_run).strftime("%H:%M") == "03:15"
+        read = owner.schedule(timer_task, fence)
+        assert (read.problem, read.every, read.at, read.days) == (None, None, ("03:15",), ())
+
+        assert owner.act("disable", timer, fence).ok
+        [state] = owner.status([timer], fence)
+        assert (state.state, state.next_run) == ("inactive", None), state
+
+        daemon = other.foreign(daemon_task, None, kind="daemon")
+        assert fence.run("/run", daemon_task).ok
+        deadline = time.monotonic() + 60
+        while True:
+            [state] = other.status([daemon], fence)
+            if state.state != "active" and state.exit is not None:
+                break
+            assert time.monotonic() < deadline, f"the task did not end: {state}"
+            time.sleep(0.5)
+        assert (state.state, state.exit) == ("failed", 3), state
+    finally:
+        for task in (timer_task, daemon_task):
+            fence.run("/end", task)
+            fence.run("/delete", task)

@@ -631,6 +631,8 @@ from a log, never from a sentence:
 | `proj/x:B3` (`B3` alone in the item's own round) | the stage is finished | it left the plan, or its round ended without it |
 | `installed:proj/x:B3` | finished, and each install step its landing left is done, or this environment's source record carries the landing | as above |
 | `round:proj/x` | the round closed | the round was dropped |
+| `proj/x:N2` | the switch's turn-on step is done | it was ruled off, is not a switch, or its stage left the plan |
+| `proj/x:Q5`, `proj:P12` | the question is ruled, wherever it moved | it was withdrawn |
 | `2027-01-15`, `2027-01-15T09:00`, `3d`, `12h` | that time has passed (local time, kept in UTC) | never |
 
 Several `--until` mean all of them. A stage whose build was dropped while it stays in the
@@ -639,13 +641,14 @@ test passes") goes in the item's words, with a date in `--until`: the day its ow
 asked whether it has come; `later wait PROJECT D4 --until 3d` says not yet. Where the
 project's landings leave no install step in this environment, `add` says that
 `installed:` means no more than finished. `add` refuses words that only name a stage, a
-wait code can't read, a stage or round that isn't there, a wait that has come or can
+wait code can't read, a stage, round, switch or question that isn't there, a wait that has come or can
 never come, and the same words open already from the same round.
 
 **Who hears of it.** One name at a time, the first of: the owner named with `--owner`;
 its round's lead, while the round is open; the project's lead; comms' queue owner. Leads
 are read when the message goes, so a changed lead is followed. `add` prints who would
-hear now. An item comes due when what it waits for has come, when one wait can never come,
+hear and says where the message goes if the round has closed by then. An item comes due
+when what it waits for has come, when one wait can never come,
 or after a day in which a wait couldn't be read.
 
 **What brings it back: the look.** It runs at the end of every rounds command that wrote
@@ -673,12 +676,14 @@ so a command's output and its `--json` stay as they are.
 **How it ends.** `later done` with what shows it: a pointer, a commit, or the stage the
 work became, which must be in a plan. `later remove` with the reason; an item the user
 asked for (`add --record PTR`) goes only with a pointer to where they said it can.
-`later wait` is no end: the item waits anew, and its messages count from there.
+`later wait` is no end: the item waits anew, and its messages count from there. When a
+round closes, its close line names the items that stay open.
 
 **Where it is seen.** `moxi rounds later list` shows the due items first, then the
 waiting ones with what they wait for and their age, of one project, one round or every
-project (`--json` as data). `moxi rounds next ROUND` ends with a line for each due item of
-the round, and of its project where the item has no round or nobody to tell.
+project (`--json` as data). `moxi rounds show ROUND` shows the round's due and waiting
+items. `moxi rounds next ROUND` counts the round's waiting items and ends with a line for
+each due item of the round, and of its project where the item has no round or nobody to tell.
 
 **What is not caught.** Only what is written down is an item. A "later" said in a chat or
 written in a sentence of a report is not caught: write the item before you say it, and

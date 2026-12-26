@@ -17,8 +17,11 @@ result with a `refusal` code, never an exception.
 * **When a message steers.** A `send` that carries the operator's `words` goes into each
   recipient agent's running turn, between two of its tool calls, as `--interrupt` mail
   does, while `[connector] steer_words` is on (read at each send) and the call's `steer`
-  is not false (`_steers`). Every other message, `send_and_wait`'s included, waits until
-  the turn ends.
+  is not false (`_steers`), where the recipient's setup and its session let it in. Every
+  other message, `send_and_wait`'s included, waits until the turn ends. A `send` that
+  asks to steer says so for each recipient that can't be steered, in a NOTE and as
+  `steers` false (`sending.STEER_NOTES`); one that may is `steers` true, which is no
+  receipt.
 * **What is read.** Only mail sent to the identity: the pushes of its own binding, and,
   for `send_and_wait`, the record's reply to the message it sent, addressed to the
   identity. Mail to the operator is never returned.
@@ -190,6 +193,15 @@ def _inputs() -> dict[str, dict]:
     }
 
 
+def _recipient(r) -> dict:
+    """One recipient of a send as the tools answer it: `steers` only where it isn't
+    None, which is only on a `send` that asked to steer."""
+    value = {"name": r.qualified, "delivery": r.delivery, "reason": r.reason}
+    if r.steers is not None:
+        value["steers"] = r.steers
+    return value
+
+
 #: The key of a structured value that holds the line of a chat mail can't wake.
 WAKE = "wake"
 
@@ -207,9 +219,11 @@ _MESSAGE = _object({"id": _STR, "from": _AUTHOR, "at": _NULL_STR,
                     "may_repeat": {"type": "boolean"}})
 _FRONT_MESSAGE = _object({**_MESSAGE["properties"], "why": _STR,
                           "reply_to_age_s": {"type": ["number", "null"]}})
+#: `steers` is there only on a `send` that asked to steer, where the send could say
+#: (`sending.Recipient.steers`); `send_and_wait` never has it.
 _RECIPIENTS = {"type": "array", "items": _object({
     "name": _STR, "delivery": {"type": "string", "enum": list(sending.DELIVERIES)},
-    "reason": _NULL_STR})}
+    "reason": _NULL_STR, "steers": {"type": "boolean"}}, optional=("steers",))}
 
 #: Each tool's output schema: the structured value of a result that isn't an error.
 OUTPUTS: dict[str, dict] = {
@@ -616,8 +630,7 @@ class Tools:
     @staticmethod
     def _sent_fields(result) -> dict:
         return {"outcome": result.outcome, "message_id": result.message_id,
-                "recipients": [{"name": r.qualified, "delivery": r.delivery,
-                                "reason": r.reason} for r in result.recipients],
+                "recipients": [_recipient(r) for r in result.recipients],
                 "notes": list(result.notes)}
 
     # ---------------------------------------------------------------- check_messages

@@ -71,8 +71,8 @@ def desk_panel(full, turns_env, monkeypatch):
 
 
 def asker(cwd: str) -> FakeHarness:
-    """A stand-in harness that offers interactions, as the ACP host does."""
-    fake = harness(cwd)
+    """A stand-in harness that keeps and answers interactions, as the ACP host does."""
+    fake = harness(cwd, answer_interaction=lambda interaction, answer, by: False)
     fake.can = frozenset({*fake.can, "interactions"})
     return fake
 

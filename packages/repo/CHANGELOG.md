@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The Git hooks page shows today's refusals and breaks per repo. Open a repo for
+  details and the earlier days, up to 30 days in the page's time zone. When a
+  history file filled up, the page shows the counts as lower bounds.
 - Git hook history omits optional text that cannot be written as UTF-8. If a piece's
   record fails, the runner still tries to keep the other pieces' records.
 - A git hook piece that refuses or breaks leaves one record in the repo's git folder,

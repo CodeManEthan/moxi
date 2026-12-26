@@ -130,18 +130,24 @@ CODER = {"qualified": "coder@proj-a", "name": "coder", "scope": "proj-a",
          "tier": "chosen", "adapter": "opencode"}
 
 
-def test_seats_says_an_opencode_name_takes_interrupt_mail_at_idle():
-    """OpenCode's adapter posts only when the session reads idle, so `--seats` says the
-    interrupt flag waits for idle there; the default view, which the snapshot renders,
-    says nothing of it."""
-    info = answer(bindings=(REVIEWER, CODER), waiting={}, unanswered=[])
+def test_seats_says_a_name_whose_session_takes_no_steer_takes_interrupt_mail_at_idle():
+    """A binding whose adapter told the daemon its session takes no message mid-turn
+    (OpenCode's posts only when the session reads idle) reads `interrupt delivers at
+    idle` on `--seats`; the default view, which the snapshot renders, says nothing of
+    it. An OpenCode binding from an adapter that told nothing reads as it always did."""
+    told = {**CODER, "takes_steer": False}
+    info = answer(bindings=(REVIEWER, told), waiting={}, unanswered=[])
     assert roster_view.render_agents(info, seats=True, now=NOW) == (
         "reviewer@proj-b          chosen     adapter codex\n"
         "coder@proj-a             chosen     adapter opencode, interrupt delivers at idle")
     assert roster_view.render_agents(info, now=NOW) == (
         "reviewer@proj-b          chosen     adapter codex\n"
         "coder@proj-a             chosen     adapter opencode")
-    assert roster_view.OPENCODE == opencode_hosted.ADAPTER_KIND
+    older = answer(bindings=(REVIEWER, CODER), waiting={}, unanswered=[])
+    assert roster_view.render_agents(older, seats=True, now=NOW) == (
+        "reviewer@proj-b          chosen     adapter codex\n"
+        "coder@proj-a             chosen     adapter opencode")
+    assert opencode_hosted.ADAPTER_KIND == CODER["adapter"]
 
 
 def test_seats_reads_waiting_and_not_pending():
