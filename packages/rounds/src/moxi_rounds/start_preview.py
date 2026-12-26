@@ -24,11 +24,12 @@ turns shows rounds as unknown.
 tool: the one in the tool's skills folder of `moxi.place.harnesses`, in the request's
 environment, and for OpenCode also the one under `.claude/skills` in the home, unless
 one of OpenCode's switches turns that folder off. A launch whose `skills` setting lists
-skills and not this one has no part; a placed file that can't be read, or has no name
-or description, raises.
+skills and not this one has no part. A placed file raises if it can't be read or its
+YAML front matter doesn't give a name and description as text.
 
-An empty request environment means this process's. Nothing here writes, starts a
-program, logs or uses the network.
+An empty request environment means this process's. Database files and pending WALs
+stay intact. SQLite can create its WAL and SHM sidecars. The preview starts no program,
+logs nothing and uses no network.
 """
 
 import os
@@ -145,43 +146,32 @@ def _placed(harness: str, env):
 
 
 def skill_line(text: str) -> str:
-    """`- <name>: <description>` from the front matter of a `SKILL.md`'s `text`. Raises
-    `ValueError` where it has no front matter, or no name or description."""
+    """`- <name>: <description>` from the decoded YAML front matter of a `SKILL.md`.
+    Raises `ValueError` if the block is invalid or lacks either field as text."""
     fields = _front_matter(text)
     name, description = fields.get("name"), fields.get("description")
-    if not name or not description:
-        raise ValueError("the skill's front matter has no name or no description")
+    if not all(isinstance(value, str) and value.strip() for value in (name, description)):
+        raise ValueError("the skill's front matter needs a name and description as text")
     return f"- {name}: {description}"
 
 
-def _front_matter(text: str) -> dict[str, str]:
-    """The keys of a front matter block, each with its value on one line: a quoted value
-    unquoted, a folded or literal block and the lines that go on a plain value joined
-    with spaces. Empty where the text has no closed block."""
-    lines = text.splitlines()
+def _front_matter(text: str) -> dict:
+    """Decode the YAML mapping in a closed front matter block."""
+    import yaml
+
+    lines = text.splitlines(keepends=True)
     if not lines or lines[0].strip() != "---":
         return {}
-    fields: dict[str, list[str]] = {}
-    last = None
-    for line in lines[1:]:
-        if line.strip() == "---":
-            return {key: " ".join(part for part in parts if part)
-                    for key, parts in fields.items()}
-        if line[:1] in (" ", "\t") and last is not None:
-            fields[last].append(line.strip())
-            continue
-        key, sep, value = line.partition(":")
-        if not sep:
-            last = None
-            continue
-        last = key.strip()
-        value = value.strip()
-        if value[:1] in (">", "|") and value[1:] in ("", "-", "+"):
-            value = ""
-        elif len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-            value = value[1:-1]
-        fields[last] = [value]
-    return {}
+    for end, line in enumerate(lines[1:], start=1):
+        if line.rstrip() == "---":
+            break
+    else:
+        return {}
+    try:
+        fields = yaml.safe_load("".join(lines[1:end]))
+    except yaml.YAMLError as exc:
+        raise ValueError("the skill's front matter is invalid YAML") from exc
+    return fields if isinstance(fields, dict) else {}
 
 
 __all__ = ["SKILL", "TURNS_INTERFACE", "preview", "skill_line"]

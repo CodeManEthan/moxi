@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The start preview opens the rounds index read-only and counts the placed skill's
+  decoded YAML name and description. Its read deadline includes the time spent looking
+  up the time limit, and a recorded test fence refusal takes precedence over other errors.
 - rounds answers turns' start count (the group `moxi.turns.start_previews`, turns'
   interface 16): `moxi_rounds.start_preview` gives a launch's start lines, read as a
   start reads them less git, the seat's handoff and `start_skipped`, with each round's

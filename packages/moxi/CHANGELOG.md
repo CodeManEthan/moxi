@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The documentation for `moxi.store.connect_read_only` explains when SQLite can
+  create WAL and SHM sidecars.
 - `moxi.harnessfile.backup` names a backup from one reading of the clock, so a backup made
   as a second turns sorts after the ones before it and is not the one pruned.
 - `moxi uninstall` keeps every module the uninstalled one pulled in, and names each that

@@ -75,9 +75,10 @@ three. It calls no `next_line`, which runs git: each round shown has its short l
 the index (`_short`). It asks no `seat_handoff`, which can bring an older launch log up
 to date: it counts from the last day, by the half of `_seat` past the handoff
 (`_seat_of`). It asks no `start_skipped`, which is about a launch that exists. A read
-still running at the bound raises `Late`, and a read that fails where a start logs and
-goes on raises its error; nothing is logged. What a start says in words of a queue it
-can't read stays in the lines. `listed(env)` says whether `rounds` is on turns'
+that misses the bound raises `Late`, and a read that fails where a start logs and goes
+on raises its error. The preview opens the index read-only, and nothing is logged.
+What a start says in words of a queue it can't read stays in the lines.
+`listed(env)` says whether `rounds` is on turns'
 `start.order` in its config of `env`.
 """
 
@@ -177,7 +178,7 @@ def lines(env: Mapping[str, str], *, cwd: str | None = None, settings=None,
 
 
 class Late(RuntimeError):
-    """A preview's read was still running at the bound."""
+    """A preview's reads missed the bound."""
 
 
 def preview(key: str, *, bound_s: float | None = None,
@@ -187,13 +188,19 @@ def preview(key: str, *, bound_s: float | None = None,
     are the start's, by the same functions and within the same bound, less three: no
     `next_line` (so no git), each round shown gets its short line from the index
     (`_short`); no seat handoff, the time is the last day's (`_seat_of`); and no
-    `start_skipped`. A read still running at the bound raises `Late`, and a read that
-    fails where a start logs and goes on raises its error; nothing is logged."""
+    `start_skipped`. The index is opened read-only. A read that misses the bound
+    raises `Late`, and a read that fails where a start logs and goes on raises its
+    error. A recorded test fence refusal takes precedence. Nothing is logged."""
+    started = time.monotonic() if started is None else started
     reading = _Reading({}, None, None, key=key)
-    if not _wait(reading, bound_s=bound_s, started=started):
-        reading.close()
+    try:
+        completed = _wait(reading, bound_s=bound_s, started=started)
+    finally:
+        got = reading.close()
+    if isinstance(got.raised, UnfencedTest):
+        raise got.raised
+    if not completed:
         raise Late("the start lines were not read within the bound")
-    got = reading.close()
     if got.raised is not None:
         raise got.raised
     return _compose(got), _queue_only(got)
@@ -206,8 +213,9 @@ def _wait(reading: "_Reading", *, bound_s: float | None, started: float | None) 
     worker = threading.Thread(target=reading.run, name=THREAD, daemon=True)
     worker.start()
     bound = _bound_s() if bound_s is None else bound_s
-    return reading.done.wait(max(0.0, started + bound - ANSWER_MARGIN_S
-                                 - time.monotonic()))
+    deadline = started + bound - ANSWER_MARGIN_S
+    completed = reading.done.wait(max(0.0, deadline - time.monotonic()))
+    return completed and (not reading.is_preview or time.monotonic() <= deadline)
 
 
 #: Said of a read the ask did not wait for.
@@ -276,6 +284,12 @@ class _Reading:
             if self._running == 0:
                 self.done.set()
 
+    def _keep_error(self, exc: Exception) -> None:
+        """Keep a read error, giving precedence to the first test fence refusal."""
+        with self._lock:
+            if not self._closed and not isinstance(self._read.raised, UnfencedTest):
+                self._read.raised = exc
+
     def _guarded(self, reads) -> None:
         """Run `reads`; the test fence's refusal is kept for the ask to raise again."""
         try:
@@ -285,11 +299,11 @@ class _Reading:
                 raise
             except Exception as exc:  # noqa: BLE001 -- a session's start goes on with what was read
                 if self.is_preview:
-                    self._keep(raised=exc)
+                    self._keep_error(exc)
                 else:
                     logger.exception("the start lines' reads failed")
         except UnfencedTest as exc:
-            self._keep(raised=exc)
+            self._keep_error(exc)
 
     def run(self) -> None:
         try:
@@ -310,8 +324,9 @@ class _Reading:
         settings = own.load() if self.given is None else self.given
         if not self._keep(settings=settings):
             return
-        open_rounds, closed, still_open = (_rounds_of(key, settings) if self.is_preview
-                                           else _led(key, settings))
+        led = (_rounds_of(key, settings, read_only=True) if self.is_preview
+               else _led(key, settings))
+        open_rounds, closed, still_open = led
         if self._keep(led=(open_rounds, closed, still_open),
                       order=_ordered(open_rounds, [])):
             self._touch()
@@ -522,12 +537,14 @@ def _led(key: str, settings) -> tuple[list[Led], list[Led], frozenset[str]]:
         return [], [], frozenset()
 
 
-def _rounds_of(key: str, settings) -> tuple[list[Led], list[Led], frozenset[str]]:
+def _rounds_of(key: str, settings, *,
+               read_only: bool = False) -> tuple[list[Led], list[Led], frozenset[str]]:
     """The key's open rounds, its rounds that ended, and the names of every round the
     index reads as open, whoever leads it: read from the index alone, with no git read
     and nothing written, at a glance but for the key's open rounds. A round whose log
     can't be read names no lead of its own, so it is the key's when the key leads its
-    project. Raises where the rounds can't be listed."""
+    project. With `read_only` the index is opened read-only. Raises where the rounds
+    can't be listed."""
     open_rounds: list[Led] = []
     closed: list[Led] = []
     still_open: set[str] = set()
@@ -541,7 +558,8 @@ def _rounds_of(key: str, settings) -> tuple[list[Led], list[Led], frozenset[str]
         def whole(summary, home=home) -> bool:
             return summary.status in (states.OPEN, None) and is_keys(summary, home)
 
-        for summary in index.glance(home.project, home.rounds_dir, whole=whole):
+        for summary in index.glance(home.project, home.rounds_dir, whole=whole,
+                                    read_only=read_only):
             if summary.unreadable is None and summary.status in (states.OPEN, None):
                 still_open.add(summary.name)
             if not is_keys(summary, home):

@@ -6,9 +6,12 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
+from collections import Counter
+from contextlib import ExitStack, closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,9 +21,10 @@ from test_queue_read import job as queue_job
 from test_queue_read import stand_in
 from test_start_lines import Seats
 
-from moxi import modules, paths
+from moxi import modules, paths, store
 from moxi_rounds import index, listener, log, opening, queue_read, start_lines, start_preview
 from moxi_rounds import paths as own_paths
+from moxi_rounds.errors import UnfencedTest
 
 turns = pytest.importorskip("moxi_turns")
 
@@ -386,12 +390,14 @@ def test_next_line_seat_handoff_start_skipped_and_ready_are_never_called_and_no_
     assert called == []
 
 
-def snapshot(*roots: Path) -> dict[str, bytes]:
+def snapshot(*roots: Path, ignore: frozenset[Path] = frozenset()) -> dict[str, bytes]:
     found = {}
     for root in roots:
         for top, _dirs, files in os.walk(root):
             for name in files:
                 path = Path(top, name)
+                if path in ignore:
+                    continue
                 found[str(path)] = path.read_bytes() if not path.is_symlink() else b"->"
             found[top] = b"<dir>"
     return found
@@ -406,18 +412,78 @@ def test_a_preview_changes_no_file_and_logs_nothing(rounds_of, monkeypatch, tmp_
     stand_in(monkeypatch, Seats([queue_job("job-9", "failed", name="proj-a/one",
                                            ended_at=log.stamp())],
                                 notices=[{"id": 1, "job_id": "job-7"}]))
+    index_db = own_paths.index_file()
     if not indexed:
-        own_paths.index_file().unlink()
+        index_db.unlink()
+    sidecars = frozenset(index_db.with_name(index_db.name + suffix) for suffix in ("-wal", "-shm"))
     roots = (tmp_path, fence.short)
-    before = snapshot(*roots)
+    before = snapshot(*roots, ignore=sidecars)
     caplog.set_level(logging.DEBUG)
 
     found = start_preview.preview(request())
 
     assert [p.kind for p in found] == ["text", "skill"]
-    assert snapshot(*roots) == before
-    assert own_paths.index_file().exists() is indexed
+    assert snapshot(*roots, ignore=sidecars) == before
+    assert index_db.exists() is indexed
     assert caplog.records == []
+
+
+@pytest.mark.parametrize("mode", ["idle", "pending", "delete"])
+def test_the_preview_reads_real_stores_quietly(rounds_of, monkeypatch, caplog, mode):
+    launcher_store = pytest.importorskip("moxi_launcher.store")
+    queue_store = pytest.importorskip("moxi_launcher.queue_store")
+    rounds_of("one")
+    monkeypatch.setattr(start_lines, "_is_tender", lambda key: True)
+    index_db, launcher_db = own_paths.index_file(), launcher_store.path()
+    with ExitStack() as writers:
+        if mode == "delete":
+            with closing(sqlite3.connect(index_db)) as conn:
+                assert conn.execute("PRAGMA journal_mode = DELETE").fetchone() == ("delete",)
+        if mode == "pending":
+            index_conn = writers.enter_context(closing(store.connect(index_db, create=False)))
+            index_conn.execute("PRAGMA wal_autocheckpoint = 0")
+            index_conn.execute("CREATE TABLE pending (value TEXT)")
+        with ExitStack() as setup:
+            keep = writers if mode == "pending" else setup
+            launcher_conn = keep.enter_context(closing(launcher_store.connect()))
+            launcher_conn.execute("PRAGMA wal_autocheckpoint = 0")
+            job = queue_store.add(launcher_conn, job_id="job-1", by=LEAD, work="build",
+                                  harness="claude", chain="chain-1", notify=None, cwd="/work",
+                                  brief="Build it.", settings={})
+            queue_store.add_event(launcher_conn, job, "notice",
+                                  {"text": "Read this.", "needs": "tender", "to": [LEAD]})
+
+        databases = (index_db, launcher_db)
+        stores = {db.parent for db in databases}
+        files_before = {path for parent in stores for path in parent.iterdir()}
+        sidecars = {db.with_name(db.name + suffix)
+                    for db in databases for suffix in ("-wal", "-shm")}
+        pending = {db.with_name(db.name + "-wal") for db in databases
+                   if mode == "pending"}
+        before = {path: path.read_bytes() for path in {*databases, *pending}}
+        if mode == "pending":
+            assert all(before[path] for path in pending)
+
+        # Record which real opener is used, even if SQLite removes a sidecar on close.
+        opened = Counter()
+        connect_read_only = store.connect_read_only
+
+        def read_only(path, **kwargs):
+            opened[Path(path)] += 1
+            return connect_read_only(path, **kwargs)
+
+        monkeypatch.setattr(store, "connect_read_only", read_only)
+        caplog.set_level(logging.DEBUG)
+        caplog.clear()
+        found = start_preview.preview(request())
+
+        assert "first: job-1" in text_of(found)
+        assert "rounds: you lead 1 open round." in text_of(found)
+        assert caplog.records == []
+        assert opened == {index_db: 1, launcher_db: 2}
+        files_after = {path for parent in stores for path in parent.iterdir()}
+        assert files_before - sidecars == files_after - sidecars
+        assert {path: path.read_bytes() for path in before} == before
 
 
 # -- what can't be read is unknown --------------------------------------------------------------
@@ -495,6 +561,69 @@ def test_an_index_read_that_fails_raises_and_turns_counts_rounds_unknown(
     assert record.getMessage() == "the rounds could not be listed: the index is locked"
 
 
+@pytest.mark.parametrize("queue_late", [True, False])
+def test_the_index_fence_refusal_survives_a_late_or_failed_queue(
+        monkeypatch, listed, no_tender, held, queue_late):
+    refused = UnfencedTest("the index was not fenced")
+    indexed = threading.Event()
+    held_queue = held(queue_read.Read(queue_read.READ))
+
+    class Reading(start_lines._Reading):
+        def _index_reads(self, key):
+            raise refused
+
+        def _index(self, key):
+            super()._index(key)
+            indexed.set()
+
+    def failed_queue(_since):
+        raise OSError("could not read the queue")
+
+    def queue(since):
+        assert indexed.wait(5)
+        read = held_queue if queue_late else failed_queue
+        return read(since)
+
+    monkeypatch.setattr(start_lines, "_Reading", Reading)
+    monkeypatch.setattr(start_lines, "_bound_s", lambda: HELD_BOUND_S)
+    monkeypatch.setattr(queue_read, "read", queue)
+
+    with pytest.raises(UnfencedTest) as caught:
+        start_preview.preview(request())
+
+    assert caught.value is refused
+
+
+def test_a_slow_bound_read_cannot_accept_work_completed_after_the_deadline(
+        monkeypatch, listed, no_tender):
+    now = 100.0
+    finished = threading.Event()
+
+    class Reading(start_lines._Reading):
+        def run(self):
+            super().run()
+            finished.set()
+
+    def queue(_since):
+        nonlocal now
+        now += HELD_BOUND_S * 2
+        return queue_read.Read(queue_read.READ)
+
+    def bound():
+        assert finished.wait(5)
+        return HELD_BOUND_S
+
+    clock = SimpleNamespace(monotonic=lambda: now)
+    monkeypatch.setattr(start_lines, "time", clock)
+    monkeypatch.setattr(start_preview, "time", clock)
+    monkeypatch.setattr(start_lines, "_Reading", Reading)
+    monkeypatch.setattr(start_lines, "_bound_s", bound)
+    monkeypatch.setattr(queue_read, "read", queue)
+
+    with pytest.raises(start_lines.Late):
+        start_preview.preview(request())
+
+
 # -- the skill ----------------------------------------------------------------------------------
 
 
@@ -517,13 +646,22 @@ def test_a_skill_not_placed_gives_no_part(monkeypatch):
     assert start_preview.preview(request(env={}, harness="grok")) is None
 
 
-def test_the_placed_files_words_count_not_the_packages(monkeypatch):
-    place_skill(skills_dir_of("claude"), "---\nname: moxi-rounds\ndescription: >-\n"
-                "  Words of the\n  person's own.\n---\n\n# Rounds\n")
+@pytest.mark.parametrize(("fields", "line"), [
+    ("name: moxi-rounds\ndescription: >-\n  Words of the\n  person's own.\n",
+     "- moxi-rounds: Words of the person's own."),
+    ("name: custom # the name\ndescription: Plain description # metadata comment\n",
+     "- custom: Plain description"),
+    ('name: "custom"\ndescription: "A \\"quoted\\" line."\n',
+     '- custom: A "quoted" line.'),
+    ("name: custom\ndescription: |-\n  First line.\n  Second line.\n",
+     "- custom: First line.\nSecond line."),
+])
+def test_the_placed_files_words_count_not_the_packages(fields, line):
+    place_skill(skills_dir_of("claude"), f"---\n{fields}---\n\n# Rounds\n")
 
     [part] = start_preview.preview(request(env={}))
 
-    assert part.text == "- moxi-rounds: Words of the person's own."
+    assert part.text == line
 
 
 def test_a_skills_dir_of_the_persons_own_setting_is_read(monkeypatch, tmp_path, fenced):
@@ -576,6 +714,21 @@ def test_the_launchs_kept_skills_decide(monkeypatch, kept, given):
     "---\nname: moxi-rounds\ndescription: a line\n"])
 def test_a_placed_file_with_no_name_or_description_raises(monkeypatch, text):
     place_skill(skills_dir_of("claude"), text)
+
+    with pytest.raises(ValueError):
+        start_preview.preview(request(env={}))
+
+
+@pytest.mark.parametrize("fields", [
+    "name: rounds\ndescription: [a, list]\n",
+    "name: rounds\ndescription: null\n",
+    'name: rounds\ndescription: "unclosed\n',
+    'name: rounds\ndescription: "  "\n',
+    "name: 42\ndescription: a line\n",
+    "[rounds, a line]\n",
+])
+def test_invalid_or_non_text_skill_metadata_raises(fields):
+    place_skill(skills_dir_of("claude"), f"---\n{fields}---\n")
 
     with pytest.raises(ValueError):
         start_preview.preview(request(env={}))
