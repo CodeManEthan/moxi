@@ -198,9 +198,27 @@ A row's `takes_policy_directors = false` opts that agent out of `[policy] direct
 keeps its own `directors`. A roster launch takes `[policy] directors` from the box's own
 config even when `--config PATH` names another file.
 
+A row's `steered_by` says whose `--interrupt` mail goes into that agent's running turn:
+`"anyone"`, `"director"` or `"nobody"`, as `--steered-by` does on a launch; a row
+without it lets every sender steer. Any other value (another word or case, an empty
+text, a list, `true`) is refused by `moxi config set` and `check`, and by a launch from a
+file edited by hand, before anything starts. The row's `directors` lead it; a row with
+`steered_by` and none of its own is led by the agent whose session ran the roster
+launch. OpenCode takes no message mid-turn, so there the row's setting is kept, stamped
+and printed, and every message waits for the turn's end. An older comms refuses a row
+that carries `steered_by`, as it refuses any key it doesn't know.
+
+```toml
+[codex.agents."planner@proj-a"]
+cwd        = "/home/you/proj-a"
+directors  = ["main"]
+steered_by = "director"
+```
+
 `[codex.defaults]` holds only `sandbox`, and `[opencode.defaults]` only `model`; a row
-that names its own takes none from the defaults. Every other key, `directors` and
-`takes_policy_directors` included, is set on each row: each is one recipient's grant. The key lists are in `adapters/codex_roster.py` and
+that names its own takes none from the defaults. Every other key, `directors`,
+`takes_policy_directors` and `steered_by` included, is set on each row: each is one
+recipient's grant. The key lists are in `adapters/codex_roster.py` and
 `adapters/opencode_roster.py`.
 
 An OpenCode row cannot name `binary`, and the wrapper has no `--opencode` flag. Moxi

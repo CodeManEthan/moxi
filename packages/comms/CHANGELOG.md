@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `moxi comms acp` and `moxi comms terminal` take `--steered-by` and `--lead` too, with
+  the same checks, lookup of the lead and `steered by` line as the other wrappers; on
+  `terminal` they go before the `--`. A `[codex]` or `[opencode]` roster row takes
+  `steered_by = "anyone"`, `"director"` or `"nobody"`, refused with any other value and in
+  the defaults tables; its `directors` lead it, and a row with none is led by the agent
+  whose session ran the roster launch. Where the session takes no message mid-turn (an ACP
+  harness whose turns profile offers no `steer`, a tool in its own terminal, OpenCode) the
+  setting is kept, stamped and printed with `takes no message mid-turn`.
+  `STEERED_BY_WRAPPERS` names wrappers, the word after `moxi comms`, and now holds `acp`
+  and `terminal`. An older comms refuses a row that carries `steered_by`. A launch or row
+  without them works as before.
 - A launch can say who may steer the agent, that is, whose `--interrupt` mail goes into its
   running turn: `--steered-by anyone|director|nobody` on `moxi comms claude`, `codex`,
   `opencode` and `pi`. The operator always may, and so may the Claude app when its message
