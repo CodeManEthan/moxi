@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Put-off work can wait for a switch to be turned on or for a question to be ruled,
+  including after a move. `show` lists the round's due and waiting items, `next`
+  counts its waiting items, and its close names the items that stay open.
 - Put-off work can be delivered after a machine takes over a pending send. Batches fit
   in a Comms message and carry excess items to the next look. The all-project list
   includes items written on other machines, unreadable-log alerts retry until delivery,
