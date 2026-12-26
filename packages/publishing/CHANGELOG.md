@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Hook history records incomplete scans as `unchecked` or `unscannable`.
 - The content, message, push and approval pieces name a declared reason for each
   refusal, which repo's git hooks' history keeps, and hand it no file and no line.
 

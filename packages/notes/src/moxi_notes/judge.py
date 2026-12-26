@@ -30,18 +30,21 @@ PRIVATE = "secrets-allow-private"
 #: The finding for a blob over `max_mib`.
 TOO_LARGE = "notes/too-large"
 MIB = 1024 * 1024
+#: The longest filename the hook runner can store. Longer matches cannot fit in it
+#: or in the shorter history line.
+_HISTORY_FILE_CHARS = 512
 
 
 @dataclass(frozen=True)
 class Finding:
     """One reason a file holds a secret: `rule` is `<set>/<rule id>`, `line` is 1-based
-    (None for a whole-file finding). `whole` says the hit spans the whole text scanned,
-    as a rule that reads only the path gives; it takes no part in comparing findings."""
+    (None for a whole-file finding). The gates can keep `matched` in memory to check
+    history filenames. It is excluded from the words, repr and equality."""
 
     rule: str
     line: int | None = None
     note: str = ""
-    whole: bool = field(default=False, compare=False, repr=False)
+    matched: str = field(default="", compare=False, repr=False)
 
     def words(self) -> str:
         """`credentials/github-pat line 12`, or the rule and its note."""
@@ -56,11 +59,9 @@ def too_large(size: int, max_bytes: int) -> Finding:
     return Finding(TOO_LARGE, None, f"{mb} MiB, over max_mib {cap}; raise max_mib to judge it")
 
 
-def of_hit(hit, size: int | None = None) -> Finding:
-    """The finding of a secrets hit; with `size`, the length of the text scanned, it says
-    whether the hit spans all of it."""
-    whole = size is not None and hit.start == 0 and hit.end == size
-    return Finding(f"{hit.set}/{hit.rule}", hit.line, whole=whole)
+def of_hit(hit, *, matched: str = "") -> Finding:
+    """The finding of a secrets hit."""
+    return Finding(f"{hit.set}/{hit.rule}", hit.line, matched=matched)
 
 
 def words(findings) -> str:
@@ -133,16 +134,24 @@ def common_dir(git) -> str:
     return found
 
 
-def scan(text: str, path: str, allow, sets=SETS) -> list[Finding]:
+def scan(text: str, path: str, allow, sets=SETS, *, keep_matches=False) -> list[Finding]:
     """The findings in one text at `path` that `allow` doesn't keep, with `sets`.
+    `keep_matches` retains only values short enough to fit in a history filename.
     Raises `moxi_secrets.SetUnavailable`."""
     import moxi_secrets
 
-    return [of_hit(h, len(text))
-            for h in moxi_secrets.scan(text, sets, path=path, allow=allow)]
+    found = []
+    for hit in moxi_secrets.scan(text, sets, path=path, allow=allow):
+        matched = ""
+        if (keep_matches and hit.rule != "unscanned"
+                and hit.end - hit.start <= _HISTORY_FILE_CHARS):
+            matched = text[hit.start:hit.end]
+        found.append(of_hit(hit, matched=matched))
+    return found
 
 
-def judge(entries, git, *, cap: int, allow, sets=SETS) -> dict[str, list[Finding]]:
+def judge(entries, git, *, cap: int, allow, sets=SETS, keep_matches=False
+          ) -> dict[str, list[Finding]]:
     """The findings of each `(path, blob id)` pair, by path; a path with none is left
     out. Raises `blobs.GitError` and `moxi_secrets.SetUnavailable`."""
     from . import blobs
@@ -156,7 +165,7 @@ def judge(entries, git, *, cap: int, allow, sets=SETS) -> dict[str, list[Finding
             continue
         if blob not in found:
             continue
-        hits = scan(blobs.text(found[blob]), path, allow, sets=sets)
+        hits = scan(blobs.text(found[blob]), path, allow, sets=sets, keep_matches=keep_matches)
         if hits:
             out.setdefault(path, []).extend(hits)
     return out

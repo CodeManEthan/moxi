@@ -154,7 +154,10 @@ def judge(text: str, *, drop=(), passed=(), comment: str = "#", rules=None,
         from moxi_secrets import scan_lines
 
         for hit in scan_lines([(None, number, line) for number, line in kept], sets):
-            reason = "private-name" if hit.hit.set == "private-names" else "credential"
+            if hit.hit.rule == "unscanned":
+                reason = "unchecked"
+            else:
+                reason = "private-name" if hit.hit.set == "private-names" else "credential"
             found.append((hit.line, f"line {hit.line}, {hit.hit.set}/{hit.hit.rule}",
                           reason))
     found.sort(key=lambda item: item[0])

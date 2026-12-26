@@ -53,11 +53,11 @@ Neither gate ever opens on a failure: a set that can't run, a config or a git ca
 fails refuses with the reason. An allowlist that can't be read is judged as empty, and
 the gate says so.
 
-Each refusal names the key of one of the reasons the gate declares (`gitpieces`), which
-the git hooks' history keeps. A refusal for a secret in the content of one file also hands
-over that file and the line `<file> adds a <rule>`, for the first finding as the refusal
-prints them, ending `, and N more` when there are more; it hands over neither when a
-finding reads the file's name, or when the name holds a credential or a private name.
+Each refusal names a reason the gate declares (`gitpieces`) for the git hooks' history.
+For a refusal of file content, the history can keep `<file> adds a <rule>` for the first
+finding, ending `, and N more` when there are more. It also gets `file` when only one
+file had findings. Both details require a filename cleared by every set in force, as
+well as the credentials and private-names sets. An incomplete scan keeps `unreadable`.
 
 Standard library only at import; repo's names, secrets and the config are imported inside
 the calls that use them, so a git hook pays for them only when a gate runs.
@@ -127,7 +127,7 @@ def _judge(ctx, entries, settings, allow, sets):
 
     try:
         return judge.judge(entries, ctx.git, cap=judge.max_bytes(settings), allow=allow,
-                           sets=sets)
+                           sets=sets, keep_matches=True)
     except SetUnavailable as exc:
         raise _Refusal(f"a set notes judges with can't run: {exc}",
                        reason="set-unavailable") from None
@@ -149,33 +149,49 @@ def _lines(found, shown=None) -> list[str]:
     return out
 
 
-def _name_safe(path: str, findings) -> bool:
-    """Whether the git hooks' history may hold `path`: no finding of it spans its whole
-    text, as one that reads the name does, and a strict scan of the name finds no
-    credential and no private name. Reads no git; a scan that fails reads as unsafe."""
-    if any(f.whole for f in findings):
+def _name_safe(path: str, sets) -> bool:
+    """Whether history can keep the path as-is after a strict scan with all sets."""
+    if not path.isprintable():
         return False
     try:
         import moxi_secrets
 
-        return not moxi_secrets.scan(path, ("credentials", "private-names"), strict=True)
+        names = tuple(dict.fromkeys((*sets, "credentials", "private-names")))
+        return not moxi_secrets.scan(path, names, path=path, strict=True)
     except Exception:  # noqa: BLE001 - a name that can't be judged is never kept
         return False
 
 
-def _kept(found) -> dict:
+def _kept(found, sets) -> dict:
     """`Outcome.refuse`'s `file` and `history_line` for a refusal of the findings `found`,
     by path: the first finding as `_lines` prints them, as `<file> adds a <rule>` with
-    `, and N more` for the rest, and the file when it is the only one. Neither when the
-    first file's name isn't `_name_safe`."""
+    `, and N more` for the rest, and the file when it is the only one. The name must
+    clear `_name_safe` and the line must be clear of every refused value."""
     first = sorted(found)[0]
-    if not _name_safe(first, found[first]):
-        return {}
     rule = found[first][0].rule
     kind = rule if rule.partition("/")[0] in _FIXED_RULES else "secret"
     more = sum(len(findings) for findings in found.values()) - 1
     line = f"{first} adds a {kind}" + (f", and {more} more" if more else "")
+    # A refused value can sit inside a longer filename or span the name and the wording.
+    if any(f.matched and f.matched in line for findings in found.values() for f in findings):
+        return {}
+    if not _name_safe(first, sets):
+        return {}
     return {"history_line": line, **({"file": first} if len(found) == 1 else {})}
+
+
+def _refuse_findings(*lines, found, sets, reason="secret", keep_details=True,
+                     has_unscanned=False):
+    """Keep the gate's printed lines and classify an incomplete scan as unreadable."""
+    from moxi_repo.api import Outcome
+
+    from .judge import TOO_LARGE
+
+    if has_unscanned or any(f.rule == TOO_LARGE or f.rule.endswith("/unscanned")
+                            for findings in found.values() for f in findings):
+        return Outcome.refuse(*lines, reason="unreadable")
+    kept = _kept(found, sets) if keep_details and reason == "secret" else {}
+    return Outcome.refuse(*lines, reason=reason, **kept)
 
 
 def _count(found) -> str:
@@ -235,23 +251,23 @@ def pre_commit(ctx):
         if ctx.committer:
             one = len(found) == 1
             them = "it" if one else "them"
-            return Outcome.refuse(
+            return _refuse_findings(
                 f"{len(found)} file{'' if one else 's'} changed after the snapshot judged "
                 f"{them} and hold{'s' if one else ''} a secret; the next snapshot judges "
-                f"{them} again", *_lines(found), *empty, reason="secret", **_kept(found))
+                f"{them} again", *_lines(found), *empty, found=found, sets=sets)
         concluding = _concluding(ctx)
         if concluding is not None:
             what, abort = concluding
-            return Outcome.refuse(
+            return _refuse_findings(
                 f"{_count(found)}, and this commit concludes a {what}: leaving a file out "
                 "would drop the change it brings in", *_lines(found), *empty,
                 f"fix: take the secret out of the file or {ALLOWANCE}, git add it and "
-                f"commit again; or {abort}", reason="secret", **_kept(found))
+                f"commit again; or {abort}", found=found, sets=sets)
         if settings["action"] == "redact":
-            return Outcome.refuse(
+            return _refuse_findings(
                 f"{_count(found)} the clean filter did not redact", *_lines(found), *empty,
                 "fix: git add the file again so the filter redacts it, or remove the "
-                f"secret, or {ALLOWANCE}", reason="secret", **_kept(found))
+                f"secret, or {ALLOWANCE}", found=found, sets=sets)
         try:
             # The leave-out's own read: each file's status, and the deletions it holds.
             base = _base(ctx)
@@ -259,7 +275,7 @@ def pre_commit(ctx):
         except blobs.GitError as exc:
             raise _Refusal(f"the staged files could not be read: {exc}",
                            reason="unreadable") from None
-        return _leave_out(ctx, base, entries, found, problem)
+        return _leave_out(ctx, base, entries, found, problem, sets)
     except _Refusal as exc:
         return Outcome.refuse(*exc.lines, reason=exc.reason)
 
@@ -282,7 +298,7 @@ def _index_git(ctx, *args, stdin_data=None):
                      *args, stdin_data=stdin_data)
 
 
-def _leave_out(ctx, base, entries, found, problem):
+def _leave_out(ctx, base, entries, found, problem, sets):
     from moxi_repo.api import Outcome
 
     from . import blobs, judge
@@ -294,29 +310,30 @@ def _leave_out(ctx, base, entries, found, problem):
         if added else []
     reset = out + held
     if set(reset) >= set(by_path):
-        return Outcome.refuse("every staged file holds a secret; nothing left to commit",
-                              *_lines(found),
-                              *([f"notes judged with no allowances: {problem}"]
-                                if problem else []),
-                              f"fix: remove the secret or {ALLOWANCE}, then commit again",
-                              reason="secret", **_kept(found))
+        return _refuse_findings("every staged file holds a secret; nothing left to commit",
+                                *_lines(found),
+                                *([f"notes judged with no allowances: {problem}"]
+                                  if problem else []),
+                                f"fix: remove the secret or {ALLOWANCE}, then commit again",
+                                found=found, sets=sets)
     args, data = _unstage_args(reset)
     try:
         _index_git(ctx, *args, stdin_data=data)
         after = blobs.parse_raw(_index_git(ctx, "diff-index", "--cached", "--raw", "-z",
                                            "--no-renames", base))
     except blobs.GitError as exc:
-        return Outcome.refuse(f"{_count(found)} and could not be left out: {exc}",
-                              *_lines(found), "nothing was committed", reason="leave-out")
+        return _refuse_findings(f"{_count(found)} and could not be left out: {exc}",
+                                *_lines(found), "nothing was committed", found=found,
+                                sets=sets, reason="leave-out")
     still = {e.path for e in after}
     stuck = [p for p in reset if p in still]
     if stuck:
-        return Outcome.refuse(f"{_count(found)} and could not be left out; nothing was "
-                              "committed", *(f"  {p} is still staged" for p in stuck),
-                              reason="leave-out")
+        return _refuse_findings(f"{_count(found)} and could not be left out; nothing was "
+                                "committed", *(f"  {p} is still staged" for p in stuck),
+                                found=found, sets=sets, reason="leave-out")
     if not still:
-        return Outcome.refuse("every staged file holds a secret; nothing left to commit",
-                              *_lines(found), reason="secret", **_kept(found))
+        return _refuse_findings("every staged file holds a secret; nothing left to commit",
+                                *_lines(found), found=found, sets=sets)
     say = sys.stderr.write
     if problem:
         say(f"notes: judged with no allowances: {problem}\n")
@@ -366,9 +383,10 @@ def _pushed(ctx):
     return [batch.commit for batch in found], url
 
 
-def _texts(commits, allow) -> tuple[list[str], dict[str, str]]:
+def _texts(commits, allow) -> tuple[list[str], dict[str, str], bool]:
     """(one line per credential in a pushed commit's message or new file's name, the
-    locator each such name prints as). A name new in several pushed commits takes the
+    locator each such name prints as, whether a scan was incomplete). A name new in
+    several pushed commits takes the
     locator of the first, in the reader's order, whose name holds the hit. Raises
     `moxi_secrets.SetUnavailable`."""
     import moxi_secrets
@@ -376,11 +394,14 @@ def _texts(commits, allow) -> tuple[list[str], dict[str, str]]:
     from . import judge
 
     def scan(text: str, path: str):
-        return [judge.of_hit(h) for h in
-                moxi_secrets.scan(text, ("credentials",), path=path, allow=allow)]
+        nonlocal has_unscanned
+        hits = moxi_secrets.scan(text, ("credentials",), path=path, allow=allow)
+        has_unscanned |= any(h.rule == "unscanned" for h in hits)
+        return [judge.of_hit(h) for h in hits]
 
     lines: list[str] = []
     shown: dict[str, str] = {}
+    has_unscanned = False
     for batch in commits:
         sha = batch.commit[:12]
         for f in scan(batch.message.rstrip("\n"), "@message"):
@@ -389,7 +410,7 @@ def _texts(commits, allow) -> tuple[list[str], dict[str, str]]:
             for f in scan(path, "@path"):
                 lines.append(f"  path {number} of {sha}: {f.rule}")
                 shown.setdefault(path, f"path {number} of {sha}")
-    return lines, shown
+    return lines, shown, has_unscanned
 
 
 def pre_push(ctx):
@@ -407,8 +428,8 @@ def pre_push(ctx):
 
             if url and _repo_api.reads_anonymously(url):
                 public_remote = True
-        found, names, texts, shown = _judge_pushed(ctx, ids, url, settings, allow, sets,
-                                                   public_remote)
+        found, names, texts, shown, has_unscanned = _judge_pushed(
+            ctx, ids, url, settings, allow, sets, public_remote)
         if not found and not names and not texts:
             return Outcome.ok()
         public_lines: list[str] = []
@@ -419,30 +440,28 @@ def pre_push(ctx):
             public_lines.append(
                 "the remote reads without credentials, so private names are checked "
                 "here whatever sets says")
-        # The history keeps a file and a line only when every finding is in one file's
-        # content.
-        kept = _kept(found) if len(found) == 1 and not names and not texts \
-            and not set(found) & set(shown) else {}
         n = len(found) + len(names) + len(texts)
         paths = "the path @author"
         if texts:
             paths = ("the path @author, a message's @message and a new file name's "
                      "@path")
-        return Outcome.refuse(
+        return _refuse_findings(
             f"the push would carry a secret ({n} finding{'s' if n != 1 else ''}); nothing "
             "was pushed", *_lines(found, shown), *names, *texts, *public_lines,
             *([f"notes judged with no allowances: {problem}"] if problem else []),
             f"fix: rewrite the commits that carry it, or {ALLOWANCE} (an author or "
-            f"committer's allowance takes {paths}), then push again", reason="secret",
-            **kept)
+            f"committer's allowance takes {paths}), then push again", found=found,
+            sets=sets, has_unscanned=has_unscanned,
+            keep_details=bool(found) and not names and not texts)
     except _Refusal as exc:
         return Outcome.refuse(*exc.lines, reason=exc.reason)
 
 
 def _judge_pushed(ctx, ids, url, settings, allow, sets, public_remote):
     """(findings by path, identity lines, message and name lines, the locator each name
-    with a credential prints as) for the pushed commits `ids`, read and judged 200 at a
-    time; a blob judged in one part isn't judged again."""
+    with a credential prints as, whether a message, name or identity scan was incomplete)
+    for the pushed commits `ids`, read and judged 200 at a time. A blob judged in one
+    part isn't judged again."""
     from moxi_repo.api import identity, in_parts
     from moxi_secrets import SetUnavailable
 
@@ -453,6 +472,7 @@ def _judge_pushed(ctx, ids, url, settings, allow, sets, public_remote):
     texts: list[str] = []
     shown: dict[str, str] = {}
     judged: set = set()
+    has_unscanned = False
     name_allow, name_sets = allow, sets
     if public_remote:
         from moxi_secrets import Allowlist
@@ -487,14 +507,16 @@ def _judge_pushed(ctx, ids, url, settings, allow, sets, public_remote):
                     for f in judge.scan_names(identity(batch, who), name_allow,
                                               sets=name_sets):
                         names.append(f"  {who} of {batch.commit[:12]}: {f.rule}")
-            part_texts, part_shown = _texts(commits, allow)
+                        has_unscanned |= f.rule.endswith("/unscanned")
+            part_texts, part_shown, part_unscanned = _texts(commits, allow)
         except SetUnavailable as exc:
             raise _Refusal(f"a set notes judges with can't run: {exc}",
                            reason="set-unavailable") from None
         texts += part_texts
+        has_unscanned |= part_unscanned
         for path, where in part_shown.items():
             shown.setdefault(path, where)
-    return found, names, texts, shown
+    return found, names, texts, shown, has_unscanned
 
 
 __all__ = ["pre_commit", "pre_push", "pathspecs_off", "IN_PROGRESS"]

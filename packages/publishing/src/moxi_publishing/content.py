@@ -249,7 +249,11 @@ def judge(lines, names=(), *, sets=SETS, allow=None, residue=frozenset(), rules=
                                                residue=residue, rules=rules)]
 
 
-def _secret_reason(hit) -> str:
+def _secret_reason(hit, *, path_name=False) -> str:
+    if hit.rule == "unscanned":
+        return "unscannable"
+    if path_name:
+        return "path-name"
     return "private-name" if hit.set == "private-names" else "credential"
 
 
@@ -275,7 +279,7 @@ def _judge_reasons(lines, names=(), *, sets=SETS, allow=None, residue=frozenset(
         for n, hits in by_name.items():
             shown = _masked(names[n - 1], hits)
             for hit in hits:
-                found.append(((names[n - 1], 0, 0), "path-name",
+                found.append(((names[n - 1], 0, 0), _secret_reason(hit, path_name=True),
                               f"{shown} (path name): {hit.set}/{hit.rule}"))
     by_path: dict[str, list[tuple[int, str]]] = {}
     for path, number, text in triples:
@@ -390,6 +394,11 @@ def scan_tree(root: str, rev: str = "HEAD", *, ci: bool = False) -> list[str]:
 def tree_refusals(git, rev: str, *, ci: bool = False) -> list[str]:
     """`scan_tree`'s judgement of the tree at `rev`, through `git(*args, stdin_data=)`,
     which runs git in the repo with bytes on stdout and replacement refs off."""
+    return [line for _, line in _tree_reasons(git, rev, ci=ci)]
+
+
+def _tree_reasons(git, rev: str, *, ci: bool = False) -> list[tuple[str, str]]:
+    """The whole tree's refusal lines, each with its reason key as in `_judge_reasons`."""
     done = git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}^{{tree}}")
     if done.returncode != 0:
         raise ScanError(f"{rev} names no commit or tree here")
@@ -422,8 +431,8 @@ def tree_refusals(git, rev: str, *, ci: bool = False) -> list[str]:
                                PRIVATE_ALLOW)
     public, residue = f"{tree}:{PUBLIC_ALLOW}", f"{tree}:{RESIDUE_ALLOW}"
     allow, pairs = allowlists(read_blobs(git, (public, residue)), public, residue, private)
-    return judge(lines, [path for path, _, _ in entries], sets=CI_SETS if ci else SETS,
-                 allow=allow, residue=pairs)
+    return _judge_reasons(lines, [path for path, _, _ in entries],
+                          sets=CI_SETS if ci else SETS, allow=allow, residue=pairs)
 
 
 __all__ = [

@@ -9,6 +9,7 @@ file there as bytes. Planted credentials come from `token(seed)`, built at run t
 from __future__ import annotations
 
 import ast
+import importlib
 import inspect
 import json
 import re
@@ -85,6 +86,25 @@ def commit_named(repo: Path, name: str, text: str, msg: str = "Add a file"):
     return commit(repo, msg, name=name, text=text)
 
 
+def leave_unscanned(monkeypatch, where):
+    """Make the fallback fail only on the text selected by `where`."""
+    engine = importlib.import_module("moxi_secrets.engine")
+    fallback = importlib.import_module("moxi_secrets.fallback")
+    monkeypatch.setattr(engine, "_active", engine.python())
+
+    def scan(text, sets, path, **kwargs):
+        return {name: None if where(text.text, path) else [] for name in sets}
+
+    monkeypatch.setattr(fallback, "scan", scan)
+
+
+def assert_unscanned(outcome, reason: str) -> None:
+    assert outcome.kind == "refuse"
+    assert any("credentials/unscanned" in line for line in outcome.lines)
+    assert outcome.reason == reason
+    assert outcome.file is None and outcome.history_line is None
+
+
 # -- the content piece ----------------------------------------------------------------------
 
 def test_content_keeps_the_reason_alone_for_a_planted_credential(repo, names):
@@ -134,6 +154,18 @@ def test_content_without_a_flag_names_no_flag(repo, names):
     assert record["reason"] == "no-flag"
 
 
+@pytest.mark.parametrize("path", ["plan.md", content.NAME_PATH])
+def test_content_names_an_unscanned_line_or_path(repo, names, monkeypatch, path):
+    from moxi_repo.api import HookContext
+
+    public_repo(repo, "publishing/content")
+    (repo / "plan.md").write_text("plain text\n", encoding="utf-8")
+    git(repo, "add", "plan.md")
+    monkeypatch.chdir(repo)
+    leave_unscanned(monkeypatch, lambda text, at_path: at_path == path)
+    assert_unscanned(content.pre_commit(HookContext("pre-commit")), "unscannable")
+
+
 # -- the message piece ----------------------------------------------------------------------
 
 @pytest.mark.parametrize(("text", "reason"), [
@@ -158,6 +190,18 @@ def test_message_without_a_flag_names_no_flag(repo, names):
     assert commit(repo, "Add").returncode != 0
     [record] = refusals(repo, "publishing/message")
     assert record["reason"] == "no-flag"
+
+
+def test_message_names_an_unscanned_message(repo, names, monkeypatch, tmp_path):
+    from moxi_repo.api import HookContext
+
+    public_repo(repo, "publishing/message")
+    message_file = tmp_path / "message.txt"
+    message_file.write_text("Add a note\n", encoding="utf-8")
+    monkeypatch.chdir(repo)
+    leave_unscanned(monkeypatch, lambda text, path: "Add a note" in text)
+    outcome = message.commit_msg(HookContext("commit-msg", args=(str(message_file),)))
+    assert_unscanned(outcome, "unchecked")
 
 
 # -- the push piece -------------------------------------------------------------------------
@@ -208,6 +252,22 @@ def test_push_names_the_rule_a_ref_broke(pub):
     [record] = refusals(pub, "publishing/push")
     assert record["reason"] == "rewrite"
     reason_alone(record, "publishing/push")
+
+
+@pytest.mark.parametrize("path", [push.REF_PATH, push.AUTHOR_PATH, None, "plan.md",
+                                 content.NAME_PATH, "README.md"])
+def test_push_names_an_unscanned_input(pub, remote, monkeypatch, path):
+    from moxi_repo.api import HookContext
+
+    assert commit_named(pub, "plan.md", "plain text\n").returncode == 0
+    head = git(pub, "rev-parse", "HEAD").stdout.strip()
+    old = git(pub, "rev-parse", "origin/main").stdout.strip()
+    update = f"refs/heads/main {head} refs/heads/main {old}\n"
+    monkeypatch.chdir(pub)
+    leave_unscanned(monkeypatch, lambda text, at_path: at_path == path)
+    outcome = push.pre_push(HookContext("pre-push", args=("origin", str(remote)),
+                                        settings={"main": ["main"]}, stdin=update.encode()))
+    assert_unscanned(outcome, "unchecked")
 
 
 # -- the approval piece ---------------------------------------------------------------------
@@ -275,10 +335,11 @@ def _produced(tree, module) -> set[str]:
     expressions and returns."""
     out = set()
     for node in ast.walk(tree):
-        if module is push and isinstance(node, ast.Call) and isinstance(
-                node.func, ast.Attribute) and node.func.attr == "add" and node.args \
-                and isinstance(node.args[0], ast.Constant):
-            out.add(node.args[0].value)
+        if (module is push and isinstance(node, ast.Call) and isinstance(
+                node.func, ast.Attribute) and node.func.attr == "add" and node.args):
+            key = node.args[0]
+            values = [key.body, key.orelse] if isinstance(key, ast.IfExp) else [key]
+            out.update(value.value for value in values if isinstance(value, ast.Constant))
         if isinstance(node, ast.FunctionDef) and node.name in PRODUCERS[module]:
             for inner in ast.walk(node):
                 values = []
@@ -287,6 +348,8 @@ def _produced(tree, module) -> set[str]:
                 elif isinstance(inner, ast.IfExp):
                     values = [inner.body, inner.orelse]
                 elif isinstance(inner, ast.Return) and inner.value is not None:
+                    values = [inner.value]
+                elif isinstance(inner, ast.Assign):
                     values = [inner.value]
                 out |= {v.value for v in values if isinstance(v, ast.Constant)
                         and isinstance(v.value, str) and KEY.fullmatch(v.value)}

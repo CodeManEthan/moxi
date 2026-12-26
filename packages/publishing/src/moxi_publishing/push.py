@@ -333,7 +333,14 @@ class _Reader:
                 lines.append((AUTHOR_PATH, n, f"{name} {part}"))
         for hit in scan_lines(lines, self.sets):
             name = lines[hit.line - 1][2].partition(" ")[0]
-            self.add("header", [f"{where} {name} header: {hit.hit.set}/{hit.hit.rule}"])
+            self.add("unchecked" if hit.hit.rule == "unscanned" else "header",
+                     [f"{where} {name} header: {hit.hit.set}/{hit.hit.rule}"])
+
+    def add_message(self, where: str, judged) -> None:
+        """Add the refusals of a judged commit or tag message in printed order."""
+        for (_, line), key in zip(judged.refusals, judged.reasons, strict=True):
+            self.add("unchecked" if key == "unchecked" else "message",
+                     [f"{where} message {line}"])
 
     def judge_tag(self, where: str, data: bytes) -> None:
         from moxi_publishing import message
@@ -341,7 +348,7 @@ class _Reader:
         headers, text = _headers(data)
         self.judge_headers(where, headers, skip=("object", "type"))
         judged = message.judge(text, sets=self.sets, whole=True)
-        self.add("message", [f"{where} message {line}" for _, line in judged.refusals])
+        self.add_message(where, judged)
 
 
 def judge_history(git, rev: str, from_rev: str | None, *, sets=None) -> list[str]:
@@ -371,7 +378,7 @@ def judge_history(git, rev: str, from_rev: str | None, *, sets=None) -> list[str
         short = batch.commit[:12]
         reader.judge_headers(short, batch.headers, skip=("tree", "parent"))
         judged = message.judge(batch.message, sets=reader.sets, whole=True)
-        reader.add("message", [f"{short} message {line}" for _, line in judged.refusals])
+        reader.add_message(short, judged)
     return reader.reasons
 
 
@@ -651,7 +658,8 @@ class _Push(_Reader):
         for n, found in sorted(hits.items()):
             shown = _masked(names[n - 1], found)
             for hit in found:
-                self.add("ref-name", [f"the ref name {shown}: {hit.set}/{hit.rule}"])
+                self.add("unchecked" if hit.rule == "unscanned" else "ref-name",
+                         [f"the ref name {shown}: {hit.set}/{hit.rule}"])
 
     # -- what is made public --------------------------------------------------------------
 
@@ -689,7 +697,7 @@ class _Push(_Reader):
             committer = _identity(dict(headers).get("committer", ""))
             self.judge_headers(short, headers, skip=("tree", "parent"))
             judged = message.judge(text, passed=passed, whole=True)
-            self.add("message", [f"{short} message {line}" for _, line in judged.refusals])
+            self.add_message(short, judged)
             if own is None or _same(committer, own):
                 for n, line in enumerate(text.split("\n"), 1):
                     key = message.trailer_key(line)
@@ -726,9 +734,10 @@ class _Push(_Reader):
             names = [name for _, name in batch.paths]
             allow, pairs = content.allowlists(blobs, f"{sha}:{public}", f"{sha}:{residue}",
                                               private)
-            self.add("content", [f"{sha[:12]} {line}" for line in
-                                 content.judge(batch.lines, names, allow=allow,
-                                               residue=pairs)])
+            for key, line in content._judge_reasons(batch.lines, names, allow=allow,
+                                                   residue=pairs):
+                self.add("unchecked" if key == "unscannable" else "content",
+                         [f"{sha[:12]} {line}"])
 
     def judge_tags(self, chains) -> None:
         for u in self.updates:
@@ -762,15 +771,18 @@ class _Push(_Reader):
                                 f"{sha}^{{tree}}").decode("ascii").strip()
             trees.setdefault(tree, f"{ref} at {sha[:12]}")
         found = []
+        has_unscanned = False
         for tree, where in trees.items():
-            found += [f"{where}: {line}" for line in content.tree_refusals(self.git, tree)]
+            for key, line in content._tree_reasons(self.git, tree):
+                found.append(f"{where}: {line}")
+                has_unscanned |= key == "unscannable"
         if not found:
             self.names_scanned = (fingerprint, [ref[len(_HEADS):] for ref, _ in tips])
             return
         from moxi_repo.api import quote_arg
 
         root = quote_arg(self.ctx.root or ".")
-        self.add("whole-tree", [
+        self.add("unchecked" if has_unscanned else "whole-tree", [
             "the private names changed since the last whole-tree scan of a branch pushed "
             "(or it has none yet), so the whole tree at its new tip was scanned, and it "
             "holds:",

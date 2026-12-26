@@ -266,11 +266,12 @@ touch key, a name and password), up to four times when it doesn't answer, with a
 end it while it checks, nothing has been sent. An address that doesn't answer refuses the
 push, unless every ref pushed moves on from a tip this repo holds.
 
-A refusal of either gate is kept in repo's git hooks' history with the key of the reason
-it names (`secret`, `unreadable`, `config` and the like). When the secret is in the content
-of exactly one file whose name holds no credential and no private name, the record also
-names that file and the rule, as `plan.md adds a credentials/github-pat`; it never holds
-a secret, a private name, a message's words or a line of a file.
+A refusal of either gate goes in repo's git hooks' history with its reason key (`secret`,
+`unreadable`, `config` and the like). For a content finding with a filename cleared by
+every set in use, plus credentials and private names, the history can keep a line such as
+`plan.md adds a credentials/github-pat`. When there are several findings, the line counts
+the rest. The record also names the file when only one file had findings. The history
+never keeps a secret, a private name, a message's words or a line of a file.
 
 ### Redaction, and what it costs you
 

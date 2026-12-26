@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Both gates clear history filenames with every set in use. A finding that spans the
+  whole file can name the rule, a multi-file push can show the first finding's line,
+  and an incomplete scan is recorded as `unreadable`.
 - Both gates name a declared reason for each refusal, which repo's git hooks' history
   keeps; a secret in one file's content also keeps the file and the rule's name, and
   nothing kept holds a secret, a private name or a file's text.

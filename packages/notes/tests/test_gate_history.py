@@ -1,6 +1,6 @@
 """What the git hooks' history keeps of the two gates' refusals: a reason each gate
-declares, a file and a line naming the rule only when the secret is in one file's
-content, and never what was refused.
+declares, a line naming the rule for a safely named file, and the file when only one
+is involved. The history keeps none of what the gates refused.
 
 The gates run through real git and repo's own runner, so the history folder
 (`<git common dir>/moxi-repo/hook-history/`) is really written; each test reads every
@@ -10,6 +10,7 @@ file there as bytes. Planted credentials come from `token(seed)`, built at run t
 from __future__ import annotations
 
 import ast
+import importlib
 import inspect
 import json
 import sys
@@ -27,6 +28,7 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32",
 
 GATE, PUSH = "notes/secret-gate", "notes/push-gate"
 RULE = "credentials/github-pat"
+SSN = "-".join(("123", "45", "6789"))
 #: A private name of the person's own list, and the made-up words of a commit message.
 PRIVATE = "zarvel" + "line"
 WORDS = ("Quorbatin", "marvettes", "flumbrage")
@@ -95,7 +97,7 @@ def commit(root: Path, *names: str, msg: str = "hand", env: dict | None = None):
 # -- the pre-commit gate --------------------------------------------------------------------
 
 def test_one_file_with_a_secret_keeps_the_reason_the_file_and_the_rule(root):
-    write(root, "plan.md", secret(41))
+    write(root, "plan.md", token(41))
     assert commit(root, "plan.md", msg=message(42)).returncode != 0
     [record] = refusals(root, GATE)
     assert record["reason"] == "secret"
@@ -145,6 +147,17 @@ def test_a_private_name_of_the_persons_own_list_is_never_kept(root):
     absent(history_bytes(root), PRIVATE)
 
 
+def test_history_wording_cannot_repeat_a_refused_value(root):
+    value = "plan.md adds a"
+    private_names(value)
+    write(root, "plan.md", f"entry {value}\n")
+    done = commit(root, "plan.md")
+    assert done.returncode != 0 and "private-names/private-name" in done.stderr
+    assert value.encode() not in history_bytes(root)
+    [record] = refusals(root, GATE)
+    reason_alone(record, "secret")
+
+
 def test_a_refusal_under_redact_keeps_the_file_and_the_rule(root):
     configure(action="redact")
     write(root, "plan.md", secret(47))
@@ -181,12 +194,77 @@ def undo(root: Path) -> None:
 
 
 def test_a_push_of_one_files_secret_keeps_the_file_and_the_rule(pushing):
-    add_commit(pushing, "plan.md", secret(48))
+    add_commit(pushing, "plan.md", token(48))
     assert push(pushing).returncode != 0
     [record] = refusals(pushing, PUSH)
     assert record["reason"] == "secret" and record["file"] == "plan.md"
     assert record["line"] == f"plan.md adds a {RULE}"
     absent(history_bytes(pushing), token(48))
+
+
+def test_a_push_of_two_files_keeps_the_first_line_without_a_file(pushing):
+    add_commit(pushing, "b.md", secret(53))
+    add_commit(pushing, "a.md", secret(54))
+    assert push(pushing).returncode != 0
+    [record] = refusals(pushing, PUSH)
+    assert record["reason"] == "secret" and "file" not in record
+    assert record["line"] == f"a.md adds a {RULE}, and 1 more"
+    absent(history_bytes(pushing), token(53), token(54))
+
+
+@pytest.mark.parametrize("piece", [GATE, PUSH])
+@pytest.mark.parametrize("prefix", ["id-", "1"])
+def test_a_configured_set_clears_the_name_before_it_can_be_kept(request, piece, prefix):
+    configure(sets=["personal-data"])
+    name = f"{prefix}{SSN}.md"
+    text = f"example ID {SSN}\n"
+    if piece == GATE:
+        root = request.getfixturevalue("root")
+        write(root, name, text)
+        done = commit(root, name)
+    else:
+        root = request.getfixturevalue("pushing")
+        add_commit(root, name, text)
+        done = push(root)
+    assert done.returncode != 0 and "personal-data/us-ssn" in done.stderr
+    absent(history_bytes(root), SSN)
+    [record] = refusals(root, piece)
+    reason_alone(record, "secret")
+
+
+@pytest.mark.parametrize(("event", "unscanned_path"), [
+    ("pre-commit", "plan.md"),
+    ("pre-push", "README.md"),
+    ("pre-push", "@message"),
+    ("pre-push", "@path"),
+])
+def test_an_unscanned_input_has_the_unreadable_reason(root, tmp_path, monkeypatch, event,
+                                                      unscanned_path):
+    from moxi_repo.api import HookContext
+
+    remote = tmp_path / "incoming.git"
+    sh(tmp_path, "init", "-q", "--bare", str(remote))
+    engine = importlib.import_module("moxi_secrets.engine")
+    fallback = importlib.import_module("moxi_secrets.fallback")
+    monkeypatch.setattr(engine, "_active", engine.python())
+    def scan(text, sets, path, **kwargs):
+        return {name: None if path == unscanned_path else [] for name in sets}
+
+    monkeypatch.setattr(fallback, "scan", scan)
+    monkeypatch.chdir(root)
+    if event == "pre-commit":
+        write(root, "plan.md", "plain text\n")
+        sh(root, "add", "plan.md")
+        outcome = gates.pre_commit(HookContext(event))
+    else:
+        head = sh(root, "rev-parse", "HEAD").stdout.strip()
+        update = f"refs/heads/main {head} refs/heads/main {'0' * len(head)}\n"
+        outcome = gates.pre_push(HookContext(event, args=(str(remote), str(remote)),
+                                              stdin=update.encode()))
+    assert outcome.kind == "refuse"
+    assert any("credentials/unscanned" in line for line in outcome.lines)
+    assert outcome.reason == "unreadable"
+    assert outcome.file is None and outcome.history_line is None
 
 
 def test_a_push_keeps_the_reason_alone_for_a_message_a_name_and_an_author(pushing):
@@ -220,6 +298,7 @@ FOR = {
     "_judge_pushed": (PUSH,),
     "_leave_out": (GATE,),
     "_pushed": (PUSH,),
+    "_refuse_findings": (GATE, PUSH),
     "_setup": (GATE, PUSH),
     "pre_commit": (GATE,),
     "pre_push": (PUSH,),
@@ -228,11 +307,14 @@ DECLARED = {GATE: gitpieces.SECRET_GATE["reasons"], PUSH: gitpieces.PUSH_GATE["r
 
 
 def _reasons_by_gate() -> dict[str, set[str]]:
-    """The constant reason of every `refuse(...)` and `_Refusal(...)` in `gates`, by the
-    gate its function refuses for; asserts each passes a reason, and that the one computed
-    reason is a caught `_Refusal`'s."""
+    """The keys from the gates' refusal calls, with the findings helper's default.
+    Computed keys come from a caught `_Refusal` or the findings helper's callers."""
     used: dict[str, set[str]] = {GATE: set(), PUSH: set()}
     tree = ast.parse(inspect.getsource(gates))
+    helper = next(func for func in tree.body if isinstance(func, ast.FunctionDef)
+                  and func.name == "_refuse_findings")
+    default = dict(zip((arg.arg for arg in helper.args.kwonlyargs), helper.args.kw_defaults,
+                       strict=True))["reason"]
     for func in tree.body:
         if not isinstance(func, ast.FunctionDef):
             continue
@@ -241,16 +323,19 @@ def _reasons_by_gate() -> dict[str, set[str]]:
                 continue
             name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(
                 node.func, "id", None)
-            if name not in ("refuse", "_Refusal"):
+            if name not in ("refuse", "_Refusal", "_refuse_findings"):
                 continue
             given = [kw.value for kw in node.keywords if kw.arg == "reason"]
+            if name == "_refuse_findings" and not given:
+                given = [default]
             assert given, f"line {node.lineno}: a refusal without a reason"
             assert func.name in FOR, f"{func.name} refuses for no gate this test knows"
             if isinstance(given[0], ast.Constant):
                 for gate in FOR[func.name]:
                     used[gate].add(given[0].value)
             else:
-                assert ast.unparse(given[0]) == "exc.reason", node.lineno
+                expected = "reason" if func.name == "_refuse_findings" else "exc.reason"
+                assert ast.unparse(given[0]) == expected, node.lineno
     return used
 
 
