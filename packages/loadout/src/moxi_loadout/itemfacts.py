@@ -149,20 +149,29 @@ def detail(done, section: str, kind: str, name: str, git) -> dict | None:
     }
 
 
+#: The states, the one that speaks for an item with several rows for a harness first, as
+#: the page's `leadFirst` has them.
+_LEAD = ("modified", "blocked", "missing", "stale", "would-commit", "bad-source", "partly",
+         "ok", "off")
+
+
 def _forms(done, section: str, kind: str, name: str,
            source: Path | None) -> list[dict]:
     from moxi_loadout import view
 
-    rows = done.outcome.as_json()["rows"]
-    facts = view.row_facts(done)
-    by_row = {(row["scope"], row["kind"], row["name"], row["harness"]):
-              {**row, **extra} for row, extra in zip(rows, facts)}
+    by_harness: dict[str, list[dict]] = {}
+    for row, facts in zip(done.outcome.as_json()["rows"], view.row_facts(done)):
+        if (row["scope"], row["kind"]) == (section, kind) \
+                and (row["name"] == name or name in (facts.get("covers") or ())):
+            by_harness.setdefault(row["harness"], []).append({**row, **facts})
     wants = {(want.scope, want.kind, want.name, want.harness): want
              for want in done.plan.wants}
     out = []
     agents_off = kind == "agent" and codex_agents_off()
     for harness in done.plan.harnesses:
-        row = by_row.get((section, kind, name, harness))
+        its = sorted(by_harness.get(harness, ()), key=lambda r: _LEAD.index(r["state"]))
+        row = its[0] if its else None
+        reasons = dict.fromkeys(r["reason"] for r in its if r["reason"])
         want = wants.get((section, kind, name, harness))
         form_text = None
         form_truncated = False
@@ -181,7 +190,7 @@ def _forms(done, section: str, kind: str, name: str,
             "harness": harness, "form": None if row is None else row["form"],
             "state": "not-given" if row is None else row["state"],
             "reason": "codex agents are off" if harness == "codex" and agents_off
-            else ("" if row is None else row["reason"]),
+            else ". ".join(reasons),
             "target": None if row is None else row["target"], "text": form_text,
             "text_truncated": form_truncated, "syntax": form_syntax, "losses": losses,
         })

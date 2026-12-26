@@ -12,7 +12,7 @@ from pathlib import Path
 
 import loadout_kit as kit
 import pytest
-from moxi_dev.testing import toml_string
+from moxi_dev.testing import console_script, toml_string
 
 from moxi_loadout import cli, harness, homes, install, ledger, pagejob
 
@@ -64,7 +64,7 @@ def test_a_job_with_no_git_places_nothing_in_a_project_work_tree(
     kit.manifest(lo, f'[user]\n[project.{toml_string(root)}]\nskills = []\n')
     before = manifest_bytes(lo)
     before_ledger = ledger.read()
-    # The job's PATH holds the fake CLIs and nothing else: no git.
+    # The job's PATH holds the harness stand-ins and nothing else: no git.
     fakes = os.environ["PATH"].split(os.pathsep)[0]
     assert not (Path(fakes) / "git").exists()
     monkeypatch.setenv("PATH", fakes)
@@ -159,9 +159,16 @@ def test_a_job_that_waits_past_the_core_lock_exits_75_with_the_waiting_line(
                for line in record["outcome"]["lines"]), record
 
 
-def test_a_job_with_no_claude_on_path_writes_the_rest(lo, monkeypatch, page, recorded):
+def test_a_job_with_no_claude_on_path_writes_the_rest(
+        lo, monkeypatch, tmp_path, page, recorded):
     import shutil
 
+    # The job means to run `codex mcp add`, so a fake that does nothing comes before the
+    # stand-ins.
+    bin_dir = tmp_path / "fake-mcp-bin"
+    bin_dir.mkdir()
+    console_script(bin_dir, "codex")
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
     real = shutil.which
     monkeypatch.setattr(shutil, "which", lambda n, *a, **k: None if n == "claude"
                         else real(n, *a, **k))

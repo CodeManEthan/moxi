@@ -1,6 +1,7 @@
 """What the codex and opencode rosters share: the roster itself, reading it from comms'
-config file, the `[*.defaults]` refusals, the head of every row, its `directors`, and
-the identity a row stamps into what its wrapper spawns.
+config file, the `[*.defaults]` refusals, the head of every row, its `directors`, its
+`steered_by` and the lead of the row a launch starts, and the identity a row stamps
+into what its wrapper spawns.
 
 Each harness keeps its own keys, its defaults, its agent dataclass and the words its
 refusals use for what it runs; the checks and their order are here once.
@@ -135,6 +136,32 @@ def parse_takes_policy(where: str, section: dict) -> bool:
     return takes
 
 
+def parse_steered_by(where: str, section: dict) -> str | None:
+    """The row's `steered_by`: who may steer the agent in the middle of its turn, one of
+    `directors.STEERED_BY`, or None when the row names none. Any other value is refused,
+    never read as one of them."""
+    if "steered_by" not in section:
+        return None
+    value = section["steered_by"]
+    if not isinstance(value, str) or value not in directors_mod.STEERED_BY:
+        raise ConfigError(f"{where}: steered_by must be one of "
+                          f"{', '.join(directors_mod.STEERED_BY)}, not {value!r}")
+    return value
+
+
+def row_lead(agent) -> str | None:
+    """The lead of the row a launch starts, or None. A row names no lead: its
+    `directors` lead it. A row with `steered_by` that names no director of its own is led
+    by the agent whose session made the launch (`session.lead_for`), which that session's
+    claim holder proves. A wrapper's plan asks this for the one row it launches, after
+    `take_policy`; `load` and `from_table` never do, since a read and a check of config
+    text run them too."""
+    from .session import lead_for
+
+    return lead_for(getattr(agent, "steered_by", None), None, agent.directors,
+                    getattr(agent, "policy_directors", ()))
+
+
 def take_policy(roster, cfg, *, env=None, path=None):
     """Merge the box's policy directors into each row of `roster` (`directors.effective`),
     after the row's own, unless the row opted out; returns `roster`.
@@ -162,8 +189,11 @@ def stamped_env(agent, base=None) -> dict:
                  global_=agent.scope == GLOBAL,
                  project=None if agent.scope == GLOBAL else agent.scope,
                  directors=agent.directors,
-                 policy_directors=getattr(agent, "policy_directors", ()))
+                 policy_directors=getattr(agent, "policy_directors", ()),
+                 steered_by=getattr(agent, "steered_by", None),
+                 lead=getattr(agent, "lead", None))
 
 
 __all__ = ["Roster", "RowHead", "check_defaults", "parse_directors", "parse_head",
-           "parse_takes_policy", "read_config", "stamped_env", "take_policy"]
+           "parse_steered_by", "parse_takes_policy", "read_config", "row_lead",
+           "stamped_env", "take_policy"]

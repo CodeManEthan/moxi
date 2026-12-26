@@ -990,8 +990,11 @@ class LongSession:
         self.child.flush()
 
     def event(self, *, env: dict[str, str], agent_id: str | None = None):
+        """An after-tool event of the session, its environment this process's with `env`
+        over it, as a real event carries its process's whole environment."""
         return types.SimpleNamespace(
-            event="after-tool", harness="claude", session_id=HOOK_SESSION, env=env,
+            event="after-tool", harness="claude", session_id=HOOK_SESSION,
+            env={**os.environ, **env},
             agent_id=agent_id, tool="Read", tool_use_id="toolu_1", is_error=False,
             point="after", record_path=str(self.t.path), cwd="/work/project")
 

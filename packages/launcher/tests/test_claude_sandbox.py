@@ -312,6 +312,9 @@ def test_the_managed_sources_are_named_for_each_system():
     assert Path("/Library/Application Support/ClaudeCode/managed-settings.d") in mac
     assert Path("/Library/Managed Preferences/com.anthropic.claudecode.plist") in mac
     assert Path("/Library/Managed Preferences/you/com.anthropic.claudecode.plist") in mac
+    managed_dir = Path("C:\\Program Files\\ClaudeCode")
+    assert cs.managed_paths("win32") == [managed_dir / "managed-settings.json",
+                                         managed_dir / "managed-settings.d"]
 
 
 def _write(path: Path, content) -> Path:

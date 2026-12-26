@@ -2,6 +2,65 @@
 
 ## Unreleased
 
+- The Claude Code runner, 0.3.22, keeps only the real request when a permission wait
+  gains one and formats its input after the guards and other hooks have decided.
+  The desk keeps watch changes that arrived during an asks read, and a dropped
+  runner report owes a fresh snapshot even when no asks are open.
+
+- A Claude Code session's open permission prompts and questions are now known while they
+  wait on the person. The runner, 0.3.21, keeps them from Claude Code's permission
+  requests and its state, which it hears on Claude Code versions that have the
+  `session.state` event, and reports the whole set as `asks`; the endpoint offers
+  `interactions` for Claude Code, with records that have no options and no schema, since
+  each is answered in Claude Code's own window. The desk reads them at the new
+  `/api/asks` and in each session's new `asks` field, which the phone gets as null.
+  `/api/interactions`, its topic and `facts.interactions` hold only what Moxi can answer,
+  so the phone gets nothing of these, and `facts.interactions` stays null for Claude
+  Code. The guards judge every call as before, and the runner still loads on a Claude
+  Code without the event, where nothing opens.
+
+- The start count skips invalid Windows instruction paths. Claude Code's count strips
+  comments in a single pass, handles inline backticks, and recognizes the same user
+  instruction directory when the home and project paths differ in case.
+- The start count says what the tool reads of the person's own at each start:
+  `StartCost.own_files`, an `OwnFiles` of `OwnFile`s, lists the instruction files
+  (`CLAUDE.md`, `AGENTS.md` and the like) Claude Code, Codex or OpenCode reads for the
+  launch's folder, each with its path, scope, characters and rounded tokens, and what is
+  not known as reasons and gaps. It stands outside the rows, the total, the room and
+  `at_least`; `as_dict()` gives it under `own_files`. The search reads files alone and
+  holds no text. This is interface 17.
+- The page's reads of a session's chat and options answer 422 with `refused` where the
+  session doesn't offer them, such as one in a terminal, in place of a 500 and a traceback
+  in the log.
+- A read of an open chat that answers late no longer sets an item back to an older state.
+- The phone is no longer sent what a tool printed, which could hold a secret: a chat tool
+  row's `content` is null there, as `whole_content` is. It still gets the kind of call and
+  its status, your messages and the agent's own replies. The desk is sent all it was.
+- Live sessions reports a failed read even when a newer update arrived during the read.
+- Home and Live sessions keep the latest request update when a read arrives late.
+  Requests follow their owning endpoint even when harnesses return the same session id.
+- A session that holds a request open says so on Home and on Live sessions. A new Home row,
+  `asks`, counts each waiting session once at `needs` 20, names it and says what it asks
+  (`asks: git push`, or `has several requests`) since when, a second after the request
+  opened. turns' Home facts say `waiting on you` with the request's time and `yours: true`.
+  On Live sessions a waiting row's time is its oldest request's, no longer its turn's
+  start, and its news leads with the request. The phone gets none of these words.
+- The start count: `start_parts(PreviewRequest(...))` asks each package's preview in the
+  new group `moxi.turns.start_previews` what it would give an agent at its start
+  (`StartPart`s of text, tools and skills), and `start_cost(parts, off=(), reached=True)`
+  gives one count of it, `StartCost`: a row per package (`StartCostRow`), the total in
+  characters and rounded tokens (`rounded_tokens`), whether it is a lower bound, the room
+  and how much of it is used, and what comes later. Counting starts no agent, calls no
+  listener, runs no program, writes no file and logs nothing; its answer holds no text.
+  turns' own preview is its session id line. At the end of each start turns records each
+  entry's sizes, never its text, in `start-sizes.json` in its state folder, which the
+  count reads for an entry with no preview. A start's text and log lines are unchanged.
+  This is interface 16.
+- The phone is no longer sent a tool's input in other words. Before, only the raw input was
+  hidden, and the same command, with any secret in it, could reach the phone in a permission
+  request's title and option names and in a chat tool row's title, paths and edit diffs. Now
+  the phone gets the kind of call and its status. The desk is sent all of
+  it, a call's content in full as `whole_content` where `content` leaves some out.
 - A session can go without the text of some start entries: a launcher stamps their names in
   `MOXI_TURNS_START_TEXT_OFF` (`START_TEXT_OFF_ENV`, read by `start_text_off(env)`), and
   turns drops their answers at each start, resume, clear and compaction, before the room is

@@ -1,4 +1,4 @@
-"""comms' interfaces 2 through 13: the module other code reaches (`moxi_comms.api`).
+"""comms' interfaces 2 through 14: the module other code reaches (`moxi_comms.api`).
 Interface 3 is interface 2 plus scoped senders and rings, and interface 4 is interface 3
 plus granted senders and the teller (all below). Interfaces 5 through 7 add the queue
 owner route, alert heads-ups and the operator tell. Interface 8 adds the linked-chat
@@ -8,7 +8,9 @@ person mark: `attributed`'s `person` and `keeps_person_mark()`. Interface 12 is
 interfaces 10 and 11 together plus the ACP wrapper's host options: `ACP_WRAPPER_FLAGS`.
 Interface 13 is interface 12 plus a send-only name's message that takes replies:
 `replies_until` on `send_as`, `send_under` and `tell`, `end_replies()`,
-`keeps_marked_replies()` and `replies_to`'s `person`. A module for which comms is optional
+`keeps_marked_replies()` and `replies_to`'s `person`. Interface 14 is interface 13 plus
+what a send that asks to steer is told: `Recipient.steers`, and `steered_by`, `lead` and
+`takes_steer` on `Agent` and `RosterRow`. A module for which comms is optional
 loads the interface it needs to tell an older comms without it.
 
 Everything named here is public and pinned by comms' own tests; anything else in
@@ -39,6 +41,12 @@ objects here; comms offers that module to memory in the extension group
   `message_id`, `recipients` (one `Recipient` per resolved name, its `delivery` one of
   `DELIVERIES`), `refusal` (a `Refusal`, `code` and `text`, when nothing was posted),
   `notes`, and `lines()`, the verb's text. Branch on the data, never on the text.
+* A send with `interrupt=True` asks whether it can steer each recipient. Where it can't
+  (the recipient's setting doesn't let this sender in, or its session takes no message
+  mid-turn), a NOTE says so and that `Recipient.steers` is False; where the daemon says
+  it can and the message is delivered now, `steers` is True, which is no receipt: the
+  recipient's adapter decides when the message comes. Every other `steers` is None, on
+  every send without `interrupt` too (interface 14).
 * `send`, `check`, `send_as`, `send_under`, `send_scoped` and `delete` each close the
   record they opened before they return, so no connection to it outlives the call.
 
@@ -266,6 +274,14 @@ every other refusal and comms' `unknown` end the send.
 * `WRAPPERS`: a frozenset of harness names, `{"codex", "opencode"}`: the harnesses
   whose comms wrapper takes `--name`, scope and director flags, and turns' host flags.
   A launcher treats a comms without it as offering only the Codex wrapper.
+* `STEERED_BY_WRAPPERS`: a frozenset of wrapper names, the word after `moxi comms`,
+  not harness names: `{"acp", "claude", "codex", "opencode", "pi", "terminal"}`, the
+  wrappers that take `--steered-by`, who may steer the session in the middle of its
+  turn, and `--lead`. `acp` and `terminal` run many harnesses; on `terminal` the
+  setting is kept and stamped, and no message goes into a running turn. `STEERED_BY`
+  holds the values: `anyone`, `director`, `nobody`. A comms without them takes neither
+  flag, and there every sender steers. `STEERED_BY_ENV` and `LEAD_ENV` name the stamps
+  the wrappers set.
 * `ENDS_ON_BIND_TIMEOUT`: a frozenset of harness names, `{"claude", "codex",
   "opencode", "pi"}`: the
   harnesses whose comms wrapper ends the launch with exit 75 (`moxi.exit.TEMPFAIL`) when
@@ -303,7 +319,6 @@ from types import SimpleNamespace
 
 from moxi import modules as _modules
 
-from .. import attribution as _attribution
 from .. import cache as _cache
 from .. import chat_address as _chat_address
 from .. import checks as _checks
@@ -325,12 +340,14 @@ from .. import sending as _sending
 from .. import teller as _teller
 from .. import wire as _wire
 from .. import words as _words
+from .. import words_rights as _words_rights
 from ..adapters.headless import HEADLESS, parse_exit
 from ..claimhold import ClaimServer
 from ..constants import (BACKEND_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, DIRECTORS_ENV,
-                         GLOBAL_ENV, MOCK_BACKEND_ENV, NAME_ENV, OPERATOR_ENV,
+                         GLOBAL_ENV, LEAD_ENV, MOCK_BACKEND_ENV, NAME_ENV, OPERATOR_ENV,
                          POLICY_DIRECTORS_ENV, PROJECT_ENV, SCOPE_ENV, SECRET_PREFIX_ENV, SHELL_REACH_ENV,
-                         SHIM_SOCKET_ENV, TOKEN_ENV, TOKEN_STORE_ENV, URL_ENV)
+                         SHIM_SOCKET_ENV, STEERED_BY, STEERED_BY_ENV, STEERED_BY_WRAPPERS,
+                         TOKEN_ENV, TOKEN_STORE_ENV, URL_ENV)
 from ..context import leaves_start_text_out
 from ..scoping import GLOBAL, NAME_RE, is_auto_name, qualify, split_tag
 from ..ring import RINGING_STATES, Ringing
@@ -341,8 +358,8 @@ from .operator import OperatorTell, tell_operator
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
-#: The newest interface this module is (it offers 2 through 13).
-INTERFACE = 13
+#: The newest interface this module is (it offers 2 through 14).
+INTERFACE = 14
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
@@ -987,15 +1004,6 @@ class OperatorWords:
     why: str | None = None
 
 
-#: The tiers a session's name is bound at, which `operator_words` reads from the binding
-#: history. Every other author's tier stands as attributed.
-_SESSION_TIERS = frozenset({
-    _attribution.TIER_CHOSEN,
-    _attribution.TIER_EPHEMERAL,
-    _attribution.TIER_STANDING,
-})
-
-
 def operator_words(message_id, *, timeout_s: float = READ_DEADLINE) -> OperatorWords:
     """The operator's words message `message_id` carries on its words line, when its
     sender may carry them: one of the connector's names (`[connector] identity` and
@@ -1018,68 +1026,14 @@ def operator_words(message_id, *, timeout_s: float = READ_DEADLINE) -> OperatorW
             f"comms holds no message {message_id}: check the id. A message older than "
             "local.retain_days is gone."))
     author = message["author"]
-    name, tier, attribution = author["name"], author["tier"], author["attribution"]
-    if attribution == _attribution.VERIFIED and tier in _SESSION_TIERS:
-        tier = _tier_at(name, message["timestamp"])
+    name, attribution = author["name"], author["attribution"]
+    tier = _words_rights.sent_tier(author, message["timestamp"])
     words = _words.parse(message["text"])
-    why = _words_refusal(name, tier, attribution, message["text"], words, senders)
+    why = _words_rights.refusal(name, tier, attribution, message["text"], words, senders)
     return OperatorWords(
         found=True, senders=senders, author=name, tier=tier, attribution=attribution,
         timestamp=message["timestamp"], said=None if why else words.said,
         asked=None if why else words.asked, why=why)
-
-
-def _tier_at(qualified: str, at: str) -> str:
-    """The tier `qualified` was bound at when `at` was stamped (`attribution.tier_at`),
-    `unknown` when the history holds no binding then."""
-    from ..store.open import StoreRefused
-
-    try:
-        conn = _directory.connect(_paths.comms_db(), read_only=True)
-        try:
-            tier = _attribution.tier_at(conn, qualified, at)
-        finally:
-            conn.close()
-    except (sqlite3.Error, StoreRefused, OSError) as exc:
-        raise DaemonError("comms' binding history can't be read, so comms can't say what "
-                          f"{qualified} was when it sent the message ({exc})") from exc
-    return _attribution.TIER_UNKNOWN if tier is None else tier
-
-
-def _words_refusal(name: str, tier: str, attribution: str, text: str, words,
-                   senders: tuple) -> str | None:
-    """Why the message's words don't count as the operator's, with the cure; None when
-    they do. Who sent it comes before what it carries, so nobody whose words line
-    wouldn't count is told to write one."""
-    verified = attribution == _attribution.VERIFIED
-    if not (verified and tier == _attribution.TIER_OPERATOR):
-        if name not in senders:
-            return (f"{name} sent it, and only {' or '.join(senders)} may carry the "
-                    "operator's words. Point at a message of theirs.")
-        if not verified:
-            return f"comms can't verify that {name} sent it."
-        if tier == _attribution.TIER_UNKNOWN:
-            return (f"comms has no record of the session that held {name} when it was "
-                    f"sent, so it can't tell whether {name} was a standing identity "
-                    f"then. Have {name} send it again; if that reads the same, restart "
-                    "comms' daemon, relaunch that session and send it once more.")
-        if tier != _attribution.TIER_STANDING:
-            return (f"{name} was not bound as a standing identity when it was sent "
-                    f"(it was {tier}). Provision the name (moxi-comms-provision "
-                    f"--standing {name}), relaunch its session and have it send the "
-                    "message again.")
-    if words is not None:
-        return None
-    if verified and tier == _attribution.TIER_OPERATOR and _words.too_long(text):
-        return (f"it doesn't end in a {_words.SIGIL} line: the operator's message is "
-                f"longer than one carries ({_words.SAID_MAX} lines, "
-                f"{_words.WORDS_MAX_CHARS} characters), so a message of this length "
-                "carries none of their words. Have the operator say what they decided "
-                "in a shorter message from the page's send box; the command's messages "
-                "carry none at any length.")
-    if _words.last_line(text).startswith(_words.SIGIL):
-        return f"its last line starts as a {_words.SIGIL} line but isn't a valid one."
-    return f"it doesn't end in a {_words.SIGIL} line."
 
 
 @dataclass(frozen=True)
@@ -1087,7 +1041,10 @@ class Agent:
     """A bound name: its binding as the daemon holds it, the directors its session runs
     with, and the part of them only the box's `[policy] directors` gave. `seat_mark` is a
     `SeatMark` (`seat`, `reason`) when the name is a seat's and its bind showed no launch
-    of that seat, else None."""
+    of that seat, else None. `steered_by` (`anyone`, `director`, `nobody`), `lead` (where
+    it counts) and `takes_steer` (whether its session takes a message mid-turn) are what
+    its adapter told the daemon (interface 14), each None where it told nothing; a
+    `steered_by` of None is also a launch that set none, which any sender steers."""
 
     qualified: str
     name: str
@@ -1097,6 +1054,9 @@ class Agent:
     directors: tuple = ()
     policy_directors: tuple = ()
     seat_mark: _name_holders.SeatMark | None = None
+    steered_by: str | None = None
+    lead: str | None = None
+    takes_steer: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -1209,7 +1169,8 @@ def roster(*, timeout_s: float = READ_DEADLINE) -> Roster:
                         tier=b.get("tier"), adapter=b.get("adapter"),
                         directors=directors.get(b["qualified"], ((), ()))[0],
                         policy_directors=directors.get(b["qualified"], ((), ()))[1],
-                        seat_mark=_name_holders.mark_of(b.get("seat_mark")))
+                        seat_mark=_name_holders.mark_of(b.get("seat_mark")),
+                        **_steering_of(b))
                   for b in answer.get("bindings") or ())
     standing = tuple(Standing(qualified=s["qualified"], name=s.get("name"),
                               scope=s.get("scope"), kind=s.get("kind"),
@@ -1218,6 +1179,16 @@ def roster(*, timeout_s: float = READ_DEADLINE) -> Roster:
     waiting = tuple(Waiting(qualified=q, count=w.get("count"), oldest=w.get("oldest"))
                     for q, w in (answer.get("waiting") or {}).items())
     return Roster(bound=bound, standing=standing, waiting=waiting)
+
+
+def _steering_of(binding: dict) -> dict:
+    """`steered_by`, `lead` and `takes_steer` as an `agents` row gives them, each None
+    where the daemon gave none or another type."""
+    steered_by, lead = binding.get("steered_by"), binding.get("lead")
+    takes = binding.get("takes_steer")
+    return {"steered_by": steered_by if isinstance(steered_by, str) else None,
+            "lead": lead if isinstance(lead, str) else None,
+            "takes_steer": takes if isinstance(takes, bool) else None}
 
 
 #: The kind a reserved name reads as in `roster().standing`.
@@ -1308,7 +1279,9 @@ class RosterRow:
     for what a live row's binding is when its adapter kind says so: `a chat app,
     through the connector` for the connector's kind while the connector module is
     installed; None for every other row. `seat_mark` is a live row's `Agent.seat_mark`:
-    why a seat's name is bound with no launch of that seat; None for every other row."""
+    why a seat's name is bound with no launch of that seat; None for every other row.
+    `steered_by`, `lead` and `takes_steer` are a live row's `Agent`'s, None for every
+    other row (interface 14)."""
 
     qualified: str
     name: str
@@ -1327,6 +1300,9 @@ class RosterRow:
     via: str | None = None
     policy_directors: tuple = ()
     seat_mark: _name_holders.SeatMark | None = None
+    steered_by: str | None = None
+    lead: str | None = None
+    takes_steer: bool | None = None
 
 
 #: The module that hosts comms' tools in the Claude apps, which bind as the connector kind.
@@ -1378,7 +1354,10 @@ def roster_rows(*, timeout_s: float = READ_DEADLINE, with_roster: bool = False):
             holder=getattr(kept, "holder", None) if kept else None,
             via=_via(agent.adapter),
             policy_directors=tuple(getattr(agent, "policy_directors", ()) or ()),
-            seat_mark=getattr(agent, "seat_mark", None)))
+            seat_mark=getattr(agent, "seat_mark", None),
+            steered_by=getattr(agent, "steered_by", None),
+            lead=getattr(agent, "lead", None),
+            takes_steer=getattr(agent, "takes_steer", None)))
     for row in standing.values():
         rows.append(RosterRow(
             qualified=row.qualified, name=row.name, scope=row.scope, live=False,
@@ -1628,8 +1607,12 @@ __all__ = [
     "keeps_marked_replies",
     "keeps_person_mark",
     "leaves_start_text_out",
+    "LEAD_ENV",
     "queue_owner",
     "replies_to",
+    "STEERED_BY",
+    "STEERED_BY_ENV",
+    "STEERED_BY_WRAPPERS",
     "effective", "POLICY_DIRECTORS_ENV",
     "DaemonError", "DaemonOffline", "BACKEND_ENV", "CLAIM_SOCKET_ENV", "COMMAND_ENV",
     "DIRECTORS_ENV", "GLOBAL_ENV", "MOCK_BACKEND_ENV", "NAME_ENV", "OPERATOR_ENV",

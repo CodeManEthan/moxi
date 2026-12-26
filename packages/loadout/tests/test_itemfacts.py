@@ -121,6 +121,27 @@ def test_a_hook_has_no_source_so_no_git_facts_from_the_manifest(tmp_path):
     assert all("loadout.toml" not in call for call in git.calls)
 
 
+@pytest.mark.parametrize("turn", [1, -1])
+def test_a_form_speaks_for_every_row_of_its_item(monkeypatch, turn):
+    def form(*rows):
+        rows = [{"scope": "user", "kind": "permissions", "name": "git", "harness": "opencode",
+                 "form": "entry", "state": state, "reason": reason, "target": "/t/opencode.json"}
+                for state, reason in rows][::turn]
+        rows.append({**rows[0], "name": "*", "harness": "codex", "state": "ok", "reason": ""})
+        done = SimpleNamespace(plan=SimpleNamespace(harnesses=["codex", "opencode"], wants=[]),
+                               outcome=SimpleNamespace(as_json=lambda: {"rows": rows}))
+        monkeypatch.setattr(view_mod, "row_facts", lambda done: [
+            {"covers": ["git", "net"] if row["name"] == "*" else None} for row in rows])
+        codex, opencode = itemfacts._forms(done, "user", "permissions", "git", None)
+        assert (codex["form"], codex["state"]) == ("entry", "ok")   # the rules file holds it
+        return opencode["state"], opencode["reason"]
+
+    assert form(("ok", ""), ("partly", "a deny doesn't hold")) == ("partly", "a deny doesn't hold")
+    assert form(("partly", "a deny doesn't hold"), ("blocked", "in the way")) == (
+        "blocked", "in the way. a deny doesn't hold")
+    assert form(("ok", ""), ("off", "none there")) == ("ok", "none there")
+
+
 def test_conversion_losses_are_served_per_harness(monkeypatch, tmp_path):
     source = tmp_path / "rev.md"
     # Bytes, so the file holds LF endings on every system: the form serves the file's

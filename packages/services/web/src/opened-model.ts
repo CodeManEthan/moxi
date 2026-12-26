@@ -76,6 +76,9 @@ export interface One {
   put_back: PutBack | null;
   /** Null for a row with no detached restart to tell of. */
   restarted: Restarted | null;
+  /** The plain words the row's switch's setting carries as its label; null for a row with
+   * no switch, a setting with no label, and on the phone, where the gateway drops it. */
+  switch_label: string | null;
 }
 
 /** One labelled line: its label, its text, dim words after it, a command or path shown in
@@ -323,7 +326,10 @@ export function openedLines(row: Row, one: One | null, ends: Ends | null, when: 
                  more: row.cwd ? [`Folder ${row.cwd}`] : [] });
   }
   if (!mine && row.switch !== null) {
-    lines.push({ label: "Switch", text: row.flag === null ? "can't be read" : row.flag ? "on" : "off", dim: row.switch,
+    // The setting's label leads at the desk, its key dim after it; the phone shows the key alone.
+    const on = row.flag === null ? "can't be read" : row.flag ? "on" : "off";
+    const named = desk ? one?.switch_label ?? null : null;
+    lines.push({ label: "Switch", text: named === null ? on : `${named}: ${on}`, dim: row.switch,
                  link: { text: `Settings › ${row.module}`, module: "ui", route: `settings/${row.module}` } });
   }
   if (adoptedTask(row)) {

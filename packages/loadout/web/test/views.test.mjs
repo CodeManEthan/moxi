@@ -9,19 +9,19 @@ const state = (over) => ({ loading: false, gone: false, failure: null, value: nu
 const NOTE = "Claude Code's home here is /a, but the last run in a terminal used /b. ...";
 
 test("the count's line", () => {
-  assert.equal(countLine(0), "Every item is ok.");
-  assert.equal(countLine(1), "1 item isn't ok.");
-  assert.equal(countLine(7), "7 items aren't ok.");
+  assert.equal(countLine(0), "No item needs you.");
+  assert.equal(countLine(1), "1 item needs you.");
+  assert.equal(countLine(7), "7 items need you.");
 });
 
 test("loading, then a count in the warning colour, or none in the accent", () => {
   assert.equal(driftView(state({ loading: true })).state, "loading");
   assert.deepEqual(driftView(state({ value: { problem: null, count: 3, note: null } })),
-                   { state: "up", count: 3, line: "3 items aren't ok.", tone: "warn", detail: null,
+                   { state: "up", count: 3, line: "3 items need you.", tone: "warn", detail: null,
                      note: null });
   const fine = driftView(state({ value: { problem: null, count: 0, note: null } }));
   assert.equal(fine.tone, "ok");
-  assert.equal(fine.line, "Every item is ok.");
+  assert.equal(fine.line, "No item needs you.");
 });
 
 test("the homes' note is shown beside the count and never changes it", () => {

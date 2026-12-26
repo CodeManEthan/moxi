@@ -42,8 +42,8 @@ folder's branch to its remote through repo's committer, after secrets scans ever
 would send (`moxi_loadout.push`); it needs repo and secrets, and prints one line, then what
 to do about a refusal.
 
-KIND is skill, agent, hook, permissions or mcp. Exit codes: 0 done (every item `ok` or
-`off`); 1 an error, or for `status` any item in another state; 2 usage, an unknown
+KIND is skill, agent, hook, permissions or mcp. Exit codes: 0 done (every item `ok`,
+`partly` or `off`); 1 an error, or for `status` any item in another state; 2 usage, an unknown
 manifest key included; 3 refused; 75 a lock held past its wait.
 """
 

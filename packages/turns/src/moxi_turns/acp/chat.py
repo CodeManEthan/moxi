@@ -13,6 +13,9 @@ from typing import Any, Callable
 #: envelope.
 READ_BYTES = (4 << 20) - (64 << 10)
 
+#: The statuses of a tool call that has run or is running.
+RAN_STATUSES = frozenset({"completed", "failed", "in_progress"})
+
 #: The fields a cut item always keeps.
 _KEPT = frozenset({"at", "cursor", "cut", "id", "kind"})
 
@@ -93,6 +96,11 @@ class Chat:
         self._publish([changed], cursor)
         return True
 
+    def value(self, item_id: str, name: str) -> Any:
+        """Field ``name`` of an item as it stands, or None."""
+        with self._lock:
+            return copy.deepcopy(self._items.get(item_id, {}).get(name))
+
     def append(self, kind: str, text: str, *, group: str, **fields: Any) -> str:
         """Append a text chunk to the newest item in ``group``, or make that item."""
         with self._lock:
@@ -121,6 +129,12 @@ class Chat:
         self._latest.pop(item_id, None)
         self._latest[item_id] = self._cursor
         return {**copy.deepcopy(item), "cursor": self._cursor}, self._cursor
+
+
+def has_run(status: object) -> bool:
+    """Whether a tool call at ``status`` has run or is running, so that its content can be
+    output. A call with no status yet is pending."""
+    return isinstance(status, str) and status in RAN_STATUSES
 
 
 def _size(value: Any) -> int:
@@ -157,4 +171,4 @@ def _shorten(text: str, most_bytes: int) -> str:
     return text[:low]
 
 
-__all__ = ["Chat", "READ_BYTES"]
+__all__ = ["Chat", "RAN_STATUSES", "READ_BYTES", "has_run"]

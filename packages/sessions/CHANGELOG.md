@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- Waiting on you cards omit the session link and show the subagent ID when two live
+  sessions share an ID. Live chat also uses the subagent ID in that case.
+- Sessions keeps the Waiting on you cards and row summaries in sync after an ACP request
+  opens or closes. Waiting sessions carry their diamond and heavier text in the open picker.
+- At the desk, a session with an open ACP request rises to the top of its group and
+  shows what it asks and since when in the Sessions list, running column and picker.
+- The page server's `/api/list`, `/api/more` and `/api/folders` take `typed=1`: with
+  `find`, the sessions in which a person typed the words looked for come in a second group,
+  `typed`, each row carries its newest matching prompt's time and line, and the folders
+  count them in; `finds_typed` and `typed_late` say whether prompts can be searched and
+  whether the answer was late. memory's entry point `moxi.sessions.typed` answers it when
+  memory is installed. The page doesn't draw it yet.
+- The live chat's note that the agent started work on its own stands in from the box's edge,
+  as everything around it does.
+- On the phone, a chat tool row no longer shows what the tool printed, which could hold a
+  secret. A call that has run, or may have, says that any output is hidden there and can be
+  read at the desk.
+- On the phone, a permission request and a chat tool row show the kind of call in place of
+  the agent's title, which could hold the command and any secret in it. The request says that
+  what it would run is hidden and can be read at the desk, its buttons read by their kind
+  alone, and an option that allows for good, or options that would read the same, are left
+  to the desk.
 - Interface 22: one short line for a session. `save_description(harness, session_id,
   text)` keeps it, made one line, without control or format characters, redacted when
   secrets is installed and cut at 120 characters between two words; `descriptions(keys, *,

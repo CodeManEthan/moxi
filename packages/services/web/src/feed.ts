@@ -6,7 +6,8 @@
 //
 // On the phone the gateway sends every text the page server marks `redact` as null (a
 // verdict's reason and fix, the supervisor's detail, a command line, an act's lines), and
-// every path as a handle. So each of those reads as a string or null here.
+// every path as a handle; `/api/row`'s switch label among them. So each of those reads as
+// a string or null here.
 
 import type { ApiResult } from "/m/ui/client.js";
 
@@ -381,7 +382,10 @@ export function parseOne(data: unknown): One | null {
   if (putBack === undefined) return null;
   const restarted = restartedOf(data.restarted);
   if (restarted === undefined) return null;
-  return { runs, log: data.log, unit: data.unit, units: [...data.units], today, approve, put_back: putBack, restarted };
+  const label = data.switch_label ?? null;
+  if (!isStrOrNull(label)) return null;
+  return { runs, log: data.log, unit: data.unit, units: [...data.units], today, approve, put_back: putBack, restarted,
+           switch_label: label };
 }
 
 /** `/api/ends`' value, or null when it isn't one. Unread counts stay null, never 0. */

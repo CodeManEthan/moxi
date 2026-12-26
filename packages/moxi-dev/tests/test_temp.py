@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -616,6 +617,8 @@ class _WindowsFiles:
         self.open_fds: dict[int, str] = {}
         self.refusals = 0
         self._guard = threading.Lock()
+        #: Called on each refusal, with the lock let go, before the refusal is raised.
+        self.on_refused: Callable[[], None] | None = None
 
     def __getattr__(self, name: str):
         return getattr(os, name)
@@ -637,6 +640,8 @@ class _WindowsFiles:
             if is_open:
                 self.refusals += 1
         if is_open:
+            if self.on_refused is not None:
+                self.on_refused()
             raise PermissionError(13, "The process cannot access the file", os.fspath(path))
         os.unlink(path)
 
@@ -1038,10 +1043,14 @@ def test_on_windows_a_record_open_elsewhere_goes_once_that_handle_closes(machine
                                                                          windows_like):
     held = temp.make_process_dir(machine.disk)
     peek = windows_like.files.open(held.record, os.O_RDONLY)   # a sweeper testing it
-    closer = threading.Timer(0.2, windows_like.files.close, [peek])
-    closer.start()
+
+    def close_peek() -> None:
+        # The sweeper lets go once the release has been refused.
+        windows_like.files.on_refused = None
+        windows_like.files.close(peek)
+
+    windows_like.files.on_refused = close_peek
     held.release()
-    closer.join()
     assert windows_like.files.refusals > 0
     assert os.listdir(machine.disk) == []
 

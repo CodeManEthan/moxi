@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- The launcher's `session-titles` component gives Home saved titles by session claim
+  so rows such as Waiting on you can use them ahead of typed and launch names.
+- Home's launcher rows keep their own launch names when the running list and the name
+  facts update at different times after a resume.
+- Home recognises recorded launch names that look like folder and clock text, and pauses
+  queued name reads and retries while the page is hidden.
+- The launcher's new `launch-names` component gives Home the name of each running launch by
+  its session: its comms identity, else its launch name without its date and time. Home
+  ranks saved session titles first, names typed in the harness second, and launch names third.
+- A queued job whose rounds line or round step names the role `judge` is counted among
+  those that never commit: it ends `done` with no commit and no notice, and a commit it
+  made is told "where none is expected".
+- Reading what runs costs what runs, not what ever ran: `api.running`, the live launches
+  (`live.live`, read by names, park, recycle, keep-warm, watch, doctor and the page),
+  `running_identities` and the orphaned-children sweep read a few columns of each launch
+  that may run, the system's pids once (a process is asked about only when its pid is
+  listed), and then the whole rows of the launches they give alone, in one read
+  transaction. One rebuild of the page server's feed reads the live launches once for the
+  `sessions` and `running` topics. `queue list` reads the jobs not ended and the last ten
+  ended ones alone. What each gives is unchanged.
+- On Home, a launch's row stays where it is first shown while the agents, projects and tool
+  boxes above it fill in: the Agents row reports to Home only once its first read is
+  answered, and the address of a launch brings it into view when Home shows the section.
+- Home's tool boxes and Agents row draw a session whose fact marks its words `yours`
+  (turns' `waiting on you` for a session that asks you something) as they draw words under
+  `@<name>`: the amber diamond, heavy in the box, and ranked with them, after New and
+  before waiting and going cold. The Agents row keeps its order.
+- A launch or a fork whose caller gives `stamps` refuses `MOXI_COMMS_OPERATOR`, the
+  operator's own stamp in comms: comms now lists it so that every launch removes it, and
+  no session may hold it.
 - A handoff can say what its session was about, in one line under its title: `About this
   session: <a sentence>`. With turns and sessions (interface 22), the launcher reads it
   when the turn that wrote the handoff ends, and sessions keeps it as that session's
@@ -20,6 +50,32 @@
 - A long name in All agents' rows wraps, breaking inside a word where it must, so it no
   longer runs out of the view on a phone; a tile in the Agents row keeps its one line, cut
   with an ellipsis.
+- `moxi_launcher.api.saved_asking(harness, cwd, env)` (interface 18) reads what Claude
+  Code, Codex, Grok, Muse and OpenCode have saved about asking and their sandbox, in the
+  administrator's, the person's and, with a `cwd`, that project's files, and gives each
+  value, the weightiest first, each permission rule (Codex's command rules and OpenCode's
+  agents' own among them) and each file it couldn't read, as a
+  `SavedReading` of `SavedValue` and `SavedRule`. It judges nothing. `moxi doctor`'s
+  `asking.<harness>` rows read through it, and the Claude Code row counts a
+  `permissions.defaultMode` in the managed settings before the user's and names the
+  managed file.
+- Home's launch box refreshes the title when the page becomes visible again.
+- Home's launch box shows the session's title as its first line, the name a press now
+  gives, read with Options closed and again each minute for a template with a date or a
+  time. A press on it opens the template's editor there, under a `This launch` field. A
+  name typed for a launch now counts for that launch alone: once it starts, or its command
+  is copied, the box has the template's name again. The box's height is now a minimum.
+  Beside the harness and model, a `Permissions` chip says whether the agent asks before
+  acting and a `Tools` chip which tools it may use (Claude Code and Pi), each with a menu
+  that sets them. The Options panel's group summaries wrap where they were cut.
+- Session titles accept one-line emoji sequences. `moxi launcher log --json` includes
+  `title` on each launch, with `null` when no title is set.
+- A running session can be given a title on its line in Home's tool boxes: `Rename` opens a
+  field, Enter keeps the title and Escape leaves it. The title names the session on its
+  line, on the phone's Sessions row and in Launches, for every tool, and carries over to a
+  resume or a relaunch. `POST /api/title` keeps it, and `/api/running` and
+  `/api/launches` carry `title`. The launch log gains a `title` column; an older launcher
+  refuses the newer log as it refuses any newer one.
 - More names nothing called are gone from the Python modules:
   `catalog.PASSTHROUGH_CLASSES` and `native_windows`, `store.set_run_job` and
   `entries_log`, and `fork_base_for` of a rotation entry, whose `fork_bases_for` gives

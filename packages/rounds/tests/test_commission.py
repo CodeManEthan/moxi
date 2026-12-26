@@ -85,7 +85,7 @@ def test_a_commission_cuts_the_branch_from_the_target_and_records_the_build(
     path = opened()
     base = repo.rev("main")
 
-    assert run(ROUND, "B1", "--builder", "coder", "--record", "comms:1234567",
+    assert run(ROUND, "B1", "--builder", "coder", "--kind", "work", "--record", "comms:1234567",
                "--as", "planner") == 0
 
     [event] = events(path, "build.commissioned")
@@ -181,7 +181,7 @@ def test_a_self_start_commission_refuses_an_unreadable_project_log(
 def test_a_commission_records_the_shipped_render_settings_with_no_command(repo, opened):
     path = opened()
 
-    assert run(ROUND, "B1", "--builder", "coder") == 0
+    assert run(ROUND, "B1", "--builder", "coder", "--kind", "work") == 0
 
     [event] = events(path, "build.commissioned")
     assert event["render"] == {
@@ -207,9 +207,9 @@ def test_a_commission_records_the_repos_render_table_and_a_later_edit_leaves_it(
         brief = ["Look at the band."]
     """)
 
-    assert run(ROUND, "B1", "--builder", "coder") == 0
+    assert run(ROUND, "B1", "--builder", "coder", "--kind", "work") == 0
     config.write_text("[projects.proj-a.render]\nmax_pages = 2\n", encoding="utf-8")
-    assert run(OTHER, "B1", "--builder", "coder") == 0
+    assert run(OTHER, "B1", "--builder", "coder", "--kind", "work") == 0
 
     [first] = (one["render"] for one in events(path, "build.commissioned"))
     [second] = (one["render"] for one in events(other, "build.commissioned"))
@@ -479,7 +479,7 @@ def test_a_bad_pointer_is_refused_and_a_refusal_writes_nothing(repo, opened):
 def test_the_command_exits_refused_with_each_unmet_condition(repo, opened, capsys):
     opened(flow="full")
 
-    assert run(ROUND, "B1", "--builder", "coder") == 3
+    assert run(ROUND, "B1", "--builder", "coder", "--kind", "work") == 3
 
     said = capsys.readouterr().err
     assert "no version of the design is frozen" in said
@@ -514,7 +514,7 @@ def test_a_rerun_after_a_stop_keeps_its_own_worktree_and_records_one_build(
     assert events(path, "build.commissioned") == []
     monkeypatch.setattr(write, "_append", real)
 
-    assert run(ROUND, "B1", "--builder", "coder") == 0
+    assert run(ROUND, "B1", "--builder", "coder", "--kind", "work") == 0
 
     [event] = events(path, "build.commissioned")
     assert event["build"] == stopped.build
@@ -762,7 +762,7 @@ def refused_declaring(name=ROUND, **given) -> list:
 def test_a_light_flow_declares_the_stage_as_it_commissions_it(repo, opened, capsys):
     path = opened(stages=())
 
-    assert run(ROUND, "--repo", "PROJ-A", "--branch", "work", "--builder", "coder",
+    assert run(ROUND, "--repo", "PROJ-A", "--branch", "work", "--builder", "coder", "--kind", "work",
                "--slice", "1a=the log", "--minutes", "30",
                "--slice", "1b=the fold", "--minutes", "20") == 0
 
@@ -784,7 +784,7 @@ def test_a_slice_declared_over_the_limit_is_commissioned_with_a_warning(repo, op
                                                                        capsys):
     path = opened(stages=())
 
-    assert run(ROUND, "--repo", "proj-a", "--branch", "work", "--builder", "coder",
+    assert run(ROUND, "--repo", "proj-a", "--branch", "work", "--builder", "coder", "--kind", "work",
                "--slice", "1a=the log", "--minutes", "45",
                "--slice", "1b=the fold", "--minutes", "50") == 0
 
@@ -830,7 +830,7 @@ def test_a_stage_over_the_cap_is_commissioned_with_the_warning_the_fold_gave(
     folded_with(tmp_path, "files = 20", 'packages = ["rounds", "moxi", "ui"]')
     capsys.readouterr()
 
-    assert run(ROUND, "B1", "--builder", "coder") == 0
+    assert run(ROUND, "B1", "--builder", "coder", "--kind", "work") == 0
 
     warnings = [line for line in capsys.readouterr().out.splitlines()
                 if line.startswith("warning:")]
@@ -986,7 +986,7 @@ def test_a_form_that_mixes_or_lacks_what_declaring_needs_is_bad_arguments(
 def test_a_stage_declared_at_commission_keeps_the_render_pages_given(repo, opened):
     path = opened(stages=())
 
-    assert run(ROUND, "--repo", "proj-a", "--branch", "work", "--builder", "coder",
+    assert run(ROUND, "--repo", "proj-a", "--branch", "work", "--builder", "coder", "--kind", "work",
                "--render-page", "rounds", "--render-page", "rounds:proj-a/a-round") == 0
 
     [declared] = events(path, "stage.declared")
@@ -1009,7 +1009,7 @@ def test_the_render_page_flag_is_refused_with_a_stage_of_the_plan(repo, opened, 
     path = opened()
     before = path.read_bytes()
 
-    assert run(ROUND, "B1", "--builder", "coder", "--render-page", "rounds") == 2
+    assert run(ROUND, "B1", "--builder", "coder", "--kind", "work", "--render-page", "rounds") == 2
 
     assert "--render-page and --system declare a stage of their own" in capsys.readouterr().err
     assert path.read_bytes() == before
@@ -1028,7 +1028,7 @@ def test_a_stage_declared_at_commission_keeps_the_systems_given(
         repo, opened, capsys, systems_readable):  # noqa: F811 -- a fixture
     path = opened(stages=())
 
-    assert run(ROUND, "--repo", "proj-a", "--branch", "work", "--builder", "coder",
+    assert run(ROUND, "--repo", "proj-a", "--branch", "work", "--builder", "coder", "--kind", "work",
                "--system", "macos", "--system", "windows") == 0
 
     [declared] = events(path, "stage.declared")
@@ -1091,7 +1091,7 @@ def test_the_system_flag_is_refused_with_a_stage_of_the_plan(repo, opened, capsy
     path = opened()
     before = path.read_bytes()
 
-    assert run(ROUND, "B1", "--builder", "coder", "--system", "macos") == 2
+    assert run(ROUND, "B1", "--builder", "coder", "--kind", "work", "--system", "macos") == 2
 
     assert "--system declare a stage of their own" in capsys.readouterr().err
     assert path.read_bytes() == before
@@ -1100,7 +1100,7 @@ def test_the_system_flag_is_refused_with_a_stage_of_the_plan(repo, opened, capsy
 def test_each_slice_needs_its_minutes(repo, opened, capsys):
     opened(stages=())
 
-    assert run(ROUND, "--repo", "proj-a", "--branch", "work", "--builder", "coder",
+    assert run(ROUND, "--repo", "proj-a", "--branch", "work", "--builder", "coder", "--kind", "work",
                "--slice", "1a=the log") == 2
 
     assert "each slice has its minutes" in capsys.readouterr().err

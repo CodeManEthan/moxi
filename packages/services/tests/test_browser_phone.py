@@ -296,6 +296,26 @@ def test_a_stopped_daemons_closed_row_offers_start_and_a_moxi_row_no_turn_on_or_
     expect(panel.locator('[data-action="remove"]')).to_have_count(0)
 
 
+#: services' own alert timer, whose switch's setting carries a label.
+ALERTS = "services/alerts"
+
+
+def test_a_switchs_label_reaches_the_desk_and_not_the_phone(gw, phone):
+    shell, _, _ = gw
+    acts_on(phone)
+    panel = services_on(phone)
+    desk = get(shell, f"api/row?id={ALERTS}")
+    assert desk["switch_label"] == "Alert on failing checks", desk
+    name = desk["row"]["name"]
+    with phone.expect_response(lambda r: "/m/services/api/row?" in r.url and r.status == 200) as read:
+        part = opened(panel, ALERTS, name)
+    assert read.value.json()["switch_label"] is None, read.value.json()
+    switch = part.locator('[data-line="Switch"]')
+    expect(switch.locator('[data-line="text"]')).to_have_text("off" if desk["row"]["flag"] is False else "on")
+    expect(switch).not_to_contain_text("Alert on failing checks")
+    expect(switch).to_contain_text("alerts.enabled")
+
+
 def _phone_stop(page, panel, ident: str, name: str) -> None:
     part = opened(panel, ident, name)
     press(foot(part).filter(has_text="Stop"))

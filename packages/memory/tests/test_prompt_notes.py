@@ -276,3 +276,152 @@ def test_status_reports_scope_and_the_last_seven_days():
     assert cli._prompt_note_line(summary) == (
         "prompt note: on for 2 identities; last 7 days: 2 notes (1 partial), "
         "1 reminder (late 1), median 20 ms")
+
+
+# -- a launch without memory's start text ---------------------------------------------
+
+def text_off(*names, stamp=None):
+    """This process's environment, as a session's whose launch leaves out the start texts
+    of `names` (or carries `stamp` as it is)."""
+    import json
+
+    return {**os.environ,
+            turns.START_TEXT_OFF_ENV: json.dumps(list(names)) if stamp is None else stamp}
+
+
+def test_with_memorys_text_off_a_plain_prompt_gets_nothing():
+    assert listener.prompt(event(env=text_off("memory"))) is None
+    assert listener.prompt(event(env=text_off("comms", "memory"))) is None
+
+
+def test_with_memorys_text_off_unreadable_settings_give_nothing(monkeypatch):
+    from moxi_memory import settings
+
+    monkeypatch.setattr(settings, "read",
+                        lambda env: (_ for _ in ()).throw(RuntimeError("broken")))
+    assert listener.prompt(event(env=text_off("memory"))) is None
+
+
+@pytest.mark.parametrize(("exc", "why"), [
+    (index.IndexMissing("gone"), "no-index"),
+    (RuntimeError("unexpected"), "error"),
+])
+def test_with_memorys_text_off_a_failed_weighing_gives_nothing_and_records_none(
+        monkeypatch, exc, why):
+    write_config("[prompt_note]\nenabled = true\n")
+    assert listeners.prompt_wait_ms({}) == 1300
+    monkeypatch.setattr(weigh, "weigh", lambda *args, **kwargs: (_ for _ in ()).throw(exc))
+    recorded = {}
+    monkeypatch.setattr(listener, "_record_prompt",
+                        lambda *args, **kwargs: recorded.update(kwargs))
+
+    assert listener.prompt(event(env=text_off("memory"))) is None
+    assert recorded["shown"] == "none" and recorded["why"] == why
+
+
+def test_with_memorys_text_off_a_late_weighing_gives_nothing(monkeypatch):
+    write_config("[prompt_note]\nenabled = true\n")
+    assert listeners.prompt_wait_ms({}) == 1300
+    monkeypatch.setattr(weigh, "weigh", lambda *args, **kwargs: result(parts=0,
+                                                                       partial=True))
+    monkeypatch.setattr(weigh, "note", lambda found, **kwargs: "new parts only")
+    recorded = []
+    monkeypatch.setattr(listener, "_record_prompt",
+                        lambda *args, **kwargs: recorded.append(kwargs))
+    assert listener.prompt(event(env=text_off("memory"))) is None
+    monkeypatch.setattr(listeners, "_kept_prompt_wait_ms", listener.PROMPT_MARGIN_MS)
+    assert listener.prompt(event(env=text_off("memory"))) is None
+    assert [(r["shown"], r["why"]) for r in recorded] == [("none", "late")] * 2
+
+
+def test_with_memorys_text_off_a_session_started_before_the_note_gets_nothing():
+    assert listeners.prompt_wait_ms({}) is None
+    write_config("[prompt_note]\nenabled = true\n")
+    state.connect().close()
+
+    assert listener.prompt(event(env=text_off("memory"))) is None
+
+    conn = state.connect()
+    try:
+        row = conn.execute("SELECT shown, why FROM prompt_notes").fetchone()
+    finally:
+        conn.close()
+    assert row == ("none", "unbound")
+
+
+def test_with_memorys_text_off_the_note_opens_with_its_own_heading(monkeypatch):
+    write_config("[prompt_note]\nenabled = true\n")
+    assert listeners.prompt_wait_ms({}) == 1300
+    monkeypatch.setattr(weigh, "weigh", lambda *args, **kwargs: weighed_with_closest())
+    recorded = []
+    monkeypatch.setattr(listener, "_record_prompt",
+                        lambda *args, **kwargs: recorded.append(kwargs))
+
+    whole = listener.prompt(event())
+    alone = listener.prompt(event(env=text_off("memory")))
+    assert whole.splitlines()[0] == f"{listener.REMINDER} {weigh.HEADING}"
+    assert alone.splitlines()[0] == (
+        "memory: parts of this prompt that past sessions mention (sessions, last time; a "
+        "count, not a decision):")
+    assert alone.splitlines()[1:] == whole.splitlines()[1:]
+    assert listener.REMINDER not in alone
+    assert [(r["shown"], r["why"]) for r in recorded] == [("note", "weighed")] * 2
+
+
+def test_with_memorys_text_off_a_session_refused_search_still_gets_nothing(monkeypatch):
+    write_config("[prompt_note]\nenabled = true\n")
+    assert listeners.prompt_wait_ms({}) == 1300
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("a refused session was weighed or recorded")
+
+    monkeypatch.setattr(weigh, "weigh", refuse)
+    monkeypatch.setattr(listener, "_record_prompt", refuse)
+    env = {**refusing("command:moxi memory search"),
+           turns.START_TEXT_OFF_ENV: '["memory"]'}
+    assert listener.prompt(event(env=env)) is None
+
+
+@pytest.mark.parametrize("stamp", ['["comms"]', '"memory"', "memory", '{"memory": 1}'],
+                         ids=["another-name", "a-string", "not-json", "an-object"])
+def test_another_name_or_a_stamp_that_is_not_a_list_keeps_the_reminder(stamp):
+    assert listener.prompt(event(env=text_off(stamp=stamp))) == listener.REMINDER
+
+
+def test_a_turns_without_start_text_off_keeps_the_reminder(monkeypatch):
+    import sys
+
+    ev = event(env=text_off("memory"))
+    older = SimpleNamespace(refused_command=turns.refused_command)
+    monkeypatch.setitem(sys.modules, "moxi_turns", older)
+    assert listener.text_off(ev) is False
+    assert listener.prompt(ev) == listener.REMINDER
+    monkeypatch.setitem(sys.modules, "moxi_turns", None)
+    assert listener.prompt(ev) == listener.REMINDER
+
+
+def test_with_memorys_text_off_the_start_still_writes_the_row_and_fire_the_ingest(
+        monkeypatch, tmp_path):
+    from moxi_memory import links
+    from moxi_memory import start as starter
+
+    shop_dir = tmp_path / "work" / "shop"
+    (shop_dir / ".git").mkdir(parents=True)
+    fake = SimpleNamespace(caller_identity=lambda env=None: "planner")
+    monkeypatch.setattr(links, "comms", lambda: links.Link(links.READY, fake))
+    env = text_off("memory")
+    begin = turns.SessionEvent("start", "claude", "me", env=env, cwd=str(shop_dir))
+    assert listener.start(begin) is not None
+    listener.lists(begin)
+    conn = state.connect()
+    try:
+        row = table.row(conn, "claude", "me")
+    finally:
+        conn.close()
+    assert (row.label, row.identity) == ("shop", "planner")
+    fired = []
+    monkeypatch.setattr(starter, "fire", fired.append)
+    turn = turns.SessionEvent("turn", "claude", "me", env=env, turn_id="t1",
+                              outcome="completed")
+    listener.fire(turn)
+    assert fired == [turn]

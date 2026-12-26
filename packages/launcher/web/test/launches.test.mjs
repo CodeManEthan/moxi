@@ -45,6 +45,11 @@ test("a launch reads its time, name, preset, harness, model and effort", () => {
   const bare = homeLaunch(item({ preset_kind: null, preset_name: null, model: null, effort: null, identity: null,
                                  target: "headless", slot: null, name: "kestrel 09:30" }), TIMES, NOW);
   assert.deepEqual([bare.how, bare.where, bare.name], ["claude", "headless", `kestrel · ${hhmm(at(26))}`]);
+  // A kept title names it over its launch's name; the tooltip keeps the launch's name.
+  const titled = homeLaunch(item({ title: "Fix the login page" }), TIMES, NOW);
+  assert.equal(titled.name, "Fix the login page");
+  assert.equal(titled.title, shown.title);
+  assert.equal(homeLaunch(item({ title: 7 }), TIMES, NOW).name, "kestrel-lead");
   assert.equal(homeLaunch(item({ preset_kind: "seat", preset_name: "ui lead" }), TIMES, NOW).how, "seat preset ui lead · claude · opus · high");
 });
 

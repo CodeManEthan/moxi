@@ -227,8 +227,12 @@ export const UNREAD = "Moxi can't read the slots, so stopping it may end session
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
 /** The slots server's confirm for its Stop or Restart from `/api/ends`, or null when
- * nothing is in use (a plain press, no `ends`). `phone` drops the sessions' labels. */
-export function slotsConfirm(a: Act, ends: Ends, phone: boolean): Confirm | null {
+ * nothing is in use (a plain press, no `ends`). `phone` drops the sessions' labels. At the
+ * desk, `names` gives the words for a session by its slot where launcher's running launch
+ * names it (`slots-model.ts`); a slot it doesn't hold reads as `/api/ends` gives it. The
+ * count and what the press sends come from `ends` alone. */
+export function slotsConfirm(a: Act, ends: Ends, phone: boolean,
+                             names: ReadonlyMap<number, string> | null = null): Confirm | null {
   const n = inUse(ends);
   const verb = a.body.act === "restart" ? "Restart" : "Stop";
   if (n === null) {
@@ -240,7 +244,11 @@ export function slotsConfirm(a: Act, ends: Ends, phone: boolean): Confirm | null
   const sessions = ends.sessions!;
   const count = sessions.length;
   const ended: string[] = [];
-  if (!phone) for (const s of sessions) ended.push(s.label ? `${s.label} in slot ${s.slot}` : `slot ${s.slot}`);
+  if (!phone) {
+    for (const s of sessions) {
+      ended.push(names?.get(s.slot) ?? (s.label ? `${s.label} in slot ${s.slot}` : `slot ${s.slot}`));
+    }
+  }
   else if (count) ended.push(plural(count, "session", "sessions"));
   if (ends.open) ended.push(plural(ends.open, "open slot", "open slots"));
   if (ends.jobs) ended.push(plural(ends.jobs, "job", "jobs"));

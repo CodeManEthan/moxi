@@ -7,6 +7,8 @@ import asyncio
 import contextlib
 import json
 import os
+from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from moxi import proc
@@ -14,16 +16,17 @@ from moxi_dev.testing import PROC_WAIT_S
 from test_page import _send, get, loopback, served
 from test_page_state import Stream, quick
 
-from moxi_launcher import api, first, page, pagehandlers, slots, store
+from moxi_launcher import api, first, names, page, pagehandlers, slots, store
 
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 CWD = "/srv/work/proj-a"
 #: How the page server finds a harness's program, before the tests' fixture stands it in.
 REAL_FOUND = pagehandlers._found
 #: The keys of every entry, in the order they are declared.
-ENTRY = ["request_id", "harness", "harness_name", "session_id", "name", "identity", "seat", "where", "started_at",
+ENTRY = ["request_id", "harness", "harness_name", "session_id", "name", "has_recorded_name",
+         "identity", "seat", "where", "started_at",
          "model", "effort", "cache", "waits", "covered", "activity",
-         "next_keep_alive_at", "round_step", "warn_at"]
+         "next_keep_alive_at", "round_step", "warn_at", "title"]
 
 
 @pytest.fixture(autouse=True)
@@ -204,6 +207,27 @@ def test_the_route_answers_the_running_launches_with_no_path(conn):
     assert CWD.encode() not in raw and b"/srv" not in raw
 
 
+@pytest.mark.parametrize(("format_text", "expected"), [("%H:%M", "proj-a 09:00"),
+                                                       ("%I:%M %p", "proj-a 09:00 AM")])
+def test_the_route_distinguishes_a_rendered_clock_name_from_a_root_fallback(
+        conn, format_text, expected):
+    now = datetime(2026, 3, 1, 9, tzinfo=UTC)
+    name = names.render(f"<project> <time:{format_text}>", names.Pieces(project="proj-a"),
+                        now=now)
+    launched(conn, "named", values={"name": name}, at=now.isoformat())
+    root = Path.cwd().anchor
+    launched(conn, "unnamed", cwd=root, values={}, at=now.isoformat())
+
+    status, data, _ = get("/api/running")
+    assert status == 200
+    by_id = {entry["request_id"]: entry for entry in data["sessions"]}
+    assert by_id["named"]["name"] == expected
+    assert by_id["named"]["has_recorded_name"] is True
+    assert by_id["unnamed"]["where"]["folder"] == ""
+    assert by_id["unnamed"]["name"].startswith(f"{root} ")
+    assert by_id["unnamed"]["has_recorded_name"] is False
+
+
 def test_the_route_is_the_gateways_and_marks_the_activity_text():
     exported = loopback().export(page.PAGE)
     routes = {route["path"]: route for route in exported["routes"]}
@@ -211,6 +235,7 @@ def test_the_route_is_the_gateways_and_marks_the_activity_text():
     assert routes["/api/running"]["kind"] == "read"
     entry = page.RUNNING["sessions"].items.items
     assert entry["activity"].items["text"].mark == "redact"
+    assert entry["has_recorded_name"].type == "bool" and entry["has_recorded_name"].mark is None
     assert "cwd" not in entry and set(entry["where"].items) == {
         "target", "slot", "project_key", "folder"}
     assert all(out.mark is None for out in entry["where"].items.values())
@@ -299,9 +324,9 @@ def test_a_call_of_the_route_starts_the_feed(conn, monkeypatch):
     real = pagehandlers.gather_running
     calls = []
 
-    def counted(joined=None):
+    def counted(joined=None, live_rows=None):
         calls.append(joined)
-        return real(joined)
+        return real(joined, live_rows)
 
     monkeypatch.setattr(pagehandlers, "gather_running", counted)
 
@@ -503,5 +528,114 @@ def test_reading_the_round_step_and_mark_makes_no_more_queries(conn, monkeypatch
         launched(conn, f"r{n}", values={"round_step": STEP, "warn_at": "1x"})
     ran = _counted_queries(monkeypatch)
     assert len(api.running()) == 3
-    # One read of the running launches and one of each launch's session ids.
-    assert len([one for one in ran if one.lstrip().upper().startswith(("SELECT", "WITH"))]) == 4
+    # One narrow read of the launches that may run, one of the live ones' whole rows and
+    # one of their session ids together: three, however many launches there are.
+    assert len([one for one in ran if one.lstrip().upper().startswith(("SELECT", "WITH"))]) == 3
+
+
+# --- one read of the live launches for each rebuild -----------------------------------------
+
+
+def _counted_candidates(monkeypatch, *, fail_first: bool = False) -> list[int]:
+    """Every narrow read of the launches that may run (`store.candidates`), as it runs;
+    the first raises when `fail_first`."""
+    real = store.candidates
+    reads: list[int] = []
+
+    def counted(read_conn):
+        reads.append(1)
+        if fail_first and len(reads) == 1:
+            raise PermissionError(13, "Permission denied")
+        return real(read_conn)
+
+    monkeypatch.setattr(store, "candidates", counted)
+    return reads
+
+
+def _still_feed() -> pagehandlers._Feed:
+    """A feed whose poller and joiner are stopped before they run, so only the test asks
+    it for rebuilds."""
+    feed = pagehandlers._Feed(asyncio.get_running_loop())
+    feed.task.cancel()
+    feed.join_task.cancel()
+    return feed
+
+
+def _shown(feed: pagehandlers._Feed, topic: str) -> list[str]:
+    return [entry["request_id"] for entry in feed.topics._values[topic]["sessions"]]
+
+
+def test_one_rebuild_reads_the_live_launches_once_for_both_topics(conn, monkeypatch):
+    launched(conn, "r1", at="2026-03-01T09:00:00.000000Z")
+    reads = _counted_candidates(monkeypatch)
+
+    async def go():
+        feed = _still_feed()
+        try:
+            await feed.on_changed()
+            assert len(reads) == 1
+            assert _shown(feed, "sessions") == _shown(feed, "running") == ["r1"]
+            # A join pass's rebuild of `running` takes the rows read last.
+            await feed._published()
+            assert len(reads) == 1
+            launched(conn, "r2", at="2026-03-01T10:00:00.000000Z")
+            await feed.on_changed()
+            assert len(reads) == 2
+            assert _shown(feed, "sessions") == _shown(feed, "running") == ["r2", "r1"]
+        finally:
+            feed.version.close()
+
+    asyncio.run(go())
+
+
+def test_a_read_that_raises_is_each_topics_error_and_the_next_reads_again(conn,
+                                                                          monkeypatch):
+    launched(conn, "r1")
+    reads = _counted_candidates(monkeypatch, fail_first=True)
+    detail = pagehandlers.UNEXPECTED.format("PermissionError")
+
+    async def go():
+        feed = _still_feed()
+        try:
+            await feed.on_changed()
+            assert len(reads) == 1
+            sessions = feed.topics._values["sessions"]
+            running = feed.topics._values["running"]
+            assert (sessions["state"], sessions["detail"], sessions["sessions"]) == (
+                "error", detail, [])
+            assert running == {"state": "error", "detail": detail, "count": 0,
+                               "sessions": [], "installed_harnesses": []}
+            await feed.on_changed()
+            assert len(reads) == 2
+            assert _shown(feed, "sessions") == _shown(feed, "running") == ["r1"]
+        finally:
+            feed.version.close()
+
+    asyncio.run(go())
+
+
+def test_the_route_reads_anew_and_shows_a_launch_just_started(conn, monkeypatch):
+    monkeypatch.setattr(pagehandlers, "TICK", 3600.0)
+    monkeypatch.setattr(pagehandlers, "REGATHER", 3600.0)
+    monkeypatch.setattr(pagehandlers, "FIRST_JOIN_WAIT_S", 0.1)
+    launched(conn, "r1", at="2026-03-01T09:00:00.000000Z")
+
+    async def go():
+        app = served()
+        try:
+            status, raw = await _send(app, "GET", "/api/running", b"", None)
+            assert status == 200
+            assert [e["request_id"] for e in json.loads(raw)["sessions"]] == ["r1"]
+            # The poller does not rebuild again before the next call.
+            launched(conn, "r2", at="2026-03-01T10:00:00.000000Z")
+            status, raw = await _send(app, "GET", "/api/running", b"", None)
+            assert status == 200
+            assert [e["request_id"] for e in json.loads(raw)["sessions"]] == ["r2", "r1"]
+        finally:
+            feed = pagehandlers._current
+            if feed is not None:
+                feed.task.cancel()
+                feed.join_task.cancel()
+                feed.version.close()
+
+    asyncio.run(go())

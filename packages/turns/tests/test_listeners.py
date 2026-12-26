@@ -330,6 +330,46 @@ def test_kept_texts_are_cut_only_when_together_they_pass_the_total(caplog):
     assert "k 000" not in out
 
 
+SHARES = [
+    ([("a", "short"), ("b", _lines("p", 100)), ("c", None)], 300, {}),
+    ([("a", _lines("p", 100)), ("b", _lines("q", 100))], 400, {"b": _lines("k", 4)}),
+    ([("a", "plain a"), ("b", "plain b")], 50, {"a": _lines("k", 5), "b": _lines("m", 20)}),
+    ([("a", None), ("b", None)], 100, {"a": _lines("m", 20), "b": _lines("k", 5)}),
+    ([("a", None), ("b", "")], 300, {}),
+    ([("a", "p" * 199)], 300, {"a": "k" * 100}),
+]
+
+
+@pytest.mark.parametrize(("answers", "total", "kept"), SHARES)
+def test_share_out_joins_its_pieces_and_says_their_cut_lines_kept_first(
+        caplog, answers, total, kept):
+    caplog.set_level("DEBUG")
+    pieces = listeners.share_pieces(answers, total, kept=kept)
+    assert caplog.records == []
+    joined = listeners.JOIN.join(t for p in pieces for t in (p.kept, p.plain) if t)
+    assert listeners.share_out(answers, total, kept=kept) == (joined or None)
+    said = [*(p.kept_said for p in pieces if p.kept_said),
+            *(p.plain_said for p in pieces if p.plain_said)]
+    assert [r.getMessage() for r in caplog.records] == [s[0] % s[1:] for s in said]
+    # Each piece holds its entry's lengths before the share.
+    for piece in pieces:
+        plain = dict(answers).get(piece.entry) or ""
+        assert (piece.kept_chars, piece.plain_chars) == (len(kept.get(piece.entry, "")),
+                                                         len(plain))
+    assert "p 000" not in repr(pieces) and "k 000" not in repr(pieces)
+
+
+def test_cut_says_what_its_quiet_part_works_out(caplog):
+    long = _lines("p", 50)
+    for holds in (10, 200, len(long)):
+        caplog.clear()
+        fitted, said = listeners._fit(long, holds, "a")
+        assert caplog.records == []
+        assert listeners.cut(long, holds, "a") == fitted
+        assert [r.getMessage() for r in caplog.records] == (
+            [] if said is None else [said[0] % said[1:]])
+
+
 def test_a_start_row_may_answer_kept_text_or_a_list_of_kept_and_plain_text():
     reg = registry(Entry("launcher", [("start", "listener_targets:kept"),
                                       ("start", "listener_targets:cache")]),

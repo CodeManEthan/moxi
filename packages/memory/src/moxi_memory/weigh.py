@@ -5,7 +5,9 @@ sessions (`parts`, at most 5), the units that came up in none or one (`new`, at 
 how many parts came up in so many sessions that a count says nothing (`common`), the
 two past sessions closest to the prompt (`closest`), and what left the counting short:
 candidates not counted in time (`uncounted`, `partial`) and the lines search adds while
-the index is incomplete (`notes`). `note` turns it into the short text a session reads.
+the index is incomplete (`notes`). `note` turns it into the short text a session reads,
+opening with the reminder's sentence, or, for a session that gets no reminder, with
+`HEADING_ALONE`.
 
 The prompt is cut with the index tokenizer's Unicode rule. Short punctuation joins keep
 technical names and paths in one unit; other punctuation ends a clause. English function
@@ -609,24 +611,28 @@ def _newest(sessions: tuple[SessionMatch, ...]) -> float | None:
     return max((matched.at for matched in sessions), default=0.0) or None
 
 
+#: What the note's heading says of its counts.
+_COUNTS = "(sessions, last time; a count, not a decision):"
 #: What the note says before its lines, after the reminder's sentence.
-HEADING = ("Parts of this prompt they mention (sessions, last time; a count, not a "
-           "decision):")
+HEADING = f"Parts of this prompt they mention {_COUNTS}"
+#: The note's first line where it doesn't open with the reminder's sentence.
+HEADING_ALONE = f"memory: parts of this prompt that past sessions mention {_COUNTS}"
 #: The most characters of a part's text the note shows.
 TEXT_CHARS = 40
 
 
-def note(weighing: Weighing) -> str | None:
+def note(weighing: Weighing, *, opens_with_reminder: bool = True) -> str | None:
     """The note for `weighing`: a heading opening with the reminder's sentence, then a
     line each for the parts with history, the new units, the common and uncounted parts,
     and the closest sessions, each only when it has something. None when there was
-    nothing to weigh."""
+    nothing to weigh. With `opens_with_reminder` false the heading is `HEADING_ALONE`,
+    for a session that gets no reminder; the lines under it are the same."""
     from .clock import day
     from .listener import REMINDER
 
     if not (weighing.parts or weighing.new or weighing.common or weighing.uncounted):
         return None
-    lines = [f"{REMINDER} {HEADING}"]
+    lines = [f"{REMINDER} {HEADING}" if opens_with_reminder else HEADING_ALONE]
     if weighing.parts:
         lines.append("  " + "; ".join(
             f"{_quote(part.text)} {part.sessions}"
@@ -672,6 +678,7 @@ __all__ = [
     "Closest",
     "Counted",
     "HEADING",
+    "HEADING_ALONE",
     "JOIN",
     "MAX_TOKENS",
     "NEW_SHOWN",

@@ -3,6 +3,7 @@ the auto-memory offer and its write rules, the first full ingest, and a fresh
 environment with no harness roots. Every Claude Code settings file here is in the test's
 own home."""
 
+import contextlib
 import io
 import json
 import os
@@ -10,10 +11,11 @@ import stat
 import sys
 
 import pytest
+from moxi import config, files
 from moxi.paths import link_target
 from moxi_sessions import api
 
-from moxi_memory import settings, setup, start
+from moxi_memory import index, old_sessions, settings, setup, start, state
 
 T = api.testing
 
@@ -258,12 +260,99 @@ def test_teardown_leaves_the_settings_file(spawned, settings_file):
 
 def test_the_first_full_ingest_starts_detached_only_on_a_yes(spawned, settings_file):
     write_settings(settings_file, {"autoMemoryEnabled": False})
-    code, said = run(Asker("n"))
-    assert spawned == [] and f"start it later with: {setup.INGEST_LINE}" in said
-    code, said = run(Asker("y"))
+    ask = Asker("y")
+    code, said = run(ask)
     assert spawned == [["--all"]]
+    assert len(ask.questions) == 1 and "On a no it leaves out sessions from before" in ask.said[0]
     assert f"watch it with: {setup.STATUS_LINE}" in said
     assert "asked for the first full ingest" in said and "running" not in said
+
+
+@pytest.mark.parametrize("answer", ["n", ""])
+def test_a_no_to_the_first_full_ingest_turns_old_sessions_off(answer, spawned,
+                                                              settings_file):
+    write_settings(settings_file, {"autoMemoryEnabled": False})
+    code, said = run(Asker(answer))
+    assert code == 0 and spawned == []
+    assert settings.read()[old_sessions.KEY] is False
+    assert f"To read the old ones too: {old_sessions.ENABLE_LINE}" in said
+    ask = Asker("y")                        # an update asks nothing and starts nothing
+    code, said = run(ask)
+    assert code == 0 and ask.questions == [] and spawned == []
+    assert "Old sessions are off: memory doesn't read sessions from before" in said
+    assert "this install doesn't change that" in said and old_sessions.ENABLE_LINE in said
+
+
+def test_a_no_that_cant_be_written_is_said(spawned, settings_file, monkeypatch):
+    write_settings(settings_file, {"autoMemoryEnabled": False})
+
+    def refused(*args, **kw):
+        raise config.ConfigError(None, old_sessions.KEY, "can't be written", "free some room")
+
+    monkeypatch.setattr(config, "set_value", refused)
+    code, said = run(Asker("n"))
+    assert code == 1 and spawned == [] and "can't be written" in said
+    assert "they are still read" in said and old_sessions.DISABLE_LINE in said
+
+
+def test_a_config_in_error_starts_no_first_ingest(spawned):
+    write_config("nothing = 1\n")
+    code, said = run(Asker("y"))
+    assert code == 1 and spawned == [] and "setup starts no read" in said
+
+
+def listed_once():
+    with index.writer() as w, contextlib.closing(w.connect()) as conn:
+        index.meta_set(conn, "listed.claude", 3)
+
+
+def asked_for():
+    with contextlib.closing(state.connect()) as sc:
+        state.ask(sc, "all")
+
+
+@pytest.mark.parametrize("begin", [listed_once, asked_for])
+def test_setup_asks_nothing_once_a_read_has_begun(begin, spawned, settings_file):
+    write_settings(settings_file, {"autoMemoryEnabled": False})
+    begin()
+    ask = Asker("")
+    code, said = run(ask)
+    assert code == 0 and ask.questions == [] and spawned == []
+    assert "memory reads your past sessions already" in said
+    assert settings.read()[old_sessions.KEY] is True
+
+
+def test_setup_asks_nothing_where_the_person_turned_old_sessions_on(spawned, settings_file):
+    write_settings(settings_file, {"autoMemoryEnabled": False})
+    config.set_value("memory", old_sessions.KEY, value=True, by="test")
+    ask = Asker("")
+    code, said = run(ask)
+    assert code == 0 and ask.questions == [] and spawned == []
+    assert setup.INGEST_LINE in said and settings.read()[old_sessions.KEY] is True
+
+
+def test_setup_asks_nothing_while_the_index_cant_be_read(spawned, settings_file):
+    write_settings(settings_file, {"autoMemoryEnabled": False})
+    listed_once()
+    ask = Asker("")
+    with files.lock(index.lock_path(index.current())):
+        code, said = run(ask)
+    assert code == 0 and ask.questions == [] and spawned == []
+    assert "can't tell whether your past sessions are read already" in said
+    assert settings.read()[old_sessions.KEY] is True
+
+
+@pytest.mark.parametrize("is_on", [True, False])
+def test_setup_asks_nothing_while_the_index_comes_from_an_export(is_on, spawned, tmp_path,
+                                                                 settings_file):
+    write_settings(settings_file, {"autoMemoryEnabled": False})
+    config.set_value("memory", "import.from", str(tmp_path), by="test")
+    config.set_value("memory", old_sessions.KEY, value=is_on, by="test")
+    ask = Asker("")
+    code, said = run(ask)
+    assert code == 0 and ask.questions == [] and spawned == []
+    assert f"came from the export in {tmp_path}" in said and setup.UNSET_IMPORT_LINE in said
+    assert (old_sessions.ENABLE_LINE in said) is not is_on
 
 
 def test_setup_never_offers_the_fast_engine(spawned, monkeypatch):

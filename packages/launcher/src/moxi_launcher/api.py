@@ -32,6 +32,8 @@
     seat_name(name, scope, request_id) -> SeatName | None  # interface 10: a seat's name
     seat_handoff(key) -> dict | None        # interface 15: a seat's newest handoff file
     start_skipped(env) -> bool              # interface 15: a start that shows a seat nothing
+    saved_asking(harness, cwd, env) -> SavedReading  # interface 18: what a harness has
+                                            # saved about asking, a project's files too
     ask_approval, read_approval, use_approval, free_approval  # interface 11: a module's
                                             # request for one act of the user's (`approvals`)
     ask_approval(..., no_agent=True)        # interface 14: a request no agent asks
@@ -178,7 +180,8 @@ then gets the request's `stamps`.
 
 **A launch's stamps** (interface 4): a `LaunchRequest`'s `stamps` are variables set on
 its environment after the scrub, under a fork's rule: each one a present module lists in
-its `SESSION_ENV` under its own prefix, never the launcher's or turns'. Its values keep
+its `SESSION_ENV` under its own prefix, never the launcher's or turns' and never the
+operator's own stamp (`MOXI_COMMS_OPERATOR`). Its values keep
 them (`STAMPS`), and a replay given stamps keeps its own the same way.
 
 **Fresh headless reuse** (interface 5): `LaunchRequest.reuse` takes only a recorded
@@ -250,6 +253,16 @@ launch another endpoint holds (`listen_handoff.start_skipped`). Both read only: 
 marks a handoff picked nor claims a launch, and each writes nothing but an older log's
 schema update.
 
+**What a harness has saved about asking** (interface 18): `saved_asking(harness, cwd,
+env)` reads the settings files of Claude Code, Codex, Grok, Muse or OpenCode that decide
+whether the harness asks before a shell command or a file write and whether its sandbox
+lets a command reach out: the administrator's and the person's files `env` places, and
+with a `cwd` that project's files too. A `SavedReading` holds each value found
+(`SavedValue`), the weightiest first, each permission rule (`SavedRule`), each file that
+couldn't be read with its reason, and every file looked for. It says what the files hold
+and judges nothing; a launch's own flags are not part of it. It never raises for anything
+on disk or in `env`, and writes nothing (`saved_asking`).
+
 **A seat's name typed by an agent**: a launch an agent makes itself that types a seat's
 name, without going through that seat, is refused (`seat-name`, exit 3) before comms is
 asked about the name and before anything is written; the hint gives the seat's command.
@@ -261,7 +274,9 @@ launch a person makes (`seat_names`).
 that records a process or an endpoint, newest first, with whether its process runs now
 (`live.alive`); by default only those whose process runs. It reads the launch log and the
 process table and nothing else: it asks no other module, starts no process and writes
-nothing but an older log's schema update. So a caller with a short bound can call it.
+nothing but an older log's schema update. It reads whole only the rows of the launches it
+gives, and looks at a process only for a pid the system lists, so its cost follows what
+runs, not how many launches the log holds. So a caller with a short bound can call it.
 
 A launch in this terminal does not return on Linux and macOS: the process becomes the
 harness. On Windows it returns when the harness exits, with the harness's exit code; if
@@ -346,6 +361,9 @@ from .slots import SLOTS_ENV
 if TYPE_CHECKING:
     # keep-sorted start
     from . import keepwarm
+    from .saved_asking import SavedReading
+    from .saved_asking import SavedRule
+    from .saved_asking import SavedValue
     # keep-sorted end
 
 log = logging.getLogger("moxi.launcher.api")
@@ -2460,6 +2478,31 @@ def start_skipped(env: Mapping[str, str] | None = None) -> bool:
     return listen_handoff.start_skipped(os.environ if env is None else env)
 
 
+def saved_asking(harness: str, cwd: str | os.PathLike[str] | None,
+                 env: Mapping[str, str]) -> SavedReading:
+    """Interface 18: what `harness`'s saved settings hold about asking, for an agent
+    working in `cwd` (None: the person's own and the administrator's files alone) with
+    the environment `env` the harness would get, as a `SavedReading`
+    (`saved_asking.saved_asking`). The launch's own flags and inline settings are not part
+    of it. Never raises for anything on disk or in `env`; writes nothing."""
+    from . import saved_asking as reading
+
+    return reading.saved_asking(harness, cwd, env)
+
+
+#: The names `saved_asking` answers with, read from it when first asked for, so
+#: importing this module doesn't load it.
+_SAVED_NAMES = frozenset({"SavedReading", "SavedRule", "SavedValue"})
+
+
+def __getattr__(name: str) -> Any:
+    if name in _SAVED_NAMES:
+        from . import saved_asking as reading
+
+        return getattr(reading, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def seat_name(name: str, scope: str | None = None, request_id: str | None = None, *,
               timeout_s: float = 1.0) -> SeatName | None:
     """Interface 10: whether the comms name `name` in `scope` is a seat's, and which name
@@ -2662,8 +2705,9 @@ def fork(session_id: str, *, target: str = "terminal", slot: int | str | None = 
     `stamps` are variables set on the fork's environment after the scrub. Each must be
     one a present module lists in its `SESSION_ENV` under its own prefix
     (`MOXI_<MODULE>_`): the prefix says which module owns it. The launcher's and turns'
-    are refused, since the launch stamps those itself. On Linux and macOS a fork into this
-    terminal does not return: the process becomes the harness."""
+    are refused, since the launch stamps those itself, and so is `MOXI_COMMS_OPERATOR`,
+    which no session may hold. On Linux and macOS a fork into this terminal does not
+    return: the process becomes the harness."""
     from . import fork as forks
 
     result, _ = forks.start(
@@ -2704,14 +2748,16 @@ class Running:
     `session_id` is the id the launch was last known by (it learns a new one after a
     `/clear` or a compact), else the one it was started with, and None when it never
     learned one. `name` is what the launch is called wherever it is listed
-    (`names.shown`), `identity` its comms name or None, `created_at` when its row was
-    written, and `live` whether its process runs now. `model` and `effort` are the values
+    (`names.shown`), `has_recorded_name` whether the row records a launch name,
+    `identity` its comms name or None, `created_at` when its row was written, and `live`
+    whether its process runs now. `model` and `effort` are the values
     its row records for those rows, as the command line spells them, None where the
     launch set none. `seat` is the name of the seat preset the launch was made from, None
     for one made from a project preset or none. `round_step` is the round's step the
     launch was made for, `{round, stage, step}` as its row records them (`stage` None for a
     round's own step), None for a launch made for none; `warn_at` is its row's warning
-    mark as text (`1x`, `1.5x`, `2x`, `30%`, `off`), None where it records none."""
+    mark as text (`1x`, `1.5x`, `2x`, `30%`, `off`), None where it records none; `title`
+    is the title the user gave its session (`moxi_launcher.names.title`), None for none."""
 
     request_id: str
     harness: str
@@ -2729,6 +2775,8 @@ class Running:
     seat: str | None = None
     round_step: dict[str, str | None] | None = None
     warn_at: str | None = None
+    has_recorded_name: bool = False
+    title: str | None = None
 
 
 def _round_step(value: object) -> dict[str, str | None] | None:
@@ -2748,39 +2796,47 @@ def _spelled(value: object) -> str | None:
     return None if value is None or value == "" else str(value)
 
 
-def running(*, live_only: bool = True, limit: int = 200,
+#: How many launches `running` gives at most when its caller names no `limit`.
+_RUNNING_LIMIT = 200
+
+
+def running(*, live_only: bool = True, limit: int = _RUNNING_LIMIT,
             timeout_s: float = 1.0) -> tuple[Running, ...]:
     """The launches not `failed` that record a process or an endpoint, newest first, at
-    most `limit` of them, each process looked at once. With `live_only` (the default) only
-    those whose process runs now; without it the others too, with `live` false.
+    most `limit` of them. With `live_only` (the default) only those whose process runs
+    now, the look stopping at the `limit`-th; without it the newest `limit`, ended ones
+    too, with `live` false.
 
-    Reads the launch log and the process table and nothing else; each launch's
-    `round_step` and `warn_at` come from the values its row recorded, read once per row.
-    `()` when there is no launch log. Raises `Busy` when the log is held past `timeout_s`
-    seconds, and `moxi.store.StoreTooNew` when a newer launcher wrote it."""
-    found: list[Running] = []
+    Reads the launch log and the process table and nothing else (`live.looked`): the few
+    columns of each launch that may run, the system's pids once, a process only for a pid
+    that list holds, and the whole rows of the launches it gives alone, whose values give
+    each its `round_step` and `warn_at`. `()` when there is no launch log. Raises `Busy`
+    when the log is held past `timeout_s` seconds, and `moxi.store.StoreTooNew` when a
+    newer launcher wrote it."""
     with store.reading(timeout=timeout_s) as conn:
         if conn is None:
             return ()
-        for row in store.running(conn):
-            if len(found) >= limit:
-                break
-            is_live = live.alive(row)
-            if live_only and not is_live:
-                continue
-            known = store.session_ids(conn, row.request_id)
-            values = row.values
-            found.append(Running(
-                request_id=row.request_id, harness=row.harness,
-                session_id=known[-1][0] if known else row.session_id, target=row.target,
-                slot=row.slot, project_key=row.project_key, cwd=row.cwd,
-                name=names.shown(row), identity=row.identity, created_at=row.created_at,
-                live=is_live, model=_spelled(values.get("model")),
-                effort=_spelled(values.get("effort")),
-                seat=row.preset_name if row.preset_kind == "seat" else None,
-                round_step=_round_step(values.get("round_step")),
-                warn_at=_spelled(values.get("warn_at"))))
-    return tuple(found)
+        return _running_of(live.looked(conn, live_only=live_only, limit=limit))
+
+
+def _running_of(found: Iterable[tuple[store.LaunchRow, bool]]) -> tuple[Running, ...]:
+    """The `Running` value of each launch of `found`, in its order: each a row with its
+    `newest_session_id` (`live.looked`) and whether its process runs."""
+    made: list[Running] = []
+    for row, is_live in found:
+        values = row.values
+        made.append(Running(
+            request_id=row.request_id, harness=row.harness,
+            session_id=row.newest_session_id, target=row.target,
+            slot=row.slot, project_key=row.project_key, cwd=row.cwd,
+            name=names.shown(row), identity=row.identity, created_at=row.created_at,
+            live=is_live, model=_spelled(values.get("model")),
+            effort=_spelled(values.get("effort")),
+            seat=row.preset_name if row.preset_kind == "seat" else None,
+            round_step=_round_step(values.get("round_step")),
+            warn_at=_spelled(values.get("warn_at")),
+            has_recorded_name=bool(values.get("name")), title=row.title))
+    return tuple(made)
 
 
 def alive(session_id: str, *, timeout_s: float = 1.0) -> bool | None:
@@ -2911,6 +2967,9 @@ __all__ = [
     "Running",
     "SLOTS_ENV",
     "STAMPS",
+    "SavedReading",
+    "SavedRule",
+    "SavedValue",
     "ScratchRecycle",
     "ScratchRoot",
     "SeatName",
@@ -2947,6 +3006,7 @@ __all__ = [
     "reports_to_it",
     "reuse_mismatch",
     "running",
+    "saved_asking",
     "seat_handoff",
     "seat_name",
     "session_roots",

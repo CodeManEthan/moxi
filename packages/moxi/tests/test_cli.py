@@ -292,6 +292,7 @@ def test_modules_json_describes_each_module(site, capsys):
     assert comms == {
         "name": "comms", "distribution": "moxi-comms", "version": "0.2.0",
         "state": "present", "reason": "", "summary": "Messages between sessions.",
+        "short_summary": "", "shown_on": {},
         "cli": "moxi_comms.cli:main", "setup": "moxi_comms.cli:main",
         "shortcut": False, "requires": ["turns"],
         "target": "moxi_comms.module", "package": "moxi_comms", "announces": 1,
@@ -315,6 +316,25 @@ def test_modules_json_describes_each_module(site, capsys):
     turns = next(m for m in info["modules"] if m["name"] == "turns")
     assert [o["installed"] for o in comms["optional"]] == [False, True]
     assert turns["optional"][0]["installed"] is True
+
+
+def test_modules_json_gives_the_core_s_short_summary_at_the_top(site, capsys):
+    code, out, _ = run(capsys, "modules", "--json")
+    assert code == 0
+    info = json.loads(out)
+    assert info["short_summary"] == "the core every module builds on"
+    assert set(info) == {"moxi", "python", "prefix", "short_summary", "modules"}
+
+
+def test_modules_json_gives_each_module_s_short_summary_and_shown_on(site, capsys):
+    site.module("notes", SHORT_SUMMARY="'where each session keeps its notes'",
+                SHOWN_ON="{'repo': 'its snapshot shows'}")
+    site.module("turns")
+    info = json.loads(run(capsys, "modules", "--json")[1])
+    rows = {m["name"]: m for m in info["modules"]}
+    assert rows["notes"]["short_summary"] == "where each session keeps its notes"
+    assert rows["notes"]["shown_on"] == {"repo": "its snapshot shows"}
+    assert rows["turns"]["short_summary"] == "" and rows["turns"]["shown_on"] == {}
 
 
 def test_modules_text_lists_state_shortcut_and_extras(site, capsys):

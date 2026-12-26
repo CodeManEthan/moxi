@@ -514,6 +514,88 @@ def test_a_copied_dir_carries_its_mark_and_updates_when_the_source_changes(home,
     assert [p.state for p in place.status("comms")] == ["ok"]
 
 
+# -- a form of the item's own ---------------------------------------------------------------
+
+@pytest.fixture(params=["folder", "file"])
+def sourced(request, tmp_path, skill):
+    """An item's source, a skill's folder or an agent file, as `(source, name, kind)`."""
+    if request.param == "folder":
+        return skill("a"), "a", "skill"
+    source = tmp_path / "pkg" / "a.md"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text("# a\n")
+    return source, "a.md", "agent"
+
+
+def text_of(path: Path) -> Path:
+    """The file whose text a test reads or edits: a skill's `SKILL.md`, or the file."""
+    return path / "SKILL.md" if path.is_dir() else path
+
+
+@pytest.mark.parametrize("setting", place.SETTINGS)
+@pytest.mark.parametrize("form", [None, *place.SETTINGS])
+def test_an_item_whose_form_is_copy_is_copied_whatever_the_plan_says(
+        sourced, setting, form):
+    source, name, kind = sourced
+    set_core("skills.form", setting)
+    item = Item(source, "claude", name, kind, form="copy")
+    step = one(place.plan("loadout", [item], form=form), "add")
+    assert (step.form, step.note) == ("copy", None)
+    place.apply([step])
+    assert not is_link(step.target)
+    assert text_of(step.target).read_text() == text_of(source).read_text()
+    assert [(p.form, p.state) for p in place.status("loadout")] == [("copy", "ok")]
+    before = ledger()
+    one(place.plan("loadout", [item], form=form), "keep")
+    place.apply(place.plan("loadout", [item], form=form))
+    assert ledger() == before
+
+
+def test_an_item_moves_from_a_link_to_a_copy_and_back(sourced):
+    source, name, kind = sourced
+    if kind == "agent":
+        need_symlinks()  # a skill's folder links as a junction on Windows
+    linked, copied = (Item(source, "claude", name, kind, form=form)
+                      for form in (None, "copy"))
+    [target] = [p.path for p in place.apply(place.plan("loadout", [linked], form="link"))]
+    assert is_link(target)
+    step = one(place.plan("loadout", [copied], form="link"), "update")
+    place.apply([step])
+    assert not is_link(target) and text_of(target).exists()
+    one(place.plan("loadout", [copied], form="link"), "keep")
+    place.apply([one(place.plan("loadout", [linked], form="link"), "update")])
+    assert is_link(target)
+    one(place.plan("loadout", [linked], form="link"), "keep")
+
+
+def test_an_edited_copy_of_an_item_s_own_form_is_the_user_s(sourced):
+    source, name, kind = sourced
+    item = Item(source, "claude", name, kind, form="copy")
+    [target] = [p.path for p in place.apply(place.plan("loadout", [item]))]
+    text_of(source).write_text("# new\n")
+    assert [p.state for p in place.status("loadout")] == ["stale"]
+    place.apply([one(place.plan("loadout", [item]), "update")])
+    assert text_of(target).read_text() == "# new\n"
+    text_of(target).write_text("# mine\n")
+    assert [p.state for p in place.status("loadout")] == ["modified"]
+    assert one(place.plan("loadout", [item]), "refuse").cause == "occupant"
+    place.apply(place.plan("loadout", [item]))
+    assert text_of(target).read_text() == "# mine\n"
+
+
+def test_only_the_item_that_asks_is_copied(skill):
+    set_core("skills.form", "link")
+    steps = place.plan("loadout", [Item(skill("a"), "claude", "a", form="copy"),
+                                   Item(skill("b"), "claude", "b")])
+    assert [s.form for s in steps] == ["copy", DIR_LINK]
+
+
+@pytest.mark.parametrize("bad", ["link", "auto", "", "Copy", True, ["copy"]])
+def test_an_item_s_form_is_none_or_copy(skill, bad):
+    with pytest.raises(ValueError, match="form"):
+        place.plan("loadout", [Item(skill(), "claude", "x", form=bad)])
+
+
 # -- volatile paths -----------------------------------------------------------------------
 
 VOLATILE = ("endpoint.json", ".claude-plugin/types", "tsconfig.json")

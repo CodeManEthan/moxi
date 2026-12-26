@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi_dev.testing import timed_slack, toml_string
+from moxi_dev.testing import short_dir, timed_slack, toml_string
 
 from moxi import modules
 from moxi.config import ConfigError
@@ -642,13 +642,25 @@ def test_an_unmatched_agent_reads_no_head_under_a_switched_scope(tmp_path, monke
     assert ceiling.judge(scoped_call(a, "toolu_x", 50_000, str(tmp_path))) is None
 
 
-def test_a_codex_child_skips_carried_history_and_keeps_the_default_rule(tmp_path):
+@pytest.fixture
+def short_place(monkeypatch):
+    """A folder with a short path, and Codex's home and usage's state in it, for a test
+    that writes a Codex rollout and latches its agent: the rollout's path and that of a
+    marker under two session ids, each with its temporary name while it is written, pass
+    Windows' 260 characters under pytest's tmp, where the test's own home is."""
+    with short_dir("cg-") as base:
+        monkeypatch.setenv("CODEX_HOME", str(base / "codex"))
+        monkeypatch.setenv("MOXI_USAGE_STATE_HOME", str(base / "state"))
+        yield base
+
+
+def test_a_codex_child_skips_carried_history_and_keeps_the_default_rule(short_place):
     write_config(scope_config(default=True))
     parent = "0190c000-0000-7000-8000-0000000004c3"
     meta = spawn_meta(parent)
     meta["subagent_history_start_ordinal"] = 5
     r = CodexRollout(Path(sessions.root("codex")), thread_id=THREAD, meta_fields=meta)
-    r.user(f"Brief for round example, stage N4, role build; round folder {tmp_path}")
+    r.user(f"Brief for round example, stage N4, role build; round folder {short_place}")
     r.request(token_usage(input_tokens=10_000, cached=0), response_id="parent")
     r.assistant("parent history ends")
     r.event("agent_message", encrypted_content="gAAAA")
@@ -664,7 +676,7 @@ def test_a_codex_child_skips_carried_history_and_keeps_the_default_rule(tmp_path
     assert (ceiling.marker_dir(parent, THREAD) / "hard-600000").is_file()
 
 
-def test_a_nested_codex_child_takes_its_history_start_from_line_one_only(tmp_path):
+def test_a_nested_codex_child_takes_its_history_start_from_line_one_only(short_place):
     """A child of a child carries its parent's line-1 `session_meta`, with the parent's
     own, smaller history start. Only line 1's start counts, so the brief in the parent's
     own range stays carried history and matches no scope."""
@@ -679,7 +691,7 @@ def test_a_nested_codex_child_takes_its_history_start_from_line_one_only(tmp_pat
     assert r.line("session_meta", {"session_id": parent, "id": parent, **carried}) == 2
     r.request(token_usage(input_tokens=5_000, cached=0), response_id="grandparent")
     assert r.user("Brief for round example, stage N4, role build; "
-                  f"round folder {tmp_path}") == 5
+                  f"round folder {short_place}") == 5
     r.request(token_usage(input_tokens=10_000, cached=0), response_id="parent")
     r.assistant("parent history")
     r.assistant("parent history ends")
@@ -864,10 +876,10 @@ def test_a_codex_agents_own_rollout_is_its_source():
     assert isinstance(ceiling.judge(call), turns.Deny)
 
 
-def test_a_latched_codex_agent_can_still_write_its_hand_off_and_commit(tmp_path):
+def test_a_latched_codex_agent_can_still_write_its_hand_off_and_commit(short_place):
     """Codex's hooks name its shell tool `Bash` with the shell text in `command`, and its
     file tool `apply_patch` with the patch text in `command`."""
-    notes, work = tmp_path / "notes", tmp_path / "work"
+    notes, work = short_place / "notes", short_place / "work"
     repo = work / "build"
     for d in (notes, repo):
         d.mkdir(parents=True)
@@ -883,7 +895,7 @@ def test_a_latched_codex_agent_can_still_write_its_hand_off_and_commit(tmp_path)
 
     def call(tool, tool_input):
         return turns.ToolCall("codex", parent, THREAD, tool, "exec-1", tool_input,
-                              str(tmp_path), str(r.path), {}, ())
+                              str(short_place), str(r.path), {}, ())
 
     def patch(*lines):
         return "\n".join(("*** Begin Patch", *lines, "*** End Patch")) + "\n"

@@ -28,11 +28,24 @@
 6. The package: in a uv tool environment, `uv tool install` run again from the receipt
    without `moxi-<module>` and without any extra named `<module>` on another
    requirement; in a plain one, `uv pip uninstall` (or `pip uninstall`), each with the
-   running `moxi`'s executables moved aside on Windows, as install does. Modules it
-   pulled in stay installed (in a uv tool environment they are written into the receipt
-   for that), and the report names each that nothing else requires, with its own
-   uninstall line. The re-run ignores a checkout's uv sources for Moxi's distributions
-   as install's does (`moxi._sources`).
+   running `moxi`'s executables moved aside on Windows, as install does. The re-run
+   ignores a checkout's uv sources for Moxi's distributions as install's does
+   (`moxi._sources`).
+   Every module it pulled in stays installed, and none goes without its teardown; this
+   is worked out at step 1. In a uv tool environment, what uv keeps is what the receipt
+   asks for once the re-run leaves the module out, each requirement with its extras,
+   followed through the installed distributions' requirements all the way down, third
+   parties' included. What the module pulled in is what the same walk reaches from it:
+   what it requires, and what the extras the receipt asks of it add. Each module it
+   pulled in that uv would not keep gets an entry of its own in the re-run (without an
+   extra the module asked of it) and a line in the report with its own uninstall
+   command, unless another such module requires it: that one holds it, and it is named
+   when that one is uninstalled. Of modules that require each other, with nothing else
+   holding them, the first by name gets the entry. In a plain environment only the
+   module's package goes, and the report names, in the same way, each module it pulled
+   in through what it requires (not through its own extras, since nothing says which
+   were asked for) that no other installed module requires. A pulled-in module that a
+   requirement which can't be read names is always kept and named.
 
 7. With `--purge`, its stores: each store its announcement declares (`STORES`, read at
    step 1, before the package went), with its path and size. A store marked rebuildable
@@ -53,6 +66,7 @@ removed, and its line names `moxi install <module>`, which sets them up again. W
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -197,17 +211,35 @@ class Uninstaller:
         return target
 
     def _pulled_in(self, module: str, dist: str) -> list[str]:
-        """The modules `module` requires that nothing else installed requires or takes
-        through an installed extra: they stay, and the report names them."""
-        from . import cli
+        """The installed modules `module` pulled in that nothing kept holds, in name
+        order: in a uv tool environment step 6 writes each into the receipt, and the
+        report names each (step 6 of the module text)."""
+        from . import cli, install
 
-        out = []
-        for name in cli.required_modules(dist):
-            others = [user for user in cli.users_of(name)
-                      if user.split(" ", 1)[0] != module]
-            if not others:
-                out.append(name)
-        return out
+        by_dist = cli._module_of_distribution()
+        graph = _Graph()
+        own = normalize(dist)
+        if self.env.kind == install.TOOL:
+            asked = _receipt_reqs(self.env.receipt)
+            extras = sorted({normalize(e) for r in asked if r.key == own for e in r.extras})
+            roots = [(r.key, tuple(normalize(e) for e in r.extras))
+                     for r in without(asked, module)]
+        else:
+            extras = []
+            roots = None
+        reached, unread = graph.walk([(own, tuple(extras))], skip=None,
+                                     follow_unread=True)
+        pulled = {by_dist[d] for d in reached if d in by_dist} - {module}
+        if roots is None:
+            # A plain environment: what is asked for is every other installed module,
+            # each with no extra.
+            roots = [(d, ()) for d, name in by_dist.items()
+                     if name != module and name not in pulled]
+        held, kept_unread = graph.walk(roots, skip=own, follow_unread=False)
+        dist_of = {name: d for d, name in by_dist.items()}
+        forced = {by_dist[d] for d in unread | kept_unread if by_dist.get(d) in pulled}
+        loose = {name for name in pulled if dist_of[name] not in held} | forced
+        return sorted(_entry_holders(loose, forced, dist_of, graph, own))
 
     def _package_plan(self, module: str, pulled: list[str], scratch: Path):
         """Step 6's command and its environment variables, built and checked before
@@ -469,6 +501,121 @@ def uninstall_command(dist: str) -> list[str]:
     if uv is not None:
         return [uv, "pip", "uninstall", "--python", sys.executable, dist]
     return [sys.executable, "-P", "-m", "pip", "uninstall", "-y", dist]
+
+
+#: A requirement line's distribution name, read from a line that does not parse whole.
+_LEADING_NAME = re.compile(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
+
+
+class _Graph:
+    """The installed distributions' requirements, read as `moxi.cli.requirements` reads
+    them, each distribution and extra read once."""
+
+    def __init__(self):
+        self._read: dict[tuple[str, str], tuple[list, set[str]] | None] = {}
+
+    def requires(self, dist: str, extra: str) -> tuple[list, set[str]] | None:
+        """Distribution `dist`'s requirements with extra `extra` asked for ("" for none),
+        each `(name, extras)` normalized, and the names of the requirements that can't be
+        read (a line that does not parse, or whose marker can't be evaluated). None when
+        `dist` is not installed."""
+        key = (dist, extra)
+        if key not in self._read:
+            self._read[key] = _requires_of(dist, extra)
+        return self._read[key]
+
+    def walk(self, roots, *, skip: str | None, follow_unread: bool
+             ) -> tuple[set[str], set[str]]:
+        """The installed distributions `roots` (each `(dist, extras)`) reach, following
+        every requirement with the extras it is asked with, all the way down, and not
+        through `skip`; and the names of the requirements on the way that can't be read.
+        With `follow_unread` the walk goes on through such a name, with no extra."""
+        todo = [(normalize(d), e) for d, extras in roots for e in ("", *extras)]
+        seen: set[tuple[str, str]] = set()
+        reached: set[str] = set()
+        unread: set[str] = set()
+        while todo:
+            step = todo.pop()
+            if step in seen or step[0] == skip:
+                continue
+            seen.add(step)
+            read = self.requires(*step)
+            if read is None:
+                continue
+            reached.add(step[0])
+            reqs, bad = read
+            unread |= bad
+            for name, extras in reqs:
+                todo += [(name, e) for e in ("", *extras)]
+            if follow_unread:
+                todo += [(name, "") for name in bad]
+        return reached, unread
+
+
+def _requires_of(dist_name: str, extra: str) -> tuple[list, set[str]] | None:
+    from . import cli
+    from ._vendor.packaging.requirements import Requirement
+
+    dist = cli._distribution(dist_name)
+    if dist is None:
+        return None
+    out: list[tuple[str, tuple[str, ...]]] = []
+    bad: set[str] = set()
+    for line in dist.requires or ():
+        try:
+            req = Requirement(line)
+        except ValueError:
+            match = _LEADING_NAME.match(line)
+            if match:
+                bad.add(normalize(match.group(1)))
+            continue
+        here = cli._marker_says(req, extra)
+        plain = cli._marker_says(req, "") if extra else False
+        if here is None or plain is None:
+            bad.add(normalize(req.name))
+            continue
+        if here and not plain:
+            out.append((normalize(req.name), tuple(sorted(normalize(e)
+                                                          for e in req.extras))))
+    return out, bad
+
+
+def _receipt_reqs(receipt: dict | None) -> list:
+    """The uv receipt's requirements as `Req`s, leaving out an entry that can't be read:
+    step 6's re-run refuses that receipt before anything is removed."""
+    from .install import InstallError, receipt_entry
+
+    tool = (receipt or {}).get("tool")
+    held = tool.get("requirements") if isinstance(tool, dict) else None
+    out = []
+    for entry in held if isinstance(held, list) else ():
+        try:
+            out.append(receipt_entry(entry))
+        except InstallError:
+            continue
+    return out
+
+
+def _entry_holders(loose: set[str], forced: set[str], dist_of: dict[str, str],
+                   graph: _Graph, own: str) -> set[str]:
+    """The modules of `loose` that need an entry and a line of their own: each but one
+    that another of them reaches and does not reach back. Of modules that reach each
+    other, with none of the rest reaching them, the first by name stands for them all.
+    Each of `forced` (one a requirement that can't be read names) always needs its own.
+    The answer is the same in whatever order the modules are read."""
+    reach = {}
+    for name in loose:
+        reached = graph.walk([(dist_of[name], ())], skip=own, follow_unread=False)[0]
+        reach[name] = {by for by in loose if by != name and dist_of[by] in reached}
+    out = set(forced)
+    for name in loose - forced:
+        upstream = {by for by in loose if by != name and name in reach[by]}
+        if any(by not in reach[name] for by in upstream):
+            continue  # held by one that it does not reach back
+        group = {name} | upstream
+        if not group & forced and name == min(group):
+            out.add(name)
+    return out
 
 
 def without(reqs: list, module: str) -> list:

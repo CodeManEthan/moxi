@@ -49,7 +49,8 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   two implementations among them). Each package still names the plugin in its root
   `conftest.py`, which is the path when plugin autoload is disabled. The arming fixture
   keeps its own environment patcher, so undoing a test's patches restores the fenced
-  values. Outside the function-scoped fence, the core refuses writes into real Moxi
+  values, and waits for the writes a module finishes on a thread of its own, so none lands
+  in another test's fence. Outside the function-scoped fence, the core refuses writes into real Moxi
   config and state while the pytest run is active.
 - `moxi_dev.setting_keys` holds `check_setting_keys`, which a package that offers turns'
   guards calls in a test: it runs each guard on sample calls and fails one that reads a

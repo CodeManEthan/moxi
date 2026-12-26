@@ -11,8 +11,9 @@
 //   questions only.
 // - One item per counted question, then one per counted decision, each keyed and linked
 //   by its address on the Rounds page, its title the item's words on one line cut to an
-//   `excerpt`, its words `waits for your answer` or `waits for your ruling`, and its detail
-//   the round that holds it. `needs` 20 while there is an item.
+//   `excerpt`, its words `waits for your answer` or `waits for your ruling`, its detail
+//   the round that holds it, and its noun, `question` or `decision`, by which Home's right
+//   side names what waits. `needs` 20 while there is an item.
 // - `also`, what is held and not counted: `125 jobs and 66 switches also wait on the
 //   Rounds page`, linked to the page.
 //
@@ -44,6 +45,10 @@ export const EXCERPT_CHARS = 120;
 export const QUESTION_WORDS = "waits for your answer";
 /** A decision's words, as its item says them. */
 export const DECISION_WORDS = "waits for your ruling";
+/** A question's item's noun. */
+export const QUESTION_NOUN = { one: "question", many: "questions" } as const;
+/** A decision's item's noun. */
+export const DECISION_NOUN = { one: "decision", many: "decisions" } as const;
 /** The Rounds page, where every item and `also` link. */
 export const PAGE = "/m/rounds/";
 
@@ -52,12 +57,19 @@ export interface Part {
   heavy?: boolean;
 }
 
+/** The word for one and for many of an item, which Home's right side counts by. */
+export interface Noun {
+  one: string;
+  many: string;
+}
+
 export interface Item {
   key: string;
   title: string;
   words: string;
   detail?: string;
   href?: string;
+  noun?: Noun;
 }
 
 export interface Figure {
@@ -222,7 +234,8 @@ export function itemOf(kind: ItemKind, entry: Entry, many: boolean): Item {
   const route = addressRoute({ kind, holder: entry.holder, id: entry.id });
   return { key: route, title: excerpt(questionWords(entry)),
            words: kind === "question" ? QUESTION_WORDS : DECISION_WORDS,
-           detail: holderName(entry.holder, many), href: `${PAGE}${route}` };
+           detail: holderName(entry.holder, many), href: `${PAGE}${route}`,
+           noun: { ...(kind === "question" ? QUESTION_NOUN : DECISION_NOUN) } };
 }
 
 /** The report of a board read in `state` `up`, as the desk has it; null with nothing to

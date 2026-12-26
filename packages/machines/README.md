@@ -217,6 +217,11 @@ gives one line saying so and naming `moxi config machines check`. When turns' sh
 the start context is too small for the whole line, the cut drops machines from the end
 and keeps the paragraph.
 
+turns' start count asks machines for this text before a launch (the group
+`moxi.turns.start_previews`, with a turns of interface 16), with a note that counts every
+machine in the record. Asking changes nothing: it reads the record, writes nothing,
+starts no program and asks no machine.
+
 **Workers and subagents.** A subagent, or a `claude -p` worker, gets no start context
 from turns. A lead that sends one to run a check puts the machines in its brief:
 `moxi machines list --start-line` prints the exact text to paste.

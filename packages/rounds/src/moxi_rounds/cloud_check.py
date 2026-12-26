@@ -16,7 +16,10 @@ path, the round's lock held only to read and to append:
 
 1. Under the lock: what any run of the build's check needs (`checking`'s step 1: the
    build is open with no open finding, its worktree is here, clean and on the branch,
-   the build has work, the merge-base of the tip and the target is one commit). No
+   the build has work, the merge-base of the tip and the target is one commit). Beside a
+   newest request at the tip that rounds sent, or may have, and that has no recorded end
+   (`cloud_send.sent_unended`), a worktree that holds changes not committed refuses
+   neither its read nor its record, here and in step 4: the cloud checks a commit. No
    pre-check gate and no check-line ticket: nothing runs here (`moxi rounds check
    --local` runs the scoped check here instead, through `checking`'s own path). Then,
    with the lock released and before any request is made or read, the project's
@@ -56,7 +59,8 @@ path, the round's lock held only to read and to append:
    isn't green is **unfinished** (`is_unfinished`), not red, when it says the check
    didn't run to its end: an `exit` other than 0 and 1 with no failed test named, or an
    `exit` of 0 or 1 with nothing named that failed. Under the lock again, with the tip
-   still `T` and the worktree still clean, it appends a `check.unfinished`
+   still `T` and the worktree still clean (or, as step 1 says, with changes not
+   committed beside a request that was sent), it appends a `check.unfinished`
    (`UNFINISHED_EVENT`: `T`, `B`, the `branch`, the `result_commit`, the file's own
    `exit`, why in a line, and the `place` and `cause`) for an unfinished one, which ends
    the request and is no run of the check; for a green or red one it appends a `check.ran` under the step `check` with
@@ -680,6 +684,9 @@ class _Found:
     look: object = None
     request: dict | None = None
     recorded: dict | None = None
+    #: Whether the newest request the gate read was sent, or may have been, and has no
+    #: recorded end (`cloud_send.sent_unended`): changes not committed then refuse nothing.
+    sent: bool = False
 
 
 def check(name: str, stage: str, *, by: str, settings, home: folders.Home, slug: str,
@@ -776,7 +783,12 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
     there, and refuses a build that is no longer there or has none. `cut` says of a read
     with no result, by the round's state and the request, with which cause and why the
     request ended with none; it is then recorded so, by the read it was judged by. `pick`
-    is what a cut's record says of the check's pick (`checking._pick_fields`)."""
+    is what a cut's record says of the check's pick (`checking._pick_fields`). Changes not
+    committed in the worktree refuse neither the read nor the record beside a newest
+    request that was sent, or may have been, and has no recorded end
+    (`cloud_send.sent_unended`); they refuse a request asked for here."""
+    from . import cloud_send
+
     where = write.Where(home.project, home.rounds_dir, slug)
     command = f"moxi rounds check {name} {stage}"
     found = _Found()
@@ -798,8 +810,16 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
                                                 settings=settings)
             if already is not None:
                 raise checking._AlreadyChecked(already)
-        if look.unmet or look.tip is None or look.merge_base is None:
-            return look.unmet
+        unmet = look.unmet
+        found.sent = False
+        if not again and look.tip is not None and look.merge_base is not None:
+            asked = newest(view.state, look)
+            found.sent = asked is not None and cloud_send.sent_unended(view.state, stage,
+                                                                       asked)
+            if found.sent:
+                unmet = checking.unmet_but_changes(look)
+        if unmet or look.tip is None or look.merge_base is None:
+            return unmet
         if not again:
             found.request = newest(view.state, look)
         if pinned is not None and (found.request is None or
@@ -830,7 +850,8 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
 
     def event(view, read: Read | None):
         look = found.look
-        moved = checking.moved_since(look, name=name, stage=stage, again=command)
+        moved = checking.moved_since(look, name=name, stage=stage, again=command,
+                                     changes=not found.sent)
         if moved:
             raise Refused(moved)
         fields = {"stage": stage, "commit": look.tip, "merge_base": look.merge_base}

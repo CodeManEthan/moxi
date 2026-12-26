@@ -865,6 +865,8 @@ def test_bodies_are_scrubbed_and_the_description_says_whose_text_it_is(rig, tool
     assert got.structured["messages"][0]["text"] == "hello[31mworld"
     for name in tools_mod.NAMES:
         assert tools_mod.UNTRUSTED in tools_mod.DESCRIPTIONS[name]
+        assert ("only the lines at the left margin are comms' own"
+                in tools_mod.DESCRIPTIONS[name])
 
 
 # --------------------------------------------------------------------------- send_and_wait
@@ -1291,7 +1293,7 @@ def test_the_annotations_are_truthful():
 
 
 def _imports(path):
-    for node in ast.walk(ast.parse(path.read_text())):
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
         if isinstance(node, ast.Import):
             yield [a.name for a in node.names]
         elif isinstance(node, ast.ImportFrom):

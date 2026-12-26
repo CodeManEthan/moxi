@@ -14,6 +14,12 @@
 // name is pressed here; the launches are kept in `localStorage` under `moxi-launcher-new`,
 // and a second tab learns them by the `storage` event.
 //
+// A running session's line has `Rename` beside its name: it opens a field in the name's
+// place, `TITLE_MAX_CHARS` long, with the count beside it. Enter keeps the title on the
+// launch's row (`POST /api/title`), and an empty one takes the name back; Escape leaves it.
+// The line shows the title once the page server kept it, and until then, or when it was
+// refused, the name it had with `Saving` or the refusal's words under it.
+//
 // It reads `/api/running`, `/api/queue` and `/api/launches` when it is first connected and
 // when the document is shown again, and follows the topics `running`, `queue` and
 // `launches`; it draws the times again every `TICK_MS` while the document is shown, with no
@@ -31,7 +37,7 @@ import { api, gateway, installed, navigate, setAddress, subscribe, times } from 
 import { Feed, parseLaunches, parseQueue } from "./feed.ts";
 import type { Launches, QueueJob, QueueJobs } from "./feed.ts";
 import { go } from "./go.ts";
-import { parseRunning } from "./running-model.ts";
+import { parseRunning, TITLE_MAX_CHARS } from "./running-model.ts";
 import type { Place, Running } from "./running-model.ts";
 import {
   deskOf, jobLines, jobsLine, KIND_COLOURS, LAUNCHED_EVENT, NEW_KEY, QUEUE_HREF, readFacts, readNew, toolsReport,
@@ -104,6 +110,18 @@ export class LauncherTools extends LitElement {
          white-space: nowrap; }
     .n { grid-column: 2; grid-row: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
     .n a { color: var(--moxi-text); }
+    .n.editing { grid-column: 2 / -2; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+    .rename { margin-left: 8px; padding: 0 4px; border: 0; border-radius: 4px; background: none; font: inherit;
+              font-size: 12px; font-weight: 400; color: var(--moxi-accent); cursor: pointer; opacity: 0; }
+    li:hover .rename, li:focus-within .rename, .rename:focus-visible { opacity: 1; }
+    @media (hover: none) { .rename { opacity: 1; } }
+    .rename:disabled { cursor: default; color: var(--moxi-text-dim); }
+    .saved { display: block; font-size: 12px; font-weight: 400; line-height: 16px; }
+    .saved.problem { color: var(--moxi-state-failed); }
+    .title-field { flex: 1 1 18ch; min-width: 0; max-width: 100%; box-sizing: border-box; padding: 3px 7px;
+                   border: 1px solid var(--moxi-border-strong); border-radius: 6px; background: var(--moxi-bg);
+                   color: var(--moxi-text); font: inherit; font-weight: 600; }
+    .count { font-size: 12px; font-weight: 400; white-space: nowrap; }
     .new { display: inline-block; margin-left: 8px; padding: 0 8px; border: 1px solid var(--moxi-accent);
            border-radius: 99px; color: var(--moxi-accent); font-size: 12px; line-height: 18px; font-weight: 600; }
     .c { grid-column: 3; grid-row: 1; justify-self: end; text-align: right; font-size: 13px; color: var(--moxi-text-dim);
@@ -152,6 +170,8 @@ export class LauncherTools extends LitElement {
     facts: { attribute: false },
     fresh: { state: true },
     jobsOpen: { state: true },
+    renaming: { state: true },
+    titleSaves: { state: true },
   };
 
   /** Other modules' facts about sessions and tools, as Home hands them. */
@@ -160,6 +180,11 @@ export class LauncherTools extends LitElement {
   fresh: NewLaunches = {};
   /** The jobs line is open. */
   jobsOpen = false;
+  /** The line whose title field is open, by its launch, and the field's text. */
+  renaming: { request: string; value: string } | null = null;
+  /** The titles being kept, by launch: `busy` while the page server keeps one, else the
+   * refusal's words. */
+  titleSaves: Record<string, { busy: boolean; problem: string | null }> = {};
   /** The three feeds while connected. */
   #feeds: Feeds | null = null;
   /** The same feeds kept across a disconnect: Home moving the host connects it again, and
@@ -395,19 +420,97 @@ export class LauncherTools extends LitElement {
 
   #line(line: Line) {
     const context = line.context;
+    const edit = this.renaming !== null && this.renaming.request === line.key && line.rename !== null
+      ? this.renaming : null;
     return html`<li data-request=${line.key} data-state=${line.starting ? "starting" : "running"}>
       <span class="t" title=${line.time.title || nothing}>${line.time.text}</span>
-      <span class="n">${line.href === null ? html`<span title=${line.title || nothing}>${line.name}</span>`
-        : html`<a href=${line.href} title=${line.title}
-            @click=${(event: MouseEvent) => this.#go(event, line.href as string, line.key)}>${line.name}</a>`}${
-        line.isNew && !line.starting ? html`<span class="new">New</span>` : nothing}</span>
-      <span class=${context?.past ? "c past" : "c"} title=${context?.past ? "context past its limit" : nothing}>${
+      ${edit === null ? this.#name(line) : this.#field(line, edit.value)}
+      ${edit !== null ? nothing : html`<span class=${context?.past ? "c past" : "c"}
+        title=${context?.past ? "context past its limit" : nothing}>${
         context === null ? nothing : html`${context.past ? html`<moxi-ui-icon name="problem"></moxi-ui-icon><span
           class="vh">context past its limit</span>` : nothing}${context.text}`}</span>
-      ${this.#work(line.work)}
+      ${this.#work(line.work)}`}
       <span class=${line.state.heavy ? "s heavy" : "s"} title=${line.state.title || nothing}><moxi-ui-mark quiet plain
         state=${line.state.mark} aria-hidden="true"></moxi-ui-mark>${line.state.words}</span>
     </li>`;
+  }
+
+  /** The line's name, its `New` and `Rename`, and the save's words under it. */
+  #name(line: Line) {
+    const save = this.titleSaves[line.key];
+    return html`<span class="n">${line.href === null ? html`<span title=${line.title || nothing}>${line.name}</span>`
+        : html`<a href=${line.href} title=${line.title}
+            @click=${(event: MouseEvent) => this.#go(event, line.href as string, line.key)}>${line.name}</a>`}${
+        line.isNew && !line.starting ? html`<span class="new">New</span>` : nothing}${
+        line.rename === null ? nothing : html`<button type="button" class="rename" aria-label=${`Rename ${line.name}`}
+          ?disabled=${save?.busy === true} @click=${() => void this.#openTitle(line)}>Rename</button>`}${
+        save === undefined ? nothing : save.busy ? html`<span class="saved dim" data-line="title-save">Saving</span>`
+          : html`<span class="saved problem" role="alert" data-line="title-save">${save.problem}</span>`}</span>`;
+  }
+
+  /** The title field in the name's place, with its count of `TITLE_MAX_CHARS`. */
+  #field(line: Line, value: string) {
+    return html`<span class="n editing"><input class="title-field" type="text" maxlength=${TITLE_MAX_CHARS}
+        aria-label=${`Title for ${line.name}`} aria-describedby="title-help" .value=${value}
+        @input=${(event: Event) => {
+          this.renaming = { request: line.key, value: (event.target as HTMLInputElement).value };
+        }}
+        @keydown=${(event: KeyboardEvent) => this.#titleKey(event, line)}
+      ><span class="count dim" id="title-help">${value.trim().length}/${TITLE_MAX_CHARS} · Enter keeps · Esc
+        leaves</span></span>`;
+  }
+
+  async #openTitle(line: Line): Promise<void> {
+    this.renaming = { request: line.key, value: line.rename ?? "" };
+    await this.updateComplete;
+    const field = this.renderRoot.querySelector<HTMLInputElement>(
+      `li[data-request="${CSS.escape(line.key)}"] input.title-field`);
+    field?.focus();
+    field?.select();
+  }
+
+  #titleKey(event: KeyboardEvent, line: Line): void {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      this.renaming = null;
+      void this.#focusRename(line.key);
+    } else if (event.key === "Enter" && !event.isComposing) {
+      event.preventDefault();
+      const value = (event.target as HTMLInputElement).value;
+      this.renaming = null;
+      void this.#focusRename(line.key);
+      if (value.trim() !== (line.rename ?? "")) void this.#keepTitle(line.key, value);
+    }
+  }
+
+  async #focusRename(request: string): Promise<void> {
+    await this.updateComplete;
+    this.renderRoot.querySelector<HTMLButtonElement>(`li[data-request="${CSS.escape(request)}"] button.rename`)
+      ?.focus();
+  }
+
+  /** Asks the page server to keep `value` as the launch's title. The line keeps its name
+   * until the running sessions are read again with the title kept. */
+  async #keepTitle(request: string, value: string): Promise<void> {
+    this.titleSaves = { ...this.titleSaves, [request]: { busy: true, problem: null } };
+    let problem: string | null;
+    try {
+      const answer = await api("launcher", "api/title", { request, title: value });
+      const refused = answer.data?.refused;
+      if (answer.status === 200 && answer.data !== null && !refused) {
+        problem = null;
+        await Promise.all([this.#feeds?.running.refresh(), this.#feeds?.launches.refresh()]);
+      } else {
+        problem = typeof refused?.problem === "string" && refused.problem
+          ? refused.problem : `The title wasn't kept (${answer.status}).`;
+      }
+    } catch {
+      problem = "The title wasn't kept: the page server didn't answer.";
+    }
+    const saves = { ...this.titleSaves };
+    if (problem === null) delete saves[request];
+    else saves[request] = { busy: false, problem };
+    this.titleSaves = saves;
   }
 
   #work(work: LineWork) {

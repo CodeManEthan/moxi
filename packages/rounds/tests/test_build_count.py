@@ -18,7 +18,7 @@ from moxi_dev.testing import time_settings
 from test_queue_join import FULL, SCOPED
 
 from moxi_rounds import (build_count, ci_times, flows, folders, lander, log, queue_file,
-                         queue_view, session_work, workers, write)
+                         queue_view, right_now, session_work, stretches, workers, write)
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
 from moxi_rounds.errors import Unreadable
@@ -211,8 +211,9 @@ def test_step_of_gives_the_step_count_files_each_build_under_and_a_claim_s_fact_
                 for one in held] == [step]
     # The fact of the session that claimed each build says the same word.
     made, _spans = build_count.builds_of(ROUND, events)
-    held = session_work.RoundWork(ROUND, "a-round", None, tuple(
-        session_work.OpenBuild(one, f"build-{one.stage}", None) for one in made))
+    facts = right_now.BuildFacts(stretches.BUILDING, log.stamp(0))
+    held = session_work.RoundWork(ROUND, REPO, "a-round", None, tuple(
+        session_work.OpenBuild(one, f"build-{one.stage}", None, facts) for one in made), None)
     work = session_work.work([held], workers.read({ROUND: events}), {REPO: members}, NOW)
     assert {one["stage"]: one["text"] for one in work} == {
         stage: f"a-round {stage} · {step}" for stage, step in filed.items()}

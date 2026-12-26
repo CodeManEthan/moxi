@@ -3,7 +3,7 @@ import test from "node:test";
 
 import {
   allLabel, allPlace, caseOf, claimOf, clock, countText, factFor, factOf, hrefOf, leadOf, markOf, modelAndWhere, onHome,
-  openPlace, ordered, parseRunning, readHanded, rowAttrs, rowReport, sessionName, sessionTitle, shownSessions, SHOWN,
+  openPlace, ordered, parseRunning, readHanded, rowAttrs, rowReport, sessionName, sessionTitle, shownSessions, SHOWN, titledName, TITLE_MAX_CHARS,
   WAITING, whereText, withoutStamp, workingCount,
 } from "../src/running-model.ts";
 
@@ -14,7 +14,8 @@ const TIMES = timesFor({ zone: "UTC", clock: "24-hour" });
 
 /** One entry as `/api/running` sends it, with nothing joined unless `more` says. */
 const entry = (request, more = {}) => ({
-  request_id: request, harness: "claude", session_id: SID, name: `${request}-name`, identity: null,
+  request_id: request, harness: "claude", session_id: SID, name: `${request}-name`,
+  has_recorded_name: false, identity: null, title: null,
   where: { target: "slot", slot: "3", project_key: "proj-a", folder: "proj-a" },
   started_at: "2026-03-01T10:00:00.000000Z", cache: null, waits: null, covered: false, activity: null,
   ...more,
@@ -375,6 +376,25 @@ test("a session is called by its comms name, else its launch name, else its fold
                "moxi · 10:00");
   assert.equal(named({ name: "moxi review", where: { target: "slot", slot: "3", project_key: null, folder: "moxi" } }),
                "moxi review");
+});
+
+test("a kept title names a session over its typed name and its launch's name, the tooltip unchanged", () => {
+  const titled = parsed(entry("r1", { identity: "planner", title: "Fix the login page" }));
+  assert.equal(titled.title, "Fix the login page");
+  assert.equal(sessionName(titled, TIMES, { name: "typed planner" }), "Fix the login page");
+  assert.equal(sessionName(titled, TIMES), "Fix the login page");
+  assert.equal(sessionTitle(titled), sessionTitle(parsed(entry("r1", { identity: "planner" }))));
+  assert.equal(rowAttrs(titled, TIMES, false).name, "Fix the login page", "the phone shows it too");
+  for (const none of [undefined, null, "", 3]) {
+    const bare = parsed(entry("r1", { identity: "planner", title: none }));
+    assert.equal(bare.title, null, String(none));
+    assert.equal(sessionName(bare, TIMES, { name: "typed planner" }), "typed planner");
+    assert.equal(sessionName(bare, TIMES), "planner");
+  }
+  const naming = { name: "20261201-1614-hd-draft", identity: null, folder: "moxi", started_at: "2026-12-01T10:00:00Z" };
+  assert.equal(titledName(null, undefined, naming, TIMES), "hd-draft");
+  assert.equal(titledName("T", "typed", naming, TIMES), "T");
+  assert.equal(TITLE_MAX_CHARS, 80);
 });
 
 test("the row's tooltip is the launch's full name and its request id", () => {

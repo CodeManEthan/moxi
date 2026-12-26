@@ -269,6 +269,18 @@ for line in sys.stdin:
                 pending_prompt = None
                 pending_interaction = None
             continue
+        if text == "ask-given":
+            # `FAKE_ACP_ASK` gives the updates sent first, then the request's params.
+            given = json.loads(os.environ["FAKE_ACP_ASK"])
+            pending_prompt = request_id
+            pending_session = params["sessionId"]
+            pending_interaction = "perm-1"
+            for update in given["updates"]:
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": params["sessionId"], "update": update}})
+            send({"jsonrpc": "2.0", "id": "perm-1", "method": "session/request_permission",
+                  "params": {"sessionId": params["sessionId"], **given["request"]}})
+            continue
         if text == "ask-question":
             pending_prompt = request_id
             pending_session = params["sessionId"]

@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+- Fixed: two patterns for OpenCode that spell the home folder differently, such as
+  `~/.ssh/*` and `$HOME/.ssh/*` or the folder's full path, were taken for patterns of two
+  places. A deny read `ok` though a later allow undid it, and an ask could go after your own
+  deny and lift it. They are now compared as OpenCode compares them, with the home folder
+  filled in, and still written as you spelled them.
+- A new state, `partly`: an item is in place and doesn't hold in full in that harness. Its
+  reason names the part, the exit code stays 0, and `status --json` says in `mendable`
+  whether you can mend it. A permission rule for OpenCode that a later, laxer one overrules
+  reads so, where it read `ok` with a note; so does an item's own table, such as `edit`,
+  whose later entry undoes its deny or ask.
+- The page and the doctor know that state. On the page such an item reads `holds partly`,
+  with the reason; one you can mend stands under What needs you with what mends it, and
+  one you can't is only marked. `moxi doctor` warns of one you can mend and says how.
+- Fixed: where an item has several entries in one harness, such as an allow and a deny, the
+  opened item on the page showed only the first one's state, so it could say `placed` of one
+  that was in the way, changed or out of date. It now shows the state that needs you, with
+  every reason, and the counts go by the same one. What still stands of an item that is off
+  for a harness is said to go with the next install, not to get a new version.
+- The page's shelf says `Not for Pi` (or another harness) of an item loadout has no place
+  for there, and the Show lens dims it. Before, it looked as if the harness got it.
+- The block on the shell's home counts the items that need you, and says so: `2 items need
+  you`, where it said `2 items aren't ok`.
+- Fixed: a table such as `edit` in `opencode.json` whose entries had been put in another
+  order still read `ok`, although OpenCode obeys the last one that matches. It now reads
+  `stale`, and the next install puts it right.
+- An item of a kind a harness has no place for now has a row of its own there, `off` with the
+  reason: a hook for OpenCode, and a hook or permission rule for Pi. Before, only a note at
+  the end said so. The page shows the reason too, and no longer says you switched off an item
+  that the harness doesn't take, nor offers to turn it on.
+- On a machine without Pi, loadout no longer makes `~/.pi/agent`, and Pi has no rows in
+  `status` or on the page. Pi counts as there once its folder holds something loadout didn't
+  put in it; an item whose `harnesses` list names Pi goes there either way. If an earlier
+  install made the folder for you, what it put there stays and is no longer kept up to
+  date: `moxi loadout remove` for an item takes it out, or delete the folder. If Pi's
+  folder is gone for a while, nothing of loadout's is forgotten: once it is back, the next
+  install goes on where it was.
+- Which harnesses loadout writes for, and what each one takes, is now one table in its code,
+  and the folders come from the core's harness table. Every file, state and note stays as it
+  was.
 - Fixed: a hook, rule or global line you had in an account's own file before loadout wrote
   the same one for another account could be removed with its item, once the other account's
   file was a link to yours. It now stays.
