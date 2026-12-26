@@ -53,6 +53,10 @@ turns = "moxi_turns.guards"
 [project.entry-points."moxi.turns.listeners"]
 turns = "moxi_turns.guards"
 
+# turns' preview of its start line, for the start count.
+[project.entry-points."moxi.turns.start_previews"]
+turns = "moxi_turns.startline:preview"
+
 [dependency-groups]
 # moxi-ui's pytest plugin runs turns' page in a real shell; its testing extra brings the
 # browser. The browser tests import Playwright themselves, so it is named too. One test

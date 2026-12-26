@@ -86,6 +86,20 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # text its caller says an entry answers taken off first;
                               # the entries `off` names take no share and are skipped;
                               # runs no listener
+    parts = turns.start_parts(turns.PreviewRequest(harness, cwd, name=None, settings={},
+                                                   env={}), wait_s=2.0)
+                              # StartParts: every package's start preview (group
+                              # moxi.turns.start_previews, a list of StartPart(kind, text,
+                              # later_text, route, kept, most_chars, note, if_off) each),
+                              # the start list, its files and the last start's sizes,
+                              # asked at once; changes nothing
+    cost = turns.start_cost(parts, *, off=(), reached=True)
+                              # StartCost(harness, rows, total_chars, total_tokens,
+                              # at_least, room_chars, used_chars, later_chars,
+                              # later_tokens, unlisted, reached): one count of the start,
+                              # a StartCostRow per package part; as_dict() is plain JSON
+                              # with no text in it
+    turns.rounded_tokens(chars)   # characters as tokens, rounded as the count shows them
     turns.KeptText(text)      # a start row's answer the start keeps whole: its length
                               # comes off the total first, cut only when kept texts
                               # together pass it
@@ -297,6 +311,18 @@ _WHERE = {
     "OLD_CODE_LINE_ENV": "old_code",
     **dict.fromkeys(("start_plan", "StartPlan", "StartEntry", "SMALLEST_START_CHARS",
                      "START_TEXT_OFF_ENV", "start_text_off"), "listeners"),
+    **dict.fromkeys((
+        # keep-sorted start
+        "PreviewRequest",
+        "StartCost",
+        "StartCostRow",
+        "StartPart",
+        "StartParts",
+        "rounded_tokens",
+        "start_cost",
+        "start_parts",
+        # keep-sorted end
+    ), "startcost"),
     "grok_points": "grok_user",
     "opencode": "opencode",     # a host's namespace (`turns.opencode.launch`): the module
     "opencode_host_available": "opencode_host",
@@ -352,6 +378,16 @@ __all__ = [
     "SMALLEST_START_CHARS",
     "START_TEXT_OFF_ENV",
     "start_text_off",
+    # keep-sorted start
+    "PreviewRequest",
+    "StartCost",
+    "StartCostRow",
+    "StartPart",
+    "StartParts",
+    "rounded_tokens",
+    "start_cost",
+    "start_parts",
+    # keep-sorted end
     "launch_additions", "mcp_server_names", "LaunchAdditions", "Contribution",
     "AdditionsRequest", "McpServer", "Session", "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError",
     *_RESULT_EXPORTS,
