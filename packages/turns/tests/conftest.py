@@ -43,16 +43,6 @@ def no_installed_listeners(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def start_sizes_written():
-    """A start records its sizes on a thread of its own, in the state folder of the
-    moment; each test waits for its own records, so none lands in another test's fence."""
-    yield
-    from moxi_turns import start_sizes
-
-    start_sizes.wait_written(5.0)
-
-
-@pytest.fixture(autouse=True)
 def only_turns_guards(monkeypatch, no_installed_listeners):
     """The guard group reads turns' own entry alone, so no installed module's guard joins
     a test's table. The workspace installs modules whose guards are on by default where
