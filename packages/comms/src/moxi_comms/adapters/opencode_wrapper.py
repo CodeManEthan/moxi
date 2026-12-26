@@ -599,13 +599,12 @@ def _write_instructions(launch: Launch, env: dict, roster=None) -> None:
     if not launch.writes_layer_one:
         return
     from ..context import layer_one_form
-    from .codex import fetch_roster, layer_one_text
+    from .codex import fetch_roster, wrapper_layer_one
 
     info = roster if roster is not None else fetch_roster()
-    declared = directors_mod.launch_declared(launch.agent.directors,
-                                             launch.agent.policy_directors)
-    text = layer_one_text(info, launch.comms_path or BARE_COMMS, directors=declared,
-                          form=layer_one_form(env), path_class=launch.comms_path_class)
+    text = wrapper_layer_one(info, launch.comms_path, directors=launch.agent.directors,
+                             policy_directors=launch.agent.policy_directors,
+                             form=layer_one_form(env), path_class=launch.comms_path_class)
     launch.write_instructions(instructions_text(text, launch.caller_instructions))
 
 
