@@ -1,0 +1,29 @@
+{
+  "tip": "90015b50402a2c9d9a6394f32b217554b78319c2",
+  "base": "9d1690ff321b6137bf77019cc62580f9d2e74dfd",
+  "command": "uv run --locked moxi-dev check --base 9d1690ff321b6137bf77019cc62580f9d2e74dfd",
+  "exit": 124,
+  "packages": {
+    "sessions": "passed",
+    "comms": "passed",
+    "launcher": "passed",
+    "projects": "passed",
+    "ui": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/launcher/tests/test_browser_tools.py::test_a_screen_reader_hears_the_regions_the_limit_and_the_jobs_button"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "sessions": 37,
+    "comms": 75,
+    "launcher": 9,
+    "projects": 7
+  },
+  "failure_text": {
+    "packages/launcher/tests/test_browser_tools.py::test_a_screen_reader_hears_the_regions_the_limit_and_the_jobs_button": "    def test_a_screen_reader_hears_the_regions_the_limit_and_the_jobs_button(ui_shell, ui_contexts, seeded):\n        made = _desk(seeded)\n        page = ui_contexts(ui_shell, viewport=WIDE).pages[0]\n        _open(page)\n        _facts(page, [{\"key\": f\"claude/{made['plan'][1]}\",\n                       \"figures\": [{\"label\": \"context\", \"value\": 130_000, \"max\": 200_000, \"tick\": 120_000}]}])\n        past = _box(page, \"claude\").locator(\".c.past\")\n        expect(past).to_have_attribute(\"title\", \"context past its limit\")\n        expect(past.locator(\".vh\")).to_have_text(\"context past its limit\")\n        expect(past).to_contain_text(\"65% full\")\n        snapshot = _tools(page).aria_snapshot()\n>       assert 'region \"Sessions\"' in snapshot\nE       assert 'region \"Sessions\"' in ''"
+  },
+  "duration_s": 3649,
+  "notes": "BOUND 3600 cut the run during the ui suite (about 73% done), so there was no summary line; sessions, comms, launcher and projects ran to their end, and the ui suite was cut before it finished. git 2.43.0 (the git-core PPA was blocked); Chromium 1243 was symlinked as 1248."
+}
