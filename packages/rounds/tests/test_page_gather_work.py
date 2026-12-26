@@ -364,7 +364,8 @@ def test_a_build_and_a_design_turn_quiet_with_no_new_event(rich, monkeypatch):
 
     def places_after(hours: float) -> set[str]:
         at_s = time.time() + hours * 3600
-        monkeypatch.setattr(ph.log, "stamp", lambda *_args: stamp(at_s))
+        monkeypatch.setattr(ph.log, "stamp",
+                            lambda when_s=None: stamp(at_s if when_s is None else when_s))
         clock.now_s += ph.GIT_PASS_S
         found = _value(board_)["doing"]
         # Only the place moved: what each is doing, and since when, is as it was.
