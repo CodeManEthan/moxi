@@ -180,7 +180,8 @@ then gets the request's `stamps`.
 
 **A launch's stamps** (interface 4): a `LaunchRequest`'s `stamps` are variables set on
 its environment after the scrub, under a fork's rule: each one a present module lists in
-its `SESSION_ENV` under its own prefix, never the launcher's or turns'. Its values keep
+its `SESSION_ENV` under its own prefix, never the launcher's or turns' and never the
+operator's own stamp (`MOXI_COMMS_OPERATOR`). Its values keep
 them (`STAMPS`), and a replay given stamps keeps its own the same way.
 
 **Fresh headless reuse** (interface 5): `LaunchRequest.reuse` takes only a recorded
@@ -2702,8 +2703,9 @@ def fork(session_id: str, *, target: str = "terminal", slot: int | str | None = 
     `stamps` are variables set on the fork's environment after the scrub. Each must be
     one a present module lists in its `SESSION_ENV` under its own prefix
     (`MOXI_<MODULE>_`): the prefix says which module owns it. The launcher's and turns'
-    are refused, since the launch stamps those itself. On Linux and macOS a fork into this
-    terminal does not return: the process becomes the harness."""
+    are refused, since the launch stamps those itself, and so is `MOXI_COMMS_OPERATOR`,
+    which no session may hold. On Linux and macOS a fork into this terminal does not
+    return: the process becomes the harness."""
     from . import fork as forks
 
     result, _ = forks.start(

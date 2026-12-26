@@ -101,7 +101,8 @@ The parser change landed; the suite is green.
   get past the cache hold: a held recipient gets it at a release point like any other
   mail. `--interrupt` writes it; with `--held` it is a usage error. A message the
   connector's `send` sends with the operator's words carries it too, while `[connector]
-  steer_words` is on and the call doesn't pass `steer: false`. The recipient's launch
+  steer_words` is on and the call doesn't pass `steer: false`. A message `moxi comms send`
+  or `moxi comms reply` sends from a message file never carries it. The recipient's launch
   may let only some senders in (`--steered-by`); from any other the mark counts for nothing
   there, and the message waits for the turn's end.
 - `[expires:<t>]`: a Unix second after which the message is never handed to a model. A

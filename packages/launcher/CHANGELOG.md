@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A launch or a fork whose caller gives `stamps` refuses `MOXI_COMMS_OPERATOR`, the
+  operator's own stamp in comms: comms now lists it so that every launch removes it, and
+  no session may hold it.
 - A handoff can say what its session was about, in one line under its title: `About this
   session: <a sentence>`. With turns and sessions (interface 22), the launcher reads it
   when the turn that wrote the handoff ends, and sessions keeps it as that session's

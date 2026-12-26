@@ -571,6 +571,7 @@ def test_the_api_forks_with_stamps(work, harness, no_exec, memory_lists):
     ("MOXI_TURNS_COMMANDS", "the launch stamps itself"),
     ("OTHER_NAME", "no module's variable"),
     ("MOXI_MEMORY_SOMETHING_ELSE", "not in memory's SESSION_ENV"),
+    ("MOXI_COMMS_OPERATOR", "the operator's own stamp"),
 ])
 def test_a_stamp_no_module_lists_is_refused_with_nothing_written(
         work, harness, no_exec, memory_lists, name, said):
