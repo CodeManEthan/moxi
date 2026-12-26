@@ -4,8 +4,9 @@ holds; nothing here reads a file or writes.
 
 **A round's work** (`of_part`) is read from one open round's part: its builds as
 `build_count.builds_of` gives them from the round's history, and of each one that has
-not ended its id (`workers.build_id`) and the step the page's strip has it on
-(`board.build_on`), with the round's lead as `Part.lead` gives it (its own, else its
+not ended its id (`workers.build_id`), the step the page's strip has it on
+(`board.build_on`) and what it is doing (`right_now.build_facts`), with its unfinished
+design (`right_now.design_of`) and the round's lead as `Part.lead` gives it (its own, else its
 project's), spelled as recorded. A round whose history `builds_of` can't read (an
 event's time that does not read) gives None, and nothing of it is said. The gather
 keeps it beside the round's part, so a round's history is gone over again only when its
@@ -40,7 +41,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from . import board, build_count, builds, workers
+from . import board, build_count, builds, right_now, stretches, workers
 
 #: What a lead's key starts with.
 LEAD_MARK = "@"
@@ -49,29 +50,33 @@ LEAD_MARK = "@"
 @dataclass(frozen=True)
 class OpenBuild:
     """One build of a round that has not ended: as `build_count` reads it (`build`), its
-    id from its commission (`build_id`, None where it recorded none) and the step it is
+    id from its commission (`build_id`, None where it recorded none), the step it is
     on (`column`, None where the round's own reading of its builds holds no such
-    build)."""
+    build) and what it is doing (`facts`)."""
 
     build: build_count.Build
     build_id: str | None
     column: str | None
+    facts: right_now.BuildFacts
 
 
 @dataclass(frozen=True)
 class RoundWork:
-    """One open round's work: its name and slug, its lead's name (None with no lead),
-    and its builds that have not ended, oldest first."""
+    """One open round's work: its name, project and slug, its lead's name (None with no
+    lead), its builds that have not ended, oldest first, and its design while that is not
+    finished (`design`)."""
 
     name: str
+    project: str
     slug: str
     lead: str | None
     builds: tuple[OpenBuild, ...]
+    design: right_now.DesignFacts | None
 
 
-def of_part(part_: board.Part) -> RoundWork | None:
-    """The work of the open round `part_`; None for one whose history `builds_of` can't
-    read."""
+def of_part(part_: board.Part, items: board.Items) -> RoundWork | None:
+    """The work of the open round `part_`, with its operator's items `items`; None for one
+    whose history `builds_of` can't read."""
     state = part_.state
     try:
         made, _spans = build_count.builds_of(part_.name, state.history,
@@ -80,16 +85,19 @@ def of_part(part_: board.Part) -> RoundWork | None:
         return None
     current = {(one.stage, one.n): one for one in builds.builds(state)}
     open_ = []
+    events = stretches.by_build(state.history)
     for one in made:
         if one.ended is not None:
             continue
         found = current.get((one.stage, one.n))
         open_.append(OpenBuild(
             one, None if found is None else workers.build_id(state, found),
-            None if found is None else board.build_on(part_, found)["step"]))
+            None if found is None else board.build_on(part_, found)["step"],
+            right_now.build_facts(part_, one, events[one.n], items)))
     lead = part_.lead
-    return RoundWork(part_.name, part_.found.slug, None if lead is None else lead["name"],
-                     tuple(open_))
+    return RoundWork(part_.name, part_.found.project, part_.found.slug,
+                     None if lead is None else lead["name"], tuple(open_),
+                     right_now.design_of(part_))
 
 
 def _builds_word(count: int) -> str:

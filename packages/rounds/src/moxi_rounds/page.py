@@ -5,6 +5,7 @@
                       (`counted`), unresolved queue notices, the builds last acted on
                       and the closed rounds, how long building usually takes in each
                       repo (`usual`), what each session and lead works on (`work`),
+                      what each started build and unfinished design is doing (`doing`),
                       with the server's `now` and the board's `mark`; `behind` true
                       for the last whole board while a newer one is made, and before
                       the first whole board only `mark` and `reading`, how far it is,
@@ -299,17 +300,27 @@ WORK = lb.Out("table", items={
     "key": TEXT, "text": TEXT, "round": _s(), "column": _s(), "stage": _s(),
 })
 
+#: What a started build or an unfinished design is doing now (`right_now`): its round and
+#: stage, null for a design; the one place it stands in, `running`, `parked`, `ask` or
+#: `stuck`; its step (`stretches.STEPS`) and since when; when something last happened to
+#: it; what last sent it back, `check` or `merge`, while it is to be fixed or being
+#: fixed; and the questions that stop its step.
+DOING = lb.Out("table", items={
+    "round": TEXT, "stage": _s(), "place": TEXT, "step": TEXT, "since_at": TEXT,
+    "last_at": TEXT, "failed": _s(), "held_by": WORDS,
+})
+
 #: The board, as the route carries it. `state` is `up`, or `error` when the
 #: reads every row needs failed, with the failure whole in `detail`. `usual` holds each
-#: repo's usual building time by its key, and `counted` and `work` are empty, in state
-#: `error`.
+#: repo's usual building time by its key, and `counted`, `work` and `doing` are empty, in
+#: state `error`.
 BOARD = {
     "today": TEXT, "home": _s("path"), "read_at": TEXT, "state": TEXT,
     "detail": _s("scrub"), "columns": _list(COLUMN), "waiting": WAITING,
     "counted": COUNTED,
     "recent": _list(RECENT), "rounds": _list(ROUND), "closed": _list(CLOSED),
     "unreadable": _list(UNREADABLE), "notices": _list(UNRESOLVED_NOTICE),
-    "work": _list(WORK),
+    "work": _list(WORK), "doing": _list(DOING),
     "usual": lb.Out("table", items=USUAL),
 }
 

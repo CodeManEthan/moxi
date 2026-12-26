@@ -18,8 +18,8 @@ held job nor a held member of a merge queue, and each keeps its own words.
 `of(state, register, stage_id)` is the read: whether a stage is parked, by whose mark
 or by its level, and under which pointer. It reads two folded logs, the round's and its
 project's, and no file. `of_project(register)` says the same of a project, and
-`listed(summary, project)` gives every parked stage of a round from the index, with no
-log read. A stage whose build finished (`finished`) waits for nothing: what lists parked
+`listed(summary, project)` gives every parked stage of a round from the index, and
+`is_project_parked(project)` whether its project is, with no log read. A stage whose build finished (`finished`) waits for nothing: what lists parked
 stages leaves it out.
 
 The module `on_hold` gives the same names, under the module's older name.
@@ -133,8 +133,7 @@ def listed(summary, project) -> tuple[dict, ...]:
              if not item.id.startswith(_BY_LEVEL)}
     by_levels = {item.id[len(_BY_LEVEL):]: Hold(**item.body) for item in rows
                  if item.id.startswith(_BY_LEVEL)}
-    held = next((states.HoldMark(**item.body) for item in project.of(index.HOLD)
-                 if not item.id), None)
+    held = _project_mark(project)
     found = []
     for item in summary.of(index.STAGE):
         hold = (None if item.body.get("finished")
@@ -142,6 +141,19 @@ def listed(summary, project) -> tuple[dict, ...]:
         if hold is not None:
             found.append({"stage": item.id, **hold.data()})
     return tuple(found)
+
+
+def is_project_parked(project) -> bool:
+    """Whether the project whose log's index summary is `project` is parked, as
+    `of_project` reads it of the log: also with no round, or no stage, for it to cover."""
+    return _standing(None, _project_mark(project)) is not None
+
+
+def _project_mark(project) -> states.HoldMark | None:
+    from . import index
+
+    return next((states.HoldMark(**item.body) for item in project.of(index.HOLD)
+                 if not item.id), None)
 
 
 # -- in words ----------------------------------------------------------------------------
@@ -170,4 +182,5 @@ def listed_said(held: Iterable[Mapping]) -> str:
 
 
 __all__ = ["STAGE", "PROJECT", "LEVEL", "NEVER", "WORDS", "Hold", "of", "of_project",
-           "finished", "by_level", "items", "listed", "said", "listed_said"]
+           "finished", "by_level", "items", "is_project_parked", "listed", "said",
+           "listed_said"]
