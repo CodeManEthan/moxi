@@ -134,7 +134,6 @@ export const OVERVIEW_STYLES = css`
   .ov-look, .ov-buys { margin: 0; }
   .ov-look + .ov-look { margin-top: 8px; }
   .ov-look b, .ov-buys b { font-weight: 600; }
-  .ov-look .btn { margin-left: 10px; }
   [data-group=looks] .gl + moxi-ui-notice { margin-top: 12px; }
   .ov-unpriced { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 8px 0 0; }
   .ov-unpriced b { font-weight: 600; overflow-wrap: anywhere; }
@@ -293,7 +292,7 @@ export function looksView(looks: Look[], unpriced: UnpricedNotice | null, acts: 
   };
   const canPrice = (model: UnpricedModel) => model.price !== null && priceIt !== null;
   const button = (model: UnpricedModel) => !canPrice(model) ? nothing
-    : html`<button type="button" class="btn" data-act="price-it" @click=${() => priceIt?.(model.price as string)}>${
+    : html`<button type="button" class="moxi-button moxi-small" data-act="price-it" @click=${() => priceIt?.(model.price as string)}>${
       PRICE_IT}</button>`;
   const line = (model: UnpricedModel, named: boolean) => html`<p class="ov-unpriced" data-unpriced=${model.model}>${
     named ? html`<b>${model.model}</b>${model.tokens === null ? nothing : html`<span class="tk">${model.tokens}</span>`}`
