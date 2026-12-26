@@ -380,9 +380,11 @@ only about something that was theirs before Moxi and that a yes would change. Th
 is True, False or None. None means that nobody answered, as when no person is at the
 terminal or the module's setup has finished here before. The setup then leaves what is the
 person's as it is. In a setup that `moxi install` runs, a person is there when a person
-typed the install, in the terminal they typed it in; the install of an agent, a script or
-a timer has nobody. `moxi.terminal.person()` itself is False in every setup an install
-runs, since Moxi started it, so a setup asks with `ask_own` and not by that test.
+typed the install, in the terminal they typed it in, or ran a script of theirs there that
+installs. An agent's install, a timer's or a service's, and that of a script with nobody
+at its terminal have nobody, and so has a setup step that no install started, whatever its
+environment says. `moxi.terminal.person()` itself is False in every setup an install runs,
+since Moxi started it, so a setup asks with `ask_own` and not by that test.
 
 ## The harness table
 

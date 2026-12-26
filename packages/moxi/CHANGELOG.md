@@ -13,8 +13,9 @@
 - The questions that are left in `moxi install` reach you, and only you, when you type it
   at your own terminal: a setup's question about something of yours, whether to move a file
   of yours aside under `--replace`, and those of `--units-only`, which held every such timer
-  and asked nobody. In an install an agent, a script or a timer runs, nothing is asked and
-  what is yours stays. `--replace` used to ask in an agent's terminal too.
+  and asked nobody. A script you run in your own terminal asks you too. In an install that
+  an agent, a timer or a service runs, or a script with nobody at its terminal, nothing is
+  asked and what is yours stays. `--replace` used to ask in an agent's terminal too.
 - `moxi install --replace` and `moxi uninstall` ask their questions in a Git Bash window on
   Windows, where they took no for an answer without asking.
 - `moxi install` ends with one list: what is on, what is your own, what is off and what
