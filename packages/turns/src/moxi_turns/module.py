@@ -26,6 +26,9 @@ read-only.
 #: open, said by `Session.put_in` with no text.
 #: Interface 15 adds `START_TEXT_OFF_ENV`, the per-launch list of start-list entries whose
 #: text a session goes without, its reader `start_text_off`, and `start_plan`'s `off`.
+#: Interface 16 adds the start count: `start_parts`, which asks the packages' start
+#: previews (`PreviewRequest`, `StartPart`, `StartParts`), `start_cost`, which counts them
+#: (`StartCost`, `StartCostRow`), and `rounded_tokens`.
 INTERFACES = frozenset({
     2,
     3,
@@ -41,6 +44,7 @@ INTERFACES = frozenset({
     13,
     14,
     15,
+    16,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"
@@ -197,6 +201,8 @@ STORES = {
     "reports": {"root": "state", "path": "reports.jsonl", "kind": "jsonl",
                 "retention": "30d", "rebuildable": False, "lazy": True},
     "guards-seen": {"root": "state", "path": "guards-seen.json", "kind": "file",
+                    "retention": "keep", "rebuildable": True, "lazy": True},
+    "start-sizes": {"root": "state", "path": "start-sizes.json", "kind": "file",
                     "retention": "keep", "rebuildable": True, "lazy": True},
     "codex-terminal-shells": {"root": "state", "path": "codex-terminal-shells.json",
                               "kind": "file", "retention": "keep", "rebuildable": False,
