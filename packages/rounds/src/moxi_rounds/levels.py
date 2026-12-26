@@ -311,7 +311,8 @@ def kept_words(levels: tuple[Level, ...], record: dict) -> str | None:
 def items(state: states.State):
     """The rows the index keeps of the round's levels, as `(id, body)`: each stage whose
     open build is not plain (`is_plain`), under its id, its body `{"level", "kind",
-    "rank", "old_urgent", "runs"}` (`runs` as its `as_set` says, None with no level);
+    "rank", "old_urgent", "runs"}` (`runs` as its `as_set` says, None with no level),
+    with `parked_by` when the project's park owns the line;
     then each kind a standing `kind:KIND` ruling of the round opens
     (`corrections.KIND`; one replaced or taken back left out), under its name after
     `kind:`, its body the ruling's id."""
@@ -321,9 +322,13 @@ def items(state: states.State):
         facts = of_build(state, stage)
         if plain_facts(facts):
             continue
-        yield stage, {"level": facts["level"], "kind": facts["kind"],
-                      "rank": facts["rank"], "old_urgent": facts["old_urgent"],
-                      "runs": facts["as_set"].get("runs") if facts["level"] else None}
+        row = {"level": facts["level"], "kind": facts["kind"],
+               "rank": facts["rank"], "old_urgent": facts["old_urgent"],
+               "runs": facts["as_set"].get("runs") if facts["level"] else None}
+        parked_by = (facts["record"] or {}).get("parked_by")
+        if parked_by is not None:
+            row["parked_by"] = parked_by
+        yield stage, row
     ruled: dict[str, str] = {}
     for ruling in state.rulings:
         rules = str(ruling.rules or "")

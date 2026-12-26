@@ -1768,11 +1768,11 @@ def _mark_level(args, out) -> int:
     return codes.OK
 
 
-def _say_level(done, out) -> None:
+def _say_level(done, out, *, unchanged: str = "level unchanged") -> None:
     """What `mark` prints of a level set on a build (`marking.LevelSet`)."""
     where = f"{done.name} {done.stage}"
     if done.event is None:
-        print(f"{where}: level unchanged", file=out)
+        print(f"{where}: {unchanged}", file=out)
     else:
         kind = done.event.get("kind")
         said = ", ".join([*([f"kind {kind}"] if kind else []),
@@ -1782,7 +1782,8 @@ def _say_level(done, out) -> None:
               + (f", agreed: {agreed}" if agreed else ""), file=out)
     if done.question is not None:
         put = "asked the operator as" if done.asked else "the operator's question is open:"
-        print(f"{put} {done.question}; {done.why}", file=out)
+        why = f"; {done.why}" if done.why else ""
+        print(f"{put} {done.question}{why}", file=out)
     if done.queue is not None:
         print(done.queue, file=out)
     if done.leave is not None:
@@ -2126,10 +2127,24 @@ def _mark_park(args, out) -> int:
         why = "".join([*([f"   record: {mark.record}"] if mark.record else []),
                        *([f"   reason: {mark.reason}"] if mark.reason else [])])
         already = ("" if done.event is not None or done.level is not None
+                   else "   (project's mark already stands)" if done.project_levels is not None
                    else "   (marked so already: nothing was written)")
         print(f"{' '.join(filter(None, (done.name, done.stage)))}   {stands}{covers}"
               f"{why}{already}", file=out)
     _warn_of(done.failed, args.prog, args.verb)
+    project_levels = done.project_levels
+    if project_levels is not None:
+        for build in project_levels.builds:
+            unchanged = "left alone" if build.queue is None else "level unchanged"
+            _say_level(build, out, unchanged=f"{unchanged} ({build.why})")
+            _warn_of(build.failed, args.prog, args.verb)
+        for repo in project_levels.landers:
+            print(f"lander: started for {repo}, since a member waits and none ran", file=out)
+        if project_levels.errors:
+            for name, error in project_levels.errors:
+                print(f"{name}: {error}", file=sys.stderr)
+            print("Run the same mark command again to finish.", file=sys.stderr)
+            return codes.ERROR
     return codes.OK
 
 
