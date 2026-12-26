@@ -6,7 +6,7 @@
 //
 // It reads `/api/running` when it is connected, then follows the launcher's topic `running`
 // and reads again every 30 seconds; it reads nothing of another module's. While the
-// document is hidden its timer and topic stop; it reads once when the document shows again.
+// document is hidden its feed, timer and topic stop; it reads once when the document shows again.
 // A read that fails, is refused or finds the launcher gone reports null; the next good read
 // puts the facts back. It reports only when what it would say changed, and always once after
 // its first read since it was connected.
@@ -43,7 +43,6 @@ export class LauncherLaunchNames extends HTMLElement {
       this.attachShadow({ mode: "open" }).adoptedStyleSheets = [sheet];
     }
     this.#last = undefined;
-    this.#feed = new Feed<Running>(() => api("launcher", "api/running"), parseRunning, () => this.#report());
     document.addEventListener("visibilitychange", this.#shown);
     if (document.visibilityState === "visible") this.#follow();
   }
@@ -51,22 +50,23 @@ export class LauncherLaunchNames extends HTMLElement {
   disconnectedCallback(): void {
     document.removeEventListener("visibilitychange", this.#shown);
     this.#pause();
-    this.#feed?.close();
-    this.#feed = null;
   }
 
   /** Reads once, then follows the timer and, at the desk, the topic. */
   #follow(): void {
-    const feed = this.#feed;
-    if (feed === null) return;
+    if (this.#feed !== null) return;
+    const feed = new Feed<Running>(() => api("launcher", "api/running"), parseRunning, () => this.#report());
+    this.#feed = feed;
     void feed.refresh().then(() => {
       if (gateway() || this.#feed !== feed || this.#stop !== null || document.visibilityState !== "visible") return;
       this.#stop = subscribe("launcher", "running", (data) => feed.topic(data));
     });
-    if (this.#timer === null) this.#timer = setInterval(() => void this.#feed?.refresh(), READ_MS);
+    this.#timer = setInterval(() => void feed.refresh(), READ_MS);
   }
 
   #pause(): void {
+    this.#feed?.close();
+    this.#feed = null;
     if (this.#timer !== null) clearInterval(this.#timer);
     this.#timer = null;
     this.#stop?.();

@@ -16,7 +16,7 @@ const LAUNCHED = 50;
 /** One launch as `/api/running` sends it, its session its own. */
 const entry = (request, more = {}) => ({
   request_id: request, harness: "claude", harness_name: "Claude Code", session_id: `${request}-sid`,
-  name: `${request}-name`, identity: null,
+  name: `${request}-name`, has_recorded_name: true, identity: null,
   where: { target: "slot", slot: "3", project_key: "moxi", folder: "moxi" },
   started_at: "2026-03-01T10:00:00.000000Z", cache: null, waits: null, covered: false, activity: null, ...more,
 });
@@ -39,12 +39,18 @@ test("each running launch gives its name by its session's claim, in the answer's
 });
 
 test("a launch with no name of its own gives none, whichever clock the launcher wrote its time in", () => {
-  assert.deepEqual(facts(entry("r1", { name: "moxi 16:14" }), entry("r2", { name: "moxi 4:14 PM" }),
-                         entry("r3", { name: "moxi 11:02 AM" }), entry("r4", { name: "20261201-1614" })), []);
-  // A name that only begins like that one, and a comms name spelled like it, are names.
+  const unnamed = { has_recorded_name: false };
+  const root = { folder: "" };
+  assert.deepEqual(facts(entry("r1", { ...unnamed, name: "moxi 16:14" }),
+                         entry("r2", { ...unnamed, name: "moxi 4:14 PM" }),
+                         entry("r3", { ...unnamed, where: root, name: "/ 09:00" }),
+                         entry("r4", { ...unnamed, where: root, name: "C:\\ 9:00 AM" }),
+                         entry("r5", { name: "20261201-1614" })), []);
   assert.deepEqual(facts(entry("r1", { name: "moxi 4:14 PM review" }),
-                         entry("r2", { identity: "moxi 4:14 PM", name: "moxi 4:14 PM" })).map((one) => one.name),
-                   ["moxi 4:14 PM review", "moxi 4:14 PM"]);
+                         entry("r2", { name: "moxi 09:00 AM" }),
+                         entry("r3", { name: "moxi 09:00" }),
+                         entry("r4", { ...unnamed, identity: "moxi 4:14 PM", name: "moxi 4:14 PM" }))
+    .map((one) => one.name), ["moxi 4:14 PM review", "moxi 09:00 AM", "moxi 09:00", "moxi 4:14 PM"]);
 });
 
 test("a launch whose session isn't known gives none, nor do two launches of one session", () => {
@@ -79,7 +85,9 @@ const EVERY = [
   entry("r1", { identity: "planner", name: "20261201-1614-moxi-x" }),
   entry("r2", { name: "20261201-1614-hd-draft" }),
   entry("r3", { name: "queue lead", cache: warmUntil, waits: { kind: "agents", count: 2 } }),
-  entry("r4", { name: "moxi 16:14" }), entry("r5", { name: "moxi 4:14 PM" }), entry("r6", { name: "20261201-1614" }),
+  entry("r4", { name: "moxi 16:14", has_recorded_name: false }),
+  entry("r5", { name: "moxi 4:14 PM", has_recorded_name: false }),
+  entry("r6", { name: "20261201-1614" }),
   entry("r7", { session_id: null }),
   entry("r8", { session_id: "one", identity: "mate" }), entry("r9", { session_id: "one", identity: "other" }),
 ];

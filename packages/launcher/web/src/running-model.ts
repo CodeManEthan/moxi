@@ -76,6 +76,8 @@ export interface RunningEntry {
   harness_name: string;
   session_id: string | null;
   name: string;
+  /** Whether the launch log records a name for this launch. */
+  has_recorded_name: boolean;
   identity: string | null;
   /** The seat preset the launch was made from; null for none. */
   seat: string | null;
@@ -227,6 +229,7 @@ function parseEntry(value: unknown): RunningEntry | null {
     harness_name: text(value.harness_name) || harness,
     session_id: text(value.session_id),
     name: value.name,
+    has_recorded_name: value.has_recorded_name === true,
     identity: text(value.identity),
     seat: text(value.seat),
     where: { target: text(where.target) ?? "", slot: text(where.slot), project_key: text(where.project_key),

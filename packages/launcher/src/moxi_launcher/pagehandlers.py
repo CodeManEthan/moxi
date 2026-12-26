@@ -1936,7 +1936,8 @@ def running_entry(found: api.Running, known: dict[str, str] | None = None) -> di
     and `warn_at` are the values its launch row records, each null where it records none."""
     return {"request_id": found.request_id, "harness": found.harness,
             "harness_name": harness_name(found.harness, known),
-            "session_id": found.session_id, "name": found.name, "identity": found.identity,
+            "session_id": found.session_id, "name": found.name,
+            "has_recorded_name": found.has_recorded_name, "identity": found.identity,
             "seat": found.seat, "where": {"target": found.target, "slot": found.slot,
                       "project_key": found.project_key,
                       "folder": os.path.basename(os.path.normpath(found.cwd))},

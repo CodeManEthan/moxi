@@ -211,6 +211,7 @@ def test_the_running_route_answers_the_phone_without_the_message_and_the_stream_
     (entry,) = [entry for entry in data["sessions"] if entry["request_id"] == request_id]
     assert entry["activity"]["text"] is None and entry["activity"]["by"] == "agent"
     assert entry["activity"]["at"] and entry["name"] == "planner"
+    assert entry["has_recorded_name"] is True
     assert entry["harness_name"] == harnesses.display_name("claude", env=shell.env)
     assert entry["where"] == {"target": "slot", "slot": "3", "project_key": None,
                               "folder": "page"}

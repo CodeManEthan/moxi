@@ -7,6 +7,8 @@ import asyncio
 import contextlib
 import json
 import os
+from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from moxi import proc
@@ -14,14 +16,15 @@ from moxi_dev.testing import PROC_WAIT_S
 from test_page import _send, get, loopback, served
 from test_page_state import Stream, quick
 
-from moxi_launcher import api, first, page, pagehandlers, slots, store
+from moxi_launcher import api, first, names, page, pagehandlers, slots, store
 
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 CWD = "/srv/work/proj-a"
 #: How the page server finds a harness's program, before the tests' fixture stands it in.
 REAL_FOUND = pagehandlers._found
 #: The keys of every entry, in the order they are declared.
-ENTRY = ["request_id", "harness", "harness_name", "session_id", "name", "identity", "seat", "where", "started_at",
+ENTRY = ["request_id", "harness", "harness_name", "session_id", "name", "has_recorded_name",
+         "identity", "seat", "where", "started_at",
          "model", "effort", "cache", "waits", "covered", "activity",
          "next_keep_alive_at", "round_step", "warn_at"]
 
@@ -204,6 +207,27 @@ def test_the_route_answers_the_running_launches_with_no_path(conn):
     assert CWD.encode() not in raw and b"/srv" not in raw
 
 
+@pytest.mark.parametrize(("format_text", "expected"), [("%H:%M", "proj-a 09:00"),
+                                                       ("%I:%M %p", "proj-a 09:00 AM")])
+def test_the_route_distinguishes_a_rendered_clock_name_from_a_root_fallback(
+        conn, format_text, expected):
+    now = datetime(2026, 3, 1, 9, tzinfo=UTC)
+    name = names.render(f"<project> <time:{format_text}>", names.Pieces(project="proj-a"),
+                        now=now)
+    launched(conn, "named", values={"name": name}, at=now.isoformat())
+    root = Path.cwd().anchor
+    launched(conn, "unnamed", cwd=root, values={}, at=now.isoformat())
+
+    status, data, _ = get("/api/running")
+    assert status == 200
+    by_id = {entry["request_id"]: entry for entry in data["sessions"]}
+    assert by_id["named"]["name"] == expected
+    assert by_id["named"]["has_recorded_name"] is True
+    assert by_id["unnamed"]["where"]["folder"] == ""
+    assert by_id["unnamed"]["name"].startswith(f"{root} ")
+    assert by_id["unnamed"]["has_recorded_name"] is False
+
+
 def test_the_route_is_the_gateways_and_marks_the_activity_text():
     exported = loopback().export(page.PAGE)
     routes = {route["path"]: route for route in exported["routes"]}
@@ -211,6 +235,7 @@ def test_the_route_is_the_gateways_and_marks_the_activity_text():
     assert routes["/api/running"]["kind"] == "read"
     entry = page.RUNNING["sessions"].items.items
     assert entry["activity"].items["text"].mark == "redact"
+    assert entry["has_recorded_name"].type == "bool" and entry["has_recorded_name"].mark is None
     assert "cwd" not in entry and set(entry["where"].items) == {
         "target", "slot", "project_key", "folder"}
     assert all(out.mark is None for out in entry["where"].items.values())

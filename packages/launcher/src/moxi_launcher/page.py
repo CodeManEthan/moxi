@@ -512,10 +512,12 @@ ACTIVITY = _table(nullable=True, at=_text(), by=_text(nullable=True),
 #: less `keepwarm.OPEN_S` (900 s), a UTC time in whole seconds with `Z`, the moment its
 #: window opens; a time already past means the next ask nudges. `cache`, `waits`,
 #: `activity` and `next_keep_alive_at` are null and `covered` false while
-#: nothing was read of them.
+#: nothing was read of them. `has_recorded_name` says whether the launch log records a
+#: name for this launch. The comms name, when present, is in `identity`.
 RUNNING_LAUNCH = _table(
     request_id=_text(), harness=_text(), harness_name=_text(), session_id=_text(nullable=True),
-    name=_text(), identity=_text(nullable=True), seat=_text(nullable=True), where=WHERE,
+    name=_text(), has_recorded_name=Out("bool"), identity=_text(nullable=True),
+    seat=_text(nullable=True), where=WHERE,
     started_at=_text(),
     model=_text(nullable=True), effort=_text(nullable=True), cache=CACHE,
     waits=WAITS, covered=Out("bool"), activity=ACTIVITY,

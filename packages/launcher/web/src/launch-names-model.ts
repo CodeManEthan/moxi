@@ -2,14 +2,14 @@
 // tests check it directly. ui's `docs/home.md`, "Facts about another module's things", is
 // the contract it fills.
 //
-// Every fact comes from `/api/running`: by claim, `<harness>/<session id>`, the name each
-// running launch has of its own (`ownName`), which is the one the launcher's own rows draw.
+// Every fact comes from `/api/running`: by claim, `<harness>/<session id>`, the comms
+// identity or recorded name of each running launch.
 // A launch gives none when it has no such name, when the launcher hasn't learned its
 // session, or when another running launch holds the same session, since Home could not tell
 // whose name it is. A read that failed or was refused, and an answer in another `state`
 // than `up`, report null.
 
-import { claimOf, knowsSession, namingOf, ownName } from "./running-model.ts";
+import { claimOf, knowsSession, withoutStamp } from "./running-model.ts";
 import type { Running, RunningEntry } from "./running-model.ts";
 
 /** The event the component reports to Home with. */
@@ -27,16 +27,9 @@ export interface NamesReport {
   facts: NameFact[];
 }
 
-/** The end of the name the launcher gives a launch without one, in the 12-hour clock
- * (`moxi 4:13 PM`), which `ownName` takes for a name of the launch's own. */
-const TWELVE_HOUR = /^\d{1,2}:\d{2} [AP]M$/;
-
 /** The name `entry` was given, "" for none. */
 function givenName(entry: RunningEntry): string {
-  const naming = namingOf(entry);
-  const lead = `${naming.folder} `;
-  if (!naming.identity && naming.name.startsWith(lead) && TWELVE_HOUR.test(naming.name.slice(lead.length))) return "";
-  return ownName(naming);
+  return entry.identity || (entry.has_recorded_name ? withoutStamp(entry.name) : "");
 }
 
 /** What the component reports to Home for `running`: null when there is none to read, else

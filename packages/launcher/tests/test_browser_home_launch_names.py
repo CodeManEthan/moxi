@@ -194,3 +194,42 @@ def test_placed_alone_it_reads_one_route_reports_changes_only_and_rests_while_hi
     page.unroute(f"**{RUNNING}")
     read_again()
     reported([alone, both, None, both])
+
+
+@pytest.mark.parametrize("case", ["busy", "queued"])
+def test_hiding_during_a_read_stops_the_retry_or_queued_read_until_shown(
+        ui_shell, ui_contexts, running, case):
+    _, claim = running("planner")
+    snapshot = kit.published(ui_shell, "running", lambda data: data["count"] == 1)
+    page = ui_contexts(ui_shell).pages[0]
+    page.goto("/m/ui/modules")
+    page.clock.install()
+    page.evaluate("""(path) => {
+      const real = window.fetch;
+      window.__reads = [];
+      window.fetch = (target, init) => new URL(target, location.href).pathname === path
+        ? new Promise((resolve) => window.__reads.push(resolve))
+        : real(target, init);
+      window.__answer = ([status, data]) => window.__reads.at(-1)({
+        status, headers: new Headers({"Content-Type": "application/json"}),
+        text: async () => JSON.stringify(data),
+      });
+    }""", RUNNING)
+    assert page.evaluate(_PLACE) == "moxi-launcher-launch-names"
+    page.wait_for_function("() => window.__reads.length === 1")
+    if case == "queued":
+        page.clock.fast_forward("00:30")
+        assert page.evaluate("() => window.__reads.length") == 1
+
+    _seen(page, visible=False)
+    page.evaluate("answer => window.__answer(answer)",
+                  [503, {}] if case == "busy" else [200, snapshot])
+    page.clock.run_for(1_000)
+    assert page.evaluate("() => window.__reads.length") == 1
+
+    _seen(page, visible=True)
+    page.wait_for_function("() => window.__reads.length === 2")
+    page.evaluate("answer => window.__answer(answer)", [200, snapshot])
+    page.wait_for_function(
+        "claim => window.__reports.at(-1)?.facts[0]?.key === claim", arg=claim,
+    )

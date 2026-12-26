@@ -5198,19 +5198,23 @@ the row draws what it draws without them.
 module's row can name a launched session. It draws nothing. It sends what ui's
 `docs/home.md` asks of a facts component, a `moxi-home-facts` event: one fact for each
 running launch, keyed by its session's claim, with `name` its comms identity, else its
-launch name without the date and time it leads with, as the launcher's own rows name it:
+recorded launch name without the date and time it leads with:
 
 ```json
 {"facts": [{"key": "claude/<session id>", "name": "hd-draft"}]}
 ```
 
-A launch gives none when it has no name of its own (its rows show its folder and start
-time), when the launcher hasn't learned its session id, or when another running launch
-holds the same session. sessions gives the name typed in the harness at `order` 30, so that
-name wins. The component reads only `/api/running`: when it is placed, on the `running`
-topic and every 30 seconds, and nothing while the page is hidden. A read that fails or is
-refused, or an answer in `state` `error`, reports null. The phone, which has no stream,
-gets the same facts from the same route.
+`/api/running` and its `running` topic carry `has_recorded_name` on each launch. The
+component uses it to tell a recorded name from the folder and start time the launcher
+generates. A launch gives no name when it has neither a comms identity nor a recorded
+name, when its session id is unknown, or when another running launch holds that session.
+sessions gives the name typed in the harness at `order` 30, so that name wins.
+
+The component reads `/api/running` when placed, when the page is shown again and every
+30 seconds while shown. At the desk it also follows the `running` topic. Hiding the page
+stops the feed, including pending retries and queued reads. A read that fails or is
+refused, or an answer in `state` `error`, reports null. The phone gets the same name facts
+and the `has_recorded_name` field through the gateway route.
 
 The count and the names come from the launch log and are never more than a few seconds
 behind it. The cache, the latest message and what a session waits on are read by the page

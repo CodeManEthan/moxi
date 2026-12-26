@@ -2704,8 +2704,9 @@ class Running:
     `session_id` is the id the launch was last known by (it learns a new one after a
     `/clear` or a compact), else the one it was started with, and None when it never
     learned one. `name` is what the launch is called wherever it is listed
-    (`names.shown`), `identity` its comms name or None, `created_at` when its row was
-    written, and `live` whether its process runs now. `model` and `effort` are the values
+    (`names.shown`), `has_recorded_name` whether the row records a launch name,
+    `identity` its comms name or None, `created_at` when its row was written, and `live`
+    whether its process runs now. `model` and `effort` are the values
     its row records for those rows, as the command line spells them, None where the
     launch set none. `seat` is the name of the seat preset the launch was made from, None
     for one made from a project preset or none. `round_step` is the round's step the
@@ -2729,6 +2730,7 @@ class Running:
     seat: str | None = None
     round_step: dict[str, str | None] | None = None
     warn_at: str | None = None
+    has_recorded_name: bool = False
 
 
 def _round_step(value: object) -> dict[str, str | None] | None:
@@ -2779,7 +2781,8 @@ def running(*, live_only: bool = True, limit: int = 200,
                 effort=_spelled(values.get("effort")),
                 seat=row.preset_name if row.preset_kind == "seat" else None,
                 round_step=_round_step(values.get("round_step")),
-                warn_at=_spelled(values.get("warn_at"))))
+                warn_at=_spelled(values.get("warn_at")),
+                has_recorded_name=bool(values.get("name"))))
     return tuple(found)
 
 

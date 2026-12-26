@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Home recognises recorded launch names that look like folder and clock text, and pauses
+  queued name reads and retries while the page is hidden.
 - The launcher's new `launch-names` component gives Home the name of each running launch by
   its session: its comms identity, else its launch name without its date and time. A name
   typed in the harness still comes first, and the launcher's own rows read as before.
