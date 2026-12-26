@@ -58,8 +58,9 @@ For a refusal of file content, the history can keep `<file> adds a <rule>` for t
 finding, ending `, and N more` when there are more. It also gets `file` when only one
 file had findings. Both details require a filename cleared by every set in force, as
 well as the credentials and private-names sets. They are left out if the line shares
-four consecutive letters or digits with any refused value, ignoring case and other
-characters, or contains a whole shorter value. An incomplete scan keeps `unreadable`.
+four consecutive letters or digits with any refused value, or contains a whole shorter
+value. The comparison uses Unicode compatibility decomposition, folds case, and keeps
+only letters and digits. An incomplete scan keeps `unreadable`.
 
 Standard library only at import; repo's names, secrets and the config are imported inside
 the calls that use them, so a git hook pays for them only when a gate runs.
@@ -69,6 +70,7 @@ from __future__ import annotations
 
 import os
 import sys
+import unicodedata
 
 #: What a hand commit concludes, by the file or folder git keeps in the git dir, with the
 #: command that abandons it.
@@ -165,7 +167,8 @@ def _name_safe(path: str, sets) -> bool:
 
 
 def _alphanumeric(text: str) -> str:
-    return "".join(char for char in text.casefold() if char.isalnum())
+    plain = unicodedata.normalize("NFKD", text).casefold()
+    return "".join(char for char in plain if char.isalnum())
 
 
 def _four_char_runs(text: str):

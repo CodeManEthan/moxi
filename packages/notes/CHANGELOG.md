@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Both gates keep the reason alone when a history line repeats a refused value or its
+  fragment using a different Unicode spelling, such as separate accents or full-width letters.
 - Both gates record the reason alone when the history line shares part of a refused
   value, even across differences in case or punctuation.
 - Both gates clear history filenames with every set in use. A finding that spans the

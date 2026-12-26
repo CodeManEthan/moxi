@@ -312,6 +312,26 @@ def test_history_drops_other_shared_fragments(request, piece, entry, value, name
 
 
 @pytest.mark.parametrize("piece", [GATE, PUSH])
+@pytest.mark.parametrize(("value", "name"), [
+    pytest.param("Zoë", "Zoe\u0308", id="decomposed-short"),
+    pytest.param("Mülléröd", "Mu\u0308lle\u0301ro\u0308d", id="decomposed-whole"),
+    pytest.param("Mülléröd", "u\u0308lle\u0301r", id="decomposed-fragment"),
+    pytest.param("Zoe\u0308", "Zoë", id="composed-filename"),
+    pytest.param("Tolvemarr", "Ｔｏｌｖｅｍａｒｒ", id="full-width"),
+    pytest.param("йвек", "и\u0306век", id="cyrillic"),
+    pytest.param("バルテノ", "ハ\u3099ルテノ", id="katakana"),
+    pytest.param("ẛavi", "s\u0307avi", id="long-s"),
+])
+def test_history_drops_unicode_spellings_of_refused_names(request, piece, value, name):
+    private_names(value)
+    root, done = refuse_files(request, piece, {f"{name}.md": f"entry {value}\n"})
+    assert done.returncode != 0 and "private-names/private-name" in done.stderr
+    [record] = refusals(root, piece)
+    reason_alone(record, "secret")
+    absent(history_bytes(root), value, name)
+
+
+@pytest.mark.parametrize("piece", [GATE, PUSH])
 def test_history_keeps_details_for_a_plain_name(request, piece):
     private_names(PRIVATE)
     root, done = refuse_files(request, piece, {"plain.md": f"entry {PRIVATE}\n"})
