@@ -34,6 +34,7 @@ from typing import Any
 from moxi import modules
 
 from . import client
+from .acp.chat import has_run
 from .page import CHAT_TOPIC, INTERACTIONS_TOPIC, TOPIC
 from .pagereader import Reader
 
@@ -85,9 +86,40 @@ def _session(session_id: str):
     return found
 
 
+#: What a tool call does in plain words, by its ACP kind, and the words for any other kind.
+#: The Sessions page writes the same words on the phone.
+CALL_WORDS = {
+    "read": "Read",
+    "edit": "Edit",
+    "delete": "Delete",
+    "move": "Move",
+    "search": "Search",
+    "execute": "Run a command",
+    "think": "Think",
+    "fetch": "Fetch",
+    "switch_mode": "Switch mode",
+}
+OTHER_CALL = "Use a tool"
+
+
+def _titles(record: dict[str, Any], detail: dict[str, Any]) -> tuple[str, str | None]:
+    """An interaction row's `title`, which the phone gets, and its `detail.title`, which
+    only the desk gets and shows first. A permission's own title can be the command itself,
+    so it goes in the second and the first says only the kind of call. A question's own
+    title goes in the first, after its detail's title when it has one."""
+    own = str(record.get("title") or "")
+    named = detail.get("title") if isinstance(detail.get("title"), str) else None
+    if record.get("kind") == "permission":
+        kind = detail.get("kind")
+        words = CALL_WORDS.get(kind, OTHER_CALL) if isinstance(kind, str) else OTHER_CALL
+        return words, named or own or None
+    return ": ".join(one for one in (named, own) if one), named
+
+
 def _interaction_row(record: dict[str, Any]) -> dict[str, Any]:
     detail = record.get("detail") if isinstance(record.get("detail"), dict) else {}
     locations = detail.get("locations") if isinstance(detail.get("locations"), list) else []
+    title, named = _titles(record, detail)
     return {
         "interaction": str(record.get("interaction") or ""),
         "session_id": record.get("session_id") if isinstance(record.get("session_id"), str)
@@ -95,9 +127,9 @@ def _interaction_row(record: dict[str, Any]) -> dict[str, Any]:
         "agent_id": record.get("agent_id") if isinstance(record.get("agent_id"), str)
         else None,
         "kind": str(record.get("kind") or "question"),
-        "title": str(record.get("title") or ""),
+        "title": title,
         "detail": {
-            "title": detail.get("title") if isinstance(detail.get("title"), str) else None,
+            "title": named,
             "kind": detail.get("kind") if isinstance(detail.get("kind"), str) else None,
             "locations": [{"path": str(one["path"])} for one in locations
                           if isinstance(one, dict) and isinstance(one.get("path"), str)],
@@ -119,12 +151,36 @@ def _interaction_row(record: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _contents(item: dict[str, Any]) -> tuple[str | None, str | None]:
+    """A chat item's `content` and `whole_content`. Only text is output, and only once the
+    call has run: a diff is an edit's input, a terminal block or a link names what the call
+    was given, and an agent may put the input's own text in a call's content before it runs.
+    `content_ran` says whether the call had run when the content was written; an item of a
+    host that doesn't say is taken by its status."""
+    whole = item.get("content")
+    if whole is None:
+        return None, None
+    ran = item.get("content_ran")
+    if not isinstance(ran, bool):
+        ran = has_run(item.get("status"))
+    texts = []
+    for block in whole if ran and isinstance(whole, list) else ():
+        inner = block.get("content") if isinstance(block, dict) else None
+        if isinstance(inner, dict) and block.get("type") == "content" \
+                and inner.get("type") == "text" and isinstance(inner.get("text"), str):
+            texts.append({"type": "content", "content": {"type": "text",
+                                                         "text": inner["text"]}})
+    return (json.dumps(texts, sort_keys=True),
+            None if texts == whole else json.dumps(whole, sort_keys=True))
+
+
 def _chat_item(item: dict[str, Any]) -> dict[str, Any]:
     interaction = item.get("interaction")
     locations = item.get("locations") if isinstance(item.get("locations"), list) else []
     nullable = ("role", "text", "state", "reason", "by", "session_id", "agent_id",
                 "turn_id", "delivery", "event", "title", "tool_kind", "status")
     row = {key: item.get(key) if isinstance(item.get(key), str) else None for key in nullable}
+    content, whole_content = _contents(item)
     return {
         "id": str(item.get("id") or ""),
         "cursor": int(item.get("cursor") or 0),
@@ -133,8 +189,8 @@ def _chat_item(item: dict[str, Any]) -> dict[str, Any]:
         **row,
         "input": json.dumps(item.get("input"), sort_keys=True)
         if item.get("input") is not None else None,
-        "content": json.dumps(item.get("content"), sort_keys=True)
-        if item.get("content") is not None else None,
+        "content": content,
+        "whole_content": whole_content,
         "locations": [{"path": str(one["path"])} for one in locations
                       if isinstance(one, dict) and isinstance(one.get("path"), str)],
         "plan": json.dumps(item.get("plan"), sort_keys=True)

@@ -917,7 +917,7 @@ def test_an_interaction_row_encodes_input_and_schema_and_keeps_paths():
     row = pagehandlers._interaction_row(RECORD)  # noqa: SLF001
     assert row == {
         "interaction": "i-1", "session_id": "s-1", "agent_id": None, "kind": "permission",
-        "title": "Run a command",
+        "title": pagehandlers.CALL_WORDS["execute"],
         "detail": {"title": "Run", "kind": "execute", "locations": [{"path": "/tmp/a"}],
                    "rawInput": '{"b": 1, "command": "ls"}'},
         "options": [{"option": "once", "name": "Allow once", "kind": "allow_once"}],
@@ -939,7 +939,7 @@ def test_a_chat_item_encodes_input_content_and_plan_and_keeps_paths():
     assert item["id"] == "tool:s-1:c" and item["cursor"] == 4 and item["at"] == 2.0
     assert item["title"] == "Edit" and item["status"] is None and item["text"] is None
     assert item["input"] == '{"path": "x"}'
-    assert item["content"] == '[{"type": "diff"}]'
+    assert (item["content"], item["whole_content"]) == ("[]", '[{"type": "diff"}]')
     assert item["plan"] == '[{"content": "step"}]'
     assert item["locations"] == [{"path": "/tmp/b"}]
     assert item["interaction"]["detail"]["rawInput"] == '{"b": 1, "command": "ls"}'
@@ -947,6 +947,45 @@ def test_a_chat_item_encodes_input_content_and_plan_and_keeps_paths():
     bare = pagehandlers._chat_item({})  # noqa: SLF001
     assert bare["kind"] == "message" and bare["interaction"] is None
     assert bare["input"] is bare["content"] is bare["plan"] is None
+
+
+@pytest.mark.parametrize(("title", "detail", "row_title", "row_named"), [
+    ("ls", {"title": "ls", "kind": "execute"}, "Run a command", "ls"),
+    ("permission", {"kind": "read"}, "Read", "permission"),
+    ("ls", {"title": None, "kind": "made-up"}, "Use a tool", "ls"),
+])
+def test_a_permissions_own_title_is_only_in_its_detail(title, detail, row_title, row_named):
+    row = pagehandlers._interaction_row(  # noqa: SLF001
+        {"kind": "permission", "title": title, "detail": detail})
+    assert (row["title"], row["detail"]["title"]) == (row_title, row_named)
+
+
+def test_a_questions_title_holds_its_details_title_too():
+    row = pagehandlers._interaction_row(  # noqa: SLF001
+        {"kind": "question", "title": "Which one?", "detail": {"title": "Asked by tickets"}})
+    assert (row["title"], row["detail"]["title"]) == (
+        "Asked by tickets: Which one?", "Asked by tickets")
+
+
+TEXT = {"type": "content", "content": {"type": "text", "text": "said"}}
+DIFF = {"type": "diff", "path": "a", "oldText": "b", "newText": "c"}
+
+
+@pytest.mark.parametrize(("item", "content", "whole"), [
+    ({"status": "completed", "content": [TEXT]}, [TEXT], None),
+    ({"status": "completed", "content": [TEXT, DIFF]}, [TEXT], [TEXT, DIFF]),
+    ({"status": "in_progress", "content": [{"type": "terminal", "terminalId": "t"}]}, [],
+     [{"type": "terminal", "terminalId": "t"}]),
+    ({"status": "pending", "content": [TEXT]}, [], [TEXT]),
+    ({"content": [TEXT]}, [], [TEXT]),
+    ({"status": "completed", "content_ran": False, "content": [TEXT]}, [], [TEXT]),
+    ({"status": "unknown", "content_ran": True, "content": [TEXT]}, [TEXT], None),
+    ({"status": "completed", "content": "said"}, [], "said"),
+])
+def test_only_output_text_is_in_a_tool_rows_content(item, content, whole):
+    row = pagehandlers._chat_item({"kind": "tool", **item})  # noqa: SLF001
+    assert json.loads(row["content"]) == content
+    assert (row["whole_content"] and json.loads(row["whole_content"])) == whole
 
 
 def test_a_chat_row_says_whether_its_open_turn_is_self_started():

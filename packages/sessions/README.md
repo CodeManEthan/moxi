@@ -1695,8 +1695,14 @@ gateway read, `/api/phone`, returns only the shape version). turns' gateway supp
 the chat and open requests. Where the gateway has confirmed acts mounted, answers go
 through its confirmed answer route and the page then reads the answer's status back.
 Otherwise the page says that requests can be shown but answered only at the desk, and
-it shows no answer controls. turns has already applied the gateway's redaction marks
-to tool input; sessions does not redact it again.
+it shows no answer controls. The gateway has already taken out what holds a tool's input,
+by turns' marks: the input, a call's title and paths, a permission's option names and an
+edit's diff. So on the phone a permission request and a tool row show the kind of call
+(`Run a command`), and the request says that what it would run is hidden there and can be
+read at the desk. Its buttons read `Allow once`, `Allow always`, `Reject once` or `Reject
+always`, by the option's kind. An option of another kind, and options that would read the
+same, are not offered there, and the page says that some answers can be chosen only at the
+desk. A question keeps its title and its form, and is answered there.
 
 With launcher installed, the page lists the sessions launcher runs now beside it, in the
 running group's order: at 900 px and wider as a `Running` column at the left, narrower as

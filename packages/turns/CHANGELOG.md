@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The phone is no longer sent a tool's input in other words. Before, only the raw input was
+  hidden, and the same command, with any secret in it, could reach the phone in a permission
+  request's title and option names and in a chat tool row's title, paths and edit diffs. Now
+  the phone gets the kind of call, its status and its output's text. The desk is sent all of
+  it, a call's content in full as `whole_content` where `content` leaves some out.
 - A session can go without the text of some start entries: a launcher stamps their names in
   `MOXI_TURNS_START_TEXT_OFF` (`START_TEXT_OFF_ENV`, read by `start_text_off(env)`), and
   turns drops their answers at each start, resume, clear and compaction, before the room is

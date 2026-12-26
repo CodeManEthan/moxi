@@ -1765,7 +1765,10 @@ the live list of every running session turns can reach, and each row opens its s
 The panel itself sends nothing: sending or queueing a message, interrupting or
 cancelling a turn, answering an interaction, changing an offered option and releasing
 a self-started turn are on the Sessions page's live chat, each shown only when the
-session offers it. Its page server finds sessions by rescanning turns'
+session offers it. Through the phone gateway, turns sends open requests and the live chat
+without anything that holds a tool's input: a permission request comes as its kind of call
+and its options' kinds, a tool call as its kind, status and output text, and a question
+whole. Its page server finds sessions by rescanning turns'
 runtime directory every 2 s and holds one watch per session; turns adds no daemon for it.
 With `moxi-sessions` installed, the Sessions page shows each running session's state from
 this list, and `Live sessions` leaves the shell's band of pages; `/m/turns/` still opens
