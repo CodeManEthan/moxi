@@ -35,9 +35,11 @@
 # own, and browser (every part) fails the run when a browser job the pick gave is
 # missing, listed twice or skipped. The web job runs on all three systems; it also
 # checks the build stamps. Those six Windows and macOS jobs gate nothing yet, so
-# here they wait for the jobs that decide a landing: they need pick, scoped-tree, scoped
-# and browser, start once those have ended, and are skipped when one of them failed or
-# was cancelled. A needed matrix the pick skipped does not hold them back (the
+# here they wait for the jobs that decide a landing: they need pick, scoped-tree,
+# scoped, browser and browser-every-part, start once those have ended, and are skipped
+# when one of them failed or was cancelled. browser-every-part starts only after the
+# last browser job, so without that need the six would take the free runners first and
+# it would wait behind them. A need the pick skipped does not hold them back (the
 # !cancelled() in their if stops a skipped need from skipping them). web is not waited
 # for: it is one matrix over all three systems, so a red Windows or macOS web leg would
 # skip every leg. In ci.yml every system starts side by side.
@@ -322,7 +324,7 @@ jobs:
         run: uv run --no-project --python 3.12 python tools/ci/every_part.py
 
   other:
-    needs: [pick, scoped-tree, scoped, browser]
+    needs: [pick, scoped-tree, scoped, browser, browser-every-part]
     if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.pick.outputs.other != '[]' }}
     strategy:
       fail-fast: false
@@ -379,7 +381,7 @@ jobs:
     # legs: `first` and `second` each run the files named in their steps, sized from
     # per-file times so each stays inside the hour, and `rest` runs every other file,
     # one added later included.
-    needs: [pick, scoped-tree, scoped, browser]
+    needs: [pick, scoped-tree, scoped, browser, browser-every-part]
     if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.pick.outputs.rounds_windows != '[]' }}
     strategy:
       fail-fast: false
@@ -434,7 +436,7 @@ jobs:
 
   rounds-macos:
     # rounds' macOS check, in legs matching the Windows job's shape.
-    needs: [pick, scoped-tree, scoped, browser]
+    needs: [pick, scoped-tree, scoped, browser, browser-every-part]
     if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.pick.outputs.rounds_macos != '[]' }}
     strategy:
       fail-fast: false
@@ -490,7 +492,7 @@ jobs:
           if-no-files-found: ignore
 
   every-os:
-    needs: [pick, scoped-tree, scoped, browser]
+    needs: [pick, scoped-tree, scoped, browser, browser-every-part]
     if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.pick.outputs.every_os != '[]' }}
     strategy:
       fail-fast: false
@@ -535,7 +537,7 @@ jobs:
   browser-other:
     # ui's and cache's tests in Chromium on Windows and macOS, and in WebKit on macOS, in
     # the full workspace like the Linux ones.
-    needs: [pick, scoped-tree, scoped, browser]
+    needs: [pick, scoped-tree, scoped, browser, browser-every-part]
     if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.pick.outputs.browser_other != '[]' }}
     strategy:
       fail-fast: false
@@ -582,7 +584,7 @@ jobs:
     # leave them alone, so line-ending conversion is turned on before the checkout.
     # Only secrets is synced, so another package failing on Windows does not fail
     # this job.
-    needs: [pick, scoped-tree, scoped, browser]
+    needs: [pick, scoped-tree, scoped, browser, browser-every-part]
     # It runs once or not at all, so it has no matrix: GitHub adds a matrix's values to
     # a job's name that reads none of them, and the name the release gate and the pick
     # read is secrets-windows alone.

@@ -460,7 +460,7 @@ def test_queue_s_shared_jobs_are_ci_s_line_for_line():
 #: The jobs that decide a candidate's landing and that queue.yml's Windows and macOS
 #: jobs wait for. web gates too, but is not waited for: it is one matrix over all three
 #: systems, so a red Windows or macOS web leg would skip every leg.
-GATING_NEEDS = ["pick", "scoped-tree", "scoped", "browser"]
+GATING_NEEDS = ["pick", "scoped-tree", "scoped", "browser", EVERY_PART]
 
 
 def waits_for_the_gating_jobs(output: str) -> str:
@@ -503,19 +503,55 @@ def test_each_per_package_job_reads_the_pick_and_none_may_fail():
             assert "github.ref" not in block, (name, key)
 
 
+def starts(block: str, results: dict[str, str], rows: str) -> bool:
+    """Whether GitHub starts a job whose `if` is one `&&` chain opened by !cancelled(),
+    once its needs ended with `results`, in a run not cancelled whose pick gave `rows`.
+    A term this doesn't know fails the test that asks."""
+    condition = setting(block, "if")
+    assert condition.startswith("${{ !cancelled() && ") and condition.endswith(" }}")
+    met = []
+    for term in condition[len("${{ "):-len(" }}")].split(" && "):
+        refused = re.fullmatch(r"!contains\(needs\.\*\.result, '(\w+)'\)", term)
+        if refused:
+            met.append(refused.group(1) not in [results[need] for need in needs_of(block)])
+        elif re.fullmatch(r"needs\.pick\.outputs\.\w+ != '\[\]'", term):
+            met.append(rows != "[]")
+        elif term == "needs.pick.result == 'success'":
+            met.append(results["pick"] == "success")
+        else:
+            assert term in ("!cancelled()", "!github.event.deleted"), term
+    return all(met)
+
+
+@pytest.mark.parametrize("job", SYSTEM_JOBS)
+def test_a_system_job_waits_for_the_browser_count_and_runs_when_it_was_skipped(job):
+    """In a candidate's run the job starts after a green count of the browser jobs, and
+    also when the pick gave no browser rows, so that both were skipped; a red or a
+    cancelled count skips it, as a red browser job does."""
+    block = jobs("queue.yml")[job]
+    green = dict.fromkeys(needs_of(block), "success")
+    assert EVERY_PART in green
+
+    assert starts(block, green, '["a row"]')
+    assert starts(block, {**green, "browser": "skipped", EVERY_PART: "skipped"},
+                  '["a row"]')
+    assert not starts(block, green, "[]")
+    for need, ended in itertools.product(green, ("failure", "cancelled")):
+        assert not starts(block, {**green, need: ended}, '["a row"]'), (need, ended)
+
+
 def test_no_job_waits_for_web_and_ci_s_jobs_wait_for_no_gating_job():
     """web is waited for by no job of either workflow, and every system in ci.yml's run
     starts side by side: no ci.yml job needs scoped-tree, scoped or browser but the one
-    that counts the browser jobs, and no job needs that one."""
+    that counts the browser jobs, and no ci.yml job needs that one."""
     for name in ("ci.yml", "queue.yml"):
         for key, block in jobs(name).items():
             assert "web" not in needs_of(block), (name, key)
-            assert EVERY_PART not in needs_of(block), (name, key)
     for key, block in jobs("ci.yml").items():
         if key == EVERY_PART:
             assert needs_of(block) == ["pick", "browser"]
             continue
-        assert not {"scoped-tree", "scoped", "browser"} & set(needs_of(block)), key
+        assert not {"scoped-tree", "scoped", "browser", EVERY_PART} & set(needs_of(block)), key
 
 
 def test_every_part_counts_the_browser_jobs_after_they_end_with_its_own_token():
