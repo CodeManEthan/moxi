@@ -367,9 +367,18 @@ def _plan(loadout_dir, resolver, git_seconds=None,
     found = manifest_mod.load(machine.source)
     data = ledger.read()
     absent = _absent(data)
-    plan = planner.build(found, machine, data, resolver=resolver, absent=absent, scope=scope)
-    return (planner.run(plan, git_seconds=git_seconds),
-            entries.plan(found, machine.source, data, scope=scope, absent=absent))
+    run = entries.plan(found, machine.source, data, scope=scope, absent=absent)
+    plan = planner.build(found, machine, data, resolver=resolver, absent=absent, scope=scope,
+                         planned=_planned(run, scope))
+    return planner.run(plan, git_seconds=git_seconds), run
+
+
+def _planned(run: entries.Run, scope: Scope) -> dict[str, bytes]:
+    """What `run` will leave in the harness file OpenCode's agent files depend on, by path:
+    the MCP servers and rules in it decide what they deny."""
+    file = str(hz.settings_file("opencode"))
+    return {path: then for path, (_, then) in
+            entries.preview(run, scope, files={file}).items()}
 
 
 def _absent(data: dict) -> frozenset[str]:
@@ -593,10 +602,16 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
 
     # A mode change removes the old mode's part first: the managed parts go before the
     # placer places a global file, and a placed one goes before the managed parts are
-    # written, so neither is ever written through the other.
+    # written, so neither is ever written through the other. An agent file for OpenCode
+    # denies the servers its settings file will hold, so those are worked out first.
+    planned = {}
     if found.global_mode != "managed":
         harness_entries()
-    plan = planner.build(found, machine, data, resolver=resolver, absent=absent, scope=scope)
+    else:
+        planned = _planned(entries.plan(found, machine.source, data, claims=dict(claims),
+                                        scope=scope, absent=absent), scope)
+    plan = planner.build(found, machine, data, resolver=resolver, absent=absent, scope=scope,
+                         planned=planned)
     in_scope = [w for w in plan.wants if scope.covers(w.scope, w.kind, w.name)]
     for want in in_scope:
         _write_generated(want, claims, say, keeper)
@@ -667,7 +682,7 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
                 if step.action != "keep":
                     verb = "updated" if step.action == "update" else "placed"
                     say(f"{verb} {want.label()} ({target})")
-                rows.append(planner.row(want, "ok", "") if want.commit is None
+                rows.append(planner.placed_row(want) if want.commit is None
                             else planner.row(want))
             else:
                 rows.append(planner.row(want, "missing", f"not placed at {target}", ERROR))
@@ -691,6 +706,8 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     unclaimed = [c for c in claims if not claims[c]]
     for text in unclaimed:
         lines.append(f"--replace {text}: nothing of loadout's is refused there")
+    if scope.item is not None and scope.item[0] == "mcp":
+        lines.extend(_behind_servers(plan))
     _write_ledger(plan, data, machine.source, done, seeded_done, removes, now)
     notes += _drop_generated(plan, data, say)
     for name, res in plan.refused.items():
@@ -708,6 +725,21 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     repo_link.sync(machine.source, enabled=machine.reinstall_on_commit, say=say)
     return Outcome(rows, lines, list(dict.fromkeys(plan.notes + notes)),
                    planner.exit_code(codes), global_lines=said, kept=keeper.kept)
+
+
+def _behind_servers(plan) -> list[str]:
+    """The line a run over one MCP server says of the agents whose file for OpenCode names
+    the servers there, and which the run leaves out of date."""
+    names = list(dict.fromkeys(
+        want.name for want in plan.wants if (want.kind, want.harness) == ("agent", "opencode")
+        and want.generated is not None and planner.state_of(want)[0] == "stale"))
+    if not names:
+        return []
+    one = len(names) == 1
+    return [f"agent{'' if one else 's'} {', '.join(names)}: opencode's file{'' if one else 's'} "
+            f"for {'it' if one else 'them'} name{'s' if one else ''} the MCP servers there and "
+            f"{'is' if one else 'are'} out of date now; run moxi loadout install to write "
+            f"{'it' if one else 'them'} again"]
 
 
 def _cover(in_scope, plain, forced, seeded, placed, data, rows, say) -> set[str]:

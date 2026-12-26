@@ -2,6 +2,48 @@
 
 ## Unreleased
 
+- **Some agents and hooks that read `ok` will read `partly` after this update.** Nothing got
+  worse: loadout now says what a harness doesn't hold, where it only left a note before or
+  said nothing. In Codex that is every agent with a `tools` list, and each
+  whose `disallowedTools` names something Codex has, skills included, since Codex takes
+  none away, whatever an agent's file says. In both Codex and OpenCode
+  it is an agent with `isolation`, `hooks`, or `permissionMode` `plan` or `dontAsk`, or one
+  that denies a tool loadout doesn't know. In OpenCode it is also an agent with a `tools`
+  list where a plugin of your own may add tools. You can't
+  mend those, so they don't count among what needs you: if a limit has to hold, use that
+  agent in Claude Code, or switch it off for the other harness. The README's new part, "What
+  holds in each harness", lists them, and the ones you can mend, such as an OpenCode config
+  that can't be read.
+- An agent's `tools` and `disallowedTools` now hold in OpenCode. Before, the agent got every
+  tool. Its file denies each tool the source doesn't allow, your MCP servers' tools and your
+  own tool files included, and never allows anything, so it lifts no limit of yours. The next
+  install rewrites those files. An agent of every project that shouldn't have MCP tools reads
+  `partly`, since a project may add servers loadout can't see; the reason gives the key that
+  closes that, and what the key leaves open.
+- An agent whose `tools` list names nothing OpenCode or Codex has now reads `off` there and
+  isn't placed; an older install's file for it is removed.
+- A hook in Codex reads `ok` only when you have trusted it in Codex and every call it means
+  reaches it. Codex skips one it doesn't trust without a word. The row says how to trust it,
+  and it needs turns to tell whether you have. A hook on `Bash`, `Edit` or `Write` reads
+  `partly` even then, and one on `Read`, `Grep` or `Glob` alone reads `off`.
+- A hook whose matcher works in Claude Code and misses calls in Codex says so and gives the
+  matcher that finds them in both: a list with commas or spaces (`Edit, Write`), and an MCP
+  server or tool with a `-` in its name, which Codex spells with `_`. Where loadout can't be
+  certain what a pattern finds, for a flag such as `(?i)` or a very large pattern, the hook is
+  placed, reads `partly` and says so.
+- Taking a hook out of Codex's `hooks.json` moves the ones below it up, and Codex then no
+  longer trusts them. The run now says how many hooks that aren't loadout's that concerns.
+- `moxi loadout take` and the page refuse an agent file from another harness's folder, such as
+  OpenCode's: its limits would be lost in Claude Code. A `.md` is taken from Claude Code's
+  folder alone, and a `.toml` from Codex's. The file is still listed, and `move-aside` still
+  moves it.
+- Adding or taking out one MCP server says which agents for OpenCode are out of date by it and
+  need a whole `moxi loadout install`.
+- The notes that no run had confirmed what loadout writes for Codex and OpenCode are gone:
+  runs have. So are the note on each Codex hook about its trust and the doctor's line about
+  it, since the hook's own row says it now.
+- Fixed: in Replace's confirm, a harness where the item holds only partly was left out of the
+  ones that keep what they have.
 - Fixed: two patterns for OpenCode that spell the home folder differently, such as
   `~/.ssh/*` and `$HOME/.ssh/*` or the folder's full path, were taken for patterns of two
   places. A deny read `ok` though a later allow undid it, and an ask could go after your own
