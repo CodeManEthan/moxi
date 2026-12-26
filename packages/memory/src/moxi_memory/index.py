@@ -116,6 +116,14 @@ _DB_SUFFIXES = ("", "-wal", "-shm", "-journal")
 #: Step 4 adds `sources_by_session` and `rows_by_agent`, so a lookup of one session id
 #: (`references`) finds a source's or a subagent's id without scanning a table.
 #:
+#: Step 5 adds `typed`: the prompts a person typed, each a `rows` row of kind `user` and
+#: writer `person` in a main session (no `agent_id`), under that row's id, with its
+#: harness, session, time and text. The step fills it from the stored rows, reading
+#: `rows` once; triggers on `rows` keep it in step with every insert, change and delete,
+#: a change that makes a row start or stop being a typed one included, so ingest, a
+#: rebuild, an import and a snapshot's cut write nothing of their own to it. It has no
+#: full-text index: `moxi_memory.typed` reads it.
+#:
 #: `tails` holds tier 2: the end of each main-session tool result, one row per record
 #: under that record's key, with whether the tool failed.
 #:
@@ -215,12 +223,41 @@ SCHEMA = (
     CREATE INDEX rows_by_agent ON rows (agent_id) WHERE agent_id IS NOT NULL;
     UPDATE meta SET value = '4' WHERE key = 'schema';
     """,
+    """
+    CREATE TABLE typed (
+        id INTEGER PRIMARY KEY,
+        harness TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        time REAL,
+        text TEXT NOT NULL
+    );
+    INSERT INTO typed (id, harness, session_id, time, text)
+        SELECT id, harness, session_id, time, text FROM rows
+        WHERE kind = 'user' AND writer = 'person' AND agent_id IS NULL;
+    CREATE TRIGGER typed_ai AFTER INSERT ON rows
+        WHEN new.kind = 'user' AND new.writer = 'person' AND new.agent_id IS NULL BEGIN
+        INSERT INTO typed (id, harness, session_id, time, text)
+            VALUES (new.id, new.harness, new.session_id, new.time, new.text);
+    END;
+    CREATE TRIGGER typed_ad AFTER DELETE ON rows BEGIN
+        DELETE FROM typed WHERE id = old.id;
+    END;
+    CREATE TRIGGER typed_au AFTER UPDATE ON rows BEGIN
+        DELETE FROM typed WHERE id = old.id;
+        INSERT INTO typed (id, harness, session_id, time, text)
+            SELECT new.id, new.harness, new.session_id, new.time, new.text
+            WHERE new.kind = 'user' AND new.writer = 'person' AND new.agent_id IS NULL;
+    END;
+    UPDATE meta SET value = '5' WHERE key = 'schema';
+    """,
 )
 
 #: The schema version whose rows record their writer.
 WRITER_SCHEMA = 2
 #: The schema version whose rows and tails record their root's `held_in` kind.
 HELD_IN_SCHEMA = 3
+#: The schema version with the `typed` table of the prompts a person typed.
+TYPED_SCHEMA = 5
 
 
 class IndexMissing(Exception):
@@ -790,7 +827,8 @@ __all__ = ["INDEX_DIR", "POINTER", "WRITER_LOCK", "REBUILD_LOCK", "TOKENIZER", "
            "db_path", "lock_path", "pointer_path", "writer_lock_path", "rebuild_lock_path",
            "current", "generations", "meta_get", "meta_set", "stored_redact_version",
            "DELIVERED_KEY", "keeps_delivered",
-           "WRITER_SCHEMA", "HELD_IN_SCHEMA", "schema_version", "has_writer", "has_held_in",
+           "WRITER_SCHEMA", "HELD_IN_SCHEMA", "TYPED_SCHEMA", "schema_version", "has_writer",
+           "has_held_in",
            "rows_without_writer",
            "REDACT_VERSION_KEY", "open_read",
            "rebuild_running", "writer"]
