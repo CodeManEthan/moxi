@@ -1,0 +1,26 @@
+{
+  "tip": "406bd27dfccb75b397f1bc512e52ca6f03e87547",
+  "base": "8a352e0c7491acd8c75de3f7cbf18062265da27a",
+  "command": "uv run --locked moxi-dev check --base \"8a352e0c7491acd8c75de3f7cbf18062265da27a\"",
+  "exit": 1,
+  "packages": {
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/launcher/tests/test_browser_tools.py::test_a_screen_reader_hears_the_regions_the_limit_and_the_jobs_button",
+    "packages/launcher/tests/test_browser_title.py::test_an_empty_title_gives_the_name_back_and_escape_keeps_nothing",
+    "packages/launcher/tests/test_browser_title.py::test_rename_with_only_invisible_characters_gives_the_name_back"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 9
+  },
+  "duration_s": 1780,
+  "failure_text": {
+    "packages/launcher/tests/test_browser_tools.py::test_a_screen_reader_hears_the_regions_the_limit_and_the_jobs_button": "        expect(past).to_have_attribute(\"title\", \"context past its limit\")\n        expect(past.locator(\".vh\")).to_have_text(\"context past its limit\")\n        expect(past).to_contain_text(\"65% full\")\n        snapshot = _tools(page).aria_snapshot()\n>       assert 'region \"Sessions\"' in snapshot\nE       assert 'region \"Sessions\"' in ''\n\ntests/test_browser_tools.py:498: AssertionError",
+    "packages/launcher/tests/test_browser_title.py::test_an_empty_title_gives_the_name_back_and_escape_keeps_nothing": "        _rename(page, \"claude\", claude, \"   \")\n>       expect(line.locator(\".n a\")).to_have_text(name)\nE       AssertionError: Locator expected to have text ''\nE       Actual value: plan \nE       Call log:\nE         - Expect \"to_have_text\" locator(\"#moxi-panel > moxi-ui-page moxi-ui-home\").locator(\"moxi-launcher-tools\").locator(\"section.box[data-tool='claude']\").locator(\"li[data-request='tools-ec04573b']\").locator(\".n a\") with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-ui-page moxi-ui-home\").locator(\"moxi-launcher-tools\").locator(\"section.box[data-tool='claude']\").locator(\"li[data-request='tools-ec04573b']\").locator(\".n a\")\nE           43 \u00d7 locator resolved to <a href=\"/m/sessions/claude/c74e93d5-0376-4118-b54d-e2d507da4ade\" title=\"20261225-2010-plan \u00b7 launch tools-ec04573b \u00b7 opus \u00b7 slot 3 \u00b7 kestrel\">\u2026</a>\nE              - unexpected value \"plan\"\nE       \nE       Aria snapshot:\nE       - link \"plan\":\nE         - /url: /m/sessions/claude/c74e93d5-0376-4118-b54d-e2d507da4ade\n\ntests/test_browser_title.py:111: AssertionError",
+    "packages/launcher/tests/test_browser_title.py::test_rename_with_only_invisible_characters_gives_the_name_back": "        _rename(page, \"claude\", claude, \"\\u200d\")\n>       expect(line.locator(\".n a\")).to_have_text(name)\nE       AssertionError: Locator expected to have text ''\nE       Actual value: plan \nE       Call log:\nE         - Expect \"to_have_text\" locator(\"#moxi-panel > moxi-ui-page moxi-ui-home\").locator(\"moxi-launcher-tools\").locator(\"section.box[data-tool='claude']\").locator(\"li[data-request='tools-7e2c5bf2']\").locator(\".n a\") with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-ui-page moxi-ui-home\").locator(\"moxi-launcher-tools\").locator(\"section.box[data-tool='claude']\").locator(\"li[data-request='tools-7e2c5bf2']\").locator(\".n a\")\nE           43 \u00d7 locator resolved to <a href=\"/m/sessions/claude/c8a3d3b1-51fd-4cad-80ff-f890f045a5f0\" title=\"20261225-2010-plan \u00b7 launch tools-7e2c5bf2 \u00b7 opus \u00b7 slot 3 \u00b7 kestrel\">\u2026</a>\nE              - unexpected value \"plan\"\nE       \nE       Aria snapshot:\nE       - link \"plan\":\nE         - /url: /m/sessions/claude/c8a3d3b1-51fd-4cad-80ff-f890f045a5f0\n\ntests/test_browser_title.py:157: AssertionError"
+  },
+  "notes": "launcher suite: 3 browser tests failed in the full run (title/aria) and each passed alone on rerun; check exited 1 only for these. git 2.43.0 (git-core PPA blocked); Playwright chromium-1248 linked to preinstalled 1243; memory not capped (no systemd user manager)."
+}
