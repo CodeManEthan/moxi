@@ -120,7 +120,7 @@ STEPS = ("""
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 44
+DERIVED = 45
 
 #: How long a write's update of the index waits for the index's write lock, in seconds.
 WRITE_WAIT_S = 5.0
@@ -451,18 +451,25 @@ def holding(kind: str, *, env=None) -> list[str] | None:
     """The projects whose own log has a row of `kind` (a key of `ITEMS`), made by this
     version's rules, in the order of their keys: one query. None when there is no index
     a read can use. Writes nothing."""
+    found = holder_rows(kind, env=env)
+    return None if found is None else [project for project, stale in found.items() if not stale]
+
+
+def holder_rows(kind: str, *, env=None) -> dict[str, bool] | None:
+    """The projects with a row of `kind` or a stale project log row, in key order.
+    Each value says whether its row is stale. None when there is no usable index."""
     with _reading(env) as conn:
         if conn is None:
             return None
         try:
             found = conn.execute(
-                "SELECT DISTINCT items.project FROM items JOIN logs "
-                "ON logs.project = items.project AND logs.slug = items.slug "
-                "WHERE items.kind = ? AND items.slug = ? AND logs.derived = ? "
-                "ORDER BY items.project", (kind, _PROJECT, DERIVED)).fetchall()
+                "SELECT project, derived != ? FROM logs WHERE slug = ? AND (derived != ? "
+                "OR EXISTS (SELECT 1 FROM items WHERE items.project = logs.project "
+                "AND items.slug = logs.slug AND items.kind = ?)) ORDER BY project",
+                (DERIVED, _PROJECT, DERIVED, kind)).fetchall()
         except sqlite3.Error:
             return None
-    return [str(row[0]) for row in found]
+    return {str(project): bool(stale) for project, stale in found}
 
 
 def usable(*, env=None) -> bool:
