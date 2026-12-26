@@ -1,0 +1,24 @@
+{
+  "tip": "4ac8e95e75a6552b873f2dbc1f1f7ddcc7d19d23",
+  "base": "04c44d2536e11a38473d57e30d49f522670e3082",
+  "command": "uv run --locked moxi-dev check --base 04c44d2536e11a38473d57e30d49f522670e3082",
+  "exit": 75,
+  "packages": {
+    "launcher": "failed",
+    "ui": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/launcher/tests/test_browser_title.py::test_an_empty_title_gives_the_name_back_and_escape_keeps_nothing"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 9,
+    "ui": 24
+  },
+  "duration_s": 3237,
+  "failure_text": {
+    "packages/launcher/tests/test_browser_title.py::test_an_empty_title_gives_the_name_back_and_escape_keeps_nothing": "E       AssertionError: Locator expected to have text ''\nE       Actual value: plan \nE       Call log:\nE         - Expect \"to_have_text\" locator(\"#moxi-panel > moxi-ui-page moxi-ui-home\").locator(\"moxi-launcher-tools\").locator(\"section.box[data-tool='claude']\").locator(\"li[data-request='tools-21530907']\").locator(\".n a\") with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-ui-page moxi-ui-home\").locator(\"moxi-launcher-tools\").locator(\"section.box[data-tool='claude']\").locator(\"li[data-request='tools-21530907']\").locator(\".n a\")\nE           2 × locator resolved to <a href=\"/m/sessions/claude/da09f011-43a9-48af-9340-ccbfb8a7bbf0\" title=\"20261225-2010-plan · launch tools-21530907 · opus · slot 3 · kestrel\">…</a>\nE             - unexpected value \"billing export\"\nE           41 × locator resolved to <a href=\"/m/sessions/claude/da09f011-43a9-48af-9340-ccbfb8a7bbf0\" title=\"20261225-2010-plan · launch tools-21530907 · opus · slot 3 · kestrel\">…</a>\nE              - unexpected value \"plan\"\nE       \nE       Aria snapshot:\nE       - link \"plan\":\nE         - /url: /m/sessions/claude/da09f011-43a9-48af-9340-ccbfb8a7bbf0\n\ntests/test_browser_title.py:111: AssertionError"
+  },
+  "notes": "launcher's suite ended at its 1800 s bound (cut, not complete; its 9 skips are those before the cut); ui passed in full. Static steps all passed. git 2.43.0 (PPA blocked), older than 2.54; Chromium 1243 linked as 1248; one launcher browser test failed then passed alone."
+}
