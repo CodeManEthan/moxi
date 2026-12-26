@@ -24,15 +24,22 @@ worktree (`merging`). No other merge rounds makes rebuilds.
    its first word found on `PATH` as `shutil.which` finds it, with no shell, output
    captured, the tag in its environment and its leftovers ended when it ends
    (`moxi.proc.run`'s `tag` and `end_leftovers`), within `timeout_s` in all. Each must
-   exit 0. The tag file is removed once the commands are over.
-3. Read what the commands changed against the index the merge left (`git diff
-   --name-only -z`, and the untracked files git does not ignore). Every such path must
-   match `paths`: one that doesn't means a command wrote a source.
+   exit 0, and `HEAD` and `MERGE_HEAD` must be what they were before them, whatever the
+   commands' exit: one that moved means a command committed or ended the merge, and that
+   is the failure named first (`moved_from`). The tag file is removed once the commands
+   are over.
+3. Read what the commands changed (`touched`): each path whose index entries, every
+   stage, differ from those before them (`index_entries`, read after the restore), then
+   each path whose working tree differs from the index (`git diff --name-only -z`) and
+   the untracked files git does not ignore. Every such path must match `paths`: one that
+   doesn't means a command wrote a source, staged or not.
 4. Every path that was unmerged must have been removed, or rewritten into what the
    commands made: bytes other than git's merge left there, with no conflict markers
    (`has_conflict_markers`).
-5. Stage the changed paths (`git add --all --pathspec-from-file=- --pathspec-file-nul`,
-   each path given literally, on stdin). No unmerged path may be left.
+5. Stage the paths whose working tree still differs from the index (`git add --all
+   --pathspec-from-file=- --pathspec-file-nul`, each path given literally, on stdin); a
+   path a command staged itself is staged already, and counts in `staged` all the same.
+   No unmerged path may be left.
 6. Take the commit line (`commit_line`) and commit with `git commit -m`, the message
    given and the line in its last paragraph: the merge commit itself, both parents from
    `MERGE_HEAD`, under `finishing.MERGE_TIMEOUT_S`. git runs the repo's commit hooks
@@ -60,8 +67,10 @@ them is checked out. The same merges run them as run the rebuild. The caller sto
 merge before its commit (`finishing.MergeGit.start_merge`) and hands `rebuild` the table
 as `settled_files`, with `generated_files` None where no generated path conflicted. The
 commands then run between steps 5 and 6, over the merge with its generated files
-rebuilt, by step 2's rules; every path they changed must match `paths`, and is staged.
-One that fails or writes another path is `FAILED` at `SETTLE_STEP`, which the lander takes
+rebuilt, by step 2's rules, `HEAD` and `MERGE_HEAD` kept among them; every path they
+changed, staged or not, read as step 3 reads it, must match `paths`, and is staged as step
+5 stages it. One that fails, commits, ends the merge or writes another path, staged or
+not, is `FAILED` at `SETTLE_STEP`, which the lander takes
 for a failed merge, not a conflict, and judges apart from the others: a command that is
 missing or broken on the machine must blame no build, so one counts only while the same
 commands changed a file (`Rebuilt.settled`) in another build's merge.
@@ -142,8 +151,10 @@ class Rebuilt:
     `output`, the failing step's whole output; `step`, the step it failed at
     (`COMMIT_STEP` and the others); `code`, the commit's exit code when that step ran
     (124 when it gave no answer in time); `no_line`, why the commit carries no
-    `Commit-Check:` line, when it doesn't; and `settled`, the paths the commands of
-    `settled_files` changed, None where they weren't run to their end."""
+    `Commit-Check:` line, when it doesn't; `settled`, the paths the commands of
+    `settled_files` changed, staged by them or not, None where they weren't run to their
+    end; and `moved_from`, the `HEAD` before the commands, where one of them committed or
+    ended the merge."""
 
     state: str
     commit: str | None = None
@@ -156,6 +167,7 @@ class Rebuilt:
     step: str | None = None
     code: int | None = None
     settled: tuple[str, ...] | None = None
+    moved_from: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -240,6 +252,47 @@ def changed(git: Git) -> list[str]:
     tracked = _zlist(git._run("diff", "--name-only", "-z")[1])
     untracked = _zlist(git._run("ls-files", "-z", "--others", "--exclude-standard")[1])
     return list(dict.fromkeys((*tracked, *untracked)))
+
+
+def index_entries(git: Git) -> dict[str, list[str]]:
+    """The index entries of every path, path to its `ls-files -s` lines, every stage of a
+    conflicted path among them."""
+    entries: dict[str, list[str]] = {}
+    for line in _zlist(git._run("ls-files", "-s", "-z")[1]):
+        _info, _tab, path = line.partition("\t")
+        entries.setdefault(path, []).append(line)
+    return entries
+
+
+def touched(git: Git, before: Mapping[str, list[str]]) -> list[str]:
+    """The paths changed since the index held `before` (`index_entries`): each whose
+    index entries differ, sorted, then those `changed` gives."""
+    now = index_entries(git)
+    staged = [one for one in sorted(set(now) | set(before))
+              if now.get(one) != before.get(one)]
+    return list(dict.fromkeys((*staged, *changed(git))))
+
+
+def heads(git: Git) -> tuple[str | None, str | None]:
+    """The commits `HEAD` and `MERGE_HEAD` name, None for one that names none."""
+    found = []
+    for ref in ("HEAD", "MERGE_HEAD"):
+        code, out = git._run("rev-parse", "--verify", "--quiet", ref, ok=(0, 1))
+        found.append(out.strip() if code == 0 else None)
+    return found[0], found[1]
+
+
+def moved_line(before: tuple[str | None, str | None], after: tuple[str | None, str | None]
+               ) -> str | None:
+    """What is said of commands that left `HEAD` or `MERGE_HEAD` other than `before`
+    (`heads`) found them, `after` being what they are now; None when both are as they
+    were."""
+    if after == before:
+        return None
+    said = [f"{ref} was {old or 'none'} and is {new or 'none'}"
+            for ref, old, new in zip(("HEAD", "MERGE_HEAD"), before, after, strict=True)
+            if old != new]
+    return "a command committed or ended the merge: " + "; ".join(said)
 
 
 def stage(git: Git, paths: Sequence[str]) -> None:
@@ -422,6 +475,22 @@ def _failed(failure: str, output: str = "", *, step: str, **fields) -> Rebuilt:
     return Rebuilt(FAILED, failure=failure, output=output, step=step, **fields)
 
 
+def _ran(git: Git, place: Path, table: Mapping, *, step: str, conflicted: tuple[str, ...]
+         ) -> tuple[Rebuilt | None, list[str]]:
+    """Run the commands of `table` in the merge under way at `place`, by step 2's rules:
+    the failure, `HEAD` or `MERGE_HEAD` moved before any other, else None and what they
+    changed (`touched`)."""
+    held, was = index_entries(git), heads(git)
+    why, output = run_commands(place, table)
+    moved = moved_line(was, heads(git))
+    if moved is not None:
+        return _failed(moved, output, step=step, generated_paths=conflicted,
+                       moved_from=was[0]), []
+    if why is not None:
+        return _failed(why, output, step=step, generated_paths=conflicted), []
+    return None, touched(git, held)
+
+
 def run_commands(place: Path, table: Mapping) -> tuple[str | None, str]:
     """Run the commands of `table`, a `generated_files` or a `settled_files`, in order in
     the checkout at `place`, tagged, within its `timeout_s` in all. Gives why they failed
@@ -524,11 +593,10 @@ def rebuild(place: str | os.PathLike, generated_files: Mapping | None, message: 
             restore_conflicts(git, conflicted)
             before = {one: _read(place, one) for one in conflicted}
             at = COMMANDS_STEP
-            why, output = run_commands(place, generated_files)
-            if why is not None:
-                return _failed(why, output, step=at, generated_paths=conflicted)
+            failed, now = _ran(git, place, generated_files, step=at, conflicted=conflicted)
+            if failed is not None:
+                return failed
             at = CHECK_STEP
-            now = changed(git)
             wrote = [one for one in now if not is_generated(one, globs)]
             if wrote:
                 return _failed("a command wrote a path outside generated_files.paths: "
@@ -545,23 +613,23 @@ def rebuild(place: str | os.PathLike, generated_files: Mapping | None, message: 
                 return _failed("the commands left conflict markers in a conflicted path: "
                                + ", ".join(marked), step=at, generated_paths=conflicted)
             at = STAGE_STEP
-            stage(git, now)
+            stage(git, changed(git))
             left = unmerged(git)
             if left:
                 return _failed("a path is still unmerged after the rebuild: "
                                + ", ".join(left), step=at, generated_paths=conflicted)
         if settled_files is not None:
             at = SETTLE_STEP
-            why, output = run_commands(place, settled_files)
-            if why is not None:
-                return _failed(why, output, step=at, generated_paths=conflicted)
-            wrote_now = changed(git)
+            failed, wrote_now = _ran(git, place, settled_files, step=at,
+                                     conflicted=conflicted)
+            if failed is not None:
+                return failed
             wrote = [one for one in wrote_now
                      if not is_generated(one, settled_files["paths"])]
             if wrote:
                 return _failed("a command wrote a path outside settled_files.paths: "
                                + ", ".join(wrote), step=at, generated_paths=conflicted)
-            stage(git, wrote_now)
+            stage(git, changed(git))
             settled = tuple(wrote_now)
             now = list(dict.fromkeys((*now, *wrote_now)))
         line, no_line = commit_line(place)
@@ -602,10 +670,7 @@ def snapshot(place: str | os.PathLike) -> Snapshot:
     """What the merge under way in the checkout at `place` left there, for `restore`."""
     place = Path(place)
     git = Git(place)
-    entries: dict[str, list[str]] = {}
-    for line in _zlist(git._run("ls-files", "-s", "-z")[1]):
-        _info, _tab, path = line.partition("\t")
-        entries.setdefault(path, []).append(line)
+    entries = index_entries(git)
     tracked = _zlist(git._run("diff", "--name-only", "-z")[1])
     untracked = _zlist(git._run("ls-files", "-z", "--others", "--exclude-standard")[1])
     return Snapshot(entries=entries,
@@ -625,10 +690,7 @@ def restore(place: str | os.PathLike, saved: Snapshot) -> None:
     untracked file made since is removed. Runs no hook."""
     place = Path(place)
     git = Git(place)
-    now: dict[str, list[str]] = {}
-    for line in _zlist(git._run("ls-files", "-s", "-z")[1]):
-        _info, _tab, path = line.partition("\t")
-        now.setdefault(path, []).append(line)
+    now = index_entries(git)
     feed = []
     for path in sorted(set(now) | set(saved.entries)):
         if now.get(path) == saved.entries.get(path):
@@ -684,11 +746,14 @@ __all__ = [
     "end_tagged",
     "git_dir",
     "has_conflict_markers",
+    "heads",
+    "index_entries",
     "install",
     "is_generated",
     "leftovers_line",
     "lockfiles",
     "merge_way",
+    "moved_line",
     "paths_to_settle",
     "rebuild",
     "restore",
@@ -697,6 +762,7 @@ __all__ = [
     "snapshot",
     "stage",
     "to_settle",
+    "touched",
     "unmerged",
     "with_line",
     # keep-sorted end

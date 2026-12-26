@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- After a merge that didn't go through, the lander puts its worktree back on its branch at
+  the commit that merge began from, and makes each retry and trial at the base afresh,
+  even after one that went through, so nothing a hook or command committed stays under
+  the next merge. A command of `generated_files` or `settled_files` that commits, ends the
+  merge, or stages a path outside `paths` fails, and a path of `paths` it staged itself
+  counts as one it wrote. `merge-target` leaves the worktree of such a commit as the
+  command left it and names `git reset --hard` to the old commit as the way back.
 - Every git call of rounds that reaches a remote goes through one function,
   `gitreads.remote`: the pushes of a finish, a check, a cloud request and the queue, the
   reads and fetches of a cloud result, and the listing and removal of CI's refs. The

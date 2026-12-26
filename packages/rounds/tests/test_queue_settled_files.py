@@ -294,3 +294,101 @@ def test_generated_and_settled_files_of_one_merge_are_both_made(
     assert shown(repo, candidate, "out/b.gen") == "ROUND B\n"
     assert events(tmp_path, OTHER, "queue.batch")[-1]["rebuilt"] == [generated_kit.STAMP,
                                                                      "news.txt"]
+
+
+def test_a_command_that_stages_its_own_write_settles_and_shows_that_it_works(
+        repo, news, ready, step, tmp_path):
+    news("stage-fail-on-bad")
+    ready(file="news.txt", text=kit.news("bad"))
+    ready(OTHER, branch="other", file="news.txt", text=kit.news("zebra"))
+    repo.commit("news.txt", kit.news("ant"))
+    done = step()
+    assert done.failed is None and batching.SETTLE_STEP in done.through
+    assert shown(repo, queue().running().candidate) == "# ant | zebra\nant\nold\nzebra\n"
+    assert events(tmp_path, OTHER, "queue.batch")[-1]["rebuilt"] == ["news.txt"]
+    [failed] = merge_events(queue_file.MERGE_FAILED)
+    assert failed["round"] == ROUND and "the news can't be sorted" in failed["output"]
+
+
+def test_a_commit_a_command_made_for_one_build_stays_under_no_other_merge(
+        repo, news, ready, step):
+    news("commit-on-stray")
+    ready(file="news.txt", text=kit.news("stray"))
+    ready(OTHER, branch="other", file="news.txt", text=kit.news("zebra"))
+    main = repo.commit("news.txt", kit.news("ant"))
+    done = step()
+    assert done.failed is None
+    candidate = queue().running().candidate
+    assert parents(repo, candidate) == [main, tip_of(OTHER)]
+    assert "stray.txt" not in repo.git("ls-tree", "--name-only", candidate).splitlines()
+    assert [one[0] for one in queue().running().members] == [OTHER]
+    [failed] = merge_events(queue_file.MERGE_FAILED)
+    assert failed["round"] == ROUND
+    assert "a command committed or ended the merge: HEAD was " in failed["output"]
+    assert queue().member(ROUND, "B1").state == queue_file.QUEUED and place_is_clean()
+    step()
+    assert queue().member(OTHER, "B1").state == queue_file.LANDED
+    assert repo.rev("main") == candidate
+
+
+def test_each_retry_at_the_base_is_made_there_after_one_that_went_through(
+        repo, news, ready, step):
+    news("fail-on-top")
+    ready(OTHER, branch="other", file="news.txt", text=kit.news("top-a"))
+    ready(file="news.txt", text=kit.news("top-b"))
+    ready(THIRD, branch="third", file="news.txt", text=kit.news("top-c"))
+    repo.commit("news.txt", kit.news("ant"))
+    done = step()
+    assert done.failed is None
+    assert [one[0] for one in queue().running().members] == [OTHER]
+    # Both fail on top of the other build's news, and both go through alone at the base.
+    assert sum("merges at the base" in one for one in step.said) == 2
+    assert not merge_events(queue_file.MERGE_FAILED)
+    assert [queue().member(one, "B1").state for one in (ROUND, THIRD)] == [
+        queue_file.QUEUED] * 2
+    assert place_is_clean()
+
+
+def test_each_trial_is_made_at_the_base_after_one_that_went_through(
+        repo, news, ready, step, monkeypatch):
+    news("keep-or-bad")
+    ready(file="news.txt", text=kit.news("bad"))
+    ready(OTHER, branch="other", file="news.txt", text=kit.news("keep"))
+    ready(THIRD, branch="third", file="news.txt", text=kit.news("zebra"))
+    repo.commit("news.txt", kit.news("ant"))
+    take_only(monkeypatch, ROUND)
+    done = step()
+    # The first trial goes through with nothing changed, so the trials go on; the
+    # second fails on top of the first and is settled at the base.
+    assert done.tried == (f"{OTHER} B1 {tip_of(OTHER)}", f"{THIRD} B1 {tip_of(THIRD)}")
+    assert done.failed is None
+    [failed] = merge_events(queue_file.MERGE_FAILED)
+    assert failed["round"] == ROUND
+    assert place_is_clean()
+
+
+@pytest.mark.parametrize("settled_beside", [False, True],
+                         ids=["nothing else settled", "a third build settled"])
+def test_a_build_that_fails_to_settle_on_top_and_merges_alone_with_nothing_to_settle(
+        repo, news, ready, step, settled_beside):
+    ready(OTHER, branch="other", file="news.txt", text=kit.news("zebra"))
+    ready(file="news.txt", text=kit.news("bad"))
+    if settled_beside:
+        ready(THIRD, branch="third", file="news.txt", text=kit.news("yak"))
+    step()
+    batch = queue().running()
+    assert len(batch.members) == 2 + settled_beside
+    repo.commit("elsewhere.txt", "the target moved\n")
+    news("fail-on-bad")
+    done = step()
+    # In the carry the other builds' merges come first, and alone at the moved head the
+    # build has nothing to settle: that shows nothing of the commands.
+    failed = carry_runs(batching.CARRY_MERGE_FAILED)
+    if not settled_beside:
+        assert done.failed[0] == batching.SETTLE_STEP
+        assert not failed and not merge_events(queue_file.HOLD)
+        assert queue().running().id == batch.id and place_is_clean()
+        return
+    assert done.failed is None or done.failed[0] != batching.SETTLE_STEP
+    [counted] = failed
+    assert counted["round"] == ROUND and counted["only_on_top"] is True

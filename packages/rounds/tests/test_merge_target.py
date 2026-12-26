@@ -247,6 +247,24 @@ def test_a_source_resolved_by_hand_and_the_settled_files_are_settled_in_one_comm
     assert (tree.root / "out" / "a.gen").read_text(encoding="utf-8") == "BOTH A'S\n"
 
 
+def test_a_command_that_commits_leaves_the_worktree_as_it_left_it_with_the_way_back(
+        repo, tree, configure, monkeypatch, capsys):
+    configure(has_generated_files=False, merged=settled_kit.table("commit"))
+    news_on_both(repo, tree)
+    before = tree.rev()
+    monkeypatch.chdir(tree.root)
+    assert main(["merge-target"]) == 1
+    said = capsys.readouterr().out
+    assert f"a command committed or ended the merge: HEAD was {before} and is " in said
+    assert f"git reset --hard {before} in " in said and "git merge --abort" not in said
+    # Not put back: the saved index would be laid over the command's commit.
+    assert tree.rev() != before and not merging_head(tree) and kit.status(tree) == ""
+    tree.git("reset", "-q", "--hard", before)
+    configure(has_generated_files=False, merged=settled_kit.table())
+    assert merging.merge_target(ROUND, "B1").outcome == merging.MERGED
+    assert (tree.root / "news.txt").read_bytes().decode() == SETTLED
+
+
 # -- refusals --------------------------------------------------------------------------------
 
 def refused() -> list[str]:
@@ -279,6 +297,15 @@ def test_a_continuing_run_refuses_an_unresolved_source_and_an_unstaged_change(re
     reasons = refused()
     assert reasons == ["the merge leaves sources unmerged: src/a.txt",
                        "a change outside generated_files.paths is not staged: src/b.txt"]
+
+
+def test_a_continuing_run_with_settled_files_alone_refuses_any_change_not_staged(
+        repo, tree, configure):
+    configure(has_generated_files=False, merged=settled_kit.table())
+    news_on_both(repo, tree)
+    tree.git("merge", "--no-ff", "--no-commit", "-q", "main")
+    (tree.root / "out" / "a.gen").write_text("an edit not staged\n", encoding="utf-8")
+    assert refused() == ["a change is not staged: out/a.gen"]
 
 
 def test_a_merge_of_something_else_is_refused(repo, tree):

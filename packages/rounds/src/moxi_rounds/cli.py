@@ -3155,9 +3155,9 @@ def _hand_in(args, out) -> int:
 
 def _declare_merge_target(verbs) -> None:
     said = ("Merge a build's target into its branch, in the build's worktree, rebuilding "
-            "the generated files the merge left conflicted and running the repo's own "
-            "commands over the files settled_files names, in a repo that names generated_files or "
-            "settled_files. A conflict on generated files alone is rebuilt by the "
+            "the generated files the merge left conflicted and settling the files of "
+            "settled_files both sides changed with the repo's own commands, in a repo that "
+            "names generated_files or settled_files. A conflict on generated files alone is rebuilt by the "
             "repo's commands and committed as the merge. A conflict on a source is left "
             "under way for you: resolve and stage the sources, then run it again, and it "
             "rebuilds the generated files and commits the merge. A rebuild that fails "
@@ -3220,12 +3220,19 @@ def _merge_target(args, out) -> int:
         what = ("settling files" if done.unsettled
                 else "the rebuild of the generated files")
         print(f"{what} failed: {done.failure}", file=out)
-        print("nothing was committed: the merge is under way as before, your staged "
-              "resolution kept and every other file as git's merge left it",
-              file=out)
         fix = "command" if done.unsettled else "sources"
-        print(f"next: fix the {fix} and run moxi rounds merge-target again, or git "
-              "merge --abort", file=out)
+        if done.moved_from is not None:
+            print("the worktree is left as the command left it: git reset --hard "
+                  f"{done.moved_from} in {done.worktree} takes it back to before the merge",
+                  file=out)
+            print(f"next: fix the {fix} so that it commits nothing, then run moxi rounds "
+                  "merge-target again", file=out)
+        else:
+            print("nothing was committed: the merge is under way as before, your staged "
+                  "resolution kept and every other file as git's merge left it",
+                  file=out)
+            print(f"next: fix the {fix} and run moxi rounds merge-target again, or git "
+                  "merge --abort", file=out)
     else:
         if done.output:
             print(done.output, file=out)

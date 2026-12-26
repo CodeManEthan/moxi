@@ -14,7 +14,8 @@ target is no local branch; a rebase, cherry-pick or revert is under way there, o
 merge of something other than the target's head or a commit under it; with no merge of
 the target under way, the worktree holds any change, tracked or untracked and not
 ignored; with one under way, a path outside `paths` is unmerged, or a change outside
-`paths` is not staged; or a process of an earlier rebuild there still runs after it was
+`paths` is not staged (in a project with no `generated_files`, any change not staged);
+or a process of an earlier rebuild there still runs after it was
 asked to end (`rebuilding.end_leftovers`).
 
 **A fresh run** (no merge under way) reads the target's head from its local branch. When
@@ -50,7 +51,10 @@ the untracked files), and after a failure it is put back (`rebuilding.restore`),
 where a hook refused after the rebuild was staged. The merge stays under way with the
 builder's staged resolution and the generated paths as git's merge left them, so running
 it again starts from the same state. The ways on are to fix the sources and run it
-again, or `git merge --abort`.
+again, or `git merge --abort`. A command that committed or ended the merge
+(`Merged.moved_from`) is the one failure not put back, since the saved index would be laid
+over another commit: the worktree stays as the command left it, and the failure names
+the commit the branch was at and `git reset --hard` to it as the way back.
 
 Its git reads and staging follow `rebuilding` (`-z`, literal pathspecs on stdin, commands
 found on `PATH` with no shell), so it runs the same on every system.
@@ -84,7 +88,9 @@ class Merged:
     paths a rebuild staged; `sources` and `generated_paths`, the unmerged paths a conflict
     left; `failure` and `output`, why a rebuild or a merge failed and the failing step's
     output; `no_line`, why a rebuilt merge carries no `Commit-Check:` line; `unsettled`,
-    whether the failure is of a command of `settled_files`."""
+    whether the failure is of a command of `settled_files`; `moved_from`, the commit the
+    branch was at when a command committed or ended the merge, which is then not put
+    back."""
 
     outcome: str
     worktree: Path
@@ -99,6 +105,7 @@ class Merged:
     no_line: str | None = None
     merged_commit: str | None = None
     unsettled: bool = False
+    moved_from: str | None = None
 
     @property
     def target_moved(self) -> bool:
@@ -222,8 +229,9 @@ def merge_target(name: str, stage: str, *, settings=None) -> Merged:
         loose = [one for one in rebuilding.changed(git)
                  if not rebuilding.is_generated(one, globs) and one not in sources]
         if loose:
-            unmet.append(Unmet(f"a change outside generated_files.paths is not staged: "
-                               f"{', '.join(loose)}",
+            what = ("a change is not staged" if generated_files is None
+                    else "a change outside generated_files.paths is not staged")
+            unmet.append(Unmet(f"{what}: {', '.join(loose)}",
                                f"git add what resolves the merge and put the rest away, "
                                f"then {again}"))
         if unmet:
@@ -284,10 +292,11 @@ def _conclude(worktree: Path, build: builds.Build, head: str, generated_files: d
     if done.ok:
         return Merged(outcome, worktree, build.target, head, commit=done.commit,
                       rebuilt=done.staged, no_line=done.no_line, merged_commit=took)
-    rebuilding.restore(worktree, saved)
+    if done.moved_from is None:
+        rebuilding.restore(worktree, saved)
     return Merged(FAILED, worktree, build.target, head, generated_paths=done.generated_paths,
                   failure=done.failure, output=done.output, no_line=done.no_line,
-                  merged_commit=took, unsettled=done.unsettled)
+                  merged_commit=took, unsettled=done.unsettled, moved_from=done.moved_from)
 
 
 __all__ = ["ALREADY", "MERGED", "REBUILT", "CONFLICT", "FAILED", "STOPPED", "Merged",
