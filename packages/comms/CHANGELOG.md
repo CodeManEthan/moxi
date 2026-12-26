@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- The start count uses the running daemon's tool descriptions and honors Codex's
+  network overrides. It leaves short socket directories alone and reports a busy
+  daemon as unknown after one connection attempt.
+- turns' start count (`moxi.turns.start_previews`) now gets what a named launch reads of
+  comms at its start: the block of how to use its mail, on Claude Code through the start
+  list and on Codex, OpenCode, an ACP host and turns' terminal host in the session's
+  instructions, and the six message tools' names and definitions where the launch carries
+  them. The count changes nothing: it reads the daemon only, within 1.2 s, and never
+  starts it. The tools' names, descriptions and input schemas now live in
+  `moxi_comms.mcp.definitions`, which loads no MCP library.
+
 - `moxi comms acp` and `moxi comms terminal` take `--steered-by` and `--lead` too, with
   the same checks, lookup of the lead and `steered by` line as the other wrappers; on
   `terminal` they go before the `--`. A `[codex]` or `[opencode]` roster row takes

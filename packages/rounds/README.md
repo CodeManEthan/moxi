@@ -6415,7 +6415,7 @@ command. Its routes, none open to the phone gateway:
 
 | Route | Gives |
 |---|---|
-| `GET /api/rounds` | the whole board, with what of the operator's is counted (`counted`), the build events of the last day (`acts`) and what each session and lead works on (`work`), with the server's clock and the board's `mark`; within 3 seconds, as the next paragraph says |
+| `GET /api/rounds` | the whole board, with what of the operator's is counted (`counted`), the build events of the last day (`acts`), what each session and lead works on (`work`) and what each started build and unfinished design is doing (`doing`, below), with the server's clock and the board's `mark`; within 3 seconds, as the next paragraph says |
 | `GET /api/feed` | what Home's right side reads of the same board: the build events of the last day (`acts`), the counted questions and decisions with their text and time, and how many lines have an open build (`live`); before the first whole board, the mark alone |
 | `GET /api/record` | one marker's record, a waiting item's or a round's card; `{"gone": true}` for a round no longer open, and `{"reading": true}` before the server's first whole board. A question answers in every state, with the ruling that put it there; a ruling (`what=ruling`) answers with the newest ruling that replaces it |
 | `GET /api/events` | the stream, topic `rounds`: not the board, but that it changed: its `mark`, when its files were read (`read_at`) and how far the first reading is (`reading`) |
@@ -6429,6 +6429,20 @@ The topic stays about 200 bytes at any number of rounds. Its `mark` is `<start>.
 `start` a random word made when the server starts, `n` counting the boards that differ, so
 a gather that changed nothing moves `read_at` alone. A page reads the route at another
 mark and at the same mark only moves its foot's time.
+
+`doing` has one entry for each started build and each unfinished design of an open round,
+oldest first: `{round, stage, place, step, since_at, last_at, failed, held_by}`, `stage`
+null for a design. `step` is `to-build`, `building`, `to-check`, `checking`, `to-fix`,
+`fixing` or `merging`, worked out from the round's log, and `since_at` when it began;
+`last_at` is when something last happened to it; `failed` is `check` or `merge`, by what
+sent it back, while it is to be fixed or being fixed; `held_by` names the operator's open
+questions that stop its step. `place` is the first that fits:
+
+1. `running`: something happened to it in the last 12 hours, or it is in the merge queue
+   and not held aside there;
+2. `parked`: its stage is parked, or for a design its project;
+3. `ask`: a question in `held_by` stops it;
+4. `stuck`: every other one.
 
 One gather runs at a time and every request shares it. `GET /api/rounds` waits up to 3
 seconds, looking at the files included, for a board that holds what they said when the

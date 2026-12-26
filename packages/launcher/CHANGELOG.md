@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- A queued job whose rounds line or round step names the role `judge` is counted among
+  those that never commit: it ends `done` with no commit and no notice, and a commit it
+  made is told "where none is expected".
+- Reading what runs costs what runs, not what ever ran: `api.running`, the live launches
+  (`live.live`, read by names, park, recycle, keep-warm, watch, doctor and the page),
+  `running_identities` and the orphaned-children sweep read a few columns of each launch
+  that may run, the system's pids once (a process is asked about only when its pid is
+  listed), and then the whole rows of the launches they give alone, in one read
+  transaction. One rebuild of the page server's feed reads the live launches once for the
+  `sessions` and `running` topics. `queue list` reads the jobs not ended and the last ten
+  ended ones alone. What each gives is unchanged.
+- On Home, a launch's row stays where it is first shown while the agents, projects and tool
+  boxes above it fill in: the Agents row reports to Home only once its first read is
+  answered, and the address of a launch brings it into view when Home shows the section.
 - A launch or a fork whose caller gives `stamps` refuses `MOXI_COMMS_OPERATOR`, the
   operator's own stamp in comms: comms now lists it so that every launch removes it, and
   no session may hold it.

@@ -107,13 +107,16 @@ def _error(exc: ipc.RpcError, cls=DaemonError) -> DaemonError:
 
 class DaemonClient:
     """One duplex connection. `on_push(method, params)` receives what the daemon pushes;
-    `on_close()` runs once the connection has ended."""
+    `on_close()` runs once the connection has ended. Set `retry_busy=False` to report
+    a busy refusal on the first call without reconnecting."""
 
-    def __init__(self, socket_path=None, on_push=None, timeout: float = 10.0, on_close=None):
+    def __init__(self, socket_path=None, on_push=None, timeout: float = 10.0, on_close=None,
+                 *, retry_busy: bool = True):
         self.socket_path = str(socket_path or daemon_socket())
         self.on_push = on_push
         self.on_close = on_close
         self.timeout = timeout
+        self.retry_busy = retry_busy
         self._client: ipc.Client | None = None
         #: The ordered notifications' counter. One per DaemonClient, and every adapter
         #: builds a fresh client on every (re)connect, so its source is exactly one
@@ -225,7 +228,8 @@ class DaemonClient:
         """A client that reads no pushes and runs nothing at its close (a verb's, module
         code's) may connect again under the caller: nothing of the old connection is
         held anywhere."""
-        return self.on_push is None and self.on_close is None and not self._retried
+        return (self.retry_busy and self.on_push is None and self.on_close is None
+                and not self._retried)
 
     def notify(self, method: str, params: dict | None = None) -> None:
         """Fire-and-forget notification (`activity` and its kinds, `injected`,

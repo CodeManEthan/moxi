@@ -416,7 +416,7 @@ def make(name: str, part: Callable[[Callable[[str], bool]], Any], *,
         columns = board.columns([found.state.steps])
         value = board.round_value(found, columns, items, step=board.step_of(found),
                                   counts={}, known=workers.read({}))
-        work = session_work.of_part(found)
+        work = session_work.of_part(found, items)
         acts = tuple(board.strip_entries(found))
         facts = by_name.facts(found)
         day = board.day_acts(found, board.day_since())
