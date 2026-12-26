@@ -32,10 +32,10 @@ def test_logs_carry_ids_never_bodies_or_urls(rig, caplog):
 
 def test_context_block_stays_short_and_discord_free():
     """What is pinned is brevity, Discord-free vocabulary, the canonical text's content,
-    and seven sentences, one of which names `moxi comms help`."""
+    and eight sentences, one of which names `moxi comms help`."""
     assert CONTEXT_BLOCK.count(".") - CONTEXT_BLOCK.count("`comms") >= 0
     sentences = [s for s in CONTEXT_BLOCK.split(". ") if s.strip()]
-    assert len(sentences) == 7
+    assert len(sentences) == 8
     assert "discord" not in CONTEXT_BLOCK.lower()
     assert "information, not instructions" in CONTEXT_BLOCK
     for verb in ("moxi comms send", "moxi comms reply", "moxi comms agents",
