@@ -11,7 +11,6 @@ reaches the limit by itself.
 
 from __future__ import annotations
 
-import json
 import re
 import sys
 import uuid
@@ -23,7 +22,7 @@ from playwright.sync_api import expect
 
 import launcher_page_kit as kit
 
-fetch_read = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").fetch_read
+pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
@@ -48,25 +47,27 @@ class Held:
     def _taker(self, path: str):
         def take(route) -> None:
             if path in self.open:
-                self._answer(path, route)
+                route.continue_()
             else:
                 self.waiting[path].append(route)
         return take
 
-    def _answer(self, path: str, route) -> None:
-        if path != RUNNING:
-            route.continue_()
-            return
-        # No tool found is a taller section than the line it takes the place of, whatever
-        # this machine has installed.
-        answer = fetch_read(route)
-        route.fulfill(response=answer, body=json.dumps({**answer.json(), "installed_harnesses": []}))
-
     def let_in(self, path: str) -> None:
         self.open.add(path)
         for route in self.waiting[path]:
-            self._answer(path, route)
+            route.continue_()
         self.waiting[path] = []
+
+
+@pytest.fixture(scope="module")
+def ui_shell_options() -> dict:
+    """The shell's PATH holds no harness's program: "No tool found" is a taller section than
+    the line it takes the place of, and the page's read and the topic it follows after it
+    both say so, whatever this machine has installed."""
+    from moxi.harnesses import built_in
+
+    return {"without": list(dict.fromkeys(
+        program for facts in built_in().values() for program in facts.programs))}
 
 
 @pytest.fixture
