@@ -46,6 +46,7 @@
 // to that timer's row on the Services page; without it, no link is drawn.
 
 import { css, html, LitElement, noChange, nothing } from "lit";
+import type { TemplateResult } from "lit";
 import { Directive, directive, PartType } from "lit/directive.js";
 import type { ElementPart, PartInfo } from "lit/directive.js";
 import { repeat } from "lit/directives/repeat.js";
@@ -56,20 +57,22 @@ import {
   sentPieces,
 } from "./acts-model.ts";
 import type { Act, AnswerView, ConfirmView } from "./acts-model.ts";
-import { Feed, parseAnswer, parsePlanned } from "./feed.ts";
+import { Feed, parseAnswer, parseHistory, parsePlanned } from "./feed.ts";
 import type { Command, Plan, RecordRow, Repos } from "./feed.ts";
 import {
   NOTHING_OPEN, noSuchRepo, pageState, parseRoute, pathToWrite, READING, READING_AFTER_MS, REFRESH_MS, rowAddress,
   rowNamed, SERVER_ERROR,
 } from "./frame-model.ts";
 import type { Address } from "./frame-model.ts";
+import { fullWords, historyLine, OLDER } from "./history-model.ts";
+import type { EarlierHistory, HistoryLine } from "./history-model.ts";
 import { foldedLine, itemsOf, timeWords, verdict } from "./items-model.ts";
 import type { Item, Verdict } from "./items-model.ts";
 import { openedView, turnOffView } from "./opened-model.ts";
 import type { AutoView, EventView, OpenedView, PieceLine, RulesView, TodayLine } from "./opened-model.ts";
 import { piecesView } from "./pieces-model.ts";
 import type { PiecesView } from "./pieces-model.ts";
-import { COLUMNS, headerOf, noHooksShown, reposView } from "./rows-model.ts";
+import { COLUMNS, headerOf, noHooksShown, reposView, shownNames } from "./rows-model.ts";
 import type { NoHooks, ReposView, RowView } from "./rows-model.ts";
 import { offeredOrder } from "./pieces-model.ts";
 import { homeForm } from "./words.ts";
@@ -93,6 +96,7 @@ const TURN_OFF = "Turn off";
 const OR_REMOVE = "Or remove";
 const SETTINGS = "Settings";
 const TODAY = "Today";
+const THIRTY_DAYS = "30 days";
 const AUTO_COMMIT = "Auto-commit";
 const RULES = "Rules";
 const GIT = "Git";
@@ -196,6 +200,7 @@ const STYLES = css`
     @container (max-width: 959px) {
       .repos { --moxi-row-columns: minmax(0, 1.4fr) minmax(0, 2.2fr) minmax(0, 1.5fr) 96px; }
       .repos .c-latest { display: none; }
+      .repos .c-latest.history-latest { display: block; grid-column: 1 / -1; grid-row: 2; padding-top: 0; }
     }
     @container (max-width: 799px) {
       .repos { --moxi-row-columns: minmax(0, 1.4fr) minmax(0, 1.5fr) 96px; }
@@ -222,6 +227,11 @@ const STYLES = css`
   .det .line + .line, .det .f > .sub + .line { margin-top: 3px; }
   .det .sub { display: block; color: var(--moxi-text-dim); overflow-wrap: anywhere; }
   .det .tm { display: inline-block; min-width: 46px; font-variant-numeric: tabular-nums; }
+  .det .history-top { display: flex; justify-content: space-between; gap: 14px; align-items: baseline; }
+  .det .history-top > :first-child { flex: 1; min-width: 0; }
+  .det .history-entry > .sub { padding-left: 46px; }
+  .det .history-entry + .history-entry, .det .history-top + .history-entry { margin-top: 3px; }
+  .det .history-day { padding-top: 6px; }
   .det .foot { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 9px 0 0 118px; }
   /* The foot: its two acts in the text's colour, its links dim. */
   .det .foot button { color: var(--moxi-text-dim); }
@@ -318,6 +328,11 @@ interface Drawn {
   pieces: PiecesView;
 }
 
+interface PastRead {
+  today: string | null;
+  data?: EarlierHistory;
+}
+
 export class RepoPage extends LitElement {
   static styles = [kitStyles, STYLES];
 
@@ -358,6 +373,8 @@ export class RepoPage extends LitElement {
   #commandsShown = false;
   /** The piece whose `Turn off` block is open, as `<root>\n<id>`. */
   #turnOff: string | null = null;
+  /** The open repo's earlier days are fetched when their control is pressed. */
+  #past: PastRead | null = null;
   /** The act open in place, or null. */
   #acting: Acting | null = null;
   /** The pieces picked in the open repo's `Add a piece`, in run order. */
@@ -395,6 +412,7 @@ export class RepoPage extends LitElement {
     super.disconnectedCallback();
     this.#feed?.close();
     this.#feed = null;
+    this.#past = null;
     this.#waited.stop();
     clearInterval(this.#refreshTimer);
     clearTimeout(this.#copyTimer);
@@ -419,6 +437,7 @@ export class RepoPage extends LitElement {
    * they were read is opened. */
   #read(): void {
     const drawn = this.#drawing();
+    if (this.#past !== null && this.#past.today !== drawn?.value.today) this.#past = null;
     if (drawn !== null && this.#feed?.failure === null && this.#open !== null
         && !drawn.repos.rows.some((row) => row.key === this.#open && row.repo !== null)) {
       this.#close();
@@ -487,6 +506,7 @@ export class RepoPage extends LitElement {
     this.#rulesShown = false;
     this.#commandsShown = false;
     this.#turnOff = null;
+    this.#past = null;
     this.#openAdd = false;
     this.#picked = [];
     this.#acting = null;
@@ -879,7 +899,8 @@ export class RepoPage extends LitElement {
       <div slot="cell" role="cell" class="c-state" data-label="State"><span class="moxi-state"><moxi-ui-mark plain
         state=${state.mark}></moxi-ui-mark><span class=${state.need ? "moxi-need" : ""} data-line="state">${
         state.words}</span></span></div>
-      <div slot="cell" role="cell" class="c-latest" data-label="Latest">${row.latest ?? ""}</div>
+      <div slot="cell" role="cell" class="c-latest ${row.hasHistoryNews ? "history-latest" : ""}"
+        data-label="Latest">${row.latest ?? ""}</div>
       <div slot="cell" role="cell" class="c-act">${acts && !open && row.refresh ? html`<button type="button"
         class="moxi-button moxi-small ${rowAct === "refresh" ? "on" : ""}" data-action="refresh"
         @click=${() => this.#startOutside("refresh", row.key, `row:${row.key}`, row.name)}>${REFRESH}</button>`
@@ -902,8 +923,7 @@ export class RepoPage extends LitElement {
     const view = openedView(repo, row.items, value.offered, { home: value.home, today: value.today, times });
     return html`<div class="det" data-part="opened">
       ${view.events.map((one) => this.#event(row, one, drawn))}
-      ${view.today.length > 0 ? html`<div class="r" data-part="today"><span class="k">${TODAY}</span><div class="f">
-        ${view.today.map((line) => this.#todayLine(row, line))}</div></div>` : nothing}
+      ${this.#history(row, view, value.today)}
       ${view.autos.length > 0 ? html`<div class="r" data-part="auto-commit"><span class="k">${AUTO_COMMIT}</span>
         <div class="f">${view.autos.map((auto) => this.#auto(row, auto))}</div></div>` : nothing}
       ${view.rules !== null ? this.#rules(view.rules) : nothing}
@@ -911,6 +931,61 @@ export class RepoPage extends LitElement {
         ${view.moved !== null ? html`<span class="sub" data-line="moved">${view.moved}</span>` : nothing}</div></div>
       ${this.#foot(row, view, drawn)}
     </div>`;
+  }
+
+  async #toggleHistory(row: RowView, today: string | null): Promise<void> {
+    if (this.#past !== null) {
+      this.#past = null;
+      this.requestUpdate();
+      return;
+    }
+    const read: PastRead = { today };
+    this.#past = read;
+    this.requestUpdate();
+    const query = new URLSearchParams({ root: row.key });
+    const result = await api("repo", `api/history?${query}`);
+    if (this.#past !== read) return;
+    const data = result.status === 200 ? parseHistory(result.data) : null;
+    if (data === null) this.#past = null;
+    else read.data = data;
+    this.requestUpdate();
+  }
+
+  #history(row: RowView, view: OpenedView, today: string | null) {
+    const history = row.repo?.history;
+    const fullAt = history?.full_at ?? null;
+    const full = fullAt !== null;
+    const hasToday = view.today.length > 0 || full || history?.more === true;
+    const earlier = history?.earlier === true;
+    if (!hasToday && !earlier) return nothing;
+    const [first, ...rest] = view.today;
+    const fullNote = full ? fullWords(fullAt, today, today, times) : null;
+    const lead = fullNote !== null ? html`<p class="d">${view.today.length > 0 ? fullNote
+      : `${fullNote[0].toUpperCase()}${fullNote.slice(1)}, so today's refusals may be missing`}</p>`
+      : first === undefined ? nothing : this.#todayLine(row, first);
+    const lines = full ? view.today : rest;
+    const show = this.#past !== null;
+    return html`<div class="r" data-part=${hasToday ? "today" : "history"}>
+      <span class="k">${hasToday ? TODAY : THIRTY_DAYS}</span><div class="f">
+        <div class="history-top"><div>${lead}</div>${earlier ? html`<button type="button" class="act"
+          data-action="history" aria-expanded=${show ? "true" : "false"} @click=${() => void this.#toggleHistory(row, today)}>
+          ${hasToday ? THIRTY_DAYS : show ? HIDE : SHOW}</button>` : nothing}</div>
+        ${lines.map((line) => this.#todayLine(row, line))}
+        ${history?.more ? html`<p class="d">${OLDER}</p>` : nothing}
+        ${earlier && this.#past?.data !== undefined ? this.#earlierHistory(row, this.#past.data, today) : nothing}
+      </div>
+    </div>`;
+  }
+
+  #earlierHistory(row: RowView, history: EarlierHistory, today: string | null) {
+    const pieces = history.days.flatMap((day) => day.entries.map((entry) => ({ id: entry.piece })));
+    const names = shownNames([...(row.repo?.pieces ?? []), ...pieces]);
+    return html`<div data-part="earlier-history">${history.days.map((day) => html`
+      <div class="history-day"><p>${times.date(day.day)}${day.full_at !== null ? html`<span class="d">
+        · ${fullWords(day.full_at, day.day, today, times)}</span>` : nothing}</p>
+        ${day.entries.map((entry) => this.#historyLine(historyLine(entry, day.full_at !== null, names, times)))}
+      </div>`)}
+      ${history.more ? html`<p class="d">${OLDER}</p>` : nothing}</div>`;
   }
 
   #event(row: RowView, one: EventView, drawn: Drawn) {
@@ -946,11 +1021,12 @@ export class RepoPage extends LitElement {
 
   #turnOffBlock(row: RowView, line: PieceLine, drawn: Drawn) {
     if (row.repo === null) return nothing;
-    const view = turnOffView(line, row.repo, drawn.value.offered, drawn.value.home);
+    const view = turnOffView(line, row.repo, drawn.value.offered, drawn.value.home, times);
     const key = `${row.key}\n${line.piece.id}`;
     return html`<div class="off" data-part="turn-off">
       <p class="q">${view.title}</p>
       ${view.stops !== null ? html`<p>${view.stops}</p>` : nothing}
+      ${view.refusals !== null ? html`<p>${view.refusals}</p>` : nothing}
       <p>${view.stays}</p>
       ${this.#command(TURN_OFF, view.toggle, `off:${key}`)}
       ${this.#command(OR_REMOVE, view.remove, `remove:${key}`)}
@@ -965,13 +1041,20 @@ export class RepoPage extends LitElement {
   }
 
   #todayLine(row: RowView, line: TodayLine) {
-    const key = `today:${row.key}\n${line.record.kind}\n${line.record.at}\n${line.record.piece ?? line.record.spec}`; // noqa: MX7 -- a key
+    const record = line.record;
+    if (record === null) return this.#historyLine(line);
+    const key = `today:${row.key}\n${record.kind}\n${record.at}\n${record.piece ?? record.spec}`; // noqa: MX7 -- a key
     const shown = this.#recordsShown.has(key);
-    return html`<div data-line="today"><div class="line"><span><span class="tm d">${line.time}</span>${line.what}</span>
-        <button type="button" class="act" data-action="show-record" aria-expanded=${shown ? "true" : "false"}
-          @click=${() => this.#toggleRecord(key)}>${shown ? HIDE : SHOW}</button></div>
-      <span class="sub"><span class="tm"></span>${line.first}</span>
-      ${shown ? recordText(line.record) : nothing}</div>`;
+    return this.#historyLine(line, html`<button type="button" class="act" data-action="show-record"
+      aria-expanded=${shown ? "true" : "false"} @click=${() => this.#toggleRecord(key)}>${shown ? HIDE : SHOW}</button>`,
+      shown ? recordText(record) : nothing);
+  }
+
+  #historyLine(line: HistoryLine, show: TemplateResult | typeof nothing = nothing,
+               text: TemplateResult | typeof nothing = nothing) {
+    return html`<div class="history-entry" data-line="today">
+      <div class="line"><span><span class="tm d">${line.time}</span>${line.what}</span>${show}</div>
+      ${line.first !== null ? html`<span class="sub">${line.first}</span>` : nothing}${text}</div>`;
   }
 
   #auto(row: RowView, auto: AutoView) {

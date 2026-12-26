@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { askWords as sessionsAskWords } from "../../../sessions/web/src/asks.ts";
 import { timesFor } from "../../../ui/web/src/times.ts";
 
 import {
@@ -53,6 +54,24 @@ test("several requests say so, and none says nothing", () => {
   assert.equal(SEVERAL, "has several requests");
   assert.equal(askWords([ask("i1", A, 1), ask("i2", A, 2)]), SEVERAL);
   assert.equal(askWords([]), null);
+});
+
+test("Sessions and turns use the same words for open requests", () => {
+  const cases = [
+    ["no requests", []],
+    ["several requests", [ask("i1", A, 1), ask("i2", A, 2)]],
+    ["no title", [ask("i1", A, 1, null, "")]],
+    ["missing agent title", [ask("i1", A, 1, null)]],
+    ["blank agent title", [ask("i1", A, 1, "  ")]],
+    ["first line of the agent title", [ask("i1", A, 1, "  Review the plan  \r\nSecond line")]],
+    ["first line of the fallback title", [ask("i1", A, 1, null, "Review the plan\nSecond line")]],
+    ["exactly 80 characters", [ask("i1", A, 1, "x".repeat(80))]],
+    ["over 80 characters", [ask("i1", A, 1, "x".repeat(81))]],
+    ["over 80 Unicode code points", [ask("i1", A, 1, "🧪".repeat(81))]],
+  ];
+  for (const [label, records] of cases) {
+    assert.equal(sessionsAskWords(records), askWords(records), label);
+  }
 });
 
 test("the route's and the topic's values both parse, and a closed or broken record is dropped", () => {

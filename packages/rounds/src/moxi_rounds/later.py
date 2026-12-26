@@ -227,6 +227,11 @@ class Listing:
         """The items not ended."""
         return tuple(one for one in self.items if one.state != ENDED_STATE)
 
+    def of_round(self, name: str) -> list[Item]:
+        """The round's open items, due before waiting and oldest first in each."""
+        return sorted((one for one in self.open() if one.round == name),
+                      key=lambda one: (one.state, one.due_at or one.waits_at or one.at))
+
     def next_id(self) -> str:
         """The id the next item takes: one past the highest ever given."""
         return f"D{max((one.number for one in self.items), default=0) + 1}"
@@ -525,45 +530,57 @@ def hears(item: Item, project: str, *, settings=None,
           queue_owner: Callable[[], str | None] | None = None) -> str:
     """Who hears of `item` once it is due, in words: the first of `names` not passed
     over, else that nobody is there yet and where it reads due."""
-    for name, where in names(item, project, settings=settings, queue_owner=queue_owner):
+    recipients = names(item, project, settings=settings, queue_owner=queue_owner)
+    return _hears(item, project, recipients)
+
+
+def _hears(item: Item, project: str, recipients: list[tuple[str, str]]) -> str:
+    for name, where in recipients:
         if name not in item.passed:
             return f"{name} ({FROM_WORDS[where]})"
     return ("nobody yet: no owner, lead or queue owner is named, so it reads due in "
             f"moxi rounds next and moxi rounds later list {project}")
 
 
-def due_for(name: str, *, settings=None, now_s: float | None = None,
-            queue_owner: Callable[[], str | None] | None = None) -> list[dict]:
-    """The due items `next` ends with for the round `name`: those of the round, and
-    those of its project with no round or with nobody to tell. Each is `{"project",
-    "id", "text", "round", "why", "reason", "hears", "line"}`. A project's log that
-    can't be read gives none. Raises only `UnfencedTest`."""
+def hears_at_add(item: Item, project: str, *, settings=None) -> str:
+    """Who hears first while the item's round is open and if it ends first."""
+    recipients = names(item, project, settings=settings)
+    said = _hears(item, project, recipients)
+    if recipients and recipients[0][1] == ROUND_LEAD:
+        return (f"{said} while the round is open, otherwise the project's lead "
+                "or comms' queue owner")
+    return said
+
+
+def for_next(name: str, register: states.State | None, *, settings=None,
+             now_s: float | None = None) -> tuple[list[dict], int]:
+    """The round's waiting item count and the due rows `next` ends with: those of
+    the round, and those of its project with no round or with nobody to tell."""
     import time
 
     now_s = time.time() if now_s is None else now_s
+    if register is None:
+        return [], 0
     project = name.partition("/")[0]
-    try:
-        home, listing = read(project, settings=settings)
-    except UnfencedTest:
-        raise
-    except RoundsError:
-        return []
+    listing = listing_of(register)
     found = []
+    waiting = 0
     for item in listing.open():
         if item.state != DUE_STATE:
+            waiting += item.round == name
             continue
-        told = names(item, home.project, settings=settings, queue_owner=queue_owner)
+        told = names(item, project, settings=settings)
         nobody = all(one in item.passed for one, _ in told)
         if item.round != name and not (item.round is None or nobody):
             continue
-        said = hears(item, home.project, settings=settings, queue_owner=queue_owner)
-        found.append({"project": home.project, "id": item.id, "text": item.text,
+        said = _hears(item, project, told)
+        found.append({"project": project, "id": item.id, "text": item.text,
                       "round": item.round, "why": item.why, "reason": item.reason,
                       "hears": said,
-                      "line": f"later: {home.project} {item.id} due "
+                      "line": f"later: {project} {item.id} due "
                               f"{age(age_s(item.due_at or item.at, now_s))}: "
                               f"{item.reason or item.why}; {item.text}; tells {said}"})
-    return found
+    return found, waiting
 
 
 def gather(target: str | None, *, ended: bool = False, settings=None
@@ -665,8 +682,13 @@ def _wait_unmet(wait: str, *, settings, now_s, again: str) -> Unmet | None:
     if reach.answer == reaching.WAITING:
         return None
     if reach.answer == reaching.UNREAD:
+        project = reaching.project_of(wait)
         return Unmet(f"{reaching.said(wait)} can't be read: {reach.reason}",
-                     f"moxi rounds show {name}" if name else again)
+                     f"moxi rounds show {name}" if name else
+                     f"moxi rounds list {project} --questions" if project else again)
+    if reach.missing:
+        return Unmet(reach.reason, f"moxi rounds show {name}" if name else
+                     f"moxi rounds list {reaching.project_of(wait)} --questions")
     if reaching.kind_of(wait) in (reaching.STAGE, reaching.INSTALLED) \
             and reach.answer == reaching.NEVER:
         stage = needs.split(wait.removeprefix(reaching.INSTALLED_PREFIX))[1]
@@ -934,6 +956,7 @@ __all__ = ["ADDED", "UNREAD", "DUE", "TAKEN", "TELLING", "TOLD", "WAITS", "ENDED
            "COME", "NEVER", "UNREAD_WHY", "TOLD_DUE", "DROPPED_PREFIX", "CLOSED", "KIND",
            "OWNER", "ROUND_LEAD", "PROJECT_LEAD", "QUEUE_OWNER", "FROM_WORDS", "LIST_COMMAND",
            "Telling", "Ended", "Item", "Listing", "Changed",
-           "add", "age", "age_s", "body", "data", "done", "due_for", "fold", "gather", "hears", "installs_seen",
+           "add", "age", "age_s", "body", "data", "done", "fold", "for_next", "gather", "hears",
+           "hears_at_add", "installs_seen",
            "is_id", "items", "line", "listing_of", "names", "read", "remove", "wait",
            "waits_said"]

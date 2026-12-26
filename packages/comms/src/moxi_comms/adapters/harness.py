@@ -53,6 +53,7 @@ from .. import owed as owed_mod
 from ..claimhold import ClaimHolder
 from ..client import (DaemonClient, DaemonError, DaemonOffline, DaemonTimeout,
                       LauncherRequest, backoff_delays, own_work_dir)
+from ..client import steering as client_steering
 from ..config import ConfigError
 from ..context import BARE_COMMS
 from ..membership import DEFAULT_PROC, TREE, Root
@@ -233,6 +234,14 @@ class HarnessAdapter:
         render as `agent.directors` is."""
         return tuple(getattr(self.agent, "policy_directors", None) or ())
 
+    def steering(self) -> dict:
+        """Who may steer the agent, as each bind tells it (`client.steering`): its
+        launch's setting, lead and directors, as the agent holds them."""
+        return client_steering(getattr(self.agent, "steered_by", None),
+                               getattr(self.agent, "lead", None),
+                               getattr(self.agent, "directors", None) or (),
+                               self._policy_directors())
+
     def _without_start_text(self) -> bool:
         """Whether the session never got comms' start text, as its agent says
         (`without_start_text`); an agent that says nothing got it."""
@@ -331,7 +340,8 @@ class HarnessAdapter:
                                project=self.agent.scope, adapter=self.KIND,
                                report=self.session_report(register=True),
                                claim=self.claims.key, work_dir=self.work_dir(),
-                               launch=self.launcher_request.value())
+                               launch=self.launcher_request.value(),
+                               steering=self.steering())
 
         def accept(resp):
             qualified = resp["identity"]["qualified"]
