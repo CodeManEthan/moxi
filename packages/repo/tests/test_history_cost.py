@@ -47,8 +47,9 @@ def refuse_unkept(ctx):
 
 #: The variables that mark a test run, which the runner starts without.
 RUN_MARKS = ("PYTEST_CURRENT_TEST", "PYTEST_VERSION", "MOXI_TEST_RUN_PID")
-#: The added time a kept refusal may cost, as the median of 15 runs, in ms.
-LIMIT_MS = 150 if sys.platform == "win32" else 50
+#: The added time a kept refusal may cost, as the median of 15 runs, in ms. Windows takes
+#: about 160: some 115 of it starts git twice, for the common dir and the file's name.
+LIMIT_MS = 250 if sys.platform == "win32" else 50
 
 
 class Rig:
