@@ -30,8 +30,8 @@ from . import headless as headless_mod
 from . import hosted_wrapper
 from .pi_adapter import PiAdapter, PiAgent
 from .session import (MINTED_AT_LAUNCH, Session, add_steering_flags, additions_for,
-                      directors_line, lead_for, split_passthrough, stamp_tools,
-                      steering_line, tools_endpoint, tools_off)
+                      directors_line, harness_steers, lead_for, split_passthrough,
+                      stamp_tools, steering_line, tools_endpoint, tools_off)
 from .word import FAILED, teller
 
 PROG = "moxi-comms-pi"
@@ -204,8 +204,10 @@ def main(argv=None, prog: str = PROG) -> int:
                           opted_out=args.no_policy_directors)
     if said:
         print(f"  directors  {said}")
-    steering = steering_line("pi", session.steered_by, session.directors,
-                             session.policy_directors, lead=session.lead)
+    steering = (steering_line(session.steered_by, session.directors,
+                              session.policy_directors, lead=session.lead,
+                              steers=harness_steers("pi"))
+                if session.steered_by else None)
     if steering:
         print(f"  steered by {steering}")
     print(f"  claim      {session.claim_socket}")

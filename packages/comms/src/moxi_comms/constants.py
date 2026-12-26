@@ -52,13 +52,16 @@ ACP_WRAPPER_FLAGS = frozenset({
 })
 
 # Who may steer a session in the middle of its turn: the values of `--steered-by`, and the
-# harnesses whose wrapper takes it, and `--lead` beside it.
+# wrappers that take it, and `--lead` beside it, each by the word after `moxi comms`
+# (a wrapper's name, not a harness's: `acp` and `terminal` run many harnesses).
 STEERED_BY = ("anyone", "director", "nobody")
 STEERED_BY_WRAPPERS = frozenset({
+    "acp",
     "claude",
     "codex",
     "opencode",
     "pi",
+    "terminal",
 })
 
 # --- agent cards ---------------------------------------------------------------------
