@@ -502,7 +502,7 @@ import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.21'
+const MOD_VERSION = '0.3.22'
 const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
@@ -955,10 +955,8 @@ async function pump($: Dollar): Promise<void> {
       }
       queue.shift()
       item.land(answer)
-      // A report dropped, here or at a full queue: the set of asks goes again whole, after
-      // the next report that lands. A report dropped here took its `seq`, so the endpoint
-      // reads the gap and closes every ask: only a set with an ask in it is owed then.
-      if (answer === undefined) asksOwed ||= asksStand()
+      // A drop owes the whole set, even when it is empty.
+      if (answer === undefined) asksOwed = true
       else if (asksOwed && queue.length < QUEUE_MAX) resendAsks()
     }
   } finally {
@@ -988,13 +986,21 @@ const QUESTION_WORDS = new Set(['input needed', 'goal proposal'])
 /** One open ask as the `asks` report carries it. */
 export type Ask = { ask: string; kind: 'permission' | 'question'; title: string; detail: { kind: string | null; rawInput: unknown }; agent_id: string | null; opened_at: number }
 
-type Request = Ask & { tool: string; call: string | null; wait: number | null; during: boolean; passed: boolean }
+type Request = Pick<Ask, 'agent_id' | 'opened_at'> & {
+  call: string | null
+  wait: number | null
+  during: boolean
+  record: Ask | null
+}
 
 /** The first line of `text` with words in it, cut at `ASK_TEXT_MAX_CHARS`, or null. */
 function firstLine(text: unknown): string | null {
   if (typeof text !== 'string') return null
-  const line = text.split('\n').map(s => s.trim()).find(s => s !== '') ?? ''
-  return line === '' ? null : line.slice(0, ASK_TEXT_MAX_CHARS)
+  const start = text.search(/\S/)
+  if (start < 0) return null
+  const end = text.indexOf('\n', start)
+  const line = end < 0 ? text.slice(start) : text.slice(start, end) // noqa: MX7 -- command text
+  return line.trimEnd().slice(0, ASK_TEXT_MAX_CHARS) // noqa: MX7 -- a bound on command text
 }
 
 /** A permission request's title: the command's first line, the first question, a plan to
@@ -1008,8 +1014,45 @@ export function askTitle(tool: string, input: Json): string {
 
 /** The input as the record holds it: whole, or its JSON text cut at `ASK_TEXT_MAX_CHARS`. */
 export function askInputKept(input: Json): unknown {
-  const text = JSON.stringify(input) ?? '{}'
-  return text.length <= ASK_TEXT_MAX_CHARS ? input : text.slice(0, ASK_TEXT_MAX_CHARS)
+  // One extra character distinguishes an exact fit from a cut. Tool inputs are JSON
+  // values. Stop reading fields as soon as the prefix is full, even inside a string.
+  const limit = ASK_TEXT_MAX_CHARS + 1
+  let prefix = ''
+  const append = (part: string): void => {
+    prefix += part.slice(0, limit - prefix.length) // noqa: MX7 -- a bound on JSON text
+  }
+  const quoted = (text: string): void => {
+    append(JSON.stringify(text.slice(0, limit - prefix.length + 1))) // noqa: MX7 -- JSON text, with a lookahead for a surrogate pair
+  }
+  const write = (value: unknown): void => {
+    if (typeof value === 'string') quoted(value)
+    else if (value === null || typeof value !== 'object') append(JSON.stringify(value) ?? 'null')
+    else if (Array.isArray(value)) {
+      append('[')
+      for (let i = 0; i < value.length && prefix.length < limit; i++) {
+        if (i !== 0) append(',')
+        if (prefix.length < limit) write(value[i])
+      }
+      append(']')
+    } else {
+      append('{')
+      let first = true
+      for (const key in value) {
+        if (prefix.length >= limit) break
+        if (!Object.hasOwn(value, key)) continue
+        const field = (value as Json)[key]
+        if (field === undefined || typeof field === 'function' || typeof field === 'symbol') continue
+        if (!first) append(',')
+        quoted(key)
+        append(':')
+        if (prefix.length < limit) write(field)
+        first = false
+      }
+      append('}')
+    }
+  }
+  write(input)
+  return prefix.length < limit ? input : prefix.slice(0, ASK_TEXT_MAX_CHARS) // noqa: MX7 -- a bound on JSON text
 }
 
 /**
@@ -1024,7 +1067,8 @@ export function askInputKept(input: Json): unknown {
  * turn ends; a finished request never opens. One that came during a wait moves to the next
  * wait when that wait ends in another `waiting`. A request is open while it isn't finished,
  * its wait stands, and it was passed on undecided. A wait that stands `WAIT_ALONE_MS` with
- * no request of its own opens one ask in Claude Code's word, finished when the wait ends.
+ * no known request opens one ask in Claude Code's word. The fallback ends when the wait
+ * ends or gains a request. The wait remembers that request even after it is finished.
  */
 export class Asks {
   private count = 0
@@ -1032,7 +1076,7 @@ export class Asks {
   private readonly requests = new Map<string, Request>()
   private alone: Ask | null = null
   /** The wait that stands: its number and Claude Code's word, or null. */
-  wait: { id: number; word: string | null } | null = null
+  wait: { id: number; word: string | null; known: boolean } | null = null
 
   constructor(private readonly load: string) {}
 
@@ -1041,24 +1085,34 @@ export class Asks {
     return `${this.load}-${this.count}`
   }
 
-  /** A permission request came, tied to the call in flight `call` (or none); its id. */
-  came(e: Json, call: string | null, at: number): string {
-    const tool = typeof e.tool_name === 'string' ? e.tool_name : ''
-    const input = askInput(e)
+  /** Note a request being judged. Return its id and whether it displaced a fallback. */
+  came(e: Json, at: number): { id: string; displaced: boolean } {
     const id = this.nextId()
+    const displaced = this.alone !== null
+    if (this.wait !== null) this.wait.known = true
+    this.alone = null
     this.requests.set(id, {
-      ask: id, kind: tool === 'AskUserQuestion' ? 'question' : 'permission', title: askTitle(tool, input),
-      detail: { kind: tool === '' ? null : tool, rawInput: askInputKept(input) },
       agent_id: typeof e.agent_id === 'string' && e.agent_id !== '' ? e.agent_id : null, opened_at: at,
-      tool, call, wait: this.wait?.id ?? null, during: this.wait !== null, passed: false,
+      call: null, wait: this.wait?.id ?? null, during: this.wait !== null, record: null,
     })
-    return id
+    return { id, displaced }
+  }
+
+  has(id: string): boolean {
+    return this.requests.has(id)
   }
 
   /** The request was passed on undecided. A finished one stays finished. */
-  passed(id: string): void {
+  passed(id: string, tool: string, input: Json, call: string | null): void {
     const r = this.requests.get(id)
-    if (r !== undefined) r.passed = true
+    if (r === undefined) return
+    r.call = call
+    r.record = {
+      ask: id, kind: tool === 'AskUserQuestion' ? 'question' : 'permission',
+      title: askTitle(tool, input),
+      detail: { kind: tool === '' ? null : tool, rawInput: askInputKept(input) },
+      agent_id: r.agent_id, opened_at: r.opened_at,
+    }
   }
 
   finish(id: string): void {
@@ -1075,19 +1129,21 @@ export class Asks {
   /** A state was heard; true when it started a wait. */
   heard(status: unknown, word: unknown): boolean {
     const waits = status === 'waiting' && word !== 'dialog open'
-    const next = waits ? { id: (this.waits += 1), word: typeof word === 'string' ? word : null } : null
+    const next = waits ? { id: (this.waits += 1), word: typeof word === 'string' ? word : null, known: false } : null
     const old = this.wait
     for (const [id, r] of this.requests) {
       if (old !== null && r.wait === old.id) {
         if (r.during && next !== null) {
           r.wait = next.id
           r.during = false
+          next.known = true
         } else {
           this.requests.delete(id)
         }
       } else if (r.wait === null && next !== null) {
         r.wait = next.id
         r.during = false
+        next.known = true
       }
     }
     this.alone = null
@@ -1107,9 +1163,7 @@ export class Asks {
 
   /** Whether wait `waitId` still stands with no request of its own and no ask of its own. */
   lonely(waitId: number): boolean {
-    if (this.wait === null || this.wait.id !== waitId || this.alone !== null) return false
-    for (const r of this.requests.values()) if (r.wait === waitId) return false
-    return true
+    return this.wait?.id === waitId && !this.wait.known && this.alone === null
   }
 
   /** The standing wait, lonely, opens its ask in Claude Code's word; false when it has none. */
@@ -1125,8 +1179,8 @@ export class Asks {
     const out: Ask[] = []
     const standing = this.wait?.id
     for (const r of this.requests.values()) {
-      if (r.passed && standing !== undefined && r.wait === standing) {
-        out.push({ ask: r.ask, kind: r.kind, title: r.title, detail: r.detail, agent_id: r.agent_id, opened_at: r.opened_at })
+      if (r.record !== null && standing !== undefined && r.wait === standing) {
+        out.push(r.record)
       }
     }
     if (this.alone !== null) out.push(this.alone)
@@ -1156,15 +1210,6 @@ function sendAsks($: Dollar): void {
   }
 }
 
-/** Whether any ask is open now. Nothing here throws. */
-function asksStand(): boolean {
-  try {
-    return asks.open().length > 0
-  } catch {
-    return true
-  }
-}
-
 /** Queues the whole set again, after a report was dropped. Nothing here throws. */
 function resendAsks(): void {
   asksOwed = false
@@ -1181,24 +1226,39 @@ function resendAsks(): void {
 
 /** The call in flight a permission request is for: of the same tool and agent, not tied
  *  to another request, by equal input first. */
-function callOf(e: Json): string | null {
+function callOf(e: Json, input: Json): string | null {
   const tool = e.tool_name
   const agent = typeof e.agent_id === 'string' && e.agent_id !== '' ? e.agent_id : undefined
   const tied = asks.tied()
-  const input = JSON.stringify(askInput(e))
-  let first: string | null = null
+  const candidates: [string, Json][] = []
   for (const [id, call] of callsNow) {
     if (tied.has(id) || call.tool !== tool || call.agentId !== agent) continue
-    if (JSON.stringify(inputOf(call)) === input) return id
-    first ??= id
+    candidates.push([id, call])
   }
-  return first
+  if (candidates.length > 1) {
+    for (const [id, call] of candidates) if (sameInput(input, inputOf(call))) return id
+  }
+  return candidates[0]?.[0] ?? null
+}
+
+/** Compare the JSON inputs without serializing either one. */
+function sameInput(left: unknown, right: unknown): boolean {
+  if (left === right) return true
+  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') return false
+  if (Array.isArray(left) !== Array.isArray(right)) return false
+  const a = left as Json
+  const b = right as Json
+  const keys = Object.keys(a).filter(key => a[key] !== undefined)
+  const other = Object.keys(b).filter(key => b[key] !== undefined)
+  return keys.length === other.length && keys.every((key, i) => key === other[i] && sameInput(a[key], b[key]))
 }
 
 /** A permission request came; its id, or null where it could not be kept. */
 function askCame($: Dollar, e: Json): string | null {
   try {
-    return asks.came(e, callOf(e), Date.now() / 1000)
+    const { id, displaced } = asks.came(e, Date.now() / 1000)
+    if (displaced) void Promise.resolve().then(() => sendAsks($))
+    return id
   } catch (err) {
     log($, `the ${String(e.tool_name)} ask was not kept: ${String(err)}`)
     return null
@@ -1210,20 +1270,23 @@ function askDecided($: Dollar, id: string | null): void {
   if (id === null) return
   try {
     asks.finish(id)
-    sendAsks($)
   } catch (err) {
     log($, `the asks were not changed: ${String(err)}`)
   }
 }
 
 /** The hooks behind answered the request: with a `decision` nobody was asked. */
-function askAnswered($: Dollar, id: string | null, r: unknown): void {
+function askAnswered($: Dollar, id: string | null, e: Json, r: unknown): void {
   if (id === null) return
   try {
     const decision = r !== null && typeof r === 'object' ? (r as Json).decision : undefined
     if (decision !== undefined && decision !== null) asks.finish(id)
-    else asks.passed(id)
-    sendAsks($)
+    else if (asks.has(id)) {
+      const tool = typeof e.tool_name === 'string' ? e.tool_name : ''
+      const input = askInput(e)
+      asks.passed(id, tool, input, callOf(e, input))
+      sendAsks($)
+    }
   } catch (err) {
     log($, `the asks were not changed: ${String(err)}`)
   }
@@ -3387,7 +3450,7 @@ export const register: Register = on => {
       }
       const r = behind(hook, performance.now(), await next(e))
       passed = true
-      askAnswered($, ask, r)
+      askAnswered($, ask, ev, r)
       return r
     } finally {
       if (!passed) askDecided($, ask)

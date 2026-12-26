@@ -7,7 +7,7 @@ import type { TestOptions } from 'claude-code/testing'
 import { world as kit } from './world'
 import type { World } from './world'
 import type { On } from 'claude-code'
-import { ASK_TEXT_MAX_CHARS, Asks, WAIT_ALONE_MS, askInputKept, askTitle } from '../hooks/register'
+import { ASK_TEXT_MAX_CHARS, Asks, WAIT_ALONE_MS, askInputKept, askTitle, register } from '../hooks/register'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type E = any
@@ -180,6 +180,8 @@ describe('decided with nobody asked', () => {
     await waiting($)
     answer({ ok: true, deny: 'not here', lines: [], broken: [] })
     expect((await pending).decision).toEqual({ behavior: 'deny', message: 'not here' })
+    await w.clock.advance(WAIT_ALONE_MS)
+    expect(sets(w)).toEqual([])
     await state($, 'busy')
     expect(ever(w, 'rm -rf build')).toBe(false)
   })
@@ -194,7 +196,8 @@ describe('decided with nobody asked', () => {
     await waiting($)
     answer({ decision: { behavior: 'allow' } })
     await pending
-    expect(ever(w, 'git push')).toBe(false)
+    await w.clock.advance(WAIT_ALONE_MS)
+    expect(sets(w)).toEqual([])
     await state($, 'busy')
     expect(ever(w, 'git push')).toBe(false)
   })
@@ -205,6 +208,39 @@ describe('decided with nobody asked', () => {
     expect((await permission($, 'git push')).decision).toEqual({ behavior: 'deny', message: 'nobody is there to ask' })
     await waiting($)
     expect(ever(w, 'git push')).toBe(false)
+  })
+
+  test('an early denial never reads the ask input with same-tool calls in flight', async () => {
+    // Invoke the registered hooks directly so the engine's envelope copy cannot take
+    // the getter off the request before it reaches the runner.
+    const hooks = new Map<string, (engine: E, event: Json, next: E) => Promise<E>>()
+    register(((event: string, ...args: unknown[]) => {
+      const hook = args.at(-1)
+      if (typeof hook === 'function') hooks.set(event, hook as E)
+      return { catch() {} }
+    }) as unknown as On)
+    const engine = { clock: { after() {} }, ui: { log() {} } }
+    let release: () => void = () => {}
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const toolNext = Object.assign(async () => { await gate; return {} }, { origin: {} })
+    const calls = ['a', 'b', 'c'].map(name =>
+      hooks.get('tool.call')!(engine, { tool: 'Bash', tool_use_id: name, command: name }, toolNext))
+    const command = 'large line\n'.repeat(100_000)
+    let reads = 0
+    const event = {
+      permission_mode: 'bypassPermissions', tool_name: 'Bash',
+      get tool_input() { reads += 1; return { command } },
+    }
+    try {
+      const result = await hooks.get('classic.PermissionRequest')!(engine, event, () => {
+        throw new Error('the denied ask reached the next hook')
+      })
+      expect(result.decision.behavior).toBe('deny')
+      expect(reads).toBe(0)
+    } finally {
+      release()
+      await Promise.all(calls)
+    }
   })
 })
 
@@ -256,6 +292,25 @@ describe('what can and can not be known', () => {
     answer({})
     await pending
     expect(last(w)).toEqual(['git push'])
+  })
+
+  stated('a late request takes over a wait that started with a fallback', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    await waiting($)
+    await w.clock.advance(WAIT_ALONE_MS)
+    expect(sets(w)).toEqual([['permission prompt']])
+    let answer: (v: Json) => void = () => {}
+    w.permissionBeneath = () => new Promise(r => { answer = r })
+    const pending = permission($, 'git push')
+    await w.clock.settle()
+    const whileJudged = last(w)
+    answer({})
+    await pending
+    await w.clock.advance(WAIT_ALONE_MS)
+    expect(last(w)).toEqual(['git push'])
+    expect(whileJudged).toEqual([])
+    expect(sets(w)).toEqual([['permission prompt'], [], ['git push']])
   })
 
   stated('dialog open is no wait: the request it finished stays finished at the next waiting', async ($: E, on) => {
@@ -371,10 +426,19 @@ describe('the record', () => {
     expect(String(cut)).toHaveLength(ASK_TEXT_MAX_CHARS)
   })
 
+  test('a large input is cut at the JSON boundary without reading later fields', () => {
+    const content = '"\n🦊'.repeat(100_000)
+    let reads = 0
+    const input = { nested: [null, { content }], get later() { reads += 1; return 'unused' } }
+    const expected = JSON.stringify({ nested: input.nested, later: 'unused' }).slice(0, ASK_TEXT_MAX_CHARS)
+    expect(askInputKept(input)).toBe(expected)
+    expect(reads).toBe(0)
+  })
+
   test('AskUserQuestion is a question; a subagent\'s ask keeps its agent id', () => {
     const a = new Asks('L')
-    const id = a.came({ tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Q?' }] }, agent_id: 'a9' }, null, 5)
-    a.passed(id)
+    const { id } = a.came({ agent_id: 'a9' }, 5)
+    a.passed(id, 'AskUserQuestion', { questions: [{ question: 'Q?' }] }, null)
     a.heard('waiting', 'input needed')
     expect(a.open()).toEqual([{ ask: 'L-1', kind: 'question', title: 'Q?', detail: { kind: 'AskUserQuestion', rawInput: { questions: [{ question: 'Q?' }] } }, agent_id: 'a9', opened_at: 5 }])
   })

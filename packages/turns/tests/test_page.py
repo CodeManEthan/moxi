@@ -25,6 +25,7 @@ import threading
 import time
 import urllib.parse
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1653,6 +1654,35 @@ def test_a_stale_reading_is_read_again_up_to_three_times(stale, calls, kept_stal
     assert pagereader.STALE_REREADS == 3
     assert held.session.calls == calls and facts.n == calls
     assert facts.stale is kept_stale
+
+
+@pytest.mark.parametrize("closed", [False, True], ids=["open-wins", "close-wins"])
+def test_a_watch_change_during_an_asks_read_wins_on_both_desk_routes(monkeypatch, *, closed):
+    reader = pagereader.Reader()
+    held = pagereader._Held(
+        reader, "claude-ask",
+        SimpleNamespace(info=info(), _capabilities=("interactions",)),
+    )
+    reader._held[held.key] = held
+    reader._listed.set()
+    held.first.set()
+    monkeypatch.setattr(pagehandlers, "_reader", lambda: reader)
+    record = {"interaction": "claude:one", "session_id": "s-odd", "kind": "permission",
+              "title": "git fetch", "options": [], "closed_at": None}
+    other = dict(record, interaction="claude:other")
+    if closed:
+        reader._on_interaction(held, record, closed=False)
+
+    def read():
+        snapshot = [*held.interactions, other]
+        reader._on_interaction(held, record, closed=closed)
+        return snapshot
+
+    held._read("interactions", read, lambda rows: [dict(row) for row in rows])
+    asks = pagehandlers.asks(None)["asks"]
+    [session] = pagehandlers.sessions(None)["sessions"]
+    expected = ["claude:other"] if closed else ["claude:one", "claude:other"]
+    assert ([row["interaction"] for row in asks], sorted(session["asks"])) == (expected, expected)
 
 
 # --- without the UI -------------------------------------------------------------------------

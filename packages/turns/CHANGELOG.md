@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The Claude Code runner, 0.3.22, keeps only the real request when a permission wait
+  gains one and formats its input after the guards and other hooks have decided.
+  The desk keeps watch changes that arrived during an asks read, and a dropped
+  runner report owes a fresh snapshot even when no asks are open.
+
 - A Claude Code session's open permission prompts and questions are now known while they
   wait on the person. The runner, 0.3.21, keeps them from Claude Code's permission
   requests and its state, which it hears on Claude Code versions that have the
