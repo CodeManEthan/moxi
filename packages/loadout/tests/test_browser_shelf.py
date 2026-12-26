@@ -564,6 +564,18 @@ def with_long_names(world) -> None:
         '"release-checklist"]', f'"release-checklist", "{LONG}"]', 1), encoding="utf-8")
 
 
+def with_a_limited_agent(world) -> None:
+    """An agent that may only read, placed for the user: what Codex can't take away from it
+    and what a project can add to it in OpenCode are the longest reasons the page shows."""
+    (world.dir / "agents" / "site-reader.md").write_text(
+        "---\nname: site-reader\ndescription: Reads the site.\ntools: Read, Grep, Glob\n---\n"
+        "You read.\n", encoding="utf-8")
+    kit.moxi(world.shell, "loadout", "add", "agent", "site-reader", "--user", check=False)
+    states = {row["harness"]: row["state"] for row in kit.status(world.shell)["rows"]
+              if (row["scope"], row["kind"], row["name"]) == ("user", "agent", "site-reader")}
+    assert (states["codex"], states["opencode"]) == ("partly", "partly"), states
+
+
 def focused_row(panel) -> str | None:
     """The name of the shelf row that has the focus, if a row has it."""
     return panel.evaluate("""(page) => {
@@ -680,10 +692,11 @@ def test_no_text_is_cut_with_long_names_and_with_the_pane_open(world, ui_clip_ch
 
 # The Loadout page's render test: every section, with needs, the folder's lines, long names
 # and descriptions; then with an item open in the pane (a hook: no `Read it as` tabs, which
-# scroll sideways in a phone's pane).
+# scroll sideways in a phone's pane), and with an agent open that two harnesses hold partly.
 @pytest.mark.render
 @pytest.mark.timeout(600, method="thread")
 def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
+    with_a_limited_agent(world)
     with_long_names(world)
     stray = world.home / ".claude" / "skills" / "loose-end"
     stray.mkdir(parents=True)
@@ -693,3 +706,4 @@ def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
     expect(panel.locator('[data-shelf-section="strays"]')).to_contain_text("loose-end")
     ui_render(world.page, module="loadout")
     ui_render(world.page, module="loadout", route="item/user/hook/guard-rm")
+    ui_render(world.page, module="loadout", route="item/user/agent/site-reader")

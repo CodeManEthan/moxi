@@ -593,7 +593,7 @@ def hook_rows(outcome) -> dict:
 
 def trust(*places: tuple[str, int]) -> None:
     """Trust Codex's hooks at `places`, each an event and a group's number, as they stand."""
-    from moxi_turns import codex_user
+    codex_user = pytest.importorskip("moxi_turns.codex_user")
 
     path = codex_user.codex_dir() / "hooks.json"
     held = json.loads(path.read_text(encoding="utf-8"))["hooks"]
