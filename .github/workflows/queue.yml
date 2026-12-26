@@ -142,19 +142,20 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           echo MOXI_TEST_BUBBLEWRAP=1 >> "$GITHUB_ENV"
-      # rounds' tests take 9 to 15 minutes by how fast the runner is, so the check's
-      # default bound (900 s) would end a green run. The job's hour holds 1800 s of them
-      # after the whole check's first steps; every other package keeps the default.
+      # rounds' tests take 15 to 29 minutes by how fast the runner is, so the check's
+      # default bound (900 s) would end a green run. The job's hour holds 2700 s of them
+      # after the setup, which takes under a minute, and the whole check's first steps;
+      # every other package keeps the default.
       - name: check the package whole
         env:
-          MOXI_TEST_SUITE_BOUND_S: ${{ matrix.package == 'rounds' && '1800' || '' }}
+          MOXI_TEST_SUITE_BOUND_S: ${{ matrix.package == 'rounds' && '2700' || '' }}
         if: needs.pick.outputs.whole == 'true'
         run: uv run --locked moxi-dev check --full --package ${{ matrix.package }}
       - name: check the package against main's head
         if: needs.pick.outputs.whole != 'true'
         env:
           BASE: ${{ needs.pick.outputs.base }}
-          MOXI_TEST_SUITE_BOUND_S: ${{ matrix.package == 'rounds' && '1800' || '' }}
+          MOXI_TEST_SUITE_BOUND_S: ${{ matrix.package == 'rounds' && '2700' || '' }}
         run: uv run --locked moxi-dev check --with-dependents --base "$BASE" --package ${{ matrix.package }}
       # comms' end-to-end run with fake harnesses, as ci.yml's linux job runs it: a real
       # daemon, two shims, send, inject, reply and the doctor, on Linux.

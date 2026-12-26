@@ -1768,13 +1768,15 @@ def test_the_jobs_that_check_rounds_on_linux_give_its_tests_longer_than_the_defa
     for step in linux:
         assert f'          {check.SUITE_BOUND_ENV}: "1800"\n' in step
 
-    for name in ("check.yml", "queue.yml"):
+    # The merge queue's job gets more: rounds' tests took 29 of 30 minutes there, and a
+    # run cut at the bound turns a whole batch red.
+    for name, bound in (("check.yml", "1800"), ("queue.yml", "2700")):
         scoped = [step for step in steps(jobs(name)["scoped"])
                   if "moxi-dev check" in step and "--package" in step]
         assert scoped, name
         for step in scoped:
             assert (f"          {check.SUITE_BOUND_ENV}: "
-                    "${{ matrix.package == 'rounds' && '1800' || '' }}\n") in step, name
+                    f"${{{{ matrix.package == 'rounds' && '{bound}' || '' }}}}\n") in step, name
 
 
 def test_every_group_and_rounds_job_uploads_a_cut_run_s_evidence():
