@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi.modules.extensions` takes `module`, the name of one module: it then reads the
+  group's entries from that module's own distribution and opens no other, as
+  `moxi.modules.load` does. A command that wants one module's entry starts quicker with it.
+  Without it, the group's entries come from every distribution, as before.
 - `moxi.units.differs`, new: each part of a module's unit that is not as Moxi wrote it,
   its files, drop-ins of the person's on Linux, and a pending reload, and whether a
   restart still loads it again. `moxi.units.put_back` takes `whole=True` to copy and

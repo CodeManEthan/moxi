@@ -21,6 +21,13 @@ from playwright.sync_api import expect
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread")]
 
+
+@pytest.fixture(scope="module")
+def ui_shell_options(fixture_site):
+    """The shell without launcher, whose tool boxes would turn Home's desk on: these tests
+    look at the column of Home's rows; `desk_shell` has the desk."""
+    return {"site": [fixture_site], "leave_out": ["launcher"]}
+
 _COLUMN = 680
 _DESK = 1120
 _GUTTER = 64
@@ -600,6 +607,23 @@ def test_the_desk_layout_is_as_wide_as_its_room_between_the_sides(desk_shell, ui
     # The options panel reaches 60 px past the right side, and the shell keeps those free.
     _options(page, 400)
     _expect_column(page, 60, named=_DESK)
+
+
+def test_the_desk_column_narrows_beside_options_while_600_px_of_the_page_area_stay(desk_shell, ui_contexts):
+    page = ui_contexts(desk_shell, viewport={"width": 1280, "height": 900}).pages[0]
+    _open(page, 1280)
+    expect(page.get_by_role("button", name="Act on tools")).to_be_visible()
+    _seed(page, 0)
+    expect(page.locator("#moxi-side-left")).to_have_attribute("data-pose", "docked")
+    expect(page.locator("#moxi-side-right")).to_have_attribute("data-pose", "strip")
+    # The options panel reaches 356 px past the right side's strip, which leaves 600.
+    _options(page, 400)
+    _expect_area(page, _LEFT + _STRIP)
+    _expect_column(page, 400 - _STRIP, named=_DESK)
+    # One pixel less, and the panel lies over the page.
+    page.set_viewport_size({"width": 1279, "height": 900})
+    _expect_area(page, _LEFT + _STRIP)
+    _expect_column(page, named=_DESK)
 
 
 def test_the_frame_draws_no_rule_of_its_own_and_starts_on_the_line_above_it(desk_shell, ui_contexts):

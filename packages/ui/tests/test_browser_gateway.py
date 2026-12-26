@@ -21,6 +21,7 @@ from datetime import datetime
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+import fixture_kit
 import pytest
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -560,6 +561,50 @@ def test_on_the_phone_home_is_the_rows_with_no_spot_and_no_act_under_the_reads_o
     expect(page.locator("#moxi-panel > moxi-fixture-page")).to_be_attached()
     expect(reads).to_be_visible()
     assert reads.bounding_box() == line
+
+
+#: What an install adds to the fixture's announcement to have two of the desk's sections.
+SECTIONS = '''
+COMPONENTS["log"] = {"script": "log.js", "title": "Fixture log", "doc": "What ended",
+                     "contract": 1, "place": "block", "home": True, "home_as": "log", "order": 999}
+COMPONENTS["tools"] = {"script": "tools.js", "title": "Fixture tools", "doc": "A box per tool",
+                       "contract": 1, "place": "block", "home": True, "home_as": "tools"}
+'''
+
+
+def test_on_the_phone_a_log_component_is_a_row_by_its_order_and_no_section_is_drawn(
+        phones, tmp_path_factory):
+    site = fixture_kit.install(tmp_path_factory.mktemp("sections-site"))
+    target = site / "moxi_fixture"
+    with (target / "module.py").open("a", encoding="utf-8") as fh:
+        fh.write(SECTIONS)
+    for name in ("log", "tools"):
+        (target / "web" / f"{name}.js").write_text(
+            f'import {{ defineRow }} from "./rows.js";\n\ndefineRow("{name}");\n', encoding="utf-8")
+    shell = gateway_shell(tmp_path_factory.mktemp("sections-gw"), [site])
+    bridge = PhoneBridge(shell.home, shell.gateway_port).start()
+    try:
+        page = pair_page(phones(bridge), shell)
+        home = page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")
+        log = home.locator(".entry[data-row='fixture.log']")
+        # Placed with the rows, and hidden with no line until it reports.
+        expect(log.locator("moxi-fixture-log")).to_be_attached()
+        expect(log).to_be_hidden()
+        expect(log.locator(".row")).to_have_count(0)
+        expect(home.locator("moxi-fixture-tools")).to_have_count(0)
+        expect(home.locator("[data-section]")).to_have_count(0)
+        # One that reports is a row like any other, in its place by `order`.
+        page.evaluate("""() => { for (const row of ["log", "row-one"]) {
+          window.dispatchEvent(new CustomEvent("moxi-fixture-row", {detail: {
+            row, report: {parts: [{text: `${row} here`}]}}}));
+        } }""")
+        expect(log.locator(".fact")).to_have_text("log here")
+        above = home.locator(".entry[data-row='fixture.row-one']")
+        expect(above.locator(".fact")).to_have_text("row-one here")
+        assert above.bounding_box()["y"] < log.bounding_box()["y"]
+    finally:
+        bridge.stop()
+        shell.stop()
 
 
 def test_on_the_phone_the_kit_takes_no_key_pops_nothing_out_and_its_sheet_points_to_the_desk(gw, phones):

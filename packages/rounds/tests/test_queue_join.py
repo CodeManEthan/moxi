@@ -392,12 +392,12 @@ def test_leave_of_a_build_not_in_the_queue_is_refused(ready):
     assert "not in proj-a's queue" in caught.value.unmet[0].reason
 
 
-def test_urgent_and_leave_are_refused_where_the_repo_lands_by_finish(ready, configure):
+def test_leave_is_refused_where_the_repo_lands_by_finish(ready, configure):
     ready()
     configure(land="finish")
     with pytest.raises(BadArgument):
-        joining.refuse_flags(urgent=True, leave_=False,
-                             repo=joining.queue_repo(ROUND, "B1"), name=ROUND, stage="B1")
+        joining.refuse_flags(leave_=True, repo=joining.queue_repo(ROUND, "B1"),
+                             name=ROUND, stage="B1")
 
 
 # -- a level on record ends an urgent mark ----------------------------------------------
@@ -482,7 +482,7 @@ def test_an_ejected_build_stays_urgent_only_while_it_has_no_level(ready, round_l
 def test_a_build_finished_urgent_and_given_a_level_joins_plain_again(
         ready, round_log, capsys, leveled):
     ready()
-    assert main(["finish", ROUND, "B1", "--urgent"]) == 0
+    joining.join(ROUND, "B1", by="fixer", urgent=True)
     capsys.readouterr()
     assert main(["show", ROUND]) == 0
     assert "(marked urgent by " in capsys.readouterr().out

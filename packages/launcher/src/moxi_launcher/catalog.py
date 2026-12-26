@@ -703,8 +703,6 @@ PASSTHROUGH_REASONS = {
     },
 }
 
-PASSTHROUGH_CLASSES = frozenset({"none", "one", "optional", "prompt", "several"})
-
 
 @dataclass(frozen=True)
 class PassthroughIssue:
@@ -2939,14 +2937,6 @@ def _met(need: When, values: Mapping[str, object], avail: Callable[[str], bool],
 
 
 # -- conditions -----------------------------------------------------------------------
-
-def native_windows() -> bool:
-    """Whether this is native Windows, by the test slots' own `supported()` makes: WSL2
-    reads as Linux here."""
-    import sys
-
-    return sys.platform in ("win32", "cygwin")
-
 
 def slots_here() -> bool:
     """Whether slots run here: slots is installed and its `supported()` says so."""

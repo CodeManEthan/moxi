@@ -876,7 +876,7 @@ def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
              "version": None if version is None else version.n,
              "step": None if step is None else dict(step), "counts": dict(counts),
              "stalls": [dict(one) for one in stalls],
-             "on_hold": [{**one, "said": held_marks.said(one)} for one in on_hold],
+             "on_hold": _on_hold(on_hold),
              "lead": part_.lead, "group": group(part_, found, items),
              "phrase": phrase(part_, found, items), "mine": items.count,
              "last_at": last_at(part_), "lines": made_lines, "folds": folds,
@@ -885,6 +885,46 @@ def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
              "versions": [{"n": one.n, "at": one.at} for one in state.versions]}
     value["rev"] = rev(value)
     return value
+
+
+def line_builds(part_: Part, value: Mapping) -> tuple[str | None, ...]:
+    """The id of each line's stage's current build, for the lines of `value`
+    (`round_value`) in their order; None for a stage with no build."""
+    found = []
+    for line in value["lines"]:
+        one = None if line["stage"] is None else builds.current(part_.state, line["stage"])
+        found.append(None if one is None else workers.build_id(part_.state, one))
+    return tuple(found)
+
+
+def handed(value: Mapping, was: Sequence[Mapping], line_builds_: Sequence[str | None],
+           columns_: Sequence[Mapping], *, counts: Mapping, stalls: Sequence[Mapping],
+           on_hold: Sequence[Mapping], known: workers.Workers) -> Mapping:
+    """`value`, a round as `round_value` made it under the columns `was`, as it makes it
+    under `columns_` with these `counts`, `stalls` and `on_hold` and the workers `known`,
+    without the round's log: `was` holds a column for each step of the round's own, so
+    a column it lacks has no cell of this round; `line_builds_` is what `line_builds`
+    gives of it. `value` itself when nothing differs."""
+    at = {(one["part"], one["id"]): place for place, one in enumerate(was)}
+    places = [at.get((one["part"], one["id"])) for one in columns_]
+    made = {**value, "counts": dict(counts), "stalls": [dict(one) for one in stalls],
+            "on_hold": _on_hold(on_hold),
+            "lines": [{**line,
+                       "cells": [None if place is None else line["cells"][place]
+                                 for place in places],
+                       "workers": known.of(value["name"], build),
+                       "started_in": known.started_in(value["name"], build)}
+                      for line, build in zip(value["lines"], line_builds_, strict=True)]}
+    if made == value:
+        return value
+    del made["rev"]
+    made["rev"] = rev(made)
+    return made
+
+
+def _on_hold(on_hold: Sequence[Mapping]) -> list[dict]:
+    """The parked stages, each with what parks it in the words the list says it in."""
+    return [{**one, "said": held_marks.said(one)} for one in on_hold]
 
 
 def ordered(values: Iterable[Mapping]) -> list[Mapping]:
@@ -1050,29 +1090,47 @@ def strip(parts: Iterable[Part], *, size: int = STRIP_SIZE) -> list[dict]:
     when, the step it is on, the builder and branch, its workers, and its stage's cells
     as they read now."""
     parts = list(parts)
-    known = known_workers(parts)
-    found = []
-    for one in parts:
-        for act in acts(one):
-            found.append((one, act))
-    found.sort(key=lambda pair: (pair[1]["event"].get("at") or "",
-                                 pair[1]["event"].get("n", 0)), reverse=True)
+    return strip_of([entry for one in parts for entry in strip_entries(one)],
+                    known_workers(parts), size=size)
+
+
+def strip_entries(part_: Part) -> list[tuple[tuple[str, int], dict, str | None]]:
+    """Each build of the round `part_` with its act as the strip shows it, but for its
+    workers: `(when, the entry, the build's id)`, `when` being what the strip sorts
+    by."""
     made = []
-    for one, act in found[:size]:
+    for act in acts(part_):
         build, event = act["build"], act["event"]
-        stage_steps = [step for step in one.every if step.stage == build.stage]
-        build_id = workers.build_id(one.state, build)
-        made.append({"round": one.name, "project": one.found.project,
-                     "stage": build.stage, "build": build.n,
-                     "closed": one.state.status != states.OPEN,
-                     "act_at": event.get("at"), "act": act_words(event),
-                     "on": build_on(one, build),
-                     "builder": step_workers.build_worker(one.state, build).builder,
-                     "branch": build.branch,
-                     "workers": known.of(one.name, build_id),
-                     "steps": [step.step for step in stage_steps],
-                     "cells": [cell(one, step, Items()) for step in stage_steps]})
+        stage_steps = [step for step in part_.every if step.stage == build.stage]
+        made.append(((event.get("at") or "", event.get("n", 0)), {
+            "round": part_.name, "project": part_.found.project,
+            "stage": build.stage, "build": build.n,
+            "closed": part_.state.status != states.OPEN,
+            "act_at": event.get("at"), "act": act_words(event),
+            "on": build_on(part_, build),
+            "builder": step_workers.build_worker(part_.state, build).builder,
+            "branch": build.branch,
+            "steps": [step.step for step in stage_steps],
+            "cells": [cell(part_, step, Items()) for step in stage_steps]},
+            workers.build_id(part_.state, build)))
     return made
+
+
+def strip_of(entries: Iterable[tuple[tuple[str, int], dict, str | None]],
+             known: workers.Workers, *, size: int = STRIP_SIZE) -> list[dict]:
+    """The strip of the entries `strip_entries` gives, each with its workers as `known`
+    holds them, newest first, `size` of them."""
+    found = sorted(entries, key=lambda one: one[0], reverse=True)
+    made = []
+    for _when, entry, build_id in found[:size]:
+        made.append({**entry, "workers": known.of(entry["round"], build_id)})
+        # The keys in the order the strip has always given them.
+        made[-1] = {key: made[-1][key] for key in _STRIP_KEYS}
+    return made
+
+
+_STRIP_KEYS = ("round", "project", "stage", "build", "closed", "act_at", "act", "on",
+               "builder", "branch", "workers", "steps", "cells")
 
 
 def build_on(part_: Part, build: builds.Build) -> dict:
@@ -1601,7 +1659,8 @@ __all__ = ["ROUND_PART", "STAGE_PART", "END_PART", "CLOSE", "STATES", "YOURS", "
            "WRAPPING", "MOVING", "Part", "part", "step_of", "Items", "items_of",
            "fixes_owed", "columns", "cell", "close_cell", "cells", "lead_stage", "lines",
            "group", "phrase", "round_value", "known_workers", "staffed", "ordered", "acts", "ACT_WORDS", "act_words",
-           "strip", "build_on", "tenth_act", "EVENT_STEPS", "event_step", "events_of", "record",
+           "strip", "strip_entries", "strip_of", "build_on", "tenth_act", "EVENT_STEPS",
+           "event_step", "events_of", "record",
            "item_record", "answer_line", "question_entry", "ruling_of", "ruling_data",
            "ruling_record", "card", "passage", "by_of", "design_moved", "design_holds", "last_at", "rev",
            "WHATS"]

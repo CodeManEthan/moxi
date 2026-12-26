@@ -369,14 +369,14 @@ def test_an_unreadable_project_log_stops_only_that_projects_starts(
     if broken == "malformed":
         project_log.write_text("not an event\n", encoding="utf-8")
     else:
-        real_read = Path.read_bytes
+        real_open = Path.open
 
-        def unreadable(path):
+        def unreadable(path, *args, **kwargs):
             if path == project_log:
                 raise PermissionError(13, "Permission denied", str(path))
-            return real_read(path)
+            return real_open(path, *args, **kwargs)
 
-        monkeypatch.setattr(Path, "read_bytes", unreadable)
+        monkeypatch.setattr(Path, "open", unreadable)
 
     done = starting.start_ready(by="timer", comms=comms)
 

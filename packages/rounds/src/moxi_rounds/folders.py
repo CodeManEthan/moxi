@@ -74,7 +74,20 @@ def home(project: str, settings=None) -> Home:
     """The project `project` (its key, in any case) with its rounds folder. `settings`
     are rounds' settings as `settings.load()` gives them, read now when left out. Raises
     `UnknownProject`, `NoFolder` when the folder can't be worked out, or `SharedFolder`
-    when it is another project's rounds folder too."""
+    when it is another project's rounds folder too. Inside `kept_rows.recording()` the
+    answer, or the failure, is recorded (`kept_rows.HOME`)."""
+    from . import kept_rows
+
+    try:
+        found = _home(project, settings)
+    except RoundsError as exc:
+        kept_rows.record(kept_rows.HOME, project, (type(exc).__name__, str(exc)))
+        raise
+    kept_rows.record(kept_rows.HOME, project, (str(found.rounds_dir), found.lead))
+    return found
+
+
+def _home(project: str, settings) -> Home:
     api = _projects()
     record = _record(api.get, project)
     settings = _settings(settings)
@@ -139,7 +152,20 @@ def lead(project: str) -> str | None:
 def root(project: str) -> tuple[str, Path]:
     """The key of the project `project` (its key, in any case) as the projects list
     stores it, and the folder its record names as its root: for a build's repo, where
-    git is run. Raises `UnknownProject`."""
+    git is run. Raises `UnknownProject`. Inside `kept_rows.recording()` the answer, or the
+    failure, is recorded (`kept_rows.ROOT`)."""
+    from . import kept_rows
+
+    try:
+        found = _root(project)
+    except RoundsError as exc:
+        kept_rows.record(kept_rows.ROOT, project, (type(exc).__name__, str(exc)))
+        raise
+    kept_rows.record(kept_rows.ROOT, project, (found[0], str(found[1])))
+    return found
+
+
+def _root(project: str) -> tuple[str, Path]:
     record = _record(_projects().get, project)
     return record.key, Path(os.path.expanduser(record.root))
 

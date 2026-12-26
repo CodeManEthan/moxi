@@ -2098,15 +2098,6 @@ def drop_run(conn: sqlite3.Connection, run_id: str) -> bool:
                             (run_id,)).rowcount == 1
 
 
-def set_run_job(conn: sqlite3.Connection, run_id: str, job: str) -> bool:
-    """Record an open run's job (`proc:<pid>@<start>`), for a spawner that records it
-    after its spawn; say whether the run was open."""
-    with _writing(conn):
-        return conn.execute("UPDATE runs SET job = ?, updated_at = ? "
-                            "WHERE run_id = ? AND state <> 'ended'",
-                            (job, now(), run_id)).rowcount == 1
-
-
 def _end(conn: sqlite3.Connection, run_id: str, outcome: str, *, word: str | None,
          detail: str | None, at: str | None, values: Mapping[str, Any],
          merge: bool = False) -> tuple[bool, str]:
@@ -2495,22 +2486,6 @@ def close_entry(conn: sqlite3.Connection, entry_id: str, state: str, *,
             "UPDATE park_entries SET state = ?, restore_request_id = ?, closed_at = ?, "
             "detail = coalesce(?, detail) WHERE entry_id = ? AND state = 'open'",
             (state, restore_request_id, at or now(), cut(detail), entry_id)).rowcount == 1
-
-
-def entries_log(conn: sqlite3.Connection, *, limit: int | None = None,
-                before: str | datetime | None = None) -> list[ParkEntry]:
-    """Every park entry, open or closed, newest first, at most `limit`, only those made
-    before `before` when it is given."""
-    sql, params = _SELECT_ENTRY, []
-    if before is not None:
-        moment = before if isinstance(before, datetime) else parse_time(before)
-        sql += " WHERE created_at < ?"
-        params.append(stamp(moment))
-    sql += " ORDER BY created_at DESC, entry_id DESC"
-    if limit is not None:
-        sql += " LIMIT ?"
-        params.append(int(limit))
-    return [ParkEntry(*values) for values in conn.execute(sql, params)]
 
 
 # -- declarations ------------------------------------------------------------------------
@@ -2957,7 +2932,7 @@ __all__ = ["CAP", "add_values", "COLUMNS", "DECLARATION_COLUMNS", "DECLARE_KINDS
            "Declaration", "DeclarationUsed", "add_declaration", "declarations_log", "get_declaration",
            "launched", "new_declaration_id", "ENTRY_COLUMNS", "ENTRY_KINDS", "ENTRY_OUTCOMES",
            "ENTRY_STATES", "EXIT_COLUMNS", "EntryOpen", "HOLDER_PREFIX", "ParkEntry",
-           "add_entry", "close_entry", "entries_log", "entries_of", "get_entry",
+           "add_entry", "close_entry", "entries_of", "get_entry",
            "new_park_id", "open_entries", "open_entry", "park_holder", "set_entry", "FACTS", "HARNESSES", "MINTED",
            "HOWS", "JOB_GONE", "KINDS", "LAUNCHER", "LIMIT_COMPACT_RETIRED", "RETIRED", "LAUNCH_REFUSED", "LEAVES", "PLACES_SCAN",
            "PRUNE_LIMIT", "RECLAIMED",
@@ -2976,4 +2951,4 @@ __all__ = ["CAP", "add_values", "COLUMNS", "DECLARATION_COLUMNS", "DECLARE_KINDS
            "now", "open_hold", "open_holds", "open_run", "parse_endpoint", "parse_time", "path",
            "picked", "places", "prune", "release_hold", "resolve", "children_of",
            "running", "run_events", "run_stale", "runs", "seen_at", "session_ids", "set_facts",
-           "set_run_job", "set_state", "stale_after_s", "stamp", "table", "table_lines"]
+           "set_state", "stale_after_s", "stamp", "table", "table_lines"]

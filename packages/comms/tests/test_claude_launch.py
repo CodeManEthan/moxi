@@ -1334,6 +1334,48 @@ def test_a_session_whose_adapter_is_gone_still_gets_layer_one_and_its_deltas(
     proc.wait(timeout=PROC_WAIT_S)
 
 
+@LAUNCHES
+def test_a_start_without_comms_text_replaces_a_gone_adapter_and_tells_what_is_wrong_later(
+        rig, fake_claude, turns_plugins, monkeypatch):
+    """A start whose text the session goes without starts the new adapter and answers
+    nothing: a bind that went well leaves no note, and a new adapter that serves with no
+    daemon to bind at leaves the line for the next prompt."""
+    import moxi_turns
+    from moxi_comms import claimfile as cf, listener
+    from moxi_comms.adapters import respawn
+
+    monkeypatch.setenv(moxi_turns.START_TEXT_OFF_ENV, '["comms"]')
+    script, out, release = fake_claude
+    sid = "5e55a1d0-0000-4000-8000-0000000000b8"
+    proc, adapter = start_wrapper(sid, script)
+    try:
+        assert wait_until(lambda: out.exists() and "args" in out.read_text(),
+                          timeout=PROC_WAIT_S)
+        env = claude_env(proc.pid)
+        kill_adapter(rig, adapter)
+        assert cf.adapter_gone(cf.read(sid))
+        assert answer(env, "start") == ""
+        assert wait_until(lambda: binding(rig) is not None, timeout=PROC_WAIT_S)
+        assert wait_until(lambda: cf.socket_answers(cf.read(sid)), timeout=PROC_WAIT_S)
+        assert answer(env, "prompt") == ""
+
+        log = session.log_dir() / f"claude-{sid}.log"
+        assert wait_until(lambda: "respawned adapter for claude pid" in log.read_text(),
+                          timeout=PROC_WAIT_S)
+        second = int(log.read_text().rsplit("is up (pid ", 1)[1].split(")")[0])
+        assert second != adapter
+        kill_adapter(rig, second)
+        rig.daemon.stop()
+        # The listener's own wait is short, so the word is waited for here in full.
+        listener.respawn_gone_adapter(env, wait_s=PROC_WAIT_S, leave_note=True)
+        assert (listener.session_dir_of(env) / respawn.NOTE).exists()
+        assert answer(env, "prompt") == listener.respawn_line(NAME, (word.OFFLINE, ""))
+        assert answer(env, "prompt") == "", "once"
+    finally:
+        release.touch()
+    proc.wait(timeout=PROC_WAIT_S)
+
+
 def lock_free(sid) -> bool:
     """Whether no new adapter holds the session's respawn lock: it holds it until its
     end, its clean-up included."""

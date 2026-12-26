@@ -1,5 +1,5 @@
 """The launcher's piece on Home in a browser, through a real shell that starts the
-launcher's real page server: the piece in Home's main spot with Home's rows under it, and
+launcher's real page server: the piece in Home's main spot with Home's desk under it, and
 the line above the box that says where the session starts: the newest place when Home
 opens, the menu of places in tabs by kind (One-offs, Projects, Topics, Agents) with its
 keys, search and counts, a typed folder, Scratch and a new inbox folder as the launch's
@@ -147,26 +147,32 @@ def previewed(page, piece) -> dict:
 
 # --- the spot -------------------------------------------------------------------------------
 
-def test_the_piece_fills_homes_main_spot_and_homes_rows_keep_their_places(page):
+#: The top of Home's first desk section in sight, in px.
+_FIRST_SECTION = """home => Math.min(...[...home.shadowRoot.querySelectorAll('[data-section]')]
+  .map((section) => section.getBoundingClientRect()).filter((box) => box.height > 0).map((box) => box.top))"""
+
+
+def test_the_piece_fills_homes_main_spot_and_homes_sections_keep_their_places(page):
     piece = kit.open_home(page)
     home = page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")
     expect(home.get_by_text(SENTENCE)).to_have_count(0)
     box = piece.locator("textarea")
     expect(box).to_be_focused()
     expect(box).to_have_attribute("placeholder", "What should the agent do?")
-    # The piece is the spot's whole column, and the rows start 40 px under the spot.
+    # The piece is the spot's whole column, the desk's, and the desk's sections start
+    # under the spot.
+    expect(home.locator("moxi-launcher-tools")).to_be_attached()
     spot = home.locator(".spot").bounding_box()
     held = piece.bounding_box()
-    assert spot["width"] == 680 and held["width"] == 680 and held["x"] == spot["x"]
-    assert spot["height"] == 150 == piece.locator(".box").bounding_box()["height"]
-    assert home.locator(".rows").bounding_box()["y"] == spot["y"] + spot["height"] + 40
-    health = home.locator(".entry[data-row='ui.health'] .row")
-    expect(health).to_be_visible()
-    expect(health.locator(".label")).to_have_text("Health")
-    # The line sits above the box, and nothing of the piece covers a row.
+    assert spot["width"] == 1120 and held["width"] == 1120 and held["x"] == spot["x"]
+    framed = piece.locator(".box").bounding_box()
+    assert framed["height"] == 150
+    first = home.evaluate(_FIRST_SECTION)
+    assert first >= spot["y"] + spot["height"], (first, spot)
+    # The line sits above the box, and nothing of the piece covers a section.
     line = where(piece).bounding_box()
-    assert line["y"] + line["height"] <= spot["y"]
-    assert health.bounding_box()["y"] >= held["y"] + held["height"]
+    assert line["y"] + line["height"] <= framed["y"]
+    assert first >= held["y"] + held["height"]
 
 
 # --- the line at load, and its menu ---------------------------------------------------------

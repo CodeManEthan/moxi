@@ -406,7 +406,8 @@ def test_the_first_plain_resume_of_a_crashed_session_goes_back_into_its_slot(con
     launch = Launch()
     result = resume_it(conn, launch=launch)
     assert result.exit_code == 0, result.lines
-    [entry] = store.entries_log(conn)
+    [(entry_id,)] = conn.execute("SELECT entry_id FROM park_entries")
+    entry = store.get_entry(conn, entry_id)
     assert (entry.kind, entry.state) == ("crash", "restored")
     assert [(c["slot"], c["hold"]) for c in rig.calls("start")] == [(3, entry.holder)]
     assert store.open_entries(conn) == []

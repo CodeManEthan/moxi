@@ -1569,6 +1569,23 @@ def test_a_scoped_check_refuses_a_changelog_line_a_release_on_the_base_would_tak
     assert lands(released_since[1]) in capsys.readouterr().out
 
 
+def test_a_wrong_line_the_target_holds_is_not_held_against_a_merge_onto_it(
+        repo, released_since, capsys):
+    """As a merge queue checks a batch it carries onto a target that moved: `--base` the
+    commit the batch was built on, `--target` the one it lands on."""
+    _, base = released_since
+    git(repo, "switch", "-q", "main")
+    commit_file(repo, LOG, (repo / LOG).read_text().replace("- landed\n",
+                                                            "- landed\n- misplaced\n"))
+    git(repo, "switch", "-q", "-c", "carry")
+    commit_file(repo, "packages/sessions/new.txt", "the batch's change\n")
+    run_check(repo, Runs(), base=base)
+    assert "the line '- misplaced' lands under" in capsys.readouterr().out
+    run_check(repo, Runs(), base=base, target="main")
+    out = capsys.readouterr().out
+    assert " lands under " not in out and "--target main" not in out
+
+
 def test_a_check_based_on_the_merge_base_reads_the_release_on_its_target(
         repo, released_since, capsys):
     fork, target = released_since

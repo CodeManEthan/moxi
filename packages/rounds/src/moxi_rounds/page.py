@@ -7,7 +7,10 @@
                       repo (`usual`), what each session and lead works on (`work`),
                       with the server's `now` and the board's `mark`; `behind` true
                       for the last whole board while a newer one is made, and before
-                      the first whole board only `mark` and `reading`, how far it is
+                      the first whole board only `mark` and `reading`, how far it is,
+                      and `so_far`, what is read so far: what waits on the operator,
+                      what of it is counted, the closed rounds, the queue notices and
+                      the rows made so far
     GET /api/record   `?what=&round=&column=&stage=&id=`: one marker's record, one waiting
                       item's or one round's card, from the last gather; `gone` is true,
                       and `record` null, for a round no longer open or an item no longer
@@ -313,11 +316,19 @@ BOARD = {
 #: How far the first reading is: the open rounds read and how many there are.
 READING = lb.Out("table", nullable=True, items={"done": INT, "of": INT})
 
+#: What the first reading has read so far, while no board is whole: what every row
+#: shares, whole (the day, what waits on the operator and what of it is counted, the
+#: closed rounds and the queue notices), and the rows made so far with their columns.
+SO_FAR = lb.Out("table", items={
+    "today": TEXT, "columns": _list(COLUMN), "waiting": WAITING, "counted": COUNTED,
+    "closed": _list(CLOSED), "notices": _list(UNRESOLVED_NOTICE),
+    "rounds": _list(ROUND)})
+
 #: What the board route adds to the board: its mark (`<start>.<n>`, `n` counting the
 #: boards that differ), whether it is the last whole board while a newer one is made,
 #: and how far the first reading is. Before the first whole board the route gives these
-#: and `now` alone.
-MARKED = {"mark": TEXT, "behind": BOOL, "reading": READING}
+#: and `now` alone, with `so_far` once what every row shares is read.
+MARKED = {"mark": TEXT, "behind": BOOL, "reading": READING, "so_far": SO_FAR}
 
 #: The topic: the board's mark, when its files were last read, and how far the first
 #: reading is.
@@ -554,4 +565,4 @@ PAGE = lb.Page(
 
 __all__ = ["ANSWERS_BODY", "BOARD", "CELL", "DRAFTS_MAX", "DRAFT_TEXT_MAX", "DROP_FACTS",
            "MARKED", "MESSAGE", "NAMED", "NAMED_QUERY", "PAGE", "QUERY_MAX", "READING",
-           "RECEIPT", "RECORD", "RECORD_QUERY", "TOPIC"]
+           "RECEIPT", "RECORD", "RECORD_QUERY", "SO_FAR", "TOPIC"]

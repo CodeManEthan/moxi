@@ -16,7 +16,8 @@ SUMMARY = ("Search past sessions: a stemmed keyword index of every harness's tra
            "read where the harness keeps them")
 OPTIONAL = {
     "comms": "Each session's comms identity at start, so the start lists show an agent "
-             "its own recent sessions and name the agent behind each project session.",
+             "its own recent sessions and name the agent behind each project session, "
+             "and moxi memory list knows whose sessions to list.",
     "launcher": "Chat recall: the child preset memory ships runs through the launcher "
                 "from the recall tool. A child preset of your own can use memory's recall "
                 "brief. Without the launcher no recall child runs; search still works. "

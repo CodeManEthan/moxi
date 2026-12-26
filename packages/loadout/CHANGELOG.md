@@ -18,6 +18,9 @@
   item that lists it changes. Of two items that decide one command differently, the
   stricter rule is written and the other item reads `blocked`; before, the item listed
   first won.
+- With usage, what the skill counts cover and what they did not read stand under the page's
+  tables. They stood above them and came a moment after the rows, so on a wide page the
+  rows moved down and a click at that moment was lost or opened the row above.
 
 ## 0.1.7 (2026-12-24)
 

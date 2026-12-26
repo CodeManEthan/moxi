@@ -265,9 +265,9 @@ from moxi import git as core_git
 from moxi import proc
 
 from . import (builds, check_line, check_places, check_temp, check_wait, done_when,
-               findings, flows, folders, gitreads, levels, log, open_builds, paths, places,
-               proof_gate, queue_count, queue_file, quiet, render_step, report_block, skips,
-               write)
+               findings, flows, folders, gitreads, kept_rows, levels, log, open_builds,
+               paths, places, proof_gate, queue_count, queue_file, quiet, render_step,
+               report_block, skips, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -825,7 +825,7 @@ def seen_of(state: states.State, name: str, *, settings,
             git = Git(root) if heads is None else heads.git(root)
             tip = tips.get(build.stage) or git.branch(build.branch)
             here = (places.made_here(commissioned, unrecorded_is_here=True)
-                    and commissioned.get("worktree") and worktree.is_dir())
+                    and commissioned.get("worktree") and kept_rows.is_dir(worktree))
             clean = bool(here) and _is_clean(Git(worktree), build.branch)
             head = tip if tip is not None else now.status.head
             tree = _tree(commissioned, worktree, here=bool(here))
@@ -4066,7 +4066,7 @@ def _look(view, *, name: str, stage: str, step: str | None, settings, again: str
             f"the worktree of {stage} was made on {host}, and the check runs in it there",
             f"run moxi rounds check on {host}"))
         return found
-    if not commissioned.get("worktree") or not worktree.is_dir():
+    if not commissioned.get("worktree") or not kept_rows.is_dir(worktree):
         found.unmet.append(Unmet(f"the worktree {worktree} of {stage} is not there",
                                  show))
         return found
@@ -4075,7 +4075,7 @@ def _look(view, *, name: str, stage: str, step: str | None, settings, again: str
     found.scratch_line = commissioning._restore_scratch(
         commissioned, scratch, name=name, stage=stage, repo=build.repo,
         branch=build.branch, again=again)
-    if not commissioned.get("scratch") or not scratch.is_dir():
+    if not commissioned.get("scratch") or not kept_rows.is_dir(scratch):
         found.unmet.append(Unmet(
             f"the scratch folder {scratch} of {stage}, where a run's output goes, is "
             "not there", show))

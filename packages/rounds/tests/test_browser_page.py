@@ -1199,6 +1199,44 @@ def test_an_address_opened_during_the_first_reading_opens_when_the_board_is_whol
     expect(panel.locator('[data-line="reading"]')).to_have_count(0)
 
 
+def test_the_first_rows_show_under_the_count_and_one_pressed_opens_with_the_board(shell,
+                                                                               ui_page):
+    held = {"on": True}
+
+    def answer(route):
+        """While held, the server's first reading with every row but SMALL's read."""
+        if not held["on"]:
+            route.continue_()
+            return
+        whole = route.fetch().json()
+        so_far = {key: whole[key] for key in ("today", "columns", "waiting", "counted",
+                                              "closed", "notices")}
+        so_far["rounds"] = [one for one in whole["rounds"] if one["name"] != page_kit.SMALL]
+        route.fulfill(json={"mark": "0f0f0f0f.0", "behind": False, "now": time.time(),
+                            "reading": {"done": 2, "of": 3}, "so_far": so_far})
+
+    ui_page.route(BOARD_ROUTE, answer)
+    ui_page.goto("/m/rounds/")
+    panel = ui_page.locator("#moxi-panel > moxi-rounds-page")
+    expect(panel.locator('[data-line="reading"]')).to_have_text("Reading 2 of 3 rounds")
+    read = panel.locator("[data-so-far]")
+    expect(read.locator(".waiting")).to_contain_text("3 questions in 2 rounds")
+    expect(mark(panel, "docket")).to_have_count(1)
+    expect(panel.locator(f'moxi-ui-rail[data-round="{page_kit.SMALL}"]')).to_have_count(0)
+    expect(panel.locator(".foot")).to_have_count(0)
+    # A marker pressed now is kept, and opens once the board is whole.
+    mark(panel, "docket").click()
+    expect(popover(panel)).to_have_count(0)
+    expect(ui_page).not_to_have_url(re.compile(r"/m/rounds/$"))
+    held["on"] = False
+    pop = popover(panel)
+    expect(pop.locator(".question")).to_have_text("Which name does the export keep?",
+                                                  timeout=10_000)
+    expect(panel.locator('[data-line="reading"]')).to_have_count(0)
+    expect(panel.locator("[data-so-far]")).to_have_count(0)
+    expect(mark(panel, "build|B1", round_=page_kit.SMALL)).to_have_count(1)
+
+
 def test_a_change_made_while_the_stream_is_down_shows_when_it_is_back(ui_shells,
                                                                      ui_shell_options,
                                                                      times_page):

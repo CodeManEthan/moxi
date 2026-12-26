@@ -57,10 +57,8 @@ def fresh(monkeypatch):
         return "[]"
 
     monkeypatch.setattr(switches, "_show_module", show)
-    ph._cards.clear()
     gitreads._MEMO.clear()
     yield shows
-    ph._cards.clear()
     gitreads._MEMO.clear()
 
 
@@ -192,13 +190,15 @@ def walked_of_type(self, kind):
     return [event for event in self.history if event.get("type") == kind]
 
 
-def walked_strip_closed(self, token, summaries, open_parts, on_closed):
+def walked_strip_closed(self, token, summaries, open_acts, on_closed):
     made = {}
-    found = list(open_parts)
+    found = [entry for acts in open_acts for entry in acts]
     newest = sorted(summaries, key=lambda pair: (
         token.stat(log.round_log(pair[1].log_dir)) or (0, 0))[1], reverse=True)
     for _home, summary in newest:
-        tenth = board.tenth_act(found)
+        times = sorted((entry["act_at"] or "" for _when, entry, _build in found),
+                       reverse=True)
+        tenth = times[board.STRIP_SIZE - 1] if len(times) >= board.STRIP_SIZE else None
         stat = token.stat(log.round_log(summary.log_dir))
         if stat is None or (tenth is not None and ph._when(stat) < tenth):
             break
@@ -206,13 +206,14 @@ def walked_strip_closed(self, token, summaries, open_parts, on_closed):
         kept = self.closed.get(summary.name)
         if kept is None or kept.key != key:
             try:
-                kept = ph.Kept(key, ph._make(summary.name, token.settings, on_closed,
-                                             read={}))
+                part_ = ph._make(summary.name, token.settings, on_closed, read={})
             except Exception as exc:  # noqa: BLE001 - as the gather's own does
                 ph._log_once(exc, "reading a closed round for the strip failed")
                 continue
+            kept = ph.Closed(key, tuple(board.strip_entries(part_)), ph._claims(part_),
+                             part_.seen)
         made[summary.name] = kept
-        found.append(kept.part)
+        found += kept.acts
     return made
 
 

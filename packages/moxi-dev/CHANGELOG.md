@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi-dev settle-changelogs --target REV --tip REV`: in a merge not committed yet, a
+  build's new CHANGELOG lines go back under `## Unreleased` where the target has released
+  since the build left it, and the released sections stay as the target has them. A merge
+  queue runs it through rounds' `settled_files` setting.
+
 ## 0.1.3 (2026-12-24)
 
 - `moxi-dev check`'s skip and shown-time steps, its durations record, `moxi-dev timed`,

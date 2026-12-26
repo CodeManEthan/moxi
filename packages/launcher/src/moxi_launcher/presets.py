@@ -2265,10 +2265,6 @@ def _differ(held: Mapping[str, object], was: Mapping[str, object],
     return out
 
 
-def _same_table(old: Mapping[str, object], new: Mapping[str, object]) -> bool:
-    return old.keys() == new.keys() and all(_same(old[key], new[key]) for key in old)
-
-
 def _same(old: object, new: object) -> bool:
     return type(old) is type(new) and old == new
 

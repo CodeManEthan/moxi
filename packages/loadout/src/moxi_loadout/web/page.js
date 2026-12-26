@@ -261,12 +261,13 @@ ${s}`;if(this.#h===null||this.#h.route!==i){this.#h?.feed.close();let o=`api/rep
         <select class="tool sort" aria-label="Sort" .value=${this.#v} @change=${m=>{this.#v=m.target.value,this.requestUpdate()}}><option value="az">A to Z</option><option value="changed">Recently changed</option>${a.uses!==null?u`<option value="used">Most used</option>`:f}</select>
       </div>
       ${c!==void 0&&s.lens!==null?u`<p class="legend">${A(c)} gets ${s.lens.given} of your ${s.lens.of} skills. Dimmed items are not given to it.</p>`:f}
-      ${t==="up"?this.#We(s.unused,a.uses):f}
+      ${t==="up"&&this.#e.only==="unused"&&s.unused!==null?u`<p class="use-line" data-line="unused">${li(s.unused.count,s.unused.description_chars.toLocaleString())}</p>`:f}
       ${t==="empty"&&h!==null?u`<moxi-ui-empty icon="project" line=${h.line}
         data-line="empty"></moxi-ui-empty><p class="empty-words" data-line="empty-words">${h.parts.map(m=>m.code?u`<code>${m.text}</code>`:m.text)}</p>`:f}
       ${t==="up"?u`
         ${bi(s).map(m=>this.#De(m,a))}
         ${s.rows.length===0?u`<p class="empty-shelf">No items match.</p>`:f}
+        ${this.#We(a.uses)}
         ${this.#Ke(a.uses)}
       `:f}`}#De(t,s){let i=s.uses!==null,o=`shelf-${t.key}`,r=t.groups.length===1&&t.groups[0].name===null?t.groups[0].key:null;return u`<section class="moxi-section" data-shelf-table=${t.key} data-shelf-section=${r??f}
         aria-labelledby=${o}>
@@ -288,9 +289,8 @@ ${s}`;if(this.#h===null||this.#h.route!==i){this.#h?.feed.close();let o=`api/rep
       ${a?u`<div slot="cell" role="cell" class="c-loads moxi-num" data-label="Loads">${this.#He(l)}</div>`:f}
       ${p.length>0?u`<p class="opened-line" data-line="row-opened">${p.join(" · ")}</p>`:f}
     </moxi-ui-row>`}#fe(t,s,i){s?this.#A()?.requestClose():this.#Q(t,i)}#he(t){this.#o({...this.#e,only:this.#e.only===t?void 0:t})}#He(t){return t===null?f:t.unused?u`<span class="row-use none" data-part="use">${si}</span>`:u`<span class="row-use" data-part="use"><moxi-ui-spark min="0" values=${t.counts.join(",")}></moxi-ui-spark>
-      <span>${t.loads}<span class="vh"> loads in 30 days</span></span></span>`}#We(t,s){let i=this.#t===null||this.#t.gone?null:this.#t.value;if(i===null)return f;let o=ui(i,gt,s?.uncounted??[]);return u`${s!==null?u`<p class="use-line" data-line="use-legend">${s.complete?`${on} ${oi}`:on}</p>`:f}
-      ${this.#e.only==="unused"&&t!==null?u`<p class="use-line" data-line="unused">${li(t.count,t.description_chars.toLocaleString())}</p>`:f}
-      ${o!==null?u`<p class="use-line" data-line="use-gaps">${o.split("`").map((r,a)=>a%2===1?u`<code>${r}</code>`:r)}</p>`:f}`}#Ke(t){if(t===null||this.#e.only!==void 0||this.#n!==null)return f;let s=this.#_.trim().toLowerCase(),i=t.outside.filter(o=>o.name.toLowerCase().includes(s));return i.length===0?f:u`<section data-shelf-section="outside"><div class="section-head"><h2>${ii}</h2></div><ul class="outside">${i.map(o=>u`<li><b>${o.name}</b> ${o.loads}</li>`)}</ul>
+      <span>${t.loads}<span class="vh"> loads in 30 days</span></span></span>`}#We(t){let s=this.#t===null||this.#t.gone?null:this.#t.value;if(s===null)return f;let i=ui(s,gt,t?.uncounted??[]);return u`${t!==null?u`<p class="use-line" data-line="use-legend">${t.complete?`${on} ${oi}`:on}</p>`:f}
+      ${i!==null?u`<p class="use-line" data-line="use-gaps">${i.split("`").map((o,r)=>r%2===1?u`<code>${o}</code>`:o)}</p>`:f}`}#Ke(t){if(t===null||this.#e.only!==void 0||this.#n!==null)return f;let s=this.#_.trim().toLowerCase(),i=t.outside.filter(o=>o.name.toLowerCase().includes(s));return i.length===0?f:u`<section data-shelf-section="outside"><div class="section-head"><h2>${ii}</h2></div><ul class="outside">${i.map(o=>u`<li><b>${o.name}</b> ${o.loads}</li>`)}</ul>
       </section>`}#Ge(t,s,i){if(t===null||s.piece==="global")return f;let o=s.piece==="item"?be(s.section,s.kind,s.name):Ie(s.harness,i,s.name),r=t.skills.get(o)??null,a=t.uncountedOf.get(o)??[];if(r===null&&a.length===0)return f;let l=r===null?null:ai(this.#t?.value?.harnesses??null,this.#p?.value?.lanes??[]);return u`<section data-part="pane-use"><h3>Use, last 30 days</h3>${r!==null?u`<p>${ri(r,gt)}</p>`:f}
       ${r!==null&&r.loads>0?u`<div class="use-fig"><moxi-ui-spark min="0" values=${r.counts.join(",")}
         label="Loads a day, last 30 days"></moxi-ui-spark><div class="ends cap"><span>${gt.date(t.days[0])}</span><span>${gt.date(t.days[t.days.length-1])}</span></div></div>`:f}

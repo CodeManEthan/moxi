@@ -29,6 +29,7 @@ back: it can be deleted and built again from them.
 ```sh
 moxi install memory
 moxi memory search "why the widget renders twice"
+moxi memory list
 moxi memory status
 moxi doctor memory
 ```
@@ -38,6 +39,7 @@ moxi doctor memory
 | Command | Does |
 |---|---|
 | `moxi memory search WORDS [--project P] [--since TIME] [--harness H] [--results] [--subagents] [--scratch] [--forks] [--limit N] [--json]` | search past sessions, best match first (below) |
+| `moxi memory list [--agent NAME \| --project LABEL] [--limit N] [--json]` | list your own past sessions, newest first, or another agent's or a project's (below) |
 | `moxi memory weigh [TEXT] [--project P] [--session ID] [--scratch] [--forks] [--subagents] [--json]` | print the short memory note for a prompt (below) |
 | `moxi memory ingest [--all]` | ask for a catch-up walk in the background, or with `--all` a read of every transcript from its start, and return at once |
 | `moxi memory reindex [--relabel]` | ask for a rebuild of the index in the background, and return at once (below) |
@@ -51,11 +53,13 @@ moxi doctor memory
 | `moxi memory snapshot show NAME` | show what one memory snapshot holds and left out (below) |
 | `moxi memory snapshot remove NAME [--force]` | remove a memory snapshot's folder with its runs (below) |
 
-Exit codes: 0 a search that ran, with or without a hit, an ingest or rebuild asked for, a
-status with an index, and an export or import done; 1 no index, or one that can't be read,
-an export or import refused, an export whose commit or push failed, and an ingest or
-reindex while the index came from an export; 2 bad arguments or a setting
-memory can't use; 3 a snapshot cut refused.
+Exit codes: 0 a search that ran, with or without a hit, a list that was read, an ingest or
+rebuild asked for, a status with an index, and an export or import done; 1 no index, or
+one that can't be read, no session table to list from, or one that can't be read, an agent
+name that didn't come in time, an export or import refused, an export whose commit or push
+failed, and an ingest or reindex while the index came from an export; 2 bad arguments, a
+setting memory can't use, or a list asked for with no option where comms gives no name and
+the folder is in no project; 3 a snapshot cut refused.
 
 ### Search
 
@@ -149,6 +153,48 @@ were added), `filling` (`{"sources_read", "listed"}` or null), `rebuild_started_
 (the rebuild's start in epoch seconds, or null), `top_read_command` (the first hit's
 `read_command`) and `notes` (the incomplete-answer lines). With no
 index it prints `{"error": "missing" | "unreadable", "message": ...}` and exits 1.
+
+### List your own sessions
+
+`moxi memory list` prints the past sessions run under your agent name, newest first, 20 of
+them unless `--limit` says another number:
+
+```text
+$ moxi memory list --limit 2
+2026-12-24 11:56 PM  claude  <session id>
+2026-12-24 6:50 PM   codex   <session id>
+the newest 2 of 43 (--limit for more)
+```
+
+- **Your own** means your comms name (with its `@scope` when it has one), whatever the
+  folder, project or harness. `/clear` and a relaunch start a new session under the same
+  name, so the one before is in the list. The session you are in is left out where comms
+  knows its id.
+- `--agent NAME` lists another agent's sessions, or yours from a shell outside your session.
+  `--project LABEL` lists a project's (its label, as `search --project` takes it), each
+  with the agent that ran it, or `-`. Both list every session they find, the one you are
+  in too.
+- Where comms gives no name for the session, you get the sessions of the project the
+  command runs in, and a first line says so. That is a session with no name or a machine
+  without comms, and also a session whose comms is offline: it still has its name, and
+  `--agent NAME` lists its sessions meanwhile. With no project either, the command names
+  the two options and exits 2.
+- comms is waited for 0.75 seconds at most, loading it included. A name that comes later
+  is not taken for no name: the command says it was late and exits 1; run it again or give
+  `--agent`.
+- Subagents, scratch and fork launches, and sessions memory hasn't read a model answer of
+  yet are left out, as in the start lists.
+- The last line counts the sessions up to 1000, or up to one past `--limit` when that is
+  more: `the newest 20 of 1000 or more`.
+- `--json` prints one object: `agent`, `project`, `sessions` (each `harness`, `session_id`,
+  `time`, `at` and `agent`), `total`, `is_total_capped` (true when the count stopped at its
+  cap) and `notes`. A list that can't be given prints `error` and `message`.
+
+It reads memory's session table alone, never a transcript or the index, so it answers
+within a second on a history of 200,000 sessions. When comms doesn't give your name, or
+the id of the session you are in, in time, it takes longer, up to about a second and a
+half. The first call after an install or update can say that your name came too late: run
+it once more and it gives the list. `moxi sessions read <session>` opens a listed one.
 
 ### Weigh a prompt
 
@@ -790,11 +836,11 @@ session's refusal stamp):
 
 A session with no refusal stamp, such as the child itself, gets everything above.
 
-A launch through turns also lets the two commands the start line names run without an
-approval prompt: Claude Code gets `Bash(moxi memory search:*)` and `Bash(moxi sessions
-read:*)`, OpenCode the matching `bash` rules. The second also lets `moxi sessions read
---all` run. Codex has no rule of this kind for one launch, so turns adds nothing there.
-Pi has no permission system: it runs every enabled tool and asks nothing, so it needs no
+A launch through turns also lets the two commands the start line names, and `moxi memory
+list`, run without an approval prompt: Claude Code gets `Bash(moxi memory search:*)`,
+`Bash(moxi memory list:*)` and `Bash(moxi sessions read:*)`, OpenCode the matching `bash`
+rules. The last also lets `moxi sessions read --all` run. Codex has no rule of this kind
+for one launch, so turns adds nothing there. Pi has no permission system: it runs every enabled tool and asks nothing, so it needs no
 rule, and memory names none for it.
 
 ## When transcripts are read
@@ -1203,8 +1249,8 @@ piece; one that found nothing, failed its check, or whose agent ended without on
 none.
 
 **What it may do** is the preset's, the launcher's and turns' to enforce, not memory's: its
-tool list (read and search, `moxi memory search`, `moxi sessions read`,
-and its report command), its run limits (60 seconds and 8 tool calls a turn) and its hold
+tool list (read and search, `moxi memory search`, `moxi memory list`, `moxi sessions
+read` and its report command), its run limits (60 seconds and 8 tool calls a turn) and its hold
 cap (120 seconds, past which the launcher ends the headless session). Its brief tells it
 to read the notes folders and past sessions, but the tool list names tools, not folders:
 its read and search reach any file your account can read, not only your notes. What
@@ -1376,7 +1422,7 @@ trigger = "none"
 
 | Link | Extra | With it | Without it |
 |---|---|---|---|
-| comms | `comms` (`moxi-comms`) | each session's comms identity (`name`, or `name@scope`), read from comms' local claim socket at start; the agent's own list; agents named in the project list | no identities: no agent list, and the project list names each session's harness |
+| comms | `comms` (`moxi-comms`) | each session's comms identity (`name`, or `name@scope`), read from comms' local claim socket at start; the agent's own list; agents named in the project list; `moxi memory list` with no option lists your own sessions | no identities: no agent list, the project list names each session's harness, and `moxi memory list` lists the folder's project |
 | launcher | `launcher` (`moxi-launcher`) | chat recall, and memory's recall brief for a child preset of your own; each session's launch kind, so scratch sessions are searched only with `--scratch` and fork and child launches only with `--forks`, and neither scratch nor fork is in a list | no recall child runs; no kinds: every session is searched by default and may be listed |
 | notes | `notes` (`moxi-notes`) | a recall's first search reads notes files too | a recall reads past sessions only |
 | projects | `projects` (`moxi-projects`) | the connector's `Recent sessions` section lists the project a chat's identifier names beside the chat's own sessions | the section lists the chat's own sessions only |
@@ -1385,6 +1431,8 @@ trigger = "none"
 Two sessions share an identity only when comms' qualified names are the same, so
 `planner@alpha` and `planner@beta` are two agents. memory reaches each link through
 `moxi.modules.load` when it needs it, and a link installed later is used from then on.
+`moxi memory list` loads only the part of comms that gives a session's name, which comms
+offers in the extension group `moxi.memory.session_names`.
 
 ## Doctor
 

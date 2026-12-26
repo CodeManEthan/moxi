@@ -36,8 +36,10 @@ BRIEF = "say the word options"
 PREVIEW = "/m/launcher/api/preview"
 CATALOG = "**/m/launcher/api/catalog"
 GROUPS = ["access", "tools", "seat", "runs-in", "lifecycle", "config"]
-#: The panel's width, and Home's column's.
-PANEL, COLUMN = 400, 680
+#: The panel's width, and the desk column's widest.
+PANEL, COLUMN = 400, 1120
+#: What Home keeps clear at each side of its column.
+CLEAR = 32
 
 
 @pytest.fixture(scope="module")
@@ -118,13 +120,13 @@ def test_options_opens_a_panel_at_the_right_edge_and_the_column_moves_aside(fake
     kit.assert_colour(word, "text-dim")
     panel = open_options(piece)
     expect(word).to_have_attribute("aria-expanded", "true")
-    # The column is centred in what the panel leaves of the window.
-    expect_box_at(piece, (1400 - PANEL - COLUMN) // 2)
+    # The column narrows to what the panel leaves of the window, clear at both sides.
+    expect_box_at(piece, CLEAR)
     found = panel.bounding_box()
     assert (found["x"], found["y"], found["width"], found["height"]) == (1400 - PANEL, 0, PANEL, 900), found
     assert found["x"] + found["width"] == 1400, found
     box = piece.locator(".box").bounding_box()
-    assert box["x"] + box["width"] <= found["x"], (box, found)
+    assert box["x"] + box["width"] == found["x"] - CLEAR, (box, found)
     # The six groups, closed, each saying its rows are at their defaults.
     groups = panel.locator("button[data-group]")
     assert groups.evaluate_all("found => found.map((one) => one.dataset.group)") == GROUPS
@@ -148,13 +150,65 @@ def test_options_opens_a_panel_at_the_right_edge_and_the_column_moves_aside(fake
     expect(piece.locator("textarea")).to_have_value(BRIEF)
     # So does Escape, and the word closes the panel it opened.
     panel = open_options(piece)
-    expect_box_at(piece, (1400 - PANEL - COLUMN) // 2)
+    expect_box_at(piece, CLEAR)
     panel.get_by_label("Find an option").press("Escape")
     expect(panel).to_have_count(0)
     expect_box_at(piece, centred)
     open_options(piece)
     word.click()
     expect(piece.get_by_role("complementary", name="Options")).to_have_count(0)
+
+
+#: What of the box lies outside it, past the window's left edge or under the panel: each
+#: part of the box, and of the line above it, that shows.
+_LOOSE = """(box, panel) => {
+  const frame = box.getBoundingClientRect();
+  const right = Math.min(frame.right, panel.getBoundingClientRect().left);
+  const parts = [...box.querySelectorAll("*"), ...box.getRootNode().querySelectorAll(".where > *")];
+  return parts.map((part) => [part, part.getBoundingClientRect()])
+    .filter(([, at]) => at.width > 0 && (at.left < Math.max(frame.left, 0) - 0.5 || at.right > right + 0.5))
+    .map(([part, at]) => [part.className || part.localName, at.left, at.right, frame.left, right]);
+}"""
+
+
+@pytest.mark.parametrize("width", [1024, 1280, 1400, 1520, 1920])
+def test_the_box_lies_clear_of_the_panel_and_its_button_can_be_pressed(fake, ui_page, width):
+    piece = home_at(ui_page, width)
+    before = piece.locator(".box").bounding_box()
+    panel = open_options(piece)
+    column = min(COLUMN, width - PANEL - 2 * CLEAR)
+    expect_box_at(piece, (width - PANEL - column) // 2)
+    box = piece.locator(".box").bounding_box()
+    assert round(box["width"]) == column, (box, column)
+    assert piece.locator(".box").evaluate(_LOOSE, panel.element_handle()) == []
+    # Pressed as a person would: the button, not the panel, is what a click there meets.
+    go = piece.locator(".go")
+    expect(go).to_have_text("Launch in slot 2")
+    piece.locator("textarea").fill(BRIEF)
+    go.click(trial=True)
+    piece.locator(".more").click(trial=True)
+    panel.get_by_label("Find an option").press("Escape")
+    expect(panel).to_have_count(0)
+    expect_box_at(piece, round(before["x"]))
+    assert piece.locator(".box").bounding_box() == before
+
+
+def test_a_long_line_and_a_long_model_go_on_to_a_second_row_beside_the_panel(fake, ui_page):
+    piece = home_at(ui_page, 1024)
+    panel = open_options(piece)
+    expect_box_at(piece, CLEAR)
+    # Names longer than the narrowest column holds in one row.
+    piece.locator(".where .trig").last.evaluate("el => el.append(' a preset whose name is a long one '.repeat(2))")
+    piece.locator(".chip").evaluate("el => el.append(' a longer model')")
+    assert piece.locator(".box").evaluate(_LOOSE, panel.element_handle()) == []
+    line, box = piece.locator(".where").bounding_box(), piece.locator(".box").bounding_box()
+    assert line["height"] > 40 and line["y"] + line["height"] + 10 == box["y"], (line, box)
+    go = piece.locator(".go").bounding_box()
+    chip = piece.locator(".chip").bounding_box()
+    assert go["y"] >= chip["y"] + chip["height"], (chip, go)
+    assert go["y"] + go["height"] <= box["y"] + box["height"], (go, box)
+    piece.locator("textarea").fill(BRIEF)
+    piece.locator(".go").click(trial=True)
 
 
 def test_a_group_opens_in_place_with_its_subgroups_and_their_rows(fake, ui_page):
@@ -316,9 +370,12 @@ def test_a_changed_row_is_named_by_its_label_under_the_box_and_reset_puts_it_bac
     found = line.bounding_box()
     assert found["y"] >= box["y"] + box["height"] and found["x"] >= box["x"], (box, found)
     assert found["x"] + found["width"] <= box["x"] + box["width"], (box, found)
-    # Home's next row moves down to make room for it.
-    below = ui_page.get_by_text("Health", exact=True).bounding_box()
-    assert below["y"] >= found["y"] + found["height"] + 10, (found, below)
+    # Home's next section moves down to make room for it.
+    below = ui_page.locator("#moxi-panel > moxi-ui-page moxi-ui-home").evaluate(
+        """home => Math.min(...[...home.shadowRoot.querySelectorAll('[data-section]')]
+             .map((section) => section.getBoundingClientRect()).filter((box) => box.height > 0)
+             .map((box) => box.top))""")
+    assert below >= found["y"] + found["height"] + 10, (found, below)
     # A second row joins it in the panel's order, whichever was changed first.
     group(panel, "seat").click()
     panel.locator('button[data-sub="seat/Name & notes"]').click()

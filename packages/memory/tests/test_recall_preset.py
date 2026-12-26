@@ -23,7 +23,7 @@ def claude_has_a_shell(monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_GIT_BASH_PATH", "bash")
 
 
-CHAT_RECALL_BEFORE_RETIREMENT = {
+CHAT_RECALL = {
     "start": "fresh",
     "route": "session",
     "context": "prompt",
@@ -40,6 +40,7 @@ CHAT_RECALL_BEFORE_RETIREMENT = {
         "read",
         "search",
         "command:moxi memory search",
+        "command:moxi memory list",
         "command:moxi sessions read",
         "command:moxi turns report",
     ],
@@ -183,7 +184,7 @@ def test_the_shipped_tables_are_a_retired_marker_and_chat_recall():
     assert set(marker) == {"retired"}
     assert "no longer ships" in marker["retired"]
     assert "child preset of your own" in marker["retired"]
-    assert data["child"]["chat-recall"] == CHAT_RECALL_BEFORE_RETIREMENT
+    assert data["child"]["chat-recall"] == CHAT_RECALL
 
 
 def test_the_launcher_hides_and_refuses_the_retired_marker():
@@ -218,7 +219,7 @@ def test_chat_recall_preserves_its_settings_and_launches_for_a_caller():
         module="memory", name="memory", target="moxi_memory:presets.toml"
     )
     saved = children.Catalogue.of({}, [entry]).resolved("chat-recall")
-    assert dict(saved.values) == CHAT_RECALL_BEFORE_RETIREMENT
+    assert dict(saved.values) == CHAT_RECALL
     child = check_child(
         "chat-recall",
         saved.values,
