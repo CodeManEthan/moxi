@@ -260,7 +260,8 @@ class _Planner:
                     memory_swap_max=entry.get("memory_swap_max"),
                     slice_name=entry.get("slice"),
                     schedule=_schedule(entry) if kind == "timer" else None, socket=socket,
-                    env=self._env_for(kind, name))
+                    env=self._env_for(kind, name), title=entry.get("title"),
+                    purpose=entry.get("purpose"), needed_by=entry.get("needed_by"))
         try:
             rendered = self.impl.render(spec)
         except RenderError as exc:

@@ -198,9 +198,27 @@ A row's `takes_policy_directors = false` opts that agent out of `[policy] direct
 keeps its own `directors`. A roster launch takes `[policy] directors` from the box's own
 config even when `--config PATH` names another file.
 
+A row's `steered_by` says whose `--interrupt` mail goes into that agent's running turn:
+`"anyone"`, `"director"` or `"nobody"`, as `--steered-by` does on a launch; a row
+without it lets every sender steer. Any other value (another word or case, an empty
+text, a list, `true`) is refused by `moxi config set` and `check`, and by a launch from a
+file edited by hand, before anything starts. The row's `directors` lead it; a row with
+`steered_by` and none of its own is led by the agent whose session ran the roster
+launch. OpenCode takes no message mid-turn, so there the row's setting is kept, stamped
+and printed, and every message waits for the turn's end. An older comms refuses a row
+that carries `steered_by`, as it refuses any key it doesn't know.
+
+```toml
+[codex.agents."planner@proj-a"]
+cwd        = "/home/you/proj-a"
+directors  = ["main"]
+steered_by = "director"
+```
+
 `[codex.defaults]` holds only `sandbox`, and `[opencode.defaults]` only `model`; a row
-that names its own takes none from the defaults. Every other key, `directors` and
-`takes_policy_directors` included, is set on each row: each is one recipient's grant. The key lists are in `adapters/codex_roster.py` and
+that names its own takes none from the defaults. Every other key, `directors`,
+`takes_policy_directors` and `steered_by` included, is set on each row: each is one
+recipient's grant. The key lists are in `adapters/codex_roster.py` and
 `adapters/opencode_roster.py`.
 
 An OpenCode row cannot name `binary`, and the wrapper has no `--opencode` flag. Moxi
@@ -212,7 +230,7 @@ version, put it first on PATH. The OpenCode wrapper's bind wait is fixed; it has
 
 | variable | | what it does |
 |---|---|---|
-| `MOXI_COMMS_OPERATOR` | public | set in your own terminal to send as the operator, the human. Its value is the operator's user id, which `moxi-comms-provision` and the daemon's first-start log line print. The lane also needs the operator token in the store. A shell that also carries `MOXI_COMMS_NAME`, or that runs inside an agent's session, is refused. The page's send box reads it from the page server's environment, and without it sends as the one operator comms' directory holds (see the README's "Who the page's send box trusts"). |
+| `MOXI_COMMS_OPERATOR` | public | set in your own terminal to send as the operator, the human. Its value is the operator's user id, which `moxi-comms-provision` and the daemon's first-start log line print. The lane also needs the operator token in the store. No session inherits it: the comms wrappers and the launcher take it out of the environment they start. A shell that also carries `MOXI_COMMS_NAME`, or that runs inside an agent's session, is refused, except where that session's claim holder answers that the shell is inside it: the send then goes out as that session's name, the stamp is ignored, and the command says so. `moxi comms whoami` prints `operator` where the lane would send. The page's send box reads it from the page server's environment, and without it sends as the one operator comms' directory holds (see the README's "Who the page's send box trusts"). |
 | `MOXI_COMMS_SECRET_<KEY>` | public | the `env` step of the credential chain. `<KEY>` is the secret id upper-cased, with every run of non-alphanumerics folded to one underscore: `comms/operator/token` reads `MOXI_COMMS_SECRET_COMMS_OPERATOR_TOKEN`. |
 | `MOXI_COMMS_MOCK_BACKEND` | test | the JSON store of the `mock` backend |
 | `CLAUDE_CONFIG_DIR` | Claude Code's | where a reader finds Claude Code's transcripts (`projects/` in it); default `~/.claude` |

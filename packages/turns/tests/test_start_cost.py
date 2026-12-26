@@ -559,3 +559,113 @@ def test_the_public_names_are_the_start_counts():
         assert getattr(turns, name) is getattr(startcost, name)
     with pytest.raises(TypeError):
         startcost.start_parts({"harness": "claude"})
+
+
+# -- the person's own instruction files -----------------------------------------------------
+
+
+def _own_project(tmp_path, text="the person's own " * 20):
+    project = tmp_path / "proj"
+    (project / ".git").mkdir(parents=True)
+    (project / "CLAUDE.md").write_text(text)
+    (project / "AGENTS.md").write_text(text)
+    return project
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+def test_own_files_stand_outside_the_rows_total_and_room(launch, turns_env, tmp_path,
+                                                         harness):
+    start_targets.ANSWERS.update({"alpha": "a" * 100})
+    _set_up(launch, turns_env, ("alpha",), previews=())
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    project = _own_project(tmp_path)
+    without = startcost.start_cost(startcost.start_parts(_request(harness, cwd=str(empty))))
+    parts = startcost.start_parts(_request(harness, cwd=str(project)))
+    with_files = startcost.start_cost(parts)
+    own = with_files.own_files
+    assert own.is_known and own.total_chars > 0
+    assert str(project / ("CLAUDE.md" if harness == "claude" else "AGENTS.md")) in [
+        one.path for one in own.files]
+    for name in ("rows", "total_chars", "total_tokens", "at_least", "room_chars",
+                 "used_chars", "later_chars", "unlisted", "reached"):
+        assert getattr(with_files, name) == getattr(without, name), name
+    for again in (startcost.start_cost(parts, off=("alpha",)),
+                  startcost.start_cost(parts, reached=False)):
+        assert again.own_files == own
+    shown = with_files.as_dict()["own_files"]
+    assert shown == own.as_dict() and json.loads(json.dumps(shown)) == shown
+    assert shown["files"][-1].keys() == {"path", "scope", "chars", "tokens", "reason",
+                                         "needs_approval"}
+
+
+def test_a_second_count_reads_no_file_again(launch, turns_env, tmp_path, monkeypatch):
+    import builtins
+
+    _set_up(launch, turns_env, ())
+    parts = startcost.start_parts(_request("claude", cwd=str(_own_project(tmp_path))))
+    first = startcost.start_cost(parts)
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("a file was read")
+
+    for module, name in ((builtins, "open"), (os, "open"), (os, "stat"), (os, "scandir"),
+                         (os, "readlink")):
+        monkeypatch.setattr(module, name, refuse)
+    second = startcost.start_cost(parts)
+    monkeypatch.undo()
+    assert second.own_files == first.own_files and second.own_files.files
+
+
+@pytest.mark.parametrize("harness", ["pi", "copilot", "grok"])
+def test_any_other_tools_own_files_are_not_known(launch, turns_env, tmp_path, harness):
+    _set_up(launch, turns_env, ())
+    cost = startcost.start_cost(startcost.start_parts(_request(
+        harness, cwd=str(_own_project(tmp_path)))))
+    assert cost.own_files.as_dict() == {
+        "is_known": False, "reason": f"not known for {harness}", "files": [],
+        "total_chars": 0, "total_tokens": 0, "at_least": False, "gaps": []}
+
+
+def test_a_search_still_late_at_the_wait_is_not_known(launch, turns_env, tmp_path,
+                                                       monkeypatch):
+    from moxi_turns import own_files
+
+    release = threading.Event()
+
+    def hangs(request, deadline, reads):
+        release.wait(10)
+        return own_files.OwnFiles(is_known=True)
+
+    _set_up(launch, turns_env, ())
+    monkeypatch.setattr(own_files, "_find", hangs)
+    try:
+        began = time.monotonic()
+        parts = startcost.start_parts(_request("claude", cwd=str(tmp_path)), wait_s=0.3)
+        took = time.monotonic() - began
+    finally:
+        release.set()
+    assert took < 0.3 + 1.5
+    own = startcost.start_cost(parts).own_files
+    assert (own.is_known, own.reason, own.files) == (
+        False, "the search did not end within 300 ms", ())
+
+
+def test_the_settings_files_are_read_once_for_both_uses(launch, turns_env, tmp_path,
+                                                        monkeypatch):
+    _set_up(launch, turns_env, ())
+    project = _own_project(tmp_path)
+    (project / ".claude").mkdir()
+    (project / ".claude" / "settings.json").write_text(json.dumps({"env": {}}))
+    read = []
+    real = startcost._settings_data
+
+    def counted(path):
+        read.append(str(path))
+        return real(path)
+
+    monkeypatch.setattr(startcost, "_settings_data", counted)
+    parts = startcost.start_parts(_request("claude", cwd=str(project)))
+    assert parts.tool_search == startcost.TOOL_SEARCH_ON
+    assert parts.own_files.is_known
+    assert read and len(read) == len(set(read))

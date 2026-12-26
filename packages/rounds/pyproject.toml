@@ -21,7 +21,13 @@ classifiers = [
 ]
 # projects names a round's home and the repo each build is in; psutil reads which
 # processes use a leftover folder before the sweep removes it, on every platform.
-dependencies = ["moxi>=0.1.16,<0.2", "moxi-projects>=0.1.6,<0.2", "psutil>=5.9"]
+# PyYAML reads placed skill metadata for the start preview.
+dependencies = [
+    "moxi>=0.1.16,<0.2",
+    "moxi-projects>=0.1.6,<0.2",
+    "psutil>=5.9",
+    "pyyaml>=6.0,<7",
+]
 
 [project.optional-dependencies]
 # notes: with it, a project that names no notes folder gets notes' default one, so its
@@ -29,7 +35,8 @@ dependencies = ["moxi>=0.1.16,<0.2", "moxi-projects>=0.1.6,<0.2", "psutil>=5.9"]
 notes = ["moxi-notes>=0.1.3,<0.2"]
 # turns: with it, a session's start runs the sweep of leftover folders when
 # sweep.at_start is on, and the watched-paths guard runs while its switch is on; the
-# guard reads the files a call writes with touched_files, new in turns 0.2.8.
+# guard reads the files a call writes with touched_files, new in turns 0.2.8. The start
+# preview needs turns' interface 16; an older turns never asks it.
 turns = ["moxi-turns>=0.2.13,<0.3"]
 # comms: with it, the merge queue's lander sends its news to builders, leads and the
 # project's director.
@@ -94,6 +101,10 @@ rounds = "moxi_rounds.projects_link"
 [project.entry-points."moxi.turns.listeners"]
 rounds = "moxi_rounds.listeners"
 
+# The start lines and the skill's line for turns' start count, asked before a launch.
+[project.entry-points."moxi.turns.start_previews"]
+rounds = "moxi_rounds.start_preview:preview"
+
 # comms hands this the questions a send names, and a person's reply, before and after
 # the post; rounds records them. comms never imports rounds.
 [project.entry-points."moxi.comms.asks"]
@@ -115,6 +126,9 @@ moxi-rounds-notices = "moxi_rounds.notice_timer:main"
 # moxi-ui's pytest plugin runs rounds' page in a real shell; its testing extra brings
 # the browser. The browser tests import Playwright themselves, so it is named too.
 dev = ["pytest", "moxi-dev", "moxi-ui[testing]", "playwright>=1.56,<2"]
+
+[tool.moxi.imports]
+yaml = "pyyaml"
 
 [build-system]
 requires = ["hatchling>=1.27"]

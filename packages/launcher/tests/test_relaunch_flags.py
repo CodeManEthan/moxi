@@ -161,9 +161,11 @@ def test_a_directors_relaunch_waits_for_ready_and_ends_relaunched_flagged(conn, 
 
 
 def test_a_directors_relaunch_that_gets_ready_is_not_flagged(conn, rig, tmp_path):
+    store.set_title(conn, "r1", "Fix the login page")
     run = arm(conn, tmp_path, "director")
     outcome, ended, new = relaunch(conn, rig, run)
     assert outcome == "relaunched" and ended.word is None
+    assert new.relaunch_of == "r1" and new.title == "Fix the login page"
     assert flags(conn, new.request_id) == []
     assert rig.turns_calls("wait_ready")
     assert [e for e in store.run_events(conn, run.run_id) if e.kind == "notice"] == []

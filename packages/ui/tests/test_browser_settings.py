@@ -1052,7 +1052,7 @@ def test_the_phone_group_shows_the_gateway_each_phone_its_activity_and_revokes_o
         access = _row(view, "gateway.enabled")
         expect(access.locator("[data-line=label]")).to_have_text("Phone access")
         expect(access.locator("[data-line=word]")).to_have_text("on")
-        expect(access.locator("button[role=switch]")).to_have_count(0)
+        expect(access.locator("[role=switch]")).to_have_count(0)
         expect(access.locator("[data-line=access]")).to_have_text(
             f"At {state['host']}:{state['port']}." + (" Phones read only." if state["reads_only"] else ""))
         expect(access.locator("[data-line=terminal]")).to_have_text("Turned off at the terminal: moxi ui gateway disable")

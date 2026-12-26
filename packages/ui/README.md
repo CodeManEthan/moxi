@@ -587,6 +587,33 @@ The switch is one tab stop, the chosen segment, else the first. The arrow keys s
 choice, wrapping at the ends, and Home and End go to the first and the last; each moves
 the focus and sends `moxi-switch-change`, as a radio group's keys do. A setting with a few
 choices (a `choices` control on the Settings page) is drawn as one.
+The segmented switch picks one of a few; a thing that is only on or off is `<moxi-ui-toggle>`.
+
+`<moxi-ui-toggle>` is an on/off switch, defined by `/m/ui/client.js` like the others, so a
+page places it by its attributes and bundles nothing. Take it for one thing that is on or
+off, and `<moxi-ui-switch>` for one choice of a few, each with its own words. It draws
+what it carries and decides nothing: a press asks for the other state, and the page sets
+it.
+
+```html
+<moxi-ui-toggle label="Loud" data-control="loud" on></moxi-ui-toggle>
+```
+
+| `<moxi-ui-toggle>` | does |
+|---|---|
+| `on` | Present, it is on: its ground and edge `--moxi-text`, its knob in `--moxi-bg` at the right. Absent, it is off: `--moxi-bg-raised` edged in `--moxi-text-dim`, its knob at the left. |
+| `disabled` | It is no tab stop, carries `aria-disabled="true"`, is drawn at 0.6 opacity, and sends nothing. |
+| `label` | Its accessible name, as `aria-label`. Unset or blank, it sets none, and an `aria-label` or `aria-labelledby` the page gave it stands: an `aria-label` that gave way to `label` comes back. |
+| `tone="danger"` | While on, its ground and edge are `--moxi-danger`; off, it changes nothing. Any other tone draws as unset. |
+| `hidden` | Hides it. |
+| `moxi-toggle-change` | Sent with `{on}`, the state asked for, for a click, or Space or Enter pressed once with no modifier. It bubbles and crosses shadow roots. The page sets or takes away `on`; left as it is, the toggle stays as it is. |
+
+The element itself is the switch: `role="switch"`, `aria-checked`, its name and its one tab
+stop are on it, so a page's own attributes, such as `data-control`, stand beside the role,
+and the focus stays on it through a press and through the page's change. A key held down
+asks once, and Space does not scroll the page. It is 36 by 20 px, and the knob's place says
+the state as well as the colour, in forced colours too. A setting that is a `bool`, and each
+entry of a switch table, is drawn as one on the Settings page.
 
 ## The kind colours
 
@@ -931,13 +958,14 @@ test opens something of that module; a test that reads Home opens `/m/ui/` itsel
 
 The clipped-text check reads the page at 1280, 1440, 1920 and 390 px, each with the
 shell's band of pages hidden, shown, hidden again and shown again, and fails on each text
-or control the layout cuts off: part or all of it outside a box that clips it (a box
-that scrolls sideways included, since what is past its shown edge is out of sight),
-past the page's edge, or under a layer placed `absolute` that paints over it. It tells a
-deliberate overlay apart by what it is, never by what it covers: a layer placed `fixed`,
+or control the layout cuts off past a clipping box or the page's edge, or under a layer
+placed `absolute` that paints over it. Text beyond the visible sideways edge of a scroll
+box counts as clipped. When a vertical scroll box can bring text or a control into
+view, the check measures the scroll box's visible area against its ancestors.
+A deliberate overlay may cover the page. The check recognises a layer placed `fixed`,
 a `dialog`, a `popover` element, or a dialog, menu, listbox, tooltip, status or alert
-role may cover the page. An ellipsis or line clamp that hides a quarter of its text or
-less passes (`ellipsis_share`).
+role as an overlay. An ellipsis or line clamp that hides a quarter of its text or less
+passes (`ellipsis_share`).
 
 A render test is a module's look at one of its pages over long, real-looking data, marked
 `render`, that calls `ui_render(page, module=..., route=...)` once the data is seeded. In

@@ -14,6 +14,12 @@ a need out takes nothing off.
 A need whose stage left its round's plan, or whose round ended without finishing it,
 can never be met: it reads `GONE`, and the self-start tells the round's lead once.
 
+`read` takes a round that can't be found or read as waiting, which a gate may: someone
+runs into it. `look` is the same read of one round for a reader that has to know: it
+gives what the log says, the stages it declared and its status among them, and raises
+when the round can't be found or its log read. The put-off list's reader of a wait
+(`reaching.py`) reads through it.
+
 One call reads a needed round's log once while it is unchanged. Inside `reading()`,
 `read` keeps what each needed round's log said beside the log's stamp (its size,
 modification time and file id), and a later need of the same round in the block reads
@@ -107,11 +113,12 @@ def split(need: str) -> tuple[str, str]:
 @dataclass(frozen=True)
 class Needed:
     """What a need reads of its round: the stages it `finished`, the stages that `left`
-    its plan, and its `status`."""
+    its plan, its `status`, and the stages it ever `declared`."""
 
     finished: frozenset[str]
     left: frozenset[str]
     status: str
+    declared: frozenset[str] = frozenset()
 
 
 Stamp = tuple[int, int, int]
@@ -352,11 +359,26 @@ def _needed(path: Path) -> Needed:
     def made() -> Needed:
         state = round_state(path)
         return Needed(finished=questions.finished_stages(state),
-                      left=questions.left_stages(state), status=state.status)
+                      left=questions.left_stages(state), status=state.status,
+                      declared=frozenset(one.id for one in state.stages))
 
     if block is None:
         return made()
     return _once(block, block.needed, Path(path), Path(path), made)
+
+
+def log_of(name: str, *, settings=None) -> Path:
+    """The log of the round `name`, `<project>/<slug>`, its project's home resolved as
+    `home` does. Raises `BadName` and what `folders.home` raises."""
+    project, slug = folders.split(name)
+    return log.round_log(_home(project, settings).round_dir(slug))
+
+
+def look(name: str, *, settings=None) -> Needed:
+    """What the log of the round `name` says, as a need reads it: inside `reading()` an
+    unchanged log is read once. Raises `RoundsError` for a round that can't be found,
+    `NoLog` for one with no log, and `Unreadable` for a log that can't be read."""
+    return _needed(log_of(name, settings=settings))
 
 
 def read(need: str, *, settings=None) -> str:
@@ -366,9 +388,7 @@ def read(need: str, *, settings=None) -> str:
     read included. Inside `reading()` an unchanged log is read once."""
     name, stage = split(need)
     try:
-        project, slug = folders.split(name)
-        home = _home(project, settings)
-        needed = _needed(log.round_log(home.round_dir(slug)))
+        needed = look(name, settings=settings)
     except RoundsError:
         return WAITING
     if stage in needed.finished:
@@ -494,5 +514,5 @@ def add(target: str, stage_id: str, text: str, *, by: str, settings=None,
 __all__ = ["NEED", "UNFINISHED", "FINISHED", "WAITING", "GONE", "WAIT_KIND", "GONE_KIND",
            "Needed", "Needing", "Reader",
            "add", "cited", "handed", "home", "in_block", "is_need", "kept_summary", "let_go",
-           "parse", "project_state",
+           "log_of", "look", "parse", "project_state",
            "read", "reading", "round_state", "split", "unmet", "waits"]

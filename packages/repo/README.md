@@ -166,6 +166,47 @@ repo: git hooks can't run here: /home/you/.local/share/uv/tools/moxi/bin/python 
 
 and refuses the event only if a closed piece is enabled for it.
 
+### What the git hooks keep
+
+Each piece that refuses or breaks leaves one record in the repo's history,
+`<common git dir>/moxi-repo/hook-history/<YYYY-MM-DD>.jsonl`, one JSON line per piece and
+one file per UTC day. A commit two pieces refuse makes two. A run that refuses nothing and
+breaks nothing writes nothing.
+
+A record holds the time, git's name of the event, the piece's id, and `refused` or
+`broke`. Nothing of a file's content is kept, and nothing of what a piece prints. On a
+refusal it may hold three things more, each only when the piece hands it over apart from
+its printed lines: the key of a reason the piece declares (below); one file name, kept
+only when the git hook's own index holds exactly that path; and one line the piece vouches
+for, kept as its first line, without control characters, cut at 200 characters. On a
+break that raised it holds the exception's class name, never its message; on a commit
+repo's committer makes, the spec's name.
+
+The history is written after every piece has run and every line has printed, and it
+never changes the git hook's answer: when the record can't be written (a full or
+read-only disk, a folder you can't write) the git hook says so in one line,
+`repo: this couldn't be kept in the repo's history (PermissionError)`, and exits as it
+would have. On Windows a git hook can wait for another's one line, and a folder it can't
+write adds about a second to a refusal.
+
+The history belongs to the repository: linked worktrees share it, it moves with the
+repository and goes when it is deleted, and a fresh clone starts without one. Only the
+account that owns the git folder keeps a history there. So a refusal under
+`sudo git commit` isn't kept, and the git hook says
+`repo: this couldn't be kept in the repo's history (the git folder belongs to another account)`.
+On a mount where your own repository reads as another account's (some network and FAT
+mounts), no history is kept and each refusal prints that line. The folder and its files
+are readable by the owner alone.
+
+Thirty days are kept. A file whose UTC day is more than 31 days back is deleted whole by
+the run that starts a new day's file, and by `git-hooks add`, `disable` and `refresh`, so
+also by each `moxi install repo`. A day's file takes no more records once it holds 128 KiB,
+about 900 records, so a repo's history stays near 4 MiB.
+
+Not in the history: your own git hook, which git or the shim's shell runs after the
+pieces, so repo never sees how it ended; a git hook that couldn't start; and one whose
+registrations git couldn't read. The Git hooks page shows those two as problems.
+
 ### Modes and git versions
 
 repo needs git 2.39 or later. `add` and `refresh` pick the mode from the git on PATH:
@@ -247,13 +288,15 @@ SECRET_GATE = {
     "order": 20,                              # 0-99, default 50
     "doc": "Refuse a commit that adds a secret.",
     "settings": {"refused-name": "multi"},    # optional: per-repo settings, "one" or "multi"
+    "reasons": {"secret": "a staged file holds a secret"},  # optional: why it refuses
 }
 ```
 
 The piece's id is `<module>/<name>`. A setting's name is lower-case letters, digits and
 `-`, starting with a letter, because git hands config names back lower-cased; it can't be
 one of the registration's own keys (`event`, `target`, `fail`, `order`, `enabled`,
-`recorded`). repo refuses any other declaration and names the key.
+`recorded`). A reason's key has a setting name's shape too, and its sentence is one line
+of at most 120 characters. repo refuses any other declaration and names the key.
 
 The function takes a `moxi_repo.HookContext` and returns a `moxi_repo.Outcome`:
 
@@ -279,6 +322,25 @@ events; `Outcome.notice(line)` on post-* events, a failure the person committing
 see, printed at once; and `Outcome.record(line)` on post-* events, any other failure,
 kept as a doctor record with nothing printed. A piece that raises has broken, and its fail
 policy says what that does.
+
+`Outcome.refuse` takes three optional keywords for the history, none of which is printed:
+
+```python
+return moxi_repo.Outcome.refuse(line, *more, reason="secret",
+                                file="tests/fixtures/payment.json",
+                                history_line="tests/fixtures/payment.json adds a token (stripe-key)")
+```
+
+- `reason` is the key of one of the piece's declared `reasons`; any other is dropped.
+- `file` is the one file the refusal is about, relative to the work tree's top. Give none
+  when the refusal is about several files, or when the file's name itself is the problem.
+- `history_line` is one line you vouch for. Hand one over only when it holds nothing of a
+  file's content and no secret: a word of the commit message it quotes may stand there, a
+  secret's match never. When a refusal has several problems, give the first one's reason
+  and line, and end the line with `, and 3 more`.
+
+A piece that hands over none of them still has its refusal kept, with its id, event and
+time.
 
 A piece may change files and the index as any git hook may: what a pre-commit piece stages
 lands in the commit. On a commit repo's committer makes (`ctx.committer` is set), a piece
@@ -355,6 +417,11 @@ problems the piece would print for message `text`, read with the piece's setting
 trailer config of the repo at `root`, and none where the piece is not registered or is
 disabled. Every line of `text` is judged, comment-prefixed lines and lines below a
 scissors line included, since a made commit keeps whatever git's cleanup left.
+
+In the git hooks' history a refusal keeps the reason of its first problem (`tag`,
+`trailer-shape`, `refused-trailer` or `setting`) and that problem's line, which quotes at
+most the text a tag pattern matched or a trailer's key, never a trailer's value or a whole
+line of the message.
 
 ## The command `moxi repo rules`
 
@@ -467,6 +534,9 @@ One config key turns it on more widely: `commit_proof.everywhere` (default false
 `git-hooks add` and `refresh` register the piece in each repo they touch that lacks it,
 as `commit_rules.everywhere` does for the commit-rules piece. To keep it off one of those
 repos, `disable` it there.
+
+In the git hooks' history a refusal keeps its reason (`no-line`, `several`, `malformed`,
+`stale`, `no-tree`, `no-salt` or `unwritten`) and no line.
 
 ## The committer
 
@@ -706,7 +776,7 @@ with a line.
 **`moxi uninstall repo`** first takes out of every indexed repo everything repo wrote
 there, as `moxi repo git-hooks remove PATH` does: its git config sections, hook entries
 and shims, each existing git hook it moved to `<event>.local` moved back, the launcher, and
-`<git dir>/moxi-repo/`. It names each git hook file that still holds a chain line, which
+`<git dir>/moxi-repo/`, the git hooks' history with it. It names each git hook file that still holds a chain line, which
 does nothing once the launcher is gone, for you to delete. A git hook it moved aside whose
 place another tool's hook has taken stays where it is, named, for you to merge or delete.
 An indexed path that is no longer a repo is dropped from the index with one line; when
@@ -721,7 +791,11 @@ git config, say), it removes nothing and the uninstall stops with the reason, be
 repo's package is removed; fix it and run the uninstall again. If a step still fails once
 removing began, it stops there: that repo and the rest stay indexed with their records,
 and the last line names the repos already cleaned. With `--purge` the uninstall also asks
-whether to remove repo's index and its ledger of records.
+whether to remove repo's index and its ledger of records; the history is not in that
+folder, so it adds nothing there. `moxi repo git-hooks remove PATH` takes the history too;
+removing one piece, or uninstalling the module it came from, keeps what it did. The history
+of a repo that isn't in repo's index stays: delete its `<common git dir>/moxi-repo/` folder
+yourself.
 
 ## The git hooks page
 

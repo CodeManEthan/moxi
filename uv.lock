@@ -1734,6 +1734,7 @@ dependencies = [
     { name = "moxi" },
     { name = "moxi-projects" },
     { name = "psutil" },
+    { name = "pyyaml" },
 ]
 
 [package.optional-dependencies]
@@ -1800,6 +1801,7 @@ requires-dist = [
     { name = "moxi-ui", marker = "extra == 'ui'", editable = "packages/ui" },
     { name = "psutil", specifier = ">=5.9" },
     { name = "python-stdnum", marker = "extra == 'connector'", specifier = ">=2.2" },
+    { name = "pyyaml", specifier = ">=6.0,<7" },
 ]
 provides-extras = ["notes", "turns", "comms", "repo", "machines", "cloud", "ui", "connector", "secrets", "sessions", "launcher"]
 

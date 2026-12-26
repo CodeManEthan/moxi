@@ -427,6 +427,34 @@ class UnitState:
     `pause` is set on a timer's state, marked or a wrapped foreign one, while an entry of
     its pause record stands or the record can't be read (`moxi.units.pause_of`, under the
     record name its gate's run lines carry: the wrap's for a wrapped timer); else None.
+
+    `ended` and `exit` are set only on a daemon that is not `active`. `ended` is when it
+    last stopped running, wall-clock seconds; `exit` what its last process exited with, 128
+    + the signal for one a signal ended, as a run line's `exit` is. `exit` is a code only
+    when a process ran and ended with it, never a supervisor's own error code. Each is None
+    where the system doesn't say it:
+
+        systemd       `InactiveEnterTimestamp`, and `ExecMainStatus` (128 + it for
+                      `ExecMainCode` 2 or 3); both None when `ExecMainCode` is 0 (nothing
+                      ran, such as a skipped condition), and `exit` None for one of
+                      systemd's own codes (`SYSTEMD_EXIT_CODES`)
+        launchd       `ended` None (the domain print gives no time); `exit` the last exit
+                      status, 128 + the signal for a negative one, None for 78, which
+                      launchd gives a program it could not start
+        Task Scheduler  Moxi's daemon: the gate's newest run line's `at` + `seconds` and its
+                      `exit` (None on a `not-started` line), both None unless that line is
+                      the last run's: not older than the task's `LastRunTime`, and no
+                      runtime file left naming a process started after it ended. A foreign
+                      task: `ended` None, `exit` its `LastTaskResult` when that is a failure
+                      and not Task Scheduler's own (`0x000413..`, `0x8004....`, `0x8007....`)
+
+    `next_run` is set only on a timer that will fire, wall-clock seconds: on systemd one
+    that is `active` (the earlier of `NextElapseUSecRealtime` and
+    `NextElapseUSecMonotonic`), on launchd and Task Scheduler one that is `active` and
+    `enabled` (launchd from the plist's `StartCalendarInterval`, None with a
+    `StartInterval`; Task Scheduler its `NextRunTime`). It is None where the system can't
+    say. A monotonic one is worked out anew at each read, so it may move by a part of a
+    second between reads.
     """
 
     module: str | None
@@ -445,6 +473,31 @@ class UnitState:
     triggers: str | None = None
     held: bool | None = None
     pause: Pause | None = None
+    ended: float | None = None
+    exit: int | None = None
+    next_run: float | None = None
+
+
+@dataclass(frozen=True)
+class TimerSchedule:
+    """A timer's schedule as its supervisor holds it, read by `moxi.units.schedule`, with
+    what is switched off left out.
+
+    `every` (`"15m"`, `"2h"`), `at` (`"HH:MM"` local times, sorted) and `days` (`mon`..`sun`
+    in week order, empty for every day) are in the form a declaration uses, and set only
+    when the triggers that are on say exactly that. Else `text` is the system's own words,
+    on systemd only (each `OnCalendar=` spec, or `<Name>=<length>` for a monotonic one,
+    joined by `, `). With neither the schedule is not known in either form. `problem` says
+    why nothing could be read (no supervisor, a unit the supervisor doesn't hold, a failed
+    read)."""
+
+    ref: str
+    backend: str | None
+    every: str | None = None
+    at: tuple[str, ...] = ()
+    days: tuple[str, ...] = ()
+    text: str | None = None
+    problem: str | None = None
 
 
 @dataclass(frozen=True)

@@ -179,6 +179,16 @@ def codex_agents() -> Path:
     return Path(os.environ["CODEX_HOME"]) / "agents"
 
 
+def use_pi() -> Path:
+    """Pi's folder with a file of Pi's own in it, so Pi gets the items that don't name it."""
+    from moxi_loadout import harness
+
+    path = harness.pi_home() / "settings.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}\n", encoding="utf-8")
+    return path
+
+
 def core_ledger() -> dict:
     from moxi import paths, place
 

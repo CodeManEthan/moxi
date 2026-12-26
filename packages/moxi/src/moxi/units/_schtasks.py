@@ -60,6 +60,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import os
 import re
 import subprocess
@@ -906,17 +907,24 @@ class SchtasksBackend:
                 state = "active"
                 detail = ("listed; whether it is disabled could not be checked: "
                           + (why if tasks is None else f"the task read did not find {task}"))
+            next_run = None
+            if enabled is True and info.get("enabled") is not False:
+                next_run = _epoch(info.get("next_run"))
             return UnitState(state=state, detail=detail, enabled=enabled,
-                             log=self.log(unit), **common)
+                             log=self.log(unit), next_run=next_run, **common)
         last = _newest_run(unit.module, unit.name)
         live = self._runtime(unit.module, unit.name)
         if live is not None:
             pid, since = live
             state, detail, more = "active", f"running (pid {pid})", dict(pid=pid, since=since)
-        elif last is not None and last.get("exit") not in (0, None):
-            state, detail, more = "failed", f"its last run exited {last.get('exit')}", {}
         else:
-            state, detail, more = "inactive", "not running", {}
+            if last is not None and last.get("exit") not in (0, None):
+                state, detail = "failed", f"its last run exited {last.get('exit')}"
+            else:
+                state, detail = "inactive", "not running"
+            ended, code = _last_run_end(last, info,
+                                        self.runtime_file(unit.module, unit.name))
+            more = dict(ended=ended, exit=code)
         return UnitState(state=state, detail=detail, enabled=enabled,
                          log=self.log(unit), **more, **common)
 
@@ -950,11 +958,14 @@ class SchtasksBackend:
         if unit.kind == "daemon":
             read = _foreign_daemon_state(info, last, common)
             return _replaced(read, held=settle_hold(holds, _hold_key(unit.ids[0]),
-                                                    enabled=read.enabled))
+                                                    enabled=read.enabled),
+                             exit=None if read.state == "active" else _process_exit(code))
         state = "inactive" if raw == "Disabled" else "active"
         detail = raw if not isinstance(code, int) else f"{raw}, last result 0x{code:08X}"
+        flag = info.get("enabled")
+        armed = state == "active" and (flag if isinstance(flag, bool) else True)
         return UnitState(state=state, detail=detail, last=last, enabled=raw != "Disabled",
-                         **common)
+                         next_run=_epoch(info.get("next_run")) if armed else None, **common)
 
     def log(self, unit: UnitRef) -> str | None:
         if not unit.marked:
@@ -976,6 +987,21 @@ class SchtasksBackend:
         if not text:
             return Definition(ref, self.name, problem=f"`{ran.command}` printed no XML")
         return Definition(ref, self.name, ((task, "xml", _definition_xml(text)),))
+
+    def schedule(self, ref: str, fence: Fence):
+        """`ref`'s schedule from the same `/query /tn <task> /xml` that `definition`
+        makes, read from the printed XML before its on and off settings are taken out
+        (`_read_schedule`)."""
+        from ._types import TimerSchedule
+
+        ran = fence.run("/query", _path(ref), "/xml")
+        if not ran.ok:
+            return TimerSchedule(ref, self.name, problem=ran.failure())
+        text = _printed(ran.stdout)
+        if text is None:
+            return TimerSchedule(ref, self.name,
+                                 problem=f"`{ran.command}` printed no XML that parses")
+        return _read_schedule(ref, text, self.name)
 
     def armed_timers(self, fence: Fence) -> ArmedTimers:
         """Enabled tasks outside `\\Microsoft\\` with an enabled time trigger and this
@@ -1487,6 +1513,176 @@ def _foreign_daemon_state(info: dict, last: dict, common: dict) -> UnitState:
         state, detail = "unknown", f"Task Scheduler reads {raw or 'no state'}"
     return UnitState(state=state, detail=detail, last=last, enabled=enabled, since=since,
                      **common)
+
+
+def _process_exit(code) -> int | None:
+    """A foreign task's `LastTaskResult` as `UnitState.exit`: only a failure a process
+    exited with, so None for success, for Task Scheduler's own codes
+    (`TASK_STATUS_CODES`, `0x8004....`) and for a Windows error (`0x8007....`)."""
+    if isinstance(code, bool) or not isinstance(code, int) or not _failure(code):
+        return None
+    raw = code & 0xFFFFFFFF
+    return None if raw >> 16 in (0x8004, 0x8007) else raw
+
+
+def _last_run_end(last: dict | None, info: dict | None,
+                  runtime: Path) -> tuple[float | None, int | None]:
+    """When Moxi's daemon task last stopped running and what it exited with, from its
+    gate's newest run line (start + `seconds`, and `exit`, None on a `not-started` line).
+
+    A gate that was killed writes no line. The recorded start must be later than the
+    task's `LastRunTime`. A whole-second `at` on a legacy line gives no evidence for
+    which run wrote it if the task also started in that second. A runtime file naming
+    a process started after the line's run ended makes both facts unknown as well."""
+    if last is None or info is None:
+        return None, None
+    at = last["started"] if "started" in last else _run_at(last.get("at"))
+    task_started = _epoch(info.get("last_run"))
+    seconds = last.get("seconds")
+    if (not isinstance(at, float) or not math.isfinite(at) or task_started is None
+            or at <= task_started or isinstance(seconds, bool)
+            or not isinstance(seconds, (int, float))):
+        return None, None
+    ended = at + seconds
+    try:
+        left = json.loads(runtime.read_text(encoding="utf-8"))
+        if float(left["started"]) > ended:
+            return None, None
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, None
+    code = last.get("exit")
+    if last.get("result") == "not-started" or isinstance(code, bool) or not isinstance(
+            code, int):
+        code = None
+    return ended, code
+
+
+def _run_at(value) -> float | None:
+    """A run line's `at` (`2026-12-26T08:16:36Z`) as seconds since 1970, or None."""
+    from datetime import timezone
+
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return None
+
+
+_WEEK = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+_INTERVAL = re.compile(r"PT(?:(?P<h>[0-9]+)H)?(?:(?P<m>[0-9]+)M)?")
+_LOCAL_BOUNDARY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?P<h>[0-9]{2}):(?P<m>[0-9]{2}):00"
+                             r"(?:\.0+)?")
+
+
+def _read_schedule(ref: str, text: str, backend: str):
+    """Printed task XML's schedule in a declaration's form, as `moxi.units.schedule`
+    gives it, from the triggers that are on. A task that is off itself, or has no trigger
+    on, has none. One repeating `TimeTrigger` is `every`; `CalendarTrigger`s daily, or
+    weekly on one set of days, each at a whole minute, are `at` and `days`. Anything
+    else (another kind, an end, a delay, a mix) is not known in that form, and Task
+    Scheduler has no words of its own for it."""
+    from ._types import TimerSchedule
+
+    unknown = TimerSchedule(ref, backend)
+    if not _xml_enabled(ET.fromstring(text)):
+        return unknown
+    triggers = [t for t in (_xml_triggers(text) or []) if _trigger_on(t)]
+    if not triggers:
+        return unknown
+    kinds = {_xml_name(t.tag) for t in triggers}
+    if kinds == {"TimeTrigger"} and len(triggers) == 1:
+        every = _trigger_every(triggers[0])
+        return unknown if every is None else TimerSchedule(ref, backend, every=every)
+    if kinds != {"CalendarTrigger"}:
+        return unknown
+    times, day_sets = set(), set()
+    for trigger in triggers:
+        read = _calendar_trigger(trigger)
+        if read is None:
+            return unknown
+        times.add(read[0])
+        day_sets.add(read[1])
+    if len(day_sets) != 1:
+        return unknown
+    days = day_sets.pop()
+    return TimerSchedule(ref, backend, at=tuple(sorted(times)),
+                         days=() if len(days) == 7 else days)
+
+
+def _parts(element: ET.Element) -> dict[str, ET.Element] | None:
+    """An element's children by name; None when a name comes twice."""
+    out: dict[str, ET.Element] = {}
+    for child in element:
+        name = _xml_name(child.tag)
+        if not name:
+            continue
+        if name in out:
+            return None
+        out[name] = child
+    return out
+
+
+def _trigger_every(trigger: ET.Element) -> str | None:
+    """A `TimeTrigger` that repeats without end as a declaration's `every`, or None."""
+    parts = _parts(trigger)
+    if parts is None or set(parts) - {"StartBoundary", "Enabled", "Repetition"}:
+        return None
+    repetition = _parts(parts["Repetition"]) if "Repetition" in parts else None
+    if repetition is None or set(repetition) - {"Interval", "StopAtDurationEnd"}:
+        return None
+    stop = repetition.get("StopAtDurationEnd")
+    if stop is not None and (stop.text or "").strip().lower() not in ("false", "0"):
+        return None
+    found = _INTERVAL.fullmatch((repetition["Interval"].text or "").strip()) if (
+        "Interval" in repetition) else None
+    if found is None or not (found["h"] or found["m"]):
+        return None
+    minutes = int(found["h"] or 0) * 60 + int(found["m"] or 0)
+    if not 1 <= minutes <= 1440:
+        return None
+    return f"{minutes // 60}h" if minutes % 60 == 0 else f"{minutes}m"
+
+
+def _calendar_trigger(trigger: ET.Element) -> tuple[str, tuple[str, ...]] | None:
+    """A local `CalendarTrigger` that fires once a day, every day or weekly on its days,
+    as its `HH:MM` and its days in week order."""
+    parts = _parts(trigger)
+    if parts is None or "StartBoundary" not in parts:
+        return None
+    by = set(parts) - {"StartBoundary", "Enabled"}
+    found = _LOCAL_BOUNDARY.fullmatch((parts["StartBoundary"].text or "").strip())
+    if found is None or len(by) != 1:
+        return None
+    at = f"{found['h']}:{found['m']}"
+    names = {v: k for k, v in _DAY_NAMES.items()}
+    inner = _parts(parts[next(iter(by))])
+    if inner is None:
+        return None
+    if by == {"ScheduleByDay"}:
+        interval = inner.get("DaysInterval")
+        if set(inner) != {"DaysInterval"} or (interval.text or "").strip() != "1":
+            return None
+        return at, _WEEK
+    if by == {"ScheduleByWeek"}:
+        interval = inner.get("WeeksInterval")
+        week = inner.get("DaysOfWeek")
+        if set(inner) - {"DaysOfWeek", "WeeksInterval"} or week is None or (
+                interval is not None and (interval.text or "").strip() != "1"):
+            return None
+        days = set()
+        for child in week:
+            day = names.get(_xml_name(child.tag))
+            if day is None:
+                return None
+            days.add(day)
+        if not days:
+            return None
+        return at, tuple(d for d in _WEEK if d in days)
+    return None
 
 
 def _failure(code: int | None) -> bool:

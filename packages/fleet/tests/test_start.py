@@ -66,3 +66,106 @@ def test_the_text_names_the_launchers_owner_from_the_setting():
     assert owner + "the operator." in start.answer(event(lead))
     path.write_text("launcher_owner = [\n")
     assert owner + "the operator." in start.answer(event(lead))
+
+
+# -- the preview, for turns' start count --------------------------------------------------
+
+
+def request(env, **settings):
+    return turns.PreviewRequest("claude", "/work", None, settings, {**os.environ, **env})
+
+
+def previewed(found):
+    [part] = found
+    assert (part.kind, part.later_text, part.route, part.kept, part.most_chars) == (
+        "text", "", "start-list", False, None)
+    assert part.note == "its role, its task paths and what is installed"
+    assert part.if_off == "it won't be told its role"
+    return part.text
+
+
+def test_the_preview_is_registered_for_the_start_count():
+    from moxi import modules
+
+    [entry] = [one for one in modules.extensions("moxi.turns.start_previews")
+               if one.name == "fleet"]
+    assert entry.target == "moxi_fleet.start:preview"
+
+
+def test_a_leads_preview_is_its_start_text_with_and_without_an_owner():
+    lead = {api.LEAD_ENV: "1"}
+    assert previewed(start.preview(request(lead))) == start.answer(event(lead))
+    path = Layout("fleet").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('launcher_owner = "relay-keeper"\n')
+    assert previewed(start.preview(request(lead))) == start.answer(event(lead))
+
+
+def test_the_launchs_setting_makes_a_lead_and_decides_over_env():
+    lead = {api.LEAD_ENV: "1"}
+    bare = {k: v for k, v in os.environ.items() if k != api.LEAD_ENV}
+    by_setting = turns.PreviewRequest("codex", "/work", None, {"lead_fleet": True}, bare)
+
+    assert previewed(start.preview(by_setting)) == start.answer(event(lead))
+    assert start.preview(request(lead, lead_fleet=False)) is None
+    assert start.preview(request(lead, lead_fleet="yes")) is None
+    assert start.preview(turns.PreviewRequest("claude", "/work", None, {}, bare)) is None
+
+
+def test_an_empty_env_is_no_lead_and_the_text_reads_this_processs_env():
+    assert start.preview(turns.PreviewRequest("claude", "/work")) is None
+    by_setting = turns.PreviewRequest("claude", "/work", None, {"lead_fleet": True})
+    assert previewed(start.preview(by_setting)) == api.text()
+
+
+@pytest.mark.parametrize("found", ["absent", "older"])
+def test_with_no_turns_or_an_older_one_the_preview_gives_none(monkeypatch, found):
+    from types import SimpleNamespace
+
+    from moxi import modules
+
+    real = modules.load
+    stand = SimpleNamespace(ok=False, api=None,
+                            reason="not installed" if found == "absent" else "it offers 2")
+    monkeypatch.setattr(modules, "load", lambda name, *, interface=None: stand
+                        if name == "turns" else real(name, interface=interface))
+
+    assert start.preview(request({api.LEAD_ENV: "1"})) is None
+
+
+def test_turns_counts_the_leads_text(monkeypatch):
+    from moxi import modules
+
+    real = modules.extensions
+
+    def fleet_only(group, *, module=None):
+        found = real(group, module=module)
+        if group in ("moxi.turns.start_previews", "moxi.turns.listeners"):
+            return [one for one in found if one.module == "fleet"]
+        return found
+
+    monkeypatch.setattr(modules, "extensions", fleet_only)
+    req = request({api.LEAD_ENV: "1"})
+    text = previewed(start.preview(req))
+
+    got = turns.start_parts(req)
+    [row] = [row for row in turns.start_cost(got).rows if row.name == "fleet"]
+    [off] = [row for row in turns.start_cost(got, off=("fleet",)).rows
+             if row.name == "fleet"]
+
+    assert (row.kind, row.chars, row.is_known) == ("text", len(text), True)
+    assert row.note == "its role, its task paths and what is installed"
+    assert row.if_off == "it won't be told its role"
+    assert (off.chars, off.is_off) == (0, True)
+
+
+def test_the_start_row_loads_no_more_than_the_api():
+    import subprocess
+    import sys
+
+    code = ("import sys; import moxi_fleet.api; before = set(sys.modules); "
+            "import moxi_fleet.start; print(' '.join(sorted(set(sys.modules) - before)))")
+    loaded = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True,
+                            text=True, check=True).stdout.split()
+
+    assert loaded == ["moxi_fleet.start"]

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { Feed, parseList, parseReach, RETRIES } from "../src/feed.ts";
+import { displayName } from "../src/harness-names.ts";
 
 const settled = () => new Promise((done) => setImmediate(done));
 
@@ -115,6 +116,64 @@ test("a topic event replaces the value while the last read succeeded", async () 
   assert.equal(reads.length, 1);
 });
 
+test("the feed drops an older read and still runs a queued refresh after a topic event", async () => {
+  const old = Promise.withResolvers();
+  const fresh = Promise.withResolvers();
+  const answers = [{ status: 200, data: UP }, old.promise, fresh.promise];
+  const seen = [];
+  const feed = new Feed(async () => answers.shift(), parseList, () => seen.push(feed.value.sessions.length));
+  await feed.refresh();
+  const pending = feed.refresh();
+  feed.refresh();
+  feed.topic({ listed: true, detail: null, sessions: [] });
+  old.resolve({ status: 200, data: UP });
+  fresh.resolve({ status: 200, data: UP });
+  await pending;
+  assert.deepEqual(seen, [1, 0, 1]);
+});
+
+test("a successful read that began before a topic event changes nothing", async () => {
+  const held = Promise.withResolvers();
+  const { feed, changes } = feedOf([{ status: 200, data: UP }, held.promise]);
+  await feed.refresh();
+  const pending = feed.refresh();
+  feed.topic({ listed: true, sessions: [], harness_names: { claude: "Topic name" } });
+  held.resolve({ status: 200, data: { ...UP, now: 2000, harness_names: { claude: "Route name" } } });
+  await pending;
+  assert.deepEqual(feed.value.sessions, []);
+  assert.equal(displayName("claude"), "Topic name");
+  assert.equal(feed.offset, 600);
+  assert.equal(feed.readAt, 1000);
+  assert.equal(changes(), 2);
+});
+
+for (const [label, status, why, retries = 0] of [
+  ["a 502", 502, "turns' page server answered 502"],
+  ["a 404", 404, null],
+  ["an unreadable 200", 200, "turns' page server sent an answer that can't be read"],
+  ["a 503 through its last retry", 503, "turns' page server answered 503", RETRIES],
+]) {
+  test(`${label} after a topic event updates the route state and keeps the topic value`, async () => {
+    const held = Promise.withResolvers();
+    const answer = { status, data: null };
+    const { feed, waits, changes } = feedOf([
+      { status: 200, data: UP }, held.promise, ...Array(retries).fill(answer),
+    ]);
+    await feed.refresh();
+    const pending = feed.refresh();
+    feed.topic({ listed: true, sessions: [] });
+    assert.deepEqual(feed.value.sessions, []);
+
+    held.resolve(answer);
+    await pending;
+    assert.equal(waits.length, retries);
+    assert.deepEqual(feed.failure, why === null ? null : { status, why });
+    assert.equal(feed.gone, status === 404);
+    assert.deepEqual(feed.value.sessions, []);
+    assert.equal(changes(), 3);
+  });
+}
+
 test("a topic event that isn't the shape reads the route again", async () => {
   const { feed, reads } = feedOf([{ status: 200, data: UP }, { status: 200, data: UP }]);
   await feed.refresh();
@@ -145,11 +204,15 @@ test("a refresh during a read makes one more read, not two at once", async () =>
 });
 
 test("a closed feed drops what comes after", async () => {
-  const { feed, changes } = feedOf([{ status: 200, data: UP }]);
-  const pending = feed.refresh();
-  feed.close();
-  await pending;
-  feed.topic({ listed: true, detail: null, sessions: [] });
-  assert.equal(changes(), 0);
-  assert.equal(feed.value, null);
+  for (const answer of [{ status: 200, data: UP }, { status: 502 }, { status: 404 }]) {
+    const { feed, changes } = feedOf([answer]);
+    const pending = feed.refresh();
+    feed.close();
+    await pending;
+    feed.topic({ listed: true, detail: null, sessions: [] });
+    assert.equal(changes(), 0);
+    assert.equal(feed.value, null);
+    assert.equal(feed.failure, null);
+    assert.equal(feed.gone, false);
+  }
 });

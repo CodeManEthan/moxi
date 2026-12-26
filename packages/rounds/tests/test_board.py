@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import types
 
 import design_kit
 import pytest
@@ -940,6 +941,78 @@ def test_the_strip_carries_the_exact_builds_workers(kit):
     assert [(one["role"], one["harness"], one["session"], one["agent"],
              one["known"], one["ended"]) for one in found["workers"]] == [
         ("builder", "codex", "session-1", "thread-1", True, None)]
+
+
+def _day_part(history: list[dict]) -> board.Part:
+    """A part of `ROUND` whose log is `history`, for the day's acts alone."""
+    found = types.SimpleNamespace(state=types.SimpleNamespace(history=history),
+                                  name=ROUND, project="kestrel")
+    return board.Part(found=found, seen={}, every=(), groups=())
+
+
+def _event(n: int, at: str, kind: str, **fields) -> dict:
+    return {"n": n, "at": at, "type": kind, **fields}
+
+
+def test_the_days_acts_are_the_build_events_since_the_cutoff_newest_first(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"))
+    commission(round_dir)
+    ran(round_dir, code=1)
+    build_verdict(round_dir, "fold-first")
+    append(round_dir, "build.handed_in", stage="B1", state="done", block="state: done")
+    acts = board.day_acts(part(), board.day_since())
+    assert [(one["stage"], one["kind"], one["act"]) for one in acts] == [
+        ("B1", "build", "handed in"), ("B1", "build", "sent back"),
+        ("B1", "build", "check failed"), ("B1", "build", "commissioned")]
+    assert {one["round"] for one in acts} == {ROUND}
+    assert {one["project"] for one in acts} == {"kestrel"}
+    assert [one["n"] for one in acts] == sorted((one["n"] for one in acts), reverse=True)
+    # The design's verdict names no stage, and the round's opening is no build's event.
+    assert board.day_acts(part(), "9999-01-01T00:00:00Z") == ()
+
+
+def test_the_days_acts_stop_at_the_first_event_before_the_cutoff():
+    history = [_event(1, "2026-12-25T01:00:00Z", "build.commissioned", stage="B1"),
+               _event(2, "2026-12-24T07:00:00Z", "build.handed_in", stage="B1"),
+               _event(3, "2026-12-25T09:00:00Z", "check.ran", stage="B1", exit_code=0,
+                      step="check"),
+               _event(4, "2026-12-25T10:00:00Z", "queue.join", stage="B1"),
+               _event(5, "2026-12-25T10:30:00Z", "question.asked", id="Q1")]
+    acts = board.day_acts(_day_part(history), "2026-12-25T00:00:00Z")
+    # Event 2 is older than the cutoff, so the reading stops there: event 1 isn't read.
+    assert [(one["n"], one["kind"], one["act"]) for one in acts] == [
+        (4, "landing", "joined the queue"), (3, "build", "check passed")]
+    assert board.day_since("2026-12-25T10:00:00Z") == "2026-12-24T10:00:00Z"
+
+
+def test_a_build_the_queue_landed_reads_as_one_landing():
+    history = [_event(1, "2026-12-25T08:00:00Z", "build.commissioned", stage="B1"),
+               _event(2, "2026-12-25T09:00:00Z", "queue.join", stage="B1"),
+               _event(3, "2026-12-25T09:10:00Z", "queue.batch", stage="B1"),
+               _event(4, "2026-12-25T09:30:00Z", "finish.action", stage="B1"),
+               _event(5, "2026-12-25T09:30:00Z", "finish.done", stage="B1"),
+               _event(6, "2026-12-25T09:30:00Z", "queue.landed", stage="B1"),
+               # A later build of the stage, landed by its own finish.
+               _event(7, "2026-12-25T10:00:00Z", "build.commissioned", stage="B1"),
+               _event(8, "2026-12-25T10:30:00Z", "finish.done", stage="B1"),
+               _event(9, "2026-12-25T10:40:00Z", "build.dropped", stage="B2")]
+    acts = board.day_acts(_day_part(history), "2026-12-25T00:00:00Z")
+    assert [(one["n"], one["kind"], one["act"]) for one in acts] == [
+        (9, "build", "dropped"), (8, "build", "landed"), (7, "build", "commissioned"),
+        (6, "landing", "landed by the queue"), (3, "landing", "batched"),
+        (2, "landing", "joined the queue"), (1, "build", "commissioned")]
+
+
+def test_the_days_list_is_every_rounds_acts_newest_first_cut_at_its_size():
+    one = [{"round": "a", "n": n, "at": f"2026-12-25T0{n}:00:00Z"} for n in (1, 5, 7)]
+    other = [{"round": "b", "n": n, "at": f"2026-12-25T0{n}:00:00Z"} for n in (2, 3)]
+    old = [{"round": "c", "n": 1, "at": "2026-12-23T00:00:00Z"}]
+    made = board.day_of([one, other, old], "2026-12-24T00:00:00Z")
+    assert [(act["round"], act["n"]) for act in made] == [
+        ("a", 7), ("a", 5), ("b", 3), ("b", 2), ("a", 1)]
+    assert len(board.day_of([one, other], "2026-12-24T00:00:00Z", size=2)) == 2
+    assert board.DAY_MAX == 100
 
 
 def test_a_dropped_build_has_a_done_dropped_terminal_step_in_the_strip(kit):
