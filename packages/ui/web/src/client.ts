@@ -30,7 +30,7 @@
 // `<moxi-ui-tabs>` with its `<moxi-ui-tab>` children, a strip of tabs, `<moxi-ui-meter>`,
 // a small bar with one or more ticks, `<moxi-ui-spark>`, a sparkline, `<moxi-ui-popover>`,
 // a box that hangs beside a control, `<moxi-ui-switch>` with its `<moxi-ui-segment>`
-// children, a segmented switch, `<moxi-ui-frame>`, a list with a pane beside it,
+// children, a segmented switch, `<moxi-ui-toggle>`, an on/off switch, `<moxi-ui-frame>`, a list with a pane beside it,
 // `<moxi-ui-harness>`, the mark of the harness a session runs on, `<moxi-ui-icon>`, one
 // small line glyph, `<moxi-ui-empty>`, what an empty section draws, `<moxi-ui-notice>`,
 // a failure or waiting notice, and `<moxi-ui-markdown>`, the safe Markdown reader, so every
@@ -64,6 +64,7 @@ import { kitSheet } from "./kit.ts";
 import { defineSpark } from "./spark.ts";
 import { definePopover } from "./popover.ts";
 import { defineSwitch } from "./switch.ts";
+import { defineToggle } from "./toggle.ts";
 import { apiTarget, checkAttributes, checkName, panelTarget, scriptUrl } from "./rules.ts";
 import { boot, where } from "./shell.ts";
 import { panels as sidePanels } from "./panels.ts";
@@ -655,6 +656,29 @@ export interface SwitchChange {
   value: string;
 }
 
+/**
+ * `<moxi-ui-toggle>`, an on/off switch, defined by this script; for one choice of a few,
+ * take `<moxi-ui-switch>`. It draws what it carries and decides nothing:
+ *
+ * - the element itself is the switch: `role="switch"`, `aria-checked`, its name and its
+ *   one tab stop are on it, beside the page's own attributes.
+ * - `on` present, it is on: its ground and edge `--moxi-text`, its knob at the right;
+ *   absent, it is off, edged in `--moxi-text-dim`, its knob at the left. With
+ *   `tone="danger"` it is `--moxi-danger` while on; any other tone draws as unset.
+ * - `label` names it, as `aria-label`; unset or blank, the name the page gave it stands.
+ *   `disabled` takes its tab stop away, marks it `aria-disabled` and sends nothing.
+ * - a click, or Space or Enter pressed once with no modifier, sends `moxi-toggle-change`
+ *   with the state asked for, bubbling and crossing shadow roots. The page sets or takes
+ *   away `on`; the toggle never changes by itself. Space does not scroll the page.
+ * - it is 36 by 20 px; `hidden` hides it.
+ */
+export interface ToggleElement extends HTMLElement {}
+
+/** The detail of `moxi-toggle-change`: the state a press asked for. */
+export interface ToggleChange {
+  on: boolean;
+}
+
 declare global {
   interface HTMLElementTagNameMap {
     "moxi-ui-markdown": MarkdownElement;
@@ -674,6 +698,7 @@ declare global {
     "moxi-ui-popover": PopoverElement;
     "moxi-ui-switch": SwitchElement;
     "moxi-ui-segment": SegmentElement;
+    "moxi-ui-toggle": ToggleElement;
   }
 }
 
@@ -1439,6 +1464,7 @@ defineNotice();
 defineSpark();
 definePopover();
 defineSwitch();
+defineToggle();
 if (here.gateway) await startWorker();
 push.start();
 // `Back into the page` in a pop-out this window opened shows that route here.
