@@ -1,0 +1,17 @@
+{
+  "tip": "86c7f7218b04c48efb2111497b4e703b310d40b6",
+  "base": "7917f8d0c5d9c477fab8d39115ae8f22e058adee",
+  "command": "uv run --locked moxi-dev check --base 7917f8d0c5d9c477fab8d39115ae8f22e058adee",
+  "exit": 0,
+  "packages": {
+    "comms": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "comms": 55
+  },
+  "duration_s": 892,
+  "notes": "comms: 7942 passed, 55 skipped. git 2.43.0 (git-core PPA blocked by proxy), so repo runs in fallback mode; Playwright chromium-1248 symlinked to preinstalled 1243."
+}
