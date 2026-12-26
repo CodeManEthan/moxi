@@ -256,7 +256,8 @@ def _qualified(name: str, scope: str | None) -> str:
 
 def running_identities(*, env: Mapping[str, str] | None = None) -> frozenset[str]:
     """The qualified comms names held by this launcher's live launches now (bare for global
-    scope). Empty when there is no launch log or it cannot be read."""
+    scope), from the few columns of each launch that may run (`store.candidates`), no row
+    read whole. Empty when there is no launch log or it cannot be read."""
     if not store.path(env).exists():
         return frozenset()
     try:
@@ -264,12 +265,10 @@ def running_identities(*, env: Mapping[str, str] | None = None) -> frozenset[str
     except (core_store.StoreError, OSError):
         return frozenset()
     try:
-        held: set[str] = set()
-        for row in store.running(conn):
-            if not row.identity or not live.alive(row):
-                continue
-            held.add(_qualified(str(row.identity), row.scope or None))
-        return frozenset(held)
+        named = [one for one in store.candidates(conn) if one.identity]
+        is_alive = live.alive_now()
+        return frozenset(_qualified(str(one.identity), one.scope or None)
+                         for one in named if is_alive(one))
     except (core_store.StoreError, OSError):
         return frozenset()
     finally:

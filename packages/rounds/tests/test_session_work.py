@@ -157,6 +157,35 @@ def test_each_session_shows_the_open_build_it_holds_and_each_lead_its_rounds(wre
     assert name("theta") in {one["name"] for one in value["rounds"]}
 
 
+def test_the_gather_says_what_each_open_build_and_unfinished_design_is_doing(wren):
+    value = ph.BOARD.current()
+    name = lambda slug: f"{PROJECT}/{slug}"  # noqa: E731
+    found = {(one["round"], one["stage"]): one for one in value["doing"]}
+    assert len(found) == len(value["doing"])
+    assert {key: (one["place"], one["step"]) for key, one in found.items()
+            if key[1] is not None} == {
+        (name("alpha"), "B1"): ("running", "building"),
+        (name("alpha"), "B2"): ("running", "building"),
+        (name("alpha"), "B4"): ("running", "building"),
+        # Its builder's claim, then a checker's.
+        (name("beta"), "B1"): ("running", "checking"),
+        (name("epsilon"), "B1"): ("running", "to-build"),
+        (name("eta"), "B1"): ("stuck", "building"),
+    }
+    # Every design is still being written, but the one of the round that can't be read
+    # is not said.
+    assert {key[0] for key in found if key[1] is None} == {name(slug) for slug in (
+        "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta")}
+    # Each is what its round's row keeps, with when something last happened to it.
+    work = ph.BOARD.rows[name("eta")].work
+    [held] = work.builds
+    assert found[(name("eta"), "B1")] == {
+        "round": name("eta"), "stage": "B1", "place": "stuck", "step": held.facts.step,
+        "since_at": held.facts.since_at, "last_at": ci_times.iso(held.build.last_at),
+        "failed": None, "held_by": []}
+    assert found[(name("eta"), None)]["since_at"] == work.design.since_at
+
+
 def test_a_lead_of_one_round_with_one_build_says_it_in_the_singular(wren):
     leads.mark(f"{PROJECT}/zeta", "zed", by="planner")
     commission(wren, "zeta", "B1", "zeta-B1", 1)

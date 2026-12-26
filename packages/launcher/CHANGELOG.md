@@ -16,6 +16,33 @@
   `/m/ui/box/name/<name>` of a project of kind `agent` that is no seat's now puts the line
   on that project. Nothing links to the new addresses yet. They need the moxi-ui released
   with this launcher, whose shell shows them as Home.
+- The launcher's `session-titles` component gives Home saved titles by session claim
+  so rows such as Waiting on you can use them ahead of typed and launch names.
+- Home's launcher rows keep their own launch names when the running list and the name
+  facts update at different times after a resume.
+- Home recognises recorded launch names that look like folder and clock text, and pauses
+  queued name reads and retries while the page is hidden.
+- The launcher's new `launch-names` component gives Home the name of each running launch by
+  its session: its comms identity, else its launch name without its date and time. Home
+  ranks saved session titles first, names typed in the harness second, and launch names third.
+- A queued job whose rounds line or round step names the role `judge` is counted among
+  those that never commit: it ends `done` with no commit and no notice, and a commit it
+  made is told "where none is expected".
+- Reading what runs costs what runs, not what ever ran: `api.running`, the live launches
+  (`live.live`, read by names, park, recycle, keep-warm, watch, doctor and the page),
+  `running_identities` and the orphaned-children sweep read a few columns of each launch
+  that may run, the system's pids once (a process is asked about only when its pid is
+  listed), and then the whole rows of the launches they give alone, in one read
+  transaction. One rebuild of the page server's feed reads the live launches once for the
+  `sessions` and `running` topics. `queue list` reads the jobs not ended and the last ten
+  ended ones alone. What each gives is unchanged.
+- On Home, a launch's row stays where it is first shown while the agents, projects and tool
+  boxes above it fill in: the Agents row reports to Home only once its first read is
+  answered, and the address of a launch brings it into view when Home shows the section.
+- Home's tool boxes and Agents row draw a session whose fact marks its words `yours`
+  (turns' `waiting on you` for a session that asks you something) as they draw words under
+  `@<name>`: the amber diamond, heavy in the box, and ranked with them, after New and
+  before waiting and going cold. The Agents row keeps its order.
 - A launch or a fork whose caller gives `stamps` refuses `MOXI_COMMS_OPERATOR`, the
   operator's own stamp in comms: comms now lists it so that every launch removes it, and
   no session may hold it.

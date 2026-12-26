@@ -13,7 +13,11 @@ caller's `ref`, and the session gone. A delivery can name the module that asked 
 names its text speaks for, and its end carries the turn's final text. A caller can also
 read the session's subagents, teammates and Codex background terminals; the list says
 `complete` false when turns could not read it whole. On Claude Code a subagent listed
-`waiting` that has sat an hour with nothing it owns writing reads `idle`. The judgment
+`waiting` that has sat an hour with nothing it owns writing reads `idle`. A Claude Code
+session's open permission prompts and questions can be read too, while each waits on the
+person, but not answered: each is answered in Claude Code's own window. Its runner hears
+the waits through Claude Code's `session.state` event, so on a version without it none
+opens. The judgment
 reads the session's transcript, which turns keeps across a plugin reload and otherwise
 finds by session id, and the list says `judged` false when it had none to read. A holder
 can be asked at each Stop before the turn ends. Before that handler, a registered module
@@ -1894,13 +1898,19 @@ the panel.
   and when the session started (`parser · started today 08:20`); a session with no
   directory is `Claude Code session` or its harness's name. State is a mark and when the
   session came into its state: `working since 09:40`, `idle since 09:40`, `waiting since
-  09:40` (the amber diamond, its words heavier), with a day word when it isn't today, or
-  the word alone without a time. An idle session's time is when its last turn ended, as
+  09:40` (the amber diamond, its words heavier; the time its oldest open request opened),
+  with a day word when it isn't today, or the word alone without a time. An idle session's time is when its last turn ended, as
   its endpoint keeps it, so a session found already idle has one too. A problem row takes
   the failed mark and keeps its state (`idle since 09:40`, or `not known` when it can't be
   read), and its problems stand on a line under it, each lead with its reason (`Its link
   to Moxi has trouble · the host is loading the thread`, `Moxi can't read its live state ·
-  the session did not answer in time`). News is what is busy: `1 subagent busy`, `1
+  the session did not answer in time`). News leads with what a waiting session asks:
+  `asks: git push`, the first line of the agent's own title for its request, cut at 80
+  characters, or `has several requests`; the panel reads the requests (`/api/interactions`
+  and its topic) for it, and a read that fails leaves the word `waiting` alone. On the
+  desk each request in that list carries `session_key`, the owning endpoint's `key` in
+  `/api/sessions`. The phone gets null for that key. Home and Live sessions match the
+  key and the session id together. News then lists what is busy: `1 subagent busy`, `1
   teammate busy`, `<n> shells running`, `draft not sent` for a Claude Code session with
   text in its prompt box. An agent's own description is not on the row; the opened row's
   `Agents` line has it. Harness is the harness's name (`Claude Code`).
@@ -1954,6 +1964,10 @@ session. Besides its harness, ids, folder and state, an entry carries:
   the page server's environment places it; null when there is none, the record is of
   another session, or the name was not typed (made from the folder, written by the model,
   changed to tell it from another session's, or set by a hook). It is marked `redact`.
+- `asks`: the ids of the session's open interactions, a Claude Code permission prompt or
+  question too, as `/api/asks` gives them; null for a session without the `interactions`
+  capability. It is marked `redact`, so the phone always gets null, as a page also reads
+  it from a turns from before the field.
 - `ended_at`: while no turn is open, when the last turn ended: the endpoint's own time
   (`facts.ended_at`), else the time the page server's watch saw it end; null otherwise.
 - `facts.draft`: true for a draft in the prompt box, false for an empty box, null when the
@@ -1967,6 +1981,15 @@ session. Besides its harness, ids, folder and state, an entry carries:
   closed during the read`, `the session is ending`, `it speaks another version of turns`,
   `it refused the read`, `its answer could not be read`, or `the read failed`. While only
   the watch is down it says the session is read on a timer.
+
+### The interactions and asks routes
+
+`/m/turns/api/interactions` holds the open interactions Moxi can answer, each with options
+or a schema, across the live sessions; its topic and the phone hold the same. A Claude
+Code permission prompt or question is answered only in Claude Code's own window, so it is
+never there, and a Claude Code session's `facts.interactions` stays null.
+`/m/turns/api/asks` holds every open interaction, those too, each with its whole record. It
+is a desk-only read and is not exposed through the phone gateway.
 
 ### The shell tails route
 
@@ -2017,7 +2040,9 @@ keyed by the session's claim, `<harness>/<session id>`, with `mark` and `words` 
 state began: while working the open turn's start, while idle the end of the session's
 last turn, the `ended_at` its row on the panel carries. A fact turns has no such time for
 (an open turn still waiting for its tie, or no turn end seen at this session id) has no
-`since`; turns names no time it did not see.
+`since`; turns names no time it did not see. A session that holds a request open a
+second or more keeps its `mark`, says `waiting on you` in `words`, gives the oldest such
+request's time as `since`, and adds `yours: true`.
 
 ```json
 {"facts": [{"key": "claude/<session id>", "mark": "working", "words": "working",
@@ -2026,11 +2051,26 @@ last turn, the `ended_at` its row on the panel carries. A fact turns has no such
 
 Home hands these facts to the row components that draw sessions, such as launcher's
 running sessions, which show the mark and count the working ones. turns sends no count
-and no name. The component reads only turns' own `/api/sessions`, as `project-facts` does:
-when it is placed, on the `sessions` topic and every 30 seconds, and nothing while the
-page is hidden. A read that fails or is refused, or the list before its first scan, reports
-null, and the rows draw as they do without turns. On the phone it reads nothing and
-reports nothing, since turns' route is not the gateway's.
+and no name. The component reads only turns' own `/api/sessions` and `/api/interactions`:
+when it is placed, on the `sessions` and `interactions` topics and every 30 seconds, and
+nothing while the page is hidden. A read of the sessions that fails or is refused, or the
+list before its first scan, reports null, and the rows draw as they do without turns; a
+read of the requests that fails leaves `waiting on you` out. On the phone it reads nothing
+and reports nothing, since turns' route is not the gateway's.
+
+turns' `asks` row (`home_as: "row"`, `about: "session"`, `order` 90) counts the sessions
+that wait on you, from the same two reads. A session waits once a request of its own has
+been open a second, since a request opens before turns' guards judge it and one a guard
+answers would flash; however many it holds, it counts once. The row reports `needs` 20
+with one item per waiting session, the oldest request first: `key` its claim, `title` its
+name (the one typed in its harness, else the `name` Home's facts give under its claim,
+else its folder and start time, as on the panel), `words` what it asks (`asks: git
+push`, or `has several requests`), `detail` `since 14:02`, and `href` its page on
+Sessions, or its row on this panel where sessions is not installed. Its line is the name,
+heavy, then ` · asks: git push`, or for more than one `3 sessions wait on you`, heavy, then
+their names; its time is the oldest request's. With no session waiting it reports null. It
+has no `opens`, so its row links to this panel. A request's words are the desk's: on the
+phone the row reads nothing and reports nothing.
 
 ## The terminal host
 

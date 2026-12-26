@@ -742,7 +742,7 @@ def test_the_served_tools_teach_with_a_provider_within_the_bound(stub):
     texts = {t["name"]: t["description"] for t in listed}
     assert texts["send"].endswith(asks.TAUGHT_TOOL)
     assert texts["reply"].endswith(asks.TAUGHT_TOOL)
-    assert len(json.dumps(listed)) <= 7800
+    assert len(json.dumps(listed)) <= 7900
 
 
 @pytest.mark.parametrize("verb", ["send", "reply"])

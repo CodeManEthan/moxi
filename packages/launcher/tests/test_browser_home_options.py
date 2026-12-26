@@ -61,7 +61,8 @@ def module_fake(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def ui_shell_options(module_fake, on_path):
-    return module_fake.options()
+    """Use the launcher desk at full width so Options alone moves Home's column."""
+    return {**module_fake.options(), "leave_out": ["rounds"]}
 
 
 @pytest.fixture

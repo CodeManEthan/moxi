@@ -19,7 +19,9 @@
 //
 // What another module knows of a session comes as Home's facts, by the session's claim
 // first and by `@<name>`, the name it was started by, for each field the claim's fact
-// lacks; the words under `@<name>` win over the claim's. A tool's facts are by its name:
+// lacks; the words under `@<name>` win over the claim's. A claim's fact with `yours` (a
+// session that asks its person something) is drawn and ranked as the words under
+// `@<name>` are. A tool's facts are by its name:
 // the figures and notes of every row that names it. A fact that is missing leaves its
 // place empty.
 //
@@ -86,6 +88,8 @@ export interface ToolFact {
   name?: string;
   mark?: "working" | "idle";
   words?: string;
+  /** Only `true`, and only beside `words`: they say the session waits on its person. */
+  yours?: true;
   figures?: ToolFigure[];
   work?: { text: string; href: string | null };
   since?: string;
@@ -118,8 +122,8 @@ function readNote(raw: unknown): ToolNote | null {
            detail: words(raw.detail) };
 }
 
-/** The `facts` property as Home sets it, read: a field of the wrong type reads as absent.
- * Anything that is no table reads as no facts. */
+/** The `facts` property as Home sets it, read: a field of the wrong type reads as absent,
+ * and so does `yours` with no `words`. Anything that is no table reads as no facts. */
 export function readFacts(value: unknown): ToolFacts {
   const facts = Object.create(null) as ToolFacts;
   if (!isTable(value)) return facts;
@@ -131,7 +135,10 @@ export function readFacts(value: unknown): ToolFacts {
     if (name !== null && !/[\r\n]/.test(name)) fact.name = name;
     if (raw.mark === "working" || raw.mark === "idle") fact.mark = raw.mark;
     const said = words(raw.words);
-    if (said !== null) fact.words = said;
+    if (said !== null) {
+      fact.words = said;
+      if (raw.yours === true) fact.yours = true;
+    }
     if (Array.isArray(raw.figures)) {
       const figures = raw.figures.map(readFigure).filter((one): one is ToolFigure => one !== null);
       if (figures.length > 0) fact.figures = figures;
@@ -151,7 +158,7 @@ export function readFacts(value: unknown): ToolFacts {
 
 /** What is known of one session: the claim's fact, the fact under `@<name>`, and the two
  * joined, the claim's first and `@<name>`'s for each field it lacks, but `words` from
- * `@<name>` first. */
+ * `@<name>` first, with `yours` only from the fact whose `words` they are. */
 export interface SessionFacts {
   claim: ToolFact;
   named: ToolFact;
@@ -164,9 +171,11 @@ export function sessionFacts(entry: RunningEntry, facts: ToolFacts): SessionFact
   const claim = (entry.session_id ? facts[claimOf(entry)] : undefined) ?? {};
   const named = (entry.identity ? facts[`@${entry.identity}`] : undefined) ?? {};
   const joined: ToolFact = { ...named, ...claim };
-  const said = named.words ?? claim.words;
-  if (said === undefined) delete joined.words;
-  else joined.words = said;
+  const from = named.words !== undefined ? named : claim;
+  delete joined.words;
+  delete joined.yours;
+  if (from.words !== undefined) joined.words = from.words;
+  if (from.words !== undefined && from.yours === true) joined.yours = true;
   return { claim, named, joined };
 }
 
@@ -307,8 +316,9 @@ export interface LineState {
   words: string;
   heavy: boolean;
   title: string;
-  /** Which kind it is, for the order. */
-  kind: "named" | "cold-soon" | "waiting" | "rest";
+  /** Which kind it is, for the order: `named` for the words under `@<name>`, `asks` for
+   * the claim's words with `yours`. */
+  kind: "named" | "asks" | "cold-soon" | "waiting" | "rest";
 }
 
 function plural(n: number, one: string, many: string): string {
@@ -322,11 +332,15 @@ export function waitedOn(waits: Waits): string {
   return `waiting on ${what}`;
 }
 
-/** A session's state, the first that holds: the words under `@<name>`; going cold with no
- * keep-warm; waiting; the claim's mark; a cold cache; else running. */
+/** A session's state, the first that holds: the words under `@<name>`; the claim's words
+ * with `yours`; going cold with no keep-warm; waiting; the claim's mark; a cold cache; else
+ * running. */
 export function stateOf(entry: RunningEntry, known: SessionFacts, times: Times): LineState {
   if (known.named.words !== undefined) {
     return { mark: "yours", words: known.named.words, heavy: true, title: "", kind: "named" };
+  }
+  if (known.claim.yours === true && known.claim.words !== undefined) {
+    return { mark: "yours", words: known.claim.words, heavy: true, title: "", kind: "asks" };
   }
   const shape = caseOf(entry);
   if (shape === "uncovered") {
@@ -463,10 +477,10 @@ export function startingLine(row: LaunchRow, context: Context): Line {
 }
 
 /** Where a line stands in its box: New and starting first, then the words under
- * `@<name>`, waiting, going cold, then the rest. */
+ * `@<name>` and the claim's words with `yours`, waiting, going cold, then the rest. */
 function rank(line: Line): number {
   if (line.isNew || line.starting) return 0;
-  return { named: 1, waiting: 2, "cold-soon": 3, rest: 4 }[line.state.kind];
+  return { named: 1, asks: 1, waiting: 2, "cold-soon": 3, rest: 4 }[line.state.kind];
 }
 
 /** When a line that goes cold goes cold, for the order; Infinity for none. */
@@ -477,7 +491,7 @@ function coldAt(line: Line, entries: ReadonlyMap<string, RunningEntry>): number 
 }
 
 /** The lines in a box's order: New and starting first, the newest launch first; then those
- * with words under `@<name>`; then waiting; then going cold, the soonest first; then the
+ * with words under `@<name>` or the claim's words with `yours`; then waiting; then going cold, the soonest first; then the
  * rest by the time since the last turn, the shortest first, the working ones before all,
  * those with no time last. Ties by the newest launch, then by request id. */
 export function orderedLines(lines: readonly Line[], entries: ReadonlyMap<string, RunningEntry> = new Map()): Line[] {

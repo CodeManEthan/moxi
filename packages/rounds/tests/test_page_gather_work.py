@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import types
 import weakref
 from collections import Counter
@@ -22,9 +23,9 @@ import pytest
 from page_kit import append, design, stage
 from test_switch_landing import core
 
-from moxi_rounds import (at_once, board, builds, decisions, findings, finish_actions,
-                         folders, freezing, gitreads, index, listing, log, needs, opening,
-                         stages, switches, timing)
+from moxi_rounds import (at_once, board, build_count, builds, decisions, findings,
+                         finish_actions, folders, freezing, gitreads, index, listing, log,
+                         needs, opening, right_now, stages, switches, timing)
 from moxi_rounds import state as states
 from moxi_rounds.errors import UnfencedTest
 
@@ -190,7 +191,7 @@ def walked_of_type(self, kind):
     return [event for event in self.history if event.get("type") == kind]
 
 
-def walked_strip_closed(self, token, summaries, open_acts, on_closed):
+def walked_strip_closed(self, token, summaries, open_acts, on_closed, *, since):
     made = {}
     found = [entry for acts in open_acts for entry in acts]
     newest = sorted(summaries, key=lambda pair: (
@@ -200,7 +201,7 @@ def walked_strip_closed(self, token, summaries, open_acts, on_closed):
                        reverse=True)
         tenth = times[board.STRIP_SIZE - 1] if len(times) >= board.STRIP_SIZE else None
         stat = token.stat(log.round_log(summary.log_dir))
-        if stat is None or (tenth is not None and ph._when(stat) < tenth):
+        if stat is None or (tenth is not None and ph._when(stat) < min(tenth, since)):
             break
         key = (stat, token.stat(token.config))
         kept = self.closed.get(summary.name)
@@ -211,7 +212,7 @@ def walked_strip_closed(self, token, summaries, open_acts, on_closed):
                 ph._log_once(exc, "reading a closed round for the strip failed")
                 continue
             kept = ph.Closed(key, tuple(board.strip_entries(part_)), ph._claims(part_),
-                             part_.seen)
+                             part_.seen, board.day_acts(part_, since))
         made[summary.name] = kept
         found += kept.acts
     return made
@@ -335,8 +336,11 @@ def test_the_board_is_the_one_the_walks_make_first_after_a_log_grew_and_at_a_git
             assert _value(walked) == found
 
     both()
+    # Every closed round whose log was written in the last day is read for the day's
+    # acts as well as the strip's: the old rounds' logs are stamped after the clock's
+    # now, so all of them are read, not only the strip's ten.
     assert [one for one in kept.closed if one.startswith("kestrel/old-")] == [
-        f"kestrel/old-{k:02d}" for k in range(12, 12 - board.STRIP_SIZE, -1)]
+        f"kestrel/old-{k:02d}" for k in range(12, -1, -1)]
     append(rich / "billing-export", "check.ran", stage="B1", step="check",
            commit=page_kit.TIP, argv=["false"], exit_code=1, duration_s=1.0,
            output="/scratch/check-3.log")
@@ -345,6 +349,34 @@ def test_the_board_is_the_one_the_walks_make_first_after_a_log_grew_and_at_a_git
     clock.now_s += ph.GIT_PASS_S
     both()
     assert kept.gathers == walked.gathers == 3
+
+
+def test_a_build_and_a_design_turn_quiet_with_no_new_event(rich, monkeypatch):
+    clock = Clock()
+    board_ = ph.Board(clock=clock)
+    first = _value(board_)["doing"]
+    assert {one["stage"] for one in first} >= {None, "B1", "B2"}
+    assert {one["place"] for one in first} == {right_now.RUNNING}
+    made: list[str] = []
+    real = ph._make
+    monkeypatch.setattr(ph, "_make", lambda name, *args, **kwargs: (
+        made.append(name), real(name, *args, **kwargs))[1])
+
+    def places_after(hours: float) -> set[str]:
+        at_s = time.time() + hours * 3600
+        monkeypatch.setattr(ph.log, "stamp",
+                            lambda when_s=None: stamp(at_s if when_s is None else when_s))
+        clock.now_s += ph.GIT_PASS_S
+        found = _value(board_)["doing"]
+        # Only the place moved: what each is doing, and since when, is as it was.
+        assert [{**one, "place": None} for one in found] == [
+            {**one, "place": None} for one in first]
+        return {one["place"] for one in found}
+
+    stamp = log.stamp
+    assert places_after(build_count.QUIET_HOURS - 1) == {right_now.RUNNING}
+    assert places_after(build_count.QUIET_HOURS) == {right_now.STUCK}
+    assert made == []
 
 
 # -- each read once a gather ---------------------------------------------------------------

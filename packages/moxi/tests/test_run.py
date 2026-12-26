@@ -306,6 +306,14 @@ def test_without_if_the_command_just_runs(demo):
     assert [(r["unit"], r["result"]) for r in lines()] == [("demo/user-row", "ran")]
 
 
+def test_a_runtime_run_line_keeps_its_precise_start_alongside_the_stamp(demo):
+    args = run.parse(["--record", "demo/daemon", "--runtime", "--", PY])
+    run._line(args, at=1_767_225_600.875, seconds=0.125, result="ran", code=3)
+    [line] = lines()
+    assert line == {"unit": "demo/daemon", "at": "2026-01-01T00:00:00Z",
+                    "started": 1_767_225_600.875, "seconds": 0.125, "result": "ran", "exit": 3}
+
+
 def test_a_command_that_cannot_start_is_127(demo, tmp_path):
     code = run.main(["--record", "demo/snapshot", "--", str(tmp_path / "missing")])
     assert code == 127

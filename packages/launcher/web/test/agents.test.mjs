@@ -81,6 +81,30 @@ test("a tile takes the words under its name first while it runs, with the waitin
   assert.equal(markOf(agent("other", { running: 1, session: "claude/s1" }), facts), "working");
 });
 
+test("a tile whose newest session asks takes its words with the waiting-on-you mark, the words under its name first", () => {
+  const facts = { "claude/s1": { mark: "working", words: "waiting on you", yours: true }, "claude/s2": { mark: "idle", words: "idle" } };
+  const asks = agent("a", { running: 1, session: "claude/s1" });
+  assert.equal(stateWord(asks, facts), "waiting on you");
+  assert.equal(markOf(asks, facts), "yours");
+  assert.equal(stateWord(agent("a", { running: 2, session: "claude/s1" }), facts), "2 running, newest waiting on you");
+  assert.equal(markOf(agent("a", { running: 2, session: "claude/s1" }), facts), "yours");
+  // The words under its name stay first.
+  const named = { ...facts, "@a": { words: "has a question" } };
+  assert.equal(stateWord(asks, named), "has a question");
+  assert.equal(markOf(asks, named), "yours");
+  // Not running or its folder gone: no ask shows.
+  assert.equal(markOf(agent("a", { session: "claude/s1" }), facts), null);
+  assert.equal(stateWord(agent("a", { running: 1, session: "claude/s1", folder_missing: true }), facts), "folder missing");
+  // Another session's fact, yours other than true, or none handed: as before.
+  assert.equal(markOf(agent("a", { running: 1, session: "claude/s2" }), facts), "idle");
+  assert.equal(markOf(agent("a", { running: 1, session: "claude/s1" }), { "claude/s1": { mark: "working", words: "working", yours: "yes" } }),
+               "working");
+  assert.equal(markOf(agent("a", { running: 1, session: "claude/s1" }), { "claude/s1": { mark: "idle", words: " ", yours: true } }),
+               "idle");
+  assert.equal(stateWord(asks, {}), "running");
+  assert.equal(markOf(asks, {}), null);
+});
+
 test("where it works reads as its own folder, its project, its folder's name or no set place", () => {
   assert.equal(placeWords(agent("a", { works: "own", project_key: "a" })), "own folder");
   assert.equal(placeWords(agent("a", { works: "project", project_key: "billing" })), "billing");

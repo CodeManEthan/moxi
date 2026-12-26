@@ -1,4 +1,4 @@
-"""comms' interfaces 2 through 13 (`moxi_comms.api`): the announcement, the pins, and
+"""comms' interfaces 2 through 14 (`moxi_comms.api`): the announcement, the pins, and
 the library's send against a live rig.
 
 The pins hold every public name and the send's signature, so a change to the interface
@@ -42,10 +42,10 @@ def backend():
 
 # --------------------------------------------------------------------------- the pins
 
-def test_the_announcement_offers_interfaces_2_through_13():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13})
+def test_the_announcement_offers_interfaces_2_through_14():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14})
     assert module.API == "moxi_comms.api"
-    assert api.INTERFACE == 13
+    assert api.INTERFACE == 14
 
 
 def test_the_codex_wrapper_takes_a_resume():
@@ -200,7 +200,12 @@ def test_load_finds_comms_and_its_api():
     assert callable(found.api.keeps_marked_replies)
     assert isinstance(found.api.ACP_WRAPPER_FLAGS, frozenset)
     modules.reset()
-    assert not modules.load("comms", interface=14).ok
+    found = modules.load("comms", interface=14)
+    assert found.api is api
+    assert "steers" in api.Recipient.__dataclass_fields__
+    assert "takes_steer" in api.RosterRow.__dataclass_fields__
+    modules.reset()
+    assert not modules.load("comms", interface=15).ok
     modules.reset()
     assert not modules.load("comms", interface=1).ok
 
@@ -355,7 +360,7 @@ def test_the_outcomes_deliveries_and_exit_codes():
         "outcome", "message_id", "recipients", "refusal", "notes", "said", "code",
         "replies_until"]
     assert list(api.Recipient.__dataclass_fields__) == ["qualified", "delivery",
-                                                        "cold_at", "reason"]
+                                                        "cold_at", "reason", "steers"]
     assert list(api.Refusal.__dataclass_fields__) == ["code", "text"]
 
 
@@ -396,7 +401,8 @@ def test_the_reads_and_names_are_pinned():
         assert list(inspect.signature(getattr(api, name)).parameters) == params, name
     assert list(api.Agent.__dataclass_fields__) == ["qualified", "name", "scope", "tier",
                                                     "adapter", "directors",
-                                                    "policy_directors", "seat_mark"]
+                                                    "policy_directors", "seat_mark",
+                                                    "steered_by", "lead", "takes_steer"]
     assert list(api.Standing.__dataclass_fields__) == ["qualified", "name", "scope",
                                                        "kind", "module", "holder"]
     assert list(api.IdentityState.__dataclass_fields__) == ["qualified", "state", "holder",
@@ -415,7 +421,7 @@ def test_the_reads_and_names_are_pinned():
     assert list(api.RosterRow.__dataclass_fields__) == [
         "qualified", "name", "scope", "live", "kind", "module", "tier", "adapter",
         "directors", "session_id", "bound_at", "awaiting", "cache", "holder", "via",
-        "policy_directors", "seat_mark"]
+        "policy_directors", "seat_mark", "steered_by", "lead", "takes_steer"]
     assert list(api.CacheFact.__dataclass_fields__) == ["kind", "until"]
     params = inspect.signature(api.roster_rows).parameters
     assert params["timeout_s"].default == api.READ_DEADLINE

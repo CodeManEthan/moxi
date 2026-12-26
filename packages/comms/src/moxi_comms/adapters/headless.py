@@ -633,6 +633,14 @@ class HeadlessEnding:
         self.log.info("%s", end_line(HOST_ENDED, waiting))
 
 
+def reads_steer_at_next_turn(*, headless: bool) -> bool:
+    """Whether a Claude Code session reads a steered message only at its next turn: a
+    headless run (`claude -p`) takes a steer and acts on it once its turn is done, so it
+    takes no message mid-turn. The launch's line on who steers it
+    (`session.steering_line`) and its adapter's `takes_steer` both read this."""
+    return bool(headless)
+
+
 def end_line(cause: str, waiting: int | None, why: str = "") -> str:
     """The one log line a headless session's end writes."""
     rows = "" if waiting is None else f"; {waiting} row(s) left waiting for the name"

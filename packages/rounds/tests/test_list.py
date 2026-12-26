@@ -1172,7 +1172,7 @@ def test_levels_of_other_names_and_one_no_longer_configured_read_by_their_names(
     assert "   parked: B4 (level shelved)   " in line
 
 
-def test_a_stage_parked_by_its_projects_mark_keeps_its_level_in_the_list(leveled, capsys):
+def test_a_stage_parked_by_its_project_reads_parked_in_the_list(leveled, capsys):
     from test_show import set_level
 
     round_dir = leveled()
@@ -1181,7 +1181,9 @@ def test_a_stage_parked_by_its_projects_mark_keeps_its_level_in_the_list(leveled
                  "planner"]) == 0
     capsys.readouterr()
     line = listed_line(read_git=False)
-    assert "   levels: B1 priority (kind ruled)   parked: B1, B2, B3, B4, B5, B6 " in line
+    assert "levels:" not in line
+    assert "   parked: B1, B2, B3, B4, B5, B6 " in line
+    assert "still runs" not in line
 
 
 def test_an_ended_round_has_neither_part(leveled):

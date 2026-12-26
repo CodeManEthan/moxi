@@ -54,14 +54,14 @@ TEARDOWN = "moxi_loadout.teardown:teardown"
 SEGMENT = None
 #: loadout's page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_loadout.page:PAGE"
-#: The page; the drift block the shell's home places: how many items aren't ok, linking
+#: The page; the drift block the shell's home places: how many items need the user, linking
 #: to the page; and the facts the Projects page places: the opened project's items.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Loadout", "contract": 1, "place": "page",
              "group": "setup", "order": 10,
              "doc": "Your items for each harness, their states, the global file and installs"},
     "drift": {"script": "drift.js", "title": "Loadout drift", "contract": 1, "place": "block",
-              "home": True, "doc": "How many of your items aren't ok, linking to the page"},
+              "home": True, "doc": "How many of your items need you, linking to the page"},
     "project-facts": {"script": "project-facts.js", "title": "Loadout",
                       "doc": "The opened project's items, for the Projects page",
                       "contract": 1, "place": "inline",

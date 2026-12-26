@@ -163,6 +163,9 @@ def test_the_board_fits_its_shape_and_holds_every_kind_of_row(kit):
     assert dropped["on"] == {"step": "dropped", "state": "done"}
     assert all({"text", "code", "weight"} <= set(part)
                for one in value["rounds"] for part in one["phrase"])
+    assert all(set(one) == set(page.DOING.items) for one in value["doing"])
+    assert {(one["round"], one["stage"]) for one in value["doing"]} >= {
+        (BUSY, "B1"), (SMALL, "B1"), (FRESH, None)}
 
 
 def test_counted_is_what_the_summary_counts_and_the_board_still_fits_its_shape(kit):
@@ -190,6 +193,65 @@ def test_counted_is_what_the_summary_counts_and_the_board_still_fits_its_shape(k
     summary = listing.summary(listing.waiting(read_git=False))
     assert dict(summary.counts) == {key: len(found) if isinstance(found, list) else found
                                     for key, found in counted.items()}
+
+
+def test_the_feed_is_the_board_s_day_acts_counted_items_and_open_builds_in_its_shape(
+        kit, monkeypatch):
+    switched(kit)
+    page_kit.seed_ruled_round(kit)
+    gathered = []
+    real = ph.Board._gather_from
+    monkeypatch.setattr(ph.Board, "_gather_from",
+                        lambda self, *args, **kwargs: gathered.append(1)
+                        or real(self, *args, **kwargs))
+    [(status, value), (feed_status, fed)] = run(("/api/rounds", None), ("/api/feed", None))
+    assert (status, feed_status) == (200, 200), fed
+    # The feed answers from the board the server holds: it gathers nothing of its own.
+    assert len(gathered) == 1
+    lb = loopback()
+    assert conforms(fed, lb.Out("table", items={"now": lb.Out("float"), **page.FEED, **page.MARKED}))
+    assert set(fed) == {"now", *page.FEED, *page.MARKED} - {"so_far"}
+    assert (fed["mark"], fed["read_at"], fed["state"]) == (
+        value["mark"], value["read_at"], value["state"])
+    # The day's acts are the board's, newest first, each of a named kind.
+    assert fed["acts"] == value["acts"] != []
+    assert [one["at"] for one in fed["acts"]] == sorted(
+        (one["at"] for one in fed["acts"]), reverse=True)
+    assert {one["kind"] for one in fed["acts"]} <= {"build", "landing"}
+    assert {"commissioned", "dropped"} <= {one["act"] for one in fed["acts"]}
+    # Only the counted items, with the words and time the board shows them with.
+    waiting, counted = value["waiting"], value["counted"]
+    for listed in ("questions", "decisions"):
+        shown = {(one["holder"], one["id"]): one for one in waiting[listed]}
+        assert fed[listed] == [
+            {key: shown[(one["holder"], one["id"])].get(key)
+             for key in ("holder", "id", "text", "at")} for one in counted[listed]]
+    assert len(fed["questions"]) == 3 and len(fed["decisions"]) == 1
+    # Live counts the board's lines that have an open build.
+    assert fed["live"] == sum(1 for one in value["rounds"] for line in one["lines"]
+                              if line.get("building") is not None) > 0
+
+
+def test_the_feed_before_the_first_whole_board_is_its_mark_alone(kit, monkeypatch):
+    monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 0.0)
+    go = threading.Event()
+    real = ph._make
+
+    def make(name, *args, **kwargs):
+        go.wait(10)
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr(ph, "_make", make)
+    try:
+        [(status, fed)] = run(("/api/feed", None))
+    finally:
+        go.set()
+    assert status == 200
+    assert set(fed) <= {"now", *page.MARKED} and fed["reading"] is not None
+    # The gather it started ends inside the test, with the whole board.
+    monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 60.0)
+    [(status, fed)] = run(("/api/feed", None))
+    assert (status, fed["state"]) == (200, "up")
 
 
 def test_a_first_reading_s_rows_so_far_reach_the_page_in_their_shape(kit, monkeypatch):
@@ -233,8 +295,8 @@ def test_a_board_in_state_error_counts_nothing_has_no_work_and_fits_its_shape(ki
     assert value["state"] == "error"
     assert conforms(value, lb.Out("table", items={"now": lb.Out("float"), **page.BOARD, **page.MARKED}))
     assert set(value) == {"now", *page.BOARD, *page.MARKED} - {"so_far"}
-    assert (value["counted"], value["work"]) == (
-        {"questions": [], "decisions": [], "jobs": 0, "switches": 0}, [])
+    assert (value["counted"], value["work"], value["doing"]) == (
+        {"questions": [], "decisions": [], "jobs": 0, "switches": 0}, [], [])
     assert ph._empty("2026-01-02T00:00:00Z")["counted"] == value["counted"]
 
 

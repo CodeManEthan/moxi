@@ -270,17 +270,41 @@ const union = (rects) => {
   return { left: Math.min(...all.map((r) => r.left)), right: Math.max(...all.map((r) => r.right)),
            top: Math.min(...all.map((r) => r.top)), bottom: Math.max(...all.map((r) => r.bottom)) };
 };
-// How far `box` cuts `rect` off, across and down, or null where it cuts nothing.
+const scrolls = (overflow) => overflow === "auto" || overflow === "scroll";
+// The vertical extent a scroll box can show, in the coordinates of its current scroll.
+const scrollRange = (box, style, shown) => {
+  const horizontal = style.writingMode === "horizontal-tb";
+  const inlineUp = (style.direction === "rtl") !== (style.writingMode === "sideways-lr");
+  const flexReversed = style.display.endsWith("flex")
+    && style.flexDirection === (horizontal ? "column-reverse" : "row-reverse");
+  const upwards = (!horizontal && inlineUp) !== flexReversed;
+  const extent = box.scrollHeight - box.clientHeight;
+  const offset = box.scrollTop;
+  return {
+    top: shown.top - offset - (upwards ? extent : 0),
+    bottom: shown.bottom - offset + (upwards ? 0 : extent),
+  };
+};
+// How far `box` cuts `rect` off and what the next box up needs to contain.
 const cutBy = (box, rect) => {
   const style = getComputedStyle(box);
   if (style.display === "inline" || style.display === "contents") return null;
-  const across = style.overflowX !== "visible", down = style.overflowY === "hidden" || style.overflowY === "clip";
+  const across = style.overflowX !== "visible", scrollY = scrolls(style.overflowY);
+  const down = scrollY || style.overflowY === "hidden" || style.overflowY === "clip";
   if (!across && !down) return null;
   const shown = room(box);
   const x = across ? Math.max(0, shown.left - rect.left) + Math.max(0, rect.right - shown.right) : 0;
-  const y = down ? Math.max(0, shown.top - rect.top) + Math.max(0, rect.bottom - shown.bottom) : 0;
-  if (x <= 1 && y <= 1) return null;
-  return { box, style, shown, x: x > 1 ? x : 0, y: y > 1 ? y : 0 };
+  const outsideY = (range) => Math.max(0, range.top - rect.top) + Math.max(0, rect.bottom - range.bottom);
+  let y = down ? outsideY(shown) : 0;
+  let bounds = rect;
+  if (scrollY && y > 0) {
+    const remaining = outsideY(scrollRange(box, style, shown));
+    // Use this box's scrollport for outer clips when scrolling can reach the part
+    // outside, even at a fractional edge. Here the sideways check uses the element.
+    if (remaining < y && remaining <= 1) bounds = shown;
+    y = remaining;
+  }
+  return { style, shown, bounds, x: x > 1 ? x : 0, y: y > 1 ? y : 0 };
 };
 // The element `element` is drawn under at a point, through shadow roots.
 const hitAt = (x, y) => {
@@ -331,20 +355,24 @@ return async (share) => {
   const say = (element, what) => { if (!found.has(element)) found.set(element, `${name(element)} ${what}`); };
   const look = (element, rect, text, own) => {
     if (!rect) return;
+    let bounds = rect;
     for (const box of clippers(element, own)) {
-      const cut = cutBy(box, rect);
+      const atBox = bounds;
+      const cut = cutBy(box, atBox);
       if (!cut) continue;
+      bounds = cut.bounds;
+      if (!cut.x && !cut.y) continue;
       // A box a pixel or less across hides what it holds on purpose (a visually hidden label).
       if (cut.shown.width <= 1 || cut.shown.height <= 1) return;
       const ellipsis = cut.style.textOverflow === "ellipsis" && cut.x > 0 && cut.y === 0;
       const clamped = (cut.style.webkitLineClamp ?? "none") !== "none" && cut.y > 0 && cut.x === 0;
       if (ellipsis || clamped) {
-        const hidden = ellipsis ? cut.x / (rect.right - rect.left) : cut.y / (rect.bottom - rect.top);
+        const hidden = ellipsis ? cut.x / (atBox.right - atBox.left) : cut.y / (atBox.bottom - atBox.top);
         if (hidden <= share) continue;
         say(element, `hides ${Math.round(hidden * 100)}% of "${short(text)}" under ${ellipsis ? "an ellipsis" : "a line clamp"} of ${name(box)}`);
         return;
       }
-      const how = cut.style.overflowX === "auto" || cut.style.overflowX === "scroll"
+      const how = scrolls(cut.style.overflowX) || (cut.y > 0 && scrolls(cut.style.overflowY))
         ? "past the shown edge of the scroll box" : "cut off by the overflow of";
       say(element, `"${short(text)}" is ${how} ${name(box)} (${Math.round(cut.x)} px across, ${Math.round(cut.y)} px down)`);
       return;
@@ -731,8 +759,10 @@ def check_clipped(page: Any, *, module: str | None = None, route: str = "",
     - a box that holds it and clips it (`overflow` other than `visible` across, or
       `hidden` or `clip` down; its own box too, for its own text) shows only part of it,
       or none: so text past the shown edge of a box that scrolls sideways counts, as
-      the part out of sight shows nothing until scrolled to; a box that scrolls only
-      down does not cut what is below its fold;
+      the part out of sight shows nothing until scrolled to. For text or controls off
+      the vertical edge of a scroll box, the check reports anything beyond its scroll
+      range. When scrolling can reach them, boxes farther out are checked against the
+      scroll box's shown area;
     - its box runs past the page's left or right edge; or
     - a layer placed `absolute` that is no overlay paints a background over part of it.
 

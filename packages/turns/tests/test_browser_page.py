@@ -252,14 +252,12 @@ def test_a_session_with_an_open_interaction_waits_between_problem_and_idle(
         panel, make_endpoint, ui_contexts, ui_times):
     trouble, _ = make_endpoint(harness("/srv/work/trouble", trouble="the host is loading"),
                                session_id=SID)
-    waiting_fake = harness("/srv/work/waiting")
-    waiting_fake.can = frozenset({*waiting_fake.can, "interactions"})
-    waiting, _ = make_endpoint(waiting_fake, session_id=SID2)
+    waiting, _ = make_endpoint(waiting_harness("/srv/work/waiting"), session_id=SID2)
     waiting.interaction_opened({
         "interaction": "i1", "session_id": SID2, "kind": "permission",
         "title": "Run a command", "detail": {}, "turn_id": None,
         "opened_at": 1.0, "closed_at": None, "how": None, "by": None,
-        "options": []})
+        "options": ALLOW_ONCE})
     idle, _ = make_endpoint(harness("/srv/work/idle"), session_id=SID3)
     data = panel.listed({key_of(trouble), key_of(waiting), key_of(idle)})
     listed = {entry["key"]: entry for entry in data["sessions"]}
@@ -275,8 +273,10 @@ def test_a_session_with_an_open_interaction_waits_between_problem_and_idle(
     expect(waits).to_have_count(1)
     # The amber diamond, and its words at 600.
     expect(waits.locator("moxi-ui-mark")).to_have_attribute("state", "yours")
-    expect(cell(waits, "state")).to_have_text(re.compile(r"^waiting( since .+)?$"))
+    # Its time is the request's own, and its news leads with what it asks.
+    expect(cell(waits, "state")).to_have_text(re.compile(r"^waiting since .+$"))
     expect(cell(waits, "state").locator(".moxi-need")).to_have_css("font-weight", "600")
+    expect(cell(waits, "news")).to_have_text("asks: Run a command")
 
 
 def test_a_session_that_does_not_answer_in_time_says_so(panel, make_endpoint, ui_contexts, ui_times):
@@ -450,19 +450,27 @@ FRAME = """(page) => {
 }"""
 
 
+#: A permission's one option: an interaction Moxi can answer, which a row counts.
+ALLOW_ONCE = [{"optionId": "once", "name": "Allow once", "kind": "allow_once"}]
+
+
 def waiting_harness(cwd: str):
-    """A stand-in harness that keeps interactions, so one opened makes its row wait."""
-    fake = harness(cwd)
+    """A stand-in harness that keeps and answers interactions, so one opened makes its row
+    wait."""
+    fake = harness(cwd, answer_interaction=lambda interaction, answer, by: False)
     fake.can = frozenset({*fake.can, "interactions"})
     return fake
 
 
 def ask(ep, session_id: str) -> None:
-    """Opens a permission question on `ep`'s session, which then waits on the person."""
+    """Opens a permission question on `ep`'s session, opened two minutes ago, which then
+    waits on the person."""
     ep.interaction_opened({
         "interaction": "i1", "session_id": session_id, "kind": "permission",
-        "title": "Run a command", "detail": {}, "turn_id": None,
-        "opened_at": 1.0, "closed_at": None, "how": None, "by": None, "options": []})
+        "title": "Execute `git push origin main`",
+        "detail": {"kind": "execute", "title": "git push origin main"}, "turn_id": None,
+        "opened_at": datetime.now(UTC).timestamp() - 120, "closed_at": None, "how": None, "by": None,
+        "options": ALLOW_ONCE})
 
 
 def test_the_page_stands_in_the_kits_frame_as_one_table_whose_chevron_opens_a_row(

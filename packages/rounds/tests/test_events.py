@@ -21,6 +21,14 @@ def test_the_types_are_the_ones_a_log_holds():
         "fix.back",
         "fix.grouped",
         "fix.off",
+        "later.added",
+        "later.due",
+        "later.ended",
+        "later.taken",
+        "later.telling",
+        "later.told",
+        "later.unread",
+        "later.waits",
         "ruling.recorded", "ruling.shown", "ruling.tagged", "build.commissioned",
         "build.claimed",
         "build.handed_in",
@@ -121,6 +129,7 @@ LEVEL_ALL = {**LEVEL_SET, "build": "a1b2c3", "kind": "fix", "unblocks": "B2",
 def test_a_level_set_passes_with_all_its_fields_and_with_the_required_ones_alone():
     events.check("build.level", LEVEL_ALL)
     events.check("build.level", LEVEL_SET)
+    events.check("build.level", {**LEVEL_SET, "parked_by": "project"})
     events.check("build.level", {**LEVEL_SET, "as_set": {
         "runs": "alone", "lands_while_paused": True, "side": "before",
         "keeps_urgent_place": True}})

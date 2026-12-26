@@ -53,6 +53,7 @@ from .. import owed as owed_mod
 from ..claimhold import ClaimHolder
 from ..client import (DaemonClient, DaemonError, DaemonOffline, DaemonTimeout,
                       LauncherRequest, backoff_delays, own_work_dir)
+from ..client import steering as client_steering
 from ..config import ConfigError
 from ..context import BARE_COMMS
 from ..membership import DEFAULT_PROC, TREE, Root
@@ -88,12 +89,13 @@ def launch_stamp() -> str:
     return f"{os.getpid()}@{started}"  # noqa: MX7 -- a process id
 
 
-def plan_head(agent, roster, say, *, record: str, harness: str = "") -> None:
+def plan_head(agent, roster, say, *, record: str, steers=None) -> None:
     """The head of a wrapper's plan: the identity, roster, cwd, `record` (the
     harness's own line for the thread or session it keeps), and the agent's directors
     when it has any, each policy director marked (`session.directors_line`), or that it
     opted out of them. A launch that says who may steer the agent gets its line too
-    (`session.steering_line`), by what turns' adapter for `harness` can do."""
+    (`session.steering_line`), by what the session makes of a message mid-turn:
+    `steers()`, asked only then, answers it (True, False, or None where it can't say)."""
     from .session import directors_line, steering_line
 
     say(f"identity   {agent.qualified}")
@@ -104,9 +106,11 @@ def plan_head(agent, roster, say, *, record: str, harness: str = "") -> None:
                           opted_out=not getattr(agent, "takes_policy_directors", True))
     if said:
         say(f"  directors  {said}")
-    steering = steering_line(harness, getattr(agent, "steered_by", None), agent.directors,
+    steered_by = getattr(agent, "steered_by", None)
+    steering = steering_line(steered_by, agent.directors,
                              getattr(agent, "policy_directors", ()),
-                             lead=getattr(agent, "lead", None))
+                             lead=getattr(agent, "lead", None),
+                             steers=steers() if steered_by and steers else None)
     if steering:
         say(f"  steered by {steering}")
 
@@ -230,6 +234,19 @@ class HarnessAdapter:
         render as `agent.directors` is."""
         return tuple(getattr(self.agent, "policy_directors", None) or ())
 
+    def steering(self) -> dict:
+        """Who may steer the agent, as each bind tells it (`client.steering`): its
+        launch's setting, lead and directors, as the agent holds them."""
+        return client_steering(getattr(self.agent, "steered_by", None),
+                               getattr(self.agent, "lead", None),
+                               getattr(self.agent, "directors", None) or (),
+                               self._policy_directors())
+
+    def _without_start_text(self) -> bool:
+        """Whether the session never got comms' start text, as its agent says
+        (`without_start_text`); an agent that says nothing got it."""
+        return bool(getattr(self.agent, "without_start_text", False))
+
     # ------------------------------------------------------------------ the claim
     def _make_holder(self) -> None:
         """This adapter is its session's top process and its claim holder. Its claim
@@ -323,7 +340,8 @@ class HarnessAdapter:
                                project=self.agent.scope, adapter=self.KIND,
                                report=self.session_report(register=True),
                                claim=self.claims.key, work_dir=self.work_dir(),
-                               launch=self.launcher_request.value())
+                               launch=self.launcher_request.value(),
+                               steering=self.steering())
 
         def accept(resp):
             qualified = resp["identity"]["qualified"]
@@ -816,7 +834,8 @@ class HarnessAdapter:
         high = max(int(mid) for mid in ids)
         try:
             text = render_digest(batch, None, self.agent.directors, clock=self.clock,
-                                 policy=self._policy_directors())
+                                 policy=self._policy_directors(),
+                                 without_start_text=self._without_start_text())
             self._digests[str(high)] = ids
             self._batches[str(high)] = batch
             report = invocation_of(batch[0]) if batch else None

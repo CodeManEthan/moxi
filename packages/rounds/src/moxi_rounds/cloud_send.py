@@ -102,6 +102,12 @@ request's state and acts on it, again and again until it ends:
 - dead after it waited for it: it ends with exit 75, as it does when the service, the
   remote or the round's lock fail it for `wait_s` (`NoResult`), and the next run asks afresh.
 
+**Changes not committed** in the build's worktree hold back a new request: the record of
+one, the push of one that was only asked for (`check.sending`) and `--again` refuse them as
+the build's gates do. Beside a request that was sent, or may have been, and has no recorded
+end (`sent_unended`), they hold back neither the wait for its result nor its read nor its
+record, since the cloud checks a commit; everything else the gates find still refuses.
+
 At its first wait a check that is a job of the launcher's queue asks to leave the queue's
 command count (`queue_count`), and never asks to come back.
 
@@ -278,6 +284,16 @@ def sends(state: states.State, stage: str, request: Mapping) -> list[tuple[dict,
                                 and event.get("outcome") != REFUSED):
                 found[-1] = (sending, event)
     return found
+
+
+def sent_unended(state: states.State, stage: str, request: Mapping) -> bool:
+    """Whether `request` was sent, or may have been, by the log, and has no recorded end: a
+    send of it on record that was not refused, with an outcome or none yet, and no result
+    or cut of it. Changes not committed in the build's worktree hold back no wait for its
+    result, nor its read or its record (`checking.unmet_but_changes`)."""
+    return cloud_check.result_of(state, stage, request) is None and any(
+        sent is None or sent.get("outcome") != REFUSED
+        for _sending, sent in sends(state, stage, request))
 
 
 def refused_since(state: states.State, stage: str, request: Mapping, *,
@@ -902,11 +918,15 @@ class Checked:
                 self._unread = str(exc)
         return own.cloud_check(self.settings, self.repo)
 
-    def read_build(self, view, *, if_due: bool = False) -> None:
+    def read_build(self, view, *, if_due: bool = False, asks: bool = False) -> None:
         """Read the build under the gates every check of it has, and keep it. Raises
         `Refused` with each that does not hold, and when the tip or the merge-base is no
         longer the one this check first read; with `if_due`, `checking._AlreadyChecked`
-        first where a run of the check is on record at the tip."""
+        first where a run of the check is on record at the tip. Changes not committed in
+        the worktree refuse nothing where the newest request at the tip and merge-base read
+        now was sent, or may have been, and has no recorded end (`sent_unended`): the wait
+        for its result, its read and its record go on. `asks`, for a read that asks for a
+        request or sends one, refuses them whatever that request says."""
         look = checking.look_build(view, name=self.name, stage=self.stage,
                                    settings=self.settings, again=self.command)
         if if_due:
@@ -915,8 +935,14 @@ class Checked:
                                                 settings=self.settings)
             if already is not None:
                 raise checking._AlreadyChecked(already)
-        if look.unmet:
-            raise Refused(look.unmet)
+        unmet = look.unmet
+        if unmet and not asks and look.tip is not None and look.merge_base is not None:
+            newest = cloud_check.asked_at(view.state, self.stage, tip=look.tip,
+                                          base=look.merge_base)
+            if newest is not None and sent_unended(view.state, self.stage, newest):
+                unmet = checking.unmet_but_changes(look)
+        if unmet:
+            raise Refused(unmet)
         if self.look is not None and (look.tip, look.merge_base) != (
                 self.look.tip, self.look.merge_base):
             raise Refused([Unmet(
@@ -1035,7 +1061,7 @@ class Checked:
                   "push_commit": commit}
 
         def gate(view):
-            self.read_build(view)
+            self.read_build(view, asks=True)
 
         def event(view, _result):
             self._still_mine(view.state, request, before)
@@ -1199,13 +1225,14 @@ class Checked:
 
     # -- the requests ------------------------------------------------------------------
 
-    def begin(self, *, if_due: bool = False, limits: bool = True) -> None:
+    def begin(self, *, if_due: bool = False, limits: bool = True,
+              asks: bool = False) -> None:
         """Read the build and its pick, before anything is asked. Raises what `read_build`
-        does and `cloud_check.KeptHere` for a build its pick keeps on this machine, with
-        `limits` false only one that no check in the cloud can pass. With
-        `if_due` it notes a newest request that is spent, which `_pass` asks anew."""
+        does, with `asks` as it says, and `cloud_check.KeptHere` for a build its pick keeps
+        on this machine, with `limits` false only one that no check in the cloud can pass.
+        With `if_due` it notes a newest request that is spent, which `_pass` asks anew."""
         view = write.look(self.where, wait_s=self.lock_wait_s, env=self.env)
-        self.read_build(view, if_due=if_due)
+        self.read_build(view, if_due=if_due, asks=asks)
         cloud_check._refuse_kept(self.look, settings=self.settings, say=self.say,
                                  limits=limits)
         newest = self.newest(view.state) if if_due else None
@@ -1229,7 +1256,7 @@ class Checked:
         seen = None if found.request is None else found.request["n"]
 
         def gate(view):
-            self.read_build(view)
+            self.read_build(view, asks=True)
 
         def event(view, _result):
             newest = self.newest(view.state)
@@ -1693,7 +1720,7 @@ class Checked:
         (`check_places`), the request is marked as asked for by a person, and the cloud's
         limits don't keep the build from it. An unsent request without the mark is only
         weighed there, and may never be sent, so a new one is recorded over it."""
-        self.begin(limits=not listed)
+        self.begin(limits=not listed, asks=True)
 
         def is_there(found: Standing) -> bool:
             return found.state == ANSWERED or found.state == UNSENT and (
@@ -1817,4 +1844,4 @@ __all__ = ["ANSWERED", "Answer", "Checked", "CLOUD_INTERFACE", "Clock", "DEAD", 
            "TakesNothing",
            "TurnTaken", "UNCLEAR", "UNSENT", "at_work", "check", "judge",
            "past_lock", "push", "refused_since", "remote_head", "request_lock", "sends",
-           "sessions_file", "standing", "starts", "turn_lock"]
+           "sent_unended", "sessions_file", "standing", "starts", "turn_lock"]

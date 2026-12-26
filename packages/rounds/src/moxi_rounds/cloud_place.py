@@ -5,18 +5,27 @@
    it: it waits for a session that may be going, records what it ended with, and ends
    the command with a result. A request that ended with none is a cut (`goes_on`), and the
    check comes back to weigh its places, as it does where there is nothing to wait for.
-   While the remote can't be read a result may be there, so nothing is recorded.
+   While the remote can't be read a result may be there, so nothing is recorded. Changes
+   not committed in the build's worktree hold back neither the wait nor the record beside
+   a request that was sent (`cloud_send.Checked.read_build`); once it ended with no
+   result they refuse the check as the build's gates do, its cut recorded first.
 2. The check then asks its places (`checking._choose`). The cloud takes checks (`is_open`)
    unless the project's note says that it takes nothing now, or an earlier check of the
    project waits for a place in it (`check_line.FOR_CLOUD`). While the cloud takes
    checks, full or not, a check that may go there polls only the machines named ahead of
-   it, in the machines' line, and the first place that is free takes the check (`keeps`).
-   A full cloud, a place that goes to an earlier check waiting for it, and a turn another
-   check has are no reasons to ask a machine named after the cloud. The check goes to
-   the cloud only when no earlier check waits for it: where the cloud has room then, it
-   waits for the turn as before, and a try that finds the turn taken, or the cloud full
-   after all, gives the turn back at once. A cloud that cut the check once is not asked
-   while another place may take it (`check_places.Choice.cloud_waits`).
+   it, in the machines' line, and the first place that is free takes the check (`keeps`),
+   for up to the project's `cloud_check.full_wait_s`. That time counts on this module's
+   clock from the first poll at which the check stays with the cloud and can't go there
+   (`note_wait`): the cloud is full, an earlier check waits for the place, or another
+   check has the turn. It starts anew once the check was sent there, and once the cloud
+   was seen to take nothing. Past it the check says so once and every place that fits it
+   is asked, the first that is free taking it; it keeps its ticket, its place in the
+   line and its mark that it waits for the cloud too, and still goes there when a place
+   there is its turn. The check goes to the cloud only when no earlier check waits for
+   it: where the cloud has room then, it waits for the turn as before, and a try that
+   finds the turn taken, or the cloud full after all, gives the turn back at once. A
+   cloud that cut the check once is not asked while another place may take it
+   (`check_places.Choice.cloud_waits`).
 3. Where the cloud takes nothing, `go` comes back and the check waits for its machines, its
    ticket saying that it waits for the cloud too. Once the time to try again has come, the
    cloud takes checks again: the check goes back to the machines named ahead of it, and
@@ -49,7 +58,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 
-from . import check_line, check_places, checking, cloud_check, cloud_send
+from . import check_line, check_places, checking, cloud_check, cloud_send, write
 from . import settings as own
 from . import state as states
 from .errors import Locked, Refused, Unmet
@@ -57,7 +66,8 @@ from .errors import Locked, Refused, Unmet
 #: A cloud that wasn't seen to take nothing for longer than this, in seconds, begins a new
 #: row of refusals: a try after the last one may take a push up to its time limit.
 ROW_GAP_S = 900.0
-#: How long the project's `cloud_check.wait_s` is kept before the config is read again.
+#: How long the project's `cloud_check.wait_s` and `full_wait_s` are kept before the
+#: config is read again.
 SETTINGS_KEPT_S = 15.0
 #: The clock, which a test that fakes it patches.
 _monotonic = time.monotonic
@@ -94,9 +104,11 @@ def read_sent(one: cloud_send.Checked) -> cloud_check.CloudChecked | None:
         done = one._record()
         if done is not None:
             cloud_send.Sessions(one.repo, one.env, one.say).remove(done.branch)
+            # Read with no gate of the build: the result is on record, and changes not
+            # committed refuse no read after it.
+            state = write.look(one.where, wait_s=one.lock_wait_s, env=one.env).state
             return replace(done, sends=True, left=check_places.places_left(
-                one.read_log(), one.stage, name=one.name, settings=one.settings,
-                tip=done.commit))
+                state, one.stage, name=one.name, settings=one.settings, tip=done.commit))
     limit_s = float(one.table()["wait_s"])
     why = f"no result yet, {found.passed_s:.0f} s of {limit_s:g} s passed"
     return cloud_check.CloudChecked(
@@ -141,8 +153,14 @@ class CloudPlace:
         #: began and when it was seen last.
         self.takes_nothing = False
         self._row_s = self._seen_s = float("-inf")
-        self._wait_s: tuple[float, float] | None = None
+        #: The project's `cloud_check` table as last read, and when.
+        self._table: tuple[Mapping, float] | None = None
         self._said: set[str] = set()
+        #: When this check began to stay with the cloud and could not go there, on this
+        #: module's clock; and, once that lasted `full_wait_s`, the cloud's reason in the
+        #: choice from then on, the machines named after it being asked too (`keeps`).
+        self._kept_s: float | None = None
+        self._full_why: str | None = None
 
     # -- the newest request ----------------------------------------------------------------
 
@@ -260,7 +278,7 @@ class CloudPlace:
         if not choice.cloud or choice.cloud_waits(checking._monotonic()):
             return False
         noted = cloud_send.Sessions(self.checked.repo, self.checked.env).nothing_taken(
-            wait_s=self._limit_s())
+            wait_s=self._setting_s("wait_s"))
         if noted is None and self._until_s > _monotonic():
             noted = cloud_send.TakesNothing(self._why, self._until_s - _monotonic())
         self.takes_nothing = noted is not None
@@ -281,15 +299,52 @@ class CloudPlace:
         branch = "" if request is None else str(request.get("branch") or "")
         return not self.checked._at_limit(branch)
 
+    def stays(self, choice: check_places.Choice) -> bool:
+        """Whether this check stays with the cloud, full or not: it may send, and the cloud
+        takes checks, is not out and has not cut it once."""
+        return (self.sends and choice.cloud and not self.takes_nothing
+                and not choice.cloud_waits(checking._monotonic()))
+
     def keeps(self, choice: check_places.Choice) -> bool:
         """Whether the cloud still takes this check, full or not, so only the machines
         named ahead of it are asked: also while it is full, while the place that frees
         goes to an earlier check that waits for it, and while another check has the
-        project's turn. A cloud that takes nothing, one that is out, or one that cut this
-        check once does not keep it: the machines named after it are asked. A plain check
-        that only asks (`sends` false) is never kept."""
-        return (self.sends and choice.cloud and not self.takes_nothing
-                and not choice.cloud_waits(checking._monotonic()))
+        project's turn, until that has lasted `cloud_check.full_wait_s` (`note_wait`). A
+        cloud that takes nothing, one that is out, or one that cut this check once does
+        not keep it, nor one that had no place for it for that long: the machines named
+        after it are asked, and the first place that is free takes the check. A plain
+        check that only asks (`sends` false) is never kept."""
+        return self.stays(choice) and self._full_why is None
+
+    def note_wait(self, choice: check_places.Choice) -> None:
+        """At a poll of the wait in the machines' line, after the check was offered to the
+        cloud where it was next (`is_next`) and is still here: count how long it has stayed
+        with the cloud (`stays`) and could not go there. Once that is the project's
+        `cloud_check.full_wait_s`, read again as `wait_s` is, it says so once, and the
+        cloud keeps it no longer (`keeps`); from then on the cloud's reason in `choice`
+        says so. The time starts anew once the check was sent to the cloud, and once the
+        cloud was seen to take nothing. A list with no machine after the cloud counts
+        nothing."""
+        left = choice.left
+        if not self.stays(choice) or own.PLACE_CLOUD not in left or not left[
+                left.index(own.PLACE_CLOUD) + 1:]:
+            # With no machine named after the cloud there is nothing more to ask.
+            return
+        now_s = _monotonic()
+        if self._kept_s is None:
+            self._kept_s = now_s
+        limit_s = self._setting_s("full_wait_s")
+        if self._full_why is not None or now_s - self._kept_s < limit_s:
+            return
+        self._full_why = f"it had no place for this check for {limit_s:g} s"
+        choice.said(own.PLACE_CLOUD, self._full_why)
+        self.checked.say(f"{check_places.named(own.PLACE_CLOUD)} has had no place for this "
+                         f"check for {limit_s:g} s, so the machines named after it are "
+                         "asked too")
+
+    def _wait_anew(self) -> None:
+        """The time `note_wait` counts starts again at the next poll it counts."""
+        self._kept_s = self._full_why = None
 
     def going(self) -> tuple[str, ...]:
         """The branches whose sessions count now, in order."""
@@ -375,6 +430,7 @@ class CloudPlace:
         if isinstance(found, cloud_send.NoRoom):
             return
         if found is None:
+            self._wait_anew()
             raise checking.ReadAgain
         self._why, self._until_s = found.why, _monotonic() + found.left_s
         self.takes_nothing = True
@@ -395,7 +451,7 @@ class CloudPlace:
     def end_if_over(self) -> None:
         """For a check with no machine left: raise `cloud_send.NoResult` once the cloud took
         nothing for the project's `cloud_check.wait_s`."""
-        wait_s = self._limit_s()
+        wait_s = self._setting_s("wait_s")
         if self.takes_nothing and _monotonic() - self._row_s >= wait_s:
             raise cloud_send.NoResult(
                 f"the cloud took nothing for {wait_s:g} s, and no other place is left to "
@@ -404,13 +460,16 @@ class CloudPlace:
 
     # -- what it keeps ---------------------------------------------------------------------
 
-    def _limit_s(self) -> float:
+    def _setting_s(self, key: str) -> float:
+        """The project's `cloud_check.<key>`, a number of seconds, read again once it was
+        kept for `SETTINGS_KEPT_S`."""
         now_s = _monotonic()
-        if self._wait_s is None or now_s - self._wait_s[1] >= SETTINGS_KEPT_S:
-            self._wait_s = float(self.checked.table()["wait_s"]), now_s
-        return self._wait_s[0]
+        if self._table is None or now_s - self._table[1] >= SETTINGS_KEPT_S:
+            self._table = self.checked.table(), now_s
+        return float(self._table[0][key])
 
     def _nothing(self, choice: check_places.Choice, found: cloud_send.TakesNothing) -> None:
+        self._wait_anew()
         now_s = _monotonic()
         if now_s - self._seen_s > ROW_GAP_S:
             self._row_s = now_s
@@ -419,7 +478,7 @@ class CloudPlace:
                       f"; to be tried again in {found.left_s:.0f} s")
 
     def _not_now(self, choice: check_places.Choice, why: str, more: str = "") -> None:
-        choice.said(own.PLACE_CLOUD, why)
+        choice.said(own.PLACE_CLOUD, why if self._full_why is None else self._full_why)
         if why not in self._said:
             self._said.add(why)
             self.checked.say(f"passed over {check_places.named(own.PLACE_CLOUD)} for now: "

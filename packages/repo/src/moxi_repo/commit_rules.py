@@ -55,6 +55,12 @@ COMMIT_RULES = {
     "doc": "Check a commit message's trailer shape, and refuse tags in its subject and body.",
     "settings": {"refused-trailer": "multi", "tag-pattern": "multi", "rule": "multi",
                  "tag-check-trailers": "one"},
+    "reasons": {
+        "refused-trailer": "the message has a trailer this repo refuses",
+        "setting": "a setting of the piece in this repo can't be read",
+        "tag": "the message has a tag",
+        "trailer-shape": "the message's trailers are not in the shape git reads",
+    },
 }
 
 PIECE_ID = "repo/commit-rules"
@@ -83,10 +89,15 @@ def commit_msg(ctx) -> Outcome:
     with open(ctx.message_path, "rb") as fh:
         text = fh.read().decode("utf-8", "replace")
     comment, configured, separators = git_settings(ctx)
-    problems = _judge(text, ctx.settings, comment=comment, root=ctx.root,
-                      configured=configured, separators=separators)
+    problems = _judge_reasons(text, ctx.settings, comment=comment, root=ctx.root,
+                              configured=configured, separators=separators)
     if problems:
-        return Outcome.refuse(*problems)
+        reason, first = problems[0]
+        line = first.split("; fix it with:")[0]
+        if len(problems) > 1:
+            line += f", and {len(problems) - 1} more"
+        return Outcome.refuse(*(text for _, text in problems), reason=reason,
+                              history_line=line)
     return Outcome.ok()
 
 
@@ -158,11 +169,18 @@ def _judge(text: str, settings: dict[str, list[str]], *, comment: str, root: str
            configured, separators: str) -> list[str]:
     """`check_message` with the piece's settings in a repo, as the hook and
     `commit_rules_problems` both read them."""
+    return [line for _, line in _judge_reasons(text, settings, comment=comment, root=root,
+                                               configured=configured, separators=separators)]
+
+
+def _judge_reasons(text: str, settings: dict[str, list[str]], *, comment: str,
+                   root: str | None, configured, separators: str) -> list[tuple[str, str]]:
+    """`_judge`'s lines, each with the key of its declared reason."""
     tag_check_trailers, why = read_tag_check_trailers(settings)
-    problems = [] if why is None else [
-        f"{TAG_CHECK_TRAILERS} {why}; fix it with: moxi repo git-hooks add "
-        f"{root or 'PATH'} {PIECE_ID} --set {TAG_CHECK_TRAILERS}=true"]
-    return problems + check_message(
+    problems = [] if why is None else [(
+        "setting", f"{TAG_CHECK_TRAILERS} {why}; fix it with: moxi repo git-hooks add "
+                   f"{root or 'PATH'} {PIECE_ID} --set {TAG_CHECK_TRAILERS}=true")]
+    return problems + _problems(
         text, refused=settings.get(REFUSED_TRAILER, ()),
         patterns=settings.get(TAG_PATTERN, ()), comment=comment, root=root,
         configured=configured, separators=separators, tag_check_trailers=tag_check_trailers)
@@ -231,13 +249,22 @@ def check_message(text: str, *, refused=(), patterns=(), comment: str = "#",
     `configured` holds the trailer keys the repo's `trailer.*` config names, and
     `separators` its `trailer.separators`. With `tag_check_trailers`, the tag patterns
     read the trailer block's lines too."""
+    return [line for _, line in _problems(
+        text, refused=refused, patterns=patterns, comment=comment, root=root,
+        configured=configured, separators=separators,
+        tag_check_trailers=tag_check_trailers)]
+
+
+def _problems(text: str, *, refused, patterns, comment: str, root: str | None, configured,
+              separators: str, tag_check_trailers: bool) -> list[tuple[str, str]]:
+    """`check_message`'s lines in order, each with the key of its declared reason."""
     lines = _kept_lines(text, comment)
     paragraphs = _paragraphs(lines)
     refused_keys = {k.lower() for k in refused if k}
     configured_keys = {k.lower() for k in configured if k}
     shape = _Shape(separators or SEPARATORS, configured_keys)
     block, read_by_git = _trailer_block(paragraphs, shape, refused_keys | configured_keys)
-    problems: list[tuple[int, str]] = []
+    problems: list[tuple[int, str, str]] = []
 
     in_block: set[int] = set()  # the block's trailer lines; tag-checked if tag_check_trailers
     block_keys: set[str] = set()
@@ -255,10 +282,11 @@ def check_message(text: str, *, refused=(), patterns=(), comment: str = "#",
         if found is None:
             trailer = None
             if not read_by_git:
-                problems.append((n, f"trailer shape: line {n} is prose in the trailer block "
-                                    "(the last paragraph); a trailer block holds only "
-                                    "'Key: value' lines, so put a blank line before the "
-                                    "trailers"))
+                problems.append((n, "trailer-shape",
+                                 f"trailer shape: line {n} is prose in the trailer block "
+                                 "(the last paragraph); a trailer block holds only "
+                                 "'Key: value' lines, so put a blank line before the "
+                                 "trailers"))
             continue
         in_block.add(n)
         trailer = (n, [found[1]], found[0])
@@ -274,12 +302,13 @@ def check_message(text: str, *, refused=(), patterns=(), comment: str = "#",
             continue
         key = found[0]
         if key.lower() in refused_keys:
-            problems.append((n, f"refused trailer: line {n} has {key}, which this repo "
-                                "refuses; remove it"))
+            problems.append((n, "refused-trailer", f"refused trailer: line {n} has {key}, "
+                                "which this repo refuses; remove it"))
         elif key.lower() in block_keys:
-            problems.append((n, f"trailer shape: line {n} has the trailer {key} stranded "
-                                "in the body; move it into the trailer block, the last "
-                                "paragraph"))
+            problems.append((n, "trailer-shape",
+                             f"trailer shape: line {n} has the trailer {key} stranded "
+                             "in the body; move it into the trailer block, the last "
+                             "paragraph"))
 
     compiled = []
     for pattern in patterns:
@@ -288,8 +317,9 @@ def check_message(text: str, *, refused=(), patterns=(), comment: str = "#",
         why = pattern_problem(pattern)
         if why is not None:
             where = root or "PATH"
-            problems.append((0, f"tag-pattern {why}; fix it with: moxi repo git-hooks add "
-                                f"{where} {PIECE_ID} --set tag-pattern=REGEX"))
+            problems.append((0, "setting",
+                             f"tag-pattern {why}; fix it with: moxi repo git-hooks add "
+                             f"{where} {PIECE_ID} --set tag-pattern=REGEX"))
             continue
         compiled.append(re.compile(pattern))
     if compiled:
@@ -299,22 +329,24 @@ def check_message(text: str, *, refused=(), patterns=(), comment: str = "#",
             for regex in compiled:
                 found = regex.search(line)
                 if found and found.group(0):
-                    problems.append((n, f"no tags: line {n} has \"{found.group(0)}\"; "
-                                        "say it in plain words"))
+                    problems.append((n, "tag",
+                                     f"no tags: line {n} has \"{found.group(0)}\"; "
+                                     "say it in plain words"))
                     break
     problems.sort(key=lambda p: p[0])
-    return [text for _, text in problems]
+    return [(reason, line) for _, reason, line in problems]
 
 
-def _trailer_problems(trailer, refused_keys, block, n) -> list[tuple[int, str]]:
+def _trailer_problems(trailer, refused_keys, block, n) -> list[tuple[int, str, str]]:
     """An empty value is found once its continuation lines are read, so this looks ahead."""
     _, values, key = trailer
     out = []
     if key.lower() in refused_keys:
-        out.append((n, f"refused trailer: line {n} has {key}, which this repo refuses; "
-                       "remove it"))
+        out.append((n, "refused-trailer", f"refused trailer: line {n} has {key}, which "
+                                          "this repo refuses; remove it"))
     if not values[0] and not _continues(block, n):
-        out.append((n, f"trailer shape: line {n}: the trailer {key} has no value"))
+        out.append((n, "trailer-shape", f"trailer shape: line {n}: the trailer {key} has "
+                                        "no value"))
     return out
 
 

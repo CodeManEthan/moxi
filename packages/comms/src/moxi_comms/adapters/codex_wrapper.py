@@ -136,12 +136,12 @@ from ..paths import claim_socket, codex_threads_dir, log_dir
 from ..scoping import GLOBAL, NAME_RE, qualify
 from . import codex_roster
 from . import headless as headless_mod
-from . import hosted_wrapper
+from . import hosted_wrapper, roster_rows
 from .cmdline import batch_refusal
 from .harness import plan_comms, plan_head
 from .hosted_wrapper import _open_log
-from .session import (add_steering_flags, lead_for, stamp_tools, tools_endpoint,
-                      tools_off)
+from .session import (add_steering_flags, harness_steers, lead_for, stamp_tools,
+                      tools_endpoint, tools_off)
 from .word import BOUND, FAILED, await_word, exit_of, teller, word_for
 
 PROG = "moxi-comms-codex"
@@ -282,6 +282,27 @@ def launch_args(argv) -> dict:
         raise Refused(f"the host refuses this launch's settings: {exc}") from None
 
 
+def _thread_override_flags(sandbox, config, *, permissions=None) -> list[str]:
+    flags: list[str] = []
+    if sandbox:
+        flags += ["--sandbox", sandbox]
+    if permissions:
+        flags += ["--permissions", permissions]
+    for item in config:
+        flags += ["--option", item]
+    return flags
+
+
+def preview_shell_reach_off(sandbox, config, *, carries_tools: bool) -> bool:
+    """Whether the wrapper's network settings keep a previewed shell from reaching comms."""
+    # These flags carry only thread options. The host parser requires an existing cwd,
+    # and a launch's own directory may not exist yet.
+    flags = ["--cwd", os.curdir, *_thread_override_flags(sandbox, config)]
+    asked = launch_args(flags)["options"]
+    flags += comms_flags(asked, allow_network=not carries_tools)
+    return shell_reach_off(launch_args(flags)["options"])
+
+
 # --------------------------------------------------------------------------- the launch
 
 def sessions_dir(env=None) -> Path:
@@ -324,12 +345,7 @@ def settings_flags(args) -> list[str]:
     flags: list[str] = []
     if args.model:
         flags += ["--model", args.model]
-    if args.sandbox:
-        flags += ["--sandbox", args.sandbox]
-    if args.permissions:
-        flags += ["--permissions", args.permissions]
-    for item in args.option:
-        flags += ["--option", item]
+    flags += _thread_override_flags(args.sandbox, args.option, permissions=args.permissions)
     if args.options_file:
         flags += ["--options-file", args.options_file]
     if args.resume is not None:
@@ -420,6 +436,7 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
             agent = roster.require(args.identity)
         except ConfigError as exc:
             raise Refused(str(exc)) from None
+        agent.lead = roster_rows.row_lead(agent)
         source, window, settings = roster.source, bool(args.window), row_flags(agent)
         cwd = str(agent.cwd)
     else:
@@ -472,7 +489,8 @@ def print_plan(launch: Launch, host_line: list, out=None) -> None:
     agent, options = launch.agent, launch.options
     thread = (f"resumes thread {launch.resume}" if launch.resume is not None
               else "a new thread at this launch")
-    plan_head(agent, SimpleNamespace(source=launch.source), say, harness="codex",
+    plan_head(agent, SimpleNamespace(source=launch.source), say,
+              steers=lambda: harness_steers("codex"),
               record=f"  thread     {codex_threads_dir() / (agent.qualified + '.json')} "
                      f"({thread})")
     settings = (options.get("config") or {}).get("sandbox_workspace_write") or {}
@@ -675,15 +693,13 @@ def _write_layer_one(launch: Launch, env: dict, roster=None) -> None:
     if not launch.writes_layer_one:
         return
     from ..context import layer_one_form
-    from .codex import fetch_roster, layer_one_text
+    from .codex import fetch_roster, wrapper_layer_one
 
     info = roster if roster is not None else fetch_roster()
-    declared = directors_mod.launch_declared(launch.agent.directors,
-                                             launch.agent.policy_directors)
-    launch.write_instructions(layer_one_text(info, launch.comms_path or BARE_COMMS,
-                                             directors=declared,
-                                             form=layer_one_form(env),
-                                             path_class=launch.comms_path_class))
+    launch.write_instructions(wrapper_layer_one(
+        info, launch.comms_path, directors=launch.agent.directors,
+        policy_directors=launch.agent.policy_directors, form=layer_one_form(env),
+        path_class=launch.comms_path_class))
 
 
 # ------------------------------------------------------------- Windows: spawn and wait

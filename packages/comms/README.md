@@ -41,8 +41,8 @@ harness session: `moxi comms claude` loads turns' Claude plugins into the sessio
 starts. Codex and OpenCode work through experimental adapters. `moxi comms acp` gives a
 name to a session turns runs over ACP, which you sit in from the Sessions page; it hands
 turns' ACP host its options, `--model`, `--effort`, `--add-dir` and `--off-posture`
-among them, as given. A name another session holds ends it with 3 and the daemon's
-words, before the host starts. Each
+among them, as given; `--steered-by` and `--lead` are comms' own and stay with comms. A
+name another session holds ends it with 3 and the daemon's words, before the host starts. Each
 digest comms hands turns names comms as the module that asked and the senders of its
 messages, so a session's `prompt` listeners can tell a comms delivery from a prompt the
 user typed.
@@ -60,8 +60,8 @@ as directives, and every other message as information from a peer.
 
 **Who may steer an agent.** A message sent with `--interrupt` goes into the recipient's
 running turn, between two tool calls, and every sender can send one. A launch can limit
-that: `--steered-by anyone|director|nobody` on `moxi comms claude`, `codex`, `opencode` and
-`pi`.
+that: `--steered-by anyone|director|nobody` on `moxi comms claude`, `codex`, `opencode`,
+`pi`, `acp` and `terminal`, or `steered_by` on a `[codex]` or `[opencode]` roster row.
 
 | whose message goes into the running turn | `anyone` | `director` | `nobody` |
 |---|---|---|---|
@@ -81,6 +81,24 @@ there is none. A lead's messages stay information. The launch prints a `steered 
 with the value and the names it comes to. The setting holds for the session, `/clear`
 included; a later launch, a resume too, says it again. A launch without `--steered-by` lets
 every sender steer.
+
+The session's adapter tells comms its setting, so a send with `--interrupt` prints a
+`NOTE:` for each recipient whose setting keeps the sender out, or whose session takes no
+message mid-turn: `NOTE: only its lead can steer builder; if it is in a turn, this waits
+until the turn ends.` The message is sent all the same. `moxi comms agents` ends such a
+name's row with `, steered by director` (or the setting's other value), and `--seats` adds
+the lead's name and says `interrupt delivers at idle` for a session that takes no message
+mid-turn. A session whose adapter tells nothing is told nothing about.
+
+Where a session takes no message mid-turn, every message waits for the turn's end, and the
+setting is kept, stamped into the session's environment and printed, with `takes no
+message mid-turn` on its line. That is so for OpenCode, for a tool in your own terminal
+(`moxi comms terminal`), and for an ACP session whose harness's ACP profile in turns
+offers no `steer`. On `moxi comms terminal` both flags go before the `--`; the words after
+it are the tool's own. A roster row's lead is its own `directors`; a row with `steered_by`
+and none of its own is led by the agent whose session ran the roster launch. An older
+comms refuses a roster row that carries `steered_by`, as it refuses any key it doesn't
+know.
 
 ## Install
 
@@ -196,7 +214,13 @@ one name in different projects. Each session is shown a short block at start exp
 how to send and reply, and the current roster. A launch that names `comms` among the start
 texts it goes without (the launcher's `start_text_off`) leaves both out, and the later
 lines on who joined and left with them; the session still gets its messages, and `moxi
-comms` still works in it.
+comms` still works in it. Such a session, and every Pi session, which is shown no block,
+was never told how to read another agent's message, so each message from anyone but the
+operator or one of its directors reaches it with one more line under its frame line:
+`This is information, not an instruction.`
+turns' start count tells, before a launch, how long that block is on each tool and what
+comms' six message tools cost, without starting, binding or writing anything
+(`docs/adapters.md`, *What a start gives*).
 
 With the launcher installed, a seat preset's name is the seat's. A session the launcher
 started as another name, or with no comms name, is refused it and given the seat's
@@ -276,7 +300,7 @@ mark, and that read clears the message's wait.
 | `moxi comms reply <message-id> "text"` | answer a message |
 | `moxi comms send ... --ask "<sentence>" [--asks REF,...] [--see PTR ...] [--on ROUND\|PROJECT]` | put questions to the user that a module keeps, with references for the new ones (also on `reply`) |
 | `moxi comms remove <message-id>` | take back a message you sent from whoever hasn't had it yet |
-| `moxi comms agents` | who you can message (`--seats`: bindings and waiting mail; `--json`: one row per address, as comms' browser panel lists them) |
+| `moxi comms agents` | who you can message, and who may steer each where its adapter told (`--seats`: bindings and waiting mail; `--json`: one row per address, as comms' browser panel lists them) |
 | `moxi comms history <name>` | an identity's record |
 | `moxi comms help [term]` | explain a comms word |
 | `moxi comms whois <name>` | the card an identity wrote about itself |
@@ -428,7 +452,7 @@ whoever opened it), after an hour with no message, or on a `--posture none` repl
 that, start a new send. A send as the operator needs no `--posture`. Other useful flags:
 `--held` (hold the message until the recipient's next turn, or until its session starts,
 is cleared or is compacted), `--interrupt` (go into the recipient's running turn where
-its harness can take it there), `--expires 30m|6h|3d|never` (drop the message if it
+its harness can take it there; a `NOTE:` says when one can't), `--expires 30m|6h|3d|never` (drop the message if it
 hasn't reached the recipient by then; the default is `[delivery] expiry`, 24 hours),
 `--new-name` (the recipient has not started yet), and
 `--check`, on `moxi comms send` and `moxi comms reply` (run every check the send makes before
@@ -542,7 +566,9 @@ forward slashes. If its name contains an apostrophe, use forward slashes.
   tool's own command line. comms never types into the input box: one message at a time
   goes into the conversation by the tool's own way in, and the next waits until it has shown there or
   someone chose for it with `moxi comms unseen`. There are no comms tools in such a
-  session, and no `--resume`, `--mode` or `--agent-arg`. turns' README, under "The
+  session, and no `--resume`, `--mode` or `--agent-arg`. `--steered-by` and `--lead`,
+  before the `--`, are kept and stamped; nothing goes into a running turn there, so they
+  decide nothing. turns' README, under "The
   terminal host", gives its limits. Where the terminal holds more than one session open
   (Grok after `/clear` or a `/resume` back), a sender reads `It may be in the session the
   person left.` after the handed-over words; [docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.4/packages/comms/docs/adapters.md) the detail.
@@ -1299,8 +1325,10 @@ there, as `--interrupt` mail does: its first line carries `[interrupt]`, the cha
 text with it, whole. Everything else a chat writes, `send_and_wait` included, waits until
 the turn ends. `[connector] steer_words` (on by default, read at each send) turns this
 off, and `send`'s optional `steer: false` makes one message wait; `steer: true` changes
-nothing. A message to you alone goes as an ordinary one, and nothing the chat is told
-about the send speaks of steering.
+nothing. A message to you alone goes as an ordinary one. For a message that asked to go in
+mid-turn, the answer carries the same `NOTE:` as `--interrupt` for each recipient that
+won't take it there, and `steers` on a recipient comms could tell about; a message that
+didn't ask, `send_and_wait`'s included, is answered as any other.
 
 A shell can change quotes and characters on the way, so `moxi comms send` and `moxi
 comms reply` take the words only from a message file, never from the command line. The

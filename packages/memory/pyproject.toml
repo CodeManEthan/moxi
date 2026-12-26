@@ -24,7 +24,9 @@ classifiers = [
 # turns calls the start line, the lists, the reminder and the ingest trigger, and its
 # `refused_command`, which no released version carries yet, says which commands those
 # texts may name (the floor rises when turns releases a default start order that names
-# memory); sessions is
+# memory); its start count reads memory's preview in the group
+# `moxi.turns.start_previews`, which no released version carries yet either: an older
+# turns reads no preview, and memory's own texts are the same beside it; sessions is
 # the only way memory reads a transcript (it needs the release that says which messages
 # the harness injected, the one with `retention()`, the one with archive folders and
 # `corpus`, interface 7, with `writer` and `opening`, and interface 12, with the cut list,
@@ -87,6 +89,11 @@ memory = "moxi_memory.module"
 [project.entry-points."moxi.turns.listeners"]
 memory = "moxi_memory.listeners"
 
+# What a launch's start would give the agent, for turns' start count, read before the
+# launch and changing nothing.
+[project.entry-points."moxi.turns.start_previews"]
+memory = "moxi_memory.start_preview:preview"
+
 # The snapshot-read guard, which keeps an agent in a memory snapshot seat off live places.
 [project.entry-points."moxi.turns.guards"]
 memory = "moxi_memory.guards"
@@ -104,6 +111,10 @@ memory = "moxi_memory.connector:PROVIDER"
 # pulled cloud sessions.
 [project.entry-points."moxi.sessions.stored"]
 memory = "moxi_memory.start:stored"
+
+# The search of the prompts a person typed, for the Sessions page: `find_typed`.
+[project.entry-points."moxi.sessions.typed"]
+memory = "moxi_memory.typed:find_typed"
 
 # The recall brief a child preset names with brief_from = "memory.recall".
 [project.entry-points."moxi.launcher.briefs"]

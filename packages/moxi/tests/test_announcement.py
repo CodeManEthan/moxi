@@ -17,6 +17,8 @@ from conftest import ANNOUNCEMENT_DEFAULTS
 #: Every name past today's ten, each with a value that keeps the contract.
 EVERY_NEW_NAME = {
     "ANNOUNCES": "1",
+    "SHORT_SUMMARY": "'rows and a relay'",
+    "SHOWN_ON": "{'repo': 'its snapshot shows'}",
     "DAEMONS": """{"relay": {"command": "moxi-alpha-relay", "args": ["--quiet"],
                    "doc": "the relay", "stop": "process", "upgrade": "keep",
                    "memory_high": "512M", "memory_swap_max": "0",
@@ -66,10 +68,12 @@ def test_an_empty_announcement_loads_with_every_default(site):
 
 
 def test_known_holds_every_name_once_in_order():
-    assert list(modules.KNOWN)[:11] == [
-        "ANNOUNCES", "INTERFACES", "API", "CLI", "SUMMARY", "OPTIONAL", "GATED",
-        "INTERNAL_ENV", "SETTINGS", "SETUP", "SEGMENT"]
-    assert len(modules.KNOWN) == 29
+    assert list(modules.KNOWN)[:12] == [
+        "ANNOUNCES", "INTERFACES", "API", "CLI", "SUMMARY", "SHORT_SUMMARY", "OPTIONAL",
+        "GATED", "INTERNAL_ENV", "SETTINGS", "SETUP", "SEGMENT"]
+    known = list(modules.KNOWN)
+    assert known[known.index("PAGE") + 1] == "SHOWN_ON"
+    assert len(modules.KNOWN) == 31
     assert isinstance(modules.KNOWN, MappingProxyType)
     found_fields = set(modules.Found._fields)
     for name in modules.KNOWN:
@@ -82,12 +86,13 @@ def test_today_s_ten_names_load_with_every_new_field_empty(site):
     assert found.state == PRESENT
     assert found.announces == 1
     for attr in ("daemons", "timers", "health", "stores", "budgets", "components",
-                 "session_env", "config_tables", "questions"):
+                 "session_env", "config_tables", "questions", "shown_on"):
         assert dict(getattr(found, attr)) == {}, attr
     for attr in ("units_from", "doctor", "skills", "page", "teardown", "config_check",
                  "config_fence"):
         assert getattr(found, attr) is None, attr
     assert found.reserved_names == () and found.questions_yes == ()
+    assert found.short_summary == ""
 
 
 def test_a_name_this_moxi_does_not_know_is_ignored(site):
@@ -99,6 +104,62 @@ def test_a_missing_summary_is_empty(site):
     site.module("alpha", drop=("SUMMARY",))
     found = modules.load("alpha")
     assert found.state == PRESENT and found.summary == ""
+
+
+# --- SHORT_SUMMARY and SHOWN_ON ----------------------------------------------------------
+
+def test_short_summary_and_shown_on_default_to_empty(site):
+    site.module("alpha")
+    found = modules.load("alpha")
+    assert found.state == PRESENT, found.reason
+    assert found.short_summary == ""
+    assert isinstance(found.shown_on, MappingProxyType) and dict(found.shown_on) == {}
+    assert modules.KNOWN["SHORT_SUMMARY"] == "" and modules.KNOWN["SHOWN_ON"] == {}
+
+
+def test_short_summary_and_shown_on_are_read_into_found(site):
+    site.module("alpha", SHORT_SUMMARY="'git hooks and one shared committer'",
+                SHOWN_ON="{'repo': 'its snapshot shows', 'ui': 'its rows show'}")
+    found = modules.load("alpha")
+    assert found.state == PRESENT, found.reason
+    assert found.short_summary == "git hooks and one shared committer"
+    assert dict(found.shown_on) == {"repo": "its snapshot shows", "ui": "its rows show"}
+
+
+def test_shown_on_is_read_only(site):
+    site.module("alpha", SHOWN_ON="{'repo': 'its snapshot shows'}")
+    found = modules.load("alpha")
+    with pytest.raises(TypeError):
+        found.shown_on["ui"] = "its rows show"
+    with pytest.raises(AttributeError):
+        found.shown_on = {}
+
+
+def test_short_summary_and_shown_on_need_no_raised_schema(site):
+    site.module("alpha", ANNOUNCES="1", SHORT_SUMMARY="'rows and a relay'",
+                SHOWN_ON="{'repo': 'its snapshot shows'}")
+    found = modules.load("alpha")
+    assert found.state == PRESENT, found.reason
+    assert found.announces == 1
+    assert found.short_summary == "rows and a relay"
+    assert dict(found.shown_on) == {"repo": "its snapshot shows"}
+
+
+def test_a_long_short_summary_loads(site):
+    """The docs ask at most 48 characters; the core holds no length, so a longer line in
+    a module of one's own never breaks it."""
+    line = "w" * 200
+    site.module("alpha", SHORT_SUMMARY=repr(line))
+    found = modules.load("alpha")
+    assert found.state == PRESENT, found.reason
+    assert found.short_summary == line
+
+
+def test_shown_on_may_name_a_module_nobody_knows(site):
+    site.module("alpha", SHOWN_ON="{'nowhere': 'its rows show'}")
+    found = modules.load("alpha")
+    assert found.state == PRESENT, found.reason
+    assert dict(found.shown_on) == {"nowhere": "its rows show"}
 
 
 # --- every new name ----------------------------------------------------------------------
@@ -130,6 +191,8 @@ def test_a_module_with_every_new_name_loads(site):
     assert found.config_check == "moxi_alpha.settings:check"
     assert found.config_fence == "moxi_alpha.settings:fence"
     assert dict(found.config_tables) == {"defaults": "moxi_alpha.tables:DEFAULTS"}
+    assert found.short_summary == "rows and a relay"
+    assert dict(found.shown_on) == {"repo": "its snapshot shows"}
 
 
 def test_tables_are_read_only_all_the_way_down(site):
@@ -512,6 +575,30 @@ TIMER = "'command': 'moxi-alpha-sweep', 'every': '5m', 'switch': 'sweep.on'"
     ({"QUESTIONS_YES": "('rows.other',)"},
      "has QUESTIONS_YES key 'rows.other', which is no key in QUESTIONS"),
     ({"QUESTIONS_YES": "'relay.enabled'"}, "QUESTIONS_YES"),
+    ({"SHORT_SUMMARY": "''"},
+     "has SHORT_SUMMARY = ''; it must be one non-empty line"),
+    ({"SHORT_SUMMARY": "'   '"}, "has SHORT_SUMMARY = '   '; it must be one non-empty line"),
+    ({"SHORT_SUMMARY": "'rows\\nand a relay'"},
+     "has SHORT_SUMMARY = 'rows\\nand a relay'; it must be one non-empty line"),
+    ({"SHORT_SUMMARY": "3"}, "has SHORT_SUMMARY = 3; it must be one non-empty line"),
+    ({"SHORT_SUMMARY": "None"}, "has SHORT_SUMMARY = None; it must be one non-empty line"),
+    ({"SHOWN_ON": "['repo']"},
+     "has SHOWN_ON = ['repo']; it must be a table of module names to one non-empty line "
+     "each"),
+    ({"SHOWN_ON": "'repo'"}, "has SHOWN_ON = 'repo'; it must be a table of module names"),
+    ({"SHOWN_ON": "{'Repo': 'its snapshot shows'}"},
+     "has SHOWN_ON = {'Repo': 'its snapshot shows'}; it must be a table of module names"),
+    ({"SHOWN_ON": "{'moxi-repo': 'its snapshot shows'}"},
+     "SHOWN_ON = {'moxi-repo': 'its snapshot shows'}; it must be a table of module names"),
+    ({"SHOWN_ON": "{3: 'its snapshot shows'}"}, "SHOWN_ON = {3: "),
+    ({"SHOWN_ON": "{'repo': ''}"},
+     "has SHOWN_ON = {'repo': ''}; it must be a table of module names to one non-empty "
+     "line each"),
+    ({"SHOWN_ON": "{'repo': ' '}"}, "has SHOWN_ON = {'repo': ' '}; it must be"),
+    ({"SHOWN_ON": "{'repo': 'its snapshot\\nshows'}"},
+     "has SHOWN_ON = {'repo': 'its snapshot\\nshows'}; it must be"),
+    ({"SHOWN_ON": "{'repo': 3}"}, "has SHOWN_ON = {'repo': 3}; it must be"),
+    ({"SHOWN_ON": "{'repo': None}"}, "has SHOWN_ON = {'repo': None}; it must be"),
 ])
 def test_a_new_name_of_the_wrong_shape_is_broken(site, names, words):
     site.module("alpha", **names)

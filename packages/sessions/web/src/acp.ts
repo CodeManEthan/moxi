@@ -4,13 +4,14 @@ import {
   api, confirm, gateway, gatewayActs, installed, navigate, subscribe,
 } from "/m/ui/client.js";
 import {
-  actVisibility, agentName, callWords, chatReadNote, closedWords, hasUndrawableRequired, mayHaveOutput, mergeChat, object,
-  parseChat, parseInteractions, parseLiveSessions, parseOptions, phoneAnswers, planEntries, prettyJson,
-  questionErrors, questionFields, requestAgentName, toolBlocks,
+  actVisibility, agentName, callWords, chatReadNote, closedWords, hasUndrawableRequired,
+  mayHaveOutput, mergeChat, object, parseChat, parseLiveSessions, parseOptions, phoneAnswers,
+  planEntries, prettyJson, questionErrors, questionFields, requestOrigin, toolBlocks,
 } from "./acp-model.ts";
 import type {
   AgentTitle, Chat, ChatItem, Interaction, Json, LiveSession, Picker, QuestionField, RecordLike,
 } from "./acp-model.ts";
+import { uniqueLiveById } from "./live.ts";
 
 const BASE = css`
   :host { display: block; color: var(--moxi-text); }
@@ -179,54 +180,47 @@ export class SessionsWaiting extends InteractionsElement {
     .who { margin: 0 0 5px; font-size: 13px; }
   `];
 
-  #interactions: Interaction[] = [];
+  static properties = { interactions: { attribute: false } };
+
+  interactions: readonly Interaction[] | null = null;
   #sessions: LiveSession[] = [];
-  #stops: (() => void)[] = [];
+  #stop: (() => void) | null = null;
 
   connectedCallback(): void {
     super.connectedCallback();
     if (!installed("turns")) return;
-    this.#stops.push(subscribe("turns", "interactions", (data) => {
-      const parsed = parseInteractions(data);
-      if (parsed !== null) { this.#interactions = parsed; this.requestUpdate(); }
-    }));
-    this.#stops.push(subscribe("turns", "sessions", (data) => {
+    const stop = subscribe("turns", "sessions", (data) => {
       const parsed = parseLiveSessions(data);
       if (parsed !== null) { this.#sessions = parsed; this.requestUpdate(); }
-    }));
-    void this.#read();
+    });
+    this.#stop = stop;
+    if (gateway()) return;
+    void api("turns", "api/sessions").then((answer) => {
+      if (this.#stop !== stop || answer.status !== 200) return;
+      const live = parseLiveSessions(answer.data);
+      if (live !== null) { this.#sessions = live; this.requestUpdate(); }
+    });
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    this.#stops.forEach((stop) => stop());
-    this.#stops = [];
-  }
-
-  async #read(): Promise<void> {
-    const interactionRead = api("turns", "api/interactions");
-    const sessionRead = gateway() ? null : api("turns", "api/sessions");
-    const [interactions, sessions] = await Promise.all([interactionRead, sessionRead]);
-    const parsed = interactions.status === 200 ? parseInteractions(interactions.data) : null;
-    if (parsed !== null) this.#interactions = parsed;
-    const live = sessions?.status === 200 ? parseLiveSessions(sessions.data) : null;
-    if (live !== null) this.#sessions = live;
-    this.requestUpdate();
+    this.#stop?.();
+    this.#stop = null;
   }
 
   render() {
-    if (!installed("turns") || this.#interactions.length === 0) return nothing;
+    if (this.interactions === null || this.interactions.length === 0) return nothing;
     const noPhoneActs = gateway() && !gatewayActs();
     return html`<section aria-labelledby="waiting-on-you"><h2 id="waiting-on-you">Waiting on you</h2>
       ${noPhoneActs ? html`<p class="dim">Requests can be shown here, but you can answer them only at the desk.</p>` : nothing}
-      <ol>${repeat(this.#interactions, (one) => one.interaction, (one) => {
-        const live = this.#sessions.find((row) => row.session_id === one.session_id) ?? null;
-        const route = live !== null && one.session_id !== null ? `${live.harness}/${one.session_id}` : null;
+      <ol>${repeat(this.interactions, (one) => one.interaction, (one) => {
+        const { session, agent } = requestOrigin(this.#sessions, one);
+        const route = session === null ? null : `${session.harness}/${session.session_id}`;
         return html`<li><p class="who">${route !== null
           ? html`<a href=${`/m/sessions/${route}`} @click=${(event: MouseEvent) => {
               if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
               event.preventDefault(); navigate("sessions", route);
-            }}>${one.session_id}</a>` : one.session_id ?? "Unknown session"}${byAgent(requestAgentName(this.#sessions, one))}</p>${this.interaction(one)}</li>`;
+            }}>${one.session_id}</a>` : one.session_id ?? "Unknown session"}${byAgent(agent)}</p>${this.interaction(one)}</li>`;
       })}</ol>${this.message ? html`<p class="status" role="status">${this.message}</p>` : nothing}</section>`;
   }
 }
@@ -269,8 +263,8 @@ export class SessionsChat extends InteractionsElement {
     this.#stops.push(subscribe("turns", "sessions", (data) => {
       const parsed = parseLiveSessions(data);
       if (parsed !== null) {
-        const was = this.#sessions.find((row) => row.session_id === this.session);
-        const now = parsed.find((row) => row.session_id === this.session);
+        const was = this.#liveSession(this.#sessions);
+        const now = this.#liveSession(parsed);
         this.#sessions = parsed;
         if (now !== undefined && was?.turn_open !== now.turn_open && this.session !== "") {
           void this.#read();
@@ -278,6 +272,10 @@ export class SessionsChat extends InteractionsElement {
         this.requestUpdate();
       }
     }));
+  }
+
+  #liveSession(sessions: readonly LiveSession[]): LiveSession | undefined {
+    return sessions.find((row) => row.session_id === this.session && row.harness === this.harness);
   }
 
   disconnectedCallback(): void {
@@ -421,15 +419,18 @@ export class SessionsChat extends InteractionsElement {
 
   render() {
     if (!installed("turns") || this.session === "") return nothing;
-    const live = this.#sessions.find((row) => row.session_id === this.session) ?? null;
+    const live = this.#liveSession(this.#sessions) ?? null;
     const items = this.#chat?.items ?? [];
     if (items.length === 0 && !(live?.capabilities.includes("chat") ?? false)) return nothing;
+    // Chat items carry a bare session ID, so a title needs an unambiguous live row.
+    const owner = uniqueLiveById(this.#sessions).get(this.session);
+    const agents = owner === live ? live.agents : [];
     const acts = actVisibility(live, items, this.#chat?.turn_self_started ?? false);
     const openInteractions = items.filter((item) => item.interaction?.closed_at === null).length;
     const noPhoneActs = gateway() && !gatewayActs() && openInteractions > 0;
     return html`<section aria-labelledby="live-chat"><h2 id="live-chat">Live chat</h2>
       <ol class="chat" aria-label="Live chat, oldest first">${items.length
-        ? repeat(items, (item) => item.id, (item) => this.#item(item, live?.agents ?? []))
+        ? repeat(items, (item) => item.id, (item) => this.#item(item, agents))
         : html`<li class="dim">No live chat yet.</li>`}</ol>
       ${noPhoneActs ? html`<p class="phone-note dim">Requests can be shown here, but you can answer them only at the desk.</p>` : nothing}
       ${acts.release ? html`<p class="own-work dim">The agent started work on its own, and Moxi can't see that work end.</p>` : nothing}

@@ -1336,6 +1336,131 @@ def test_a_build_that_moves_while_it_waits_records_nothing_and_asks_for_nothing(
     assert waits.kinds() == ["check.requested", "check.sending", "check.sent"]
 
 
+# -- changes not committed beside a session that was sent ----------------------------------
+
+#: What the build's gate says of a worktree that holds changes not committed.
+UNCOMMITTED = "holds changes not committed"
+
+
+def unsaved(tree) -> None:
+    """A change to a tracked file of the build's worktree, not committed."""
+    (tree.root / "work.txt").write_text("changed, not committed\n")
+
+
+def gone_while_waiting(waits) -> None:
+    """A waiting check that started a session ends here, with the session going."""
+
+    def ends():
+        raise Killed
+
+    waits.on_sleep = at_sleep(1, ends)
+    with pytest.raises(Killed):
+        waits.run()
+    waits.on_sleep = lambda _n: None
+
+
+@pytest.mark.parametrize("fields, code", [({}, 0), ({"exit": 1, "failed_ids": ["t::x"]}, 1)],
+                         ids=["green", "red"])
+def test_a_result_that_comes_after_the_worktree_changed_is_recorded(waits, fields, code):
+    waits.on_sleep = lambda n: {1: lambda: unsaved(waits.tree),
+                                3: lambda: waits.answer(**fields)}.get(n, lambda: None)()
+
+    assert main(["check", ROUND, "B1", "--wait"]) == code
+
+    assert waits.kinds() == ["check.requested", "check.sending", "check.sent", "check.ran"]
+    assert len(waits.cloud.fires) == 1 and len(waits.sleeps) == 3
+    assert cloud_send.Sessions("proj-a").others("", wait_s=WAIT_S) == 0
+
+
+def test_a_check_started_again_beside_a_changed_worktree_records_the_result(waits):
+    gone_while_waiting(waits)
+    unsaved(waits.tree)
+    waits.answer()
+
+    done = waits.run()
+
+    assert (done.state, done.already, len(waits.cloud.fires)) == ("green", False, 1)
+    assert waits.kinds().count("check.requested") == 1
+    assert waits.kinds()[-1] == "check.ran"
+
+
+def test_a_check_started_again_beside_a_changed_worktree_waits_for_the_session(waits):
+    gone_while_waiting(waits)
+    unsaved(waits.tree)
+    waits.on_sleep = at_sleep(len(waits.sleeps) + 2, waits.answer)
+
+    done = waits.run()
+
+    assert (done.state, len(waits.cloud.fires)) == ("green", 1)
+    assert waits.kinds().count("check.requested") == 1
+    assert any("waiting for the result" in said for said in waits.said[-3:])
+
+
+def test_a_plain_check_records_a_result_that_is_there_beside_a_changed_worktree(waits):
+    gone_while_waiting(waits)
+    unsaved(waits.tree)
+    waits.answer()
+
+    done = waits.run(wait_for_result=False)
+
+    assert (done.state, len(waits.cloud.fires)) == ("green", 1)
+    assert waits.kinds()[-1] == "check.ran"
+
+
+@pytest.mark.parametrize("options", [{}, {"wait_for_result": False}], ids=["--wait", "plain"])
+def test_a_changed_worktree_with_no_request_is_refused_and_nothing_is_asked(waits, options):
+    unsaved(waits.tree)
+
+    with pytest.raises(Refused, match=UNCOMMITTED):
+        waits.run(**options)
+
+    assert waits.kinds() == [] and waits.cloud.fires == []
+
+
+def test_a_changed_worktree_refuses_a_request_asked_and_not_sent(waits):
+    branch = ask().branch
+    unsaved(waits.tree)
+
+    with pytest.raises(Refused, match=UNCOMMITTED):
+        waits.run()
+
+    assert waits.kinds() == ["check.requested"] and waits.cloud.fires == []
+    assert cloud_send.remote_head(waits.tree.root, remote="origin", branch=branch) is None
+
+
+def test_a_changed_worktree_refuses_the_push_of_a_send_cut_before_it(waits):
+    on_record(waits.path, ask().request, CUT)  # the send on record, nothing pushed
+    unsaved(waits.tree)
+
+    with pytest.raises(Refused, match=UNCOMMITTED):
+        waits.run()
+
+    assert waits.kinds() == ["check.requested", "check.sending"] and waits.cloud.fires == []
+    assert cloud_send.Sessions("proj-a").others("", wait_s=WAIT_S) == 0
+
+
+def test_a_changed_worktree_refuses_a_fresh_request_beside_a_session_that_goes(waits):
+    gone_while_waiting(waits)
+    unsaved(waits.tree)
+
+    with pytest.raises(Refused, match=UNCOMMITTED):
+        checking.check(ROUND, "B1", by="coder", ask_again=True)
+
+    assert waits.kinds().count("check.requested") == 1 and len(waits.cloud.fires) == 1
+
+
+def test_a_tip_that_moves_after_the_worktree_changed_records_nothing(waits):
+    waits.on_sleep = lambda n: {1: lambda: unsaved(waits.tree),
+                                2: lambda: waits.tree.commit("work.txt", "committed now"),
+                                3: waits.answer}.get(n, lambda: None)()
+
+    with pytest.raises(Refused, match="moved from") as caught:
+        waits.run()
+
+    assert "while its check was in the cloud, so nothing is recorded" in str(caught.value)
+    assert waits.kinds() == ["check.requested", "check.sending", "check.sent"]
+
+
 def test_a_request_asked_meanwhile_is_taken_and_no_second_one_recorded(waits, monkeypatch):
     real = cloud_send.Checked.ask
 

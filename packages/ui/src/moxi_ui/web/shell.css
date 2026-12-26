@@ -471,3 +471,190 @@ div.moxi-tile { cursor: default; }
   background: var(--moxi-text);
   opacity: 0.32;
 }
+
+/* The Pinned section at the top of the left side (`pinned.ts`): its heading, its rows, the
+   finder `Pin` opens, and its items on the left strip. */
+.moxi-pinned { position: relative; margin: 0 0 16px; }
+.moxi-pinned:not(:last-child) { padding-bottom: 16px; border-bottom: 1px solid var(--moxi-track); }
+.moxi-pinned-head { display: flex; align-items: center; gap: 8px; }
+.moxi-pinned-head h2 {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+.moxi-pinned-head h2:focus { outline: none; }
+.moxi-pinned-head h2:focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: 2px; }
+.moxi-pinned-count { color: var(--moxi-text-dim); font-weight: 400; font-variant-numeric: tabular-nums; }
+.moxi-pinned-count[hidden] { display: none; }
+.moxi-pinned-add, .moxi-pinned-fold {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  margin: 0;
+  border-radius: 6px;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  --moxi-icon-size: 14px;
+}
+.moxi-pinned-add { padding: 0 8px; border: 1px solid var(--moxi-border); color: var(--moxi-text); }
+.moxi-pinned-fold { width: 24px; padding: 0; border: 0; color: var(--moxi-text-dim); }
+.moxi-pinned-add:hover, .moxi-pinned-fold:hover { background: var(--moxi-bg-hover); color: var(--moxi-text); }
+.moxi-pinned-fold[aria-expanded="false"] moxi-ui-icon { transform: rotate(-90deg); }
+.moxi-pinned-add:focus-visible, .moxi-pinned-fold:focus-visible, .moxi-pinned-more:focus-visible,
+.moxi-pinned-remove:focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: 1px; }
+.moxi-pinned-body { position: relative; margin-top: 8px; }
+.moxi-pinned-body[hidden] { display: none; }
+.moxi-pinned-file, .moxi-pinned-reading, .moxi-pinned-empty {
+  margin: 0 0 8px;
+  color: var(--moxi-text-dim);
+  font-size: 13px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.moxi-pinned-list { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.moxi-pinned-list[hidden], .moxi-pinned-row[hidden] { display: none; }
+.moxi-pinned-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 -8px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 14px;
+  line-height: 20px;
+}
+.moxi-pinned-row:hover { background: var(--moxi-bg-hover); }
+.moxi-pinned-row[data-fresh] { background: var(--moxi-bg-raised); }
+.moxi-pinned-row:focus { outline: none; }
+.moxi-pinned-row:focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: -2px; }
+.moxi-pinned-row[data-dragged] { background: var(--moxi-bg-hover); }
+.moxi-pinned[data-dragging] { cursor: grabbing; user-select: none; -webkit-user-select: none; }
+.moxi-pinned-main { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.moxi-pinned-host[hidden], .moxi-pinned-stand[hidden], .moxi-pinned-new[hidden] { display: none; }
+.moxi-pinned-stand { color: var(--moxi-text-dim); }
+.moxi-pinned-gone { font-size: 12px; white-space: nowrap; }
+.moxi-pinned-new { flex: none; color: var(--moxi-text); font-size: 12px; font-weight: 600; }
+/* Its room is kept, so a row's name wraps the same with and without it shown. */
+.moxi-pinned-remove {
+  flex: none;
+  height: 20px;
+  margin: 0;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--moxi-text-dim);
+  font: inherit;
+  font-size: 12px;
+  line-height: 20px;
+  cursor: pointer;
+  opacity: 0;
+}
+.moxi-pinned-row:hover .moxi-pinned-remove, .moxi-pinned-row:focus-within .moxi-pinned-remove { opacity: 1; }
+.moxi-pinned-remove:hover { color: var(--moxi-text); }
+@media (hover: none) { .moxi-pinned-remove { opacity: 1; } }
+.moxi-pinned-line {
+  position: absolute;
+  left: -8px;
+  right: -8px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--moxi-accent);
+  pointer-events: none;
+}
+.moxi-pinned-line[hidden], .moxi-pinned-more[hidden] { display: none; }
+.moxi-pinned-more {
+  margin: 6px 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--moxi-accent);
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  cursor: pointer;
+}
+.moxi-pinned-more:hover { text-decoration: underline; }
+.moxi-pinned-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.moxi-finder { padding: 8px; }
+.moxi-finder-field {
+  box-sizing: border-box;
+  width: 100%;
+  height: 32px;
+  margin: 0;
+  padding: 0 8px;
+  border: 1px solid var(--moxi-border-strong);
+  border-radius: 6px;
+  background: var(--moxi-bg);
+  color: var(--moxi-text);
+  font: inherit;
+  font-size: 14px;
+}
+.moxi-finder-field:focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: -1px; }
+.moxi-finder-list { margin-top: 8px; }
+.moxi-finder-group + .moxi-finder-group { margin-top: 8px; }
+.moxi-finder-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px;
+  color: var(--moxi-text-dim);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  --moxi-icon-size: 14px;
+}
+.moxi-finder-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 14px;
+  line-height: 20px;
+  cursor: pointer;
+}
+.moxi-finder-option:hover { background: var(--moxi-bg-hover); }
+/* The option Enter pins: the accent's bar at its start, on the hover tone. */
+.moxi-finder-option[aria-selected="true"] { background: var(--moxi-bg-hover); box-shadow: inset 2px 0 0 var(--moxi-accent); }
+.moxi-finder-option[aria-disabled="true"] { cursor: default; }
+.moxi-finder-option moxi-ui-mark { margin-top: 4px; }
+.moxi-finder-words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.moxi-finder-fact { color: var(--moxi-text-dim); }
+.moxi-finder-pinned { flex: none; color: var(--moxi-text-dim); font-size: 12px; }
+.moxi-finder-note, .moxi-finder-hint {
+  margin: 0;
+  padding: 4px 8px;
+  color: var(--moxi-text-dim);
+  font-size: 13px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.moxi-finder-hint { margin-top: 8px; padding: 0 4px; font-size: 12px; }
+
+/* A pin's strip item: its state's mark at the glyph's foot, `+N` in words. */
+.moxi-strip-mark { position: absolute; right: 4px; bottom: 3px; }
+.moxi-strip-item > span:not(.moxi-strip-count) { font-size: 12px; font-weight: 600; }
+.moxi-strip-label[data-pin] { max-width: 320px; white-space: normal; overflow-wrap: anywhere; }

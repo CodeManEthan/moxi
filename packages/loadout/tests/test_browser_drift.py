@@ -1,5 +1,5 @@
 """loadout's drift block and page in a browser, through a real shell that starts loadout's
-real page server: the contract check on both, the count of items that aren't ok and the
+real page server: the contract check on both, the count of items that need the user and the
 note that there is no record of the user's terminal, both gone once the user installs in
 a terminal, a manifest that can't be read, the block's link to the page from the modules
 view, and the 360 px width check.
@@ -28,7 +28,6 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
                                         "Linux; the Windows and macOS runs are owed")]
 
 DRIFT = "/m/loadout/api/drift"
-FINE = {"ok", "off"}
 #: The event loadout's page sends on the document when an act has ended.
 CHANGED = "moxi-loadout-changed"
 
@@ -84,16 +83,17 @@ def loadout_dir_fixture(ui_shell) -> Path:
     return found
 
 
-def not_ok(shell) -> list[dict]:
-    """The rows `moxi loadout status --json` gives that aren't ok."""
+def needing(shell) -> list[dict]:
+    """The rows `moxi loadout status --json` gives that need the user; none here holds
+    partly."""
     done = moxi(shell, "loadout", "status", "--json", check=False)
-    return [row for row in json.loads(done.stdout)["rows"] if row["state"] not in FINE]
+    return [row for row in json.loads(done.stdout)["rows"] if row["state"] not in ("ok", "off")]
 
 
 def count_line(count: int) -> str:
     if count == 0:
-        return "Every item is ok."
-    return "1 item isn't ok." if count == 1 else f"{count} items aren't ok."
+        return "No item needs you."
+    return "1 item needs you." if count == 1 else f"{count} items need you."
 
 
 def test_the_drift_block_keeps_the_contract(loadout_dir, ui_page, ui_component_check):
@@ -114,8 +114,8 @@ def test_the_page_keeps_the_contract_and_draws_its_title_as_its_one_heading(load
     expect(check.locator.locator("moxi-loadout-drift")).to_have_count(0)
 
 
-def test_the_count_is_the_items_not_ok_and_goes_once_the_user_installs(loadout_dir, ui_shell,
-                                                                         ui_page):
+def test_the_count_is_the_items_that_need_the_user_and_goes_once_they_install(loadout_dir, ui_shell,
+                                                                              ui_page):
     from moxi_loadout import harness
 
     skill(loadout_dir, "fresh-skill")
@@ -124,7 +124,7 @@ def test_the_count_is_the_items_not_ok_and_goes_once_the_user_installs(loadout_d
     # Every harness is on this machine, so the block counts each of them.
     for name in harness.HARNESSES:
         harness.home(name, ui_shell.env).mkdir(parents=True, exist_ok=True)
-    rows = not_ok(ui_shell)
+    rows = needing(ui_shell)
     assert rows and {row["state"] for row in rows} == {"missing"}, rows
     # Three skills, each missing for every harness: the block counts each item once.
     items = {(row["scope"], row["kind"], row["name"]) for row in rows}
@@ -141,10 +141,10 @@ def test_the_count_is_the_items_not_ok_and_goes_once_the_user_installs(loadout_d
 
     typed(ui_shell)
     moxi(ui_shell, "loadout", "install")
-    assert not_ok(ui_shell) == []
+    assert needing(ui_shell) == []
     ui_page.evaluate(f"() => document.dispatchEvent(new CustomEvent('{CHANGED}'))")
     expect(drift).to_have_attribute("data-count", "0")
-    expect(block.locator('[data-line="count"]')).to_have_text("Every item is ok.")
+    expect(block.locator('[data-line="count"]')).to_have_text("No item needs you.")
     expect(block.locator('[data-line="note"]')).to_have_count(0)
     # The terminal's install wrote only under the shell's home.
     home = Path(ui_shell.env["HOME"]).resolve()

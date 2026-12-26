@@ -109,6 +109,7 @@ import shutil
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from moxi import exit as moxi_exit
@@ -229,6 +230,16 @@ def stamped_env(base=None, **claim) -> dict:
     return env
 
 
+def stamp_command(env: dict, comms: str | None, path_class: str | None) -> None:
+    """Stamp the comms command layer one names, `MOXI_COMMS_COMMAND`, and the class of the
+    agent shell's bare lookup beside it, `MOXI_COMMS_PATH_CLASS`, into `env`; nothing for
+    no command, and no class for none."""
+    if comms:
+        env[COMMAND_ENV] = comms
+        if path_class:
+            env[PATH_CLASS_ENV] = path_class
+
+
 def identity_env(*, name=None, scope=None, global_=False,
                  project=None, directors=(), policy_directors=(),
                  steered_by=None, lead=None) -> dict:
@@ -323,10 +334,7 @@ class Session:
                           policy_directors=self.policy_directors,
                           steered_by=self.steered_by, lead=self.lead)
         env[CLAIM_SOCKET_ENV] = str(self.claim_socket)   # scrubbed above; this session's
-        if self.comms:
-            env[COMMAND_ENV] = self.comms                # scrubbed above too
-            if self.path_class:
-                env[PATH_CLASS_ENV] = self.path_class
+        stamp_command(env, self.comms, self.path_class)  # scrubbed above too
         return env
 
     def write(self) -> Path:
@@ -566,18 +574,37 @@ def tools_endpoint(socket_path=None, timeout: float = ENDPOINT_WAIT
     except Exception:                                            # noqa: BLE001
         return None, "comms' daemon isn't running"
     try:
-        if "mcp" not in client.capabilities:
-            return None, "comms' daemon is a comms without them"
-        answer = client.call("mcp_endpoint")
+        answer = endpoint_answer(client)
+        return answer.url, answer.why
     except Exception as exc:                                       # noqa: BLE001
         return None, f"comms' daemon didn't say whether it serves them: {exc}"
     finally:
         client.close()
-    url = answer.get("url") if isinstance(answer, dict) else None
-    if isinstance(answer, dict) and answer.get("served") and isinstance(url, str) and url:
-        return url, ""
-    why = answer.get("why") if isinstance(answer, dict) else None
-    return None, _NOT_SERVED.get(why, f"comms' daemon doesn't serve them ({why})")
+
+
+@dataclass(frozen=True)
+class EndpointAnswer:
+    """Where the tools are served, why they are off, and their description inputs."""
+
+    url: str | None = None
+    why: str = ""
+    description_inputs: tuple[str, bool] | None = None
+
+
+def endpoint_answer(client, *, timeout_s: float | None = None) -> EndpointAnswer:
+    """Read `mcp_endpoint` on a connected `DaemonClient`. `timeout_s` bounds the read
+    (None: the client's own). Raises what `DaemonClient.call` raises."""
+    if "mcp" not in client.capabilities:
+        return EndpointAnswer(why="comms' daemon is a comms without them")
+    answer = client.call("mcp_endpoint", timeout=timeout_s)
+    url = answer.get("url")
+    if answer.get("served") and isinstance(url, str) and url:
+        expiry, teaches_questions = answer.get("expiry"), answer.get("teaches_questions")
+        inputs = ((expiry, teaches_questions)
+                  if isinstance(expiry, str) and isinstance(teaches_questions, bool) else None)
+        return EndpointAnswer(url=url, description_inputs=inputs)
+    why = answer.get("why")
+    return EndpointAnswer(why=_NOT_SERVED.get(why, f"comms' daemon doesn't serve them ({why})"))
 
 
 def tools_off(why: str) -> str:
@@ -688,25 +715,36 @@ def lead_for(steered_by: str | None, lead: str | None, directors=(),
     return session_names.caller_identity()
 
 
-def steering_line(harness: str, steered_by, directors, policy=(), *,
-                  lead: str | None = None, headless: bool = False) -> str | None:
+def harness_steers(harness: str) -> bool | None:
+    """Whether turns' adapter for `harness` takes a message in the middle of its turn
+    (`steer` among its capabilities), or None where this turns can't say."""
+    import moxi_turns
+
+    capabilities = getattr(moxi_turns, "adapter_capabilities", None)
+    if capabilities is None:
+        return None
+    return "steer" in capabilities(harness)
+
+
+def steering_line(steered_by, directors, policy=(), *, lead: str | None = None,
+                  steers: bool | None = None, headless: bool = False) -> str | None:
     """A launch print's line on who may steer the session (`directors.describe_steering`),
-    None when the launch doesn't say. It adds what `harness` makes of such a message:
-    that it takes none mid-turn, where turns' adapter for it declares no `steer` (a turns
-    that can't say adds nothing), or, for a `headless` Claude Code run, that `claude -p`
-    acts on it only once its turn is done."""
+    None when the launch doesn't say. It adds what the session makes of such a message,
+    by the caller's answer `steers`: that it takes none mid-turn where `steers` is False
+    (None, a turns that can't say, adds nothing), or, for a `headless` Claude Code run,
+    that `claude -p` acts on it only once its turn is done. Each wrapper asks its own
+    host: `harness_steers` for a harness's own adapter."""
     if not steered_by:
         return None
     from ..directory import provisioned
 
     said = directors_mod.describe_steering(steered_by, directors, policy,
                                            provisioned(policy), lead=lead)
-    import moxi_turns
-
-    capabilities = getattr(moxi_turns, "adapter_capabilities", None)
-    if capabilities is not None and "steer" not in capabilities(harness):
+    if steers is False:
         return f"{said}; takes no message mid-turn"
-    return f"{said}; read at the next turn" if headless else said
+    if headless_mod.reads_steer_at_next_turn(headless=headless):
+        return f"{said}; read at the next turn"
+    return said
 
 
 def _claude_comms(env=None, *, find_script=None, which=shutil.which):
@@ -920,9 +958,10 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
                           opted_out=args.no_policy_directors)
     if said:
         print(f"  directors  {said}")
-    steering = steering_line("claude", session.steered_by, session.directors,
-                             session.policy_directors, lead=session.lead,
-                             headless=session.headless)
+    steering = (steering_line(session.steered_by, session.directors,
+                              session.policy_directors, lead=session.lead,
+                              steers=harness_steers("claude"), headless=session.headless)
+                if session.steered_by else None)
     if steering:
         print(f"  steered by {steering}")
     print(f"  claim      {session.claim_socket}")

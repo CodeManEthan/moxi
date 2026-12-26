@@ -10,7 +10,9 @@ folder into git, and keeps secrets out of what it commits.
    an excluded folder gets none.
 2. **It says it at session start.** One line, `Notes directory: <path>`, through a turns
    start listener, at every start (a new session, a resume, a clear, a compact). Each
-   project's `handoffs/` folder lives in its notes directory.
+   project's `handoffs/` folder lives in its notes directory. turns' start count reads the
+   same line before a launch, from the launch's folder (one not made yet gets the notes
+   directory it will have) and its environment, and changes nothing.
 3. **It snapshots the notes repo.** When an agent turn or session ends, a background pass of
    repo's committer commits the notes folder, so no turn waits for git. An optional timer
    covers edits made outside sessions.
@@ -263,6 +265,16 @@ touch key, a name and password), up to four times when it doesn't answer, with a
 90 s in all. A long push is judged 200 commits at a time and says how far it is; if you
 end it while it checks, nothing has been sent. An address that doesn't answer refuses the
 push, unless every ref pushed moves on from a tip this repo holds.
+
+A refusal of either gate goes in repo's git hooks' history with its reason key (`secret`,
+`unreadable`, `config` and the like). For a content finding with a filename cleared by
+every set in use, plus credentials and private names, the history can keep a line such as
+`plan.md adds a credentials/github-pat`. When there are several findings, the line counts
+the rest. The record also names the file when only one file had findings. It leaves out
+both details if the line shares four consecutive letters or digits with any refused value,
+or contains a whole shorter value. The comparison ignores case and characters other than
+letters and digits. The history never keeps a secret, a private name, a message's words or
+a line of a file.
 
 ### Redaction, and what it costs you
 

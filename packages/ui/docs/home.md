@@ -276,6 +276,7 @@ this.dispatchEvent(new CustomEvent("moxi-home-facts", {
 | `name` | Optional. A name to show for the thing, on one line. |
 | `mark` | Optional. `working` or `idle`; another word is left out. |
 | `words` | Optional. The state's word. |
+| `yours` | Optional. `true` when `words` say the thing waits on the person, such as `waiting on you`; any other value, or `yours` with no `words`, is left out. |
 | `figures` | Optional. At most 6, each in a row figure's shape: a session's context. |
 | `work` | Optional. `{text, href?}`: the one line of what the thing works on, and where it links. |
 | `since` | Optional. An ISO time: when the thing's current state began. |
@@ -288,10 +289,11 @@ What Home does with them:
 
 - **Merged by key.** Home joins every facts component's facts of one kind by key. Two that
   give one field of one key: the lower `order` wins, then the module and name that sort
-  first.
+  first. `yours` goes with `words`: a key takes it only from the component whose `words`
+  it takes.
 - **Handed as data.** Home sets the result as the `facts` property of every row component
   whose `about` is the same kind: an object by key, each value
-  `{name?, mark?, words?, figures?, work?, since?, notes?}`, with no prototype. A component
+  `{name?, mark?, words?, yours?, figures?, work?, since?, notes?}`, with no prototype. A component
   whose `about` lists both kinds gets one object with the keys of both, which never meet. It sets it once the component is
   placed, `{}` while there are no facts, and again each time the facts change; a report
   that changes nothing sets nothing.
@@ -299,7 +301,8 @@ What Home does with them:
   a facts component gave, every figure of every row report that names that harness, in the
   rows' order; and `notes`: every item at `needs` 40 or more that names it.
 
-The row draws a fact in its own rows with ui's own elements, `<moxi-ui-mark>` for `mark`.
+The row draws a fact in its own rows with ui's own elements, `<moxi-ui-mark>` for `mark`,
+and `<moxi-ui-mark state="yours">` beside the words of a fact with `yours`.
 Its own state for a thing wins over a fact's `mark`; a fact's `name` wins over its own
 name. With no fact for a thing it draws what it would without facts.
 
@@ -327,7 +330,21 @@ From the top, at most 1120 px wide:
 - **The sections**, in this order: `agents`, `projects`, `tools`, `log`, each component in
   it by `order`, shown at the column's full width with nothing drawn around it: it draws
   its own heading. A section with no component is left out. A section component reports
-  with `moxi-home-row` as a row does, and Home reads its report for the count line only.
+  with `moxi-home-row` as a row does. Home reads what the report says for the count line
+  only.
+
+**While the desk first fills in**, a section is shown once the main spot is placed and
+every section above it has sent its first report or failed to load, so sections appear from
+the top down and none pushes away a row that is already shown. A section component
+therefore sends its first report when it knows what it will draw, `null` for nothing to
+say, and not while its first read is out. One that never reports holds the rest back for
+one second at most, from when Home placed its first section. A press on a link or a button
+of Home counts though the page moved it between press and release.
+
+The first fill ends when every section has reported or failed, or when the limit expires.
+Sections announced during the first fill share that limit. After the first fill, a new
+section takes its place once it has reported or failed, or one second after it was
+announced. The sections already on the desk stay visible while it waits.
 
 Rows draw no line on the desk. They are placed and kept hidden, and reach the page only
 through the count line: their counted items, their failing words, and their figures and

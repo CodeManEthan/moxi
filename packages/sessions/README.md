@@ -1500,6 +1500,13 @@ the running group draws) and a dim note, over a box that holds one table. The fi
 after the running one notes that its rows are `ended, or started outside Moxi`, since the
 list can't tell which.
 
+At the desk, an open ACP request leads its row's State cell with `waiting on you` and
+an amber diamond. The row gives the first line of the request's title, up to 80 characters,
+or `has several requests`, followed by the time the oldest request opened. The Running
+and Active recently groups put these rows first, oldest request first. A request appears
+on a row after it has been open for one second. If turns gives only the count, the state
+reads `waiting on you` alone.
+
 Each table has six columns: Session, Project (Folder where projects is not installed),
 State, Last message, Cache and Harness, then the row's chevron. A row is named by the name
 typed for the session in its harness, with its folder in the second column; without one, by the folder and when it started. With the
@@ -1717,6 +1724,9 @@ launcher's own `state` component. The session shown is marked; one no launch run
 picked under its own name. A session started by hand has no row there; the list holds it.
 At the column's foot, with turns installed, turns' `Live sessions` links turns' page. With
 nothing running, a failed read of the launches, or without launcher, none of this is drawn.
+At the desk, the column and picker put sessions with an open ACP request first, in the
+same order as Running on the list. Each waiting session's row shows the diamond, request
+text and time in the column and the open picker.
 
 The first line has `Sessions`, which goes back to the list (as it was left, when the
 session was opened from it), the session's name, where it runs and `Refresh`. Where
@@ -1969,6 +1979,18 @@ thing said on a row and of a subagent's last message, 300 bytes. The server keep
 the list read in memory for as long as it runs, and keeps no more of a message than it
 sends.
 
+`/api/list`, `/api/more` and `/api/folders` also take `typed=1`, which asks for the
+prompts a person typed as well: with `find`, the list gains a second group, `typed`, after
+`found`, of the sessions in which you typed the words looked for (and only there), each
+row carries `typed`, the time and about 160 characters of its newest matching prompt
+around the first word, and the folders count those sessions in. `/api/list` then also
+says `finds_typed`, whether prompts can be searched now, and all three say `typed_late`
+when the search didn't answer within half a second and no earlier answer for the same
+words was kept. memory answers it when it is installed, through its entry point
+`moxi.sessions.typed`; without memory, or while its index can't answer, nothing is found
+by a prompt and the rest of the list is unchanged. Without `typed=1` the three carry none
+of these keys and nothing is asked. The page doesn't draw the `typed` group yet.
+
 **Facts for the session's page.** The routes carry more than today's page draws:
 
 - Each `/api/window` row carries `writer`, who the harness says wrote it (`person`,
@@ -2022,9 +2044,6 @@ read is not drawn: no empty place, no zero and no greyed control stands in for i
 - A second line on Codex rows: sessions would need to read the rollout's `user.text` item
   kind as the mark of a typed message (see "Listing sessions"). A second line on OpenCode
   rows: OpenCode's record has no such mark to read.
-- Find over typed prompts: it needs an index of them in sessions, which is a store with
-  what was typed in it. Find takes an id, a folder's name or the name typed for the
-  session.
 - The template a running session was started from: it needs more of launcher's read of
   what it launched than `/api/running` gives.
 - Cost, the number of prompts and the context's size on a row of the list (a session's
