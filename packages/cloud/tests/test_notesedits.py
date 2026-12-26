@@ -1292,6 +1292,23 @@ CASES = [
           ("by a pull with an autostash",
            ["upstream a=newa/up b=ub",
             "git pull -q --no-rebase --autostash origin main"]))),
+    *(case(f"a stash popped on an older branch{name}",
+           ["write a.md newa one", *first, "look", STASH, "look", TO_OLDER, "look", POP, "look",
+            {"a.md": "one/newa", "a.copy-2.md": "one/olda", **also}, "write a.md olda two"],
+           {"a.md": "one/newa", "a.copy-2.md": "two/olda", **also})
+      for name, first, also in (
+          ("", [], {}),
+          (" clashes over a note it deletes", ["delete b.md"], {}),
+          (" clashes over another edit", ["write b.md mb"], {"b.md": "mb"}))),
+    *(case(f"a stash popped on an older branch clashes and is settled{name}",
+           ["write a.md mine one", "look", STASH, "look", TO_OLDER, "look", POP, "look",
+            "write a.md both one", "git add -A", *how],
+           {"a.md": "one/mine", "a.copy-2.md": "one/both"})
+      for name, how in (("", []), (" and dropped", ["git reset -q", "git stash drop -q"]))),
+    case("a stash that clashes on a branch with the same text of another note",
+         ["write b.md mb", COMMIT, "look", "write a.md newa one", "write b.md b2", "look",
+          STASH, "look", "git checkout -q -b topic HEAD~1", "look", POP],
+         {"a.md": "one/newa", "b.md": "b2"}),
     case("an edit stashed and another from HEAD's text stashed too",
          [MINE, "look", STASH, "write a.md later", STASH, "look", POP],
          {"a.md": "mine", "a.copy-2.md": "later"}),
