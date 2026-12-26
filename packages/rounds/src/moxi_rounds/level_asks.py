@@ -522,10 +522,12 @@ def _keeps_urgent_place(state: states.State, stage: str, record: dict | None) ->
 
 
 def move_waiting(name: str, line: dict, *, repo: str, by: str, settings,
-                 configured: tuple[levels.Level, ...], env=None) -> str | None:
+                 configured: tuple[levels.Level, ...], env=None,
+                 reconcile_park: bool = False) -> str | None:
     """Move the stage's member waiting in `repo`'s merge queue to the level `line` sets,
     with a queue `level` event, and say what the queue does with it; None for a repo
-    that lands by finish or a build not waiting in its queue."""
+    that lands by finish or a build not waiting in its queue. With `reconcile_park`,
+    only repair a mismatch involving the level that never runs."""
     if not checking.queued(settings, repo):
         return None
     stage = line["stage"]
@@ -533,12 +535,20 @@ def move_waiting(name: str, line: dict, *, repo: str, by: str, settings,
         member = queue.member(name, stage)
         if member is None or not member.waiting:
             return None
+        if reconcile_park:
+            current = (member.level, member.as_set, member.rank)
+            wanted = (line["level"], line["as_set"], line["rank"])
+            if current == wanted or queue_file.NEVER not in (
+                    member.runs, line["as_set"].get("runs")):
+                return None
         kept = member.batch_level or levels.plain(configured).name
         add({"event": queue_file.LEVEL, write.ROUND: name, "stage": stage,
              "level": line["level"], "as_set": line["as_set"], "rank": line["rank"],
              "by": by})
         if member.state == queue_file.IN_BATCH:
             return f"merge queue: in batch {member.batch} at {kept} until it ends"
+        if line["level"] is None:
+            return "merge queue: restored its unmarked level"
         return f"merge queue: moved at once to {line['level']}"
 
 

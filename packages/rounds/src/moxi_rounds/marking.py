@@ -52,6 +52,8 @@ from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass
 
+from moxi import files
+
 from . import (builds, checking, corrections, ending, folders, kind_guards, level_asks,
                levels, parked, pointers, queue_file, queue_log, questions, stages, state,
                tagging, write)
@@ -556,10 +558,16 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
         project_owned = now.get("parked_by") == parked.PROJECT
         was_never = (now.get("as_set") or {}).get("runs") == parked.NEVER
         if _project_mark is not None:
-            skip = _project_skip(view, stage, _project_mark, build=build,
-                                 project_owned=project_owned, was_never=was_never)
+            skip, reconcile = _project_skip(view, stage, _project_mark, build=build,
+                                            project_owned=project_owned, was_never=was_never)
             if skip is not None:
                 read["skip"] = skip
+                if reconcile:
+                    read["build"] = build
+                    read["queue_level"] = {
+                        "stage": stage, "level": now.get("level"),
+                        "as_set": now.get("as_set", {}), "rank": now.get("rank", 0),
+                    }
                 return None
         if build is None:
             if builds.current(view.state, stage) is not None:
@@ -666,8 +674,23 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
                     covered=_covered(view, stage), own=view.state.hold_marks.get(stage))
         return None
 
+    def move(line, *, reconcile_park=False):
+        if line is None:
+            return None, None
+        repo = read["build"].repo
+        said = level_asks.move_waiting(
+            name, line, repo=repo, by=by, settings=settings, configured=configured,
+            env=env, reconcile_park=reconcile_park)
+        leave = None
+        if line["as_set"].get("runs") == parked.NEVER and checking.queued(settings, repo):
+            member = queue_file.read(repo, env).member(name, stage)
+            if member is not None and member.state == queue_file.IN_BATCH:
+                leave = f"moxi rounds finish {name} {stage} --leave"
+        return said, leave
+
     def act(view):
         if "skip" in read:
+            read["queue"], read["leave"] = move(read.get("queue_level"), reconcile_park=True)
             return None
         placed, build = read["placed"], read["build"]
         question, put = None, None
@@ -684,15 +707,7 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
                     else None if line is None else line.get("asked"))
         if line is not None and asked_id is not None:
             line["asked"] = asked_id
-        leave = None
-        if (line is not None and line["as_set"].get("runs") == parked.NEVER
-                and checking.queued(settings, build.repo)):
-            member = queue_file.read(build.repo, env).member(name, stage)
-            if member is not None and member.state == queue_file.IN_BATCH:
-                leave = f"moxi rounds finish {name} {stage} --leave"
-        said = None if line is None else level_asks.move_waiting(
-            name, line, repo=build.repo, by=by, settings=settings, configured=configured,
-            env=env)
+        said, leave = move(line)
         return line, put, asked_id, said, leave
 
     def event(_view, result):
@@ -721,7 +736,7 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
         raise NoRound(name) from None
     if written.result is None:
         return LevelSet(name=name, stage=stage, event=None, why=read["skip"],
-                        failed=written.failed)
+                        queue=read["queue"], failed=written.failed, leave=read["leave"])
     line, put, asked_id, said, leave = written.result
     failed, started = written.failed, None
     repo = read["build"].repo
@@ -759,20 +774,25 @@ class ProjectLevels:
 
 
 def _project_skip(view: write.View, stage: str, mark: state.HoldMark, *,
-                  build: builds.Build | None, project_owned: bool, was_never: bool) -> str | None:
-    """Why the project leaves a build alone, or None while its level needs a write."""
+                  build: builds.Build | None, project_owned: bool,
+                  was_never: bool) -> tuple[str | None, bool]:
+    """Why the project leaves the round's level alone, and whether to reconcile the
+    queue with it in case a prior command wrote only to the queue."""
     if view.project_state.hold_marks.get(None) != mark:
-        return "the project's mark changed"
+        return "the project's mark changed", False
     if build is None:
-        return "the build ended"
+        return "the build ended", False
     if mark.state == state.RELEASED:
-        return None if project_owned else "the project's park does not own its level"
+        if project_owned:
+            return None, False
+        return "the project's park does not own its level", not was_never
     hold = parked.of(view.state, view.project_state, stage)
     if hold is None or hold.whose != parked.PROJECT:
-        return "the stage has a mark of its own"
+        return "the stage has a mark of its own", False
     if was_never:
-        return "already parked by the project" if project_owned else "already parked independently"
-    return None
+        return ("already parked by the project" if project_owned else "already parked independently",
+                project_owned)
+    return None, False
 
 
 def _mark_project_levels(where: write.Where, mark: state.HoldMark, *, by: str, settings,
@@ -785,8 +805,16 @@ def _mark_project_levels(where: write.Where, mark: state.HoldMark, *, by: str, s
     restored: set[str] = set()
     parking = PARK if mark.state == state.HELD else RELEASE
     started = []
+
+    def unreadable(slug: str, exc: OSError) -> None:
+        errors.append((f"{where.project}/{slug}", exc))
+
+    try:
+        slugs = folders.slugs(where.rounds_dir, on_unreadable=unreadable)
+    except OSError as exc:
+        return ProjectLevels((), ((where.project, exc),), ())
     with ExitStack() as queues:
-        for slug in folders.slugs(where.rounds_dir):
+        for slug in slugs:
             name = f"{where.project}/{slug}"
             try:
                 view = write.look(write.Where(where.project, where.rounds_dir, slug),
@@ -808,7 +836,7 @@ def _mark_project_levels(where: write.Where, mark: state.HoldMark, *, by: str, s
                     if (parking == RELEASE and done.event is not None
                             and done.event["as_set"].get("runs") != parked.NEVER):
                         restored.add(repo)
-            except (OSError, RoundsError) as exc:
+            except (OSError, RoundsError, files.LockTimeout) as exc:
                 errors.append((name, exc))
         if parking == RELEASE:
             started = _start_project_landers(members, restored, errors=errors, env=env)

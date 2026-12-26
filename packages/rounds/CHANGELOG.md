@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Reversing an interrupted project park or release repairs the merge queue.
+  A project mark reports inaccessible rounds and queue lock timeouts, continues
+  through the other rounds, and shows how to retry. Repeating a park still
+  prints the leave command for a build in a running batch.
 - Parking a project parks its covered open builds. Releasing the project restores
   the levels it parked. A project parked before this version parks none of its open
   builds until its mark is written again.

@@ -1768,11 +1768,11 @@ def _mark_level(args, out) -> int:
     return codes.OK
 
 
-def _say_level(done, out) -> None:
+def _say_level(done, out, *, unchanged: str = "level unchanged") -> None:
     """What `mark` prints of a level set on a build (`marking.LevelSet`)."""
     where = f"{done.name} {done.stage}"
     if done.event is None:
-        print(f"{where}: level unchanged", file=out)
+        print(f"{where}: {unchanged}", file=out)
     else:
         kind = done.event.get("kind")
         said = ", ".join([*([f"kind {kind}"] if kind else []),
@@ -2135,10 +2135,8 @@ def _mark_park(args, out) -> int:
     project_levels = done.project_levels
     if project_levels is not None:
         for build in project_levels.builds:
-            if build.event is None:
-                print(f"{build.name} {build.stage}: left alone ({build.why})", file=out)
-            else:
-                _say_level(build, out)
+            unchanged = "left alone" if build.queue is None else "level unchanged"
+            _say_level(build, out, unchanged=f"{unchanged} ({build.why})")
             _warn_of(build.failed, args.prog, args.verb)
         for repo in project_levels.landers:
             print(f"lander: started for {repo}, since a member waits and none ran", file=out)

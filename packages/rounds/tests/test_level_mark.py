@@ -8,13 +8,15 @@ from __future__ import annotations
 
 import json
 import shutil
+from pathlib import Path
 
 import pytest
 from test_queue_join import (  # noqa: F401 -- fixtures
     FULL, ROUND, SCOPED, configure, events, no_lander_process, read_state, ready, repo, round_log)
 
-from moxi_rounds import (checking, commissioning, dropping, joining, levels, log, marking,
-                         queue_file, queue_log, ruling, write)
+from moxi import files
+from moxi_rounds import (batching, checking, commissioning, dropping, joining, levels, log,
+                         marking, queue_file, queue_log, ruling, write)
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
 
@@ -652,33 +654,57 @@ def test_project_release_restores_a_waiting_question_or_its_answer(
 
 
 @pytest.mark.parametrize("flag", ["--park", "--release"])
-@pytest.mark.parametrize("failure", ["read", "write"])
+@pytest.mark.parametrize("failure", ["directory", "read", "write", "queue lock"])
 def test_a_project_mark_retries_a_failed_round_and_keeps_the_other_rounds(
         ready, round_log, capsys, monkeypatch, flag, failure):
     ready()
     other = "proj-a/b-round"
     ready(other, branch="other", file="other.txt")
     other_log = log.round_log(round_log.parent.parent / "b-round")
+    if failure == "queue lock":
+        joining.join(ROUND, "B1", by="fixer")
+        joining.join(other, "B1", by="fixer")
     if flag == "--release":
         assert project_mark("--park") == 0
+    capsys.readouterr()
     before = round_log.read_bytes()
     append = log.append
+    stat = Path.stat
+    lock = files.lock
+    queue_path = queue_file.queue_file("proj-a")
+    queue_lock = queue_path.with_name(queue_path.name + ".lock")
 
-    def refuse(path, name, fields, **kwargs):
+    def refuse_append(path, name, fields, **kwargs):
         if path == round_log and name == levels.LEVEL:
             raise OSError("cannot append the level")
         return append(path, name, fields, **kwargs)
 
+    def refuse_stat(path, **kwargs):
+        if path == round_log:
+            raise PermissionError("cannot search the round directory")
+        return stat(path, **kwargs)
+
     if failure == "read":
         round_log.write_bytes(b"unreadable\n")
     with monkeypatch.context() as patch:
+        def time_out_once(path, **kwargs):
+            if path == queue_lock:
+                patch.setattr(files, "lock", lock)
+                raise files.LockTimeout(path, None)
+            return lock(path, **kwargs)
+
+        if failure == "directory":
+            # Inject the filesystem error so the test also works on Windows and as root.
+            patch.setattr(Path, "stat", refuse_stat)
         if failure == "write":
-            patch.setattr(log, "append", refuse)
+            patch.setattr(log, "append", refuse_append)
+        if failure == "queue lock":
+            patch.setattr(files, "lock", time_out_once)
         assert project_mark(flag, record="comms:74") == 1
     error = capsys.readouterr().err
     assert f"{ROUND}:" in error
     assert "Run the same mark command again" in error
-    assert round_log.read_bytes() == (before if failure == "write" else b"unreadable\n")
+    assert round_log.read_bytes() == (b"unreadable\n" if failure == "read" else before)
     round_log.write_bytes(before)
     other_before = other_log.read_bytes()
     wanted = "parked" if flag == "--park" else "normal"
@@ -687,6 +713,60 @@ def test_a_project_mark_retries_a_failed_round_and_keeps_the_other_rounds(
     assert project_mark(flag, record="comms:74") == 0
     assert lines(round_log)[-1]["level"] == wanted
     assert other_log.read_bytes() == other_before
+
+
+@pytest.mark.parametrize("interrupted", ["--park", "--release"])
+@pytest.mark.parametrize("legacy_urgent", [False, True])
+def test_reversing_an_interrupted_project_mark_repairs_the_queue(
+        ready, round_log, configure, monkeypatch, interrupted, legacy_urgent):
+    configure(LEVELS.format(unanswered="below").replace("[levels.parked]", "[levels.later]")
+              .replace("[levels.priority]", "[levels.sooner]")
+              + '[kinds.expedited]\nlevel = "sooner"\n')
+    ready()
+    other = "proj-a/b-round"
+    ready(other, branch="named", file="named.txt")
+    other_log = log.round_log(round_log.parent.parent / "b-round")
+    if not legacy_urgent:
+        mark(kind="expedited", rank=3)
+    joining.join(ROUND, "B1", by="fixer", urgent=legacy_urgent)
+    joining.join(other, "B1", by="fixer")
+    marking.set_hold(other, "B1", held=True, reason="by name", by="lead")
+    if interrupted == "--release":
+        assert project_mark("--park") == 0
+    named = lines(other_log)[-1]
+    before = lines(round_log)
+    expected = member()
+    append = log.append
+
+    def refuse_level(path, name, fields, **kwargs):
+        if path == round_log and name == levels.LEVEL:
+            raise OSError("cannot append the level")
+        return append(path, name, fields, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(log, "append", refuse_level)
+        assert project_mark(interrupted) == 1
+    assert lines(round_log) == before
+    cut_queue = queue_file.read("proj-a")
+    cut = cut_queue.member(ROUND, "B1")
+    assert (cut.level, cut in batching.take(cut_queue)) == (
+        ("later", False) if interrupted == "--park"
+        else ("normal" if legacy_urgent else "sooner", True))
+
+    opposite = "--release" if interrupted == "--park" else "--park"
+    for _ in range(2):
+        assert project_mark(opposite) == 0
+        queue = queue_file.read("proj-a")
+        repaired = queue.member(ROUND, "B1")
+        assert (repaired.level, repaired.as_set, repaired.rank) == (
+            expected.level, expected.as_set, expected.rank)
+        assert (repaired in batching.take(queue)) is (opposite == "--release")
+        assert repaired.old_urgent is expected.old_urgent
+        assert lines(round_log) == before
+        named_member = queue.member(other, "B1")
+        assert (named_member.level, named_member.as_set, named_member.rank) == (
+            named["level"], named["as_set"], named["rank"])
+        assert lines(other_log)[-1] == named
 
 
 def test_the_project_leaves_exempt_and_already_parked_builds_alone(ready, round_log):
@@ -721,6 +801,10 @@ def test_a_project_release_starts_waiting_landers_even_when_run_again(
         "main": "m" * 40, "branch": "queue-park",
         "members": [{write.ROUND: ROUND, "stage": "B1", "tip": tip}], "candidate": "c" * 40})
     assert project_mark("--park") == 0
+    assert f"moxi rounds finish {ROUND} B1 --leave" in capsys.readouterr().out
+    after_park = lines(round_log)
+    assert project_mark("--park") == 0
+    assert member().state == queue_file.IN_BATCH and lines(round_log) == after_park
     assert f"moxi rounds finish {ROUND} B1 --leave" in capsys.readouterr().out
 
     from moxi_rounds import lander
