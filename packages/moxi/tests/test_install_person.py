@@ -31,6 +31,7 @@ import venv
 import zipfile
 from pathlib import Path
 
+import psutil
 import pytest
 
 if sys.platform == "win32":
@@ -148,6 +149,8 @@ def demo_python(tmp_path_factory) -> Path:
     for wheel in (core_wheel(root / "wheels"), demo):
         with zipfile.ZipFile(wheel) as packed:
             packed.extractall(site)
+    # The core's one dependency, which reads the processes on macOS.
+    shutil.copytree(Path(psutil.__file__).parent, site / "psutil")
     shutil.copy(HERE / "fake_backend.py", site)
     (site / "sitecustomize.py").write_text(STAND_IN, encoding="utf-8")
     script = Path(paths["scripts"]) / "moxi-demo-snapshot"
