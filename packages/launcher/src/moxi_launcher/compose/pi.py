@@ -5,7 +5,7 @@ slot, `print` (`pi -p`) headless. With comms and an identity, comms' Pi wrapper 
 `pi`, with the `pi` argv after `--`:
 
     moxi comms pi --name N [--scope S] [--director D ...] [--no-policy-directors]
-      [--steered-by WHO] [--lead NAME | --lead=] --session-id <U>
+      [--steered-by WHO] [--lead=NAME] --session-id <U>
       [--headless [--exit W ...] --brief <first turn>] -- [pi flags]
 
 `--steered-by` and `--lead` are who may steer the session and its lead, where comms'

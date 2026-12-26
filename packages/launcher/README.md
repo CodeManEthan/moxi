@@ -357,7 +357,7 @@ environment names a launch takes out.
 
 A Grok or Muse launch with an `identity` in a terminal or a slot runs behind comms'
 terminal wrapper, `moxi comms terminal --harness grok|muse --name NAME [--scope S]
-[--director D]... [--no-policy-directors] [--steered-by WHO] [--lead NAME | --lead=]
+[--director D]... [--no-policy-directors] [--steered-by WHO] [--lead=NAME]
 --cwd DIR --instructions-file F -- grok ...`,
 so agents' messages reach the person's own Grok or Muse window; the tool's command line
 after `--` is the unnamed launch's, its brief, model and permission mode included. The
@@ -1101,14 +1101,14 @@ installed comms is older than policy directors; upgrade `moxi-comms`.
 **Who may steer it.** `steered_by` (needs comms; `--steered-by` for one launch, Home's
 `Who may steer it` under Comms) says whose messages may go into the agent's running turn:
 `anyone`, `director` (its directors, or its lead where the launch declares none) or
-`nobody`. The operator always may; everyone else's messages wait for the turn's end. A
-seat, a project preset, `[defaults]` and the typed flag set it, each later one winning;
-unset, the launcher passes no `--steered-by` and comms' own default holds. The launcher
-passes comms' wrapper `--steered-by VALUE` after the director flags. A running agent takes
-a change only at its next launch: a resume or a relaunch keeps the value its launch
-recorded, and a fork starts with it unset. Beside a comms whose wrapper for the launch
-takes no `--steered-by` (`STEERED_BY_WRAPPERS` in its API), an unset row composes as
-before, `director` composes as before with one warning that anyone can steer the session
+`nobody`. The operator can always steer. Messages from senders outside the policy wait
+until the turn ends. A selected seat or project preset overrides `[defaults]`. The typed
+flag overrides both. When the row is unset, comms' own default applies. The launcher
+passes comms' wrapper `--steered-by VALUE` after the director flags.
+A running agent takes a change only at its next launch. A resume or a relaunch keeps
+the value its launch recorded, and a fork starts with it unset. When the comms wrapper
+lacks `--steered-by` (`STEERED_BY_WRAPPERS` in its API), an unset row composes as before.
+`director` composes as before with one warning that anyone can steer the session
 until moxi-comms is upgraded, and `anyone` or `nobody` is refused (`not-yet`) with nothing
 started. A launch with no identity that chose it gets a warning, as `director` and `scope`
 do.
@@ -1119,11 +1119,12 @@ rights, keep-warm, the watch) reads it. It is found, never claimed: an agent's n
 from comms' proof of the asking process's session (`caller_identity`) or from the queue,
 never from a variable, a flag or an actor, and no launcher flag sets it. The launcher
 finds it once for each launch or preview with a comms name, records it with the launch
-(`lead` in its values) and passes it as `--lead NAME`; where the launch declares no
-director and has no lead it passes the one word `--lead=`, so the wrapper doesn't look for
-one itself. A launch that declares a director (its `director` row) passes no `--lead`;
-comms' policy directors alone don't count as declared. Finding it never fails or holds up
-a launch.
+(`lead` in its values) and passes it as one argument, `--lead=NAME`. With no declared
+director and no lead, `--lead=` tells the wrapper to start without a lead. A launch that
+names a director in its `director` row omits the lead argument. Comms' policy directors
+alone leave the lead argument in place. When the launcher asks comms for proof, it waits
+for the claim holder's answer or timeout. A failed lookup gives no lead and the launch
+goes on.
 
 | The launch | Its lead |
 | --- | --- |

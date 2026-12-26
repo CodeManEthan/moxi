@@ -27,7 +27,7 @@ on `--brief`, and is refused where comms' wrapper takes no headless flags
     host         moxi-turns-codex-host --cwd <cwd> [--model M] --sandbox <S>
                    [--option ...] [extra flags] [--no-window]
     host, comms  moxi comms codex --name N [--scope S] [--director D ...]
-                   [--no-policy-directors] [--steered-by WHO] [--lead NAME | --lead=]
+                   [--no-policy-directors] [--steered-by WHO] [--lead=NAME]
                    [--model M] --sandbox <S> [--option ...]
                    [--headless [--exit W ...] --brief <first turn>]
 

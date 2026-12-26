@@ -719,7 +719,7 @@ class LaunchRequest:
     #: The name a queued run's job notifies (`queue_store.Job.notify`), set only by the
     #: queue: the run's lead where it declares no director (`lead.find`). None for every
     #: other launch.
-    notify: str | None = None
+    notify: str | None = field(default=None, kw_only=True)
     #: A fresh child launch's mark (`ChildMark`): its row records it, its stamps go on
     #: the launch, and its kind reads `child`. None for a launch no child firing made.
     child: ChildMark | None = None

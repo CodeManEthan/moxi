@@ -897,11 +897,10 @@ def director_words(values: Mapping[str, object], ctx: Context, *,
     with a flag its wrapper refuses.
 
     Where `wrapper` takes the steering flags (`Context.comms_steered_by`): `--steered-by`
-    with the `steered_by` row's value when it is set, then `--lead` with the launch's lead
-    (`Context.lead`), or the one word `--lead=` for a launch that declares no director and
-    has no lead, which tells the wrapper not to look for one itself; a launch that
-    declares a director gets no `--lead`. Beside a wrapper that takes neither, an unset
-    row and `director` add nothing (`steering_warning` says what `director` means there),
+    with the `steered_by` row's value when it is set. A launch with no declared director
+    gets `--lead=NAME` with its lead (`Context.lead`) in the same argument. An empty
+    `--lead=` tells the wrapper to start with no lead. Beside a wrapper that takes neither,
+    an unset row and `director` add nothing (`steering_warning` says what `director` means there),
     and `anyone` or `nobody` is refused (`NotYet`)."""
     words: list[str] = []
     for director in values.get("director") or ():
@@ -922,7 +921,7 @@ def director_words(values: Mapping[str, object], ctx: Context, *,
     if steered:
         words += ["--steered-by", steered]
     if not values.get("director"):
-        words += ["--lead", ctx.lead] if ctx.lead else ["--lead="]
+        words.append(f"--lead={ctx.lead or ''}")
     return words
 
 

@@ -69,7 +69,7 @@ A named Grok or Muse launch in a terminal or a slot runs behind comms' terminal 
 the tool's own command line above after its `--`:
 
     <moxi> comms terminal --harness <h> --name <identity> [--scope S] [--director D]...
-        [--no-policy-directors] [--steered-by WHO] [--lead NAME | --lead=] --cwd <dir>
+        [--no-policy-directors] [--steered-by WHO] [--lead=NAME] --cwd <dir>
         --instructions-file <runs>/<id>.opencode.md -- <command> ...
 
 `--steered-by` and `--lead` are who may steer the session and its lead, where comms'

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Launcher passes the lead to comms in one argument so names starting with a hyphen
+  reach the wrapper. The queue's `LaunchRequest.notify` field is keyword-only, preserving
+  the existing positional arguments.
 - A launch row `steered_by` (`anyone`, `director` or `nobody`; `--steered-by` for one
   launch, a seat, a project preset or `[defaults]`) says whose messages may go into the
   agent's running turn, and each launch with a comms name finds its lead (the agent in

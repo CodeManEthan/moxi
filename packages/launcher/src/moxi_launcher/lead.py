@@ -26,7 +26,8 @@ decides:
   runs, as comms proves it with that process's environment (`caller_identity`); none
   where comms can't, or doesn't answer, or raises.
 
-Finding it never fails a launch: every failure is no lead.
+When the launcher asks for proof, it waits for comms' claim holder to answer or time out.
+A failed lookup gives no lead and the launch goes on.
 """
 
 from __future__ import annotations

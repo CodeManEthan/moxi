@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from inspect import Parameter, signature
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +19,8 @@ from launcher_fake_harness import Harness
 from moxi import modules as moxi_modules
 from moxi_launcher import api, fork, keepwarm, lead, notices, presets, relaunch, store, watch
 from moxi_launcher.api import LaunchRequest, ReplayRequest
+
+from test_steered_by import _parsed
 
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
 #: comms' wrappers that take the steering flags, as this repository's comms lists them.
@@ -125,14 +128,32 @@ def asking(**more) -> dict[str, str]:
 # -- a launch typed in a shell ------------------------------------------------------------
 
 
+def test_launch_request_keeps_its_positional_fields():
+    parameters = signature(LaunchRequest).parameters
+    assert tuple(name for name, param in parameters.items()
+                 if param.kind == Parameter.POSITIONAL_OR_KEYWORD) == (
+        "seat", "project_preset", "typed", "extra", "tail", "off_posture", "from_page",
+        "from_cli", "cwd", "request_id", "session_id", "actor", "left_out", "filled",
+        "stamps", "declaration", "declaration_nameless_ok", "sequence_identity",
+        "children", "wall_clock_s", "reuse", "append_flags", "stable_prefix",
+        "context_handoff", "handoff_by_path", "queue_stop", "queue_job", "scratch_job",
+        "queued", "child", "remote", "round_step", "rotation_account", "selected_account",
+        "account_choice", "account_caller_env", "queue_dirs", "queue_dirs_line",
+        "extra_source",
+    )
+    assert parameters["notify"].kind == Parameter.KEYWORD_ONLY
+
+
+@pytest.mark.parametrize("who", ["boss@acme", "-boss@acme"], ids=["letter", "hyphen"])
 def test_a_launch_typed_in_an_agents_session_names_that_agent_with_its_scope(
-        work, harness, no_exec, comms):
-    comms.proven = "boss@acme"
+        work, harness, no_exec, comms, who):
+    comms.proven = who
     env = asking(MARK="the asker's own")
     launch(work, "r1", env=env, typed={"steered_by": "director"})
+    assert _parsed("claude", argv("r1")).lead == who
     words = after_name(argv("r1"))
-    assert words[:6] == ["--scope", "acme", "--steered-by", "director", "--lead", "boss@acme"]
-    assert row("r1").values[lead.LEAD] == "boss@acme"
+    assert words[:5] == ["--scope", "acme", "--steered-by", "director", f"--lead={who}"]
+    assert row("r1").values[lead.LEAD] == who
     # Asked once, with the asking process's environment as it was.
     assert len(comms.asked) == 1 and comms.asked[0]["MARK"] == "the asker's own"
 
@@ -191,7 +212,7 @@ def test_a_declared_director_gives_no_lead_asks_nothing_and_records_nothing(
     launch(work, "r1", typed={"director": ["chief"], "steered_by": "director"})
     words = after_name(argv("r1"))
     assert words[2:6] == ["--director", "chief", "--steered-by", "director"]
-    assert "--lead" not in words and "--lead=" not in words
+    assert not any(word.partition("=")[0] == "--lead" for word in words)
     assert comms.asked == [] and lead.LEAD not in row("r1").values
 
 
@@ -201,7 +222,7 @@ def test_a_machine_wide_director_alone_leaves_the_lead_there(work, harness, no_e
     monkeypatch.setattr(comms, "policy_directors", lambda: ("ops",), raising=False)
     comms.proven = "boss@acme"
     launch(work, "r1", typed={"takes_policy_directors": takes})
-    assert "--lead" in argv("r1") and row("r1").values[lead.LEAD] == "boss@acme"
+    assert "--lead=boss@acme" in argv("r1") and row("r1").values[lead.LEAD] == "boss@acme"
 
 
 # -- a queued run ---------------------------------------------------------------------------
@@ -248,11 +269,13 @@ def test_the_queue_and_the_watch_judge_a_notified_name_alike(work, harness, no_e
         "name; its directors are told of its context"]
 
 
-def test_a_queued_launch_records_its_notified_lead(work, harness, no_exec, comms):
+@pytest.mark.parametrize("who", ["site-lead", "-site-lead"], ids=["letter", "hyphen"])
+def test_a_queued_launch_records_its_notified_lead(work, harness, no_exec, comms, who):
     comms.proven = "agent@acme"
-    launch(work, "r1", queued=True, notify="site-lead")
-    assert row("r1").values[lead.LEAD] == "site-lead" and comms.asked == []
-    assert after_name(argv("r1"))[2:4] == ["--lead", "site-lead"]
+    launch(work, "r1", queued=True, notify=who)
+    assert _parsed("claude", argv("r1")).lead == who
+    assert row("r1").values[lead.LEAD] == who and comms.asked == []
+    assert after_name(argv("r1"))[2] == f"--lead={who}"
 
 
 # -- the page, and another machine ----------------------------------------------------------
@@ -278,9 +301,10 @@ def test_a_launch_asked_from_another_machine_has_none_and_asks_nothing(work, har
 # -- a resume and a relaunch -------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("who", ["boss@acme", "-boss@acme"], ids=["letter", "hyphen"])
 def test_a_relaunch_and_a_resume_by_another_agent_keep_the_recorded_lead(
-        work, harness, no_exec, comms):
-    comms.proven = "boss@acme"
+        work, harness, no_exec, comms, who):
+    comms.proven = who
     launch(work, "r1", session_id=SID, typed={"steered_by": "nobody"})
     comms.proven, comms.asked = "other@acme", []
     api.launch(ReplayRequest(row("r1"), relaunch_of="r1", request_id="r2", actor="other"))
@@ -288,8 +312,9 @@ def test_a_relaunch_and_a_resume_by_another_agent_keep_the_recorded_lead(
     resumed = api.preview(ReplayRequest(row("r3"), resume_of="r3", request_id="r4",
                                         actor="other"))
     for words in (argv("r2"), argv("r3"), list(resumed.argv)):
-        assert after_name(words)[2:6] == ["--steered-by", "nobody", "--lead", "boss@acme"]
-    assert row("r2").values[lead.LEAD] == row("r3").values[lead.LEAD] == "boss@acme"
+        assert _parsed("claude", words).lead == who
+        assert after_name(words)[2:5] == ["--steered-by", "nobody", f"--lead={who}"]
+    assert row("r2").values[lead.LEAD] == row("r3").values[lead.LEAD] == who
     assert row("r3").values["steered_by"] == "nobody"
     assert comms.asked == []
 
@@ -320,11 +345,11 @@ def test_an_older_comms_records_the_lead_for_a_relaunch_after_an_update(
         work, harness, no_exec, comms):
     comms.proven, comms.STEERED_BY_WRAPPERS = "boss@acme", None
     launch(work, "r1", session_id=SID)
-    assert "--lead" not in argv("r1") and "--lead=" not in argv("r1")
+    assert not any(word.partition("=")[0] == "--lead" for word in argv("r1"))
     assert row("r1").values[lead.LEAD] == "boss@acme"
     comms.STEERED_BY_WRAPPERS = EVERY
     api.launch(ReplayRequest(row("r1"), relaunch_of="r1", request_id="r2", actor="other"))
-    assert after_name(argv("r2"))[2:4] == ["--lead", "boss@acme"]
+    assert after_name(argv("r2"))[2] == "--lead=boss@acme"
 
 
 def test_an_older_comms_refuses_a_replay_of_nobody_with_nothing_started(
@@ -354,7 +379,7 @@ def test_a_fork_made_by_another_agent_is_led_by_it_and_takes_no_steered_by(
     fork.fork(SID, request_id="r2", caller_env=asking())
     words = after_name(argv("r2"))
     assert "--steered-by" not in words
-    assert words[words.index("--lead") + 1] == "other@acme"
+    assert "--lead=other@acme" in words
     assert row("r2").values[lead.LEAD] == "other@acme"
     assert row("r2").values["steered_by"] == ""
 
@@ -375,7 +400,7 @@ def test_a_child_with_a_comms_name_is_led_where_it_can_be_proven(work, harness, 
     launch(work, "r1", child=mark)
     assert row("r1").values.get(lead.LEAD) == proven
     words = after_name(argv("r1"))
-    assert (words[words.index("--lead") + 1] if proven else "--lead=") in words
+    assert f"--lead={proven or ''}" in words
 
 
 # -- preview and launch ----------------------------------------------------------------------
@@ -388,8 +413,8 @@ def test_preview_and_launch_compose_the_same_flags(work, harness, no_exec, comms
                             request_id="r1", session_id=SID, actor="ann")
     shown = api.preview(request)
     api.launch(request)
-    assert after_name(shown.argv)[:4] == after_name(argv("r1"))[:4] == [
-        "--steered-by", "director", "--lead", "boss@acme"]
+    assert after_name(shown.argv)[:3] == after_name(argv("r1"))[:3] == [
+        "--steered-by", "director", "--lead=boss@acme"]
     assert len(comms.asked) == 2
 
 

@@ -17,7 +17,7 @@ The mode follows from the target and turns:
                  --options-file <file> [--instructions-file F]
                  [--auto-approve] [--resume SESSION | --fork SESSION] [--no-window]
     host, comms  moxi comms opencode --name N [--scope S] [--director D ...]
-                 [--no-policy-directors] [--steered-by WHO] [--lead NAME | --lead=]
+                 [--no-policy-directors] [--steered-by WHO] [--lead=NAME]
                  [--model M] [--agent A]
                  --options-file <file> [--instructions-file F]
                  [--auto-approve] [--resume SESSION | --fork SESSION]

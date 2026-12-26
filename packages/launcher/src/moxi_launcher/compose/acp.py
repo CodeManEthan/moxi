@@ -5,7 +5,7 @@ profile for, runs turns' shared ACP host.
          [--resume SESSION] [--off-posture] [--needs-guards]
     acp, with a comms name:
          moxi comms acp --harness H --name N [--scope S] [--director D ...]
-         [--no-policy-directors] [--steered-by WHO] [--lead NAME | --lead=]
+         [--no-policy-directors] [--steered-by WHO] [--lead=NAME]
          --cwd DIR [the host's words as above]
 
 `--steered-by` and `--lead` are who may steer the session and its lead, where comms'

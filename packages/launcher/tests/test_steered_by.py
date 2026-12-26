@@ -168,18 +168,18 @@ def test_the_flags_stand_after_the_directors_and_before_the_wrappers_own(wrapper
     words = after_name(got.argv)
     assert words[:5] == ["--director", "boss", "--no-policy-directors",
                          "--steered-by", "nobody"]
-    assert "--lead" not in words and "--lead=" not in words
+    assert not any(word.partition("=")[0] == "--lead" for word in words)
     got = composed(wrapper, steered_by="director", lead="boss@moxi")
     words = after_name(got.argv)
-    assert words[:4] == ["--steered-by", "director", "--lead", "boss@moxi"]
-    assert words[4] not in ("--steered-by", "--lead", "--lead=", "--director")
+    assert words[:3] == ["--steered-by", "director", "--lead=boss@moxi"]
+    assert words[3].partition("=")[0] not in ("--steered-by", "--lead", "--director")
     assert not any(line == common.STEERED_BY_ANYONE for line in got.warnings)
 
 
 @pytest.mark.parametrize("wrapper", WRAPPERS)
 def test_an_unset_row_passes_no_steered_by_and_still_the_lead(wrapper):
     got = composed(wrapper, lead="boss@moxi")
-    assert after_name(got.argv)[:2] == ["--lead", "boss@moxi"]
+    assert after_name(got.argv)[0] == "--lead=boss@moxi"
     assert "--steered-by" not in got.argv
     none = composed(wrapper)
     assert after_name(none.argv)[0] == "--lead="
@@ -191,7 +191,7 @@ def test_a_launch_that_declares_a_director_passes_no_lead(wrapper):
     got = composed(wrapper, director=["boss"], lead="other@moxi")
     words = after_name(got.argv)
     assert words[:2] == ["--director", "boss"]
-    assert "--lead" not in words and "--lead=" not in words
+    assert not any(word.partition("=")[0] == "--lead" for word in words)
 
 
 @pytest.mark.parametrize("wrapper", WRAPPERS)
@@ -208,7 +208,7 @@ def _parsed(wrapper: str, argv):
     its `main` parses it."""
     session = importlib.import_module("moxi_comms.adapters.session")
     words = list(argv)
-    assert words[:3] == ["moxi", "comms", wrapper]
+    assert words[1:3] == ["comms", wrapper]
     words = words[3:]
     if wrapper in ("claude", "pi"):
         own, _ = session.split_passthrough(words)
@@ -225,16 +225,16 @@ def _parsed(wrapper: str, argv):
 
 
 @pytest.mark.parametrize("wrapper", WRAPPERS)
-def test_comms_own_wrapper_parses_the_composed_line(wrapper):
+@pytest.mark.parametrize("who", ["boss@moxi", "-boss@moxi"], ids=["letter", "hyphen"])
+def test_comms_own_wrapper_parses_the_composed_line(wrapper, who):
     if importlib.util.find_spec("moxi_comms") is None:
         pytest.skip("comms is not installed")
     comms = importlib.import_module("moxi_comms.api")
     assert wrapper in presets.comms_steered_by(comms)
     session = importlib.import_module("moxi_comms.adapters.session")
-    args = _parsed(wrapper, composed(wrapper, steered_by="director",
-                                     lead="boss@moxi").argv)
-    assert (args.steered_by, args.lead) == ("director", "boss@moxi")
-    assert session.lead_for(args.steered_by, args.lead, args.director) == "boss@moxi"
+    args = _parsed(wrapper, composed(wrapper, steered_by="director", lead=who).argv)
+    assert (args.steered_by, args.lead) == ("director", who)
+    assert session.lead_for(args.steered_by, args.lead, args.director) == who
     # `--lead=` is no lead, and tells the wrapper not to look for one itself.
     args = _parsed(wrapper, composed(wrapper, steered_by="nobody").argv)
     assert (args.steered_by, args.lead) == ("nobody", "")
@@ -256,8 +256,8 @@ def test_an_older_comms_composes_unset_and_director_as_today(wrapper, taken):
         got = composed(wrapper, director=["boss"], comms_steered_by=taken,
                        lead="boss@moxi", **row)
         assert got.argv == today.argv, row
-        assert "--steered-by" not in got.argv and "--lead" not in got.argv
-        assert "--lead=" not in got.argv
+        assert "--steered-by" not in got.argv
+        assert not any(word.partition("=")[0] == "--lead" for word in got.argv)
     unset = composed(wrapper, comms_steered_by=taken)
     assert common.STEERED_BY_ANYONE not in unset.warnings
     director = composed(wrapper, comms_steered_by=taken, steered_by="director")

@@ -16,7 +16,7 @@ Without comms (`print` adds `-p` after `claude`):
 With comms and an identity, comms' wrapper runs claude, with the claude argv after `--`:
 
     moxi comms claude --name N [--scope S] [--director D ...] [--no-policy-directors]
-      [--steered-by WHO] [--lead NAME | --lead=] --session-id <U> [--native-name L]
+      [--steered-by WHO] [--lead=NAME] --session-id <U> [--native-name L]
       -- [<opening prompt>]
       --append-system-prompt-file <F> ...
 
@@ -29,7 +29,7 @@ gives the wrapper its headless flags and carries its opening prompt on `--brief`
 the claude argv, which then holds no `-p` either:
 
     moxi comms claude --name N [--scope S] [--director D ...] [--no-policy-directors]
-      [--steered-by WHO] [--lead NAME | --lead=] --session-id <U> [--native-name L]
+      [--steered-by WHO] [--lead=NAME] --session-id <U> [--native-name L]
       --headless [--exit W ...]
       --brief <opening prompt> -- --append-system-prompt-file <F> ...
 
