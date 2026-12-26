@@ -249,7 +249,7 @@ default = false
 doc = "Run the worker ceiling, the guard that warns a subagent and then refuses its tools once its context has grown past warn_tokens and hard_tokens; naming usage.ceiling on turns' guards.run runs it too."
 read = "use"
 label = "Worker ceiling"
-line = "Warns a subagent, then refuses its tools, once its context has grown past the two numbers below. It acts only when both are above 0."
+line = "Warns a subagent, then refuses its tools, as its context grows past two token limits. It acts only when both are above 0."
 common = true
 hurts = { when = "off", says = "turns this guard off", confirm = "From its next tool call, no subagent is warned or refused for its context's growth, unless turns' guards.run names usage.ceiling." }
 

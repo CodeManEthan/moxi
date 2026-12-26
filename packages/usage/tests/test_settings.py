@@ -309,3 +309,10 @@ def test_a_safety_limit_outside_0_to_80_is_refused_by_check_and_by_the_read(valu
     with pytest.raises(ConfigError) as caught:
         api.safety_limit_percent()
     assert caught.value.key == "marks.safety_limit_percent"
+
+
+def test_the_ceiling_s_line_stands_away_from_the_settings_page():
+    """The list an install ends with prints its first sentence alone, with no other
+    setting beside it."""
+    line = settings.schema().keys["ceiling.enabled"].line
+    assert line.startswith("Warns a subagent") and "below" not in line
