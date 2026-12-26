@@ -6,6 +6,7 @@ folder, and judges only the files under it: a walk up leaves that folder."""
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import ntpath
@@ -349,13 +350,117 @@ UNCOMMENTED = ("kept\n"
 
 
 def test_comments_that_begin_a_line_outside_code_are_taken_out(place):
-    assert own_files._without_comments(COMMENTED) == UNCOMMENTED
+    assert own_files._without_comments(COMMENTED, tick=lambda: None) == UNCOMMENTED
     place.write(place.project / "CLAUDE.md", COMMENTED)
     assert place.listed(place.ask("claude")) == [
         (place.project / "CLAUDE.md", THIS, len(UNCOMMENTED))]
     for blank in ("<!-- only a comment -->\n", "<!-- only a comment -->", " \n\t\n"):
         place.write(place.project / "CLAUDE.md", blank)
         assert place.listed(place.ask("claude")) == []
+
+
+def _comments_reference(text):
+    """Strip comments by joining the unprocessed lines before each search."""
+    out = []
+    lines = text.splitlines(keepends=True)
+    fence = None
+    while lines:
+        line, *lines = lines
+        mark = own_files._fence(line)
+        if fence is not None:
+            if own_files._closes(line, mark, fence):
+                fence = None
+        elif mark is not None:
+            fence = mark
+        else:
+            stripped = line.lstrip(" ")
+            lead = len(line) - len(stripped)
+            if lead <= 3 and stripped.startswith("<!--"):
+                rest = line + "".join(lines)
+                end = rest.find("-->", lead + 4)
+                if end >= 0:
+                    kept, newline, tail = rest[end + 3:].partition("\n")
+                    out.extend((line[:lead], kept, newline))
+                    lines = tail.splitlines(keepends=True)
+                    continue
+        out.append(line)
+    return "".join(out)
+
+
+@pytest.mark.parametrize("text", [
+    COMMENTED,
+    "<!-- first --><!-- second -->\n<!-- third -->",
+    "<!--\nclosing -->\n~~~ info with `\n<!-- kept -->\n~~~\n<!-- gone -->",
+    "<!-- before -->```\n<!-- after -->\n",
+    "<!-- first\rsecond -->text\r<!-- kept until LF -->\n<!-- gone -->\r\n",
+    "<!-- open\u2028across a separator -->\u2029<!-- kept until LF -->\n",
+    "<!-- -->\n<!-- unclosed\n```\n<!-- also unclosed",
+])
+def test_comment_scan_preserves_the_previous_output(text):
+    assert own_files._without_comments(text, tick=lambda: None) == _comments_reference(text)
+
+
+@pytest.mark.parametrize("comments", [2_000, 4_000])
+def test_comment_scan_does_linear_work(comments):
+    class CountedText(str):
+        searched_chars = 0
+        searches = 0
+        splits = 0
+
+        def splitlines(self, *, keepends=False):
+            self.splits += 1
+            return super().splitlines(keepends=keepends)
+
+        def find(self, sub, start):
+            position = super().find(sub, start)
+            end = len(self) if position < 0 else position + len(sub)
+            self.searched_chars += end - start
+            self.searches += 1
+            return position
+
+    text = CountedText(" <!-- first\nsecond -->keep\n" * comments)
+    assert own_files._without_comments(text, tick=lambda: None) == " keep\n" * comments
+    assert text.splits == 1
+    assert text.searches == 2 * comments
+    assert text.searched_chars <= len(text)
+
+
+def test_comment_scan_checks_the_search_deadline(place, monkeypatch):
+    scanning = False
+    ticks = 0
+    strip = own_files._without_comments
+
+    def monotonic():
+        nonlocal ticks
+        if scanning:
+            ticks += 1
+        return 2.0 if ticks >= 3 else 0.0
+
+    def expire_during_scan(*args, **kwargs):
+        nonlocal scanning
+        scanning = True
+        return strip(*args, **kwargs)
+
+    monkeypatch.setattr(own_files, "time", types.SimpleNamespace(monotonic=monotonic))
+    monkeypatch.setattr(own_files, "_without_comments", expire_during_scan)
+    place.write(place.project / "CLAUDE.md", "<!-- gone -->keep\n" * 50)
+    request = startcost.PreviewRequest("claude", str(place.project), env=place.env)
+    answer = own_files.find_own_files(request, deadline=1.0)
+    assert answer.gaps == (own_files.LATE,)
+    assert answer.files == ()
+    assert ticks == 3
+
+
+def test_inline_triple_backticks_leave_later_comments_and_imports_visible(place):
+    span = "```@ignore.md``` is inline\n"
+    instruction = place.write(place.project / "CLAUDE.md",
+                              span + "<!-- gone -->\n@real.md\n")
+    place.write(place.project / "ignore.md", "ignored")
+    imported = place.write(place.project / "real.md", "found")
+    assert place.listed(place.ask("claude")) == [
+        (instruction, THIS, len(span + "\n@real.md\n")),
+        (imported, THIS, 5),
+    ]
 
 
 # -- Claude Code: excludes, switches, sources, added folders ----------------------------------
@@ -1001,6 +1106,10 @@ def test_windows_import_paths_dirs_and_names_by_ntpath():
         ntpath.join(home, "x.md")
     assert own_files._import_target("C:/abs/x.md", base, home, windows=True) == \
         "C:\\abs\\x.md"
+    assert own_files._import_target("//server/share/x.md", base, home, windows=True) == \
+        r"\\server\share\x.md"
+    assert own_files._import_target("//?/C:/abs/x.md", base, home, windows=True) == \
+        r"\\?\C:\abs\x.md"
     assert own_files._import_target("docs\\a.md", base, home, windows=True) is None
     assert own_files._import_target("my\\ file.md", base, home, windows=True) == \
         ntpath.join(base, "my file.md")
@@ -1020,6 +1129,69 @@ def test_windows_import_paths_dirs_and_names_by_ntpath():
         assert not own_files._codex_bad_name(bad, windows=False)
     assert own_files._within("C:\\A\\b", "c:\\a", windows=True)
     assert not own_files._within("/A/b", "/a", windows=False)
+
+
+@pytest.mark.parametrize("raw", [
+    "a:", "a:b", "~/a:b", "user:role", "https://example.test", "<name>",
+    "foo*bar", "foo?bar", "foo|bar", 'foo"bar', "x/../bad:name", "a:/bad:name",
+])
+def test_windows_import_rejects_invalid_path_text(raw):
+    assert own_files._import_target(raw, r"C:\p", r"C:\h", windows=True) is None
+
+
+@pytest.mark.parametrize(("windows", "winerror", "expected"), [
+    (True, 123, "absent"),
+    (True, 161, "absent"),
+    (True, None, "absent"),
+    (True, 87, "odd"),
+    (False, None, "odd"),
+])
+def test_invalid_name_stat_errors_are_absent_only_on_windows(
+        place, monkeypatch, windows, winerror, expected):
+    request = startcost.PreviewRequest("codex", str(place.project), env=place.env)
+    search = own_files._Search(request, float("inf"), startcost._SettingsReads())
+    search.windows = windows
+    path = str(place.project / "invalid-name.md")
+    real_stat = os.stat
+
+    def invalid_name(path_arg, *args, **kwargs):
+        if path_arg == path:
+            exc = OSError(errno.EINVAL, "invalid path")
+            exc.winerror = winerror
+            raise exc
+        return real_stat(path_arg, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", invalid_name)
+    assert search.read(path).state == expected
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="uses Windows filesystem paths")
+def test_windows_import_prose_leaves_no_gap(place):
+    text = "See @user:role @https://example.test @a:b @foo*bar @foo?bar @<name> @foo|bar\n"
+    instruction = place.write(place.project / "CLAUDE.md", text + "@real.md\n")
+    imported = place.write(place.project / "real.md", "found")
+    answer = place.ask("claude")
+    assert place.listed(answer) == [
+        (instruction, THIS, len(text + "@real.md\n")),
+        (imported, THIS, 5),
+    ]
+    assert not answer.at_least
+
+
+def test_opencode_windows_glob_skips_drive_relative_segments(place, monkeypatch):
+    request = startcost.PreviewRequest("opencode", str(place.project), env=place.env)
+    search = own_files._Search(request, float("inf"), startcost._SettingsReads())
+    search.windows = True
+    checked = []
+
+    def kind(path):
+        checked.append(path)
+        return "file"
+
+    monkeypatch.setattr(search, "kind", kind)
+    for pattern in ("a:b", "nested/a:b"):
+        assert own_files._glob_files(search, search.cwd, pattern, dots=True) == []
+    assert checked == []
 
 
 @pytest.mark.parametrize(("pattern", "path", "fold", "match"), [
@@ -1066,3 +1238,36 @@ def test_a_real_dir_in_another_spelling_on_a_disk_that_ignores_case(place):
     # The person's file, the one it imports in two spellings, once, and the project's.
     assert [(path.parent, chars) for path, _, chars in place.listed(answer)] == [
         (place.claude, 29), (place.home, 1), (p, 1)]
+
+
+@pytest.mark.parametrize("simulate", [True, False], ids=["simulated", "native"])
+@pytest.mark.parametrize("project_only", [True, False], ids=["project-only", "all-sources"])
+def test_claude_home_in_another_spelling_keeps_user_and_project_sources_separate(
+        place, monkeypatch, simulate, project_only):
+    other = place.home.with_name(place.home.name.upper())
+    if not other.exists():
+        if not simulate:
+            pytest.skip("this disk tells case apart")
+        _link(other, place.home)
+        real_readlink = os.readlink
+
+        def readlink(path, *args, **kwargs):
+            if path == str(other):
+                raise OSError(errno.EINVAL, "case alias")
+            return real_readlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "readlink", readlink)
+    if simulate:
+        # Keep the two spellings distinct as normcase does on POSIX.
+        monkeypatch.setattr(os.path, "normcase", lambda path: os.fspath(path))
+
+    env = {"HOME": str(other), "USERPROFILE": str(other)}
+    guide = place.write(place.claude / "CLAUDE.md", "user guide")
+    rule = place.write(place.claude / "rules" / "one.md", "user rule")
+    agents = place.write(place.project / "AGENTS.md", "project")
+    settings = {"extra_flags": ["--setting-sources", "project"]} if project_only else {}
+    expected = [] if project_only else [(guide.name, EVERY), (rule.name, EVERY)]
+    answer = place.ask("claude", more_env=env, settings=settings)
+    assert [(path.name, scope) for path, scope, _ in place.listed(answer)] == [
+        *expected, (agents.name, THIS),
+    ]

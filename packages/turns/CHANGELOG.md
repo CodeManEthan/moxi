@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The start count skips invalid Windows instruction paths. Claude Code's count strips
+  comments in a single pass, handles inline backticks, and recognizes the same user
+  instruction directory when the home and project paths differ in case.
 - The start count says what the tool reads of the person's own at each start:
   `StartCost.own_files`, an `OwnFiles` of `OwnFile`s, lists the instruction files
   (`CLAUDE.md`, `AGENTS.md` and the like) Claude Code, Codex or OpenCode reads for the

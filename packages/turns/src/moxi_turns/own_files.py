@@ -58,7 +58,7 @@ import sys
 import threading
 import time
 import tomllib
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -366,17 +366,23 @@ class _Search:
     def key(self, real: str) -> str:
         return os.path.normcase(real)
 
+    def is_same(self, first: str, second: str) -> bool:
+        """Whether the two reached paths name the same place."""
+        left, right = self.key(first), self.key(second)
+        if left == right:
+            return True
+        if left.casefold() != right.casefold():
+            return False
+        try:
+            return os.path.samefile(first, second)
+        except (OSError, ValueError):
+            return False
+
     def is_seen(self, real: str) -> bool:
         key = self.key(real)
         if key in self._seen:
             return True
-        for other in self._folded.get(key.casefold(), ()):
-            try:
-                if os.path.samefile(other, real):
-                    return True
-            except (OSError, ValueError):
-                continue
-        return False
+        return any(self.is_same(other, real) for other in self._folded.get(key.casefold(), ()))
 
     def mark(self, real: str) -> None:
         key = self.key(real)
@@ -432,6 +438,11 @@ class _Search:
         except OSError as exc:
             if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG):
                 return _Read("absent", real)
+            if self.windows:
+                winerror = getattr(exc, "winerror", None)
+                # ERROR_INVALID_NAME and ERROR_BAD_PATHNAME, or EINVAL from the CRT.
+                if winerror in (123, 161) or (winerror is None and exc.errno == errno.EINVAL):
+                    return _Read("absent", real)
             return _Read("odd", real, UNREADABLE)
         except ValueError:
             return _Read("absent", real)
@@ -591,7 +602,7 @@ def _import_target(raw: str, base_dir: str, home: str | None, *, windows: bool
     if not raw or raw[0] in "\"'":
         return None
     text = raw.replace("\\ ", " ")
-    if windows and "\\" in text:
+    if windows and ("\\" in text or not _windows_import_text(text)):
         return None
     mod = ntpath if windows else posixpath
     if text == "~" or text.startswith("~/"):
@@ -601,6 +612,18 @@ def _import_target(raw: str, base_dir: str, home: str | None, *, windows: bool
     if mod.isabs(text) and (not windows or ntpath.splitdrive(text)[0]):
         return mod.normpath(text)
     return mod.normpath(mod.join(base_dir, text))
+
+
+def _windows_import_text(text: str) -> bool:
+    """Whether the import has valid Windows path characters and no drive-relative prefix."""
+    path = text[4:] if text.startswith(("//?/", "//./")) else text
+    drive, tail = ntpath.splitdrive(path)
+    if len(drive) == 2 and drive[1] == ":":
+        letter = drive[0]
+        if not (letter.isascii() and letter.isalpha() and tail.startswith("/")):
+            return False
+        path = tail
+    return not any(char in ':*?<>"|' or ord(char) < 32 for char in path)
 
 
 def _codex_bad_name(name: str, *, windows: bool) -> bool:
@@ -1089,8 +1112,7 @@ def _claude_has_own(search: _Search, walk_dirs: list[str], sources: set[str],
             if search.kind(path) != "file":
                 continue
             real = search.reach(path)
-            if own_claude is not None and real is not None and (
-                    search.key(real) == search.key(own_claude)):
+            if own_claude is not None and real is not None and search.is_same(real, own_claude):
                 continue
             return True
     return False
@@ -1101,7 +1123,7 @@ def _claude_dir(run: _ClaudeRun, one_dir: str, sources: set[str], *, agents: boo
     dot = search.reach(os.path.join(one_dir, ".claude"))
     # The home folder's `.claude` is Claude Code's own folder: its files are the person's.
     own = (dot is not None and run.own_dir is not None
-           and search.key(dot) == search.key(run.own_dir))
+           and search.is_same(dot, run.own_dir))
     if "project" in sources:
         _claude_file(run, os.path.join(one_dir, "CLAUDE.md"), THIS_DIR)
         if not own:
@@ -1202,7 +1224,7 @@ def _claude_text(run: _ClaudeRun, path: str, text: str) -> None:
 def _claude_listed(run: _ClaudeRun, path: str, real: str, text: str, scope: str, *,
                    depth: int, approval: bool) -> None:
     search = run.search
-    kept = _without_comments(text)
+    kept = _without_comments(text, tick=search.tick)
     search.add(path, real, scope, 0 if _blank(kept) else len(kept), needs_approval=approval)
     if depth >= IMPORT_HOPS:
         return
@@ -1274,20 +1296,25 @@ def _fence(line: str) -> str | None:
     for char in "`~":
         if stripped.startswith(char * 3):
             run = len(stripped) - len(stripped.lstrip(char))
+            if char == "`" and stripped.find("`", run) >= 0:
+                return None
             return char * run
     return None
 
 
-def _without_comments(text: str) -> str:
+def _without_comments(text: str, *, tick: Callable[[], None]) -> str:
     """`text` with each HTML comment that begins a line (up to three spaces before it),
     outside fenced code, taken out up to its `-->`; the rest of that line stays. One
     inside a line, in a fence, or that never closes stays."""
     out: list[str] = []
-    lines = text.splitlines(keepends=True)
     fence: str | None = None
-    at = 0
-    while at < len(lines):
-        line = lines[at]
+    position = resume = 0
+    for line in text.splitlines(keepends=True):
+        tick()
+        start = position
+        position += len(line)
+        if start < resume:
+            continue
         mark = _fence(line)
         if fence is not None:
             if _closes(line, mark, fence):
@@ -1298,20 +1325,17 @@ def _without_comments(text: str) -> str:
             stripped = line.lstrip(" ")
             lead = len(line) - len(stripped)
             if lead <= 3 and stripped.startswith("<!--"):
-                rest = "".join(lines[at:])
-                end = rest.find("-->", lead + 4)
-                if end >= 0:
-                    out.append(rest[:lead])
-                    after = rest[end + 3:]
-                    cut = after.find("\n")
-                    if cut < 0:
-                        out.append(after)
-                        return "".join(out)
-                    out.append(after[:cut + 1])
-                    lines, at = after[cut + 1:].splitlines(keepends=True), 0
-                    continue
+                end = text.find("-->", start + lead + 4)
+                if end < 0:
+                    out.append(text[start:])
+                    break
+                # Keep the rest of the closing line through the next LF as written.
+                cut = text.find("\n", end + 3)
+                resume = len(text) if cut < 0 else cut + 1
+                out.extend((line[:lead], text[end + 3:resume]))
+                continue
         out.append(line)
-        at += 1
+    tick()
     return "".join(out)
 
 
@@ -1840,6 +1864,8 @@ def _glob_files(search: _Search, base: str, pattern: str, *, dots: bool) -> list
                 continue
             if all(isinstance(token, str) for token in segment):
                 name = "".join(segment)
+                if search.windows and ntpath.splitdrive(name)[0]:
+                    continue
                 todo.append((os.path.normpath(os.path.join(here, name)), at + 1))
                 continue
             if search.kind(here) != "dir":
