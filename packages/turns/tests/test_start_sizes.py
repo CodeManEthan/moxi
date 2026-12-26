@@ -19,6 +19,9 @@ from moxi_dev.testing import PROC_WAIT_S, console_script
 from moxi_turns import listeners, start_sizes, startcost
 from moxi_turns.results import KeptText
 
+#: What `print('p' * 40)` gives: its line end is two characters on Windows.
+PRINTED = 40 + len(os.linesep)
+
 MARK = "QUINCEWORD"
 
 
@@ -79,7 +82,7 @@ def test_a_start_records_each_answering_entrys_sizes_and_keeps_a_failed_ones(tmp
     found = _recorded()
     assert {name: (s.chars, s.kept_chars) for name, s in found.items()} == {
         "alpha": (130, 30), "beta": (0, 0), "gamma": (20, 0), "raises": (77, 7),
-        "slow": (77, 7), f"run:{program}": (41, 0)}
+        "slow": (77, 7), f"run:{program}": (PRINTED, 0)}
     assert found["alpha"].cwd == str(tmp_path) and found["alpha"].at >= began
     assert found["raises"].at == 1.0              # its old record, untouched
     assert "gone" not in found                    # no longer on the list
@@ -110,7 +113,7 @@ def test_the_count_takes_a_size_for_a_package_with_no_preview_and_a_program(
     request = startcost.PreviewRequest("claude", str(tmp_path / "two"), env=dict(os.environ))
     cost = startcost.start_cost(startcost.start_parts(request))
     rows = {row.name: row for row in cost.rows}
-    assert rows["alpha"].chars == 300 and rows[f"run:{program}"].chars == 41
+    assert rows["alpha"].chars == 300 and rows[f"run:{program}"].chars == PRINTED
     assert cost.used_chars == len(started)
     recorded = start_sizes.read("claude")
     for name in order:
