@@ -19,6 +19,9 @@
 - `moxi.config.switch_problem` is the switch check `moxi.units` has offered, which stays
   there too; it loads none of `moxi.units`. `moxi.modules.extensions` reads the metadata of
   the distributions with an entry in the group only.
+- On macOS `moxi.proc.run` with `end_leftovers=True` returns only once what it ended is off
+  the process list. It could return some milliseconds early, since macOS stops giving a
+  killed process's group before it stops listing the process.
 
 ## 0.1.16 (2026-12-24)
 

@@ -223,6 +223,80 @@ def test_a_leftover_whose_env_stops_reading_is_still_ended(tmp_path, monkeypatch
         kill(left)
 
 
+def group_unread(monkeypatch, *pids: int) -> None:
+    """From here on `os.getpgid` fails for `pids`, as macOS has it for a killed process
+    that the process list still shows."""
+    real = os.getpgid
+
+    def getpgid(pid):
+        if pid in pids:
+            raise ProcessLookupError(pid)
+        return real(pid)
+
+    monkeypatch.setattr(os, "getpgid", getpgid)
+
+
+@POSIX
+@pytest.mark.parametrize("how", ["group", "tag"])
+def test_a_process_found_stays_in_the_set_while_its_group_cannot_be_read(monkeypatch, how):
+    """A leftover that still runs is not taken as gone because its group stops reading;
+    its end, which the process list shows, takes it out."""
+    tag = a_tag() if how == "tag" else None
+    left = subprocess.Popen([PY, "-c", "import time; time.sleep(120)"],
+                            env={**os.environ, **({proc.RUN_TAG_ENV: tag} if tag else {})},
+                            start_new_session=True)
+    try:
+        # A tagged one is looked for under another group than its own.
+        members = proc._run_members(os.getpgid(0) if tag else left.pid, tag)
+
+        def found():
+            return left.pid in [process.pid for process in members()]
+
+        assert wait_for(found), "the leftover was never found"
+        group_unread(monkeypatch, left.pid)
+        monkeypatch.setattr(proc, "process_env", lambda pid: None)
+        assert found(), "a process that still runs was taken as gone"
+        left.kill()
+        assert wait_for(lambda: not found()), "a process that ended stayed in the set"
+    finally:
+        left.kill()
+        left.wait()
+
+
+@POSIX
+def test_a_process_whose_group_never_read_is_not_taken_into_the_set(monkeypatch):
+    other = subprocess.Popen([PY, "-c", "import time; time.sleep(120)"],
+                             start_new_session=True)
+    try:
+        group_unread(monkeypatch, other.pid)
+        members = proc._run_members(other.pid, a_tag())
+        assert other.pid not in [process.pid for process in members()]
+    finally:
+        other.kill()
+        other.wait()
+
+
+@POSIX
+def test_a_process_whose_status_cannot_be_read_leaves_the_set(monkeypatch):
+    import psutil
+
+    left = subprocess.Popen([PY, "-c", "import time; time.sleep(120)"],
+                            start_new_session=True)
+    try:
+        members = proc._run_members(left.pid, None)
+        assert left.pid in [process.pid for process in members()]
+        group_unread(monkeypatch, left.pid)
+
+        def unread(process):
+            raise psutil.AccessDenied(process.pid)
+
+        monkeypatch.setattr(psutil.Process, "status", unread)
+        assert members() == []
+    finally:
+        left.kill()
+        left.wait()
+
+
 @POSIX
 def test_without_end_leftovers_a_normal_end_leaves_the_group_as_today(tmp_path):
     marker = tmp_path / "left.pid"
