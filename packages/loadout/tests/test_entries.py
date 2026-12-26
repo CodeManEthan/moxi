@@ -149,7 +149,7 @@ def test_hooks_and_permissions_go_to_each_harness_one_write_per_file(lo, monkeyp
     assert 'prefix_rule(pattern=["git", "status"], decision="allow")' in rules
     assert 'prefix_rule(pattern=["rm", "-rf"], decision="forbidden")' in rules
     assert writes.count(settings()) == 1
-    assert any("trust" in n for n in out.notes)
+    assert not any("guard-rm" in n for n in out.notes)   # its row says it
     records = ledger.read()["entries"]
     assert {r["kind"] for r in records} == {"hook", "permission", "rules"}
     # A second run finds everything in place and writes nothing.
@@ -386,28 +386,6 @@ def test_opencode_permissions_and_mcp_go_in_opencode_json(lo):
     data["permission"]["edit"] = "allow"
     harness.settings_file("opencode").write_text(json.dumps(data))
     assert states(install.status())[("permissions", "git-reads", "opencode")] == "modified"
-
-
-def test_status_says_which_harness_facts_no_run_has_confirmed(lo):
-    write(lo, '[user]\nhooks = ["guard-rm"]\n' + HOOK + 'harnesses = ["claude"]\n')
-    assert not [n for n in install.status().notes if "not yet confirmed" in n]
-    opencode_row()
-    write(lo, '[user]\nhooks = ["guard-rm"]\npermissions = ["git-reads"]\n' + HOOK + PERMS)
-    notes = [n for n in install.status().notes if "not yet confirmed by a run" in n]
-    assert len(notes) == 2
-    assert any("hooks.json" in n and "rules" in n and "trust" in n for n in notes)
-    assert any("opencode.json" in n for n in notes)
-    assert not any("AGENTS.md" in n for n in notes)
-
-
-def test_no_opencode_note_while_loadout_writes_only_its_agents_md(lo):
-    opencode_row()
-    write(lo, '[global]\nmode = "managed"\n')
-    (lo / "global.md").write_text("Be brief.\n")
-    out = install.install()
-    assert out.code == 0, out.text()
-    assert harness.global_file("opencode").exists()
-    assert not [n for n in install.status().notes if "not yet confirmed" in n]
 
 
 def test_another_value_under_the_key_is_blocked_then_taken_over(lo):
@@ -674,7 +652,9 @@ def test_a_hook_that_changes_or_moves_up_is_no_longer_trusted(lo):
     assert "every hook is off in codex" in hook_rows(install.status())["b"][1]
     config.write_text("not toml")
     state, reason, mendable = hook_rows(install.status())["b"]
-    assert state == "partly" and "can't tell whether codex trusts it (" in reason and mendable
+    assert (state, mendable) == ("partly", False)   # no act of theirs in codex would clear it
+    assert reason.startswith("codex skips it until you trust it (start codex in a terminal, ")
+    assert "loadout can't tell whether you have (" in reason
 
 
 @pytest.mark.parametrize("found, needs", [
@@ -690,7 +670,9 @@ def test_without_turns_a_codex_hooks_trust_cant_be_told(lo, monkeypatch, found, 
     monkeypatch.setattr(modules, "load", lambda name, *a, **k: found if name == "turns"
                         else load(name, *a, **k))
     state, reason, mendable = hook_rows(install.install())["a"]
-    assert (state, mendable) == ("partly", True) and needs in reason
+    assert (state, mendable) == ("partly", False)
+    assert reason == ("codex skips it until you trust it (start codex in a terminal, type /hooks "
+                      f"and trust it there), and loadout can't tell whether you have {needs}")
 
 
 def test_a_hook_that_reaches_nothing_any_more_goes_from_the_file(lo):

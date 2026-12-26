@@ -73,11 +73,9 @@ add`), each run for the account whose file it is and read back from the file the
 wrote; then each harness file is read once, every kind's entries planned together, and
 written once (`moxi_loadout.harness.write`).
 
-Not yet confirmed by a run: that Codex reads `hooks.json` and `rules/loadout.rules` as
-written here, how Codex asks for a new hook's trust, and OpenCode's `opencode.json` shapes
-(taken from its published schema). `status` notes each (its row's `unconfirmed`) while loadout
-writes into that file. Where OpenCode reads its `AGENTS.md` is confirmed by a run
-(`moxi_loadout.harness`).
+Codex skips a hook the person hasn't trusted there, and keeps that trust by the hook's
+place in `hooks.json`. The hook's row says so (`_mark_hooks`), from what turns reads in
+Codex's files; loadout writes no trust.
 """
 
 from __future__ import annotations
@@ -202,7 +200,8 @@ class Run:
     #: `(file, line)`, for the runs whose rows don't say it (`shortfall_notes`).
     shortfalls: list[tuple[str, str]] = field(default_factory=list)
     #: The notes on one item for one harness, for the page: `{kind, name, harness,
-    #: code}`, `code` one of `NOTE_CODES`. Each stands beside a sentence in `notes`.
+    #: code}`, `code` `writes-nothing` (loadout writes nothing for that harness, one of the
+    #: user's own). Each stands beside a sentence in `notes`.
     item_notes: list = field(default_factory=list)
     #: Pi server names registered through turns, read at most once per plan. None means
     #: turns has not been asked yet; an empty dict means turns is not installed.
@@ -213,13 +212,6 @@ class Run:
         found = {"kind": kind, "name": name, "harness": harness, "code": code}
         if found not in self.item_notes:
             self.item_notes.append(found)
-
-
-#: The codes of an item's notes: Codex runs a new hook only once trusted (`trust`),
-#: no run has confirmed the harness reads the entry as loadout writes it
-#: (`unconfirmed`), and loadout writes nothing for that harness, one of the user's own
-#: (`writes-nothing`).
-NOTE_CODES = ("trust", "unconfirmed", "writes-nothing")
 
 
 # -- what the manifest wants ---------------------------------------------------------------
@@ -275,15 +267,6 @@ def wanted(manifest, loadout_dir, rows: dict, run: Run, records=(),
         out.append(Entry("permissions:*", "codex", str(hz.rules_file()), "rules", [], text,
                          by=tuple(sorted({e.ident()[1] for e in rules}))))
     out += _global(manifest, rows, every, run, carried, records)
-    # What each harness's `unconfirmed` line names, per entry: its item, or each item a
-    # whole file holds (the Codex rules file).
-    unconfirmed = [e for e in out if e.ident()[0] != "global"
-                   and not takes.ROWS[e.harness].kind(e.ident()[0]).confirmed]
-    run.notes += [row.unconfirmed for row in takes.ROWS.values()
-                  if any(e.harness == row.name for e in unconfirmed)]
-    for e in unconfirmed:
-        for item in [f"permissions:{name}" for name in e.by] or [e.item]:
-            run.note_item(item, e.harness, "unconfirmed")
     return out, carried
 
 
@@ -296,15 +279,9 @@ class _Reject(Exception):
 
 
 def _build(kind, name, table, h, loadout_dir, run) -> list[Entry]:
-    """The entries of one item for harness `h`, by the writer its row names, and the row's
-    note."""
-    item = f"{kind}:{name}"
-    how = takes.ROWS[h].kind(kind)
-    out = WRITERS[how.form](item, name, table, h, loadout_dir, run)
-    if how.note:
-        run.notes.append(how.note.format(name=name))
-        run.note_item(item, h, how.code)
-    return out
+    """The entries of one item for harness `h`, by the writer its row names."""
+    write = WRITERS[takes.ROWS[h].kind(kind).form]
+    return write(f"{kind}:{name}", name, table, h, loadout_dir, run)
 
 
 def _hook(item, name, table, h, loadout_dir, run) -> list[Entry]:
@@ -1354,17 +1331,17 @@ def _mark_partly(run: Run, doc, file: str, done: set[int]) -> None:
 
 def _mark_hooks(run: Run, file: str | None = None) -> None:
     """Say on each hook that stands, in `file` or in any, what doesn't hold: its harness
-    skips it until the person trusts it, which they can mend, and what of its calls doesn't
-    reach it, which they can't."""
+    skips it until the person trusts it, which they can mend where loadout can tell, and
+    what of its calls doesn't reach it, which they can't."""
     for a in run.actions:
         e = a.entry
         if e is None or e.kind != "hook" or file not in (None, e.file):
             continue
         groups = _groups(run.docs[e.file], e.key) if e.file in run.docs else []
-        untrusted = _untrusted(e, groups.index(e.value)) \
-            if takes.ROWS[e.harness].hook_trust and e.value in groups else ""
+        untrusted, mendable = _untrusted(e, groups.index(e.value)) \
+            if takes.ROWS[e.harness].hook_trust and e.value in groups else ("", False)
         a.partly = "; ".join(filter(None, (untrusted, e.partly)))
-        a.mendable = bool(untrusted)
+        a.mendable = mendable
 
 
 #: Why a hook of each state of `moxi_turns.codex_hook_trust` doesn't run, and what mends it.
@@ -1380,10 +1357,17 @@ _UNTRUSTED = {
 }
 
 
-def _untrusted(e: Entry, index: int) -> str:
-    """Why `e.harness` skips the hook `e`, group number `index` of its event; empty when it
-    is trusted. The rule is turns', an optional dependency loaded only here. Nothing is
-    started for it, and what can't be read is said and never raised."""
+#: The same where nothing says whether the person trusts the hook.
+_TRUST_UNKNOWN = ("{0} skips it until you trust it (start {0} in a terminal, type /hooks and "
+                  "trust it there), and loadout can't tell whether you have{1}")
+
+
+def _untrusted(e: Entry, index: int) -> tuple[str, bool]:
+    """Why `e.harness` skips the hook `e`, group number `index` of its event, and whether
+    the person can mend that; `("", False)` when it is trusted. Where loadout can't tell,
+    nothing they do there would clear the row, so it isn't theirs to mend. The rule is
+    turns', an optional dependency loaded only here. Nothing is started for it, and what
+    can't be read is said and never raised."""
     from moxi import modules
 
     found = modules.load("turns")
@@ -1391,17 +1375,16 @@ def _untrusted(e: Entry, index: int) -> str:
     if ask is None:
         needs = "a newer version of Moxi's turns module" if found.ok else \
             "Moxi's turns module"
-        return (f"loadout can't tell without {needs} whether {e.harness} trusts it, and it "
-                "is skipped until it does")
+        return _TRUST_UNKNOWN.format(e.harness, f" without {needs}"), False
     try:
         state = ask(e.file, e.key[0], index)
     except (LookupError, OSError, RuntimeError, TypeError, ValueError) as exc:
-        return f"loadout can't tell whether {e.harness} trusts it ({exc})"
+        return _TRUST_UNKNOWN.format(e.harness, f" ({exc})"), False
     if state == "trusted":
-        return ""
+        return "", False
     said = _UNTRUSTED.get(state)
-    return said.format(e.harness) if said else \
-        f"loadout can't tell whether {e.harness} trusts it"
+    return (said.format(e.harness), True) if said else \
+        (_TRUST_UNKNOWN.format(e.harness, ""), False)
 
 
 def shortfall_notes(run: Run, scope) -> list[str]:
@@ -1842,7 +1825,7 @@ def named_by(text: str, a: Action) -> bool:
     return _claimed({text: False}, (kind, name), harness)
 
 
-__all__ = ["NOTE_CODES", "Entry", "Action", "Run", "wanted", "plan", "rows", "sourced_rows", "row",
+__all__ = ["Entry", "Action", "Run", "wanted", "plan", "rows", "sourced_rows", "row",
            "covers", "apply",
            "shortfall_notes",
            "preview", "server_entry", "named_by", "GLOBAL_KINDS", "CLI_SECONDS"]

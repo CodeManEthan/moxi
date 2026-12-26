@@ -24,22 +24,15 @@ from dataclasses import dataclass, field
 class Kind:
     """How a harness takes one kind of item. `form` names the form it reads, by which the
     converter or writer is found; None means loadout gives it none, and `off` is then why:
-    the reason of the row each item of the kind reads `off` with. `note` is a line said of
-    each item of the kind, with `{name}` for the item's name, and `code` its note code
-    (`moxi_loadout.entries.NOTE_CODES`).
+    the reason of the row each item of the kind reads `off` with.
 
     `own_keys` says what an item's table may hold under the harness's name
     (`[permissions.<n>.<harness>]`): None, no such key; empty, any key, which the writer
-    reads; else lists by these names and nothing else. `confirmed` is whether a run of
-    the harness has shown that it reads the form as loadout writes it; where none has, a
-    note says so, and the row's state stays what it is."""
+    reads; else lists by these names and nothing else."""
 
     form: str | None
     off: str = ""
-    note: str = ""
-    code: str = ""
     own_keys: tuple[str, ...] | None = None
-    confirmed: bool = True
 
 
 @dataclass(frozen=True)
@@ -151,7 +144,6 @@ class Takes:
     an agent file, and `agent_suffix` how that file's name ends there. `hook`,
     `permissions` and `mcp` are how it takes those kinds. `global_form` is how it gets
     the global text: `imports`, a line naming each file, or `block`, the assembled text.
-    `unconfirmed` is what a run says of the forms not yet `confirmed`.
 
     `place_dirs` names, by kind, the folders under its home that loadout places into by
     itself, for a harness the core's table gives no folder; such a harness is one of
@@ -181,7 +173,6 @@ class Takes:
     mcp: Kind
     agent_suffix: str = ".md"
     global_form: str = "block"
-    unconfirmed: str = ""
     place_dirs: Mapping[str, str] = field(default_factory=dict)
     source_suffixes: Mapping[str, str] = field(default_factory=dict)
     presence_dirs: tuple[str, ...] = ()
@@ -210,14 +201,9 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
     Takes("codex", "hooks.json", "AGENTS.md",
           agent=Kind("codex-toml", own_keys=()),
           agent_suffix=".toml",
-          hook=Kind("command-groups",
-                    note="hook {name}: codex runs a new hook only once you trust it in codex",
-                    code="trust", confirmed=False),
-          permissions=Kind("codex-rules", own_keys=(), confirmed=False),
+          hook=Kind("command-groups"),
+          permissions=Kind("codex-rules", own_keys=()),
           mcp=Kind("codex-cli"),
-          unconfirmed="not yet confirmed by a run: that codex reads hooks.json and "
-                      "rules/loadout.rules as loadout writes them, and how codex asks you "
-                      "to trust a new hook",
           source_suffixes={"agent": ".toml"},
           tools=CODEX_TOOLS,
           by_shell=("Read", "Grep", "Glob"),
@@ -230,11 +216,8 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
     Takes("opencode", "opencode.json", "AGENTS.md",
           agent=Kind("opencode-markdown", own_keys=()),
           hook=Kind(None, "OpenCode takes no hooks; it extends by plugins"),
-          permissions=Kind("opencode-patterns", own_keys=(), confirmed=False),
-          mcp=Kind("opencode-servers", confirmed=False),
-          unconfirmed="not yet confirmed by a run: the opencode.json shapes loadout "
-                      "writes (permission, mcp), which follow OpenCode's published "
-                      "schema",
+          permissions=Kind("opencode-patterns", own_keys=()),
+          mcp=Kind("opencode-servers"),
           tools=OPENCODE_TOOLS),
     Takes("pi", "mcp.json", "AGENTS.md",
           agent=Kind(None, "Pi doesn't read loadout agent files"),

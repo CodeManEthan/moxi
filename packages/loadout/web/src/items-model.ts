@@ -3,7 +3,7 @@
 // of the harness table, the global file as the last row of Your items, and past twelve
 // items a section folded by kind. No DOM, so the Node tests read it.
 
-import type { ItemNote, View, ViewItem, ViewRow, ViewSection } from "./feed.ts";
+import type { View, ViewItem, ViewRow, ViewSection } from "./feed.ts";
 import { needsYou } from "./feed.ts";
 import {
   counted, harnessWord, kindFolded, KIND_WORDS, kindWord, sectionWord, stateWord, WORD_ORDER, wordRank,
@@ -40,8 +40,6 @@ export interface ItemRow {
   kindWord: string;
   item: ViewItem;
   cells: CellView[];
-  /** The row's second line: Codex's trust note on a hook, else null. */
-  second: string | null;
 }
 
 /** One kind of a folded section. */
@@ -178,24 +176,9 @@ export const isOff = (cell: CellView): boolean => cell.word === "off" || restsOf
 export const isUnsupported = (cell: CellView): boolean =>
   restsOff(cell.rows) && cell.rows.some((row) => row.unsupported);
 
-/** The trust note's words for a hook on `harness`. */
-export function trustLine(harness: string): string {
-  const word = harnessWord(harness);
-  return `${word} runs a new hook only once you trust it in ${word}`;
-}
-
-/** An item's second line: the trust note, when it has one. Notes are on the user section's
- * items, since only those write entries. */
-function secondOf(item: ViewItem, notes: readonly ItemNote[]): string | null {
-  if (item.scope !== "user") return null;
-  const note = notes.find((n) => n.code === "trust" && n.kind === item.kind && n.name === item.name);
-  return note === undefined ? null : trustLine(note.harness);
-}
-
 function itemRow(item: ViewItem, view: View, index: RowIndex, refused: boolean): ItemRow {
   return { key: itemKey(item.scope, item.kind, item.name), kind: item.kind, name: item.name,
-           kindWord: kindWord(item.kind), item, cells: cellsOf(item, view.harnesses, index, refused),
-           second: secondOf(item, view.item_notes) };
+           kindWord: kindWord(item.kind), item, cells: cellsOf(item, view.harnesses, index, refused) };
 }
 
 /** One harness's cell of a folded kind: `<n> placed`, `<n> · <k> off`, or `<placed> of

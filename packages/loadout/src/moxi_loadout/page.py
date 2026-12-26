@@ -263,10 +263,9 @@ VIEW_ITEM = lb.Out("table", items={
         "deny": _MAYBE_TEXTS}),
 })
 
-#: A note on one item for one harness: `code` one of `trust` (Codex runs a new hook only
-#: once trusted), `agents-off` (Codex's agents switch is off), `unconfirmed` (no run has
-#: confirmed the harness reads it as loadout writes it), `writes-nothing`
-#: (loadout writes nothing for that harness, one of the user's own).
+#: A note on one item for one harness: `code` one of `agents-off` (Codex's agents
+#: switch is off) and `writes-nothing` (loadout writes nothing for that harness, one of the
+#: user's own).
 ITEM_NOTE = lb.Out("table", items={"kind": _TEXT, "name": _TEXT, "harness": _TEXT,
                                    "code": _TEXT})
 

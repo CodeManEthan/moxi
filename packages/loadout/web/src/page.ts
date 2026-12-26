@@ -105,7 +105,7 @@ import {
 } from "./frame-model.ts";
 import { followLine, showView } from "./job-model.ts";
 import type { Unfollowed } from "./job-model.ts";
-import { fromParts, openedGlobal, openedItem, replaceArgv, whatLines } from "./opened-model.ts";
+import { fromParts, openedGlobal, openedItem, replaceArgv, sentences, whatLines } from "./opened-model.ts";
 import type { HarnessLine, OpenedGlobal, OpenedItem } from "./opened-model.ts";
 import { COPY_BACK, INSTALL_ALL, placedView, problemsOf } from "./placed-model.ts";
 import type { CopyBack, PlacedView, Problem, ProblemAct } from "./placed-model.ts";
@@ -1584,16 +1584,16 @@ export class LoadoutPage extends LitElement {
   }
 
   #harnessLine(line: HarnessLine, typed: boolean, opened: OpenedItem, ctx: Ctx) {
-    const sub = [line.why, ...line.notes].filter((text): text is string => text !== null && text !== "");
+    const sub = sentences([line.why, ...line.notes]);
     // A line that can be replaced offers Replace, which opens its confirm under the line;
     // else its toggle. An edited copy offers Copy your edit into the folder before either.
     const replace = line.replace;
     const toggle = replace === null ? line.toggle : null;
     const argv = line.replace !== null ? replaceArgv(line.replace) : toggle?.act.argv ?? null;
     return html`<div class="r" data-harness=${line.harness}><span class="k">${line.label}</span><span class="f">${
-      line.word !== null ? html`<span class=${line.tone === "heavy" ? "h" : ""} data-line="word">${line.word}</span>` : nothing}${
+      html`<span class=${line.tone === "heavy" ? "h" : ""} data-line="word">${line.word}</span>`}${
       line.where !== null ? html` <span class="d" data-line="where">· ${line.where}</span>` : nothing}${
-      sub.length > 0 ? html`<span class="sub" data-line="why">${sub.join(" ")}</span>` : nothing}${
+      sub !== null ? html`<span class="sub" data-line="why">${sub}</span>` : nothing}${
       typed && argv !== null ? this.#typed(argv, `${line.harness}:act`) : nothing}${
       typed && line.copyBack !== null ? this.#typed(copyBackAct(line.copyBack.id, sectionOf(line.copyBack.section), "").argv,
                                                     `${line.harness}:copy-back`) : nothing}</span>${

@@ -85,7 +85,7 @@ export function fullView(over = {}) {
     manifest: `${FOLDER}/loadout.toml`, harnesses: [...HARNESSES], present: [...HARNESSES],
     shown: [...HARNESSES], resolved_all: true,
     sections: [USER, ATLAS], items, rows,
-    item_notes: [{ kind: "hook", name: "guard-rm", harness: "codex", code: "trust" }],
+    item_notes: [],
     global: { source: `${FOLDER}/global.md`, mode: "managed", chosen: true,
               files: HARNESSES.map((harness) => globalFile({ harness })) },
     codex_skills: [],

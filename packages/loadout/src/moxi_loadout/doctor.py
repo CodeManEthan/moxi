@@ -33,8 +33,7 @@ The core's own rows already show every loadout placement that isn't ok. These ad
   lacks (its fix the pull that takes them, then the push) or git can't read the branch;
   else `ok`, saying never pushed, how many commits ahead of the remote, or that the
   remote has every commit.
-- codex: Codex's agents switch, its desktop import, and hooks waiting for trust (`ok`
-  with the detail).
+- codex: Codex's agents switch and its desktop import (`ok` with the detail).
 - module <name>: an adopted module skill whose module is gone (`off`, needing the module
   when it is not installed; one that is installed but won't load needs none).
 
@@ -126,7 +125,7 @@ def rows() -> Iterator[Row]:
     yield _projects(found, outcome)
     yield _git_hook(machine)
     yield _push()
-    yield from _codex(found)
+    yield from _codex()
     yield from _modules(found)
 
 
@@ -366,7 +365,7 @@ def push_row(state) -> Row:
     return Row(MODULE, "push", "ok", state.line(), fix)
 
 
-def _codex(found) -> Iterator[Row]:
+def _codex() -> Iterator[Row]:
     import tomllib
 
     from moxi import place
@@ -394,12 +393,6 @@ def _codex(found) -> Iterator[Row]:
     if True in (config.get(key), desktop.get(key)):
         said.append("codex's desktop import is on, so codex may also import agents from "
                     "elsewhere")
-    hooks = [n for n in (found.user.names("hook") if found.exists else [])
-             if "codex" in (found.harnesses("hook", n) or table)
-             and not found.user.is_disabled("hook", n, "codex")]
-    if hooks:
-        said.append(f"codex runs a new hook only once you trust it in codex, and "
-                    f"loadout can't tell which you have trusted: {', '.join(hooks)}")
     yield Row(MODULE, "codex", "ok", "; ".join(said) if said else "nothing to note")
 
 

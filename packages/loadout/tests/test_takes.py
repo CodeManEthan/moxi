@@ -65,8 +65,6 @@ def test_a_kind_a_harness_does_not_take_says_so():
     for row in takes.ROWS.values():
         for kind in ("agent", "hook", "permissions", "mcp"):
             assert (row.kind(kind).form is None) == bool(row.kind(kind).off), (row.name, kind)
-        if not all(row.kind(kind).confirmed for kind in ("hook", "permissions", "mcp")):
-            assert row.unconfirmed, row.name
 
 
 def test_a_harness_that_gets_a_made_agent_file_names_its_tools():

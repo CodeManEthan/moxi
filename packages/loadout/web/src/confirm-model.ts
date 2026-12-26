@@ -92,12 +92,13 @@ function inFolder(path: string, view: View): string {
   return homeForm(path, view.home);
 }
 
-/** `Stays …`: the folder's item or its source, and what the other harnesses have of it. */
+/** `Stays …`: the folder's item or its source, and what the other harnesses have of it, in
+ * full or in part. */
 function staysOf(rows: readonly ViewRow[], form: Form, view: View, target: string | null): string | null {
   const row = rows[0];
   const replaced = new Set(rows.map((r) => r.harness));
   const others = view.rows.filter((r) => r.scope === row.scope && r.kind === row.kind && r.name === row.name
-                                         && r.state === "ok" && !replaced.has(r.harness));
+                                         && (r.state === "ok" || r.state === "partly") && !replaced.has(r.harness));
   const names = harnessesLine(others.map((r) => r.harness ?? ""));
   if (form === "generated") {
     const item = view.items.find((i) => i.scope === row.scope && i.kind === row.kind && i.name === row.name);

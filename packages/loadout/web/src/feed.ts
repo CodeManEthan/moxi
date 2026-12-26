@@ -190,8 +190,8 @@ export interface ViewItem extends Item {
   what: What | null;
 }
 
-/** A note on one item for one harness: `code` one of `trust`, `agents-off` (Codex's agents
- * switch is off, so it reads no agent file), `unconfirmed`, `writes-nothing`. */
+/** A note on one item for one harness: `code` one of `agents-off` (Codex's agents switch
+ * is off, so it reads no agent file) and `writes-nothing`. */
 export interface ItemNote {
   kind: string;
   name: string;
