@@ -474,6 +474,16 @@ export function parseReading(data: unknown): Reading | null {
   return typeof done === "number" && typeof of === "number" ? { done, of } : null;
 }
 
+/** The route's `so_far` as a board's data: what the first reading has read while no board
+ * is whole (what waits, what of it is counted, the closed rounds, the queue notices, and the
+ * rows made so far with their columns), with no strip, no unreadable rows and no usual
+ * times. Null when it isn't one. */
+export function soFarData(data: unknown): Record<string, unknown> | null {
+  if (!object(data)) return null;
+  return { ...data, home: null, read_at: "", state: "up", detail: null, recent: [], unreadable: [],
+           work: [], usual: {} };
+}
+
 /** A mark's `<start>`, the word of one start of the server; null when there is none. */
 function startOf(mark: unknown): string | null {
   return typeof mark === "string" && mark.includes(".") ? mark.slice(0, mark.lastIndexOf(".")) : null;
@@ -593,6 +603,9 @@ export class Feed<V> {
   behind = false;
   /** How far the server's first reading is, while it answers `reading`; else null. */
   reading: Reading | null = null;
+  /** What the server's first reading has read so far (`soFarData`), while it answers
+   * `reading` with it; else null. Only the page draws it: it is no board. */
+  soFar: Record<string, unknown> | null = null;
   /** How many values the feed has taken: a read's, or an event with the mark shown.
    * Each is new, also when the board's `read_at`, which is to the second, is the same
    * as the last one's. */
@@ -729,6 +742,7 @@ export class Feed<V> {
       this.mark = typeof data!.mark === "string" ? data!.mark : null;
       if (reading !== null) this.#count(this.mark, reading);
       else this.reading = null;
+      this.soFar = reading !== null ? soFarData(data!.so_far) : null;
       if (value !== null) {
         this.value = value;
         this.loading = false;

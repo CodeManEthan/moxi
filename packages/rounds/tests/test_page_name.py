@@ -27,11 +27,10 @@ def fresh(monkeypatch):
     monkeypatch.setattr(ph, "BOARD", ph.Board())
     # A slow machine finishes a small kit's gather inside the wait.
     monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 60.0)
+    monkeypatch.setattr(ph, "FIRST_ROWS_AFTER_S", 60.0)
     monkeypatch.setattr(ph, "_logged", set())
     monkeypatch.setattr(ph, "_current", None)
-    ph._cards.clear()
     yield
-    ph._cards.clear()
 
 
 @pytest.fixture

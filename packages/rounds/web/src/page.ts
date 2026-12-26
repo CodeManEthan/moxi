@@ -614,7 +614,17 @@ export class RoundsPage extends LitElement {
   /** Opens `address`; with `sequence`, the items the popover's arrows move through. */
   #open(address: Address, { anchor = { kind: "board" } as Anchor, sequence = [] as Item[] } = {}): void {
     const value = this.#feed?.value;
-    if (!value) return;
+    if (!value) {
+      // Pressed in the first rows: kept, and opened once the board is whole.
+      if (!this.#feed?.soFar) return;
+      this.#notes = [];
+      this.#address = address;
+      this.#anchor = anchor;
+      if (address.kind !== "walk") this.#sequence = sequence;
+      setAddress(MODULE, addressRoute(address));
+      this.requestUpdate();
+      return;
+    }
     this.#notes = [];
     this.#address = address;
     this.#anchor = anchor;
@@ -690,7 +700,9 @@ export class RoundsPage extends LitElement {
     const key = (event as CustomEvent<{ key: string | null }>).detail?.key;
     if (!key) return;
     const { column, stage } = parseMarkKey(key);
-    const value = this.#feed!.value!;
+    // In the first rows, the marker is read on what is read so far.
+    const value = this.#feed!.value ?? parseBoard(this.#feed!.soFar);
+    if (value === null) return;
     const line = round.lines[Number((event.target as HTMLElement).dataset.line ?? 0)];
     const cell = line ? cellAt(line, value.columns, column) : null;
     if (cell?.state === "yours" && stage === null) {
@@ -772,13 +784,28 @@ export class RoundsPage extends LitElement {
     const value = feed.value;
     if (value === null) {
       if (feed.failure) return html`<p class="lead">${CANT_READ}</p><p class="dim">${feed.failure.why}</p>`;
-      if (feed.reading) return html`<p class="dim" data-line="reading">${readingWords(feed.reading)}</p>`;
+      if (feed.reading) return this.#soFar(feed);
       return this.#slow ? html`<p class="dim">${READING}</p>` : nothing;
     }
     if (value.state === "error") {
       return html`<p class="lead">${CANT_READ}</p><p class="dim">${value.detail ?? ""}</p>${this.#foot(value)}`;
     }
     return this.#phone ? this.#phoneView(value) : this.#desk(value);
+  }
+
+  /** The reading line while the server reads its first board, and on the desk under it
+   * what it has read so far: what waits on the operator, the queue notices and the rows
+   * made so far. What is pressed there opens once the board is whole. */
+  #soFar(feed: Feed<Board>): TemplateResult {
+    const line = html`<p class="dim" data-line="reading">${readingWords(feed.reading!)}</p>`;
+    const soFar = this.#phone ? null : parseBoard(feed.soFar);
+    if (soFar === null) return line;
+    return html`${line}
+      <div data-so-far>
+        ${this.#waitingLine(soFar)}
+        ${this.#unresolved(soFar)}
+        ${soFar.rounds.length === 0 ? nothing : this.#board(soFar)}
+      </div>`;
   }
 
   /** The time now and the shared `duration` form, for every length the page shows. */

@@ -18,6 +18,30 @@
   one; the pause's notice and `queue`'s `paused:` line name the levels that land while
   paused, and the builds marked urgent before levels while one waits. If a notice written
   before the upgrade still names `--urgent`, the refusal says what to run.
+- Plain tool guard checks skip loading the Rounds page's row recorder. The project home
+  and root lookups load it when called.
+- The Rounds page's server no longer grows each time a branch moves. The answers kept from
+  git about a commit go once a branch leaves that commit, in every process that reads a
+  repo's branches, and a round's row that is made again reads that round's log and no
+  longer the log of each round it needs or cites, while those are unchanged.
+- The Rounds page's server keeps each open round's row, not its log (`kept_rows`): a row
+  is made under a recording of every answer its making used, files read or looked for,
+  folders listed, homes, closes asked, open builds, git, modules' settings and timers, and
+  made again only when one differs, so a change shows within seconds and the server no
+  longer holds every log, also not while it reads them first: each round's fold goes once
+  its row is made (`needs.let_go`), a log is read a line at a time, and what needs every
+  round is laid over the finished rows (`board.handed`). A record is made when opened, from the log and the row's git
+  reads, and the last 8 rounds opened, closed ones too, are kept 60 seconds after their
+  last use (`pagehandlers.Keep`; the unbounded keep of closed cards is gone).
+  `GET /api/name` reads what each row keeps for it (`by_name.facts`) and reads no open
+  round's log. While the first board is read, `GET /api/rounds` gives `so_far` beside
+  `reading`: what waits on the operator, what of it is counted, the closed rounds and the
+  queue notices, whole, and the rows made so far, answered once there is one and at least
+  1 second after the request (`FIRST_ROWS_AFTER_S`). The first reading reads the operator's
+  rounds first, most items first, with the open builds read beside them
+  (`at_once.Beside`, `at_once.each`'s `after`). The page draws those rows under the count,
+  and a press there opens once the board is whole; Home's questions row reports from
+  `so_far`'s `counted`.
 - Every git call of rounds that reaches a remote goes through one function,
   `gitreads.remote`: the pushes of a finish, a check, a cloud request and the queue, the
   reads and fetches of a cloud result, and the listing and removal of CI's refs. The

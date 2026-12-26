@@ -71,9 +71,12 @@ export class RoundsQuestions extends HTMLElement {
   #onValue(feed: Feed<CountedBoard>): void {
     if (feed !== this.#feed || !this.isConnected) return;
     this.#good = lastGood(this.#good, feed.value);
-    this.#report(feed.gone ? null : questionsReport(feed.value, {
+    // While the first board is read, what waits and what of it is counted are whole in
+    // what is read so far.
+    const soFar = feed.value === null && feed.reading !== null ? parseCountedBoard(feed.soFar) : null;
+    this.#report(feed.gone ? null : questionsReport(feed.value ?? soFar, {
       desk: this.#desk, failed: feed.failure !== null, good: this.#good,
-      reading: feed.value === null && feed.reading !== null }));
+      reading: feed.value === null && feed.reading !== null && soFar === null }));
   }
 
   /** Tells Home the row's report when it changed. */

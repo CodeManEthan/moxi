@@ -43,12 +43,14 @@ import errno
 import os
 import re
 import stat
+import threading
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 
 from moxi import git as core_git
 
+from . import kept_rows
 from .errors import RoundsError
 
 #: How long one git read gets to answer.
@@ -155,13 +157,17 @@ def is_id(value: object) -> bool:
 
 #: Answers only the commit graph decides: a commit's tree, parents, date and file
 #: count, and what ranges and ancestries hold. Commits are immutable and addressed by their
-#: content, so an answer, once read, holds for the life of the process, in any
-#: repo that holds the commit. Branch positions are not kept: they move. Nor is an
-#: answer about a commit the repo lacks: a fetch or an unbundle can bring it. The
-#: queue's passes re-read the same graph many times over, and on Windows each
-#: read is a git process the suite's bound pays for.
+#: content, so an answer, once read, always holds, in any repo that holds the commit.
+#: It is kept until a branch leaves a commit it names (`_let_go_of_left`), since a long
+#: process would else keep every head a branch ever had. Branch positions are not kept:
+#: they move. Nor is an answer about a commit the repo lacks: a fetch or an unbundle can
+#: bring it. The queue's passes re-read the same graph many times over, and on Windows
+#: each read is a git process the suite's bound pays for.
 _MEMO: dict = {}
 _MEMO_CAP = 100_000
+#: Every repo's branch heads as its last snapshot read them, by the repo's root.
+_HEADS: dict[str, frozenset[str]] = {}
+_heads_lock = threading.Lock()
 
 
 def _memo(key, make):
@@ -173,6 +179,29 @@ def _memo(key, make):
             _MEMO.clear()
         _MEMO[key] = value
         return value
+
+
+def _let_go_of_left(root: str, heads: Iterable[str]) -> None:
+    """Let go of every kept answer that names a commit which was a branch's head at the
+    last snapshot of the repo at `root` and is none in `heads`, its heads now. Most
+    answers name a target branch's head, and once it moves they are asked of the new one.
+    A commit stops being a head once per move, so an answer about it that is still
+    wanted is read once more and then kept."""
+    now = frozenset(heads)
+    with _heads_lock:
+        left = _HEADS.get(root, frozenset()) - now
+        _HEADS[root] = now
+    if not left:
+        return
+    for key in list(_MEMO):
+        if key[0] == root and _names(key[2:], left):
+            _MEMO.pop(key, None)
+
+
+def _names(asked: Iterable, commits: frozenset[str]) -> bool:
+    """Whether what a kept answer was `asked` about holds one of `commits`."""
+    return any(_names(one, commits) if isinstance(one, tuple) else one in commits
+               for one in asked)
 
 
 class Git:
@@ -209,10 +238,15 @@ class Git:
                stdin_data: str | bytes | None = None) -> core_git.Answer:
         """What came of git run with `args` at the root, whatever it was: for a caller
         that tells the failures apart in words of its own. `timeout_s` is `GIT_TIMEOUT_S`
-        when None."""
-        return core_git.run(self.root, *args, env=git_env(), stdin_data=stdin_data,
-                            timeout_s=GIT_TIMEOUT_S if timeout_s is None else timeout_s,
-                            asks=True)
+        when None. Inside `kept_rows.recording()` the answer is recorded
+        (`kept_rows.GIT`)."""
+        found = core_git.run(self.root, *args, env=git_env(), stdin_data=stdin_data,
+                             timeout_s=GIT_TIMEOUT_S if timeout_s is None else timeout_s,
+                             asks=True)
+        if kept_rows.current() is not None:
+            kept_rows.record(kept_rows.GIT, (str(self.root), tuple(args), stdin_data),
+                             (found.code, found.out))
+        return found
 
     def _lines(self, *args: str, ok: tuple[int, ...] = (0,)) -> list[str]:
         return self._run(*args, ok=ok)[1].split()
@@ -243,8 +277,11 @@ class Git:
     def snapshot(self) -> Git:
         """This repo's git with every branch head read now, once: its `branch` answers
         from that read until the snapshot is dropped, so a branch moved after it is not
-        seen. Every other read runs git as this one does."""
-        return _Snapshot(self.root, self.heads())
+        seen. Every other read runs git as this one does. The kept answers about a
+        commit that a branch left since the last snapshot go."""
+        heads = self.heads()
+        _let_go_of_left(str(self.root), heads.values())
+        return _Snapshot(self.root, heads)
 
     def top(self) -> Path | None:
         """The top folder of the work tree the root is in, or None when the root is in

@@ -29,13 +29,6 @@ OTHER = "kestrel/archive"
 BASE = "0" * 40
 
 
-@pytest.fixture(autouse=True)
-def _fresh_cards():
-    ph._cards.clear()
-    yield
-    ph._cards.clear()
-
-
 class Clock:
     def __init__(self):
         self.now_s = 1000.0
@@ -182,14 +175,14 @@ def test_every_part_is_made_again_when_the_config_changes(kit, made, write_confi
     assert remade(board_, made, lambda: write_config("[models]\n")) == {BUSY, QUIET, OTHER}
 
 
-def test_every_part_is_made_again_when_another_round_closes(kit, made):
+def test_a_round_s_close_makes_again_only_the_rows_that_asked(kit, made):
     board_ = ph.Board(clock=Clock())
     assert remade(board_, made, lambda: append(kit / "archive", "round.closed")) == {
-        BUSY, QUIET, OTHER}
-    assert set(board_.parts) == {BUSY, QUIET} and set(board_.closed) == {OTHER}
+        OTHER}
+    assert set(board_.rows) == {BUSY, QUIET} and set(board_.closed) == {OTHER}
 
 
-def test_the_git_pass_makes_again_the_parts_of_rounds_git_reads(kit, made):
+def test_a_git_pass_in_which_git_says_the_same_makes_no_row(kit, made):
     clock = Clock()
     board_ = ph.Board(clock=clock)
     board_.current()
@@ -199,12 +192,12 @@ def test_the_git_pass_makes_again_the_parts_of_rounds_git_reads(kit, made):
     assert made == []
     clock.now_s += 1
     board_.current()
-    assert made == [BUSY]
+    # Git says what it said, so no row is made again.
+    assert made == []
     assert board_.gathers == 2
 
 
-def test_a_build_s_git_state_is_the_current_reading_s_on_a_kept_part(kit, made,
-                                                                     monkeypatch):
+def test_a_build_s_git_state_is_the_current_reading_s(kit, made, monkeypatch):
     said = ["first reading"]
     real = open_builds.read
 
@@ -223,7 +216,8 @@ def test_a_build_s_git_state_is_the_current_reading_s_on_a_kept_part(kit, made,
     made.clear()
     (kit / "ledger" / "design.md").write_text("# ledger\n", encoding="utf-8")
     board_.current()
-    assert BUSY not in made
+    # What was said of its open build changed, so its row is made again.
+    assert BUSY in made
     facts = {one["key"]: one["value"]
              for one in board_.record("step", BUSY, column="build", stage="B1")["facts"]}
     assert facts["problem"] == "second reading"
@@ -371,10 +365,19 @@ def test_a_held_first_gather_answers_how_far_it_is_and_then_the_board_behind(
     started, go = _held(monkeypatch)
     waiting = asyncio.run(board_.answer())
     assert started.is_set()
-    assert waiting == {"mark": f"{board_.start}.0", "behind": False,
-                       "reading": {"done": 0, "of": 3}}
+    so_far, reading = waiting.pop("so_far"), waiting.pop("reading")
+    assert waiting == {"mark": f"{board_.start}.0", "behind": False}
+    # The rounds with no open build are read beside the held read of the open builds.
+    assert reading["of"] == 3 and reading["done"] < 3
+    # What every row shares is read before any row, and the rows made so far are there.
+    assert set(so_far) == {"today", "waiting", "counted", "closed", "notices", "columns",
+                           "rounds"}
     go.set()
+    held = {one.round for one in open_builds.read().builds}
+    assert held and not {one["name"] for one in so_far["rounds"]} & held
     first = board_.current()
+    assert so_far["waiting"] == first["waiting"] and so_far["counted"] == first["counted"]
+    assert so_far["closed"] == first["closed"] and so_far["notices"] == first["notices"]
     # Ten minutes on, a change and a held gather: the board read then, marked behind.
     go.clear()
     started.clear()
@@ -486,6 +489,7 @@ def test_an_asker_while_the_new_board_is_marked_never_gets_the_old_one_as_presen
 def test_a_change_made_while_a_gather_runs_is_in_the_first_answer_not_behind(
         kit, monkeypatch):
     monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 30.0)
+    monkeypatch.setattr(ph, "FIRST_ROWS_AFTER_S", 30.0)
     board_ = ph.Board(clock=Clock())
     board_.current()
     ask(OTHER)
@@ -531,6 +535,7 @@ def test_files_that_change_during_every_gather_give_each_finished_board(
 
 def test_requests_past_the_waiting_cap_are_answered_at_once(kit, monkeypatch):
     monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 30.0)
+    monkeypatch.setattr(ph, "FIRST_ROWS_AFTER_S", 30.0)
     board_ = ph.Board(clock=Clock())
     monkeypatch.setattr(ph, "BOARD", board_)
     started, go = _held(monkeypatch)
@@ -573,6 +578,7 @@ def test_a_gather_that_raises_gives_each_waiting_asker_error_and_the_next_gather
 
     monkeypatch.setattr(board_, "_gather", gather)
     monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 30.0)
+    monkeypatch.setattr(ph, "FIRST_ROWS_AFTER_S", 30.0)
 
     async def run():
         tasks = [asyncio.ensure_future(board_.answer()) for _ in range(2)]
@@ -641,6 +647,7 @@ def test_a_refusal_raised_in_a_failed_gather_s_handling_reaches_its_waiter(
 def test_a_refusal_in_taking_the_next_gather_s_token_reaches_its_waiter(
         kit, monkeypatch):
     monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 30.0)
+    monkeypatch.setattr(ph, "FIRST_ROWS_AFTER_S", 30.0)
     board_ = ph.Board(clock=Clock())
     started, go = _held(monkeypatch)
     first, _first_got = _asked(board_)
@@ -811,7 +818,8 @@ def test_the_strip_reads_a_closed_round_only_while_it_can_hold_an_act(kit, monke
     value = board_.current()
     read_closed = [name for name in shown if name.startswith("kestrel/old-")]
     assert read_closed == names[::-1][:board.STRIP_SIZE]
-    every = [board_.parts[name].part for name in board_.parts]
+    every = [ph._make(name, board_.token.settings, board_.token.on_closed(),
+                      read=board_.held.reading.get(name, {})) for name in board_.rows]
     every += [ph._make(name, board_.token.settings, board_.token.on_closed(), read={})
               for name in names]
     assert value["recent"] == ph.cut(board.strip(every))
