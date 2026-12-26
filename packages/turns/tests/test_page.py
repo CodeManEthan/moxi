@@ -17,6 +17,7 @@ import asyncio
 import concurrent.futures
 import contextlib
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -625,6 +626,37 @@ def test_the_first_read_lists_the_session_with_its_facts_and_agents(make_endpoin
          "description": "look around", "parent_id": None},
         {"id": "a2", "kind": "subagent", "state": "done", "final": True,
          "description": None, "parent_id": "a1"}]}
+
+
+@pytest.mark.parametrize("name", ["chat", "options"])
+def test_a_session_that_does_not_offer_a_read_is_refused_and_not_logged(make_endpoint, caplog,
+                                                                        name):
+    make_endpoint()
+
+    async def check():
+        app = served()
+        await get(app)
+        return await get(app, f"/api/{name}", b"session=s-1")
+
+    assert run(check()) == (422, {"refused": f"this session does not offer {name}"})
+    assert [one for one in caplog.records if one.levelno >= logging.WARNING] == []
+
+
+@pytest.mark.parametrize("name", ["chat", "options"])
+def test_a_read_that_fails_for_another_reason_stays_an_error(make_endpoint, monkeypatch, name):
+    make_endpoint()
+
+    def broken(*args):
+        raise client.TurnsError("the endpoint broke", code=-32603)
+
+    monkeypatch.setattr(client.Session, name, broken)
+
+    async def check():
+        app = served()
+        await get(app)
+        return await get(app, f"/api/{name}", b"session=s-1")
+
+    assert run(check())[0] == 500
 
 
 def test_no_session_reads_as_listed_and_empty():

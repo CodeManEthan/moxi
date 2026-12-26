@@ -810,12 +810,17 @@ class Reader:
             since = answer["cursor"]
 
     def _on_chat(self, held: _Held, items: tuple[dict[str, Any], ...], cursor: int) -> None:
+        """Merge items of an open chat. A read's answer can come after the watch brought a
+        later change of the same item, so an item held at a higher cursor stays."""
         with self._lock:
             if self._held.get(held.key) is not held or not held.chat_open:
                 return
             for item in items:
                 item_id = item.get("id")
-                if isinstance(item_id, str):
+                if not isinstance(item_id, str):
+                    continue
+                kept = held.chat.get(item_id)
+                if kept is None or int(kept.get("cursor") or 0) <= int(item.get("cursor") or 0):
                     held.chat[item_id] = dict(item)
             held.chat_cursor = max(held.chat_cursor, cursor)
         self._notify()

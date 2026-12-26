@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The page's reads of a session's chat and options answer 422 with `refused` where the
+  session doesn't offer them, such as one in a terminal, in place of a 500 and a traceback
+  in the log.
+- A read of an open chat that answers late no longer sets an item back to an older state.
 - The phone is no longer sent what a tool printed, which could hold a secret: a chat tool
   row's `content` is null there, as `whole_content` is. It still gets the kind of call and
   its status, your messages and the agent's own replies. The desk is sent all it was.
