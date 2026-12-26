@@ -30,16 +30,13 @@ PRIVATE = "secrets-allow-private"
 #: The finding for a blob over `max_mib`.
 TOO_LARGE = "notes/too-large"
 MIB = 1024 * 1024
-#: The longest filename the hook runner can store. Longer matches cannot fit in it
-#: or in the shorter history line.
-_HISTORY_FILE_CHARS = 512
 
 
 @dataclass(frozen=True)
 class Finding:
     """One reason a file holds a secret: `rule` is `<set>/<rule id>`, `line` is 1-based
     (None for a whole-file finding). The gates can keep `matched` in memory to check
-    history filenames. It is excluded from the words, repr and equality."""
+    history details. It is excluded from the words, repr and equality."""
 
     rule: str
     line: int | None = None
@@ -136,15 +133,15 @@ def common_dir(git) -> str:
 
 def scan(text: str, path: str, allow, sets=SETS, *, keep_matches=False) -> list[Finding]:
     """The findings in one text at `path` that `allow` doesn't keep, with `sets`.
-    `keep_matches` retains only values short enough to fit in a history filename.
+    `keep_matches` retains the matched text so the gates can check for fragments in
+    history details, even when the whole value could never fit.
     Raises `moxi_secrets.SetUnavailable`."""
     import moxi_secrets
 
     found = []
     for hit in moxi_secrets.scan(text, sets, path=path, allow=allow):
         matched = ""
-        if (keep_matches and hit.rule != "unscanned"
-                and hit.end - hit.start <= _HISTORY_FILE_CHARS):
+        if keep_matches and hit.rule != "unscanned":
             matched = text[hit.start:hit.end]
         found.append(of_hit(hit, matched=matched))
     return found

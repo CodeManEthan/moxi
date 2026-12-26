@@ -232,6 +232,96 @@ def test_a_configured_set_clears_the_name_before_it_can_be_kept(request, piece, 
     reason_alone(record, "secret")
 
 
+def refuse_files(request, piece, files):
+    root = request.getfixturevalue("root" if piece == GATE else "pushing")
+    for name, content in files.items():
+        write(root, name, content)
+    if piece == GATE:
+        return root, commit(root, *files)
+    sh(root, "add", "--", *files)
+    sh(root, "commit", "-q", "-m", "add")
+    return root, push(root)
+
+
+@pytest.mark.parametrize("piece", [GATE, PUSH])
+@pytest.mark.parametrize("shape", ["no-prefix", "prefix-20", "body-20", "split"])
+def test_history_drops_names_sharing_part_of_a_token(request, piece, shape):
+    value = token(61)
+    fragment = {
+        "no-prefix": value[4:],
+        "prefix-20": value[:20],
+        "body-20": value[4:24],
+        "split": value[4:18] + "_" + value[18:],
+    }[shape]
+    root, done = refuse_files(request, piece, {f"{fragment}.md": f"entry {value}\n"})
+    assert done.returncode != 0 and RULE in done.stderr
+    assert fragment.encode() not in history_bytes(root)
+    [record] = refusals(root, piece)
+    reason_alone(record, "secret")
+
+
+@pytest.mark.parametrize("piece", [GATE, PUSH])
+@pytest.mark.parametrize("fragment", ["zarvel", "velline", "zarvel_line"])
+def test_history_drops_names_sharing_part_of_a_private_name(request, piece, fragment):
+    private_names(PRIVATE)
+    root, done = refuse_files(request, piece, {f"{fragment}.md": f"entry {PRIVATE}\n"})
+    assert done.returncode != 0 and "private-names/private-name" in done.stderr
+    assert fragment.encode() not in history_bytes(root)
+    [record] = refusals(root, piece)
+    reason_alone(record, "secret")
+
+
+@pytest.mark.parametrize("piece", [GATE, PUSH])
+@pytest.mark.parametrize("fragment", [SSN[:6], SSN[4:], SSN.replace("-", "")])
+def test_history_drops_names_sharing_part_of_a_number(request, piece, fragment):
+    configure(sets=["personal-data"])
+    root, done = refuse_files(request, piece, {f"{fragment}.md": f"example ID {SSN}\n"})
+    assert done.returncode != 0 and "personal-data/us-ssn" in done.stderr
+    assert fragment.encode() not in history_bytes(root)
+    [record] = refusals(root, piece)
+    reason_alone(record, "secret")
+
+
+@pytest.mark.parametrize("piece", [GATE, PUSH])
+def test_history_checks_a_split_path_against_a_later_files_finding(request, piece):
+    private_names("quazember")
+    root, done = refuse_files(request, piece, {
+        "Q-U/AZ/plan.md": secret(62),
+        "other.md": "entry quazember\n",
+    })
+    assert done.returncode != 0 and RULE in done.stderr
+    assert "private-names/private-name" in done.stderr
+    assert b"Q-U/AZ" not in history_bytes(root)
+    [record] = refusals(root, piece)
+    reason_alone(record, "secret")
+
+
+@pytest.mark.parametrize("piece", [GATE, PUSH])
+@pytest.mark.parametrize(("entry", "value", "name", "fragment"), [
+    ("vort adds anise", "vort adds anise", "plain.md", "adds a"),
+    ("QZ", "QZ", "q-z.md", "q-z"),
+    ("quaz vixn", "quaz" + " " * 520 + "vixn", "vixn.md", "vixn"),
+], ids=["line-wording", "short-match", "long-match"])
+def test_history_drops_other_shared_fragments(request, piece, entry, value, name, fragment):
+    private_names(entry)
+    root, done = refuse_files(request, piece, {name: f"entry {value}\n"})
+    assert done.returncode != 0 and "private-names/private-name" in done.stderr
+    assert fragment.encode() not in history_bytes(root)
+    [record] = refusals(root, piece)
+    reason_alone(record, "secret")
+
+
+@pytest.mark.parametrize("piece", [GATE, PUSH])
+def test_history_keeps_details_for_a_plain_name(request, piece):
+    private_names(PRIVATE)
+    root, done = refuse_files(request, piece, {"plain.md": f"entry {PRIVATE}\n"})
+    assert done.returncode != 0 and "private-names/private-name" in done.stderr
+    absent(history_bytes(root), PRIVATE)
+    [record] = refusals(root, piece)
+    assert (record["reason"], record["file"]) == ("secret", "plain.md")
+    assert record["line"] == "plain.md adds a private-names/private-name"
+
+
 @pytest.mark.parametrize(("event", "unscanned_path"), [
     ("pre-commit", "plan.md"),
     ("pre-push", "README.md"),

@@ -270,8 +270,11 @@ A refusal of either gate goes in repo's git hooks' history with its reason key (
 `unreadable`, `config` and the like). For a content finding with a filename cleared by
 every set in use, plus credentials and private names, the history can keep a line such as
 `plan.md adds a credentials/github-pat`. When there are several findings, the line counts
-the rest. The record also names the file when only one file had findings. The history
-never keeps a secret, a private name, a message's words or a line of a file.
+the rest. The record also names the file when only one file had findings. It leaves out
+both details if the line shares four consecutive letters or digits with any refused value,
+or contains a whole shorter value. The comparison ignores case and characters other than
+letters and digits. The history never keeps a secret, a private name, a message's words or
+a line of a file.
 
 ### Redaction, and what it costs you
 

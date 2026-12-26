@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Both gates record the reason alone when the history line shares part of a refused
+  value, even across differences in case or punctuation.
 - Both gates clear history filenames with every set in use. A finding that spans the
   whole file can name the rule, a multi-file push can show the first finding's line,
   and an incomplete scan is recorded as `unreadable`.

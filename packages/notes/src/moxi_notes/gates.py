@@ -57,7 +57,9 @@ Each refusal names a reason the gate declares (`gitpieces`) for the git hooks' h
 For a refusal of file content, the history can keep `<file> adds a <rule>` for the first
 finding, ending `, and N more` when there are more. It also gets `file` when only one
 file had findings. Both details require a filename cleared by every set in force, as
-well as the credentials and private-names sets. An incomplete scan keeps `unreadable`.
+well as the credentials and private-names sets. They are left out if the line shares
+four consecutive letters or digits with any refused value, ignoring case and other
+characters, or contains a whole shorter value. An incomplete scan keeps `unreadable`.
 
 Standard library only at import; repo's names, secrets and the config are imported inside
 the calls that use them, so a git hook pays for them only when a gate runs.
@@ -162,20 +164,44 @@ def _name_safe(path: str, sets) -> bool:
         return False
 
 
+def _alphanumeric(text: str) -> str:
+    return "".join(char for char in text.casefold() if char.isalnum())
+
+
+def _four_char_runs(text: str):
+    return (text[start:start + 4] for start in range(len(text) - 3))
+
+
+def _shares_refused_value(line: str, found) -> bool:
+    """Check the entire candidate line, including the path and the fixed words."""
+    normalized = _alphanumeric(line)
+    runs = set(_four_char_runs(normalized))
+    for findings in found.values():
+        for finding in findings:
+            match = finding.matched
+            if not match:
+                continue
+            if match in line:
+                return True
+            value = _alphanumeric(match)
+            if 0 < len(value) < 4 and value in normalized:
+                return True
+            if any(run in runs for run in _four_char_runs(value)):
+                return True
+    return False
+
+
 def _kept(found, sets) -> dict:
     """`Outcome.refuse`'s `file` and `history_line` for a refusal of the findings `found`,
     by path: the first finding as `_lines` prints them, as `<file> adds a <rule>` with
     `, and N more` for the rest, and the file when it is the only one. The name must
-    clear `_name_safe` and the line must be clear of every refused value."""
+    clear `_name_safe` and the line must share no identifying part of a refused value."""
     first = sorted(found)[0]
     rule = found[first][0].rule
     kind = rule if rule.partition("/")[0] in _FIXED_RULES else "secret"
     more = sum(len(findings) for findings in found.values()) - 1
     line = f"{first} adds a {kind}" + (f", and {more} more" if more else "")
-    # A refused value can sit inside a longer filename or span the name and the wording.
-    if any(f.matched and f.matched in line for findings in found.values() for f in findings):
-        return {}
-    if not _name_safe(first, sets):
+    if _shares_refused_value(line, found) or not _name_safe(first, sets):
         return {}
     return {"history_line": line, **({"file": first} if len(found) == 1 else {})}
 
