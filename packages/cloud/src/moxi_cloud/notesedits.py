@@ -1130,8 +1130,12 @@ class _Judge:
 
     def _made_from(self, note: str) -> tuple[list[str | None], str | None]:
         """The texts the file's text was made from, and the commit it was made on."""
-        put_there = self._put_there(note)
-        texts = [self._last(note) if self._went_on() else None, put_there]
+        if self._is_begun_over(note):
+            put_there = self.head.get(note)
+            texts = [put_there]
+        else:
+            put_there = self._put_there(note)
+            texts = [self._last(note) if self._went_on() else None, put_there]
         if note not in self.was.hidden:
             texts += [self.clone.texts(commit).get(note) for commit in self.look.brings]
             if self.look.brings or self._popped_into(note):
@@ -1149,6 +1153,20 @@ class _Judge:
                  *(self.look.brings[:1] if "MERGE_HEAD" in self.look.opens else ()))
         return texts, next((side for side in sides if put_there is not None
                             and put_there == self.clone.texts(side).get(note)), None)
+
+    def _is_begun_over(self, note: str) -> bool:
+        """Whether a merge or a pick that changes `note` has stopped since the last look. git
+        refuses to begin one over an open edit of such a note, so an edit that stood in the
+        file was gone before, and the text there now wasn't made from it."""
+        if self.command is None or self.was.command is not None or note in self.was.hidden:
+            return False
+        head, clone = self.look.head, self.clone
+        if "MERGE_HEAD" in self.look.opens and self.look.brings:
+            text = clone.texts(self.look.brings[0]).get(note)
+            return text != self.head.get(note) and text not in clone.history(head, note)
+        picked = clone.commit("CHERRY_PICK_HEAD") if "CHERRY_PICK_HEAD" in self.look.opens else None
+        return picked is not None and (
+            clone.texts(picked).get(note) != clone.texts(clone.commit(f"{picked}^")).get(note))
 
     def _read_popping(self) -> dict[str, str]:
         """Where a stash's pop has clashed, the text the entry has of each note it holds: git
