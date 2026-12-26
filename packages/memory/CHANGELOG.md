@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- memory no longer removes its index when `index.current`, the small file naming the index
+  in use, is lost: missing, cut off, or naming a file that is gone. It began an empty index
+  then, and the sessions whose transcripts are gone couldn't be read again. With one index
+  file there it goes on with that one and names it again. With more than one it stops,
+  removes nothing and names them, and you write the one to keep into the file.
 - Old sessions, those from before memory was set up on the machine, have a switch.
   `moxi memory old-sessions disable` leaves them out from then on, whatever starts a read;
   new sessions are still read. A read of old sessions that is running stops, as a rule

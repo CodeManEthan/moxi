@@ -919,7 +919,7 @@ def test_the_real_child_ingests_detached():
     t.write()
     old_sessions.settle(from_setup=True)
     start.start_walk()
-    wait_for(lambda: index.current() is not None and "detached child text" in texts(),
+    wait_for(lambda: index.pointer_path().exists() and "detached child text" in texts(),
              timeout=30)
 
 
