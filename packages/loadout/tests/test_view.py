@@ -389,6 +389,7 @@ def test_what_each_item_writes(lo):
 # -- the global file ------------------------------------------------------------------------
 
 def test_each_global_file_says_what_loadout_adds_there(lo):
+    kit.use_pi()
     (lo / "global.md").write_text("Be brief.\n")
     kit.manifest(lo, '[global]\nmode = "managed"\n')
     done = install.status_plan()

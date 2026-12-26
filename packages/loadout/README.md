@@ -18,7 +18,11 @@ and `moxi loadout status` says what has drifted.
    each row of the core's harness table and to Pi: at user scope under each harness's
    own folder, in a project in the folders `project_folders` names (Codex's are
    `.codex/skills` and `.codex/agents`, not `.agents/skills`, which other harnesses read
-   too, and Pi's skills folder is `.pi/skills`). Agent files go to the harness-table
+   too, and Pi's skills folder is `.pi/skills`). Pi gets the items that don't name it only
+   while it is there: its folder holds something loadout didn't put in it. Otherwise it has
+   no row, no folder is made, and what an earlier install placed there stays as it is until
+   you remove the item with its verb, name Pi in it, or Pi is back. An item whose
+   `harnesses` list names Pi goes there either way. Agent files go to the harness-table
    rows; Pi has no loadout agent-file form, so its agent rows are off. A project's own
    copies are placed from where they are; Codex and OpenCode agent files are generated
    from the Markdown one, and a hand

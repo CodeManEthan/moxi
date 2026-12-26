@@ -73,7 +73,8 @@ from moxi import times
 from moxi.exit import ERROR, REFUSED, TEMPFAIL
 
 from moxi_loadout import (adoption, codex_skills, displaced, entries, homes, ignores, ledger,
-                          planner, repo_link)
+                          planner, presence, repo_link, stores, takes)
+from moxi_loadout import harness as hz
 from moxi_loadout import strays as strays_mod
 from moxi_loadout.manifest import USER, ManifestError, parse_id
 from moxi_loadout.planner import FINE, Row, Scope
@@ -285,7 +286,6 @@ def opencode_reads_claude(plan: planner.Plan, run: entries.Run, *,
     absent as OpenCode reads it. With `after` false, a file the run would write counts as
     there. The line names why the block isn't there and the fixes."""
     from moxi_loadout import globalfile
-    from moxi_loadout import harness as hz
 
     found = plan.manifest
     mode, source = found.global_mode, found.global_file
@@ -366,9 +366,17 @@ def _plan(loadout_dir, resolver, git_seconds=None,
         machine.source = os.path.abspath(loadout_dir)
     found = manifest_mod.load(machine.source)
     data = ledger.read()
-    plan = planner.build(found, machine, data, resolver=resolver)
+    absent = _absent(data)
+    plan = planner.build(found, machine, data, resolver=resolver, absent=absent, scope=scope)
     return (planner.run(plan, git_seconds=git_seconds),
-            entries.plan(found, machine.source, data, scope=scope))
+            entries.plan(found, machine.source, data, scope=scope, absent=absent))
+
+
+def _absent(data: dict) -> frozenset[str]:
+    """The harnesses this run gives only the items that name them."""
+    from moxi import place
+
+    return presence.absent(takes.names(place.harnesses()[0]), data)
 
 
 # -- the global file's preview -----------------------------------------------------------
@@ -393,7 +401,6 @@ def global_preview_of(plan: planner.Plan, run: entries.Run) -> dict:
     import difflib
 
     from moxi_loadout import globalfile
-    from moxi_loadout import harness as hz
 
     mode, shared = plan.manifest.global_mode, plan.manifest.global_file
 
@@ -566,9 +573,12 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     notes: list[str] = []
     said: list[tuple[str, str]] = []
     ran: list[entries.Run] = []
+    # Asked once, before anything is written: what the run writes shows no harness.
+    absent = _absent(data)
 
     def harness_entries() -> None:
-        run = entries.plan(found, machine.source, data, claims=claims, scope=scope)
+        run = entries.plan(found, machine.source, data, claims=claims, scope=scope,
+                           absent=absent)
         ran.append(run)
         said.extend(run.global_lines)
         # The entries and their records land together: an interrupt waits for the ledger
@@ -586,7 +596,7 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     # written, so neither is ever written through the other.
     if found.global_mode != "managed":
         harness_entries()
-    plan = planner.build(found, machine, data, resolver=resolver)
+    plan = planner.build(found, machine, data, resolver=resolver, absent=absent, scope=scope)
     in_scope = [w for w in plan.wants if scope.covers(w.scope, w.kind, w.name)]
     for want in in_scope:
         _write_generated(want, claims, say, keeper)
@@ -672,7 +682,8 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
 
     touched_dirs = None if scope.whole else touched | {os.path.dirname(str(s.target))
                                                   for s in removes}
-    lines.extend(ignores.settle(data, place.status(planner.OWNER), touched_dirs, say=say))
+    lines.extend(ignores.settle(data, place.status(planner.OWNER), touched_dirs, say=say,
+                               away=[hz.home(h) for h in absent]))
     if found.global_mode == "managed":
         harness_entries()
     rows += written
@@ -940,7 +951,6 @@ def _replace_generated_global(claims: dict[str, bool], keeper: displaced.Keeper,
     afresh (or places the shared file, when the harness has no part). A copy that can't be
     made leaves the file, and the run reads it `modified`."""
     from moxi_loadout import globalfile
-    from moxi_loadout import harness as hz
 
     for text in claims:
         if not text.startswith("global:"):
@@ -968,7 +978,6 @@ def generated_in_use(data: dict, wanted: Iterable = ()) -> set[str]:
     links to."""
     from moxi import place
 
-    from moxi_loadout import harness as hz
 
     out = {os.path.realpath(p) for p in wanted}
     for h in hz.HARNESSES:
@@ -988,13 +997,16 @@ def orphans(plan: planner.Plan, data: dict) -> list[tuple[str, str]]:
     """Each generated agent or global file no want names and no placement uses any more,
     with its state: `ok` as it was generated, `modified` when edited by hand."""
     from moxi_loadout import convert, globalfile, stores
-    from moxi_loadout import harness as hz
 
     wanted = [w.generated[0] for w in plan.wants if w.generated]
     used = generated_in_use(data, wanted)
     # A generated global file is in use while a want names it or a harness reads it.
     reached = {os.path.realpath(p) for p in wanted} | {
         os.path.realpath(hz.global_file(h)) for h in hz.HARNESSES}
+    # So is one placed for a harness that isn't present, whose placement stands.
+    reached |= {os.path.realpath(r["place"]["source"]) for r in data["placed"].values()
+                if r.get("harness") in plan.absent and isinstance(r.get("place"), dict)
+                and isinstance(r["place"].get("source"), str)}
     out = []
     for top, _, names in os.walk(stores.generated_dir()):
         for name in sorted(names):

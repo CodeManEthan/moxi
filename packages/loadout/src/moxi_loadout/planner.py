@@ -12,7 +12,8 @@ Rule: loadout always plans the whole manifest; what it applies may be less.
   with no record, one naming the target it would have), so the placer names the placement
   and keeps it; none of its steps is applied. An item never placed has nothing to carry.
 - Only an item the manifest drops (from its section, or a harness from its list) or
-  disables plans a `remove`, and a module skill whose module is not installed: it reads
+  disables plans a `remove` (from a harness that isn't present only as
+  `moxi_loadout.presence` says), and a module skill whose module is not installed: it reads
   `off`, and a placement of it loadout still holds (the module's uninstall failed to
   remove it) is removed.
 
@@ -210,6 +211,10 @@ class Plan:
     #: The `project_folders` setting as `settings` reads it: per harness, `{skills,
     #: agents}`, each relative to a project's root.
     project_dirs: dict[str, dict[str, str]] = field(default_factory=dict)
+    #: The harnesses that aren't present, which get only the items that name them
+    #: (`moxi_loadout.presence`), and the scope of the run the plan is for.
+    absent: frozenset[str] = frozenset()
+    scope: Scope = field(default_factory=lambda: Scope())
 
     @property
     def resolved_all(self) -> bool:
@@ -218,6 +223,18 @@ class Plan:
 
     def record(self, step) -> dict | None:
         return self.ledger["placed"].get(str(step.target))
+
+    def stands(self, step) -> bool:
+        """Whether the placement the placer would take out in `step` is left as it is,
+        since its harness isn't present (`presence.stands`)."""
+        from moxi_loadout import presence
+
+        if step.item.harness not in self.absent:
+            return False
+        r = self.record(step)
+        return r is None or presence.stands(self.manifest, self.scope, r.get("section"),
+                                            str(r.get("kind")), str(r.get("item")),
+                                            step.item.harness)
 
 
 @dataclass(frozen=True)
@@ -252,17 +269,21 @@ class Scope:
 # -- building the plan ---------------------------------------------------------------------
 
 def build(manifest: Manifest, machine, data: dict, *,
-          resolver: Callable[[str], Resolution] = resolve_key) -> Plan:
+          resolver: Callable[[str], Resolution] = resolve_key,
+          absent: frozenset[str] = frozenset(), scope: Scope = Scope()) -> Plan:
     """Every want of the manifest, resolved, with its generated file and its carried items.
-    Plans nothing yet (see `run`): a caller may write the generated files first."""
+    Plans nothing yet (see `run`): a caller may write the generated files first. A harness
+    in `absent` gets only the items that name it."""
     from moxi import place
 
     rows, skipped = place.harnesses()
     # A harness the core's table has no folder for (Pi) is loadout's own adapter row, and
     # its placements get an explicit destination (`harness.place_dir`).
     every = takes.names(rows)
+    given = [h for h in every if h not in absent]
     plan = Plan(manifest, Path(machine.source), data, lines=list(skipped),
-                harnesses=every, project_dirs=dict(machine.project_dirs))
+                harnesses=every, project_dirs=dict(machine.project_dirs), absent=absent,
+                scope=scope)
     plan.lines += [r.line for r in manifest.refused]
     user_skills = set(manifest.user.names("skill"))
     sticky = None
@@ -284,10 +305,10 @@ def build(manifest: Manifest, machine, data: dict, *,
         for kind in PLACED_KINDS:
             for name in section.names(kind):
                 harnesses = manifest.harnesses(kind, name)
-                for harness in (every if harnesses is None else harnesses):
+                for harness in (given if harnesses is None else harnesses):
                     plan.wants.append(_want(plan, machine, section, root, kind, name,
                                             harness, user_skills))
-    plan.wants += _global_wants(plan, manifest, every)
+    plan.wants += _global_wants(plan, manifest, given)
     return plan
 
 
@@ -741,7 +762,8 @@ def run(plan: Plan, *, git_seconds: float | None = None) -> Plan:
     for want, step in zip(owners, steps[:len(items)]):
         if want is not None:
             want.step = step
-    plan.removals = [s for s in steps[len(items):] if s.action == "remove"]
+    plan.removals = [s for s in steps[len(items):]
+                     if s.action == "remove" and not plan.stands(s)]
     adoptable = _adoptable(plan)
     states: dict[str, str] | None = None
     for want in plan.wants:

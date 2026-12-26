@@ -122,6 +122,7 @@ def states(outcome) -> dict:
 
 
 def test_hooks_and_permissions_go_to_each_harness_one_write_per_file(lo, monkeypatch):
+    kit.use_pi()
     write(lo, '[user]\nhooks = ["guard-rm"]\npermissions = ["git-reads"]\n' + HOOK + PERMS)
     settings().parent.mkdir(parents=True)
     settings().write_text('{\n    "model": "opus",\n    "permissions": {"allow": ["Read"]}\n}\n')

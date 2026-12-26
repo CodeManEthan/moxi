@@ -223,13 +223,15 @@ NOTE_CODES = ("trust", "unconfirmed", "writes-nothing")
 
 # -- what the manifest wants ---------------------------------------------------------------
 
-def wanted(manifest, loadout_dir, rows: dict, run: Run, records=()) -> tuple[list[Entry], set]:
+def wanted(manifest, loadout_dir, rows: dict, run: Run, records=(),
+           absent=frozenset()) -> tuple[list[Entry], set]:
     """Every entry the manifest wants, and the (item, harness) pairs it wants but can't
     build this run, whose records are carried as they stand. `records` are the ledger's
-    entries, which the global file's real-path rule reads."""
+    entries, which the global file's real-path rule reads. A harness in `absent` gets only
+    the items that name it."""
     out: list[Entry] = []
     carried: set = set()
-    every = [h for h in rows]
+    every = [h for h in rows if h not in absent]
     user = manifest.user
     for kind in ("hook", "permissions", "mcp"):
         for name in user.names(kind):
@@ -267,7 +269,7 @@ def wanted(manifest, loadout_dir, rows: dict, run: Run, records=()) -> tuple[lis
         text = RULES_HEADER.format(hashlib.sha256(body.encode()).hexdigest()) + body
         out.append(Entry("permissions:*", "codex", str(hz.rules_file()), "rules", [], text,
                          by=tuple(sorted({e.ident()[1] for e in rules}))))
-    out += _global(manifest, rows, run, carried, records)
+    out += _global(manifest, rows, every, run, carried, records)
     # What each harness's `unconfirmed` line names, per entry: its item, or each item a
     # whole file holds (the Codex rules file).
     unconfirmed = [e for e in out if e.ident()[0] != "global"
@@ -436,14 +438,14 @@ def _pi_mcp_names() -> dict[str, str]:
             from None
 
 
-def _global(manifest, rows, run, carried, records=()) -> list[Entry]:
+def _global(manifest, rows, given, run, carried, records=()) -> list[Entry]:
     """The managed global file's entries; nothing for `off` and `if-absent` (the placer
     places that one). In every mode, a harness global file the real-path rule
     (`moxi_loadout.globalfile.crossed`) says not to edit is carried as it stands: in
     `managed` always, otherwise when loadout has a record in it to remove."""
     mode = manifest.global_mode
     path = manifest.global_file
-    every = [h for h in rows if h in hz.HARNESSES]
+    every = [h for h in given if h in hz.HARNESSES]
     if mode != "off" and path is not None:
         for p in globalfile.mistyped(path, rows):
             _say(run, "note", f"{p} is named like a part of the global file but isn't "
@@ -655,6 +657,11 @@ def _delete(doc, kind: str, key: list) -> None:
     _prune(doc.data, key)
 
 
+def take_out(doc, record: dict) -> None:
+    """Take the entry `record` names out of `doc` as read; the file isn't written."""
+    _edit(doc, Action(None, record, "remove"))
+
+
 def _prune(node, key: list) -> None:
     """Delete `key` and every container the delete leaves empty."""
     if len(key) == 1:
@@ -757,10 +764,13 @@ def _equal(kind: str, found, value) -> bool:
 
 # -- planning ------------------------------------------------------------------------------
 
-def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None) -> Run:
+def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None,
+         absent=frozenset()) -> Run:
     """Every entry the manifest wants planned against the harness files and the ledger's
     `entries`. Reads, writes nothing. `scope` is the one the run is to be applied in, a
-    whole run's when not given: which rules for OpenCode will hold depends on it."""
+    whole run's when not given: which rules for OpenCode will hold depends on it. A
+    harness in `absent` gets only the items that name it, and its other records stand
+    (`moxi_loadout.presence`)."""
     from moxi import place
 
     run = Run()
@@ -771,9 +781,12 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None) -> Run:
     table = dict.fromkeys(takes.names(table))
     records = [r for r in data.get("entries", []) if isinstance(r, dict)
                and r.get("kind") not in KEPT_ELSEWHERE]
+    away = [r for r in records if _away(r, manifest, scope, absent)]
+    records = [r for r in records if not any(r is x for x in away)]
     records = _in_use(opencode_rules.by_pattern(records))
-    want, carried = wanted(manifest, loadout_dir, table, run, records)
+    want, carried = wanted(manifest, loadout_dir, table, run, records, absent)
     records, left = _apart(records, want)
+    left += away
     want = opencode_rules.strictest_first(want, records)
     _open_bash(run, want, records)
     claims = {} if claims is None else claims
@@ -851,6 +864,17 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None) -> Run:
     run.actions += [Action(None, r, "stand") for r in left]
     _check_order(run, Scope() if scope is None else scope)
     return run
+
+
+def _away(record: dict, manifest, scope, absent) -> bool:
+    """Whether `record` is of a harness that isn't present, and stands as it is."""
+    from moxi_loadout import presence
+
+    if record.get("harness") not in absent:
+        return False
+    kind, _, name = str(record.get("item")).partition(":")
+    return presence.stands(manifest, Scope() if scope is None else scope, USER, kind, name,
+                           record["harness"])
 
 
 def _in_use(records: list) -> list:

@@ -14,6 +14,13 @@
   reason: a hook for OpenCode, and a hook or permission rule for Pi. Before, only a note at
   the end said so. The page shows the reason too, and no longer says you switched off an item
   that the harness doesn't take, nor offers to turn it on.
+- On a machine without Pi, loadout no longer makes `~/.pi/agent`, and Pi has no rows in
+  `status` or on the page. Pi counts as there once its folder holds something loadout didn't
+  put in it; an item whose `harnesses` list names Pi goes there either way. If an earlier
+  install made the folder for you, what it put there stays and is no longer kept up to
+  date: `moxi loadout remove` for an item takes it out, or delete the folder. If Pi's
+  folder is gone for a while, nothing of loadout's is forgotten: once it is back, the next
+  install goes on where it was.
 - Which harnesses loadout writes for, and what each one takes, is now one table in its code,
   and the folders come from the core's harness table. Every file, state and note stays as it
   was.

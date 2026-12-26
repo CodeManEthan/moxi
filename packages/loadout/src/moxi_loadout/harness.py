@@ -122,17 +122,23 @@ def place_dir(harness: str, kind: str) -> Path | None:
 def present(names: Iterable[str], env: Mapping[str, str] | None = None) -> list[str]:
     """Which of `names` (the core harness table's) are on this machine, in their order.
 
-    A harness loadout knows is on it when its home above is a folder, as the sessions
-    catalog skips a harness whose home is absent. A row loadout knows no home for is
-    counted as present, since nothing here can tell. `harness_row.present` is another
-    fact: whether the table has an opencode row at all."""
+    A harness whose row in loadout's table names `presence_dirs` is on it while one of
+    them holds something loadout didn't put there (`moxi_loadout.presence`), which also
+    decides whether it gets the items that don't name it. Any other that loadout knows is
+    on it when its home above is a folder, as the sessions catalog skips a harness whose
+    home is absent. A row loadout knows no home for is counted as present, since nothing
+    here can tell. `harness_row.present` is another fact: whether the table has an
+    opencode row at all."""
+    from moxi_loadout import presence
+
     out = []
     for name in names:
         if name not in HARNESSES:
             out.append(name)
             continue
         try:
-            if home(name, env).is_dir():
+            if presence.is_present(name, env=env) if takes.ROWS[name].presence_dirs \
+                    else home(name, env).is_dir():
                 out.append(name)
         except (OSError, ValueError, LookupError):
             continue
@@ -148,7 +154,7 @@ def shown(names: Iterable[str], rows: Iterable[tuple[str | None, str, str | None
           env: Mapping[str, str] | None = None) -> list[str]:
     """Which of `names` the page draws, in their order: each `present` one, and one that
     isn't present while one of its `rows` (`(harness, state, target)`) is `STANDING` at a
-    target, so nothing on disk is hidden. A harness not present with only `missing` or
+    target, so an item that names a harness that isn't there is drawn once it is placed. A harness not present with only `missing` or
     `off` rows, or rows that place nowhere (a section that can't be placed), isn't drawn,
     and its rows aren't counted."""
     names = list(names)

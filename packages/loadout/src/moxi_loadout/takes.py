@@ -57,7 +57,11 @@ class Takes:
     itself, for a harness the core's table gives no folder; such a harness is one of
     loadout's whether or not the core's table has a row for it. `source_suffixes` gives,
     by kind, how a project's own item ends when it stands in this harness's project
-    folder and loadout reads it there as a source."""
+    folder and loadout reads it there as a source.
+
+    `presence_dirs` names the folders, from its home, that show whether the harness is
+    here (`moxi_loadout.presence`): while none holds anything but loadout's own things, it
+    gets only the items that name it. None named: it gets every item with no list."""
 
     name: str
     settings_name: str
@@ -71,6 +75,7 @@ class Takes:
     unconfirmed: str = ""
     place_dirs: Mapping[str, str] = field(default_factory=dict)
     source_suffixes: Mapping[str, str] = field(default_factory=dict)
+    presence_dirs: tuple[str, ...] = ()
 
     def kind(self, kind: str) -> Kind:
         """How it takes `kind`: `agent`, `hook`, `permissions` or `mcp`."""
@@ -112,7 +117,8 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
           hook=Kind(None, "loadout writes no hooks for Pi"),
           permissions=Kind(None, "loadout writes no permission rules for Pi"),
           mcp=Kind("pi-servers"),
-          place_dirs={"skill": "skills"}),
+          place_dirs={"skill": "skills"},
+          presence_dirs=(".",)),
 )}
 
 #: The harness a `.toml` agent source is placed for, the only one that reads one.

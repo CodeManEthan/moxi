@@ -33,6 +33,7 @@ def test_pi_takes_the_global_file_and_user_and_project_skills(
     project = tmp_path / "app"
     project.mkdir()
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent_dir))
+    kit.use_pi()
     (loadout_dir / "global.md").write_text("Keep it short.\n", encoding="utf-8")
     kit.manifest(
         loadout_dir,
@@ -186,6 +187,7 @@ def test_pi_agent_dir_uses_the_cores_file_url_reader(
     loadout_dir = _configure(loadout_dir)
     agent_dir = tmp_path / "pi agent"
     monkeypatch.setenv("PI_CODING_AGENT_DIR", agent_dir.as_uri())
+    kit.use_pi()
     kit.manifest(loadout_dir, '[user]\nskills = ["review"]\n')
 
     outcome = install.install()
