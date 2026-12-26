@@ -219,12 +219,25 @@ DEMO_ENTRIES = {
 }
 
 
+DEMO_CLOCK = """import os
+import time
+
+if "DEMO_NOW" in os.environ:
+    now = float(os.environ["DEMO_NOW"])
+    gmtime = time.gmtime
+    time.time = lambda: now
+    time.gmtime = lambda at=None: gmtime(now if at is None else at)
+"""
+
+
 def _write_demo(site: Path) -> None:
     package = site / "demo_pieces"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text(DEMO_INIT, encoding="utf-8")
     (package / "hooks.py").write_text(DEMO_HOOKS, encoding="utf-8")
     (package / "committing.py").write_text(DEMO_COMMITTING, encoding="utf-8")
+    # Both the page shell and the isolated hook Python load this site at startup.
+    (site / "sitecustomize.py").write_text(DEMO_CLOCK, encoding="utf-8")
     info = site / "moxi_demo-0.1.0.dist-info"
     info.mkdir()
     (info / "METADATA").write_text("Metadata-Version: 2.1\nName: moxi-demo\nVersion: 0.1.0\n",
