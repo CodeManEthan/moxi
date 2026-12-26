@@ -534,6 +534,14 @@ def _sweep(repo: Repo) -> None:
     _records.sweep(repo.common_dir)
 
 
+def _trim(repo: Repo) -> None:
+    """Delete the git hooks' history files of days past keeping; one that can't be
+    deleted is left for the next time."""
+    from moxi_repo import _history
+
+    _history.trim(repo.common_dir)
+
+
 # -- verbs --------------------------------------------------------------------------------
 
 def available() -> dict:
@@ -595,6 +603,7 @@ def add(path: str | os.PathLike, *piece_ids: str | list[str] | tuple[str, ...],
         # A plan that writes nothing in the repo takes no lock there.
         report = _write(plan, expect)
     _sweep(repo)
+    _trim(repo)
     return report
 
 
@@ -1040,6 +1049,7 @@ def disable(path: str | os.PathLike, piece_id: str) -> Report:
             raise Failure(str(exc)) from None
     report.lines.append(f"disabled {piece_id} in {repo.root}")
     _sweep(repo)
+    _trim(repo)
     return report
 
 
@@ -1082,6 +1092,7 @@ def refresh(path: str | os.PathLike | None = None, *, expect: str | None = None,
         if not done:
             continue
         _sweep(repo)
+        _trim(repo)
         if not report.already:
             report.lines.append(f"refreshed {repo.root}")
     if path is None:

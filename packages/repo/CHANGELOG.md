@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A git hook piece that refuses or breaks leaves one record in the repo's git folder,
+  `moxi-repo/hook-history/`, one file per UTC day, kept 30 days: its id, the event, the
+  time, and only what it handed over. A declaration may name `reasons`, and
+  `Outcome.refuse` takes `reason`, `file` and `history_line`; repo's interface is 5.
+  commit-rules and commit-proof name their reasons, and commit-rules hands over its first
+  problem's line. The git hook's answer is the same when a record can't be kept.
 ## 0.1.4 (2026-12-24)
 
 - On Windows, a program named without a folder is looked up on `PATH` by the git hook
