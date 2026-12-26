@@ -46,6 +46,7 @@
 // on the left strip for `Pinned` and for each pin. With no kind, nothing of it is drawn
 // and nothing is asked for.
 
+import { arrangeChildren } from "./child-order.ts";
 import type { ComponentInfo } from "./client.ts";
 import { FeedView, diamond } from "./feed.ts";
 import { mergeFeed, readFeed } from "./feed-model.ts";
@@ -54,7 +55,6 @@ import { NeedsList, readHanded, SENDERS_EVENT } from "./home-count-model.ts";
 import { PinnedView } from "./pinned.ts";
 import type { Clock, PinsValue } from "./pinned.ts";
 import type { PinAnswer } from "./pin.ts";
-import { isPopoverOpen } from "./popover.ts";
 import type { Count } from "./home-count-model.ts";
 import { CLEAR_PX, columnMoves, optionsReserve, readSide } from "./home-model.ts";
 import {
@@ -644,16 +644,25 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
     if (inPage && held instanceof HTMLElement && held.isConnected) held.focus({ preventScroll: true });
   }
 
+  let labelButton: HTMLElement | null = null;
   /** Shows a strip item's words beside the strip, or hides them with null. */
   function showLabel(side: Side, button: HTMLElement | null): void {
     if (label === null || body === null) return;
+    labelButton = button;
     label.hidden = button === null;
     if (button === null) return;
     const box = button.getBoundingClientRect();
+    const frameTop = body.getBoundingClientRect().top;
+    let centre = box.top + box.height / 2;
     label.textContent = button.getAttribute("aria-label");
-    label.toggleAttribute("data-pin", button.hasAttribute("data-pin"));
+    const pin = button.hasAttribute("data-pin");
+    label.toggleAttribute("data-pin", pin);
     label.dataset.side = side;
-    label.style.top = `${box.top + box.height / 2 - body.getBoundingClientRect().top}px`;
+    if (pin) {
+      const half = label.getBoundingClientRect().height / 2;
+      centre = Math.max(Math.max(0, frameTop) + half, Math.min(centre, window.innerHeight - half));
+    }
+    label.style.top = `${centre - frameTop}px`;
   }
 
   /** A side that lies over the page starts where the frame does. The frame gives way to a
@@ -712,6 +721,7 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
     rightAside = null;
     backdrop = null;
     label = null;
+    labelButton = null;
     panel.style.paddingRight = "";
   }
 
@@ -733,16 +743,30 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
     const key = JSON.stringify(items);
     if (aside.dataset.strip !== key) {
       aside.dataset.strip = key;
-      showLabel(side, null);
-      const at = Math.max(0, [...strip.querySelectorAll("button")].findIndex((button) => button.tabIndex === 0));
-      strip.replaceChildren(...items.map((entry, index) => {
-        const button = el("button");
-        button.type = "button";
-        button.className = "moxi-strip-item";
-        button.dataset.item = entry.id;
-        button.tabIndex = index === Math.min(at, items.length - 1) ? 0 : -1;
+      const previous = [...strip.querySelectorAll("button")];
+      const keep = side === "left" && (hasKinds() || previous.some((button) => button.dataset.item === "ui:pinned"));
+      if (!keep) showLabel(side, null);
+      const focused = keep ? previous.find((button) => button === document.activeElement) : undefined;
+      const tab = focused ?? previous.find((button) => button.tabIndex === 0);
+      const at = tab === undefined ? 0 : previous.indexOf(tab);
+      const keptAt = keep ? items.findIndex((entry) => entry.id === tab?.dataset.item) : -1;
+      const nextAt = keptAt >= 0 ? keptAt : Math.min(at, items.length - 1);
+      const buttons = items.map((entry, index) => {
+        let button = keep ? previous.find((item) => item.dataset.item === entry.id) : undefined;
+        if (button === undefined) {
+          const made = el("button");
+          made.type = "button";
+          made.className = "moxi-strip-item";
+          made.dataset.item = entry.id;
+          for (const name of ["pointerenter", "focus"]) made.addEventListener(name, () => showLabel(side, made));
+          for (const name of ["pointerleave", "blur"]) made.addEventListener(name, () => showLabel(side, null));
+          button = made;
+        }
+        button.tabIndex = index === nextAt ? 0 : -1;
         button.setAttribute("aria-label", entry.name ?? (entry.count > 0 ? `${entry.label}, ${entry.count}` : entry.label));
-        if (entry.pin === true) button.dataset.pin = "";
+        button.toggleAttribute("data-pin", entry.pin === true);
+        button.toggleAttribute("data-counted", entry.count > 0);
+        button.replaceChildren();
         if (entry.icon === "diamond") button.append(diamond());
         else if (entry.icon !== "") button.append(glyph(entry.icon));
         if (entry.text !== undefined) button.append(el("span", entry.text));
@@ -756,22 +780,24 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
         if (entry.count > 0) {
           const badge = el("span", stripCount(entry.count));
           badge.className = "moxi-strip-count";
-          button.dataset.counted = "";
           if (entry.waits) badge.dataset.waits = "";
           button.append(badge);
         }
-        button.addEventListener("click", () => {
+        button.onclick = () => {
           if (entry.filter !== null) {
             filter = entry.filter;
             feed.setFilter(entry.filter);
           }
           onToggle(side, true);
           entry.opens?.();
-        });
-        for (const name of ["pointerenter", "focus"]) button.addEventListener(name, () => showLabel(side, button));
-        for (const name of ["pointerleave", "blur"]) button.addEventListener(name, () => showLabel(side, null));
+        };
         return button;
-      }));
+      });
+      if (keep) {
+        arrangeChildren(strip, buttons);
+        if (focused !== undefined && !strip.contains(focused)) buttons[nextAt]?.focus();
+        if (label?.dataset.side === side && !strip.contains(labelButton)) showLabel(side, null);
+      } else strip.replaceChildren(...buttons);
     }
     const mine = sections.filter((item) => item.side === side);
     const blocks = JSON.stringify(mine.map((item) => [item.id, item.title, item.icon]));
@@ -787,6 +813,9 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
     aside.style.width = pose === "none" ? "" : `${width}px`;
     if (pose !== "strip" && label?.dataset.side === side) showLabel(side, null);
     strip.hidden = pose !== "strip";
+    if (pose === "strip" && labelButton?.hasAttribute("data-pin") && strip.contains(labelButton)) {
+      showLabel(side, labelButton);
+    }
     open.hidden = pose === "strip" || pose === "none";
     sep.hidden = pose === "strip" || pose === "none";
     sep.setAttribute("aria-valuenow", String(kept[side].width));
@@ -936,8 +965,8 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
     });
   });
   document.addEventListener("keydown", (event) => {
-    // A popover, such as the Pinned finder, takes its Escape alone; this one runs first.
-    if (event.key !== "Escape" || event.defaultPrevented || optionsWidth > 0 || isPopoverOpen()) return;
+    // The Pinned finder takes Escape in its window handler.
+    if (event.key !== "Escape" || event.defaultPrevented || optionsWidth > 0 || pinned.finderOpen) return;
     if (!closeOver()) return;
     event.preventDefault();
   });

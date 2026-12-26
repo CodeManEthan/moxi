@@ -112,8 +112,9 @@ test("a wrong report reads as none, field by field", () => {
   assert.deepEqual(readReport("gone"), NO_REPORT);
   assert.deepEqual(readReport({ label: 3, mark: "purple", count: "2", waits: "yes", words: ["a"], gone: 1 }), NO_REPORT);
   assert.deepEqual(readReport({ label: "two\nlines", count: -1 }), NO_REPORT);
+  assert.equal(readReport({ count: 2 }).count, 2);
   assert.deepEqual(readReport({ label: " Round 1 ", mark: "yours", count: 2.7, waits: true, words: "2 waiting", gone: false }),
-                   { label: "Round 1", mark: "yours", count: 2, waits: true, words: "2 waiting", gone: false });
+                   { label: "Round 1", mark: "yours", count: 0, waits: true, words: "2 waiting", gone: false });
   assert.deepEqual(readReport({ gone: true }), { ...NO_REPORT, gone: true });
   assert.equal(readReport({ count: Number.POSITIVE_INFINITY }).count, 0);
 });
@@ -136,12 +137,12 @@ test("the finder's options leave out a bad item and a key too long to pin", () =
 });
 
 test("the filter takes every word typed from the label, the words or the key, whatever the case", () => {
-  const item = { key: "moxi/acp", label: "Round ACP", words: "2 questions", mark: "", harness: "" };
+  const item = { key: "orchard-demo/login-rework", label: "Round Login rework", words: "2 questions", mark: "", harness: "" };
   assert.equal(matches(item, []), true);
-  assert.equal(matches(item, ["acp", "round"]), true);
-  assert.equal(matches(item, ["moxi/"]), true);
+  assert.equal(matches(item, ["login", "round"]), true);
+  assert.equal(matches(item, ["orchard-demo/"]), true);
   assert.equal(matches(item, ["questions", "2"]), true);
-  assert.equal(matches(item, ["acp", "landed"]), false);
+  assert.equal(matches(item, ["login", "landed"]), false);
   const items = Array.from({ length: 80 }, (_, n) => ({ key: `r${n}`, label: `Round ${n}`, words: n % 2 ? "odd" : "even",
                                                       mark: "", harness: "" }));
   assert.equal(findLines(items, "").shown.length, FIND_MAX);

@@ -98,8 +98,8 @@ function markOf(value: unknown): MarkState | "" {
 export function readReport(detail: unknown): PinReport {
   if (typeof detail !== "object" || detail === null) return { ...NO_REPORT };
   const record = detail as Record<string, unknown>;
-  const count = typeof record.count === "number" && Number.isFinite(record.count) && record.count > 0
-    ? Math.floor(record.count) : 0;
+  const count = typeof record.count === "number" && Number.isInteger(record.count) && record.count > 0
+    ? record.count : 0;
   return {
     label: text(record.label),
     mark: markOf(record.mark),

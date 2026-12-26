@@ -241,7 +241,7 @@ change:
 
 ```js
 this.dispatchEvent(new CustomEvent("moxi-pin-state", { bubbles: true, composed: true, detail: {
-  label: "moxi/acp",                       // the thing's name now
+  label: "Login rework",                   // the thing's name now
   mark: "yours",                           // one of <moxi-ui-mark>'s states, or ""
   count: 2, waits: true,                   // a whole number, and whether it waits on the person
   words: "2 questions waiting on you",     // what the strip's label adds
@@ -256,7 +256,7 @@ of the items:
 
 ```js
 this.dispatchEvent(new CustomEvent("moxi-pin-options", { bubbles: true, composed: true, detail: {
-  items: [{ key: "acp", label: "moxi/acp", words: "2 questions waiting", mark: "yours", harness: "claude" }],
+  items: [{ key: "orchard-demo/login-rework", label: "Login rework", words: "2 questions waiting", mark: "yours", harness: "claude" }],
   error: "",
 } }));
 ```
@@ -312,7 +312,8 @@ on it does nothing. Escape closes the finder alone, and the focus goes back to `
 ### The order
 
 With the focus anywhere in a row, Alt+Up and Alt+Down move it by one place among the rows
-drawn; at either end nothing happens. The focus stays on what held it, and the page says
+drawn; at either end nothing happens. A move past the first 12 opens the full list.
+The focus stays on what held it, and the page says
 `<name>, 2 of 6` to a screen reader. With a mouse or a pen a row can be dragged once it has
 moved 6 px: a line shows where it lands, Escape cancels the drag and nothing else, and the
 click that ends a drag does nothing. Touch scrolls and doesn't drag. Each move is the act's

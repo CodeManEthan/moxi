@@ -121,6 +121,7 @@ function define(tag, kind) {
       const key = this.getAttribute("key");
       if (key === null) {
         if (this.getAttribute("find") === null) return;
+        if (kind === "note" && window.moxiFixtureFindGate) await window.moxiFixtureFindGate;
         window.moxiFixtureFinds += 1;
         const error = (window.moxiFixtureErrors ?? {})[kind];
         if (error) this.send("moxi-pin-options", {items: [], error});
@@ -847,6 +848,30 @@ def test_with_no_kind_the_left_side_is_as_before_and_asks_for_no_pins(left_shell
     expect(_button(page, "Pin Round 1")).to_be_attached()
 
 
+def test_without_a_pin_kind_escape_closes_the_overlay_before_an_ordinary_popover(left_shell, ui_contexts):
+    page = ui_contexts(left_shell).pages[0]
+    _home(page, width=900)
+    toggle = page.locator('.moxi-panel-toggle[data-side="left"]')
+    press(toggle)
+    side = page.locator("#moxi-side-left")
+    expect(side).to_have_attribute("data-pose", "over")
+    toggle.evaluate("""(anchor) => {
+        const popover = document.createElement('moxi-ui-popover');
+        popover.setAttribute('label', 'Fixture popover');
+        popover.textContent = 'Fixture details';
+        popover.anchor = anchor;
+        popover.addEventListener('moxi-popover-close', () => popover.remove());
+        anchor.after(popover);
+    }""")
+    popover = page.get_by_role("dialog", name="Fixture popover")
+    expect(popover).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(side).to_have_attribute("data-pose", "strip")
+    expect(popover).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(popover).to_have_count(0)
+
+
 def test_with_no_pin_the_section_says_so_and_offers_pin(shell, desk):
     _home(desk)
     section = _section(desk)
@@ -910,18 +935,23 @@ def test_pin_from_the_finder_with_the_keyboard_alone(shell, desk):
 
 
 def test_the_finder_reads_only_when_opened_says_reading_and_shows_an_error(shell, desk):
-    desk.add_init_script("window.moxiFixtureErrors = {note: 'The notes are not there.'}")
+    desk.add_init_script("""window.moxiFixtureErrors = {note: 'The notes are not there.'};
+      window.moxiFixtureFindGate = new Promise((resolve) => { window.moxiFixtureAnswerFind = resolve; });""")
     _home(desk)
     assert desk.evaluate("window.moxiFixtureFinds ?? 0") == 0
     press(_pin_button(desk))
-    expect(_finder(desk).get_by_text("The notes are not there.", exact=True)).to_be_visible()
+    reading = _finder(desk).get_by_text("Reading…", exact=True)
+    expect(reading).to_be_visible()
     expect(desk.get_by_role("option").first).to_be_visible()
+    assert desk.evaluate("window.moxiFixtureFinds") == 1
+    desk.evaluate("window.moxiFixtureAnswerFind()")
+    expect(_finder(desk).get_by_text("The notes are not there.", exact=True)).to_be_visible()
+    expect(reading).to_have_count(0)
     assert desk.evaluate("window.moxiFixtureFinds") == 2
     desk.keyboard.type("round 60")
     expect(desk.get_by_role("option")).to_have_count(1)
-    desk.wait_for_timeout(500)
-    assert desk.evaluate("window.moxiFixtureFinds") == 4, "find is set again once typing stops"
-    assert desk.locator("moxi-fixture-rounds[find]").get_attribute("find") == "round 60"
+    expect(desk.locator("moxi-fixture-rounds[find]")).to_have_attribute("find", "round 60")
+    desk.wait_for_function("window.moxiFixtureFinds === 4")
     press(desk.get_by_role("option", name=re.compile("^Round 60 ")))
     expect(_finder(desk)).to_have_count(0)
     expect(desk.locator("moxi-fixture-rounds[find]")).to_have_count(0)
@@ -1003,6 +1033,57 @@ def test_order_by_keys_and_by_dragging_unpin_and_the_order_after_a_reload(shell,
     press(_row(desk, "r2").get_by_role("button", name="Unpin Round 2"))
     expect(_pin_button(desk)).to_be_focused()
     expect(_section(desk).get_by_text(_NOTHING, exact=True)).to_be_visible()
+
+
+def test_key_move_past_the_first_twelve_keeps_the_same_control_focused(shell, desk):
+    _add(shell, *_rounds(*range(1, 14)))
+    _home(desk)
+    expect(_section(desk).get_by_role("button", name="Show all 13")).to_be_visible()
+    remove = _row(desk, "r12").get_by_role("button", name="Unpin Round 12")
+    remove.focus()
+    desk.keyboard.press("Alt+ArrowDown")
+    expect(_section(desk).get_by_role("status")).to_have_text("Round 12, 13 of 13")
+    assert _order(desk)[-2:] == ["r13", "r12"]
+    expect(remove).to_be_focused()
+    expect(_section(desk).get_by_role("button", name="Show 12")).to_be_visible()
+
+
+def test_a_pins_update_in_the_same_order_leaves_row_blocks_connected(shell, desk):
+    _add(shell, *_rounds(1, 2), ("round", "gone", "Former name"))
+    _home(desk)
+    gone = _row(desk, "gone").get_by_text("Former name", exact=True)
+    expect(gone).to_be_visible()
+    expect(_row(desk, "r2").locator("moxi-fixture-rounds")).to_be_visible()
+    observer = desk.locator(".moxi-pinned-list").evaluate_handle("""(list) => {
+        const removed = [];
+        const observer = new MutationObserver((records) => {
+            for (const record of records) removed.push(...record.removedNodes);
+        });
+        observer.observe(list, {childList: true});
+        return {observer, removed};
+    }""")
+    _add(shell, ("round", "gone", "Updated name"))
+    expect(_row(desk, "gone").get_by_text("Updated name", exact=True)).to_be_visible()
+    assert _order(desk) == ["r1", "r2", "gone"]
+    assert observer.evaluate("({observer, removed}) => { observer.disconnect(); return removed.length; }") == 0
+
+
+def test_canceling_a_drag_outside_the_list_leaves_the_next_remove_click_alone(shell, desk):
+    _add(shell, *_rounds(1, 2))
+    _home(desk)
+    first = _row(desk, "r1")
+    first.hover()
+    desk.mouse.down()
+    desk.mouse.move(400, 400)
+    line = desk.locator(".moxi-pinned-line")
+    expect(line).to_be_visible()
+    desk.keyboard.press("Escape")
+    expect(line).to_be_hidden()
+    desk.mouse.up()
+    assert _order(desk) == ["r1", "r2"]
+    press(first.get_by_role("button", name="Unpin Round 1"))
+    expect(first).to_have_count(0)
+    expect(_row(desk, "r2").get_by_role("button", name="Unpin Round 2")).to_be_focused()
 
 
 def test_a_fold_is_kept_in_this_browser(shell, desk):
@@ -1089,6 +1170,31 @@ def test_the_strip_shows_each_pins_mark_count_and_name_and_a_press_lands_on_it(s
     press(head)
     expect(desk.locator("#moxi-side-left")).to_have_attribute("data-pose", "docked")
     expect(_section(desk).get_by_role("heading", name=re.compile("^Pinned"))).to_be_focused()
+
+
+@pytest.mark.parametrize("updated", ["r1", "r2"])
+def test_a_pin_report_keeps_strip_focus_and_a_removed_pin_hands_it_to_its_neighbour(shell, desk, updated):
+    _add(shell, *_rounds(1, 2, 3))
+    _home(desk)
+    _close_left(desk)
+    strip = _strip(desk)
+    strip.get_by_role("button", name="Pinned", exact=True).press("ArrowDown")
+    first = strip.get_by_role("button", name=re.compile("^Pinned round Round 1"))
+    expect(first).to_be_focused()
+    held = first.element_handle()
+    desk.locator(f'moxi-fixture-rounds[key="{updated}"]').evaluate("""(row) => {
+        row.dispatchEvent(new CustomEvent('moxi-pin-state', {bubbles: true, composed: true,
+            detail: {label: `Round ${row.getAttribute('key').slice(1)} updated`, count: 3, waits: true}}));
+    }""")
+    changed = strip.get_by_role("button", name=f"Pinned round Round {updated[1:]} updated")
+    expect(changed.locator(".moxi-strip-count")).to_have_text("3")
+    expect(first).to_be_focused()
+    assert held.evaluate("(button) => document.activeElement === button")
+    expect(first).to_have_attribute("tabindex", "0")
+    status, _ = shell.session().post("/m/ui/api/pin", {"act": "remove", "kind": "round", "key": "r1"})
+    assert status == 200
+    expect(first).to_have_count(0)
+    expect(strip.get_by_role("button", name=re.compile("^Pinned round Round 2"))).to_be_focused()
 
 
 def test_pins_that_do_not_fit_the_strip_end_in_one_item_and_a_waiting_pin_past_12_counts(shell, desk):
@@ -1320,3 +1426,19 @@ def test_long_names_on_the_left_side_are_never_cut_open_or_as_a_strip(shell, des
     desk.set_viewport_size({"width": 1280, "height": 900})
     _close_left(desk)
     ui_clip_check(desk)
+
+
+def test_a_long_pin_label_stays_in_view_at_the_bottom_of_the_strip(shell, desk):
+    desk.add_init_script("""window.moxiFixtureThings = {round: [
+      {key: 'long', label: 'Round long ' + 'a-name-'.repeat(24),
+       words: 'A long description of the round. '.repeat(20).trim()}
+    ]}""")
+    _add(shell, *_rounds(*range(1, 11)), ("round", "long", "Round long"))
+    _home(desk, height=630)
+    expect(_row(desk, "long").get_by_text(re.compile("^Round long a-name"))).to_be_visible()
+    _close_left(desk)
+    pin = _strip(desk).get_by_role("button", name=re.compile("^Pinned round Round long a-name"))
+    pin.focus()
+    label = desk.locator(".moxi-strip-label")
+    expect(label).to_have_text(pin.get_attribute("aria-label"))
+    expect(label).to_be_in_viewport(ratio=1)

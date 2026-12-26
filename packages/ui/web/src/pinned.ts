@@ -16,6 +16,7 @@
 // `strip` gives the left strip's items for the pins: `Pinned`, one per pin that fits the
 // strip's height, and `+N` for the rest.
 
+import { arrangeChildren } from "./child-order.ts";
 import { pinLabel } from "./pin.ts";
 import type { Pin, PinAnswer } from "./pin.ts";
 import {
@@ -145,7 +146,7 @@ export class PinnedView {
   #isOpen = false;
   #moving = false;
   #removing = false;
-  #drag: { row: Row; x: number; y: number; dragging: boolean; gap: number } | null = null;
+  #drag: { row: Row; x: number; y: number; dragging: boolean; cancelled: boolean; gap: number } | null = null;
   #swallowClick = false;
   #finder: Finder | null = null;
 
@@ -186,11 +187,12 @@ export class PinnedView {
     this.#body.append(this.#file, this.#reading, this.#empty, this.#list, this.#line, this.#more);
     this.element.append(this.#head, this.#body, this.#live);
     this.#list.addEventListener("click", (event) => {
-      if (!this.#swallowClick) return;
+      if (!this.#swallowClick || event.detail === 0) return;
       this.#swallowClick = false;
       event.preventDefault();
       event.stopPropagation();
     }, { capture: true });
+    this.#list.addEventListener("pointerdown", () => { this.#swallowClick = false; }, { capture: true });
     this.#list.addEventListener("dragstart", (event) => event.preventDefault(), { capture: true });
     this.#draw();
   }
@@ -198,6 +200,11 @@ export class PinnedView {
   /** Whether it has started listening. */
   get started(): boolean {
     return this.#stop !== null;
+  }
+
+  /** Whether the Pinned finder is open. */
+  get finderOpen(): boolean {
+    return this.#finder !== null;
   }
 
   /** Starts listening and placing rows; once is enough. */
@@ -299,6 +306,9 @@ export class PinnedView {
     const first = this.#value === null;
     this.#value = value;
     this.#all = value.pins;
+    const active = document.activeElement;
+    const position = this.#order.findIndex((row) => row.item.contains(active));
+    const focused = this.#order[position];
     const kinds = new Map(this.#deps.kinds().map((kind) => [kind.kind, kind]));
     const drawn = drawnPins(value.pins, [...kinds.keys()]);
     const next: Row[] = [];
@@ -317,7 +327,9 @@ export class PinnedView {
         this.#rows.set(id, row);
         if (!first) joined.push(row);
       }
+      const renamed = row.pin.label !== pin.label;
       row.pin = pin;
+      if (renamed) this.#drawRow(row);
       next.push(row);
     }
     const kept = new Set(next);
@@ -327,23 +339,23 @@ export class PinnedView {
       this.#rows.delete(id);
     }
     this.#order = next;
-    this.#arrange();
+    const nextPosition = next.indexOf(focused);
+    if (nextPosition >= shownCount(next.length, this.#showAll)) this.#showAll = true;
+    arrangeChildren(this.#list, next.map((row) => row.item));
     for (const row of joined) this.#mark(row);
     this.#draw();
+    if (focused !== undefined && nextPosition < 0 && document.activeElement === document.body) {
+      this.#focusNeighbour(position, active === focused.remove);
+    }
     this.#finder?.draw();
     this.#deps.onStrip();
   }
 
-  /** Puts the rows' items in their order, moving no item that holds the focus. */
-  #arrange(): void {
-    const focused = this.#order.find((row) => row.item.contains(document.activeElement)) ?? null;
-    const at = focused === null ? -1 : this.#order.indexOf(focused);
-    if (focused !== null && focused.item.parentNode !== this.#list) this.#list.append(focused.item);
-    this.#order.forEach((row, index) => {
-      if (row === focused) return;
-      if (focused !== null && index < at) this.#list.insertBefore(row.item, focused.item);
-      else this.#list.append(row.item);
-    });
+  #focusNeighbour(position: number, remove: boolean): void {
+    const shown = shownCount(this.#order.length, this.#showAll);
+    const row = this.#order[Math.min(position, shown - 1)];
+    const target = row === undefined ? this.#add ?? this.#title : (remove ? row.remove : null) ?? row.item;
+    target.focus();
   }
 
   /** A row that joined after the first value: `New` for a while, in view if the side is
@@ -449,7 +461,6 @@ export class PinnedView {
   async #unpin(row: Row): Promise<void> {
     if (this.#removing) return;
     const at = this.#order.indexOf(row);
-    const next = this.#order[at + 1] ?? this.#order[at - 1] ?? null;
     this.#removing = true;
     let answer: PinAnswer;
     try {
@@ -461,8 +472,7 @@ export class PinnedView {
       this.#deps.toast(answer.text);
       return;
     }
-    const target = next !== null && next.remove !== null && next.item.isConnected ? next.remove : this.#add;
-    target?.focus();
+    if (document.activeElement === document.body) this.#focusNeighbour(at, true);
   }
 
   async #send(row: Row, move: Move): Promise<boolean> {
@@ -495,14 +505,14 @@ export class PinnedView {
       if (!moved) return;
       const at = this.#order.indexOf(row);
       if (at >= 0) this.#live.textContent = placeWords(this.#name(row), at, this.#order.length);
+      if (row.item.contains(document.activeElement)) row.item.scrollIntoView({ block: "nearest" });
     });
   }
 
   #onPress(row: Row, event: PointerEvent): void {
     if (event.button !== 0 || (event.pointerType !== "mouse" && event.pointerType !== "pen")) return;
     if (row.remove !== null && event.composedPath().includes(row.remove)) return;
-    this.#swallowClick = false;
-    this.#drag = { row, x: event.clientX, y: event.clientY, dragging: false, gap: -1 };
+    this.#drag = { row, x: event.clientX, y: event.clientY, dragging: false, cancelled: false, gap: -1 };
     addEventListener("pointermove", this.#onMove, true);
     addEventListener("pointerup", this.#onUp, true);
     addEventListener("pointercancel", this.#onCancel, true);
@@ -511,7 +521,7 @@ export class PinnedView {
 
   #onMove = (event: PointerEvent): void => {
     const drag = this.#drag;
-    if (drag === null) return;
+    if (drag === null || drag.cancelled) return;
     if (!drag.dragging) {
       if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < DRAG_PX) return;
       drag.dragging = true;
@@ -529,12 +539,15 @@ export class PinnedView {
     this.#line.style.setProperty("top", `${edge - this.#body.getBoundingClientRect().top - 1}px`);
   };
 
-  #onUp = (): void => {
+  #onUp = (event: PointerEvent): void => {
     const drag = this.#drag;
     this.#endDrag();
     if (drag === null || !drag.dragging) return;
-    this.#swallowClick = true;
-    setTimeout(() => { this.#swallowClick = false; }, 0);
+    if (event.composedPath().includes(this.#list)) {
+      this.#swallowClick = true;
+      setTimeout(() => { this.#swallowClick = false; }, 0);
+    }
+    if (drag.cancelled) return;
     const ids = this.#order.map((row) => row.id);
     const move = dropMove(ids, ids.indexOf(drag.row.id), drag.gap);
     if (move !== null) void this.#send(drag.row, move);
@@ -543,21 +556,28 @@ export class PinnedView {
   #onCancel = (): void => this.#endDrag();
 
   #onDragKey = (event: KeyboardEvent): void => {
-    if (event.key !== "Escape" || this.#drag === null) return;
-    const dragging = this.#drag.dragging;
-    this.#endDrag();
-    if (!dragging) return;
+    const drag = this.#drag;
+    if (event.key !== "Escape" || drag === null || drag.cancelled) return;
+    if (!drag.dragging) {
+      this.#endDrag();
+      return;
+    }
     // The drag is the top-most thing: its Escape cancels it and closes nothing under it.
     event.preventDefault();
     event.stopImmediatePropagation();
-    this.#swallowClick = true;
+    drag.cancelled = true;
+    this.#clearDragLine();
   };
 
-  #endDrag(): void {
+  #clearDragLine(): void {
     if (this.#drag !== null) delete this.#drag.row.item.dataset.dragged;
-    this.#drag = null;
     delete this.element.dataset.dragging;
     this.#line.hidden = true;
+  }
+
+  #endDrag(): void {
+    this.#clearDragLine();
+    this.#drag = null;
     removeEventListener("pointermove", this.#onMove, true);
     removeEventListener("pointerup", this.#onUp, true);
     removeEventListener("pointercancel", this.#onCancel, true);

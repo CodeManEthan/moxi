@@ -1029,14 +1029,14 @@ COMPONENTS["pins"] = {"script": "pins.js", "title": "Fixture rounds", "doc": "A 
                       "attributes": {"key": {"type": "string", "doc": "the round's key"},
                                      "find": {"type": "string", "doc": "the text to find rounds by"}}}
 '''
-_LONG_ROUND = "moxi/" + "a-round-name-that-runs-on-without-a-break-" * 3
+_LONG_ROUND = "orchard-demo/" + "a-round-name-that-runs-on-without-a-break-" * 3
 #: Five pins: a mark of each state colour and a running one, a count waiting on you, one
 #: long name, and one the block can't find.
 _RENDER_ROUNDS = [
-    {"key": "acp", "label": "moxi/acp", "mark": "yours", "count": 2, "waits": True,
+    {"key": "orchard-demo/login-rework", "label": "Login rework", "mark": "yours", "count": 2, "waits": True,
      "words": "2 questions waiting on you"},
-    {"key": "panels", "label": "moxi/ui-panels", "mark": "running", "words": "building"},
-    {"key": "rail", "label": "moxi/rail", "mark": "done", "words": "landed"},
+    {"key": "orchard-demo/harvest-view", "label": "Harvest view", "mark": "running", "words": "building"},
+    {"key": "orchard-demo/seed-catalog", "label": "Seed catalog", "mark": "done", "words": "landed"},
     {"key": "long", "label": _LONG_ROUND, "mark": "failed", "words": "sent back"},
 ]
 _RENDER_PINS_JS = """const things = %s;
@@ -1090,7 +1090,7 @@ def render_shell(ui_shells, tmp_path_factory):
     (target / "web" / "pins.js").write_text(_RENDER_PINS_JS % json.dumps(_RENDER_ROUNDS))
     shell = ui_shells(site=[site], leave_out=_others())
     session = shell.session()
-    for thing in [*_RENDER_ROUNDS, {"key": "gone", "label": "moxi/an-old-round"}]:
+    for thing in [*_RENDER_ROUNDS, {"key": "gone", "label": "Retired garden calendar"}]:
         status, _ = session.post("/m/ui/api/pin", {"act": "add", "kind": "round", "key": thing["key"],
                                                    "label": thing["label"]})
         assert status == 200

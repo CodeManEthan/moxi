@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Keep focus while moving pins or reading new strip reports, move focus to a nearby
+  control when its pin disappears, and keep long strip labels within the window. Restore
+  the Escape order for ordinary popovers over a side. A cancelled drag leaves the next
+  click alone, and fractional pin counts are ignored.
+
 - While a module announces a kind of pin, Home's left side opens with a Pinned section at
   its top: each pin's row drawn by its kind's block (`moxi-pin-state`), `Pin` and a finder
   that asks each kind what fits the text typed (`moxi-pin-options`), `Remove`, Alt+Up and
