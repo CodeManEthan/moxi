@@ -200,3 +200,70 @@ def test_the_title_follows_the_place_the_model_and_the_clock(page, shell, work_d
     # The name is read again each minute, with no waiting.
     with page.expect_request(NAME):
         page.clock.fast_forward("01:01")
+
+
+def perm_chip(piece):
+    return piece.get_by_role("button", name=re.compile(r"^Permissions: "))
+
+
+def tools_chip(piece):
+    return piece.get_by_role("button", name=re.compile(r"^Tools: "))
+
+
+def previewed(page, piece) -> tuple[dict, dict]:
+    """The request and the answer of `Preview` in the button's menu."""
+    piece.locator(".more").click()
+    with page.expect_response(lambda answer: answer.url.endswith(PREVIEW)) as got:
+        piece.locator('[data-menu="run"] button[data-act="preview"]').click()
+    answer = got.value
+    return json.loads(answer.request.post_data), answer.json()
+
+
+def test_the_chips_say_what_the_launch_may_do_and_a_pick_reaches_the_launch(page, shell, work_dir):
+    piece = kit.open_home(page)
+    chips = piece.locator(".boxrow .left > *")
+    perm, tools = perm_chip(piece), tools_chip(piece)
+    expect(perm).to_have_accessible_name("Permissions: Asks first")
+    expect(tools).to_have_accessible_name("Tools: All tools")
+    for chip in (perm, tools):
+        expect(chip).to_have_attribute("aria-expanded", "false")
+    # Beside the model, in the row's order.
+    expect(chips).to_have_count(5)
+    expect(chips.nth(2)).to_have_attribute("data-chip", "perm")
+    expect(chips.nth(3)).to_have_attribute("data-chip", "tools")
+    # A pick in the Permissions menu is a changed row, and the preview takes it.
+    perm.click()
+    expect(perm).to_have_attribute("aria-expanded", "true")
+    menu = piece.locator('[data-menu="perm"]')
+    menu.locator('[data-list="permission_mode"] .row[data-value="acceptEdits"]').click()
+    expect(perm_chip(piece)).to_have_accessible_name("Permissions: Edits without asking")
+    expect(piece.locator(".opt")).to_have_text("Options · 1")
+    body, _ = previewed(page, piece)
+    assert body["values"]["permission_mode"] == "acceptEdits", body
+    page.keyboard.press("Escape")
+    # Doesn't ask sets nothing before Turn on, is in the warning colour once on, and is gone
+    # after the launch.
+    perm_chip(piece).click()
+    menu.locator('[data-list="permission_mode"] .row[data-value="bypassPermissions"]').click()
+    expect(menu.get_by_role("button", name="Turn on")).to_be_visible()
+    expect(perm_chip(piece)).to_have_accessible_name("Permissions: Edits without asking")
+    menu.get_by_role("button", name="Turn on").click()
+    expect(perm_chip(piece)).to_have_accessible_name("Permissions: Doesn't ask")
+    kit.assert_colour(perm_chip(piece), "danger")
+    body = launch(page, piece, "one launch that doesn't ask")
+    assert body["values"]["permission_mode"] == "bypassPermissions", body
+    expect(perm_chip(piece)).to_have_accessible_name("Permissions: Asks first")
+    # Read-only takes a set permission mode off, says so, and the preview is not refused.
+    perm_chip(piece).click()
+    menu.locator('[data-list="permission_mode"] .row[data-value="acceptEdits"]').click()
+    tools_chip(piece).click()
+    expect(piece.locator('[data-menu="tools"] [data-goes]')).to_have_text(
+        "Permission mode and Allowed tools go with it")
+    piece.locator('[data-menu="tools"] .row[data-limit="read-only"]').click()
+    expect(tools_chip(piece)).to_have_accessible_name("Tools: Read-only")
+    expect(perm_chip(piece)).to_have_count(0)
+    piece.locator("textarea").fill("read the tree and say what it holds")
+    body, answer = previewed(page, piece)
+    # The form sends every row; the mode is back at its shipped value, which a limit takes.
+    assert body["values"]["tool_limit"] == "read-only" and body["values"]["permission_mode"] == "default", body
+    assert not answer.get("refused"), answer

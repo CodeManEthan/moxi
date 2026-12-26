@@ -615,6 +615,22 @@ import {
   // keep-sorted end
 } from "./prompt-model.ts";
 import { go } from "./go.ts";
+import {
+  // keep-sorted start
+  ALL_IN_OPTIONS,
+  ALL_TOOLS,
+  A_LIST,
+  LIMIT,
+  LIMIT_LIST,
+  PERMISSIONS,
+  READ_ONLY,
+  TOOLS,
+  limitTakesPermissions,
+  permWords,
+  toolsWords,
+  // keep-sorted end
+} from "./perm-words-model.ts";
+import type { PermList, PermWords, ToolsWords } from "./perm-words-model.ts";
 import { addressOf as launchAddress } from "./launch-address.ts";
 import {
   // keep-sorted start
@@ -914,6 +930,12 @@ interface Card {
 }
 /** The least room an open menu leaves between itself and each edge of the page. */
 const MENU_EDGE_PX = 16;
+
+/** Where the box's row wraps rather than lets the Tools chip go. */
+const NARROW_QUERY = "(max-width: 720px)";
+
+/** The least room between the box's controls and its launch button. */
+const ROW_GAP_PX = 12;
 /** How often the title's name is read again while its template follows the clock. */
 const CLOCK_MS = 60_000;
 
@@ -1026,9 +1048,27 @@ const STYLES = css`
   .keys kbd { margin-right: 4px; padding: 0 4px; border: 1px solid var(--moxi-border); border-radius: 4px;
               font: 12px var(--moxi-font-mono); }
   .changed a { color: var(--moxi-text); }
-  .chip { padding: 8px 10px; border: 1px solid var(--moxi-border); border-radius: 7px; background: none;
+  .chip, .pchip, .tchip { padding: 8px 10px; border: 1px solid var(--moxi-border); border-radius: 7px; background: none;
           color: var(--moxi-text); font: 13px/1 var(--moxi-font-mono); white-space: nowrap; }
-  .chip .v { margin-left: 8px; }
+  .chip .v, .pchip .v, .tchip .v { margin-left: 8px; }
+  .pchip.dg { color: var(--moxi-danger); }
+  .open > .pchip, .open > .tchip { border-color: var(--moxi-border-strong); }
+  .anchor.gone { position: absolute; top: 0; left: 0; visibility: hidden; pointer-events: none; }
+  .menu.permm, .menu.toolsm { top: calc(100% + 6px); width: 360px; max-width: calc(100vw - 32px); padding: 6px 0 4px; }
+  .permm .hd { padding: 6px 14px 0 34px; }
+  .permm .row, .toolsm .row { grid-template-columns: 20px 1fr auto; padding: 6px 14px; }
+  .permm .row .name, .toolsm .row .name { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+  .permm .row .t { overflow-wrap: anywhere; }
+  .permm .row:disabled { color: var(--moxi-text-dim); cursor: default; }
+  .permm .row:disabled:hover { background: none; }
+  .permm .row.dg .name { color: var(--moxi-danger); }
+  .permm .ask { margin: 4px 14px 6px 34px; }
+  .permm .line, .toolsm .line { padding: 4px 14px 4px 34px; overflow-wrap: anywhere; }
+  .permm .line .t, .toolsm .line .t { color: var(--moxi-text-dim); }
+  .permm [data-list="counted"], .toolsm [data-list="narrowing"] { margin-top: 4px; padding-top: 4px;
+                                                                  border-top: 1px solid var(--moxi-border); }
+  .permm .all { margin-top: 4px; border-top: 1px solid var(--moxi-border); }
+  .toolsm .hint { padding: 6px 14px 4px 34px; overflow-wrap: anywhere; }
   .chip moxi-ui-harness, .model .row moxi-ui-harness { margin-right: 7px; }
   .model [data-list="harness"] .row { grid-template-columns: 20px auto 1fr; align-items: center; }
   .model [data-list="harness"] .row .name { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
@@ -1046,11 +1086,12 @@ const STYLES = css`
              line-height: 1.5; }
   textarea::placeholder { color: var(--moxi-text-dim); opacity: 1; }
   .boxrow { display: flex; justify-content: space-between; align-items: center; }
-  .left { display: flex; gap: 8px; align-items: center; min-width: 0; }
+  .left { position: relative; display: flex; gap: 8px; align-items: center; min-width: 0; }
   .go { padding: 9px 16px; border: 0; border-radius: 7px; background: var(--moxi-accent);
         color: var(--moxi-on-accent); font: 600 14px/1 var(--moxi-font-sans); }
   .go:disabled, .more:disabled { cursor: default; opacity: 0.6; }
-  .face:disabled, .pre:disabled, .chip:disabled, .opt:disabled, .plus:disabled { cursor: default; opacity: 0.5; }
+  .face:disabled, .pre:disabled, .chip:disabled, .pchip:disabled, .tchip:disabled, .opt:disabled,
+  .plus:disabled { cursor: default; opacity: 0.5; }
   .past { display: flex; flex: none; gap: 10px; margin: 0 0 8px; color: var(--moxi-text-dim); font-size: 13px;
           line-height: 18px; }
   .past .k { flex: none; white-space: nowrap; }
@@ -1266,6 +1307,7 @@ const STYLES = css`
     .where > * { max-width: calc(100% - 18px); }
     .where .k { white-space: nowrap; }
     .boxrow { flex-wrap: wrap; row-gap: 8px; }
+    .left { flex-wrap: wrap; row-gap: 8px; }
     .split { margin-left: auto; }
   }
   @media (max-width: 720px) {
@@ -1275,6 +1317,7 @@ const STYLES = css`
     textarea { min-height: 64px; }
     .boxrow { flex-wrap: wrap; justify-content: flex-end; row-gap: 10px; }
     .left { flex: 1 0 100%; flex-wrap: wrap; row-gap: 10px; }
+    .chip, .pchip, .tchip, .opt, .plus { min-height: 32px; }
     .run .row { grid-template-columns: 20px 96px 1fr; }
     .where { flex-wrap: wrap; row-gap: 4px; }
     .where .grow { display: none; }
@@ -1398,6 +1441,7 @@ export class LauncherPrompt extends LitElement {
     agentNames: { state: true },
     heldPlaces: { state: true },
     relabel: { state: true },
+    toolsGone: { state: true },
     notesRead: { state: true },
     notesPicks: { state: true },
   };
@@ -1410,7 +1454,7 @@ export class LauncherPrompt extends LitElement {
   /** The menu that is open: the line's (`where`), the chip's (`chip`), the button's
    * (`run`), or none. */
   menu: "" | "where" | "chip" | "run" | "projects" | "seats" | "children" | "fill" | "name-add" | "name-date" | "plus"
-    | "notes" = "";
+    | "notes" | "perm" | "tools" = "";
   /** The place menu's open tab. */
   placeTab: Tab = "oneoff";
   /** The form's fields for the harness, filled from `/api/form`; empty until both are read. */
@@ -1519,6 +1563,11 @@ export class LauncherPrompt extends LitElement {
   heldPlaces: HeldPlaces = NO_HELD_PLACES;
   /** A taken-name relabel waiting for a second button press; null when none is active. */
   relabel: NameRelabel | null = null;
+  /** The Tools chip has left the box's row, which is too narrow for it; what it says stays
+   * in Options. Never at 720 px and under, where the row wraps instead. */
+  toolsGone = false;
+  /** Measures the box's row as its width changes, for the Tools chip. */
+  #rowWatch: ResizeObserver | null = null;
   /** The press `previewSaid` belongs to. */
   #saidMine = 0;
   #agentNamesAsked = 0;
@@ -1696,6 +1745,8 @@ export class LauncherPrompt extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.#rowWatch?.disconnect();
+    this.#rowWatch = null;
     document.removeEventListener("pointerdown", this.#outside);
     document.removeEventListener("visibilitychange", this.#shown);
     window.removeEventListener("resize", this.#clampMenu);
@@ -1757,6 +1808,12 @@ export class LauncherPrompt extends LitElement {
 
   protected updated(changed: Map<string, unknown>): void {
     if (this.menu !== "" || this.titleOpen) this.#clampMenu();
+    const row = this.renderRoot.querySelector<HTMLElement>(".boxrow");
+    if (this.#rowWatch === null && row !== null && typeof ResizeObserver !== "undefined") {
+      this.#rowWatch = new ResizeObserver(this.#fitTools);
+      this.#rowWatch.observe(row);
+    }
+    this.#fitTools();
     this.#launchPicked();
     this.#holdName();
     const side = ["panel", "sheet", "childSheet"].some((name) => changed.has(name) && changed.get(name) !== undefined);
@@ -2525,7 +2582,8 @@ export class LauncherPrompt extends LitElement {
         <textarea aria-label="What should the agent do?" placeholder="What should the agent do?"
           .value=${this.brief} ?disabled=${this.briefFile !== ""}
           @input=${(event: Event) => this.#edit((event.target as HTMLTextAreaElement).value)}></textarea>
-        <div class="boxrow"><div class="left">${this.#plus()}${this.#chip()}${this.#optionsWord()}</div>${this.#button()}</div>
+        <div class="boxrow"><div class="left">${this.#plus()}${this.#chip()}${this.#permChip()}${this.#toolsChip()}${
+          this.#optionsWord()}</div>${this.#button()}</div>
       </div>
       ${this.#resumeNote()}
       ${this.#placeLine()}
@@ -3000,6 +3058,158 @@ export class LauncherPrompt extends LitElement {
     </div>`;
   }
 
+  // --- the Permissions and Tools chips ---------------------------------------------------------
+
+  /** What the Tools chip says now; null where it is not drawn. */
+  get #toolsWords(): ToolsWords | null {
+    if (this.fields.length === 0 || this.#onPast) return null;
+    return toolsWords(this.harness, this.fields as PanelField[], this.#panelValues, this.#mode);
+  }
+
+  /** What the Permissions chip says now; null where it is not drawn, as while a tool limit
+   * composes the permission mode. */
+  get #permWords(): PermWords | null {
+    if (this.fields.length === 0 || this.#onPast) return null;
+    if (limitTakesPermissions(this.harness, this.#toolsWords)) return null;
+    const fixed = new Set(this.#lockedFixed.map((item) => item.name));
+    return permWords(this.harness, this.fields as PanelField[], this.#panelValues, this.#mode, fixed);
+  }
+
+  /** The chip that says whether the agent asks before acting, after the harness and model. */
+  #permChip() {
+    const words = this.#permWords;
+    if (words === null) return nothing;
+    const open = this.menu === "perm";
+    return html`<span class=${open ? "anchor open" : "anchor"} data-chip="perm"><button type="button"
+      class=${words.danger ? "pchip dg" : "pchip"} aria-haspopup="true" aria-expanded=${open ? "true" : "false"}
+      aria-label=${`${PERMISSIONS}: ${words.text}`} ?disabled=${this.#cloud}
+      @click=${() => { this.menu = open ? "" : "perm"; }}>${words.text}<span class="v" aria-hidden="true">▾</span></button>${
+      open ? this.#permMenu(words) : nothing}</span>`;
+  }
+
+  #permMenu(words: PermWords) {
+    return html`<div class="menu permm" data-menu="perm">
+      ${words.rows.map((row) => this.#permList(row))}
+      ${words.counted.length === 0 ? nothing : html`<div data-list="counted">${words.counted.map((row) =>
+        html`<div class=${row.danger ? "line dg" : "line"} data-counted=${row.name}><span>${row.label}</span> <span
+          class="t">${row.value}</span></div>`)}</div>`}
+      <button type="button" class="row all" data-all="access" @click=${() => this.#openAccess("")}><span
+        aria-hidden="true"></span><span class="name">${ALL_IN_OPTIONS}</span></button>
+    </div>`;
+  }
+
+  /** One main row's choices, each its phrase and, dim, the catalog's own value; a held-back
+   * value that can do harm asks under them. */
+  #permList(row: PermList) {
+    const held = this.pending?.name === row.name ? this.pending.value : null;
+    return html`<div data-list=${row.name}><div class="hd">${row.label}</div>${row.choices.map((choice) =>
+      html`<button type="button" class=${choice.danger ? "row dg" : "row"} data-value=${choice.value}
+        data-current=${choice.current ? "true" : "false"} ?disabled=${row.fixed}
+        @click=${() => this.#pickPerm(row, choice.value)}><span aria-hidden="true">${choice.current ? "✓" : ""}</span><span
+        class="name">${choice.phrase}</span><span class="t">${choice.word}</span></button>`)}
+      ${held === null ? nothing : this.#menuAsk(row.field, held)}</div>`;
+  }
+
+  /** What a held-back value does and that it lasts one launch, with `Turn on` and `Cancel`. */
+  #menuAsk(field: PanelField, value: string) {
+    const [does, lasts] = dangerSentences(field, value);
+    return html`<div class="ask" data-ask=${field.name}><p>${does} ${lasts}</p><div><button type="button" class="on"
+      @click=${() => { this.#turnOn(field); this.#closeChipMenu(); }}>Turn on</button><button type="button"
+      @click=${() => { this.pending = null; }}>Cancel</button></div></div>`;
+  }
+
+  #pickPerm(row: PermList, value: string): void {
+    if (row.fixed) return;
+    if (this.#change(row.field, { name: row.name, value })) this.#closeChipMenu();
+  }
+
+  /** Closes a chip's menu and gives the focus back to its chip. */
+  #closeChipMenu(): void {
+    const face = this.renderRoot.querySelector<HTMLElement>(".anchor.open > button");
+    this.menu = "";
+    face?.focus();
+  }
+
+  /** Opens the panel at Access, and at its subgroup `sub` when one is named. */
+  #openAccess(sub: string): void {
+    this.menu = "";
+    if (!this.panel) this.#togglePanel();
+    this.opened = new Set([...this.opened, "access", ...(sub === "" ? [] : [`access/${sub}`])]);
+  }
+
+  /** The chip that says which tools the agent may use, after the Permissions chip. */
+  #toolsChip() {
+    const words = this.#toolsWords;
+    if (words === null) return nothing;
+    const open = this.menu === "tools";
+    const gone = this.toolsGone && !open;
+    return html`<span class=${open ? "anchor open" : gone ? "anchor gone" : "anchor"} data-chip="tools"><button
+      type="button" class="tchip" aria-haspopup="true" aria-expanded=${open ? "true" : "false"}
+      aria-label=${`${TOOLS}: ${words.text}`} ?disabled=${this.#cloud}
+      @click=${() => { this.menu = open ? "" : "tools"; }}>${words.text}<span class="v" aria-hidden="true">▾</span></button>${
+      open ? this.#toolsMenu(words) : nothing}</span>`;
+  }
+
+  #toolsMenu(words: ToolsWords) {
+    const item = (limit: string, said: string) => html`<button type="button" class="row" data-limit=${limit}
+      data-current=${words.limit === limit ? "true" : "false"} @click=${() => this.#pickLimit(limit)}><span
+      aria-hidden="true">${words.limit === limit ? "✓" : ""}</span><span class="name">${said}</span></button>`;
+    return html`<div class="menu toolsm" data-menu="tools">
+      ${item("none", ALL_TOOLS)}${item("read-only", READ_ONLY)}${item("listed", A_LIST)}
+      ${words.narrowing.length === 0 ? nothing : html`<div data-list="narrowing">${words.narrowing.map((row) =>
+        html`<div class="line" data-narrowing=${row.name}><span>${row.label}</span> <span class="t">${row.value}</span></div>`)}</div>`}
+      ${words.goes === "" ? nothing : html`<p class="hint" data-goes>${words.goes}</p>`}
+    </div>`;
+  }
+
+  /** Sets the tool limit from the chip's menu. `A list…` opens Options at the limit's rows.
+   * A limit lets go of the rows it composes, set in the box or filled from the last launch,
+   * since a launch that sets one beside it is refused; `All tools` and `Read-only` let go of
+   * a list, which only a listed limit takes. */
+  #pickLimit(limit: string): void {
+    const fields = this.fields as PanelField[];
+    if (limit === "listed") {
+      this.#openAccess(fields.find((field) => field.name === LIMIT)?.sub ?? "");
+      return;
+    }
+    const words = this.#toolsWords;
+    const row = fields.find((field) => field.name === LIMIT);
+    if (row === undefined || words === null) return;
+    this.#edited(LIMIT, LIMIT_LIST);
+    let options = withOption(this.options, row, limit, fields);
+    const list = fields.find((field) => field.name === LIMIT_LIST);
+    if (list !== undefined) options = withOption(options, list, [], fields);
+    if (limit !== "none") {
+      options = Object.fromEntries(Object.entries(options).filter(([name]) => !words.composes.includes(name)));
+      if (words.composes.some((name) => Object.hasOwn(this.filled, name))) {
+        this.filled = withoutFill(this.filled, ...words.composes);
+      }
+      if (this.pending !== null && words.composes.includes(this.pending.name)) this.pending = null;
+    }
+    this.options = options;
+    this.#closeChipMenu();
+  }
+
+  /** Lets the Tools chip leave the row when the row can't hold every control on one line,
+   * by measure, so a side panel that narrows the box counts as a narrow window does. At
+   * 720 px and under nothing leaves: the row wraps. The chip's width is measured where it
+   * stands hidden too, so the answer doesn't swing back and forth. */
+  #fitTools = (): void => {
+    const row = this.renderRoot.querySelector<HTMLElement>(".boxrow");
+    const left = row?.querySelector<HTMLElement>(".left");
+    const chip = left?.querySelector<HTMLElement>('[data-chip="tools"]');
+    const button = row?.querySelector<HTMLElement>(".split");
+    let gone = false;
+    if (row && left && chip && button && !matchMedia(NARROW_QUERY).matches) {
+      const parts = [...left.children] as HTMLElement[];
+      const gap = parseFloat(getComputedStyle(left).columnGap) || 0;
+      const need = parts.reduce((sum, part) => sum + part.getBoundingClientRect().width, 0)
+        + gap * Math.max(0, parts.length - 1) + ROW_GAP_PX + button.getBoundingClientRect().width;
+      gone = need > row.clientWidth;
+    }
+    if (gone !== this.toolsGone) this.toolsGone = gone;
+  };
+
   // --- the `+` ------------------------------------------------------------------------------
 
   /** The dim `+` at the left of the chip, and its menu while it is open. */
@@ -3190,15 +3400,22 @@ export class LauncherPrompt extends LitElement {
    * lets go of one held back for the row. */
   #optionChanged(field: PanelField, event: CustomEvent<FormChange>): void {
     event.stopPropagation();
+    this.#change(field, event.detail);
+  }
+
+  /** One change of a row, from the panel or a chip's menu: a value that can do harm is held
+   * back for `Turn on`, any other is set. Says whether it was set. */
+  #change(field: PanelField, change: FormChange): boolean {
     const now = valueNow(field, this.#values);
-    const next = changedValue(field, now, event.detail);
+    const next = changedValue(field, now, change);
     if (asksFirst(field, now, next)) {
       this.pending = { name: field.name, value: next as string };
-      return;
+      return false;
     }
     if (this.pending?.name === field.name) this.pending = null;
     this.#edited(field.name);
     this.options = withOption(this.options, field, next, this.fields as PanelField[]);
+    return true;
   }
 
   /** Sets the value held back for a row. */
