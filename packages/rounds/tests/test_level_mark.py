@@ -6,11 +6,12 @@ is the one the joins, the check line and the lander's order act on."""
 
 from __future__ import annotations
 
+import json
 import shutil
 
 import pytest
 from test_queue_join import (  # noqa: F401 -- fixtures
-    ROUND, configure, events, no_lander_process, read_state, ready, repo, round_log)
+    FULL, ROUND, SCOPED, configure, events, no_lander_process, read_state, ready, repo, round_log)
 
 from moxi_rounds import (checking, commissioning, dropping, joining, levels, log, marking,
                          queue_file, queue_log, ruling, write)
@@ -543,6 +544,196 @@ def test_an_open_question_goes_back_on_the_line_at_the_release(
     park(held=False, reason="now")
     line = lines(round_log)[-1]
     assert (line["level"], line["asked"]) == ("priority", "Q1")
+
+
+def project_mark(flag, *, record="comms:70"):
+    return main(["mark", "proj-a", flag, "--record", record, "--as", "coder"])
+
+
+def test_project_park_moves_two_rounds_and_release_restores_their_queue_levels(
+        ready, round_log, capsys):
+    ready()
+    other = "proj-a/b-round"
+    ready(other, branch="other", file="other.txt")
+    other_log = log.round_log(round_log.parent.parent / "b-round")
+    mark(kind="low")
+    mark(level="priority", rank=3)
+    before = lines(round_log)[-1]
+    assert main(["finish", ROUND, "B1"]) == 0
+    joining.join(other, "B1", by="fixer", urgent=True)
+
+    assert project_mark("--park") == 0
+    assert [lines(path)[-1]["parked_by"] for path in (round_log, other_log)] == [
+        "project", "project"]
+    assert [one.runs for one in queue_file.read("proj-a").waiting()] == ["never", "never"]
+    said = capsys.readouterr().out
+    assert said.index("proj-a   parked") < said.index(f"{ROUND} B1: level parked")
+    assert said.index(f"{ROUND} B1: level parked") < said.index(f"{other} B1: level parked")
+    mark(rank=5)
+    assert lines(round_log)[-1]["parked_by"] == "project"
+
+    assert project_mark("--release") == 0
+    restored = lines(round_log)[-1]
+    assert {key: restored[key] for key in ("kind", "level", "as_set")} == {
+        key: before[key] for key in ("kind", "level", "as_set")}
+    assert restored["rank"] == 5 and "parked_by" not in restored
+    assert lines(other_log)[-1]["as_set"]["keeps_urgent_place"] is True
+    queue = queue_file.read("proj-a")
+    assert [one.name for one in queue.waiting()] == [other, ROUND]
+    assert queue.member(ROUND, "B1").rank == 5
+    assert queue.member(other, "B1").band == queue_file.URGENT_BAND
+    assert parked_marks(round_log) == parked_marks(other_log) == []
+
+    assert project_mark("--park") == 0
+    assert member().runs == "never"
+
+
+@pytest.mark.parametrize("how", ["--park", "--release", "--level", "--kind"])
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_a_named_mark_takes_over_a_projects_park(ready, round_log, how, interrupted):
+    ready()
+    mark(kind="backlog")
+    mark(level="priority", rank=2)
+    assert project_mark("--park") == 0
+    if interrupted:
+        log.append(log.project_log(round_log.parent.parent), "stage.parked",
+                   {"state": "released", "record": "comms:71"}, by="coder")
+
+    value = {"--level": ["low"], "--kind": ["work"]}.get(how, [])
+    assert main(["mark", ROUND, "B1", how, *value,
+                 "--reason", "decided separately", "--as", "lead"]) == 0
+    line = lines(round_log)[-1]
+    assert "parked_by" not in line
+    assert line["level"] == {
+        "--park": "parked", "--release": "priority", "--level": "low", "--kind": "normal"}[how]
+    if how == "--release":
+        assert parked_marks(round_log)[-1][1] == "released"
+        assert line["rank"] == 2 and line["kind"] == "backlog"
+
+    assert project_mark("--release", record="comms:71") == 0
+    assert lines(round_log)[-1] == line
+
+
+@pytest.mark.parametrize("asked", ["level", "hurry"])
+@pytest.mark.parametrize("answer", [None, "a", "b"])
+def test_project_release_restores_a_waiting_question_or_its_answer(
+        ready, round_log, configure, capsys, asked, answer):
+    configure(LEVELS.format(unanswered="below"))
+    if asked == "level":
+        ready()
+        mark(level="critical")
+        expected = {None: "priority", "a": "critical", "b": "priority"}
+    else:
+        ruling.rule(ROUND, text="Do the export asap.", record="https://example.com/said/1",
+                    said='Asked: "Should the export go in?" Said: "Yes, do it."',
+                    build_kind="work", by="lead")
+        log.append(round_log, "stage.declared",
+                   {"id": "B1", "repo": "proj-a", "branch": "work", "after": []}, by="lead")
+        commissioning.commission(ROUND, "B1", builder="coder", by="lead", kind="work")
+        expected = {None: "normal", "a": "normal", "b": "priority"}
+    waiting = lines(round_log)[-1]["asked"]
+    assert project_mark("--park") == 0
+    parked = lines(round_log)[-1]
+    assert "asked" not in parked
+    agreed = (None if answer is None else ruling.rule(
+        ROUND, item=waiting, chose=answer, record="comms:73", by="operator").id)
+    assert lines(round_log)[-1] == parked
+
+    assert project_mark("--release") == 0
+    restored = lines(round_log)[-1]
+    assert restored["level"] == expected[answer]
+    assert restored.get("agreed") == agreed
+    assert restored.get("asked") == (waiting if answer is None else None)
+    if answer is None:
+        assert f"the operator's question is open: {waiting}\n" in capsys.readouterr().out
+    else:
+        assert project_mark("--park") == project_mark("--release") == 0
+        assert lines(round_log)[-1]["agreed"] == agreed
+
+
+@pytest.mark.parametrize("flag", ["--park", "--release"])
+@pytest.mark.parametrize("failure", ["read", "write"])
+def test_a_project_mark_retries_a_failed_round_and_keeps_the_other_rounds(
+        ready, round_log, capsys, monkeypatch, flag, failure):
+    ready()
+    other = "proj-a/b-round"
+    ready(other, branch="other", file="other.txt")
+    other_log = log.round_log(round_log.parent.parent / "b-round")
+    if flag == "--release":
+        assert project_mark("--park") == 0
+    before = round_log.read_bytes()
+    append = log.append
+
+    def refuse(path, name, fields, **kwargs):
+        if path == round_log and name == levels.LEVEL:
+            raise OSError("cannot append the level")
+        return append(path, name, fields, **kwargs)
+
+    if failure == "read":
+        round_log.write_bytes(b"unreadable\n")
+    with monkeypatch.context() as patch:
+        if failure == "write":
+            patch.setattr(log, "append", refuse)
+        assert project_mark(flag, record="comms:74") == 1
+    error = capsys.readouterr().err
+    assert f"{ROUND}:" in error
+    assert "Run the same mark command again" in error
+    assert round_log.read_bytes() == (before if failure == "write" else b"unreadable\n")
+    round_log.write_bytes(before)
+    other_before = other_log.read_bytes()
+    wanted = "parked" if flag == "--park" else "normal"
+    assert lines(other_log)[-1]["level"] == wanted
+
+    assert project_mark(flag, record="comms:74") == 0
+    assert lines(round_log)[-1]["level"] == wanted
+    assert other_log.read_bytes() == other_before
+
+
+def test_the_project_leaves_exempt_and_already_parked_builds_alone(ready, round_log):
+    ready()
+    ready("proj-a/b-round", branch="two", file="two.txt")
+    ready("proj-a/c-round", branch="three", file="three.txt")
+    ready("proj-a/d-round", branch="four", file="four.txt")
+    others = [log.round_log(round_log.parent.parent / slug)
+              for slug in ("b-round", "c-round", "d-round")]
+    park(held=False, reason="always runs")
+    marking.set_level("proj-a/b-round", "B1", kind="backlog", reason="backlog", by="lead")
+    marking.set_hold("proj-a/c-round", "B1", held=True, reason="by name", by="lead")
+    log.append(others[-1], "queue.landed", {"stage": "B1", "batch": "first"}, by="lead")
+    before = [lines(path) for path in (round_log, *others)]
+
+    assert project_mark("--park") == project_mark("--release") == 0
+    assert [lines(path) for path in (round_log, *others)] == before
+
+
+def test_a_project_release_starts_waiting_landers_even_when_run_again(
+        ready, round_log, second_stage, configure, monkeypatch, capsys):
+    configure(f'[projects.proj-b]\nland = "queue"\ncheck = {{ command = {json.dumps(FULL)}, '
+              f'scoped = {json.dumps(SCOPED)} }}\n')
+    ready()
+    second_stage()
+    assert main(["finish", ROUND, "B1"]) == 0
+    queue_file.append("proj-b", {"event": queue_file.JOIN, "round": ROUND, "stage": "B2",
+                                "tip": "t" * 40, "main": "m" * 40, "by": "lead"})
+    tip = member().tip
+    queue_file.append("proj-a", {
+        "event": queue_file.BATCH, "state": queue_file.BUILT, "id": "park-1", "n": 1,
+        "main": "m" * 40, "branch": "queue-park",
+        "members": [{write.ROUND: ROUND, "stage": "B1", "tip": tip}], "candidate": "c" * 40})
+    assert project_mark("--park") == 0
+    assert f"moxi rounds finish {ROUND} B1 --leave" in capsys.readouterr().out
+
+    from moxi_rounds import lander
+
+    started = []
+    monkeypatch.setattr(lander, "ensure", lambda repo, *, env=None: (
+        started.append(repo) or lander.Started("session", lander.log_file(repo))))
+    assert project_mark("--release") == 0
+    after = lines(round_log)
+    assert started == ["proj-a", "proj-b"]
+    started.clear()
+    assert project_mark("--release") == 0
+    assert started == ["proj-a", "proj-b"] and lines(round_log) == after
 
 
 def test_hold_is_refused_naming_park(ready, capsys):

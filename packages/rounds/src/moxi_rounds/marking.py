@@ -30,7 +30,9 @@ was said or the reason in words:
   instead: the build is set at the level that never runs (`set_level`), and released to
   the level it had, or the level its kind gives as a commission gives it
   (`level_asks.kind_placed`: the round's kind, the operator's answers), with the
-  stage's `released` mark in the same write. `on_hold` says whose mark wins and reads it.
+  stage's `released` mark in the same write. A project's mark walks the open builds
+  it covers, and its release restores the levels that still carry its park.
+  `parked` says whose mark wins and reads it.
 
 Beside them, a change of a build's urgency level, by a lead or the operator, with a reason:
 
@@ -47,10 +49,11 @@ Beside them, a change of a build's urgency level, by a lead or the operator, wit
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 
 from . import (builds, checking, corrections, ending, folders, kind_guards, level_asks,
-               levels, on_hold, pointers, queue_file, queue_log, questions, stages, state,
+               levels, parked, pointers, queue_file, queue_log, questions, stages, state,
                tagging, write)
 from . import log
 from . import settings as own
@@ -290,7 +293,7 @@ class HoldSet:
     with none, parked by its level), and the `event` written, None when the mark stood
     already and nothing was written. For a stage with an open build, `level` is what
     `set_level` did to it. `failed` pairs each after-append callback that raised with
-    what it raised."""
+    what it raised. `project_levels` gives the results of walking a project's builds."""
 
     name: str
     stage: str | None
@@ -298,6 +301,7 @@ class HoldSet:
     event: dict | None
     failed: tuple[tuple[Callable, Exception], ...] = ()
     level: LevelSet | None = None
+    project_levels: ProjectLevels | None = None
 
 
 def set_hold(target: str, stage_id: str | None = None, *, held: bool,
@@ -317,7 +321,8 @@ def set_hold(target: str, stage_id: str | None = None, *, held: bool,
     be found; and `Refused` when the round has ended, the stage is not of its plan, both
     the pointer and the reason are missing, the pointer has no known shape, or what
     `set_level` refuses. A mark that stands already, with that pointer and reason, is
-    returned with no event, and nothing is written.
+    returned with no event of its own. A project's mark still walks the builds on
+    every call, so an interrupted park or release can finish.
     """
     if not isinstance(target, str) or not target.strip():
         raise BadArgument("nothing says what is parked or released",
@@ -355,7 +360,7 @@ def set_hold(target: str, stage_id: str | None = None, *, held: bool,
 
     def marked(view, result):
         if slug is not None and levels.open_build(view.state, stage_id) is not None and (
-                held or on_hold.by_level(view.state, stage_id) is not None):
+                held or parked.by_level(view.state, stage_id) is not None):
             by_level[0] = True
             return None
         stands = (view.project_state if slug is None
@@ -378,9 +383,13 @@ def set_hold(target: str, stage_id: str | None = None, *, held: bool,
         return HoldSet(name=name, stage=stage_id, mark=after.hold_marks.get(stage_id),
                        event=done.event, failed=done.failed, level=done)
     after = state.fold(written.project_events if slug is None else written.round_events)
-    return HoldSet(name=name, stage=stage_id, mark=after.hold_marks[stage_id],
+    mark = after.hold_marks[stage_id]
+    project_levels = (_mark_project_levels(written.where, mark, by=by, settings=settings,
+                                           wait_s=wait_s, at=at, env=env)
+                      if slug is None else None)
+    return HoldSet(name=name, stage=stage_id, mark=mark,
                    event=written.events[0] if written.events else None,
-                   failed=written.failed)
+                   failed=written.failed, project_levels=project_levels)
 
 
 #: How `set_level` is asked to park a build, or release it.
@@ -417,7 +426,7 @@ def _park_entry(stands: state.HoldMark | None, stage_id: str | None, wanted: str
 
 def _never(configured: tuple[levels.Level, ...]) -> levels.Level:
     """The configured level that never runs; the config's check holds exactly one."""
-    return next(one for one in configured if one.runs == on_hold.NEVER)
+    return next(one for one in configured if one.runs == parked.NEVER)
 
 
 def _before_park(state_now: state.State, stage: str, build: builds.Build,
@@ -430,7 +439,7 @@ def _before_park(state_now: state.State, stage: str, build: builds.Build,
     for event in state_now.history:
         if (event.get("type") == levels.LEVEL and event.get("stage") == stage
                 and event["n"] > build.n
-                and (event.get("as_set") or {}).get("runs") != on_hold.NEVER):
+                and (event.get("as_set") or {}).get("runs") != parked.NEVER):
             earlier = event
     if earlier is None:
         middle = levels.plain(configured)
@@ -442,7 +451,7 @@ def _before_park(state_now: state.State, stage: str, build: builds.Build,
         return fields
     fields = {"level": earlier.get("level"), "as_set": dict(earlier.get("as_set") or {}),
               "rank": rank}
-    for key in ("agreed", "asked"):
+    for key in ("agreed", "asked", "unblocks"):
         if earlier.get(key) is not None:
             fields[key] = earlier[key]
     return _answered_since(state_now, fields, configured)
@@ -451,24 +460,21 @@ def _before_park(state_now: state.State, stage: str, build: builds.Build,
 def _answered_since(state_now: state.State, fields: dict,
                     configured: tuple[levels.Level, ...]) -> dict:
     """`fields` of a level line that waited for the operator's answer (`asked`) with
-    the answer given since, as `level_asks.answered` would have set it: the level asked
-    on a yes, the one `below` gives on a no, `agreed` the ruling. Unchanged while the
-    answer is out."""
+    the answer given since, as `level_asks.answered` would have set it, with the ruling
+    as `agreed`. Unchanged while the answer is out."""
     asked = fields.get("asked")
     question = None if asked is None else questions.find(state_now, asked)
-    if not level_asks.is_level_question(question):
+    if question is None:
         return fields
-    ruling = next((one for one in reversed(state_now.rulings) if one.rules == asked
-                   and one.chose in (level_asks.YES, level_asks.NO)
-                   and corrections.stands(one)), None)
-    name = str(question.about)[len(level_asks.ABOUT):]
-    level = next((one for one in configured if one.name == name), None)
-    if ruling is None or level is None:
-        return fields
-    given = level if ruling.chose == level_asks.YES else levels.below(configured)
-    kept = {key: value for key, value in fields.items() if key != "asked"}
-    return {**kept, "level": given.name, "as_set": level_asks.as_set(configured, given),
-            "agreed": ruling.id}
+    for ruling in reversed(state_now.rulings):
+        if ruling.rules != asked or not corrections.stands(ruling):
+            continue
+        given = level_asks.answer_level(question, ruling.chose, configured)
+        if given is not None:
+            kept = {key: value for key, value in fields.items() if key != "asked"}
+            return {**kept, "level": given.name, "as_set": level_asks.as_set(configured, given),
+                    "agreed": ruling.id}
+    return fields
 
 
 @dataclass(frozen=True)
@@ -499,12 +505,16 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
               level: str | None = None, rank=None, unblocks: str | None = None,
               reason: str | None = None, record: str | None = None, settings=None,
               wait_s: float = write.WAIT_S, at: str | None = None,
-              env=None, parking: str | None = None) -> LevelSet:
+              env=None, parking: str | None = None,
+              _project_mark: state.HoldMark | None = None) -> LevelSet:
     """Set the kind (and the level it gives), the level, or the rank of the open build of
     `stage` in the round `target`, with `reason`, and `record` where it was given.
     `parking` `PARK` sets the configured level that never runs, and `RELEASE` takes the
     build from it to its kind's level, or with no kind configured the level it had
-    before, writing the stage's `released` mark too; either takes a pointer or a reason.
+    before, writing the stage's `released` mark too. A build parked by its project
+    returns to its prior level regardless of its kind. Either mark takes a pointer or
+    a reason. The project walk passes its mark to limit each write to the builds it
+    covers or parked.
 
     Raises `BadArgument` for flags that don't go together, and `Refused` for a round that
     ended, a stage with no open build, an unknown kind or level, a guard of the kind that
@@ -542,6 +552,15 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
 
     def gate(view):
         build = levels.open_build(view.state, stage)
+        now = levels.recorded(view.state, stage) or {}
+        project_owned = now.get("parked_by") == parked.PROJECT
+        was_never = (now.get("as_set") or {}).get("runs") == parked.NEVER
+        if _project_mark is not None:
+            skip = _project_skip(view, stage, _project_mark, build=build,
+                                 project_owned=project_owned, was_never=was_never)
+            if skip is not None:
+                read["skip"] = skip
+                return None
         if build is None:
             if builds.current(view.state, stage) is not None:
                 return Unmet(f"{stage} ended; nothing carries its level any more",
@@ -554,27 +573,26 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
                              view.state, settings=settings, stage=stage, env=env))
         unmet = []
         found_kind = None
-        now = levels.recorded(view.state, stage)
         restore = None
         if parking is not None:
-            missing = _pointer_or_reason(record, reason, again)
-            if missing is not None and record is None:
-                unmet.append(missing)
-            else:
-                unmet += kind_guards.change(stage, state=view.state,
-                                            reason=reason or record, by=by)
-            known = kind_guards.configured(settings).get((now or {}).get("kind") or "")
-            if parking == RELEASE and known is not None:
+            if _project_mark is None:
+                missing = _pointer_or_reason(record, reason, again)
+                if missing is not None and record is None:
+                    unmet.append(missing)
+                else:
+                    unmet += kind_guards.change(stage, state=view.state,
+                                                reason=reason or record, by=by)
+            known = kind_guards.configured(settings).get(now.get("kind") or "")
+            if parking == RELEASE and (project_owned or known is None):
+                restore = _before_park(view.state, stage, build, configured, now.get("rank", 0))
+            elif parking == RELEASE:
                 given = next((one for one in configured if one.name == known.level), None)
-                if given is not None and given.runs == on_hold.NEVER:
+                if given is not None and given.runs == parked.NEVER:
                     unmet.append(Unmet(
                         f"kind {known.name} gives {given.name}; release it with --kind "
                         "KIND or --level LEVEL",
                         f"moxi rounds mark {name} {stage} --kind KIND | --level LEVEL "
                         "--reason TEXT"))
-            elif parking == RELEASE:
-                restore = _before_park(view.state, stage, build, configured,
-                                       (now or {}).get("rank", 0))
         elif kind is not None:
             unmet += kind_guards.refusals(
                 kind, name=name, state=view.state, stage=stage, unblocks=unblocks,
@@ -590,11 +608,14 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
             bad = pointers.unmet(record, f"{again} --record PTR")
             if bad is not None:
                 unmet.append(bad)
+        rank_only = kind is None and level is None and parking is None
+        if rank_only and project_owned:
+            restore = {key: now[key] for key in ("level", "as_set", "parked_by")}
         wanted = (never.name if parking == PARK
                   else restore["level"] if restore is not None
                   else level if level is not None
                   else found_kind.level if found_kind is not None
-                  else now.get("level") if now is not None
+                  else now.get("level") if now
                   else levels.plain(configured).name)
         target_level = next((one for one in configured if one.name == wanted), None)
         if target_level is None and restore is None:
@@ -604,7 +625,7 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
                                "give one of them"))
         if unmet:
             return unmet
-        kept_kind = kind if kind is not None else (now or {}).get("kind")
+        kept_kind = kind if kind is not None else now.get("kind")
         if found_kind is None and kept_kind is not None:
             found_kind = kind_guards.configured(settings).get(kept_kind)
         if parking == RELEASE and restore is None:
@@ -612,21 +633,24 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
                                 if one.name == found_kind.level)
         new_rank = (int(str(rank).strip()) if rank is not None
                     else found_kind.rank if kind is not None and found_kind is not None
-                    else (now or {}).get("rank", 0))
+                    else now.get("rank", 0))
         commissioned = next((one for one in view.state.history
                              if one.get("n") == build.n), {})
         base = {"stage": stage, "by": by}
         for key, value in (("build", commissioned.get("build")), ("kind", kept_kind),
                            ("unblocks", unblocks if kind is not None
-                            else (now or {}).get("unblocks")),
+                            else now.get("unblocks")),
                            ("reason", reason), ("record", record)):
             if value is not None:
                 base[key] = value
-        was_never = ((now or {}).get("as_set") or {}).get("runs") == on_hold.NEVER
         if restore is not None:
-            placed = level_asks.Placed({**base, **restore})
-        elif parking == PARK and was_never:
+            placed = level_asks.Placed({**base, "rank": new_rank, **restore})
+        elif parking == PARK and was_never and not project_owned:
             placed = level_asks.Placed(None, why="it is parked already")
+        elif parking == PARK and _project_mark is not None:
+            placed = level_asks.Placed({
+                **base, "rank": new_rank, "level": never.name,
+                "as_set": level_asks.as_set(configured, never), "parked_by": parked.PROJECT})
         elif parking == RELEASE:
             placed = level_asks.kind_placed(
                 view.state, stage, kind=found_kind, configured=configured,
@@ -637,12 +661,14 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
                 view.state, stage, level=target_level, configured=configured,
                 kind=found_kind, rank=new_rank, base=base, reason=reason,
                 settings=settings, env=env,
-                rank_only=kind is None and level is None and parking is None)
+                rank_only=rank_only)
         read.update(build=build, kind=kept_kind, placed=placed, was_never=was_never,
                     covered=_covered(view, stage), own=view.state.hold_marks.get(stage))
         return None
 
     def act(view):
+        if "skip" in read:
+            return None
         placed, build = read["placed"], read["build"]
         question, put = None, None
         if placed.asked is not None:
@@ -659,7 +685,7 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
         if line is not None and asked_id is not None:
             line["asked"] = asked_id
         leave = None
-        if (line is not None and line["as_set"].get("runs") == on_hold.NEVER
+        if (line is not None and line["as_set"].get("runs") == parked.NEVER
                 and checking.queued(settings, build.repo)):
             member = queue_file.read(build.repo, env).member(name, stage)
             if member is not None and member.state == queue_file.IN_BATCH:
@@ -670,14 +696,16 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
         return line, put, asked_id, said, leave
 
     def event(_view, result):
+        if result is None:
+            return None
         line, put = result[0], result[1]
         entries = [] if put is None else [put]
         if line is not None:
             entries.append(write.Entry(levels.LEVEL, line, log=write.ROUND))
         runs = None if line is None else line["as_set"].get("runs")
         moved = kind is not None or level is not None
-        if parking == RELEASE or (moved and runs not in (None, on_hold.NEVER)
-                                  and read["covered"]):
+        if _project_mark is None and (parking == RELEASE or (
+                moved and runs not in (None, parked.NEVER) and read["covered"])):
             mark = _park_entry(read["own"], stage, state.RELEASED, record, reason,
                                log=write.ROUND)
             if mark is not None:
@@ -685,16 +713,20 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
         return entries or None
 
     try:
+        gates = [gate] if _project_mark is not None else [ending.takes_new_work(name, "a mark"), gate]
         written = write.record(write.Where(home.project, home.rounds_dir, slug), by=by,
-                               gates=[ending.takes_new_work(name, "a mark"), gate],
+                               gates=gates,
                                act=act, event=event, wait_s=wait_s, at=at, env=env)
     except NoLog:
         raise NoRound(name) from None
+    if written.result is None:
+        return LevelSet(name=name, stage=stage, event=None, why=read["skip"],
+                        failed=written.failed)
     line, put, asked_id, said, leave = written.result
     failed, started = written.failed, None
     repo = read["build"].repo
-    if (read["was_never"] and line is not None
-            and line["as_set"].get("runs") != on_hold.NEVER
+    if (_project_mark is None and read["was_never"] and line is not None
+            and line["as_set"].get("runs") != parked.NEVER
             and checking.queued(settings, repo)):
         from . import lander
 
@@ -714,6 +746,92 @@ def _covered(view, stage: str) -> bool:
     own = view.state.hold_marks.get(stage)
     mark = own if own is not None else view.project_state.hold_marks.get(None)
     return mark is not None and mark.state == state.HELD
+
+
+@dataclass(frozen=True)
+class ProjectLevels:
+    """The build level changes and skips, the errors by round or repo, and the repos
+    whose landers started after a project mark."""
+
+    builds: tuple[LevelSet, ...]
+    errors: tuple[tuple[str, Exception], ...]
+    landers: tuple[str, ...]
+
+
+def _project_skip(view: write.View, stage: str, mark: state.HoldMark, *,
+                  build: builds.Build | None, project_owned: bool, was_never: bool) -> str | None:
+    """Why the project leaves a build alone, or None while its level needs a write."""
+    if view.project_state.hold_marks.get(None) != mark:
+        return "the project's mark changed"
+    if build is None:
+        return "the build ended"
+    if mark.state == state.RELEASED:
+        return None if project_owned else "the project's park does not own its level"
+    hold = parked.of(view.state, view.project_state, stage)
+    if hold is None or hold.whose != parked.PROJECT:
+        return "the stage has a mark of its own"
+    if was_never:
+        return "already parked by the project" if project_owned else "already parked independently"
+    return None
+
+
+def _mark_project_levels(where: write.Where, mark: state.HoldMark, *, by: str, settings,
+                         wait_s: float, at: str | None, env) -> ProjectLevels:
+    """Apply the project's recorded park or release across its rounds. Recheck the
+    mark and each build under the round's lock in `set_level`."""
+    changed: list[LevelSet] = []
+    errors: list[tuple[str, Exception]] = []
+    members: dict[str, set[tuple[str, str]]] = {}
+    restored: set[str] = set()
+    parking = PARK if mark.state == state.HELD else RELEASE
+    started = []
+    with ExitStack() as queues:
+        for slug in folders.slugs(where.rounds_dir):
+            name = f"{where.project}/{slug}"
+            try:
+                view = write.look(write.Where(where.project, where.rounds_dir, slug),
+                                  wait_s=wait_s, env=env)
+                for stage, _ in builds.opened(view.state):
+                    build = levels.open_build(view.state, stage)
+                    if build is None:
+                        continue
+                    repo = build.repo
+                    if repo not in members and checking.queued(settings, repo):
+                        queues.enter_context(queue_file.kept(repo, env))
+                        members[repo] = set()
+                    if repo in members:
+                        members[repo].add((name, stage))
+                    done = set_level(
+                        name, stage, by=by, parking=parking, record=mark.record, reason=mark.reason,
+                        settings=settings, wait_s=wait_s, at=at, env=env, _project_mark=mark)
+                    changed.append(done)
+                    if (parking == RELEASE and done.event is not None
+                            and done.event["as_set"].get("runs") != parked.NEVER):
+                        restored.add(repo)
+            except (OSError, RoundsError) as exc:
+                errors.append((name, exc))
+        if parking == RELEASE:
+            started = _start_project_landers(members, restored, errors=errors, env=env)
+    return ProjectLevels(tuple(changed), tuple(errors), tuple(started))
+
+
+def _start_project_landers(members: dict[str, set[tuple[str, str]]], restored: set[str],
+                           *, errors: list[tuple[str, Exception]], env) -> list[str]:
+    """Start landers on release, including for members already restored by a prior
+    run that stopped before starting the landers."""
+    from . import lander
+
+    started = []
+    for repo, keys in members.items():
+        try:
+            if repo not in restored and not any(
+                    member.key in keys for member in queue_file.read(repo, env).live()):
+                continue
+            if lander.ensure(repo, env=env) is not None:
+                started.append(repo)
+        except (OSError, RoundsError) as exc:
+            errors.append((repo, exc))
+    return started
 
 
 __all__ = [

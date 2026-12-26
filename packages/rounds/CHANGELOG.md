@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Parking a project parks its covered open builds. Releasing the project restores
+  the levels it parked. A project parked before this version parks none of its open
+  builds until its mark is written again.
 - A stage that waits on purpose is called parked in every view: `next` prints `parked:
   own mark, record PTR` (a stage's own mark is `own mark`, the project's stays
   `project's mark`), and the list, `show`, the self-start's line, the driver and the

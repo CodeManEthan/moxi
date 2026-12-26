@@ -542,24 +542,27 @@ def move_waiting(name: str, line: dict, *, repo: str, by: str, settings,
         return f"merge queue: moved at once to {line['level']}"
 
 
+def answer_level(question: states.Question, chose: str | None,
+                 configured: tuple[levels.Level, ...]) -> levels.Level | None:
+    """The level a choice gives: the level asked on a yes, `below` on a no, or the
+    level a hurry option names. None for other choices or a missing level."""
+    if is_hurry_question(question):
+        name = hurry_levels(question).get(chose or "")
+        return next((one for one in configured if one.name == name), None)
+    elif is_level_question(question) and chose in (YES, NO):
+        name = str(question.about)[len(ABOUT):]
+    else:
+        return None
+    given = next((one for one in configured if one.name == name), None)
+    return levels.below(configured) if given is not None and chose == NO else given
+
+
 def answered(state: states.State, question: states.Question, chose: str | None, *,
              ruling_id: str, record: str | None, by: str,
              configured: tuple[levels.Level, ...]) -> list[dict]:
-    """The level lines an answer to a level question writes: for every open build whose
-    newest level line names the question as `asked`, the level asked on a yes and the
-    level `below` gives on a no, and for a hurry question the level its option names,
-    each agreed by the ruling. Nothing for any other answer, or a level no longer
-    configured."""
-    if is_hurry_question(question):
-        given = next((one for one in configured
-                      if one.name == hurry_levels(question).get(chose or "")), None)
-    elif is_level_question(question) and chose in (YES, NO):
-        name = str(question.about)[len(ABOUT):]
-        level = next((one for one in configured if one.name == name), None)
-        given = (None if level is None
-                 else level if chose == YES else levels.below(configured))
-    else:
-        return []
+    """The level an answer gives (`answer_level`) for each open build whose newest
+    level line names the question as `asked`, agreed by the ruling."""
+    given = answer_level(question, chose, configured)
     if given is None:
         return []
     lines = []
@@ -594,6 +597,7 @@ __all__ = [
     "above",
     "agreed",
     "answer_about",
+    "answer_level",
     "answered",
     "as_set",
     "goes_in_at",

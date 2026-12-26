@@ -921,8 +921,8 @@ well. `--release` takes the park off, with a pointer or a reason too. The projec
 `mark PROJECT --park --record PTR`, covers every stage in the project, including rounds
 and stages added later, until the project is released. A stage's own park or release
 wins over the project's mark, regardless of which came first. Commissioning a parked
-stage also releases that stage. A park mark refuses no command; only the self-start
-stops at it. `--hold`, the mark's old name, is refused with a line naming `--park`; a
+stage also releases that stage. The self-start skips parked stages.
+`--hold`, the mark's old name, is refused with a line naming `--park`; a
 `hold.marked` line already in a log is read as the same mark.
 
 A stage with an open build is parked by its level: `--park` sets the build at the level
@@ -940,6 +940,16 @@ green; `mark` names `moxi rounds finish ROUND B<n> --leave` to take it out now. 
 with no open build that a park mark covers reads at the level that never runs in the read
 API's `build_levels`, unless its build finished: a finished stage, like the list, reads
 at none whatever mark covers it.
+
+A project's park also sets the level of each covered open build to the level that
+never runs. Builds already at that level keep their own park. The project's release
+restores the previous level of each build still parked by the project, at its newest
+rank and with any answer given meanwhile to a question it was waiting for.
+`--rank` by name keeps the project's park on a build. Another level or kind, or a
+park or release by name, takes ownership of that build's level. A release by name of
+a build parked by the project restores its previous level and writes the stage's
+`released` mark. Run the same project command again to finish an interrupted park or
+release.
 
 `next` says `parked: own mark, record PTR` for the stage's own mark, `project's mark`,
 or `level parked` for a build parked by its level (`reason TEXT` where the mark gave no

@@ -556,7 +556,8 @@ def run_printed(command):
 
 def test_a_projects_mark_over_an_open_build_names_the_mark_that_parks_it(built, capsys):
     commission("B1")
-    mark("proj-a", "--park", record=PROJECT_PTR)
+    log.append(log.project_log(built.parent), "stage.parked",
+               {"state": "parked", "record": PROJECT_PTR}, by="planner")
     command, row = still_runs("B1")
 
     line, data = listed_round(capsys)
