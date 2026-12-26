@@ -43,6 +43,11 @@ What the index already holds stays, through a rebuild too: one that can't read t
 use stops and leaves it, unless the file is damaged or holds no index (`why_it_stays`).
 Turned off while a child reads old sessions (`watch`), it stops that child within a batch.
 
+**Taking them out** is asked for by a note in the state store (`state.ask_removal`), and
+the next rebuild with the switch off does it (`moxi_memory.ingest`, "Old sessions taken
+out"). It reads the sessions since the moment again. Of a source it can't read it has only
+the stored rows, and `is_surely_new` says which of those stay.
+
 **The index's mark.** `meta` key `LEFT_OUT_KEY` holds the moment of a generation from which
 a child left old lines out; a child with the switch off writes it before it reads anything
 (`mark`). Under it a folder listed from the moment on counts as listed whole. A child that
@@ -54,11 +59,11 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from enum import Enum
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
-from . import index, settings, state
+from . import index, rows, settings, state
 
 #: The config key of the switch.
 KEY = "ingest.old_sessions"
@@ -221,6 +226,51 @@ def count_kept(moment: float, env: Mapping[str, str] | None = None) -> int:
             "AND session_id = held.session_id AND +time < ?)", (moment, moment)).fetchone()[0]
 
 
+def turn_time(turn_id: str | None) -> float | None:
+    """When a Codex turn began, by its id: Codex makes it a UUID of version 7, which opens
+    with the time in milliseconds. None for an id of another form. A line copied into a fork
+    is written with the time of the copy and keeps the id of its turn."""
+    import uuid
+
+    try:
+        parsed = uuid.UUID(turn_id or "")
+    except ValueError:
+        return None
+    return (parsed.int >> 80) / 1000 if parsed.version == 7 else None
+
+
+def is_surely_new(stored: Iterable[Mapping[str, Any]],
+                  moment: float) -> Callable[[Mapping[str, Any]], bool]:
+    """What tells, by the stored rows and tails of one session alone (`stored`, each its
+    columns by name), whether one of them was surely written at `moment` or later:
+
+    - its time is, and it has one;
+    - for Codex, so is its turn's (`turn_time`);
+    - for an OpenCode tool call or result, no message of its session, or of its subagent, is
+      older or has no time, since a fork gives a copied call the time of the copy."""
+    def agent(row: Mapping[str, Any]) -> str | None:
+        return row.get("agent_id")
+
+    def is_call(row: Mapping[str, Any]) -> bool:
+        return row.get("kind", rows.TOOL) == rows.TOOL      # a tail has no kind
+
+    def is_since(at: float | None) -> bool:
+        return at is not None and at >= moment
+
+    begun_before = {agent(row) for row in stored
+                    if not is_call(row) and not is_since(row["time"])}
+
+    def is_new(row: Mapping[str, Any]) -> bool:
+        if not is_since(row["time"]):
+            return False
+        if row["harness"] == "codex":
+            return is_since(turn_time(row["turn_id"]))
+        return not (row["harness"] == "opencode" and is_call(row)
+                    and agent(row) in begun_before)
+
+    return is_new
+
+
 def mark(conn, moment: float) -> None:
     """Write on the generation `conn` opens that lines from before `moment` are left out
     of it."""
@@ -356,5 +406,5 @@ def _asked(sc) -> bool:
 
 __all__ = ["BY", "DISABLE_LINE", "ENABLE_LINE", "KEY", "LEFT_OUT_KEY", "REINDEX_LINE",
            "UPDATE_LINE", "IndexStays", "count_kept", "has_begun", "is_busy", "is_marked",
-           "is_on", "mark", "read_moment", "settle", "settle_errors", "take_in_again",
-           "watch", "why_it_stays"]
+           "is_on", "is_surely_new", "mark", "read_moment", "settle", "settle_errors",
+           "take_in_again", "turn_time", "watch", "why_it_stays"]

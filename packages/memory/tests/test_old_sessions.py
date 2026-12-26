@@ -14,6 +14,7 @@ import shutil
 import sqlite3
 import textwrap
 import time
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -412,17 +413,19 @@ def read_subagents():
 
 class Chat:
     """A made-up session of one harness, begun at `at`. `say` adds a prompt and an answer
-    that hold a word, `at` or later, and writes the file."""
+    that hold a word, `at` or later, and writes the file. An OpenCode session goes into
+    the database of the one it is `beside`."""
 
-    def __init__(self, harness, at, serial=0):
+    def __init__(self, harness, at, serial=0, beside=None):
         from test_ingest_whole import session
 
         self.harness = harness
         root = api.root(harness)
         sid = f"0190b000-0000-7000-8000-00000000e1a{serial}"
         if harness == "opencode":
-            self.db = T.OpenCodeDb(os.path.dirname(root), start=at)
-            self.made = self.db.session()
+            self.db = T.OpenCodeDb(os.path.dirname(root),
+                                   start=at) if beside is None else beside.db
+            self.made = self.db.session(at=at)
             sid = self.made.id
         elif harness == "codex":
             self.made = T.CodexRollout(root, thread_id=sid, start=at)
@@ -450,6 +453,8 @@ class Chat:
             made.update()               # OpenCode stamps the session with each message
             self.db.write()
             return self
+        if self.harness == "codex":
+            made.turn(turn_id=turn_begun(made.clock))
         if self.harness in ("claude", "codex", "pi"):
             made.user(f"{word} question")
             made.assistant(f"{word} answer")
@@ -457,6 +462,12 @@ class Chat:
             made.turn(word)
         made.write()
         return self
+
+
+def turn_begun(at):
+    """A turn id as Codex makes one at `at`: a UUID that opens with the time."""
+    made = f"{int(at * 1000):012x}7{'0' * 3}8{'0' * 15}"
+    return str(uuid.UUID(made))
 
 
 def held_words(*words):
@@ -1414,6 +1425,248 @@ def test_a_grok_helper_filed_anew_keeps_its_old_rows(mode, moment_past, monkeypa
 
 
 # -- the switch thrown during a read --------------------------------------------------------
+
+# -- old sessions taken out -----------------------------------------------------------------
+
+def ask_removal():
+    sc = state.connect()
+    try:
+        state.ask_removal(sc)
+    finally:
+        sc.close()
+
+
+def removal():
+    """When someone asked for old sessions to be taken out, while that is to be done."""
+    sc = state.connect()
+    try:
+        return state.read_removal(sc)
+    finally:
+        sc.close()
+
+
+def named(harness, sid, name):
+    sc = state.connect()
+    try:
+        table.write_identity(sc, harness, sid, name)
+    finally:
+        sc.close()
+
+
+def test_a_removal_asked_for_twice_keeps_its_first_time():
+    sc = state.connect()
+    assert state.read_removal(sc) is None
+    state.ask_removal(sc, 5.0)
+    state.ask_removal(sc, 9.0)
+    assert state.read_removal(sc) == 5.0
+    state.clear_removal(sc)
+    assert state.read_removal(sc) is None
+    sc.close()
+
+
+def typed_words(*words):
+    with index.open_read() as reader:
+        texts = [text for (text,) in reader.conn.execute("SELECT text FROM typed")]
+    return {word for word in words if any(word in text for text in texts)}
+
+
+def lose_files(*chats):
+    """Take away what the harness keeps of these sessions."""
+    for chat in chats:
+        if chat.harness == "opencode":
+            chat.db.delete_session(chat.sid)
+            chat.db.write()
+        else:
+            os.remove(chat.made.path)
+
+
+def old_crossing_and_new(harness, moment):
+    """An old session, one that crosses the moment and a newer one, all read and named."""
+    old = Chat(harness, moment - 9000).say("oldword")
+    crosses = Chat(harness, moment - 5000, serial=1, beside=old).say("beforeword")
+    crosses.say("afterword", moment + 60)
+    new = Chat(harness, moment + 60, serial=2, beside=old).say("newword", moment + 90)
+    run()
+    for chat in (old, crosses, new):
+        named(harness, chat.sid, f"name of {chat.sid}")
+    return old, crosses, new
+
+
+WORDS = ("oldword", "beforeword", "afterword", "newword")
+
+
+@pytest.mark.parametrize("has_files", [True, False], ids=["read again", "gone"])
+@pytest.mark.parametrize("harness", HARNESSES)
+def test_a_removal_leaves_nothing_old_and_every_newer_session(harness, has_files, rebuild,
+                                                             moment_past):
+    old, crosses, new = old_crossing_and_new(harness, moment_past)
+    assert held_words(*WORDS) == set(WORDS)
+    typed = typed_words(*WORDS)         # none where the harness can't tell who typed
+    assert typed in (set(), set(WORDS))
+    turn_switch(on=False)
+    ask_removal()
+    if not has_files:
+        lose_files(old, crosses, new)
+    generation = index.current()
+    report = rebuild()
+    assert report.removed_old and report.dropped == 1 and "nothing old" in report.line()
+    assert index.current() > generation and index.generations() == [index.current()]
+    assert held_words(*WORDS) == {"afterword", "newword"}
+    assert typed_words(*WORDS) == typed & {"afterword", "newword"}
+    assert table_sessions() == {crosses.sid, new.sid}
+    assert table_row(harness, crosses.sid).identity == f"name of {crosses.sid}"
+    with index.open_read() as reader:
+        assert old_sessions.is_marked(reader.conn)
+        sources = {sid for (sid,) in reader.conn.execute("SELECT session_id FROM sources")}
+    # A file changed since the moment is opened, so its source is known, with no line.
+    assert sources - ({old.sid} if has_files else set()) == {crosses.sid, new.sid}
+    assert removal() is None
+    kept = held()
+    assert not rebuild().removed_old        # and the next one is an ordinary one
+    assert held() == kept or not has_files
+
+
+def copied_thread(moment, harness="codex"):
+    """A newer Codex thread of an older turn, as a fork that holds its parent's lines is
+    stored, and of a turn of its own."""
+    t = codex_thread(5, moment + 60)
+    t.turn(turn_id=turn_begun(moment - 9000))
+    t.user("copiedword")
+    t.turn(turn_id=turn_begun(moment + 90))
+    t.user("ownword")
+    t.turn(turn_id="auto-compact-1")
+    t.user("untoldword")
+    t.write()
+    return t
+
+
+def test_a_removal_judges_a_codex_line_it_cant_read_again_by_its_turn(rebuild, moment_past):
+    t = copied_thread(moment_past)
+    run()
+    words = ("copiedword", "ownword", "untoldword")
+    assert held_words(*words) == set(words)
+    turn_switch(on=False)
+    ask_removal()
+    os.remove(t.path)
+    rebuild()
+    assert held_words(*words) == {"ownword"}
+
+
+def test_a_removal_keeps_a_newer_codex_thread_that_was_compressed(rebuild, moment_past):
+    old = Chat("codex", moment_past - 9000).say("oldword")
+    new = Chat("codex", moment_past + 60, serial=1).say("newword")
+    run()
+    for chat in (old, new):
+        os.rename(chat.made.path, f"{chat.made.path}.zst")
+    turn_switch(on=False)
+    ask_removal()
+    rebuild()
+    assert held_words("oldword", "newword") == {"newword"}
+    assert table_sessions() == {new.sid}
+
+
+@pytest.mark.parametrize("crossing", [True, False])
+def test_a_removal_judges_an_opencode_call_it_cant_read_again_by_its_session(
+        crossing, rebuild, moment_past):
+    """A fork gives the calls it copies the time of the copy."""
+    db = T.OpenCodeDb(os.path.dirname(api.root("opencode")), start=moment_past + 60)
+    made = db.session()
+    made.user("firstprompt", at=moment_past + (-9000 if crossing else 65))
+    answer = made.assistant(at=moment_past + 70)
+    answer.tool("bash", {"command": "copiedcall"}, output="copiedoutput",
+                at=moment_past + 80)
+    answer.text("newanswer")
+    answer.complete()
+    made.update()
+    db.write()
+    run()
+    words = {"firstprompt", "copiedcall", "copiedoutput", "newanswer"}
+    assert held_words(*words) == words
+    db.delete_session(made.id)
+    db.write()
+    turn_switch(on=False)
+    ask_removal()
+    rebuild()
+    assert held_words(*words) == ({"newanswer"} if crossing else words)
+
+
+@pytest.mark.parametrize("cant_read", [root_gone, sessions_too_old])
+def test_a_removal_keeps_what_is_new_where_a_root_doesnt_answer(
+        cant_read, rebuild, moment_past, tmp_path):
+    old, crosses, new = old_crossing_and_new("grok", moment_past)
+    turn_switch(on=False)
+    ask_removal()
+    with cant_read(tmp_path):
+        assert rebuild().kept == 2
+        assert held_words(*WORDS) == {"afterword", "newword"}
+        assert table_sessions() == {crosses.sid, new.sid}
+    crosses.say("laterword", time.time() + 60)
+    run()
+    assert held_words("laterword", *WORDS) == {"laterword", "afterword", "newword"}
+
+
+def test_a_removal_keeps_a_newer_line_of_a_file_with_an_older_time(rebuild, moment_past):
+    """A copy or a restore can leave a file a time before its lines', and no listing since
+    the moment names it then."""
+    chat = Chat("claude", moment_past - 60).say("beforeword").say("afterword",
+                                                                 moment_past + 60)
+    run()
+    os.utime(chat.made.path, (moment_past - 8000,) * 2)
+    turn_switch(on=False)
+    ask_removal()
+    rebuild()
+    assert held_words("beforeword", "afterword") == {"afterword"}
+
+
+def test_a_removal_copies_no_line_with_no_time(moment_past):
+    chat = Chat("claude", moment_past + 60)
+    chat.made.user("untimedword")
+    chat.made.lines[-1] = without_time(chat.made.lines[-1])
+    chat.say("newword")
+    run()
+    assert held_words("untimedword", "newword") == {"untimedword", "newword"}
+    lose_files(chat)
+    turn_switch(on=False)
+    ask_removal()
+    run("rebuild")
+    assert held_words("untimedword", "newword") == {"newword"}
+
+
+def test_a_removal_takes_a_session_with_no_lines_out_of_the_table(moment_past):
+    """One a start wrote and no child read, and one that began while the rebuild ran."""
+    sc = state.connect()
+    table.write_start(sc, "claude", "old-start", None, now=moment_past - 60)
+    sc.close()
+    real = ingest.Ingest.walk
+
+    def begun_meanwhile(self, **kw):
+        table.write_start(self.sc, "claude", "new-start", None)
+        return real(self, **kw)
+
+    turn_switch(on=False)
+    ask_removal()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ingest.Ingest, "walk", begun_meanwhile)
+        run("rebuild")
+    assert table_sessions() == {"new-start"} and removal() is None
+
+
+@pytest.mark.parametrize("cant_read", [*CANT_READ, damaged_now])
+def test_a_removal_leaves_an_index_it_cant_read(cant_read, moment_past, spawned):
+    old_gone_and_new(moment_past)
+    turn_switch(on=False)
+    ask_removal()
+    before, generation = held(), index.current()
+    is_kept = cant_read is not damaged_now
+    with cant_read():
+        assert ingest.main(["--rebuild"]) == int(is_kept)
+        assert (index.current() == generation) is is_kept
+    assert (removal() is not None) is is_kept and spawned == ([] if is_kept else [["--walk"]])
+    if is_kept:
+        assert held() == before
+    else:
+        assert held_words("oldword", "goneword", "newword") == {"newword"}
+
 
 class Followed:
     """One child whose switch is thrown from inside, and what it starts after."""

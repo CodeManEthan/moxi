@@ -26,6 +26,9 @@ index. It holds these tables:
 - `first_setup`, one row: when memory was set up here (`moment`, empty until
   `moxi_memory.old_sessions.settle` writes it, once), and whether the store already held a
   session when it gained this table (`earlier`), which shows an older memory was in use.
+- `removal`, at most one row: when someone asked for old sessions to be taken out of
+  memory (`ask_removal`). It stands until a rebuild has built an index without them, or
+  until they are turned on again (`clear_removal`), so a kill doesn't lose it.
 
 **Requests.** A walk, a full read, a rebuild or a relabel someone asked for is never lost
 to a held writer lock. The child started for it records it here before it tries the
@@ -85,7 +88,8 @@ PROMPT_NOTE_KEEP_S = 90 * 86400
 #: again. The sixth step adds `prompt_notes`. The seventh adds `sessions.is_cloud`, 1 for
 #: a session read from sessions' store of pulled cloud copies; a row written before the
 #: step holds 0 until a child reads the session again. The eighth adds `first_setup` with
-#: its one row, whose `earlier` says whether the store held a session at that step.
+#: its one row, whose `earlier` says whether the store held a session at that step. The
+#: ninth adds `removal`.
 SCHEMA = (
     """
     CREATE TABLE sessions (
@@ -178,6 +182,12 @@ SCHEMA = (
     );
     INSERT INTO first_setup (one, moment, earlier)
         SELECT 1, NULL, EXISTS (SELECT 1 FROM sessions);
+    """,
+    """
+    CREATE TABLE removal (
+        one INTEGER PRIMARY KEY CHECK (one = 1),
+        asked REAL NOT NULL
+    );
     """,
 )
 
@@ -330,6 +340,28 @@ def write_moment(conn: sqlite3.Connection, moment: float) -> None:
     """Record when memory was set up here; a moment already there stays."""
     conn.execute("UPDATE first_setup SET moment = ? WHERE one = 1 AND moment IS NULL",
                  (moment,))
+
+
+# -- taking old sessions out ------------------------------------------------------------
+
+def ask_removal(conn: sqlite3.Connection, asked: float | None = None) -> None:
+    """Record that someone asked, at `asked` (now by default), for old sessions to be taken
+    out. One that stands already keeps its time."""
+    conn.execute("INSERT INTO removal (one, asked) VALUES (1, ?) ON CONFLICT (one) DO "
+                 "NOTHING", (time.time() if asked is None else asked,))
+
+
+def read_removal(conn: sqlite3.Connection) -> float | None:
+    """When someone asked for old sessions to be taken out, while that is still to be
+    done; None when nobody has. Reads only."""
+    row = conn.execute("SELECT asked FROM removal WHERE one = 1").fetchone()
+    return None if row is None else float(row[0])
+
+
+def clear_removal(conn: sqlite3.Connection) -> None:
+    """Forget that old sessions are to be taken out: they are, or they were turned on
+    again."""
+    conn.execute("DELETE FROM removal")
 
 
 # -- the rebuild entry ----------------------------------------------------------------
@@ -590,4 +622,5 @@ __all__ = ["STATE_DB", "SCHEMA", "KINDS", "PROMPT_NOTE_KEEP_S", "Late", "PromptN
            "take_request", "peek", "write_unfinished", "clear_unfinished",
            "read_unfinished", "read_quietly", "attach", "Waiting", "read_waiting",
            "write_waiting", "has_waiting", "waiting_sessions", "FirstSetup",
-           "read_first_setup", "write_moment"]
+           "read_first_setup", "write_moment", "ask_removal", "read_removal",
+           "clear_removal"]

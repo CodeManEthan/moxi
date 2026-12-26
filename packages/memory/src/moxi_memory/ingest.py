@@ -237,6 +237,16 @@ One that can't be read now (it is locked or busy, or its file may not be opened)
 take rows, so the child walks once before it ends, and its request waits again. One a newer
 memory wrote takes none and no later try can read it, so its request is not put back.
 
+**Old sessions taken out.** A rebuild that starts with the switch off while someone has
+asked for old sessions to be taken out (`state.read_removal`) keeps nothing old
+(`Ingest.removing`). It copies no line it left out, and of each source it neither read to
+its end nor chose not to read it keeps only the stored rows that are surely new
+(`old_sessions.is_surely_new`), a source that is gone among them, so no newer session goes
+for want of a file. From the session table it also removes each session with no row in the
+new index whose newest time is old. Then it clears the note. One that finds, once it has
+read everything, that old sessions were turned on meanwhile, or that the note is gone,
+drops its new generation and leaves the one in use.
+
 **The switch, thrown during a read.** A child that reads old sessions looks at the switch
 before each harness and each source, and after each batch (`Ingest.stop_if_off`). Once it
 is off the child stops: what it wrote stays, a rebuild's new generation is dropped and the
@@ -304,6 +314,8 @@ class Report:
     imported: bool = False
     not_set_up: bool = False
     switched_off: bool = False
+    removed_old: bool = False
+    called_off: bool = False
 
     def line(self) -> str:
         if self.imported:
@@ -317,6 +329,9 @@ class Report:
         if self.switched_off and self.mode in ("rebuild", "relabel"):
             return (f"{self.mode}: stopped, since old sessions were turned off; the index "
                     "in use stays")
+        if self.called_off:
+            return (f"{self.mode}: stopped, since old sessions aren't to be taken out any "
+                    "more; the index in use stays")
         text = (f"{self.mode}: {self.sources} sources read, {self.rows} rows and "
                 f"{self.tails} tails written, {self.sessions} sessions")
         if self.skipped:
@@ -329,6 +344,8 @@ class Report:
             text += f", {self.dropped} sessions dropped"
         if self.kept is not None:
             text += f", {self.kept} kept from the last index"
+        if self.removed_old:
+            text += "; it holds nothing old now"
         if self.switched_off:
             text += "; stopped, since old sessions were turned off"
         return text
@@ -595,14 +612,15 @@ class Ingest:
                  relabel: bool = False, launcher: links.Link | None = None,
                  rebuilding: bool = False, prior: Any = _OWN,
                  started: float | None = None, not_before: float | None = None,
-                 versioned: bool = False, is_on: Callable[[], bool] | None = None):
+                 versioned: bool = False, is_on: Callable[[], bool] | None = None,
+                 removing: bool = False):
         """`rebuilding` for a rebuild's run, whose `prior` is the generation it replaces
         (None when there is none), `versioned` for a version rebuild's; a walk's `prior`
         is `conn` itself. A run reads folder records and what memory read from under a
         folder in `prior`. `not_before` is the time before which a line is old and left
         out, None when old lines are read. `is_on` says whether the switch for old
         sessions is on now, asked while they are read (`stop_if_off`); None for a run
-        that asks nothing."""
+        that asks nothing. `removing` for a rebuild that takes old sessions out."""
         self.conn = conn
         self.prior = conn if prior is _OWN else prior
         self.rebuilding = rebuilding
@@ -650,7 +668,10 @@ class Ingest:
         #: holds of them (the module's "Old sessions left out"); each session it copied
         #: anything of.
         self.keeps_old = (rebuilding and self.prior is not None
-                          and not_before is not None)
+                          and not_before is not None and not removing)
+        #: A rebuild that takes old sessions out keeps of a source it didn't read only
+        #: what is surely new (the module's "Old sessions taken out").
+        self.removing = removing
         self.carried: set[tuple[str, str]] = set()
         self.fresh = fresh
         self.relabel = relabel
@@ -2127,10 +2148,10 @@ class Ingest:
                 and not any(h.compressed or source_key(h.source) == skey for h in hits))
 
     def kept_old(self) -> int:
-        """What a rebuild that leaves old lines out copies once it has read everything
-        (`copy_unread`). Returns how many sessions it copied that any rebuild would keep:
-        of a harness with a folder that didn't answer, or found only as compressed
-        rollouts."""
+        """What a rebuild that leaves old lines out, or takes them out, copies once it has
+        read everything (`copy_unread`). Returns how many sessions it copied that any
+        rebuild would keep: of a harness with a folder that didn't answer, or found only as
+        compressed rollouts."""
         copied = self.copy_unread() - (self.begun - self.broken)
         keep = self.keeping()
         return sum(1 for key in copied if key[0] in keep or key in self.compressed)
@@ -2167,7 +2188,12 @@ class Ingest:
         session's. It copies nothing the config leaves out (`_may_copy`, and no harness
         `harnesses` doesn't name) and nothing of a source it chose not to read
         (`passed`). It drops a source that is gone (`_is_gone`) and gave no old line, as
-        every rebuild drops one that is gone."""
+        every rebuild drops one that is gone.
+
+        **A rebuild that takes old sessions out** goes by the same two rules, but of what
+        they would copy it copies only the rows and tails that are surely new
+        (`old_sessions.is_surely_new`), of a source that is gone too, and the `sources` row
+        and secret-path calls only of a source that gave one of them."""
         from moxi import store
 
         old = self.prior
@@ -2199,7 +2225,8 @@ class Ingest:
                     copied.add((harness, session_id))
         for harness, source in old.execute(
                 "SELECT harness, source FROM sources WHERE session_id IS NULL").fetchall():
-            if (harness, source) not in settled and (self.versioned or harness in wanted):
+            if (not self.removing and (harness, source) not in settled
+                    and (self.versioned or harness in wanted)):
                 with store.transaction(self.conn):
                     self._copy_source(old, harness, source)
         self.carried |= copied
@@ -2224,17 +2251,27 @@ class Ingest:
                   if self._may_copy(harness, session_id, r.get("agent_id"))]
         known = own.union(*(given for _, given in stored))
         unread = {s for s in known if (harness, s) not in settled}
-        if not self.versioned:
+        if not self.versioned and not self.removing:
             holds_old = {s for r, given in stored for s in given
                          if r["time"] is None or r["time"] < self.policy.not_before}
             unread -= {s for s in unread - holds_old
                        if self._is_gone(harness, s, session_id)}
-        kept = [r for r, given in stored if not given or given & unread]
+        copied = [(r, given) for r, given in stored if not given or given & unread]
+        if self.removing:
+            is_new = old_sessions.is_surely_new([r for r, _ in stored], self.policy.not_before)
+            copied = [(r, given) for r, given in copied if is_new(r)]
+            unread &= set().union(*(given for _, given in copied))
+        kept = [r for r, _ in copied]
         self._put_copies([r for r in kept if "agent_id" in r],
                          [r for r in kept if "agent_id" not in r])
         for source in sorted(own & unread):
             self._copy_source(old, harness, source)
         return bool(kept or own & unread)
+
+    def held(self) -> set[tuple[str, str]]:
+        """Each session the generation this run writes holds a row or a tail of."""
+        return set(self.conn.execute("SELECT harness, session_id FROM rows UNION "
+                                     "SELECT harness, session_id FROM tails"))
 
     def _copy_source(self, old, harness: str, source: str) -> None:
         """Copy one `sources` row, with its cursor and reuse, and its secret-path calls."""
@@ -2467,8 +2504,20 @@ def _open_replaced(env, not_before: float | None) -> index.Reader | None:
         return None
 
 
+def _is_called_off(sc, is_on: Callable[[], bool]) -> bool:
+    """Whether old sessions aren't to be taken out any more: they were turned on, or the
+    note that asks for it is gone."""
+    return is_on() or state.read_removal(sc) is None
+
+
+def _old_sessions(sc, not_before: float) -> set[tuple[str, str]]:
+    """Each session of the table whose newest time is before `not_before`."""
+    return set(sc.execute("SELECT harness, session_id FROM sessions WHERE newest < ?",
+                          (not_before,)))
+
+
 def _rebuild(w, *, env, relabel: bool, config, launcher, not_before: float | None,
-             is_on: Callable[[], bool]) -> Report:
+             is_on: Callable[[], bool], removing: bool = False) -> Report:
     """Build a new generation from every source of every folder that answers, under the
     held writer lock `w`; keep what can't be known gone; switch to it; and drop from the
     session table each session it found no source for.
@@ -2485,6 +2534,10 @@ def _rebuild(w, *, env, relabel: bool, config, launcher, not_before: float | Non
     and leaves in the session table every session it copied anything of and every one
     whose newest time is before `not_before`: it doesn't list those, and no transcript
     holds the name a start gave one.
+
+    With `removing`, a rebuild with old lines left out keeps nothing old and clears the
+    note that asked for it (the module's "Old sessions taken out"). Its report says when it
+    stopped because that isn't to be done any more.
 
     A rebuild that reads old sessions stops when they are turned off meanwhile (`is_on`):
     it drops the new generation, the one in use stays, and its report says so.
@@ -2523,16 +2576,18 @@ def _rebuild(w, *, env, relabel: bool, config, launcher, not_before: float | Non
                                  fresh=True, relabel=relabel, launcher=launcher,
                                  rebuilding=True, prior=old.conn if old else None,
                                  started=started, not_before=not_before,
-                                 versioned=versioned, is_on=is_on)
+                                 versioned=versioned, is_on=is_on, removing=removing)
                     try:
                         with _stays_while_busy(not_before):
                             job.walk(full=True)
                             job.walk_again()
                             job.take_out_broken()
                             kept = (len(job.copy_unread()) if versioned else
-                                    job.kept_old() if job.keeps_old else job.copy_kept())
+                                    job.kept_old() if job.keeps_old or removing
+                                    else job.copy_kept())
                             waiting = job.rebuild_waiting()
                             job.stop_if_off()
+                        held = job.held() if removing else set()
                     except SwitchedOff:
                         stopped = True
                 finally:
@@ -2540,27 +2595,34 @@ def _rebuild(w, *, env, relabel: bool, config, launcher, not_before: float | Non
                 if old is not None:
                     old.close()
                     old = None
-                if stopped:
+                if stopped or removing and _is_called_off(sc, is_on):
                     w.remove_old()      # the new generation, which nothing points at
-                    job.report.switched_off = True
+                    job.report.switched_off = stopped
+                    job.report.called_off = not stopped
                     return job.report
                 w.switch(n)
+                every_session = set(sc.execute("SELECT harness, session_id FROM sessions"))
                 if versioned:
-                    dropped = 0
+                    seen = every_session
                 else:
-                    seen = set(job.seen)
                     keep = job.keeping()
-                    seen.update((h, s) for h, s in sc.execute(
-                        "SELECT harness, session_id FROM sessions")
-                        if h in keep or h not in job.harnesses)
+                    seen = job.seen | job.carried | {
+                        (h, s) for h, s in every_session
+                        if h in keep or h not in job.harnesses}
                     if job.keeps_old:
-                        seen |= job.carried
-                        seen.update((h, s) for h, s in sc.execute(
-                            "SELECT harness, session_id FROM sessions WHERE newest < ?",
-                            (not_before,)))
-                    dropped = table.remove_unseen(sc, seen, started)
+                        seen |= _old_sessions(sc, not_before)
+                dropped = 0
+                if removing:
+                    old_ones = _old_sessions(sc, not_before) - held
+                    # Its read of one may have written the row, which `remove_unseen` keeps.
+                    dropped = sum(table.remove(sc, *key) for key in old_ones & job.begun)
+                    seen -= old_ones
+                dropped += table.remove_unseen(sc, seen, started)
                 state.clear_unfinished(sc)
                 state.write_waiting(sc, waiting, (), replace=True)
+                if removing:
+                    state.clear_removal(sc)     # last: a kill before here does it again
+                    job.report.removed_old = True
             finally:
                 sc.close()
         finally:
@@ -2581,13 +2643,16 @@ def _rebuild(w, *, env, relabel: bool, config, launcher, not_before: float | Non
 
 
 def _do(w, mode: str, harness: str | None, session_id: str | None, *, env, config,
-        launcher, not_before: float | None, is_on: Callable[[], bool]) -> Report:
+        launcher, not_before: float | None, is_on: Callable[[], bool],
+        removing: bool = False) -> Report:
     """One mode's work under the held writer lock `w`. `not_before` is the time before
     which a line is old and left out, None when old lines are read; then the work stops
-    once `is_on` says that they were turned off, and the report says so."""
+    once `is_on` says that they were turned off, and the report says so. `removing` makes
+    a rebuild take old sessions out."""
     if mode in ("rebuild", "relabel"):
         return _rebuild(w, env=env, relabel=mode == "relabel", config=config,
-                        launcher=launcher, not_before=not_before, is_on=is_on)
+                        launcher=launcher, not_before=not_before, is_on=is_on,
+                        removing=removing)
     conn = w.connect()
     sc = state.connect(env)
     try:
@@ -2616,6 +2681,15 @@ def _take(env) -> state.Request | None:
     sc = state.connect(env)
     try:
         return state.take_request(sc)
+    finally:
+        sc.close()
+
+
+def _is_removal_asked(env) -> bool:
+    """Whether someone asked for old sessions to be taken out, which is still to be done."""
+    sc = state.connect(env)
+    try:
+        return state.read_removal(sc) is not None
     finally:
         sc.close()
 
@@ -2708,9 +2782,10 @@ def run(mode: str, harness: str | None = None, session_id: str | None = None, *,
                 report = _do(w, mode, harness, session_id, **given_on)
             else:
                 taken = _take(env)
+                removing = not_before is not None and _is_removal_asked(env)
                 try:
                     report = (Report(mode, idle=True) if taken is None else
-                              _do(w, taken.kind, None, None, **given_on))
+                              _do(w, taken.kind, None, None, removing=removing, **given_on))
                 except old_sessions.IndexStays as exc:
                     if not exc.is_newer:
                         _walk_instead(w, **given_on)
