@@ -313,7 +313,7 @@ def test_the_kinds_read_to_place_outputs_give_no_row_and_move_no_key():
     made.turn("zebra")
     made.write()
     [entry] = list(api.sources("antigravity"))
-    policy = rows.Policy(("credentials",), 1000)
+    policy = rows.Policy(("credentials",), 1000, None)
 
     def converted(kinds):
         read = api.records_since(entry.source, None, kinds=kinds).records
@@ -432,10 +432,10 @@ def test_a_read_that_does_not_finish_changes_nothing_and_is_done_again(harness, 
         if how == "is killed as it writes":
             put = ingest._put_exactly
 
-            def killed(conn, name, *rest):
+            def killed(conn, name, *rest, **how_put):
                 if name == "tails":
                     raise KeyboardInterrupt
-                return put(conn, name, *rest)
+                return put(conn, name, *rest, **how_put)
 
             patch.setattr(ingest, "_put_exactly", killed)
         else:

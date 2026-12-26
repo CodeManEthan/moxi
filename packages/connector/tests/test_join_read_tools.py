@@ -71,6 +71,7 @@ pytestmark = pytest.mark.usefixtures("reminded_values")
 sessions_api = modules.load("sessions").api
 ingest = importlib.import_module("moxi_memory.ingest")
 links = importlib.import_module("moxi_memory.links")
+old_sessions = importlib.import_module("moxi_memory.old_sessions")
 
 #: A made-up token of a credentials rule's shape: the canary.
 CANARY = "ghp_" + "Zq7Lm2Xc9Vb4Nn1Pk8Rt3Ws6Yd5Hf0Jg2UaX"
@@ -104,7 +105,8 @@ def _memory_config() -> dict:
 
 
 def _index(config: dict) -> None:
-    """Memory's own ingest over the test's home."""
+    """Memory's own ingest over the test's home, where memory is set up."""
+    old_sessions.settle(from_setup=True)
     assert ingest.run("walk", config=config, launcher=links.Link(links.NONE),
                       then=lambda args: None) is not None
 

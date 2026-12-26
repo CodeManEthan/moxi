@@ -63,7 +63,8 @@ SETTINGS = "settings.toml"
 #: The module's whole loader over a config text: the schema, then the rules it can't say.
 CONFIG_CHECK = "moxi_memory.settings:check_text"
 #: Says which harness roots hold how many sessions and how long each harness keeps them,
-#: offers to turn Claude Code's auto memory off, and offers the first full ingest.
+#: offers to turn Claude Code's auto memory off, and offers the first full ingest, whose no
+#: turns old sessions off.
 SETUP = "moxi_memory.setup:setup"
 #: Leaves Claude Code's settings as they are, and says so.
 TEARDOWN = "moxi_memory.setup:teardown"
