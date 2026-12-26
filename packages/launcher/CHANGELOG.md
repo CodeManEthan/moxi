@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Home's box opens on more addresses: `/m/ui/box/seat/<seat preset>` and
+  `/m/ui/box/preset/<project preset>` (or `<project preset>:<name>`, which fills the comms
+  name) put that preset and its place on; `/m/ui/box/again/<request id>` shows what an
+  earlier launch would run now and runs that request again at the press;
+  `/m/ui/box/edit-seat/<preset>`, `/m/ui/box/edit-preset/<preset>`,
+  `/m/ui/box/edit-helper/<helper>`, `/m/ui/box/new/project-preset`, `/m/ui/box/new/helper`
+  and `/m/ui/box/new/helper/<helper>` open a side sheet. An address sends nothing before
+  the press, and one that can't be followed says why in the box and applies nothing.
+  `/m/ui/box/name/<name>` of a project of kind `agent` that is no seat's now puts the line
+  on that project. Nothing links to the new addresses yet. They need the moxi-ui released
+  with this launcher, whose shell shows them as Home.
 - A launch or a fork whose caller gives `stamps` refuses `MOXI_COMMS_OPERATOR`, the
   operator's own stamp in comms: comms now lists it so that every launch removes it, and
   no session may hold it.
