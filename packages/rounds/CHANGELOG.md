@@ -8,6 +8,13 @@
 - Scripts that run `moxi rounds commission` must pass `--kind`. Use `--kind work`
   for the plain level with the shipped kinds. A missing flag lists the configured
   kinds and gives a command to retry.
+- Reversing an interrupted project park or release repairs the merge queue.
+  A project mark reports inaccessible rounds and queue lock timeouts, continues
+  through the other rounds, and shows how to retry. Repeating a park still
+  prints the leave command for a build in a running batch.
+- Parking a project parks its covered open builds. Releasing the project restores
+  the levels it parked. A project parked before this version parks none of its open
+  builds until its mark is written again.
 - A stage that waits on purpose is called parked in every view: `next` prints `parked:
   own mark, record PTR` (a stage's own mark is `own mark`, the project's stays
   `project's mark`), and the list, `show`, the self-start's line, the driver and the

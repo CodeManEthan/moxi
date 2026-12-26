@@ -921,8 +921,8 @@ well. `--release` takes the park off, with a pointer or a reason too. The projec
 `mark PROJECT --park --record PTR`, covers every stage in the project, including rounds
 and stages added later, until the project is released. A stage's own park or release
 wins over the project's mark, regardless of which came first. Commissioning a parked
-stage also releases that stage. A park mark refuses no command; only the self-start
-stops at it. `--hold`, the mark's old name, is refused with a line naming `--park`; a
+stage also releases that stage. The self-start skips parked stages.
+`--hold`, the mark's old name, is refused with a line naming `--park`; a
 `hold.marked` line already in a log is read as the same mark.
 
 A stage with an open build is parked by its level: `--park` sets the build at the level
@@ -941,6 +941,16 @@ with no open build that a park mark covers reads at the level that never runs in
 API's `build_levels`, unless its build finished: a finished stage, like the list, reads
 at none whatever mark covers it.
 
+A project's park also sets the level of each covered open build to the level that
+never runs. Builds already at that level keep their own park. The project's release
+restores the previous level of each build still parked by the project, at its newest
+rank and with any answer given meanwhile to a question it was waiting for.
+`--rank` by name keeps the project's park on a build. Another level or kind, or a
+park or release by name, takes ownership of that build's level. A release by name of
+a build parked by the project restores its previous level and writes the stage's
+`released` mark. Run the same project command again to finish an interrupted park or
+release.
+
 `next` says `parked: own mark, record PTR` for the stage's own mark, `project's mark`,
 or `level parked` for a build parked by its level (`reason TEXT` where the mark gave no
 pointer), and under it `release:` the command that releases it: `moxi rounds mark ROUND
@@ -949,10 +959,16 @@ list groups parked stages on the round's line (`parked: B1 (own mark, record PTR
 (project's mark, record PTR)`), and `show` gives the same line under the round's stages.
 A project's mark, or a stage's mark from an older log, can cover a stage whose open build
 stands at a level that runs, so the lander and the launcher still take that build; the
-list names each such stage after the parked part, with the mark that parks its build too
-(`parked, but its build still runs: B1 (moxi rounds mark ROUND B1 --park --reason
-TEXT)`), and its JSON row has `parked_running`, a list of `stage` and `command`, empty
-for a round with none. The list's JSON row, `show --json` and `next --json` keep the
+list names each such stage after the parked part, with the command that parks its
+build. For a project's mark, it prints `moxi rounds mark PROJECT --park` with the
+mark's pointer or reason. For a stage's mark, it prints `moxi rounds mark ROUND B1
+--park --reason TEXT`. The JSON row has `parked_running`, a list of `stage` and
+`command`, empty for a round with none. If a project's release stops partway through,
+the list names the builds still parked by the project under `project release pending`,
+with the project command that finishes the release. The JSON row includes those builds
+as `parked_release_pending`, also a list of `stage` and `command`.
+
+The list's JSON row, `show --json` and `next --json` keep the
 field name `on_hold`, a list of `stage`,
 `whose` (`stage`, `project` or `level`), `record`, `by`, `at`, `reason`, and for a level
 its `level` and the build's `kind`. The Rounds page says these stages are parked, with
