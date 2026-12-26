@@ -191,7 +191,7 @@ def _entries(plan, text: str, scope, reader: _Reader):
     """A harness entry's Replace: `(case, target, diff, label)`, from an entries run
     with `text` claimed, as install plans it."""
     run = entries.plan(plan.manifest, os.fspath(plan.loadout_dir), plan.ledger,
-                       claims={text: False}, scope=scope)
+                       claims={text: False}, scope=scope, absent=plan.absent)
     over = [a for a in run.actions if a.over and entries.covers(scope, a)
             and entries.named_by(text, a)]
     if not over:

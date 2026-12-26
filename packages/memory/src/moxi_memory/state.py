@@ -37,6 +37,9 @@ A call that must not wait long (a listener's write or query) opens the store wit
 which also stops a statement that runs past the same deadline with a progress handler.
 Either way the call raises `Late`, and the caller skips that step.
 
+`read_quietly` reads the store for turns' start count without changing it: opened by
+`moxi.store.connect_read_only`, in one transaction, never brought up to date.
+
 `sqlite3` is imported inside the calls, so importing this module is cheap.
 """
 
@@ -44,14 +47,16 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, TypeVar
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     import sqlite3
+
+T = TypeVar("T")
 
 #: The store's file name in memory's state directory.
 STATE_DB = "state.db"
@@ -486,6 +491,48 @@ def peek(env: Mapping[str, str] | None = None) -> tuple[Request | None, float | 
         conn.close()
 
 
+# -- a read that leaves the store as it is --------------------------------------------
+
+def read_quietly(read: Callable[[sqlite3.Connection], T],
+                 env: Mapping[str, str] | None = None, *, timeout_s: float) -> T | None:
+    """`read(conn)` on the store, opened read-only (`moxi.store.connect_read_only`); None,
+    with `read` not called, when there is no store, no session table yet, or a store of
+    a newer memory. An older store is read as it is and never brought up to date.
+
+    The store and a `-wal` file with changes not folded into it yet keep their bytes.
+    SQLite may make a `-shm` file and an empty `-wal` file beside a store in
+    write-ahead-log mode, or change the `-shm`, and leave them there. Everything is read
+    in one transaction, so a writer that commits meanwhile changes nothing in the answer.
+
+    A lock is waited for `timeout_s`. A store that is locked past it, or is there and
+    can't be read, raises (`sqlite3.Error`, `OSError`, `moxi.store.StoreError`, or `Late`
+    from a `bounded` block in `read`)."""
+    from moxi import store
+
+    where = path(env)
+    try:
+        os.stat(where)
+    except FileNotFoundError:
+        return None
+    conn = store.connect_read_only(where, timeout_s=timeout_s)
+    try:
+        conn.execute("BEGIN")
+        return _read_current(conn, read)
+    finally:
+        conn.close()
+
+
+def _read_current(conn: sqlite3.Connection,
+                  read: Callable[[sqlite3.Connection], T]) -> T | None:
+    """`read(conn)`, or None for a store with no session table or of a newer memory."""
+    if int(conn.execute("PRAGMA user_version").fetchone()[0]) > len(SCHEMA):
+        return None
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                    "AND name = 'sessions'").fetchone() is None:
+        return None
+    return read(conn)
+
+
 def attach(conn: sqlite3.Connection, alias: str = "state",
            env: Mapping[str, str] | None = None) -> bool:
     """Attach the state store to `conn` (an index reader) as `alias`, so a query can read
@@ -505,5 +552,5 @@ __all__ = ["STATE_DB", "SCHEMA", "KINDS", "PROMPT_NOTE_KEEP_S", "Late", "PromptN
            "Entry", "Request", "path", "connect", "bounded", "write_prompt_note",
            "write_entry", "clear_entry", "read_entry", "ask", "read_request",
            "take_request", "peek", "write_unfinished", "clear_unfinished",
-           "read_unfinished", "attach", "Waiting", "read_waiting", "write_waiting",
-           "has_waiting", "waiting_sessions"]
+           "read_unfinished", "read_quietly", "attach", "Waiting", "read_waiting",
+           "write_waiting", "has_waiting", "waiting_sessions"]

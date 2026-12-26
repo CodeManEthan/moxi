@@ -1197,6 +1197,9 @@ class _Look:
     handed: Handed | None = None
     is_build: bool = False
     scratch_line: str = ""
+    #: The condition of `unmet` that the worktree holds changes not committed, None where
+    #: it holds none: the mark `unmet_but_changes` tells it apart by.
+    uncommitted: Unmet | None = None
 
 
 @dataclass(frozen=True)
@@ -2775,7 +2778,9 @@ def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
     cloud is one of them: while it takes checks and may take this one, full or not, only
     the machines named ahead of it are polled (`CloudPlace.keeps`), and it is tried when
     a place there is free and no earlier check waits for it. Where it takes nothing, is
-    out or cut the check once, every machine is polled. What `_run` gives,
+    out or cut the check once, every machine is polled, and so is every one once the
+    cloud has had no place for the check for the project's `cloud_check.full_wait_s`
+    (`CloudPlace.note_wait`). What `_run` gives,
     with an `_OnLane` in place of the place held for a run on a lane, or a `_LostRun` for
     one lost there in a project that names its places. Raises
     `quiet.Blocked` where an update of the install is pending or was made: before a place
@@ -2935,10 +2940,13 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     then goes to the cloud where it has room and no earlier check waits for it, waiting
     for the turn; else it waits in this line. While the cloud takes checks and may take
     this one, full or not, only those machines are polled, and the cloud is tried once a
-    place is free, the turn is free and no earlier check waits for it. Where it takes
-    nothing, every machine is, and the cloud is tried again once it may and no machine
-    named before it can start the check. A session that ends, or one that is counted,
-    starts the stall clock again.
+    place is free, the turn is free and no earlier check waits for it. Once it has had no
+    place for the check for `cloud_check.full_wait_s` (`CloudPlace.note_wait`), every
+    machine is polled too and the first place that is free takes the check, the cloud
+    still tried as before; a full cloud is still looked at (`CloudPlace.note_full`).
+    Where it takes nothing, every machine is, and the cloud is tried again once it may and
+    no machine named before it can start the check. A session that ends, or one that is
+    counted, starts the stall clock again.
 
     The ticket holds the wait's own tag (`check_line.TICKET_TAG`), and every act on it,
     its giving up at the end included, is made only while the file holds that tag, so a
@@ -2962,7 +2970,8 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
 
     def staying() -> bool:
         """Whether only the machines named ahead of the cloud are asked at this poll: the
-        cloud takes checks and may take this one (`CloudPlace.keeps`)."""
+        cloud takes checks and may take this one, and the check has waited for a place
+        there for less than `cloud_check.full_wait_s` (`CloudPlace.keeps`)."""
         return choice is not None and cloud is not None and cloud.keeps(choice)
 
     # The one item is the check's ticket in the line, replaced where a lane that ran
@@ -3103,7 +3112,8 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 say(line)
             if cloud is not None and choice is not None:
                 cloud.is_open(choice, mine[0])
-            if cloud is not None and staying() and not cloud.has_room():
+            if (cloud is not None and choice is not None and cloud.stays(choice)
+                    and not cloud.has_room()):
                 cloud.note_full(mine[0])
             if cloud is not None and cloud.is_next(choice, mine[0]):
                 # A machine named ahead of the cloud goes first. A lane there was asked
@@ -3114,6 +3124,10 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                         return local
                 close_all()
                 cloud.go(choice, mine[0], wait=False, tag=own_tag)
+            if cloud is not None and choice is not None:
+                # Still here: a cloud that had no place for it for its time opens the
+                # machines named after it to this poll.
+                cloud.note_wait(choice)
             tried_here = here_counts()
             no_machine = choice is not None and not choice.takes(_monotonic())
             if no_machine:
@@ -4003,9 +4017,10 @@ def _step_name(name: str, stage: str, step: str | None) -> None:
                           "--step", plain)
 
 
-def _moved(before: _Look, *, name: str, stage: str, again: str) -> list[Unmet]:
+def _moved(before: _Look, *, name: str, stage: str, again: str,
+           changes: bool = True) -> list[Unmet]:
     """What changed in the worktree while the run ran, read again now: the tip, or
-    anything uncommitted. Empty when neither did."""
+    anything uncommitted, which `changes` false leaves out. Empty when neither did."""
     try:
         now = read_tip(before.worktree, before.build.branch)
     except GitError as exc:
@@ -4017,7 +4032,7 @@ def _moved(before: _Look, *, name: str, stage: str, again: str) -> list[Unmet]:
             f"the tip of {before.build.branch} moved from {before.tip[:12]} to "
             f"{(now.tip or 'nothing')[:12]} while the check ran, so nothing is recorded: "
             "the commit that ran is not known", again))
-    if not now.clean:
+    if changes and not now.clean:
         unmet.append(Unmet(
             f"the worktree {before.worktree} changed while the check ran, so nothing is "
             "recorded: what ran is not the commit", f"commit or put away the changes, "
@@ -4162,10 +4177,20 @@ def look_build(view, *, name: str, stage: str, settings, again: str) -> _Look:
                  timeout_s=None, by_ci_run=False)
 
 
-def moved_since(before: _Look, *, name: str, stage: str, again: str) -> list[Unmet]:
+def moved_since(before: _Look, *, name: str, stage: str, again: str,
+                changes: bool = True) -> list[Unmet]:
     """What changed in the build's worktree since `before` was read (`look_build`): the
-    tip, or anything uncommitted; empty when neither did."""
-    return _moved(before, name=name, stage=stage, again=again)
+    tip, or anything uncommitted, which `changes` false leaves out, as for the record of
+    a cloud request that was sent (`unmet_but_changes`); empty when neither did."""
+    return _moved(before, name=name, stage=stage, again=again, changes=changes)
+
+
+def unmet_but_changes(found: _Look) -> list[Unmet]:
+    """What `look_build` found unmet, less the worktree's changes not committed
+    (`found.uncommitted`): what still refuses the wait for the result of a cloud request
+    that was sent, or may have been, its read and its record. The cloud checks a commit,
+    so the worktree's files have no part in that result."""
+    return [one for one in found.unmet if one is not found.uncommitted]
 
 
 def first_at(before: _Look) -> dict:
@@ -4315,9 +4340,10 @@ def _read_git(found: _Look, git: Git, worktree: Path, build: builds.Build,
             f"{build.branch}, the branch of {stage}",
             f"git -C {shlex.quote(str(worktree))} switch {shlex.quote(build.branch)}"))
     if here.has_changes():
-        unmet.append(Unmet(
+        found.uncommitted = Unmet(
             f"the worktree {worktree} holds changes not committed, and a check runs on a "
-            "commit", "commit them, or put them away, then run the check again"))
+            "commit", "commit them, or put them away, then run the check again")
+        unmet.append(found.uncommitted)
     tip = git.branch(build.branch)
     if tip is None:
         unmet.append(Unmet(f"the branch {build.branch} of {stage} is not in "
@@ -4724,6 +4750,7 @@ __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEO
            "place_of",
            "refusal_line",
            "repo_line_first",
+           "unmet_but_changes",
            "argv_now", "runs", "newest", "why_not", "passes",
            "finding_waits", "recorded_argv",
            "step_entry", "stage_entry", "done_when_after", "report_steps", "verdict_steps",

@@ -62,8 +62,8 @@ def test_each_row_comes_with_its_facts_and_the_rows_are_statuss(lo):
         r.as_json() for r in install.status().rows]
     facts = view.row_facts(done)
     assert len(facts) == len(done.outcome.rows) == len(done.sources)
-    assert all(set(f) == {"form", "edited", "covers", "prior", "applies", "ignores"}
-               for f in facts)
+    assert all(set(f) == {"form", "edited", "covers", "prior", "applies", "ignores",
+                          "unsupported"} for f in facts)
 
 
 # -- form -----------------------------------------------------------------------------------
@@ -345,14 +345,10 @@ def test_item_notes_name_each_entry_the_sentences_name(lo):
     assert notes == {
         ("hook", "guard-rm", "codex", "trust"),
         ("hook", "guard-rm", "codex", "unconfirmed"),
-        ("hook", "guard-rm", "opencode", "no-hooks"),
-        ("hook", "guard-rm", "pi", "writes-nothing"),
         ("permissions", "git-reads", "codex", "unconfirmed"),
         ("permissions", "ls-reads", "codex", "unconfirmed"),
         ("permissions", "git-reads", "opencode", "unconfirmed"),
         ("permissions", "ls-reads", "opencode", "unconfirmed"),
-        ("permissions", "git-reads", "pi", "writes-nothing"),
-        ("permissions", "ls-reads", "pi", "writes-nothing"),
         ("mcp", "docs", "opencode", "unconfirmed"),
     }
     # The sentences stay for the terminal.
@@ -368,6 +364,54 @@ def test_a_harness_loadout_writes_nothing_for_is_noted_on_the_item(lo):
     notes = install.status_plan().run.item_notes
     assert {"kind": "mcp", "name": "docs", "harness": "other",
             "code": "writes-nothing"} in notes
+
+
+# -- unsupported ----------------------------------------------------------------------------
+
+def unsupported(found: dict) -> dict:
+    """The kind and harness of each `off` row, by whether the row is `unsupported`."""
+    assert not any(r["unsupported"] for r in found.values() if r["state"] != "off")
+    return {flag: {(kind, h) for (kind, _, h, _), r in found.items()
+                   if r["state"] == "off" and r["unsupported"] is flag} for flag in (True, False)}
+
+
+def test_a_kind_or_form_a_harness_has_no_place_for_reads_unsupported(lo):
+    opencode_row()
+    kit.use_pi()
+    (lo / "agents" / "codexer.toml").write_text(
+        'name = "codexer"\ndescription = "d"\ndeveloper_instructions = "x"\n', encoding="utf-8")
+    kit.manifest(lo, '[user]\nskills = ["review"]\nagents = ["helper"]\nhooks = ["guard-rm"]\n'
+                     'permissions = ["ls-reads"]\n' + HOOK + PERMS)
+    assert unsupported(rows()) == {False: set(), True: {
+        ("agent", "pi"), ("hook", "pi"), ("hook", "opencode"), ("permissions", "pi")}}
+    kit.manifest(lo, '[user]\nagents = ["codexer"]\n')
+    assert unsupported(rows()) == {False: set(), True: {
+        ("agent", "claude"), ("agent", "opencode"), ("agent", "pi")}}
+    assert not any("unsupported" in r.as_json() for r in install.status().rows)
+
+
+@pytest.mark.parametrize("listed", ["", '[skill."gone/tidy"]\nharnesses = ["claude", "codex"]\n'])
+@pytest.mark.parametrize("state", ["ABSENT", "BROKEN"])
+def test_a_module_that_isnt_there_or_is_broken_is_no_unsupported_harness(
+        lo, monkeypatch, state, listed):
+    from moxi import modules
+
+    kit.manifest(lo, '[user]\nskills = ["gone/tidy"]\n' + listed)
+    found = modules.Found(name="gone", state=getattr(modules, state), reason="why")
+    load = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: found if name == "gone"
+                        else load(name, **kw))
+    off = unsupported(rows())
+    assert off[True] == set() and {("skill", "claude"), ("skill", "codex")} <= off[False]
+
+
+def test_an_item_the_person_switched_off_is_not_unsupported(lo):
+    kit.use_pi()
+    kit.manifest(lo, '[user]\nskills = ["review"]\nagents = ["helper"]\nhooks = ["guard-rm"]\n'
+                     'disabled = ["skill:review@codex", "agent:helper@pi", "hook:guard-rm@pi"]\n'
+                     + HOOK)
+    assert unsupported(rows()) == {True: set(), False: {
+        ("skill", "codex"), ("agent", "pi"), ("hook", "pi")}}
 
 
 def test_what_each_item_writes(lo):
@@ -393,6 +437,7 @@ def test_what_each_item_writes(lo):
 # -- the global file ------------------------------------------------------------------------
 
 def test_each_global_file_says_what_loadout_adds_there(lo):
+    kit.use_pi()
     (lo / "global.md").write_text("Be brief.\n")
     kit.manifest(lo, '[global]\nmode = "managed"\n')
     done = install.status_plan()

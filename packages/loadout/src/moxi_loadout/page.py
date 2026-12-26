@@ -18,7 +18,8 @@
     GET  /api/replace-preview  what a Replace of one row would do: the case, the diff,
                           where the copy goes, what the diff leaves out
     GET  /api/projects    the projects a project section can name by key
-    GET  /api/drift       how many items aren't `ok` or `off`
+    GET  /api/drift       how many items need the user: any state but `ok`,
+                          `partly` and `off`, or a `partly` one they can mend
     GET  /api/job         one page job: running, done (with its outcome) or interrupted
     POST /api/add         `moxi loadout add KIND NAME [--project P] [--harness H]...`, as a
                           job (202)
@@ -74,8 +75,8 @@ lb = _ui.api.loopback
 #: them (a test holds them equal), written out so this module imports none of loadout's.
 KINDS = ("skill", "agent", "hook", "permissions", "mcp")
 MODES = ("off", "managed", "if-absent")
-STATES = ("ok", "missing", "stale", "modified", "blocked", "would-commit", "bad-source",
-          "off")
+STATES = ("ok", "partly", "missing", "stale", "modified", "blocked", "would-commit",
+          "bad-source", "off")
 #: Where an act's job is read.
 JOB_ROUTE = "/api/job"
 #: The longest name, id or section name a body takes.
@@ -101,11 +102,13 @@ _LINES = lb.Out("list", items=_SAYS)
 _PROBLEM = _MAYBE_SAYS
 
 #: One item for one harness, or a placement no longer wanted: `state` one of `ok`,
-#: `missing`, `stale`, `modified`, `blocked`, `would-commit`, `bad-source` and `off`.
+#: `partly`, `missing`, `stale`, `modified`, `blocked`, `would-commit`, `bad-source` and
+#: `off`.
 #: `scope` is `user` or a project section's name, null for a placement whose record
 #: names none; `name` can be a path (an ignore file's row). `replaceable` says that
 #: `install --replace` places over what stands in the row's way: an occupant, one git
-#: tracks among them, or a file edited by hand.
+#: tracks among them, or a file edited by hand. `mendable` says that the person can make a
+#: `partly` row hold in full.
 ROW = lb.Out("table", items={
     "scope": _MAYBE_SAYS,
     "kind": _MAYBE,
@@ -115,6 +118,7 @@ ROW = lb.Out("table", items={
     "reason": _SAYS,
     "target": _MAYBE_PATH,
     "replaceable": lb.Out("bool"),
+    "mendable": lb.Out("bool"),
 })
 
 #: A row as the view gives it: `ROW`, and how loadout places the item (`form`: `link`,
@@ -122,8 +126,9 @@ ROW = lb.Out("table", items={
 #: placement of loadout's was edited where it stands (`edited`), the items the Codex
 #: rules file holds on its row (`covers`), whether the entry was the user's before
 #: loadout's (`prior`), the sections under which `install` applies the row (`applies`:
-#: `section`, `whole`, or null when no run does), and whether install covers a
-#: `would-commit` row with its ignore file (`ignores`).
+#: `section`, `whole`, or null when no run does), whether install covers a
+#: `would-commit` row with its ignore file (`ignores`), and whether the row is `off`
+#: because its harness takes no item of that kind or form (`unsupported`).
 VIEW_ROW = lb.Out("table", items={
     **ROW.items,
     "form": _MAYBE,
@@ -132,6 +137,7 @@ VIEW_ROW = lb.Out("table", items={
     "prior": lb.Out("bool"),
     "applies": _MAYBE,
     "ignores": lb.Out("bool"),
+    "unsupported": lb.Out("bool"),
 })
 
 #: How many rows are in each state; a state no row is in is left out.
@@ -259,8 +265,8 @@ VIEW_ITEM = lb.Out("table", items={
 
 #: A note on one item for one harness: `code` one of `trust` (Codex runs a new hook only
 #: once trusted), `agents-off` (Codex's agents switch is off), `unconfirmed` (no run has
-#: confirmed the harness reads it as loadout writes it), `no-hooks` (OpenCode takes no
-#: hooks), `writes-nothing` (loadout writes nothing for that harness).
+#: confirmed the harness reads it as loadout writes it), `writes-nothing`
+#: (loadout writes nothing for that harness, one of the user's own).
 ITEM_NOTE = lb.Out("table", items={"kind": _TEXT, "name": _TEXT, "harness": _TEXT,
                                    "code": _TEXT})
 

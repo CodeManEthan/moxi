@@ -609,6 +609,23 @@ NOT_CLIPPED = {
       const lines = box("wrapper", "height: 40px; overflow-y: auto");
       for (let i = 0; i < 10; i += 1) lines.append(box("row" + i, "", "a row of the list " + i));
       panel.append(lines);""",
+    "below-the-fold-inside-a-clipping-box": """
+      const row = box("last", "margin-top: 80px", "Last row");
+      const scroll = box("scroll", "height: 40px; overflow-y: auto; display: flow-root", row);
+      panel.append(box("outer", "height: 40px; overflow: hidden", scroll));""",
+    "at-a-fractional-scroll-edge": """
+      const button = document.createElement("button");
+      button.setAttribute("aria-label", "Last row");
+      button.style.cssText = "display: block; height: 21px; margin-top: 19.75px";
+      const scroll = box("scroll", "position: relative; top: .5px; height: 40px; overflow-y: auto",
+                         button, box("spacer", "height: 80px"));
+      panel.append(box("outer", "height: 40px; overflow: hidden", scroll));""",
+    "above-the-fold-in-a-reversed-scroll-box": """
+      const row = box("first", "flex: none", "First row");
+      const scroll = box("scroll", "height: 40px; overflow-y: auto; display: flex; "
+                                  + "flex-direction: column-reverse",
+                         box("spacer", "height: 80px; flex: none"), row);
+      panel.append(box("outer", "height: 40px; overflow: hidden", scroll));""",
     "visually-hidden": """panel.append(box("wrapper", "position: absolute; width: 1px; height: 1px; "
                                             + "overflow: hidden", "Only for a screen reader"));""",
     "under-a-fixed-overlay": """panel.append(box("wrapper", "", line("text")));
@@ -630,6 +647,35 @@ CLIPPED = {
     "past-a-scroll-boxs-edge": (
         'panel.append(box("wrapper", "width: 200px; overflow-x: auto", line("text")));',
         r"span#text .* past the shown edge of the scroll box div#wrapper"),
+    "sideways-cut-below-the-fold": (
+        """const text = line("text");
+        text.style.marginTop = "80px";
+        const scroll = box("scroll", "width: 200px; height: 40px; overflow: auto", text);
+        panel.append(box("outer", "height: 40px; overflow: hidden", scroll));""",
+        r"span#text .* past the shown edge of the scroll box div#scroll"),
+    "below-a-clipping-box-without-scrolling": (
+        """const row = box("last", "margin-top: 80px", "Last row");
+        panel.append(box("outer", "height: 40px; overflow: hidden",
+                         box("inner", "height: 40px; display: flow-root", row)));""",
+        r"div#last .* cut off by the overflow of div#outer"),
+    "below-the-fold-in-a-scroll-box-that-is-cut": (
+        """const row = box("last", "margin-top: 80px", "Last row");
+        const scroll = box("scroll", "height: 60px; overflow-y: auto; display: flow-root", row);
+        panel.append(box("outer", "height: 40px; overflow: hidden", scroll));""",
+        r"div#last .* cut off by the overflow of div#outer \(0 px across, 20 px down\)"),
+    "above-the-start-of-a-scroll-box": (
+        """const row = box("last", "position: relative; top: -25px", "Outside the scroll range");
+        panel.append(box("scroll", "height: 40px; overflow-y: auto", row,
+                         box("spacer", "height: 80px")));""",
+        r"div#last .* past the shown edge of the scroll box div#scroll"),
+    "above-the-start-at-a-fractional-scroll-edge": (
+        """const button = document.createElement("button");
+        button.setAttribute("aria-label", "First row");
+        button.style.cssText = "display: block; position: relative; top: -.75px";
+        const scroll = box("scroll", "position: relative; top: -.5px; height: 40px; overflow-y: auto",
+                           button, box("spacer", "height: 80px"));
+        panel.append(box("outer", "height: 40px; overflow: hidden", scroll));""",
+        r'button "First row" is cut off by the overflow of div#outer'),
     "inside-a-shadow-root": (
         'panel.append(shadow(box("wrapper", "width: 200px; overflow: clip", line("text"))));',
         r"div > span#text .* cut off by the overflow of div > div#wrapper"),

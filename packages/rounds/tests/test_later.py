@@ -1,0 +1,1021 @@
+"""The put-off list: its items and their events, the reader of a wait, the command, and
+the look that brings an item back."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from moxi_rounds import events, index, later, log, needs, opening, questions, reaching
+from moxi_rounds import state as states
+from moxi_rounds.errors import BadArgument, RoundsError
+
+PROJ = "proj-a"
+T0 = "2026-05-01T09:00:00Z"
+T1 = "2026-05-02T09:00:00Z"
+T2 = "2026-05-03T09:00:00Z"
+HERE = "box-a"
+THERE = "box-b"
+
+
+def event(n, kind, at=T0, by="scout", **fields):
+    return {"v": 1, "n": n, "at": at, "actor": by, "type": kind, **fields}
+
+
+def added(n=1, item_id="D1", **more):
+    fields = {"id": item_id, "text": "tidy the cache reader", "until": ["proj-a/x:B3"],
+              "round": "proj-a/y", "machine": HERE, **more}
+    return event(n, later.ADDED, **fields)
+
+
+# -- the record --------------------------------------------------------------------------
+
+def test_each_event_passes_the_check_with_its_required_fields():
+    events.check(later.ADDED, {"id": "D1", "text": "t", "until": ["3d"], "machine": HERE})
+    events.check(later.UNREAD, {"id": "D1", "wait": "proj-a/x:B3", "read": False})
+    events.check(later.DUE, {"id": "D1", "why": later.COME})
+    events.check(later.TAKEN, {"id": "D1", "machine": THERE})
+    events.check(later.TELLING, {"key": "k", "to": "lead-a", "text": "t", "machine": HERE,
+                                 "items": [{"id": "D1", "told": later.TOLD_DUE}]})
+    events.check(later.TOLD, {"key": "k", "outcome": "sent"})
+    events.check(later.WAITS, {"id": "D1", "until": ["3d"], "machine": HERE})
+    events.check(later.ENDED, {"id": "D1", "how": later.DONE})
+    assert set(later.TYPES) <= set(events.TYPES)
+
+
+def test_an_added_item_waits_with_what_it_was_given():
+    listing = later.fold([added(owner="kestrel", record="comms:9")])
+    item = listing.find("D1")
+    assert item.state == later.WAITING
+    assert item.until == ("proj-a/x:B3",)
+    assert (item.round, item.owner, item.by, item.machine, item.record) == (
+        "proj-a/y", "kestrel", "scout", HERE, "comms:9")
+    assert item.waits_at == T0
+    assert listing.next_id() == "D2"
+
+
+def test_an_id_is_never_given_twice_and_the_count_goes_past_ended_ones():
+    listing = later.fold([added(1, "D1"), added(2, "D1", text="again"), added(3, "D2"),
+                          event(4, later.ENDED, id="D2", how=later.REMOVED, reason="r")])
+    assert [one.id for one in listing.items] == ["D1", "D2"]
+    assert listing.find("D1").text == "tidy the cache reader"
+    assert listing.next_id() == "D3"
+    assert [one.id for one in listing.open()] == ["D1"]
+
+
+def test_due_then_ended_and_nothing_after_the_end_changes_it():
+    listing = later.fold([
+        added(), event(2, later.DUE, T1, id="D1", why=later.COME, reason="B3 finished"),
+        event(3, later.ENDED, T2, id="D1", how=later.DONE, record="proj-a/y:B9"),
+        event(4, later.WAITS, T2, id="D1", until=["3d"], machine=THERE)])
+    item = listing.find("D1")
+    assert item.state == later.ENDED_STATE
+    assert (item.due_at, item.why, item.reason) == (T1, later.COME, "B3 finished")
+    assert (item.ended.how, item.ended.record, item.ended.at) == (
+        later.DONE, "proj-a/y:B9", T2)
+    assert item.until == ("proj-a/x:B3",)
+
+
+def test_a_second_due_keeps_the_first():
+    listing = later.fold([added(), event(2, later.DUE, T1, id="D1", why=later.COME),
+                          event(3, later.DUE, T2, id="D1", why=later.NEVER)])
+    assert (listing.find("D1").due_at, listing.find("D1").why) == (T1, later.COME)
+
+
+def test_unread_keeps_the_first_time_until_the_wait_reads_again():
+    listing = later.fold([
+        added(), event(2, later.UNREAD, T1, id="D1", wait="proj-a/x:B3", read=False),
+        event(3, later.UNREAD, T2, id="D1", wait="proj-a/x:B3", read=False)])
+    assert listing.find("D1").unread == {"proj-a/x:B3": T1}
+    again = later.fold([
+        added(), event(2, later.UNREAD, T1, id="D1", wait="proj-a/x:B3", read=False),
+        event(3, later.UNREAD, T2, id="D1", wait="proj-a/x:B3", read=True)])
+    assert again.find("D1").unread == {}
+
+
+def telling(n, key, to="lead-a", ids=("D1",), told=later.TOLD_DUE, machine=HERE, at=T1):
+    return event(n, later.TELLING, at, key=key, to=to, text="the message",
+                 items=[{"id": one, "told": told} for one in ids], machine=machine)
+
+
+def test_a_delivered_telling_says_what_was_told_and_a_passing_one_moves_the_name():
+    listing = later.fold([
+        added(), added(2, "D2"), event(3, later.DUE, T1, id="D1", why=later.COME),
+        event(4, later.DUE, T1, id="D2", why=later.COME),
+        telling(5, "k1", to="agent-7", ids=("D1", "D2")),
+        event(6, later.TOLD, T1, key="k1", outcome="never-bound", passes=True),
+        telling(7, "k2", ids=("D1", "D2")),
+        event(8, later.TOLD, T2, key="k2", outcome="sent")])
+    for item_id in ("D1", "D2"):
+        item = listing.find(item_id)
+        assert item.passed == ("agent-7",)
+        assert item.was_told(later.TOLD_DUE)
+        assert [one.outcome for one in item.tellings] == ["never-bound", "sent"]
+        assert item.open_telling() is None
+
+
+def test_a_telling_with_no_told_is_open_and_a_second_told_changes_nothing():
+    listing = later.fold([added(), event(2, later.DUE, T1, id="D1", why=later.COME),
+                          telling(3, "k1")])
+    assert listing.find("D1").open_telling().key == "k1"
+    assert not listing.find("D1").was_told(later.TOLD_DUE)
+    ended = later.fold([added(), event(2, later.DUE, T1, id="D1", why=later.COME),
+                        telling(3, "k1"),
+                        event(4, later.TOLD, T1, key="k1", outcome="credential"),
+                        event(5, later.TOLD, T2, key="k1", outcome="sent")])
+    assert ended.find("D1").tellings[0].outcome == "credential"
+    assert not ended.find("D1").was_told(later.TOLD_DUE)
+
+
+def test_waiting_again_starts_its_messages_over_and_moves_it_to_that_machine():
+    listing = later.fold([
+        added(), event(2, later.DUE, T1, id="D1", why=later.COME),
+        event(3, later.TAKEN, T1, id="D1", machine=THERE), telling(4, "k1", machine=THERE),
+        event(5, later.TOLD, T1, key="k1", outcome="sent"),
+        event(6, later.WAITS, T2, id="D1", until=["2026-06-01T00:00:00Z"], machine=THERE)])
+    item = listing.find("D1")
+    assert item.state == later.WAITING
+    assert (item.until, item.waits_at, item.machine) == (
+        ("2026-06-01T00:00:00Z",), T2, THERE)
+    assert (item.tellings, item.told, item.passed, item.taken_by) == ((), (), (), None)
+
+
+def test_a_take_over_is_read_only_of_a_due_item_and_names_who_acts():
+    listing = later.fold([added(), event(2, later.TAKEN, T1, id="D1", machine=THERE)])
+    assert listing.find("D1").taken_by is None
+    listing = later.fold([added(), event(2, later.DUE, T1, id="D1", why=later.COME),
+                          event(3, later.TAKEN, T1, id="D1", machine=THERE)])
+    assert listing.find("D1").acting_machine == THERE
+
+
+def test_an_event_of_another_kind_or_no_item_changes_nothing():
+    listing = later.fold([added(), event(2, "fix.added", name="x"),
+                          event(3, later.DUE, id="D9", why=later.COME),
+                          event(4, later.ENDED, id="D1", how="vanished")])
+    assert listing.find("D1").state == later.WAITING
+
+
+def test_a_projects_log_folds_with_the_types_kept(tmp_path):
+    path = log.project_log(tmp_path)
+    log.append(path, later.ADDED, {"id": "D1", "text": "t", "until": ["3d"],
+                                    "machine": HERE}, by="scout")
+    folded = states.fold(log.read(path))
+    assert [one.id for one in later.listing_of(folded).items] == ["D1"]
+
+
+def test_the_index_lists_only_open_items_under_its_kind():
+    folded = states.fold([added(), added(2, "D2"),
+                          event(3, later.DUE, T1, id="D2", why=later.NEVER, reason="gone"),
+                          added(4, "D3"),
+                          event(5, later.ENDED, id="D3", how=later.REMOVED, reason="r")])
+    rows = dict(index.ITEMS[index.LATER](folded))
+    assert sorted(rows) == ["D1", "D2"]
+    assert rows["D1"]["state"] == later.WAITING and "due_at" not in rows["D1"]
+    assert (rows["D2"]["state"], rows["D2"]["why"], rows["D2"]["reason"]) == (
+        later.DUE_STATE, later.NEVER, "gone")
+
+
+@pytest.fixture
+def project_rounds(tmp_path, add_project):
+    add_project(PROJ, notes_root=tmp_path / "notes")
+    return tmp_path / "notes" / "rounds"
+
+
+def test_holding_names_the_projects_with_an_open_item(project_rounds):
+    from moxi_rounds import write
+
+    assert index.holding(index.LATER) in (None, [])
+    write.record(write.Where(PROJ, project_rounds), by="scout", gates=[],
+                 event=lambda view, result: write.Entry(
+                     later.ADDED, {"id": "D1", "text": "t", "until": ["3d"],
+                                   "machine": HERE}, log=write.PROJECT))
+    assert index.holding(index.LATER) == [PROJ]
+    write.record(write.Where(PROJ, project_rounds), by="scout", gates=[],
+                 event=lambda view, result: write.Entry(
+                     later.ENDED, {"id": "D1", "how": later.REMOVED, "reason": "r"},
+                     log=write.PROJECT))
+    assert index.holding(index.LATER) == []
+
+
+# -- the reader of a wait ----------------------------------------------------------------
+
+#: 2026-05-01T09:00:00Z
+NOW_S = 1_777_626_000
+
+
+@pytest.fixture
+def waited(project_rounds):
+    """`proj-a/x` open with the stages B1 to B3; gives its log's path."""
+    opening.open_round(f"{PROJ}/x", description="a placeholder round", by="planner",
+                       flow="fix")
+    path = log.round_log(project_rounds / "x")
+    for stage in ("B1", "B2", "B3"):
+        log.append(path, "stage.declared", {"id": stage, "repo": PROJ,
+                                            "branch": f"b-{stage.lower()}"}, by="planner")
+    return path
+
+
+def test_a_wait_is_kept_in_full_and_a_date_as_a_utc_stamp():
+    assert reaching.parse("proj-a/x:B3") == "proj-a/x:B3"
+    assert reaching.parse("B3", round_name="proj-a/y") == "proj-a/y:B3"
+    assert reaching.parse("installed:B3", round_name="proj-a/y") == "installed:proj-a/y:B3"
+    assert reaching.parse("installed:proj-a/x:B3") == "installed:proj-a/x:B3"
+    assert reaching.parse("round:proj-a/x") == "round:proj-a/x"
+    assert reaching.parse("3d", now_s=NOW_S) == "2026-05-04T09:00:00Z"
+    assert reaching.parse("12h", now_s=NOW_S) == "2026-05-01T21:00:00Z"
+    assert reaching.parse("2026-05-04T09:00:00Z") == "2026-05-04T09:00:00Z"
+    assert reaching.kind_of(reaching.parse("2027-01-15")) == reaching.DATE
+    assert reaching.kind_of(reaching.parse("2027-01-15T09:00")) == reaching.DATE
+
+
+@pytest.mark.parametrize("text", ["once the Mac test passes", "B3", "round:x", "0d",
+                                  "2027-13-45", "next week"])
+def test_a_wait_code_cant_read_is_refused_with_what_to_write(text):
+    with pytest.raises(BadArgument) as raised:
+        reaching.parse(text)
+    said = f"{raised.value.reason} {raised.value.fix}"
+    assert "round" in said or "date" in said or "day" in said
+
+
+def test_a_date_comes_once_its_moment_has_passed():
+    wait = reaching.parse("3d", now_s=NOW_S)
+    assert reaching.read(wait, now_s=NOW_S).answer == reaching.WAITING
+    assert reaching.read(wait, now_s=NOW_S + 3 * 86400).answer == reaching.COME
+    assert reaching.read(wait, now_s=NOW_S + 3 * 86400).log is None
+
+
+def test_a_stage_waits_then_comes_when_finished(waited):
+    found = reaching.read("proj-a/x:B3")
+    assert (found.answer, found.log, found.kept) == (reaching.WAITING, waited, True)
+    log.append(waited, "finish.done", {"stage": "B3"}, by="lander")
+    assert reaching.read("proj-a/x:B3").answer == reaching.COME
+
+
+def test_a_stage_that_left_its_plan_or_was_never_there_can_never_come(waited):
+    log.append(waited, "ruling.recorded", {"id": "C1", "record": "comms:4", "kind": "act",
+                                           "rules": f"{questions.UNSTAGE}B3"}, by="lead")
+    assert reaching.read("proj-a/x:B3").answer == reaching.NEVER
+    assert reaching.read("proj-a/x:B7").answer == reaching.NEVER
+
+
+def test_a_round_that_ended_without_the_stage_can_never_bring_it(waited):
+    log.append(waited, "finish.done", {"stage": "B1"}, by="lander")
+    log.append(waited, "round.closed", {}, by="lead")
+    assert reaching.read("proj-a/x:B1").answer == reaching.COME
+    found = reaching.read("proj-a/x:B3")
+    assert found.answer == reaching.NEVER and "ended without B3" in found.reason
+
+
+def test_a_round_wait_comes_when_it_closes_and_never_when_dropped(waited, project_rounds):
+    assert reaching.read("round:proj-a/x").answer == reaching.WAITING
+    log.append(waited, "round.closed", {}, by="lead")
+    assert reaching.read("round:proj-a/x").answer == reaching.COME
+    opening.open_round(f"{PROJ}/z", description="a placeholder round", by="planner",
+                       flow="fix")
+    log.append(log.round_log(project_rounds / "z"), "round.dropped", {"by": "lead"},
+               by="lead")
+    assert reaching.read("round:proj-a/z").answer == reaching.NEVER
+
+
+def test_a_dropped_build_keeps_its_stage_waiting_and_names_its_line(waited):
+    n = log.append(waited, "build.commissioned", {"stage": "B3", "repo": PROJ,
+                                                  "branch": "b-b3"}, by="lead")["n"]
+    log.append(waited, "build.dropped", {"stage": "B3", "by": "lead"}, by="lead")
+    found = reaching.read("proj-a/x:B3")
+    assert (found.answer, found.dropped) == (reaching.WAITING, (n,))
+
+
+def test_a_round_not_found_or_unreadable_reads_unread(waited, project_rounds):
+    found = reaching.read("proj-a/nowhere:B1")
+    assert found.answer == reaching.UNREAD and "proj-a/nowhere" in found.reason
+    assert reaching.read("proj-q/x:B1").answer == reaching.UNREAD
+    with waited.open("ab") as fh:
+        fh.write(b"not json\n")
+    assert reaching.read("proj-a/x:B3").answer == reaching.UNREAD
+    assert reaching.read("round:proj-a/x").answer == reaching.UNREAD
+
+
+def test_a_need_reads_waiting_where_the_reader_says_unread(waited):
+    with waited.open("ab") as fh:
+        fh.write(b"not json\n")
+    assert needs.read("proj-a/x:B3") == needs.WAITING
+    with pytest.raises(RoundsError):
+        needs.look("proj-a/x")
+
+
+def test_installed_comes_at_finish_where_no_install_step_is_open(waited):
+    log.append(waited, "finish.done", {"stage": "B3"}, by="lander")
+    found = reaching.read("installed:proj-a/x:B3")
+    assert found.answer == reaching.COME and not found.kept
+
+
+def test_installed_waits_on_an_open_install_step_until_it_is_carried(waited, monkeypatch):
+    from moxi_rounds import install_steps
+
+    log.append(waited, "finish.done", {"stage": "B3"}, by="lander")
+    log.append(waited, "switch.recorded", {
+        "id": "N1", "what": "update the install", "how": "moxi update", "needs": "lead",
+        "stage": "B3", "kind": "install", "landing": "abc123", "repo": PROJ,
+        "prefix": "/opt/x", "host": "box-a"}, by="lander")
+    carried = []
+    monkeypatch.setattr(install_steps, "carry", lambda one, prefix=None: install_steps.Carry(
+        carried=bool(carried), commit=None, why="the install is at an older commit"))
+    found = reaching.read("installed:proj-a/x:B3")
+    assert found.answer == reaching.WAITING and "older commit" in found.reason
+    assert not found.kept
+    carried.append(True)
+    assert reaching.read("installed:proj-a/x:B3").answer == reaching.COME
+
+
+def test_inside_a_reading_block_an_unchanged_log_is_read_once(waited, monkeypatch):
+    real = log.read_round
+    reads = []
+    monkeypatch.setattr(log, "read_round", lambda path: reads.append(path) or real(path))
+    with needs.reading():
+        reaching.read("proj-a/x:B3")
+        reaching.read("proj-a/x:B2")
+        reaching.read("round:proj-a/x")
+    assert reads == [waited]
+
+
+# -- the writes --------------------------------------------------------------------------
+
+@pytest.fixture
+def lists(waited, monkeypatch):
+    """`proj-a/x` as `waited` makes it, with the stages B1 to B3, comms' queue owner read
+    as nobody; gives the round's log."""
+    monkeypatch.setattr(later, "_queue_owner", lambda: None)
+    return waited
+
+
+def put(text="tidy the cache reader", until=("proj-a/x:B3",), target=f"{PROJ}/x", **more):
+    return later.add(target, text, until=list(until), by="scout", machine=HERE, **more)
+
+
+def test_add_puts_the_item_on_its_projects_list_with_its_round(lists):
+    done = put(owner="kestrel", record="comms:9")
+    assert (done.project, done.item.id, done.item.round) == (PROJ, "D1", f"{PROJ}/x")
+    assert done.event["type"] == later.ADDED
+    _, listing = later.read(PROJ)
+    assert listing.find("D1").until == ("proj-a/x:B3",)
+    assert put("another", until=("B2",)).item.until == ("proj-a/x:B2",)
+    assert later.read(PROJ)[1].next_id() == "D3"
+
+
+def test_add_with_a_project_has_no_round(lists):
+    assert put(target=PROJ, until=("round:proj-a/x",)).item.round is None
+
+
+def test_words_that_only_name_a_stage_are_refused_with_what_to_write(lists):
+    for text in ("B7", "proj-a/x:B3"):
+        with pytest.raises(BadArgument) as raised:
+            put(text)
+        assert "--until" in raised.value.fix
+        assert "later stage" not in f"{raised.value.reason} {raised.value.fix}"
+
+
+def test_add_needs_a_wait_code_can_read(lists):
+    with pytest.raises(BadArgument) as raised:
+        put(until=())
+    assert "--until" in raised.value.fix
+    with pytest.raises(BadArgument):
+        put(until=("once the Mac test passes",))
+
+
+def test_a_wait_that_came_or_can_never_come_is_refused(lists):
+    from moxi_rounds.errors import Refused
+
+    log.append(lists, "finish.done", {"stage": "B1"}, by="lander")
+    with pytest.raises(Refused) as raised:
+        put(until=("proj-a/x:B1",))
+    assert "has come" in str(raised.value) and "do it now" in str(raised.value)
+    with pytest.raises(Refused) as raised:
+        put(until=("proj-a/x:B9",))
+    assert "B9 is not a stage of proj-a/x" in str(raised.value)
+    assert "moxi rounds show proj-a/x" in str(raised.value)
+    with pytest.raises(RoundsError):
+        put(until=("proj-a/nope:B1",))
+    assert later.read(PROJ)[1].items == ()
+
+
+def test_the_same_words_from_the_same_round_are_refused_naming_the_first(lists):
+    from moxi_rounds.errors import Refused
+
+    put()
+    with pytest.raises(Refused) as raised:
+        put(until=("B2",))
+    assert "D1" in str(raised.value) and "later wait proj-a D1" in str(raised.value)
+    assert put(target=PROJ).item.id == "D2"
+
+
+def test_wait_sets_a_new_wait_and_moves_the_item_to_that_machine(lists):
+    put()
+    done = later.wait(PROJ, "D1", until=["B2"], by="scout", machine=THERE)
+    assert done.item.until == ("proj-a/x:B2",)
+    assert done.item.machine == THERE and done.item.state == later.WAITING
+
+
+def test_done_takes_a_pointer_a_commit_or_a_stage_in_a_plan(lists):
+    from moxi_rounds.errors import Refused
+
+    put()
+    put("two", until=("B2",))
+    with pytest.raises(Refused) as raised:
+        later.done(PROJ, "D1", record="it went fine", by="scout")
+    assert "shows nothing" in str(raised.value)
+    with pytest.raises(Refused):
+        later.done(PROJ, "D1", record="proj-a/x:B9", by="scout")
+    assert later.done(PROJ, "D1", record="proj-a/x:B2", by="scout").item.ended.how == \
+        later.DONE
+    assert later.done(PROJ, "D2", record="0123abcd", by="scout").item.ended.record == \
+        "0123abcd"
+
+
+def test_anything_on_an_ended_item_says_how_and_when_it_ended(lists):
+    from moxi_rounds.errors import Refused
+
+    put()
+    later.remove(PROJ, "D1", reason="the cache went away", by="scout")
+    for act in (lambda: later.wait(PROJ, "D1", until=["B2"], by="scout"),
+                lambda: later.done(PROJ, "D1", record="comms:3", by="scout"),
+                lambda: later.remove(PROJ, "D1", reason="again", by="scout")):
+        with pytest.raises(Refused) as raised:
+            act()
+        assert "D1 of proj-a ended: removed by scout" in str(raised.value)
+    with pytest.raises(Refused) as raised:
+        later.done(PROJ, "D7", record="comms:3", by="scout")
+    assert "holds no item D7" in str(raised.value)
+
+
+def test_an_item_the_user_asked_for_is_removed_only_with_a_pointer(lists):
+    from moxi_rounds.errors import Refused
+
+    put(record="comms:9")
+    with pytest.raises(Refused) as raised:
+        later.remove(PROJ, "D1", reason="not wanted", by="scout")
+    assert "comms:9" in str(raised.value) and "--record PTR" in str(raised.value)
+    done = later.remove(PROJ, "D1", reason="not wanted", record="comms:12", by="scout")
+    assert (done.item.ended.how, done.item.ended.record) == (later.REMOVED, "comms:12")
+
+
+# -- who hears of it ---------------------------------------------------------------------
+
+def test_the_names_go_owner_round_lead_project_lead_queue_owner(lists, monkeypatch):
+    from moxi_rounds import folders, leads
+
+    item = put(owner="kestrel").item
+    assert later.names(item, PROJ, queue_owner=lambda: "keeper") == [
+        ("kestrel", later.OWNER), ("keeper", later.QUEUE_OWNER)]
+    leads.mark(f"{PROJ}/x", "lead-x", by="planner")
+    real = folders.home
+    monkeypatch.setattr(folders, "home", lambda project, settings=None: __import__(
+        "dataclasses").replace(real(project, settings), lead="lead-p"))
+    assert later.names(item, PROJ, queue_owner=lambda: "lead-p") == [
+        ("kestrel", later.OWNER), ("lead-x", later.ROUND_LEAD),
+        ("lead-p", later.PROJECT_LEAD)]
+    assert later.hears(item, PROJ, queue_owner=lambda: None) == "kestrel (its owner)"
+
+
+def test_with_no_name_at_all_it_says_where_it_reads_due(lists):
+    item = put(target=PROJ, until=("round:proj-a/x",)).item
+    said = later.hears(item, PROJ, queue_owner=lambda: None)
+    assert said.startswith("nobody yet") and "moxi rounds later list proj-a" in said
+
+
+# -- the command and what is seen --------------------------------------------------------
+
+def run(capsys, *argv):
+    from moxi_rounds import cli
+
+    code = cli.main(list(argv))
+    found = capsys.readouterr()
+    return code, found.out, found.err
+
+
+def test_both_helps_say_a_small_fault_goes_on_the_small_fix_list(capsys):
+    for argv in (["later", "--help"], ["later", "add", "--help"]):
+        code, out, _ = run(capsys, *argv)
+        flat = " ".join(out.split())
+        assert code == 0
+        assert "A small fault never goes here, also when it has to wait for a build" in flat
+        assert "moxi rounds fix add PROJECT NAME" in flat and "--after ROUND:B<n>" in flat
+        assert "If it keeps no such list, mend the fault now." in flat
+
+
+def test_add_prints_the_id_what_it_waits_for_and_who_hears(lists, capsys):
+    code, out, _ = run(capsys, "later", "add", f"{PROJ}/x", "tidy it", "--until", "B3",
+                       "--owner", "kestrel", "--as", "scout")
+    assert code == 0
+    assert out.splitlines()[:2] == ["added: proj-a D1, waiting for proj-a/x:B3",
+                                    "  hears of it when due: kestrel (its owner)"]
+
+
+def test_add_says_when_installed_means_no_more_than_finished(lists, capsys):
+    code, out, _ = run(capsys, "later", "add", PROJ, "tidy it", "--until",
+                       "installed:proj-a/x:B3", "--as", "scout")
+    assert code == 0
+    assert "installed: here means no more than finished" in out
+
+
+def test_the_refusals_exit_as_the_rest_of_rounds_does(lists, capsys):
+    assert run(capsys, "later", "add", PROJ, "tidy it", "--as", "s")[0] == 2
+    assert run(capsys, "later", "add", PROJ, "B7", "--until", "3d", "--as", "s")[0] == 2
+    assert run(capsys, "later", "add", PROJ, "x", "--until", "proj-a/x:B9",
+               "--as", "s")[0] == 3
+    assert run(capsys, "later", "done", PROJ, "D1", "--as", "s")[0] == 2
+    assert run(capsys, "later", "remove", PROJ, "D1", "--as", "s")[0] == 2
+
+
+@pytest.mark.parametrize("wait", ["2027-02-30T00:00:00Z", "1000000000000d"])
+def test_later_add_refuses_invalid_calendar_waits_as_usage_errors(lists, capsys, wait):
+    code, _, err = run(capsys, "later", "add", PROJ, "tidy it", "--until", wait,
+                       "--as", "scout")
+    assert code == 2
+    assert "--until" in err and reaching.CANT_READ in err
+
+
+def test_list_shows_the_due_first_then_the_waiting_and_json_keeps_them(lists, capsys):
+    put()
+    put("two", until=("B2",))
+    from moxi_rounds import write
+
+    write.record(write.Where(PROJ, lists.parent.parent), by="look", gates=[],
+                 event=lambda view, result: write.Entry(
+                     later.DUE, {"id": "D2", "why": later.COME, "reason": "B2 finished"},
+                     log=write.PROJECT))
+    code, out, _ = run(capsys, "later", "list", PROJ)
+    lines = out.splitlines()
+    assert code == 0
+    assert lines[0].startswith("D2   due") and "B2 finished" in lines[0]
+    assert lines[1].startswith("D1   waiting") and "proj-a/x:B3" in lines[1]
+    code, out, _ = run(capsys, "later", "list", PROJ, "--due")
+    assert len(out.splitlines()) == 1
+    import json
+
+    code, out, _ = run(capsys, "later", "list", "--json")
+    found = json.loads(out)
+    assert [(one["project"], one["id"], one["state"]) for one in found["items"]] == [
+        (PROJ, "D2", later.DUE_STATE), (PROJ, "D1", later.WAITING)]
+    later.remove(PROJ, "D1", reason="r", by="scout")
+    code, out, _ = run(capsys, "later", "list", f"{PROJ}/x", "--ended")
+    assert [line.split()[0] for line in out.splitlines()] == ["D2", "D1"]
+
+
+def test_all_projects_list_reads_waits_missing_from_the_local_index(
+        lists, looked, capsys, monkeypatch):
+    import json
+
+    project_log = log.project_log(lists.parent.parent)
+    log.append(project_log, later.ADDED, {
+        "id": "D1", "text": "shared item", "until": [f"{PROJ}/x:B3"], "machine": THERE,
+    }, by="scout")
+    assert index.holding(later.KIND) == []
+
+    def ids(*args):
+        code, out, _ = run(capsys, "later", "list", "--json", *args)
+        assert code == 0
+        return [(one["project"], one["id"]) for one in json.loads(out)["items"]]
+
+    before = ids()
+    looked(Comms())
+    after = ids()
+    monkeypatch.setattr(index, "DERIVED", index.DERIVED + 1)
+    assert before == after == ids() == ids(PROJ) == [(PROJ, "D1")]
+
+
+def test_next_ends_with_a_line_for_each_due_item(lists, capsys):
+    from moxi_rounds import next_step, write
+
+    put()
+    put("of the project", target=PROJ, until=("round:proj-a/x",))
+    put("waits still", until=("B2",))
+    for item_id in ("D1", "D2"):
+        write.record(write.Where(PROJ, lists.parent.parent), by="look", gates=[],
+                     event=lambda view, result, item_id=item_id: write.Entry(
+                         later.DUE, {"id": item_id, "why": later.NEVER,
+                                     "reason": "it can never come"}, log=write.PROJECT))
+    said = next_step.read(f"{PROJ}/x")
+    assert [one["id"] for one in said["later"]] == ["D1", "D2"]
+    text = next_step.as_text(said)
+    assert "later: proj-a D1 due 0 min: it can never come; tidy the cache reader" in text
+    assert "later: proj-a D2 due" in text and "D3" not in text
+
+
+# -- the look ----------------------------------------------------------------------------
+
+class Send:
+    def __init__(self, state, code=None, deliveries=None):
+        self.state, self.code, self.deliveries = state, code, deliveries or {}
+
+
+class Told:
+    def __init__(self, key, state, sends=(), why="", *, already_told=False):
+        self.key, self.state, self.sends = key, state, tuple(sends)
+        self.why, self.already_told = why, already_told
+
+
+class Comms:
+    """comms' teller as the look uses it: each tell answers by `answer(key, to)`, and a
+    key told once is kept, as comms keeps it."""
+
+    def __init__(self, answer=None, names=None):
+        self.calls, self.kept = [], {}
+        self.answer = answer or (lambda key, to: Told(key, "sent", [Send("sent")]))
+        self.names = names or {}
+
+    def tell(self, module, name, key, to, text, **options):
+        if key in self.kept:
+            return Told(key, self.kept[key].state, self.kept[key].sends, already_told=True)
+        self.calls.append({"key": key, "to": list(to), "text": text, **options})
+        self.kept[key] = self.answer(key, to)
+        return self.kept[key]
+
+    def retry_told(self, module, prefix=None):
+        return ()
+
+    def identity_state(self, name):
+        found = self.names.get(name)
+        if isinstance(found, Exception):
+            raise found
+        return __import__("types").SimpleNamespace(state=found or "held")
+
+
+@pytest.fixture
+def looked(lists):
+    """`lists` with `proj-a/x` led by lead-x; gives a function that looks as this
+    machine, or another, at a moment, and the lines it said."""
+    import time
+
+    from moxi_rounds import later_look, leads
+
+    leads.mark(f"{PROJ}/x", "lead-x", by="planner")
+    said = []
+    now_s = time.time()
+
+    def run(comms, *, after_s=0.0, machine=HERE):
+        later_look.look(comms=comms, now_s=now_s + after_s, machine=machine,
+                        say=said.append)
+        return said
+
+    return run
+
+
+def finish(path, stage="B3"):
+    log.append(path, "finish.done", {"stage": stage}, by="lander")
+
+
+def item_of(item_id="D1"):
+    return later.read(PROJ)[1].find(item_id)
+
+
+def test_a_landed_build_brings_one_message_to_the_rounds_lead_and_no_second(lists, looked):
+    comms = Comms()
+    put()
+    looked(comms)
+    assert comms.calls == [] and item_of().state == later.WAITING
+    finish(lists)
+    for _tick in range(4):
+        looked(comms)
+    assert [call["to"] for call in comms.calls] == [["lead-x"]]
+    call = comms.calls[0]
+    assert call["expires"] == "never" and call["retry_reserved"] is True
+    assert call["heads_up"] and "D1 (tidy the cache reader)" in call["text"]
+    item = item_of()
+    assert item.state == later.DUE_STATE and item.why == later.COME
+    assert item.was_told(later.TOLD_DUE)
+
+
+def test_a_date_that_passed_while_no_look_ran_is_told_at_the_first_look_after(
+        lists, looked):
+    comms = Comms()
+    put(until=("2d",))
+    looked(comms, after_s=86400)
+    assert comms.calls == []
+    looked(comms, after_s=30 * 86400)
+    assert len(comms.calls) == 1 and item_of().why == later.COME
+
+
+def test_mail_to_a_cold_owner_is_still_there_after_a_day(lists, looked):
+    comms = Comms(lambda key, to: Told(key, "sent", [Send("sent", deliveries={
+        "kestrel": "held-cold"})]))
+    put(owner="kestrel")
+    finish(lists)
+    looked(comms)
+    looked(comms, after_s=25 * 3600)
+    looked(comms, after_s=8 * 86400)
+    assert [call["to"] for call in comms.calls] == [["kestrel"]]
+    assert comms.calls[0]["expires"] == "never" and comms.calls[0]["heads_up"]
+    assert item_of().passed == ()
+
+
+def test_an_owner_name_nobody_ever_held_passes_to_the_rounds_lead(lists, looked):
+    comms = Comms(lambda key, to: Told(key, "sent", [Send("sent")]) if to != ["ghost"]
+                  else Told(key, "incomplete", [Send("refused", code="never-bound")]))
+    put(owner="ghost")
+    finish(lists)
+    looked(comms)
+    assert [call["to"] for call in comms.calls] == [["ghost"], ["lead-x"]]
+    assert "These were ghost's, who can't get mail." in comms.calls[1]["text"]
+    assert item_of().passed == ("ghost",)
+
+
+def test_fallback_shares_the_same_recipients_batch_limit(lists, looked):
+    def answer(key, to):
+        if to == ["ghost"]:
+            return Told(key, "incomplete", [Send("refused", code="never-bound")])
+        return Told(key, "sent", [Send("sent")])
+
+    comms = Comms(answer)
+    put()
+    put("waiting for someone who can get mail", owner="ghost")
+    finish(lists)
+    looked(comms)
+    assert [call["to"] for call in comms.calls].count(["lead-x"]) == 1
+    assert item_of("D2").passed == ("ghost",)
+    looked(comms)
+    looked(comms)
+    assert [call["to"] for call in comms.calls].count(["lead-x"]) <= 2
+    for item_id in ("D1", "D2"):
+        assert sum(call["to"] == ["lead-x"] and f"- {item_id} (" in call["text"]
+                   for call in comms.calls) == 1
+        assert item_of(item_id).was_told(later.TOLD_DUE)
+
+
+def test_a_refused_session_name_passes_and_a_slow_daemon_keeps_the_item(lists, looked):
+    refused = lambda key, to: (Told(key, "incomplete", [Send("refused", code=reaching_code)])
+                               if to[0] in ("agent-7", "slow-one")
+                               else Told(key, "sent", [Send("sent")]))
+    reaching_code = "resolve-refused"
+    comms = Comms(refused, names={"agent-7": ValueError("a session's own name"),
+                                  "slow-one": "offline"})
+    put(owner="agent-7")
+    put("another", owner="slow-one")
+    finish(lists)
+    looked(comms)
+    assert item_of("D1").passed == ("agent-7",)
+    assert item_of("D2").passed == () and not item_of("D2").was_told(later.TOLD_DUE)
+    assert ["lead-x"] in [call["to"] for call in comms.calls]
+    looked(comms, after_s=600)
+    assert sum(call["to"] == ["slow-one"] for call in comms.calls) == 1
+    looked(comms, after_s=2 * 3600)
+    assert sum(call["to"] == ["slow-one"] for call in comms.calls) == 2
+
+
+def test_once_taken_the_writers_machine_sends_nothing_more_an_owed_send_included(
+        lists, looked):
+    from moxi_rounds import write
+
+    trying = Comms(lambda key, to: Told(key, "trying"))
+    put()
+    finish(lists)
+    looked(trying)
+    assert item_of().open_telling() is not None
+    write.record(write.Where(PROJ, lists.parent.parent), by="look", gates=[],
+                 event=lambda view, result: write.Entry(
+                     later.TAKEN, {"id": "D1", "machine": THERE}, log=write.PROJECT))
+    comms = Comms()
+    looked(comms, after_s=7200)
+    assert comms.calls == []
+    assert item_of().tellings[0].outcome == later.CLOSED
+    looked(comms, after_s=7200, machine=THERE)
+    assert [call["to"] for call in comms.calls] == [["lead-x"]]
+
+
+def test_another_machine_takes_an_item_over_after_a_day_by_the_logs_alone(lists, looked):
+    comms = Comms()
+    put()
+    finish(lists)
+    looked(comms, machine=THERE)
+    assert item_of().state == later.WAITING and comms.calls == []
+    looked(comms, after_s=25 * 3600, machine=THERE)
+    item = item_of()
+    assert (item.state, item.taken_by) == (later.DUE_STATE, THERE)
+    assert [call["to"] for call in comms.calls] == [["lead-x"]]
+    looked(comms, after_s=26 * 3600)
+    assert len(comms.calls) == 1
+
+
+def test_takeover_sends_with_the_original_machine_offline(lists, looked):
+    original = Comms(lambda key, to: Told(key, "trying"))
+    put()
+    put("another item on this machine", until=("B2",))
+    finish(lists, "B2")
+    finish(lists)
+    looked(original)
+    first = item_of().open_telling()
+    assert first is not None and len(first.items) == 2
+
+    other = Comms()
+    looked(other, machine=THERE, after_s=25 * 3600)
+    looked(other, machine=THERE, after_s=26 * 3600)
+    assert len(other.calls) == 1 and other.calls[0]["to"] == ["lead-x"]
+    assert other.calls[0]["key"] != tuple(first.key.split("/"))
+    for item_id in ("D1", "D2"):
+        item = item_of(item_id)
+        assert item.taken_by == THERE and item.was_told(later.TOLD_DUE)
+        assert item.tellings[0].outcome == later.CLOSED
+
+
+def test_takeover_needs_every_wait_to_come_or_one_to_be_impossible(lists, looked):
+    opening.open_round(f"{PROJ}/y", description="the other round", by="planner",
+                       flow="fix")
+    other = log.round_log(lists.parent.parent / "y")
+    log.append(other, "stage.declared", {"id": "B1", "repo": PROJ, "branch": "other"},
+               by="planner")
+    put(until=("B3", f"{PROJ}/y:B1"), owner="kestrel")
+    good = other.read_bytes()
+    other.write_bytes(good + b"not json\n")
+    finish(lists)
+    comms = Comms()
+    looked(comms, machine=THERE)
+    looked(comms, machine=THERE, after_s=25 * 3600)
+    assert comms.calls == [] and item_of().state == later.WAITING
+
+    log.append(lists, "round.dropped", {}, by="planner")
+    looked(comms, machine=THERE, after_s=26 * 3600)
+    looked(comms, machine=THERE, after_s=51 * 3600)
+    assert len(comms.calls) == 1 and item_of().why == later.NEVER
+
+
+def test_takeover_counts_a_day_from_observing_the_renewed_wait(lists, looked):
+    comms = Comms()
+    put()
+    finish(lists)
+    looked(comms, machine=THERE)
+    later.wait(PROJ, "D1", until=[f"{PROJ}/x:B2"], by="scout", machine=HERE)
+    finish(lists, "B2")
+    looked(comms, machine=THERE, after_s=25 * 3600)
+    assert comms.calls == [] and item_of().state == later.WAITING
+    looked(comms, machine=THERE, after_s=50 * 3600)
+    assert len(comms.calls) == 1 and item_of().taken_by == THERE
+
+
+def test_an_item_that_ends_between_two_tries_leaves_the_message(lists, looked):
+    answers = iter([Told(None, "trying")])
+    comms = Comms(lambda key, to: next(answers, Told(key, "sent", [Send("sent")])))
+    put()
+    put("the second one")
+    finish(lists)
+    looked(comms)
+    first = comms.calls[0]
+    assert "D1" in first["text"] and "D2" in first["text"]
+    later.done(PROJ, "D1", record="comms:12", by="scout")
+    looked(comms, after_s=60)
+    assert len(comms.calls) == 2 and comms.calls[1]["key"] != first["key"]
+    assert "D2" in comms.calls[1]["text"] and "D1 (" not in comms.calls[1]["text"]
+    assert item_of("D2").was_told(later.TOLD_DUE)
+
+
+def test_a_rebuilt_batch_has_a_fresh_key_in_the_same_second(lists, looked):
+    answers = iter([Told(None, "trying")])
+    comms = Comms(lambda key, to: next(answers, Told(key, "sent", [Send("sent")])))
+    put()
+    put("the second one")
+    finish(lists)
+    looked(comms)
+    first = comms.calls[0]
+    assert "- D1 (" in first["text"] and "- D2 (" in first["text"]
+    later.wait(PROJ, "D2", until=[f"{PROJ}/x:B2"], by="scout", machine=HERE)
+    looked(comms)
+    assert len(comms.calls) == 2 and comms.calls[1]["key"] != first["key"]
+    assert "- D1 (" in comms.calls[1]["text"] and "- D2 (" not in comms.calls[1]["text"]
+    assert item_of("D1").was_told(later.TOLD_DUE)
+    assert item_of("D2").state == later.WAITING and not item_of("D2").tellings
+    looked(comms, after_s=60)
+    assert len(comms.calls) == 2
+
+
+def test_batches_fit_the_comms_cap_and_keep_each_items_full_text_on_the_list(
+        lists, looked):
+    max_length = pytest.importorskip("moxi_comms.record").MAX_CONTENT_LENGTH
+
+    class BoundedComms(Comms):
+        def tell(self, module, name, key, to, text, **options):
+            limit = max_length - len(f"From {name} to {to[0]}\n")
+            self.answer = (lambda key, to: Told(key, "sent", [Send("sent")])
+                           if len(text) <= limit else
+                           Told(key, "incomplete", [Send("refused", code="too-long")]))
+            return super().tell(module, name, key, to, text, **options)
+
+    comms = BoundedComms()
+    words = ("a" * 8000, "b" * 8000, "c" * 28000, "short item")
+    for text in words:
+        put(text)
+    finish(lists)
+    for _ in words:
+        before = len(comms.calls)
+        looked(comms)
+        assert len(comms.calls) - before <= 1
+    for number, text in enumerate(words, 1):
+        item_id = f"D{number}"
+        bodies = [call["text"] for call in comms.calls if f"- {item_id} (" in call["text"]]
+        assert len(bodies) == 1
+        if len(text) > max_length:
+            assert f"moxi rounds later list {PROJ}" in bodies[0]
+        assert item_of(item_id).text == text and item_of(item_id).was_told(later.TOLD_DUE)
+
+
+def test_an_unreadable_project_retries_its_alert_until_delivery(
+        lists, looked, monkeypatch):
+    from moxi_rounds import folders
+
+    class RetryingComms(Comms):
+        def __init__(self):
+            super().__init__(lambda key, to: Told(key, "trying"))
+            self.retries = []
+
+        def retry_told(self, module, prefix=None):
+            self.retries.append(prefix)
+            self.kept[prefix] = Told(prefix, "sent", [Send("sent")])
+            return (self.kept[prefix],)
+
+    project_log = log.project_log(lists.parent.parent)
+    put()
+    home = folders.home(PROJ)
+    monkeypatch.setattr(folders, "home", lambda *args: replace(home, lead="project-lead"))
+    with project_log.open("ab") as fh:
+        fh.write(b"not json\n")
+    comms = RetryingComms()
+    looked(comms)
+    assert len(comms.calls) == 1 and comms.calls[0]["to"] == ["project-lead"]
+    looked(comms)
+    looked(comms)
+    assert [call["key"] for call in comms.calls] == comms.retries
+    assert comms.kept[comms.retries[0]].state == "sent"
+
+
+def test_a_day_of_unread_counts_from_its_event_past_a_lost_memory(lists, looked):
+    from moxi_rounds import later_look, paths
+
+    comms = Comms()
+    put()
+    with lists.open("ab") as fh:
+        fh.write(b"not json\n")
+    looked(comms)
+    assert "proj-a/x:B3" in item_of().unread and item_of().state == later.WAITING
+    memory = paths.state_dir() / later_look.MEMORY_FILE
+    memory.unlink()
+    looked(comms, after_s=3600)
+    assert item_of().state == later.WAITING
+    memory.write_text('{"version": 0}')
+    looked(comms, after_s=25 * 3600)
+    item = item_of()
+    assert (item.state, item.why) == (later.DUE_STATE, later.UNREAD_WHY)
+
+
+def test_with_nobody_to_tell_it_says_so_and_reads_due(lists, looked, monkeypatch):
+    from moxi_rounds import leads
+
+    comms = Comms()
+    put(target=PROJ, until=("round:proj-a/x",))
+    log.append(lists, "round.closed", {}, by="lead")
+    said = looked(comms)
+    assert comms.calls == [] and item_of().state == later.DUE_STATE
+    assert any("nobody to tell" in line for line in said)
+
+
+def test_a_held_lock_leaves_the_mark_to_the_look_that_holds_it(lists, looked):
+    from moxi import files
+
+    from moxi_rounds import later_look, paths
+
+    comms = Comms()
+    put()
+    finish(lists)
+    with files.lock(paths.locks_dir() / later_look.LOCK_FILE):
+        looked(comms)
+        assert (paths.state_dir() / later_look.MARK_FILE).exists()
+    assert comms.calls == []
+    looked(comms)
+    assert len(comms.calls) == 1
+    assert not (paths.state_dir() / later_look.MARK_FILE).exists()
+
+
+def test_the_look_never_fails_a_command_and_says_its_lines_on_stderr(lists, capsys,
+                                                                     monkeypatch):
+    from moxi_rounds import later_look
+
+    def broken(ctx):
+        ctx.say("later: proj-a D1 is due: a line of the look")
+        raise RuntimeError("it broke")
+
+    monkeypatch.setattr(later_look, "_pass", broken)
+    code, out, err = run(capsys, "later", "add", f"{PROJ}/x", "tidy it", "--until", "B3")
+    assert code == 0 and "D1" in out and "later:" not in out
+    assert "a line of the look" in err and "the look stopped" in err
+    code, out, err = run(capsys, "later", "list", PROJ, "--json")
+    assert code == 0 and __import__("json").loads(out)
+
+
+def test_the_tick_looks_before_any_switch_and_a_finish_only_marks(lists, monkeypatch):
+    from moxi_rounds import driving, later_look, paths, starting
+
+    seen = []
+    monkeypatch.setattr(later_look, "look", lambda **options: seen.append(options))
+    driving.drive_due()
+    assert len(seen) == 1
+    monkeypatch.setattr(starting, "after_finish", lambda *a, **k: [])
+    monkeypatch.setattr(driving, "_quiet", lambda *a, **k: None)
+    driving.after_finish(f"{PROJ}/x", "B3", by="lander")
+    assert len(seen) == 1 and (paths.state_dir() / later_look.MARK_FILE).exists()

@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+- Systemd timer schedules keep extra triggers and timing options in the native text.
+  Task Scheduler omits the next run for disabled tasks and leaves fixed-offset calendars
+  out of declaration fields. On Windows, a daemon's last end and exit require a run line
+  that can be matched to the task's latest start. Systemd setup errors 246 and 247 give
+  no program exit code.
+- `moxi.units.status` gives three more facts, each None where the system doesn't say it.
+  A daemon that is not running has `ended`, when it last stopped, and `exit`, what its
+  last process exited with (128 + the signal for one a signal ended). `exit` is never a
+  supervisor's own code: systemd's own codes from 200 up, launchd's 78 for a program it
+  could not start, and Task Scheduler's own results all give None. A timer that will
+  fire has `next_run`. On Windows, Moxi's daemon reads both from its newest run line only
+  when that line is its last run's, so a gate that was killed gives neither.
+- `moxi.units.schedule(ref)`, new: when a timer runs, as its supervisor holds it, with
+  what is switched off left out, as a `TimerSchedule`. It gives `every`, `at` and `days`
+  in a declaration's form only when the triggers that are on say exactly that; else, on
+  systemd only, the manager's own words in `text`; else neither.
+- On systemd, a unit's `since` is read from the wall time systemd kept, not worked out
+  from the monotonic clock, so a unit that started before the machine slept no longer
+  shows a start that is too late.
+- A doctor row (`moxi.doctor.Row`) and a record (`moxi.doctor.record`) may carry, by
+  keyword, `problem`, one plain sentence saying what is wrong, and their fix in parts:
+  `fix_words`, and `fix_command`, given as a list of words and held as a line quoted for
+  this system's shell. A fix in parts writes `fix` as `<words>. Run: <command>`, so every
+  reader of `fix` gets the whole fix; a ready-made `fix` may have words above it, and
+  `fix` with `fix_command` is refused. Only a `warn` or `fail` row keeps `problem`. A
+  copy, a pickle, `_make` and `_replace` take the held line as it is, and `_make` takes
+  nine values. A record's file entry adds each part that was given and keeps the whole
+  `fix`; the doctor's row for it names the command that clears it. `moxi doctor --json`
+  adds `problem`, `fix_words` and `fix_command` to a row that carries them, and the plain
+  report prints a row's problem before its detail.
+- An announcement may give `SHORT_SUMMARY`, a few words that read on from the module's
+  name, and `SHOWN_ON`, for a module with no page, the modules whose pages show its work
+  with the words read before each page's title; neither needs a raised `ANNOUNCES`, and
+  `Found` carries both as `short_summary` and `shown_on`. An empty or multi-line
+  `SHORT_SUMMARY`, or a `SHOWN_ON` that is no table of module names to one line each,
+  makes the module broken with the reason. `moxi.modules.CORE_SHORT_SUMMARY` is the
+  core's own line, which `moxi modules --json` gives as its top-level `short_summary`.
+  A catalogue row may give `requires`, the modules it needs besides the core
+  (`catalogue.Entry.requires`, None when the row doesn't say); `parse` refuses one that is
+  no list of module names, names one twice or names its own module. The shipped
+  catalogue, now version 15, gives every row's. Each row of `moxi modules --available
+  --json` gains `brings`, what installing it would add beside it
+  (`catalogue.Catalogue.brings`), null when that is unknown.
 - Announcement schema 6 adds a `DAEMONS` or `TIMERS` entry's words for a person, each
   optional and one line: `title` (at most 40 characters), `purpose` (at most 160) and,
   for a daemon only, `needed_by` (at most 160). A module that gives one without
@@ -11,6 +54,19 @@
   file and no declaration digest holds them, so adding or changing one rewrites no unit
   and ends no approval. The README says how the announcement schema works.
   If a module announces 6, a core capped at schema 5 refuses the whole module.
+- `moxi.proc.lower_priority`, new: a program that works in the background calls it to give
+  way to what you are doing. It lowers its own process, and what that starts afterwards,
+  to nice 10 on Linux and macOS and to the below-normal priority class on Windows. It
+  never raises a priority that is already lower, and returns False where the system
+  refuses.
+- `moxi install MODULE --set KEY=VALUE`, new: sets one of the module's settings before its
+  setup runs, checked as `moxi config set` checks it. `--set OTHER:KEY=VALUE` does the
+  same for an extra or a required module the install sets up. A value that is refused
+  stops that module's setup and the install exits 1. An install question answered this
+  way isn't asked. A timer's switch isn't taken: the refusal names the `moxi config set`
+  to run once the module is installed.
+- The documentation for `moxi.store.connect_read_only` explains when SQLite can
+  create WAL and SHM sidecars.
 - `moxi.harnessfile.backup` names a backup from one reading of the clock, so a backup made
   as a second turns sorts after the ones before it and is not the one pruned.
 - `moxi uninstall` keeps every module the uninstalled one pulled in, and names each that

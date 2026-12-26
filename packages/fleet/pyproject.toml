@@ -22,6 +22,7 @@ classifiers = [
 # turns delivers the lead's start row, and takes no start room for it in a session that
 # isn't a lead (the release whose split skips a silent entry and whose start order names
 # fleet). Every other module fleet names is read through moxi.modules, never imported.
+# The start preview needs turns' interface 16; an older turns never asks it.
 dependencies = ["moxi>=0.1.14,<0.2", "moxi-turns>=0.2.11,<0.3"]
 
 [project.urls]
@@ -37,6 +38,10 @@ fleet = "moxi_fleet.module"
 # endpoint starts.
 [project.entry-points."moxi.turns.listeners"]
 fleet = "moxi_fleet.listeners"
+
+# The lead's start text for turns' start count, asked before a launch.
+[project.entry-points."moxi.turns.start_previews"]
+fleet = "moxi_fleet.start:preview"
 
 [dependency-groups]
 # The modules the lead's text names, so the test that runs each command it names against

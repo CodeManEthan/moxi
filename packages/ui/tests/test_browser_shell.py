@@ -26,9 +26,9 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(60, method="thread")]
 
 @pytest.fixture(scope="module")
 def ui_shell_options(fixture_site):
-    """The shell without launcher, whose tool boxes would turn Home's desk on: these tests
-    know Home by its rows."""
-    return {"site": [fixture_site], "leave_out": ["launcher"]}
+    """The shell without launcher's desk or rounds' right section. Home has rows and the
+    band tests use the top line without side panel toggles."""
+    return {"site": [fixture_site], "leave_out": ["launcher", "rounds"]}
 
 
 # The doctor runs `moxi doctor --json` in a child; give it longer than a click.

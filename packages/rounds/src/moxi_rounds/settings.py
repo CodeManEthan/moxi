@@ -347,10 +347,12 @@ PLACE_CLOUD = "cloud"
 #: cloud task (of the cloud module's `tasks`) that runs a check: with it a waiting check
 #: pushes the code and starts the session itself (`cloud_send`), at most `at_once` of the
 #: project's sessions going at a time from this machine, its push made with the variables
-#: of `push_env` set; empty, rounds sends nothing.
+#: of `push_env` set; empty, rounds sends nothing. `full_wait_s` is how many seconds a check
+#: that may go to the cloud waits for a place there before the machines named after it in
+#: `check_places` are asked too, 0 asking them as soon as it has to wait.
 CLOUD_CHECK_KEYS = {"branch": "claude/cloud-check-{slug}-{stage}-{tip8}", "wait_s": 4500,
-                    "remote": "origin", "packages_max": 0, "not_packages": (),
-                    "start": "", "at_once": 2, "push_env": {}}
+                    "full_wait_s": 1800, "remote": "origin", "packages_max": 0,
+                    "not_packages": (), "start": "", "at_once": 2, "push_env": {}}
 #: What the `cloud_check.branch` template may hold, each filled in for the request: the
 #: round's project and slug, the stage in lower case, and the first 8 characters of the
 #: tip. `{tip8}` is required.
@@ -1066,6 +1068,14 @@ def _check_cloud_check(file, where, value) -> None:
                               "seconds above 0",
                               "give how long moxi rounds check --wait reads for a result, "
                               "in seconds: 4500 by default")
+    if "full_wait_s" in value:
+        found = value["full_wait_s"]
+        if isinstance(found, bool) or not isinstance(found, int | float) or found < 0:
+            raise ConfigError(file, f"{where}.full_wait_s", f"is {found!r}, not a number "
+                              "of seconds, 0 or more",
+                              "give how long a check waits for a place in the cloud before "
+                              "the machines named after it are asked too, in seconds: 1800 "
+                              "by default, 0 to ask them at once")
     if "remote" in value:
         _check_string(file, f"{where}.remote", value["remote"], "a git remote's name")
     if "packages_max" in value:

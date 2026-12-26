@@ -4,7 +4,7 @@
 // No DOM, so the Node tests read it.
 
 import type { SourceDir, View } from "./feed.ts";
-import { FINE, parseView } from "./feed.ts";
+import { needsYou, parseView } from "./feed.ts";
 import { commandOf } from "./acts-model.ts";
 import { actArgv } from "./placed-model.ts";
 import type { Problem, ProblemAct } from "./placed-model.ts";
@@ -46,7 +46,7 @@ export function pageState(read: ViewRead, waitedMs: number): PageState {
     return "failed";
   }
   if (view.problem !== null) return "problem";
-  return view.items.length === 0 && view.rows.every((row) => FINE.has(row.state)) ? "empty" : "up";
+  return view.items.length === 0 && !view.rows.some(needsYou) ? "empty" : "up";
 }
 
 /** `view` cut to the harnesses the page draws (`shown`): a harness of the table that isn't

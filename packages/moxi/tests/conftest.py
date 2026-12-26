@@ -166,7 +166,8 @@ def _released_catalogue(monkeypatch):
     def load(env=None):
         found = real(env)
         return catalogue.Catalogue(found.version, tuple(
-            catalogue.Entry(e.name, e.distribution, e.summary) for e in found.entries),
+            catalogue.Entry(e.name, e.distribution, e.summary, requires=e.requires)
+            for e in found.entries),
             found.source)
 
     monkeypatch.setattr(catalogue, "load", load)

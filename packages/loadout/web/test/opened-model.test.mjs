@@ -6,7 +6,9 @@ import {
   fromLine, fromParts, openedGlobal, openedItem, replaceArgv, rowWords, tildeCommand, whatLines,
 } from "../src/opened-model.ts";
 import { problemsOf } from "../src/placed-model.ts";
-import { ATLAS, FOLDER, fullView, HOME, item, row, USER, withRow } from "./fixtures.mjs";
+import {
+  ATLAS, bothWays, FOLDER, fullView, HOME, item, OVERRULED, partlyView, row, ruleRows, USER, withRow,
+} from "./fixtures.mjs";
 
 const line = (opened, harness) => opened.lines.find((l) => l.harness === harness);
 const brief = (l) => [l.label, l.word, l.where, l.why];
@@ -75,8 +77,9 @@ test("the hook: From with its command in ~ form, the trust note, OpenCode takes 
   assert.equal(opened.from, "From loadout.toml · runs python3 ~/my-loadout/hooks/guard_rm.py before each Bash call");
   assert.deepEqual(line(opened, "codex").notes,
                    ["Codex runs a new hook only once you trust it in Codex, and loadout can't tell whether you have."]);
-  assert.deepEqual(brief(line(opened, "opencode")), ["OpenCode", null, null, null]);
-  assert.deepEqual(line(opened, "opencode").notes, ["OpenCode takes no hooks"]);
+  assert.deepEqual(brief(line(opened, "opencode")), ["OpenCode", "off", null,
+                                                              "OpenCode takes no hooks; it extends by plugins"]);
+  assert.deepEqual(line(opened, "opencode").notes, []);
   assert.equal(line(opened, "opencode").toggle, null);
   const hook = (event, matcher) => fromLine(item({ kind: "hook", what: { event, matcher, command: "x", url: null,
                                                                          allow: null, ask: null, deny: null } }), HOME);
@@ -206,4 +209,67 @@ test("a lane whose copy was edited offers Copy your edit beside Replace, and no 
     opened = openedItem(withRow(fullView(), { name: "tidy-notes", harness: "codex" }, fields), "user", "skill", "tidy-notes");
     assert.equal(line(opened, "codex").copyBack, null, JSON.stringify(fields));
   }
+});
+
+test("holds partly: where it stands and its reason, heavy only while you can mend it", () => {
+  for (const [mendable, tone] of [[true, "heavy"], [false, "plain"]]) {
+    const shown = line(openedItem(partlyView(mendable), "user", "permissions", "git-reads"), "opencode");
+    assert.deepEqual(brief(shown), ["OpenCode", "holds partly", "an entry in ~/.config/opencode/opencode.json", OVERRULED]);
+    assert.deepEqual([shown.tone, shown.toggle.label, shown.replace], [tone, "Turn off", null]);
+  }
+  // It stands there though nothing in its section can be placed now.
+  assert.equal(rowWords(row({ state: "partly", form: "link", reason: "r" }), HOME, { refused: true }).why, "r");
+});
+
+const rules = (...rows) => line(openedItem(ruleRows(fullView(), ...rows), "user", "permissions", "git-reads"), "opencode");
+
+test("an allow in place beside a deny that holds partly: the line says so, with the reason", () => {
+  for (const [mendable, tone] of [[true, "heavy"], [false, "plain"]]) {
+    for (const rows of bothWays({ state: "ok" }, { state: "partly", mendable, reason: OVERRULED })) {
+      const shown = rules(...rows);
+      assert.deepEqual(brief(shown), ["OpenCode", "holds partly", "an entry in ~/.config/opencode/opencode.json", OVERRULED]);
+      assert.deepEqual([shown.tone, shown.toggle.label], [tone, "Turn off"]);
+    }
+  }
+});
+
+test("two rows with two reasons: both are said, and one reason twice is said once", () => {
+  const partly = (reason) => ({ state: "partly", mendable: true, reason });
+  assert.equal(rules(partly("One doesn't hold"), partly("Two doesn't either")).why, "One doesn't hold. Two doesn't either");
+  assert.equal(rules(partly("One doesn't hold"), partly("One doesn't hold")).why, "One doesn't hold");
+});
+
+test("a row in the way beside one in place: the line says it, and Replace is that row's", () => {
+  for (const rows of bothWays({ state: "ok" }, { state: "blocked", replaceable: true, target: `${HOME}/there` })) {
+    const shown = rules(...rows);
+    assert.deepEqual([shown.word, shown.where, shown.tone], ["in the way", "~/there", "heavy"]);
+    assert.deepEqual([shown.replace.id, shown.replace.row.target], ["permissions:git-reads@opencode", `${HOME}/there`]);
+  }
+  // The word is another row's; the button is still offered for the one it mends.
+  const shown = rules({ state: "modified", replaceable: false }, { state: "blocked", replaceable: true });
+  assert.deepEqual([shown.word, shown.replace.row.state], ["changed by hand", "blocked"]);
+});
+
+test("a row of yours beside one of loadout's: only that part stays yours", () => {
+  assert.deepEqual(rules({ prior: true }, { prior: true }).notes, ["It was in your file before loadout, so it stays yours"]);
+  assert.deepEqual(rules({}, { prior: true }).notes, ["Part of it was in your file before loadout, so that part stays yours"]);
+});
+
+test("an off row beside another: placed with what the harness takes no part of, or off and still to go", () => {
+  const off = { state: "off", reason: "it takes no such rule", target: null };
+  for (const rows of bothWays({ state: "ok" }, off)) {
+    const shown = rules(...rows);
+    assert.deepEqual([shown.word, shown.why, shown.tone, shown.toggle.label], ["placed", "it takes no such rule", "plain", "Turn off"]);
+  }
+  for (const rows of bothWays({ state: "stale", reason: "no longer wanted; install removes it" }, off)) {
+    const shown = rules(...rows);
+    assert.deepEqual([shown.word, shown.why, shown.tone, shown.toggle],
+                     ["out of date", "it takes no such rule. Install takes it out.", "heavy", null]);
+  }
+  // Switched off by the user, with loadout's link still there: it can be turned on again.
+  const view = fullView();
+  view.rows.push(row({ name: "write-changelog", harness: "codex", state: "stale" }));
+  const shown = line(openedItem(view, "user", "skill", "write-changelog"), "codex");
+  assert.deepEqual([shown.word, shown.where, shown.why, shown.toggle.label],
+                   ["out of date", "~/.codex/skills/write-changelog", "you switched it off for Codex. Install takes it out.", "Turn on"]);
 });
