@@ -215,7 +215,7 @@ def test_a_rank_alone_on_a_build_finished_urgent_keeps_its_urgent_place(
     ready()
     ready("proj-a/b-round", branch="other", file="other.txt")
     assert main(["finish", "proj-a/b-round", "B1"]) == 0
-    assert main(["finish", ROUND, "B1", "--urgent"]) == 0
+    joining.join(ROUND, "B1", by="fixer", urgent=True)
     assert [one.name for one in queue_file.read("proj-a").waiting()] == [
         ROUND, "proj-a/b-round"]
     for rank in ("-5", "-6"):
@@ -236,7 +236,7 @@ def test_a_build_finished_urgent_and_set_normal_stands_among_the_normal_at_its_l
         ready, round_log, capsys):
     ready()
     ready("proj-a/b-round", branch="other", file="other.txt")
-    assert main(["finish", ROUND, "B1", "--urgent"]) == 0
+    joining.join(ROUND, "B1", by="fixer", urgent=True)
     assert main(["finish", "proj-a/b-round", "B1"]) == 0
     queue = queue_file.read("proj-a")
     assert [one.name for one in queue.waiting()] == [ROUND, "proj-a/b-round"]
@@ -372,7 +372,7 @@ def test_the_record_is_never_the_operators_yes(ready, round_log):
 
 def test_an_old_urgent_build_raised_under_below_keeps_its_urgent_place(ready, round_log):
     ready()
-    assert main(["finish", ROUND, "B1", "--urgent"]) == 0
+    joining.join(ROUND, "B1", by="fixer", urgent=True)
     done = mark(level="critical")
     assert done.level == "priority"
     assert lines(round_log)[-1]["as_set"]["keeps_urgent_place"] is True
@@ -429,7 +429,7 @@ def test_a_park_with_neither_pointer_nor_reason_and_the_builders_own_are_refused
 def test_a_release_with_no_level_before_gives_the_plain_level_and_an_urgent_place(
         ready, round_log, capsys):
     ready()
-    assert main(["finish", ROUND, "B1", "--urgent"]) == 0
+    joining.join(ROUND, "B1", by="fixer", urgent=True)
     park(reason="later")
     assert member().level == "parked"
     park(held=False, reason="now")

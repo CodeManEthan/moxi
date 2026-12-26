@@ -430,8 +430,12 @@ notice, with those names as de-duplicated copies. A notice whose named copies al
 goes to the project's director once, naming who it could not reach and why. When a member
 ends, each member ejected for a conflict with it is told too, with what to do now: after
 a landing, merge the target and finish again; after an ejection or a leave, finish again
-as it is. In a repo with `generated_files`, each text that tells a builder to merge the
-target names `moxi rounds merge-target` to do it. A pause, and a
+as it is. A member's notice out of the queue or under a red batch (`STAYING_NOTICES`)
+ends with the level its build stays at and how its fix is built (`staying`), nothing for
+a plain build. In a repo with `generated_files`, each text that tells a builder to merge the
+target names `moxi rounds merge-target` to do it. A red target's notices name the kinds
+its fix is commissioned with (`kind_guards.red_target_fix`). A pause, which names what
+still lands (`queue_view.still_lands`), and a
 wait on the target's checkout, go to the project's director (`director`), and "no
 director set" is recorded where none is. Each message is recorded per recipient as
 `told`; comms' shared teller owns all retries under the original key. A batch
@@ -463,9 +467,9 @@ from moxi import times
 
 from . import (bookkeeping, builds, check_line, check_wait, checking, ci, claiming,
                critical_hold, drift, finish_gates, finish_lock, finishing, folders,
-               index_lock, landed, leads, log, places, queue_ci, queue_file, queue_log, quiet, rebuilding,
+               index_lock, kind_guards, landed, leads, levels, log, places, queue_ci, queue_file, queue_log, quiet, rebuilding,
                removal, retesting, small_fixes,
-               step_workers, telling, workers, write)
+               queue_view, step_workers, telling, workers, write)
 from . import failures as failing
 from . import settings as own
 from . import state as states
@@ -603,9 +607,10 @@ NO_REF_WHY = "no ref"
 #: wants its run (`_Pass.needed`). A red batch that needs it later pushes it again.
 UNNEEDED_WHY = "no batch needs it"
 #: The notices about a member out of the queue or under a red batch's diagnosis: one
-#: about an urgent member says it stays urgent and how its fix job is queued.
-URGENT_NOTICES = (queue_file.EJECTED, queue_file.LEFT, "held", "diagnosis", "halved",
-                  "confirmation", "blocker")
+#: about a build that is not plain says the level it stays at and how its fix is built
+#: (`staying`).
+STAYING_NOTICES = (queue_file.EJECTED, queue_file.LEFT, "held", "diagnosis", "halved",
+                   "confirmation", "blocker")
 #: How many reads of a candidate's CI may fail in a row before the queue pauses.
 READ_FAILS_MAX = 5
 #: The wait, in seconds, before a candidate's CI is read again after a read that failed
@@ -5083,11 +5088,10 @@ class _Pass:
                         [lead], "red", f"red:{head}:{lead}",
                         f"{said} It covers your landing of {one['round']} "
                         f"{one['stage']} at {str(one['landing'])[:12]}. "
-                        f"{covered} {owns}.")
+                        f"{covered} {owns}.{self.red_fix()}")
             self.reach_owner(event, "red", f"red:{head}",
-                             f"{said} {covered} {owns}. Land the fix with moxi rounds "
-                             "finish --urgent; the queue keeps landing builds that add no "
-                             "new failure meanwhile.")
+                             f"{said} {covered} {owns}.{self.red_fix()} The queue keeps "
+                             "landing builds that add no new failure meanwhile.")
             return
         if sorted(map(str, event.get("failures") or [])) != sorted(
                 map(str, (before or {}).get("failures") or [])):
@@ -5201,9 +5205,17 @@ class _Pass:
                          "lead.")
         else:
             lines.append("No landing with a lead owns the fix: give it to a lead.")
-        lines.append("The fix lands with moxi rounds finish --urgent, at the front of the "
-                     "queue; the queue keeps landing builds that add no new failure.")
+        fix = self.red_fix().strip()
+        if fix and fix not in text:
+            lines.append(fix)
+        lines.append("The queue keeps landing builds that add no new failure.")
         return " ".join(lines)
+
+    def red_fix(self) -> str:
+        """The red target's notices' sentence on its fix (`kind_guards.red_target_fix`),
+        with the space before it; empty with no kinds in the settings."""
+        fix = kind_guards.red_target_fix(self.settings)
+        return "" if fix is None else f" {fix}"
 
     def regroups_of(self, batch: queue_file.Batch) -> list | None:
         """For a half of a split, its members still in it, as the one group to rebuild;
@@ -6385,11 +6397,13 @@ class _Pass:
         if batch is not None:
             self.end_batch(batch, PAUSED_WHY, groups=self.restart_groups(batch))
         self.say(f"lander of {self.repo}: the queue is paused: {reason}")
+        lands = queue_view.still_lands(queue_file.read(self.repo, self.env))
         self.tell_director(
             "paused", f"paused:{paused['at']}:{len(queue_file.read(self.repo, self.env).events)}",  # noqa: MX7 -- at is part of a message key
-            f"{self.repo}'s queue is paused: {reason}. Only urgent members land until "
-            f"it is resumed: moxi rounds queue --repo {self.repo} --resume, once that "
-            "is dealt with.")
+            f"{self.repo}'s queue is paused: {reason}. "
+            + ("No build lands" if lands is None else f"Only {lands} land")
+            + f" until it is resumed: moxi rounds queue --repo {self.repo} --resume, once "
+            "that is dealt with.")
 
     # -- telling -------------------------------------------------------------------------
 
@@ -6438,18 +6452,27 @@ class _Pass:
         """The build's builder (or bound session name when queued), its round's lead,
         and why no builder could be resolved when queued; each None when absent or when
         the round can't be read."""
+        builder, lead, builder_why, _facts = self.people_level(name, stage)
+        return builder, lead, builder_why
+
+    def people_level(self, name: str, stage: str
+                     ) -> tuple[str | None, str | None, str | None, dict | None]:
+        """`people_detail`'s three, then what its round says of the level of the stage's
+        open build (`levels.of_build`), from the same read; the fourth is None when the
+        round can't be read or holds no open build of the stage."""
         try:
             project, _slug = folders.split(name)
             home = folders.home(project, self.settings)
             view = write.look(_where(name, self.settings), wait_s=self.lock_wait_s,
                               env=self.env)
         except RoundsError:
-            return None, None, None
+            return None, None, None, None
         build = builds.current(view.state, stage)
         builder, builder_why = (self._builder_of(name, view.state, build)
                                 if build is not None else (None, None))
         lead = leads.of(view.state, home.lead)
-        return builder or None, None if lead is None else lead["name"], builder_why
+        return (builder or None, None if lead is None else lead["name"], builder_why,
+                levels.of_build(view.state, stage))
 
     def people(self, name: str, stage: str) -> tuple[str | None, str | None]:
         """The build's builder (or bound session name when queued), and its round's lead;
@@ -6462,13 +6485,14 @@ class _Pass:
         """Tell the member's round's lead (left out when `lead_copy` is false), and its
         builder only while comms reads that name held by a running session
         (`telling.Teller.can_receive`), each once, beside the queue owner, a notice of
-        `URGENT_NOTICES` about an urgent member saying it stays urgent; a builder passed
+        `STAYING_NOTICES` ending in the sentence of the level the build stays at
+        (`staying`, from the same read of its round); a builder passed
         over is neither sent nor recorded. With no lead recorded, that is recorded. Then
         the director is told when no send reached a name (`tell_unreached`). The names
         the notice was sent to, the queue owner's included."""
-        if member.urgent and about in URGENT_NOTICES:
-            text += f" {queue_log.STAYS_URGENT[0].upper()}{queue_log.STAYS_URGENT[1:]}."
-        builder, lead, builder_why = self.people_detail(member.name, member.stage)
+        builder, lead, builder_why, facts = self.people_level(member.name, member.stage)
+        if about in STAYING_NOTICES:
+            text += staying(member, facts)
         told_lead = lead if lead_copy else None
         passed = None
         if builder and builder != told_lead and not self.teller.can_receive(builder):
@@ -6646,6 +6670,33 @@ class _Pass:
             QueueGit(self.root).run_git("branch", "-D", "--quiet", branch, ok=(0, 1))
         except GitError as exc:
             self.say(f"lander of {self.repo}: {branch} is not deleted: {exc}")
+
+
+def staying(member: queue_file.Member, facts: dict | None) -> str:
+    """The sentence, with the space before it, that a notice of `STAYING_NOTICES` about
+    `member` ends with; empty for a plain build (`levels.plain_facts`). `facts` is what
+    its round says of its open build (`levels.of_build`); None, where the round can't be
+    read or holds none, reads the member's own level and rank, with no kind. A build
+    marked urgent before levels stays urgent (`queue_log.STAYS_URGENT`); one whose level
+    never runs, by its `as_set`, waits for a release by `mark`; any other stays at its
+    level (`levels.words`), and a fix job tied to its stage walks at that level."""
+    if facts is None:
+        record = (None if member.level is None else
+                  {"level": member.level, "as_set": member.as_set, "rank": member.rank})
+        facts = levels.reading(record, (member.urgent_by or member.by or "")
+                               if member.old_urgent else None)
+    if levels.plain_facts(facts):
+        return ""
+    if facts["old_urgent"]:
+        return f" {queue_log.STAYS_URGENT[0].upper()}{queue_log.STAYS_URGENT[1:]}."
+    said = levels.words(facts["level"], facts["kind"], facts["rank"])
+    if facts["as_set"].get("runs") == queue_file.NEVER:
+        return (f" It is {said}: nothing builds its fix until a lead releases it with "
+                f"moxi rounds mark {member.name} {member.stage} --level LEVEL --reason "
+                "TEXT.")
+    return (f" It stays {said} until it lands or is dropped: queue its fix job with moxi "
+            f"launcher queue add --brief-file FILE --round {member.name} --stage "
+            f"{member.stage} --step build, then finish it again.")
 
 
 def _member_source_key(record: dict) -> str | None:
