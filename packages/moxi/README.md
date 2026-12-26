@@ -23,6 +23,31 @@ Every module's code is a folder under `packages/` in one repository,
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), and its issues go to that
 repository's tracker: [CodeManEthan/moxi/issues](https://github.com/CodeManEthan/moxi/issues).
 
+### A module's announcement
+
+A module announces itself to the core in a small module of its own (`moxi.modules` lists
+the names it may define). `ANNOUNCES` is the announcement schema it is written to. A key
+that came with a raised schema is refused, and the module is broken, while the module
+announces less. A core that reads up to an older schema than a module announces refuses
+the whole module, with the reason to upgrade moxi, since the rest of its announcement may
+use keys that core does not know. So a release of a module whose `ANNOUNCES` rose raises
+its floor on the core to the release that reads that schema.
+
+A unit's declaration, an entry of `DAEMONS` or `TIMERS`, takes these keys:
+
+- both: `command`, `args`, `doc` (the unit's own line, which its unit file carries),
+  `platforms`, `switch`, and `stop` (a timer's from schema 3);
+- a daemon's: `upgrade`, `memory_high`, `memory_swap_max`, `socket`, `slice` (schema 4)
+  and `stop_command` (schema 5);
+- a timer's: `every` or `at`, and `days`;
+- the words a person reads, from schema 6, each one line: `title` (at most 40
+  characters), `purpose` (one sentence, at most 160) and, a daemon's only, `needed_by`
+  (what stops working without it, at most 160). No unit file and no declaration digest
+  holds them, so adding or changing one rewrites no unit and ends no approval.
+
+A run-time declaration (`UNITS_FROM`) may also give `argv` in place of `command`, `cwd`
+and `enabled`, and a timer there may have no `switch`.
+
 ## What it needs
 
 - Linux. The core also has macOS and Windows code (launchd and Task Scheduler for
