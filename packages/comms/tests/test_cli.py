@@ -622,7 +622,8 @@ def _verb_parser(verb):
 @pytest.mark.parametrize("verb", ["send", "reply"])
 def test_send_and_reply_take_no_operator_words_and_point_a_relay_at_the_tool(verb):
     """A shell can change quotes and characters on the way without a mark, so the
-    commands carry no words option or file; their help names the message tool."""
+    commands carry no words option; their help names the message file and the message
+    tool."""
     parser = _verb_parser(verb)
     flags = {flag for action in parser._actions for flag in action.option_strings}
     dests = {action.dest for action in parser._actions}
@@ -630,7 +631,8 @@ def test_send_and_reply_take_no_operator_words_and_point_a_relay_at_the_tool(ver
     assert not {d for d in dests if "word" in d or d in ("asked", "said")}, dests
     shown = " ".join(parser.format_help().split())
     assert "never carries the operator's words" in shown
-    assert "structured words field of the session's comms send or reply tool" in shown
+    assert "the said field of a message file (--message-file)" in shown
+    assert "words field of the session's comms send or reply tool" in shown
 
 
 def test_send_and_reply_refuse_prose_ending_in_a_words_line(rig):

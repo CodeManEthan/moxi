@@ -1,7 +1,7 @@
 """turns' `session-facts` in a browser, through a real shell that starts turns' real page
 server, on the small install (core, ui and turns). Placed alone, as Home places it, it takes
-no room, asks turns for its script, `/api/sessions` and the topic `sessions` and nothing
-else, and reports to Home a fact per session turns can read, keyed by the session's claim:
+no room, asks turns for its script, `/api/sessions`, `/api/interactions` and their topics
+and nothing else, and reports to Home a fact per session turns can read, keyed by the session's claim:
 `working` while a turn is open and `idle` after it ends, with `since` the turn's start while
 it works and its end once idle.
 
@@ -121,7 +121,8 @@ def test_it_reports_each_session_working_or_idle_by_claim_and_reads_only_turns(
     reports = page.evaluate("() => window.__reports.map((r) => JSON.stringify(r))")
     assert all(a != b for a, b in zip(reports, reports[1:], strict=False)), reports
     turns_asked = {path for path in asked if path.startswith("/m/turns/")}
-    assert turns_asked <= {"/m/turns/session-facts.js", "/m/turns/api/sessions"}, asked
+    assert turns_asked <= {"/m/turns/session-facts.js", "/m/turns/api/sessions",
+                           "/m/turns/api/interactions"}, asked
     assert "/m/turns/api/sessions" in turns_asked
     others = [path for path in asked if path.startswith("/m/") and not path.startswith(("/m/turns/", "/m/ui/"))]
     assert others == [], others

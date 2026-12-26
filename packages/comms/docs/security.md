@@ -89,9 +89,18 @@ The daemon keeps it beside the operator's credential, on that lane alone, and re
 beside any other name. A caller of comms' API sets none. The mark is asserted by whoever
 posts on the lane, so it is as strong as the operator's credential and no stronger: any
 program of your user that reads the credential, one an agent starts included, can post
-as the operator and set the mark. `moxi comms send` refuses the lane inside a session,
-and a page signed in without the mark posts with none, so setting it takes a program
-written for it.
+as the operator and set the mark. No session inherits the operator's stamp
+(`MOXI_COMMS_OPERATOR`): the wrappers and the launcher take it out. `moxi comms send`
+refuses the lane inside a session, and where the session's claim holder answers for the
+shell, the send goes out under that session's name with the stamp ignored, never as the
+operator. A page signed in without the mark posts with none, so setting it takes a
+program written for it.
+
+The operator's words reach a message from a shell only through a message file
+(`--message-file`), whose fixed mark is refused when whatever wrote the file changed it,
+since what changed the mark may have changed the words. No refusal or log line quotes
+the file. The words still count only as the sender's credential does (see the README's
+"The operator's words in a message").
 
 The keychain step runs only from the account's default comms home. Any other home,
 including a test or probe home, uses the chain's other steps. The state directory is

@@ -372,7 +372,8 @@ class TerminalAdapter(AcpAdapter):
             self.pushed.discard(mid)
             self.open_hand = hand
         text = render_message(payload, self.agent.directors, now=self.clock(),
-                              policy=self._policy_directors())
+                              policy=self._policy_directors(),
+                              without_start_text=self._without_start_text())
         senders = digest_senders([payload])
         try:
             put = session.put_in(text, ref=str(hand), sender=senders[0] if senders else None)

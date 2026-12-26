@@ -205,3 +205,20 @@ def test_the_session_facts_are_a_home_facts_component_about_sessions():
     [found] = [one for one in placed if one["name"] == "session-facts"]
     assert (found["element"], found["home_as"], found["about"], found["order"]) == (
         "moxi-rounds-session-facts", "facts", ["session"], 40)
+
+
+def test_the_panel_feed_fills_home_s_right_side():
+    snapshot = pytest.importorskip("moxi_ui.snapshot", reason="ui is not installed")
+    feed = module.COMPONENTS["panel-feed"]
+    assert {key: feed[key] for key in ("script", "title", "contract", "place", "panel",
+                                       "order", "icon")} == {
+        "script": "panel-feed.js", "title": "Rounds", "contract": 1, "place": "block",
+        "panel": "right", "order": 100, "icon": "round"}
+    web = importlib.resources.files("moxi_rounds") / "web"
+    assets = sorted(one.name for one in web.iterdir() if one.name.endswith(".js"))
+    assert "panel-feed.js" in assets
+    placed, refused = snapshot.check_components("rounds", module.COMPONENTS, has_page=True,
+                                                assets=assets)
+    assert refused == []
+    [found] = [one for one in placed if one["name"] == "panel-feed"]
+    assert found["element"] == "moxi-rounds-panel-feed"

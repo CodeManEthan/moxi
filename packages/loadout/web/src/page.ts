@@ -1584,7 +1584,6 @@ export class LoadoutPage extends LitElement {
   }
 
   #harnessLine(line: HarnessLine, typed: boolean, opened: OpenedItem, ctx: Ctx) {
-    const heavy = line.word !== null && line.word !== "placed" && line.word !== "off";
     const sub = [line.why, ...line.notes].filter((text): text is string => text !== null && text !== "");
     // A line that can be replaced offers Replace, which opens its confirm under the line;
     // else its toggle. An edited copy offers Copy your edit into the folder before either.
@@ -1592,7 +1591,7 @@ export class LoadoutPage extends LitElement {
     const toggle = replace === null ? line.toggle : null;
     const argv = line.replace !== null ? replaceArgv(line.replace) : toggle?.act.argv ?? null;
     return html`<div class="r" data-harness=${line.harness}><span class="k">${line.label}</span><span class="f">${
-      line.word !== null ? html`<span class=${heavy ? "h" : ""} data-line="word">${line.word}</span>` : nothing}${
+      line.word !== null ? html`<span class=${line.tone === "heavy" ? "h" : ""} data-line="word">${line.word}</span>` : nothing}${
       line.where !== null ? html` <span class="d" data-line="where">· ${line.where}</span>` : nothing}${
       sub.length > 0 ? html`<span class="sub" data-line="why">${sub.join(" ")}</span>` : nothing}${
       typed && argv !== null ? this.#typed(argv, `${line.harness}:act`) : nothing}${

@@ -361,16 +361,26 @@ def test_run_raises_every_refusal_at_once(a_round, queued):
         "a change of kind, level or rank needs --reason TEXT"]
 
 
-# -- no command reads them yet -----------------------------------------------------------
+# -- who reads the guards ----------------------------------------------------------------
 
 def test_only_the_commands_that_set_a_kind_import_the_guards():
-    """The guards are run by the commands that set a build's kind or level, and by no
-    other module of rounds; the lander reads only the words of a red target's fix."""
+    """Commands that set a kind or level run its guards. The CLI lists kinds for a
+    commission that omits one. The lander reads the words of a red target's fix."""
     source_dir = Path(kind_guards.__file__).parent
     naming = sorted(path.name for path in source_dir.rglob("*.py")
                     if path.name != "kind_guards.py"
                     and "kind_guards" in path.read_text(encoding="utf-8"))
-    assert naming == ["batching.py", "commissioning.py", "level_asks.py", "marking.py",
-                      "ruling.py", "start_kinds.py", "starting.py"]
+    assert naming == [
+        "batching.py",
+        "cli.py",
+        "commissioning.py",
+        "level_asks.py",
+        "marking.py",
+        "ruling.py",
+        "start_kinds.py",
+        "starting.py",
+    ]
+    cli = (source_dir / "cli.py").read_text(encoding="utf-8")
+    assert set(re.findall(r"kind_guards\.(\w+)", cli)) == {"configured", "listed"}
     lander = (source_dir / "batching.py").read_text(encoding="utf-8")
     assert set(re.findall(r"kind_guards\.(\w+)", lander)) == {"red_target_fix"}

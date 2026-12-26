@@ -17,6 +17,8 @@ from conftest import ANNOUNCEMENT_DEFAULTS
 #: Every name past today's ten, each with a value that keeps the contract.
 EVERY_NEW_NAME = {
     "ANNOUNCES": "1",
+    "SHORT_SUMMARY": "'rows and a relay'",
+    "SHOWN_ON": "{'repo': 'its snapshot shows'}",
     "DAEMONS": """{"relay": {"command": "moxi-alpha-relay", "args": ["--quiet"],
                    "doc": "the relay", "stop": "process", "upgrade": "keep",
                    "memory_high": "512M", "memory_swap_max": "0",
@@ -66,10 +68,12 @@ def test_an_empty_announcement_loads_with_every_default(site):
 
 
 def test_known_holds_every_name_once_in_order():
-    assert list(modules.KNOWN)[:11] == [
-        "ANNOUNCES", "INTERFACES", "API", "CLI", "SUMMARY", "OPTIONAL", "GATED",
-        "INTERNAL_ENV", "SETTINGS", "SETUP", "SEGMENT"]
-    assert len(modules.KNOWN) == 29
+    assert list(modules.KNOWN)[:12] == [
+        "ANNOUNCES", "INTERFACES", "API", "CLI", "SUMMARY", "SHORT_SUMMARY", "OPTIONAL",
+        "GATED", "INTERNAL_ENV", "SETTINGS", "SETUP", "SEGMENT"]
+    known = list(modules.KNOWN)
+    assert known[known.index("PAGE") + 1] == "SHOWN_ON"
+    assert len(modules.KNOWN) == 31
     assert isinstance(modules.KNOWN, MappingProxyType)
     found_fields = set(modules.Found._fields)
     for name in modules.KNOWN:
@@ -82,12 +86,13 @@ def test_today_s_ten_names_load_with_every_new_field_empty(site):
     assert found.state == PRESENT
     assert found.announces == 1
     for attr in ("daemons", "timers", "health", "stores", "budgets", "components",
-                 "session_env", "config_tables", "questions"):
+                 "session_env", "config_tables", "questions", "shown_on"):
         assert dict(getattr(found, attr)) == {}, attr
     for attr in ("units_from", "doctor", "skills", "page", "teardown", "config_check",
                  "config_fence"):
         assert getattr(found, attr) is None, attr
     assert found.reserved_names == () and found.questions_yes == ()
+    assert found.short_summary == ""
 
 
 def test_a_name_this_moxi_does_not_know_is_ignored(site):
@@ -99,6 +104,62 @@ def test_a_missing_summary_is_empty(site):
     site.module("alpha", drop=("SUMMARY",))
     found = modules.load("alpha")
     assert found.state == PRESENT and found.summary == ""
+
+
+# --- SHORT_SUMMARY and SHOWN_ON ----------------------------------------------------------
+
+def test_short_summary_and_shown_on_default_to_empty(site):
+    site.module("alpha")
+    found = modules.load("alpha")
+    assert found.state == PRESENT, found.reason
+    assert found.short_summary == ""
+    assert isinstance(found.shown_on, MappingProxyType) and dict(found.shown_on) == {}
+    assert modules.KNOWN["SHORT_SUMMARY"] == "" and modules.KNOWN["SHOWN_ON"] == {}
+
+
+def test_short_summary_and_shown_on_are_read_into_found(site):
+    site.module("alpha", SHORT_SUMMARY="'git hooks and one shared committer'",
+                SHOWN_ON="{'repo': 'its snapshot shows', 'ui': 'its rows show'}")
+    found = modules.load("alpha")
+    assert found.state == PRESENT, found.reason
+    assert found.short_summary == "git hooks and one shared committer"
+    assert dict(found.shown_on) == {"repo": "its snapshot shows", "ui": "its rows show"}
+
+
+def test_shown_on_is_read_only(site):
+    site.module("alpha", SHOWN_ON="{'repo': 'its snapshot shows'}")
+    found = modules.load("alpha")
+    with pytest.raises(TypeError):
+        found.shown_on["ui"] = "its rows show"
+    with pytest.raises(AttributeError):
+        found.shown_on = {}
+
+
+def test_short_summary_and_shown_on_need_no_raised_schema(site):
+    site.module("alpha", ANNOUNCES="1", SHORT_SUMMARY="'rows and a relay'",
+                SHOWN_ON="{'repo': 'its snapshot shows'}")
+    found = modules.load("alpha")
+    assert found.state == PRESENT, found.reason
+    assert found.announces == 1
+    assert found.short_summary == "rows and a relay"
+    assert dict(found.shown_on) == {"repo": "its snapshot shows"}
+
+
+def test_a_long_short_summary_loads(site):
+    """The docs ask at most 48 characters; the core holds no length, so a longer line in
+    a module of one's own never breaks it."""
+    line = "w" * 200
+    site.module("alpha", SHORT_SUMMARY=repr(line))
+    found = modules.load("alpha")
+    assert found.state == PRESENT, found.reason
+    assert found.short_summary == line
+
+
+def test_shown_on_may_name_a_module_nobody_knows(site):
+    site.module("alpha", SHOWN_ON="{'nowhere': 'its rows show'}")
+    found = modules.load("alpha")
+    assert found.state == PRESENT, found.reason
+    assert dict(found.shown_on) == {"nowhere": "its rows show"}
 
 
 # --- every new name ----------------------------------------------------------------------
@@ -130,6 +191,8 @@ def test_a_module_with_every_new_name_loads(site):
     assert found.config_check == "moxi_alpha.settings:check"
     assert found.config_fence == "moxi_alpha.settings:fence"
     assert dict(found.config_tables) == {"defaults": "moxi_alpha.tables:DEFAULTS"}
+    assert found.short_summary == "rows and a relay"
+    assert dict(found.shown_on) == {"repo": "its snapshot shows"}
 
 
 def test_tables_are_read_only_all_the_way_down(site):
@@ -162,12 +225,12 @@ def test_units_from_is_kept_as_a_string_and_never_called(site):
 # --- ANNOUNCES ---------------------------------------------------------------------------
 
 def test_a_newer_schema_is_broken_and_says_to_upgrade(site):
-    site.module("alpha", ANNOUNCES="6",
-                DAEMONS="{'relay': {'command': 'x', 'a_key_from_schema_six': 1}}")
+    site.module("alpha", ANNOUNCES="7",
+                DAEMONS="{'relay': {'command': 'x', 'a_key_from_schema_seven': 1}}")
     found = modules.load("alpha")
     assert found.state == BROKEN
-    assert found.reason == "announces schema 6; this moxi knows up to 5; upgrade moxi"
-    assert modules.ANNOUNCES == 5
+    assert found.reason == "announces schema 7; this moxi knows up to 6; upgrade moxi"
+    assert modules.ANNOUNCES == 6
 
 
 SWITCHED = ("{'relay': {'command': 'moxi-alpha-relay', 'socket': {'setting': 'port', "
@@ -250,6 +313,83 @@ def test_a_daemons_stop_command_is_refused_under_schema_four_and_read_under_five
     found = modules.load("alpha")
     assert found.state == PRESENT
     assert found.daemons["relay"]["stop_command"] == "moxi-alpha-stop"
+
+
+#: A daemon and a timer with no words for a person, for the words' tests.
+WORDLESS = {"DAEMONS": {"relay": {"command": "moxi-alpha-relay"}},
+            "TIMERS": {"tick": {"command": "moxi-alpha-tick", "every": "1m",
+                                "switch": "tick.on"}}}
+
+
+def _worded(table: str, unit: str, **words) -> dict[str, str]:
+    """The announcement names of `WORDLESS` with `words` added to `table`'s `unit`."""
+    names = {key: dict(value) for key, value in WORDLESS.items()}
+    names[table][unit] = {**names[table][unit], **words}
+    return {key: repr(value) for key, value in names.items()}
+
+
+@pytest.mark.parametrize("table, unit, kind, key, words", [
+    ("DAEMONS", "relay", "daemon", "title", "Relay"),
+    ("DAEMONS", "relay", "daemon", "purpose", "Carries the messages agents send."),
+    ("DAEMONS", "relay", "daemon", "needed_by", "Messages wait until it runs again."),
+    ("TIMERS", "tick", "timer", "title", "Tick"),
+    ("TIMERS", "tick", "timer", "purpose", "Sweeps old rows once a minute."),
+])
+def test_a_units_words_are_refused_under_schema_five_and_read_under_six(
+        site, table, unit, kind, key, words):
+    """A unit's `title` and `purpose` and a daemon's `needed_by` came with schema 6."""
+    site.module("alpha", ANNOUNCES="5", **_worded(table, unit, **{key: words}))
+    found = modules.load("alpha")
+    assert found.state == BROKEN
+    assert found.reason == (
+        f"its announcement moxi_alpha.module has {table}[{unit!r}] {key} = {words!r}, a "
+        f"{kind} key that comes with ANNOUNCES = 6; the module announces 5")
+    site.module("alpha", ANNOUNCES="6", **_worded(table, unit, **{key: words}))
+    sys.modules.pop("moxi_alpha.module", None)
+    modules.reset()
+    found = modules.load("alpha")
+    assert found.state == PRESENT and found.announces == 6
+    assert getattr(found, table.lower())[unit][key] == words
+
+
+def test_a_units_words_of_the_most_characters_each_key_takes_are_read(site):
+    site.module("alpha", ANNOUNCES="6", **_worded(
+        "DAEMONS", "relay", title="t" * 40, purpose="p" * 160, needed_by="n" * 160))
+    found = modules.load("alpha")
+    assert found.state == PRESENT
+    assert found.daemons["relay"]["title"] == "t" * 40
+
+
+@pytest.mark.parametrize("table, unit, key, value, why", [
+    ("DAEMONS", "relay", "title", "", "it must not be empty"),
+    ("TIMERS", "tick", "purpose", "   ", "it must not be empty"),
+    ("DAEMONS", "relay", "needed_by", "two\nlines", "it must be one line"),
+    ("TIMERS", "tick", "title", "carriage\rreturn", "it must be one line"),
+    ("DAEMONS", "relay", "title", "t" * 41, "it has 41 characters; it must have at most 40"),
+    ("TIMERS", "tick", "purpose", "p" * 161,
+     "it has 161 characters; it must have at most 160"),
+    ("DAEMONS", "relay", "needed_by", "n" * 161,
+     "it has 161 characters; it must have at most 160"),
+    ("DAEMONS", "relay", "purpose", 1,
+     "it must be text, one line of at most 160 characters"),
+    ("TIMERS", "tick", "title", None, "it must be text, one line of at most 40 characters"),
+])
+def test_a_units_words_are_one_line_of_text_within_their_length(
+        site, table, unit, key, value, why):
+    site.module("alpha", ANNOUNCES="6", **_worded(table, unit, **{key: value}))
+    found = modules.load("alpha")
+    assert found.state == BROKEN
+    assert found.reason == (f"its announcement moxi_alpha.module has {table}[{unit!r}] "
+                            f"{key} = {value!r}; {why}")
+
+
+def test_needed_by_is_a_daemons_key_a_timer_is_refused(site):
+    site.module("alpha", ANNOUNCES="6",
+                **_worded("TIMERS", "tick", needed_by="Rows pile up until it runs."))
+    found = modules.load("alpha")
+    assert found.state == BROKEN
+    assert found.reason == ("its announcement moxi_alpha.module has TIMERS['tick'] key "
+                            "'needed_by', a daemon's key; a timer has none")
 
 
 @pytest.mark.parametrize("value", ["'app.slice'", "'moxi.slice'", "'moxi-a-b.slice'",
@@ -435,6 +575,30 @@ TIMER = "'command': 'moxi-alpha-sweep', 'every': '5m', 'switch': 'sweep.on'"
     ({"QUESTIONS_YES": "('rows.other',)"},
      "has QUESTIONS_YES key 'rows.other', which is no key in QUESTIONS"),
     ({"QUESTIONS_YES": "'relay.enabled'"}, "QUESTIONS_YES"),
+    ({"SHORT_SUMMARY": "''"},
+     "has SHORT_SUMMARY = ''; it must be one non-empty line"),
+    ({"SHORT_SUMMARY": "'   '"}, "has SHORT_SUMMARY = '   '; it must be one non-empty line"),
+    ({"SHORT_SUMMARY": "'rows\\nand a relay'"},
+     "has SHORT_SUMMARY = 'rows\\nand a relay'; it must be one non-empty line"),
+    ({"SHORT_SUMMARY": "3"}, "has SHORT_SUMMARY = 3; it must be one non-empty line"),
+    ({"SHORT_SUMMARY": "None"}, "has SHORT_SUMMARY = None; it must be one non-empty line"),
+    ({"SHOWN_ON": "['repo']"},
+     "has SHOWN_ON = ['repo']; it must be a table of module names to one non-empty line "
+     "each"),
+    ({"SHOWN_ON": "'repo'"}, "has SHOWN_ON = 'repo'; it must be a table of module names"),
+    ({"SHOWN_ON": "{'Repo': 'its snapshot shows'}"},
+     "has SHOWN_ON = {'Repo': 'its snapshot shows'}; it must be a table of module names"),
+    ({"SHOWN_ON": "{'moxi-repo': 'its snapshot shows'}"},
+     "SHOWN_ON = {'moxi-repo': 'its snapshot shows'}; it must be a table of module names"),
+    ({"SHOWN_ON": "{3: 'its snapshot shows'}"}, "SHOWN_ON = {3: "),
+    ({"SHOWN_ON": "{'repo': ''}"},
+     "has SHOWN_ON = {'repo': ''}; it must be a table of module names to one non-empty "
+     "line each"),
+    ({"SHOWN_ON": "{'repo': ' '}"}, "has SHOWN_ON = {'repo': ' '}; it must be"),
+    ({"SHOWN_ON": "{'repo': 'its snapshot\\nshows'}"},
+     "has SHOWN_ON = {'repo': 'its snapshot\\nshows'}; it must be"),
+    ({"SHOWN_ON": "{'repo': 3}"}, "has SHOWN_ON = {'repo': 3}; it must be"),
+    ({"SHOWN_ON": "{'repo': None}"}, "has SHOWN_ON = {'repo': None}; it must be"),
 ])
 def test_a_new_name_of_the_wrong_shape_is_broken(site, names, words):
     site.module("alpha", **names)

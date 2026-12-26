@@ -4,6 +4,7 @@ shell."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import subprocess
@@ -56,7 +57,8 @@ WITHOUT_UI = textwrap.dedent("""\
 def test_the_page_handlers_offer_the_two_functions_of_the_live_module():
     assert pagehandlers.alive is live.alive and pagehandlers.live is live.live
     assert {"alive", "live"} <= set(pagehandlers.__all__)
-    assert live.__all__ == ["ENDED", "alive", "end_words", "live"]
+    assert live.__all__ == ["ENDED", "Looked", "alive", "alive_now", "end_words", "live",
+                            "looked"]
 
 
 def test_what_is_alive_is_read_without_the_ui(tmp_path):
@@ -166,3 +168,191 @@ def test_alive_is_on_interface_5():
     from moxi_launcher import module
 
     assert 5 in module.INTERFACES and "alive" in api.__all__
+
+
+# -- what a read of the live launches reads ------------------------------------------------
+
+
+def _ended_pids(count: int) -> list[int]:
+    """`count` pids no process has now: past the highest the system lists."""
+    import psutil
+
+    top = max(psutil.pids())
+    return [top + 1000 + 4 * n for n in range(count)]
+
+
+def _with_endpoint(conn, request_id: str, endpoint: str) -> None:
+    conn.execute("UPDATE launches SET endpoint = ? WHERE request_id = ?",
+                 (endpoint, request_id))
+
+
+def mixed(conn) -> None:
+    """Live, ended and failed launches; one with an endpoint and no pid, one with no start
+    time, one whose endpoint can't be read and one whose endpoint ended."""
+    me = proc.identity(os.getpid())
+    launched(conn, "live-old", pid=me.pid, pid_started=me.started)
+    launched(conn, "ended", pid=_ended_pids(1)[0], pid_started=1.0)
+    launched(conn, "reused", pid=me.pid, pid_started=me.started - 1000)
+    launched(conn, "failed", state="failed", pid=me.pid, pid_started=me.started)
+    launched(conn, "endpoint")
+    _with_endpoint(conn, "endpoint", f"{me.pid}@{me.started:.6f}")
+    launched(conn, "endpoint-gone")
+    _with_endpoint(conn, "endpoint-gone", f"{me.pid}@1.0")
+    launched(conn, "unreadable")
+    _with_endpoint(conn, "unreadable", "not an endpoint")
+    launched(conn, "no-start", pid=me.pid)
+    launched(conn, "no-process")
+    launched(conn, "live-new", pid=me.pid, pid_started=me.started)
+    store.learn_session(conn, "live-old", "session-after-clear", "clear")
+
+
+def live_as_read_whole(conn) -> list[store.LaunchRow]:
+    """The live launches as a read of every whole row finds them, newest first: each not
+    `failed` and of no command that records a process or an endpoint, alive by
+    `live.alive`, with the session id it was last known by."""
+    found = []
+    for row in store.log(conn):
+        if row.harness == "command" or row.state == "failed" \
+                or (row.pid is None and row.endpoint is None) or not live.alive(row):
+            continue
+        known = store.session_ids(conn, row.request_id)
+        found.append(dataclasses.replace(row, newest_session_id=known[-1][0] if known
+                                         else row.session_id))
+    return found
+
+
+def test_live_gives_what_a_read_of_every_whole_row_gives(conn):
+    mixed(conn)
+    found = live.live(conn)
+    assert found == live_as_read_whole(conn)
+    assert [(row.request_id, row.newest_session_id) for row in found] == [
+        ("live-new", "session-live-new"), ("no-start", "session-no-start"),
+        ("endpoint", "session-endpoint"), ("live-old", "session-after-clear")]
+
+
+def counted_rows(monkeypatch) -> list[str]:
+    """The request id of every launch row `store` makes whole, as it makes them."""
+    real = store._row
+    made: list[str] = []
+
+    def counted(cursor, values, **extra):
+        row = real(cursor, values, **extra)
+        if row is not None:
+            made.append(row.request_id)
+        return row
+
+    monkeypatch.setattr(store, "_row", counted)
+    return made
+
+
+def test_live_reads_whole_only_the_rows_of_the_live_launches(conn, monkeypatch):
+    for n, pid in enumerate(_ended_pids(50)):
+        launched(conn, f"ended-{n}", pid=pid, pid_started=1.0)
+    me = proc.identity(os.getpid())
+    launched(conn, "live-1", pid=me.pid, pid_started=me.started)
+    launched(conn, "live-2", pid=me.pid, pid_started=me.started)
+    made = counted_rows(monkeypatch)
+    ran: list[str] = []
+    conn.set_trace_callback(ran.append)
+    assert [row.request_id for row in live.live(conn)] == ["live-2", "live-1"]
+    assert sorted(made) == ["live-1", "live-2"]
+    # One statement reads whole rows, and it makes the live launches' rows alone.
+    assert len([one for one in ran if "values_json" in one]) == 1
+
+
+def asked_pids(monkeypatch) -> list[int]:
+    """Every pid the process table is asked about by `moxi.proc`, as it is asked."""
+    asked: list[int] = []
+    real_alive, real_identity = proc.alive, proc.identity
+
+    def alive(one):
+        asked.append(one.pid)
+        return real_alive(one)
+
+    def identity(pid):
+        asked.append(pid)
+        return real_identity(pid)
+
+    monkeypatch.setattr(proc, "alive", alive)
+    monkeypatch.setattr(proc, "identity", identity)
+    return asked
+
+
+def test_no_ended_launch_whose_pid_the_system_lacks_is_asked_about(conn, monkeypatch):
+    import psutil
+
+    ended = _ended_pids(50)
+    for n, pid in enumerate(ended):
+        launched(conn, f"ended-{n}", pid=pid, pid_started=1.0 if n % 2 else None)
+    mixed(conn)
+    want = live_as_read_whole(conn)
+    asked = asked_pids(monkeypatch)
+    assert live.live(conn) == want
+    assert not set(asked) & set(ended)
+
+    def broken():
+        raise psutil.AccessDenied()
+
+    monkeypatch.setattr(psutil, "pids", broken)
+    asked.clear()
+    assert live.live(conn) == want
+    assert set(ended) <= set(asked)
+
+
+def test_alive_now_reads_the_pids_once(monkeypatch):
+    import psutil
+
+    me = proc.identity(os.getpid())
+    reads: list[int] = []
+    real = psutil.pids
+
+    def pids():
+        reads.append(1)
+        return real()
+
+    monkeypatch.setattr(psutil, "pids", pids)
+    is_alive = live.alive_now()
+    rows = [store.Candidate(f"r{n}", me.pid, me.started, None, None, None, None)
+            for n in range(5)]
+    assert all(is_alive(row) for row in rows) and len(reads) == 1
+
+
+def test_a_launch_pruned_failed_or_gone_before_its_row_is_read_is_left_out(conn,
+                                                                         monkeypatch):
+    me = proc.identity(os.getpid())
+    launched(conn, "kept", pid=me.pid, pid_started=me.started)
+    launched(conn, "failed", pid=me.pid, pid_started=me.started)
+    store.set_state(conn, "failed", "failed")
+    launched(conn, "pruned", pid=me.pid, pid_started=me.started)
+    conn.execute("DELETE FROM session_ids WHERE request_id = 'pruned'")
+    conn.execute("DELETE FROM launches WHERE request_id = 'pruned'")
+    real = store.candidates
+
+    def with_a_gone_one(read_conn):
+        # A launch the narrow read found and whose row is gone when the rows are read.
+        return [store.Candidate("gone", me.pid, me.started, None, None, None, None),
+                *real(read_conn)]
+
+    monkeypatch.setattr(store, "candidates", with_a_gone_one)
+    assert [row.request_id for row in live.live(conn)] == ["kept"]
+    assert store.rows_of(conn, ["gone", "kept", "kept"]) == [store.get(conn, "kept")]
+
+
+def test_a_write_between_the_reads_changes_nothing_they_give(conn, tmp_path, monkeypatch):
+    me = proc.identity(os.getpid())
+    launched(conn, "first", pid=me.pid, pid_started=me.started)
+    launched(conn, "second", pid=me.pid, pid_started=me.started)
+    real = live.alive_now
+
+    def failing_one_meanwhile():
+        other_conn = store.connect(tmp_path / "launcher.db")
+        try:
+            store.set_state(other_conn, "first", "failed")
+        finally:
+            other_conn.close()
+        return real()
+
+    monkeypatch.setattr(live, "alive_now", failing_one_meanwhile)
+    assert [row.request_id for row in live.live(conn)] == ["second", "first"]
+    monkeypatch.setattr(live, "alive_now", real)
+    assert [row.request_id for row in live.live(conn)] == ["second"]

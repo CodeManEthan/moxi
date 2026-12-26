@@ -56,7 +56,8 @@
     "qualified": "worker",
     "resume": null,
     "scope": "global",
-    "session_id": null
+    "session_id": null,
+    "without_start_text": false
    },
    "comms_path": "<COMMS>/moxi comms",
    "comms_path_class": null,
@@ -78,7 +79,7 @@
       "-P",
       "-c",
       "from moxi_comms.adapters.acp_wrapper import adapter_main; raise SystemExit(adapter_main())",
-      "{\"agent\": {\"qualified\": \"worker\", \"name\": \"worker\", \"scope\": \"global\", \"cwd\": \"<TMP>\", \"harness\": \"claude\", \"directors\": [\"fleet-lead\"], \"policy_directors\": [\"fleet-lead\"], \"project\": null, \"session_id\": null, \"resume\": null}, \"key\": \"0123456789ab\", \"comms_path\": \"<COMMS>/moxi comms\", \"comms_path_class\": null, \"writes_layer_one\": false, \"root\": [4242, \"17.5\"]}"
+      "{\"agent\": {\"qualified\": \"worker\", \"name\": \"worker\", \"scope\": \"global\", \"cwd\": \"<TMP>\", \"harness\": \"claude\", \"directors\": [\"fleet-lead\"], \"policy_directors\": [\"fleet-lead\"], \"project\": null, \"session_id\": null, \"resume\": null, \"without_start_text\": false}, \"key\": \"0123456789ab\", \"comms_path\": \"<COMMS>/moxi comms\", \"comms_path_class\": null, \"writes_layer_one\": false, \"root\": [4242, \"17.5\"]}"
      ],
      "env": [
       "HOME",
@@ -182,7 +183,8 @@
     "qualified": "worker@proj-a",
     "resume": "ses-9",
     "scope": "proj-a",
-    "session_id": null
+    "session_id": null,
+    "without_start_text": false
    },
    "comms_path": "<COMMS>/moxi comms",
    "comms_path_class": null,
@@ -204,7 +206,7 @@
       "-P",
       "-c",
       "from moxi_comms.adapters.acp_wrapper import adapter_main; raise SystemExit(adapter_main())",
-      "{\"agent\": {\"qualified\": \"worker@proj-a\", \"name\": \"worker\", \"scope\": \"proj-a\", \"cwd\": \"<TMP>\", \"harness\": \"opencode\", \"directors\": [\"lead@proj-a\", \"fleet-lead\"], \"policy_directors\": [\"fleet-lead\"], \"project\": null, \"session_id\": null, \"resume\": \"ses-9\"}, \"key\": \"0123456789ab\", \"comms_path\": \"<COMMS>/moxi comms\", \"comms_path_class\": null, \"writes_layer_one\": true, \"root\": [4242, \"17.5\"]}"
+      "{\"agent\": {\"qualified\": \"worker@proj-a\", \"name\": \"worker\", \"scope\": \"proj-a\", \"cwd\": \"<TMP>\", \"harness\": \"opencode\", \"directors\": [\"lead@proj-a\", \"fleet-lead\"], \"policy_directors\": [\"fleet-lead\"], \"project\": null, \"session_id\": null, \"resume\": \"ses-9\", \"without_start_text\": false}, \"key\": \"0123456789ab\", \"comms_path\": \"<COMMS>/moxi comms\", \"comms_path_class\": null, \"writes_layer_one\": true, \"root\": [4242, \"17.5\"]}"
      ],
      "env": [
       "HOME",
@@ -306,7 +308,8 @@
     "qualified": "worker",
     "resume": null,
     "scope": "global",
-    "session_id": null
+    "session_id": null,
+    "without_start_text": false
    },
    "comms_path": "<COMMS>/moxi comms",
    "comms_path_class": null,
@@ -328,7 +331,7 @@
       "-P",
       "-c",
       "from moxi_comms.adapters.acp_wrapper import adapter_main; raise SystemExit(adapter_main())",
-      "{\"agent\": {\"qualified\": \"worker\", \"name\": \"worker\", \"scope\": \"global\", \"cwd\": \"<TMP>\", \"harness\": \"muse\", \"directors\": [\"fleet-lead\"], \"policy_directors\": [\"fleet-lead\"], \"project\": null, \"session_id\": null, \"resume\": null}, \"key\": \"0123456789ab\", \"comms_path\": \"<COMMS>/moxi comms\", \"comms_path_class\": null, \"writes_layer_one\": true, \"root\": [4242, \"17.5\"]}"
+      "{\"agent\": {\"qualified\": \"worker\", \"name\": \"worker\", \"scope\": \"global\", \"cwd\": \"<TMP>\", \"harness\": \"muse\", \"directors\": [\"fleet-lead\"], \"policy_directors\": [\"fleet-lead\"], \"project\": null, \"session_id\": null, \"resume\": null, \"without_start_text\": false}, \"key\": \"0123456789ab\", \"comms_path\": \"<COMMS>/moxi comms\", \"comms_path_class\": null, \"writes_layer_one\": true, \"root\": [4242, \"17.5\"]}"
      ],
      "env": [
       "HOME",

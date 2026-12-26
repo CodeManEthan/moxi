@@ -136,12 +136,12 @@ from ..paths import claim_socket, codex_threads_dir, log_dir
 from ..scoping import GLOBAL, NAME_RE, qualify
 from . import codex_roster
 from . import headless as headless_mod
-from . import hosted_wrapper
+from . import hosted_wrapper, roster_rows
 from .cmdline import batch_refusal
 from .harness import plan_comms, plan_head
 from .hosted_wrapper import _open_log
-from .session import (add_steering_flags, lead_for, stamp_tools, tools_endpoint,
-                      tools_off)
+from .session import (add_steering_flags, harness_steers, lead_for, stamp_tools,
+                      tools_endpoint, tools_off)
 from .word import BOUND, FAILED, await_word, exit_of, teller, word_for
 
 PROG = "moxi-comms-codex"
@@ -420,6 +420,7 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
             agent = roster.require(args.identity)
         except ConfigError as exc:
             raise Refused(str(exc)) from None
+        agent.lead = roster_rows.row_lead(agent)
         source, window, settings = roster.source, bool(args.window), row_flags(agent)
         cwd = str(agent.cwd)
     else:
@@ -472,7 +473,8 @@ def print_plan(launch: Launch, host_line: list, out=None) -> None:
     agent, options = launch.agent, launch.options
     thread = (f"resumes thread {launch.resume}" if launch.resume is not None
               else "a new thread at this launch")
-    plan_head(agent, SimpleNamespace(source=launch.source), say, harness="codex",
+    plan_head(agent, SimpleNamespace(source=launch.source), say,
+              steers=lambda: harness_steers("codex"),
               record=f"  thread     {codex_threads_dir() / (agent.qualified + '.json')} "
                      f"({thread})")
     settings = (options.get("config") or {}).get("sandbox_workspace_write") or {}

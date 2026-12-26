@@ -564,7 +564,8 @@ def test_a_claim_with_no_name_holds_no_identity_in_any_held_state(state):
 
 
 def test_a_named_offline_claim_is_refused(rig):
-    """Whoami still names an offline claim, but it has no posting token."""
+    """Whoami still names an offline claim, and says, as a send does and with its exit
+    code, that it has no posting token."""
     bob = rig.shim(name="bob", scope="proj-a")
     server = ClaimServer("alice", "proj-a", kind="claude-shim")
     server.holder.ever_held = True
@@ -573,7 +574,8 @@ def test_a_named_offline_claim_is_refused(rig):
     try:
         path = server.socket_path
         code, out = rig.cli(["whoami"], env=claim_env(path))
-        assert code == 0 and out.splitlines()[0] == f"{ALICE} (offline)", out
+        assert code == 75 and out.splitlines()[0] == f"{ALICE} (offline)", out
+        assert "holds no posting credential" in out and "nothing was sent" not in out
         code, out = rig.cli(["send", "--posture", "none", BOB, "from offline"], env=claim_env(path))
         assert code == 75
         assert "holds no posting credential" in out and "nothing was sent" in out

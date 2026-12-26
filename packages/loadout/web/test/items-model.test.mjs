@@ -3,7 +3,9 @@ import test from "node:test";
 
 import { parseView } from "../src/feed.ts";
 import { FOLD_PAST, harnessCounts, itemsView, kindCell, modeWord } from "../src/items-model.ts";
-import { ATLAS, fullView, HARNESSES, item, row, rowsFor, withRow } from "./fixtures.mjs";
+import {
+  ATLAS, bothWays, fullView, HARNESSES, item, OVERRULED, partlyView, row, rowsFor, ruleRows, withRow,
+} from "./fixtures.mjs";
 
 const words = (cells) => cells.map((cell) => cell.word);
 const rowOf = (view, name, group = 0) => itemsView(view).groups[group].rows.find((r) => r.name === name);
@@ -12,6 +14,7 @@ test("the view parses, and a field of the wrong type refuses it", () => {
   const view = fullView();
   assert.deepEqual(parseView(view), view);
   assert.equal(parseView({ ...view, rows: [{ ...view.rows[0], applies: 3 }] }), null);
+  assert.equal(parseView({ ...view, rows: [{ ...view.rows[0], mendable: "yes" }] }), null);
   assert.equal(parseView({ ...view, sections: [{ ...ATLAS, refused: { cause: "busy" } }] }), null);
   assert.equal(parseView({ ...view, global: null }), null);
   for (const field of ["present", "shown"]) {
@@ -47,8 +50,8 @@ test("cells: placed, dim off, blank where not listed, the state word heavy", () 
   const release = rowOf(view, "release-checklist").cells;
   assert.deepEqual([release[1].word, release[1].tone], ["not placed", "heavy"]);
   assert.equal(release[0].tone, "plain");
-  // A hook has no OpenCode row: blank.
-  assert.deepEqual(words(rowOf(view, "guard-rm").cells), ["placed", "placed", null]);
+  // OpenCode takes no hooks, which its row says.
+  assert.deepEqual(words(rowOf(view, "guard-rm").cells), ["placed", "placed", "off"]);
 });
 
 test("an item off for every harness reads off where it has no row", () => {
@@ -66,7 +69,7 @@ test("the Codex rules file's state is drawn in each permission item it covers", 
   view = withRow(view, { name: "*", harness: "codex" }, { state: "modified" });
   assert.deepEqual(words(rowOf(view, "git-reads").cells), ["placed", "changed", "placed"]);
   assert.deepEqual(words(rowOf(view, "npm-reads").cells), ["placed", "changed", null]);
-  assert.equal(rowOf(view, "npm-reads").cells[1].row.covers.length, 2);
+  assert.equal(rowOf(view, "npm-reads").cells[1].rows[0].covers.length, 2);
 });
 
 test("a section that can't be placed reads not placed in every cell", () => {
@@ -124,7 +127,7 @@ test("past twelve items a section folds by kind, cells counted", () => {
   assert.deepEqual(skills.map((c) => [c.text, c.tone]), [["10 placed", "plain"], ["8 of 9", "heavy"],
                                                          ["3 placed", "plain"]]);
   assert.deepEqual(mine.kinds[4].cells.map((c) => c.text), ["2 placed", "1 · 1 off", "2 placed"]);
-  assert.deepEqual(mine.kinds[2].cells.map((c) => c.text), ["1 placed", "1 placed", null]);
+  assert.deepEqual(mine.kinds[2].cells.map((c) => c.text), ["1 placed", "1 placed", "1 off"]);
   assert.equal(mine.kinds[0].rows.length, 10);
   // Twelve items don't fold.
   assert.equal(itemsView(fullView()).groups[0].kinds, null);
@@ -159,4 +162,42 @@ test("a harness nothing is listed for is left out of the counts", () => {
   const view = fullView({ harnesses: [...HARNESSES, "gemini"] });
   assert.deepEqual(harnessCounts(itemsView(view)).map((c) => c.harness), HARNESSES);
   assert.equal(itemsView(view).groups[0].rows[0].cells.length, 4);
+});
+
+test("holds partly: heavy and short of placed while you can mend it, else plain and in place", () => {
+  for (const [mendable, tone, text] of [[true, "heavy", "0 of 1"], [false, "plain", "1 placed"]]) {
+    const view = partlyView(mendable);
+    const cell = rowOf(view, "git-reads").cells[2];
+    assert.deepEqual([cell.word, cell.tone], ["holds partly", tone]);
+    assert.equal(kindCell([cell]).text, text);
+    const count = harnessCounts(itemsView(view)).find((one) => one.harness === "opencode");
+    assert.equal(count.listed - count.placed, mendable ? 1 : 0);
+  }
+});
+
+test("an item's rows for one harness: the one that needs you speaks, then partly, placed and off", () => {
+  const ranks = [{ state: "modified" }, { state: "blocked" }, { state: "missing" }, { state: "stale" }, { state: "would-commit" },
+                 { state: "bad-source" }, { state: "partly", mendable: true }, { state: "partly" }, { state: "ok" }, { state: "off" }];
+  ranks.forEach((first, at) => {
+    for (const second of ranks.slice(at + 1)) {
+      for (const rows of bothWays(first, second)) {
+        const cell = rowOf(ruleRows(fullView(), ...rows), "git-reads").cells[2];
+        assert.deepEqual([cell.rows[0].state, cell.rows[0].mendable, cell.rows.length],
+                         [first.state, first.mendable ?? false, 2], JSON.stringify(rows));
+      }
+    }
+  });
+  // A state the page doesn't know needs you, so it is never hidden.
+  assert.equal(rowOf(ruleRows(fullView(), { state: "ok" }, { state: "new" }), "git-reads").cells[2].tone, "heavy");
+});
+
+test("the counts go by what an item's rows for a harness say together", () => {
+  const partly = { state: "partly", mendable: true, reason: OVERRULED };
+  for (const rows of bothWays({ state: "ok" }, partly)) {
+    const count = harnessCounts(itemsView(ruleRows(fullView(), ...rows))).find((one) => one.harness === "opencode");
+    assert.deepEqual([count.placed, count.listed], [7, 8]);
+  }
+  const global = fullView();
+  global.rows.push(row({ kind: "global", name: "global", harness: "opencode", state: "blocked", form: "entry" }));
+  assert.equal(itemsView(global).groups[0].global.cells[2].word, "in the way");
 });

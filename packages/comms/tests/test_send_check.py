@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import ast
 import contextlib
-import re
 import hashlib
 import inspect
 import os
@@ -37,7 +36,7 @@ from conftest import send_turn, wait_for_queue, wait_until, write_config, write_
 from moxi_dev.testing import PROC_WAIT_S
 
 from moxi_comms import chat_address as address
-from moxi_comms import cache, cli, name_holders, provision, reserved, secrets, sending
+from moxi_comms import cache, claimhold, cli, name_holders, provision, reserved, secrets, sending
 from moxi_comms.client import DaemonClient, DaemonOffline
 from moxi_comms.daemon import Daemon, Refusal
 from moxi_comms.record import RecordError
@@ -89,17 +88,17 @@ def _is_bodies_refusal(node) -> bool:
 
 
 def _is_claim_refusal(node) -> bool:
-    """An outcome-marker return in `_claim_token` (`_REFUSED`, `_OFFLINE`), not its
-    token return."""
-    return (isinstance(node.value, ast.Name)
-            and re.fullmatch(r"_[A-Z]+", node.value.id) is not None)
+    """A `Refused` return in `claimhold.token_refusal`, which `_claim_token` says, not
+    its None."""
+    return (isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name)
+            and node.value.func.id == "Refused")
 
 
 #: The functions whose refusals the table must cover: name -> (the function, which of its
 #: returns are refusals in the source, which return values are refusals when traced).
 GUARDED = {
-    "_claim_token": (sending._claim_token, _is_claim_refusal,
-                     lambda v: isinstance(v, int)),
+    "token_refusal": (claimhold.token_refusal, _is_claim_refusal,
+                      lambda v: v is not None),
     "_send_checks": (cli._send_checks, _is_checks_refusal,
                      lambda v: isinstance(v, tuple) and len(v) == 2 and v[1] is None
                      and v[0] is not None),
@@ -670,13 +669,13 @@ ROWS = [
         (("_send_checks", "declared standing"),)),
     Row("never-bound", s_never_bound, 3, (("_send_checks", "_never_bound_refusal"),)),
     Row("bound-by-another-session", s_bound_elsewhere, 3,
-        (("_claim_token", "state != claimfile.BOUND"), CLAIM_GOT)),
+        (("token_refusal", "state != BOUND"), CLAIM_GOT)),
     Row("claim-offline", s_claim_offline, 75,
-        (("_claim_token", "state == claimfile.OFFLINE"), CLAIM_GOT)),
+        (("token_refusal", "state == OFFLINE"), CLAIM_GOT)),
     Row("bound-without-token", _changed_claim(token=_DROP, _code=3), 3,
-        (("_claim_token", "not isinstance(token, str)"), CLAIM_GOT)),
+        (("token_refusal", "not isinstance(token, str)"), CLAIM_GOT)),
     Row("dead-adapter", _changed_claim(dead_adapter=True, _code=75), 75,
-        (("_claim_token", "answer.get(\"dead_adapter\")"), CLAIM_GOT)),
+        (("token_refusal", "answer.get(\"dead_adapter\")"), CLAIM_GOT)),
     # 3. the single-reply refusal
     Row("single-reply", s_single_reply, 3, (("_send_checks", "_ask_refusal"),)),
     # 4. the reply checks
@@ -770,7 +769,7 @@ def test_the_site_reader_finds_send_checks_refusals():
     for func, _line in sites:
         by_func[func] = by_func.get(func, 0) + 1
     assert by_func["_send_checks"] >= 20
-    assert by_func["_claim_token"] == 4
+    assert by_func["token_refusal"] == 4
     assert by_func["_reply_checks"] >= 7
     assert by_func["_bodies"] == 3
 

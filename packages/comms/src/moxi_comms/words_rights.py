@@ -84,8 +84,8 @@ def refusal(name: str, tier: str, attribution: str, text: str, words,
                 f"longer than one carries ({words_mod.SAID_MAX} lines, "
                 f"{words_mod.WORDS_MAX_CHARS} characters), so a message of this length "
                 "carries none of their words. Have the operator say what they decided "
-                "in a shorter message from the page's send box; the command's messages "
-                "carry none at any length.")
+                "in a shorter message from the page's send box, or in a message file "
+                "(moxi comms send --message-file).")
     if words_mod.last_line(text).startswith(words_mod.SIGIL):
         return f"its last line starts as a {words_mod.SIGIL} line but isn't a valid one."
     return f"it doesn't end in a {words_mod.SIGIL} line."

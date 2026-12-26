@@ -107,7 +107,7 @@ def test_a_generation_holds_the_tables_and_the_tokenizer():
         assert {"rows", "rows_fts", "tails", "tails_fts", "sources", "meta"} <= names
         assert index.meta_get(reader.conn, "tokenizer") == \
             "porter unicode61 remove_diacritics 2"
-        assert index.meta_get(reader.conn, "schema") == "4"
+        assert index.meta_get(reader.conn, "schema") == "5"
         sql = " ".join(r[0] for r in reader.conn.execute(
             "SELECT sql FROM sqlite_master WHERE name IN ('rows_fts', 'tails_fts')"))
         assert sql.count("tokenize = 'porter unicode61 remove_diacritics 2'") == 2
@@ -370,6 +370,23 @@ def test_a_pointer_to_nothing_is_replaced_by_a_new_generation():
     with index.writer() as w:
         assert w.made_first and w.generation == 2
     assert index.generations() == [2] and index.current() == 2
+
+
+def test_a_pointer_that_cannot_be_read_now_costs_no_generation():
+    """A folder in the pointer's place stands in for a file that may not be opened."""
+    ingest_once("kept text")
+    pointer = index.pointer_path()
+    aside = pointer.with_name("aside")
+    pointer.rename(aside)
+    pointer.mkdir()
+    for opened in (index.writer, index.open_read):
+        with pytest.raises(index.IndexUnreadable), opened():
+            pass
+    assert index.generations() == [1]
+    pointer.rmdir()
+    aside.rename(pointer)
+    with index.writer() as w:
+        assert w.generation == 1 and not w.made_first
 
 
 # -- a crash mid-rebuild --------------------------------------------------------------

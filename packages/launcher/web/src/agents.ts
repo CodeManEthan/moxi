@@ -47,8 +47,8 @@
 // comes on the status line, never in a form opened after it.
 //
 // It reads `/api/agents` on connect, when the document is shown again and on the topic
-// `launches`, at most once in `READ_MS`. It reports to Home only that a read failed; on the
-// phone it reads nothing and reports null.
+// `launches`, at most once in `READ_MS`. It reports to Home after the tiles are drawn or
+// the read fails. On the phone it reads nothing and reports null.
 
 import { css, html, LitElement, nothing } from "lit";
 import type { PropertyValues } from "lit";
@@ -295,7 +295,7 @@ export class LauncherAgents extends LitElement {
   }
 
   protected updated(changed: PropertyValues<this>): void {
-    if (changed.has("value") || changed.has("failed")) this.#report();
+    if (changed.has("drawn") || changed.has("value") || changed.has("failed")) this.#report();
     const tail = (this.renderRoot as ShadowRoot).querySelector<HTMLElement>(".tail");
     const width = tail === null ? 0 : Math.ceil(tail.getBoundingClientRect().width) + GAP;
     if (width !== this.tail) this.tail = width;
@@ -366,7 +366,10 @@ export class LauncherAgents extends LitElement {
     if (!this.drawn && this.value !== null && this.pinned !== null && !this.#widening) this.drawn = true;
   }
 
+  /** Tells Home the row's line once the tiles are drawn or the read fails. Home then shows
+   * the sections below it. */
   #report(): void {
+    if (!gateway() && !this.drawn && !this.failed) return;
     this.dispatchEvent(new CustomEvent("moxi-home-row", {
       detail: gateway() ? null : rowReport(this.failed ? "failed" : this.value === null ? "pending" : "up", this.value),
       bubbles: true, composed: true,

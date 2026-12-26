@@ -17,6 +17,7 @@ import asyncio
 import concurrent.futures
 import contextlib
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -434,24 +435,25 @@ def _marks(shape: dict, prefix: str = "") -> dict[str, str]:
     return found
 
 
-def test_the_phone_shapes_redact_tool_input_and_handle_paths():
+def test_the_phone_shapes_redact_whatever_holds_a_tools_input_or_output():
     exported = loopback().export(page.PAGE)
     routes = {route["path"]: route for route in exported["routes"]}
     interaction = _marks(routes["/api/interactions"]["returns"])
     assert interaction == {
         "interactions[].title": "scrub",
-        "interactions[].detail.title": "scrub",
-        "interactions[].detail.locations[].path": "path",
+        "interactions[].detail.title": "redact",
+        "interactions[].detail.locations[].path": "redact",
         "interactions[].detail.rawInput": "redact",
-        "interactions[].options[].name": "scrub",
+        "interactions[].options[].name": "redact",
         "interactions[].schema": "scrub",
+        "interactions[].session_key": "redact",
     }
     chat = _marks(routes["/api/chat"]["returns"])
-    assert chat["items[].input"] == "redact"
-    assert chat["items[].locations[].path"] == "path"
-    assert chat["items[].interaction.detail.rawInput"] == "redact"
-    assert chat["items[].interaction.detail.locations[].path"] == "path"
-    for key in ("text", "reason", "title", "content", "plan"):
+    for key in ("input", "title", "content", "whole_content", "locations[].path",
+                "interaction.detail.rawInput", "interaction.detail.title",
+                "interaction.detail.locations[].path", "interaction.options[].name"):
+        assert chat[f"items[].{key}"] == "redact"
+    for key in ("text", "reason", "plan"):
         assert chat[f"items[].{key}"] == "scrub"
     topics = routes["/api/events"]["topics"]
     assert topics["interactions"]["items"] == routes["/api/interactions"]["returns"][
@@ -625,6 +627,37 @@ def test_the_first_read_lists_the_session_with_its_facts_and_agents(make_endpoin
          "description": "look around", "parent_id": None},
         {"id": "a2", "kind": "subagent", "state": "done", "final": True,
          "description": None, "parent_id": "a1"}]}
+
+
+@pytest.mark.parametrize("name", ["chat", "options"])
+def test_a_session_that_does_not_offer_a_read_is_refused_and_not_logged(make_endpoint, caplog,
+                                                                        name):
+    make_endpoint()
+
+    async def check():
+        app = served()
+        await get(app)
+        return await get(app, f"/api/{name}", b"session=s-1")
+
+    assert run(check()) == (422, {"refused": f"this session does not offer {name}"})
+    assert [one for one in caplog.records if one.levelno >= logging.WARNING] == []
+
+
+@pytest.mark.parametrize("name", ["chat", "options"])
+def test_a_read_that_fails_for_another_reason_stays_an_error(make_endpoint, monkeypatch, name):
+    make_endpoint()
+
+    def broken(*args):
+        raise client.TurnsError("the endpoint broke", code=-32603)
+
+    monkeypatch.setattr(client.Session, name, broken)
+
+    async def check():
+        app = served()
+        await get(app)
+        return await get(app, f"/api/{name}", b"session=s-1")
+
+    assert run(check())[0] == 500
 
 
 def test_no_session_reads_as_listed_and_empty():
@@ -1721,13 +1754,13 @@ def test_the_page_states_its_group_and_order_among_the_pages():
 def test_the_project_facts_component_is_declared_inline_with_the_contracts_attributes():
     from moxi_turns import module
 
-    assert module.COMPONENTS.keys() == {"page", "project-facts", "session-facts"}
+    assert module.COMPONENTS.keys() == {"asks", "page", "project-facts", "session-facts"}
     facts = module.COMPONENTS["project-facts"]
     assert (facts["script"], facts["place"], facts["contract"]) == ("project-facts.js", "inline", 1)
     assert "home" not in facts and "band_unless" not in facts
     assert {name: attr["type"] for name, attr in facts["attributes"].items()} == {
         "projects": "string", "open": "string"}
-    assert loopback().export(page.PAGE)["assets"] == ["build-stamp.txt", "page.js",
+    assert loopback().export(page.PAGE)["assets"] == ["asks.js", "build-stamp.txt", "page.js",
                                                       "project-facts.js", "session-facts.js"]
 
 
@@ -1741,6 +1774,16 @@ def test_the_session_facts_component_is_homes_facts_about_sessions():
     assert "attributes" not in facts and "band_unless" not in facts
 
 
+def test_the_asks_component_is_a_home_row_about_sessions():
+    from moxi_turns import module
+
+    asks = module.COMPONENTS["asks"]
+    assert (asks["script"], asks["place"], asks["contract"]) == ("asks.js", "block", 1)
+    assert (asks["home"], asks["home_as"], asks["about"], asks["order"]) == (
+        True, "row", "session", 90)
+    assert "attributes" not in asks and "band_unless" not in asks
+
+
 def test_the_shells_component_check_places_every_component_turns_declares():
     from moxi_turns import module
 
@@ -1749,8 +1792,10 @@ def test_the_shells_component_check_places_every_component_turns_declares():
     placed, refused = snapshot.check_components("turns", module.COMPONENTS, has_page=True,
                                                 assets=assets)
     assert refused == []
-    seat = {item["name"]: item for item in placed}["session-facts"]
-    assert (seat["home_as"], seat["about"]) == ("facts", ["session"])
+    seats = {item["name"]: item for item in placed}
+    assert (seats["session-facts"]["home_as"], seats["session-facts"]["about"]) == (
+        "facts", ["session"])
+    assert (seats["asks"]["home_as"], seats["asks"]["about"]) == ("row", ["session"])
 
 
 def test_the_page_leaves_the_band_where_sessions_is_installed():

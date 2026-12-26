@@ -275,8 +275,10 @@ def test_a_session_with_an_open_interaction_waits_between_problem_and_idle(
     expect(waits).to_have_count(1)
     # The amber diamond, and its words at 600.
     expect(waits.locator("moxi-ui-mark")).to_have_attribute("state", "yours")
-    expect(cell(waits, "state")).to_have_text(re.compile(r"^waiting( since .+)?$"))
+    # Its time is the request's own, and its news leads with what it asks.
+    expect(cell(waits, "state")).to_have_text(re.compile(r"^waiting since .+$"))
     expect(cell(waits, "state").locator(".moxi-need")).to_have_css("font-weight", "600")
+    expect(cell(waits, "news")).to_have_text("asks: Run a command")
 
 
 def test_a_session_that_does_not_answer_in_time_says_so(panel, make_endpoint, ui_contexts, ui_times):
@@ -458,11 +460,14 @@ def waiting_harness(cwd: str):
 
 
 def ask(ep, session_id: str) -> None:
-    """Opens a permission question on `ep`'s session, which then waits on the person."""
+    """Opens a permission question on `ep`'s session, opened two minutes ago, which then
+    waits on the person."""
     ep.interaction_opened({
         "interaction": "i1", "session_id": session_id, "kind": "permission",
-        "title": "Run a command", "detail": {}, "turn_id": None,
-        "opened_at": 1.0, "closed_at": None, "how": None, "by": None, "options": []})
+        "title": "Execute `git push origin main`",
+        "detail": {"kind": "execute", "title": "git push origin main"}, "turn_id": None,
+        "opened_at": datetime.now(UTC).timestamp() - 120, "closed_at": None, "how": None, "by": None,
+        "options": []})
 
 
 def test_the_page_stands_in_the_kits_frame_as_one_table_whose_chevron_opens_a_row(

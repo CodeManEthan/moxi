@@ -137,7 +137,7 @@ from moxi import times
 
 from . import (answer_block, brake, builds, checking, checklist, ci, closing,
                commission_block, decisions, drift, exists, finish_gates, fix_step, flows, hand_in, holds,
-               leads, levels, log, model_tiers, notices, parked, places, questions, queue_file, queue_read,
+               later, leads, levels, log, model_tiers, notices, parked, places, questions, queue_file, queue_read,
                queue_view, render_step, rendering, report_block, showing, sizing, skips,
                stages, steps, switches, tracing, versions, waits as waiting_items)
 from . import numbers as counted
@@ -1183,7 +1183,8 @@ def read(name: str, *, settings=None, run_trial: bool = True,
                           found.state, on_closed=found.on_closed,
                           ratify=closing.ratify_of(settings, found.name), seen=seen))}),
             "warnings": _warnings(found, seen),
-            "stalls": notices.stalled_rows(found.name, settings=settings)}
+            "stalls": notices.stalled_rows(found.name, settings=settings),
+            "later": later.due_for(found.name, settings=settings)}
 
 
 def groups_of(found: showing.Shown, *, settings,
@@ -1543,6 +1544,8 @@ def as_text(said: dict) -> str:
             for one in stall.get("delivery") or ()) or "delivery pending"
         lines.append(f"stalled: {stall.get('scope')} step {stall.get('step')} since "
                      f"{times.moment(stall.get('since'))}; {delivery}")
+    for due in said.get("later", ()):
+        lines.append(due["line"])
     if said["notice"] is not None:
         lines.append(said["notice"])
     return "\n".join(lines) + "\n"

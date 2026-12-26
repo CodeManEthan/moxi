@@ -9,17 +9,20 @@ from __future__ import annotations
 
 import shlex
 import shutil
+from types import SimpleNamespace
 
 import pytest
 from test_level_mark import LEVELS
 from test_queue_join import (  # noqa: F401 -- fixtures
     ROUND, configure, events, no_lander_process, read_state, repo, round_log)
 
-from moxi_rounds import (briefing, commissioning, dropping, finishing, joining, levels, log,
-                         marking, on_hold, queue_file, ruling)
+from moxi import modules
+from moxi_rounds import (briefing, checking, commissioning, dropping, finishing, index,
+                         joining, levels, log, marking, needs, on_hold, places, queue_file,
+                         ruling)
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
-from moxi_rounds.cli import main
+from moxi_rounds.cli import _parser, main
 from moxi_rounds.errors import BadArgument, Refused
 
 
@@ -81,12 +84,173 @@ def no_branch(repo, branch: str = "work-b1") -> bool:
 
 # -- no kind, and the kind's line ------------------------------------------------------------
 
+@pytest.fixture(params=["planned", "declaration"])
+def commission_words(request, declare):
+    options = ["commission", "--builder", "coder", "--as", "lead"]
+    if request.param == "planned":
+        declare()
+        return options, [ROUND, "B1"]
+    return [*options, "--repo", "proj-a", "--branch", "work-b1"], [ROUND]
+
+
+@pytest.mark.parametrize("planned", [True, False])
+def test_cli_needs_a_kind_and_prints_a_retry_before_writing(
+        repo, declare, round_log, capsys, planned):
+    if planned:
+        declare(round_log)
+        form = ["B1"]
+    else:
+        form = ["--repo", "proj-a", "--branch", "work-b1",
+                "--slice", "1a=export", "--minutes", "10"]
+    before = round_log.read_bytes()
+    worktrees = repo.git("worktree", "list", "--porcelain")
+    argv = ["commission", ROUND, *form, "--builder", "coder", "--as", "lead"]
+    capsys.readouterr()
+
+    assert main(argv) == 2
+
+    said = capsys.readouterr().err
+    assert "give --kind for the build" in said
+    assert "work (normal):" in said and "red-main (critical):" in said
+    assert round_log.read_bytes() == before
+    assert no_branch(repo)
+    assert repo.git("worktree", "list", "--porcelain") == worktrees
+    assert not places.scratch_root().exists()
+    retry = shlex.split(said.split("  fix: ", 1)[1])
+    assert retry == ["moxi", "rounds", *argv, "--kind", "KIND"]
+    assert main([*retry[2:-1], "work"]) == 0
+    assert made(round_log)[0]["level"] == "normal"
+
+
+def test_cli_lists_custom_kinds_and_names_the_rounds_kind_in_the_retry(
+        repo, declare, round_log, configure, capsys, monkeypatch):
+    configure('[levels.steady]\norder = 1\nruns = "batched"\nplain = true\n'
+              '[levels.waiting]\norder = 2\nruns = "never"\n'
+              '[kinds.tidy]\nlevel = "steady"\ndoc = "Routine cleanup."\n')
+    declare(round_log)
+    give_kind("tidy")
+    capsys.readouterr()
+
+    def unexpected_read(*args, **kwargs):
+        pytest.fail("the retry reads only the round log")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(index, "read", unexpected_read)
+        patch.setattr(needs, "project_state", unexpected_read)
+        assert main(["commission", ROUND, "B1", "--builder", "coder"]) == 2
+
+    reason, fix = capsys.readouterr().err.splitlines()
+    assert "tidy (steady): Routine cleanup." in reason
+    assert "work (normal)" not in reason
+    assert "red-main" not in reason
+    retry = shlex.split(fix.removeprefix("  fix: "))
+    assert retry[-2:] == ["--kind", "tidy"]
+    assert main(retry[2:]) == 0
+    assert made(round_log)[0]["kind"] == "tidy"
+
+
+def test_cli_retry_for_red_target_kind_never_reads_the_queue(
+        commission_words, configure, capsys, monkeypatch):
+    configure('[kinds.repair]\nlevel = "critical"\nneeds_target_red = true\n')
+    give_kind("repair")
+    queue_path = queue_file.queue_file("proj-a")
+    queue_path.parent.mkdir(parents=True, exist_ok=True)
+    queue_path.write_bytes(b'{"event":\n')
+    read_queue = queue_file.read
+    queue_reads = []
+
+    def record_read(repo, *args, **kwargs):
+        queue_reads.append(repo)
+        return read_queue(repo, *args, **kwargs)
+
+    monkeypatch.setattr(queue_file, "read", record_read)
+    options, positionals = commission_words
+    capsys.readouterr()
+
+    assert main([*options, *positionals]) == 2
+
+    reason, fix = capsys.readouterr().err.splitlines()
+    assert "repair (critical)" in reason
+    assert fix.endswith(" --kind KIND")
+    assert queue_reads == []
+
+
+@pytest.mark.parametrize("blocked_read", [False, True])
+def test_cli_retry_lists_kinds_if_the_round_log_cannot_be_read(
+        commission_words, round_log, configure, capsys, monkeypatch, blocked_read):
+    configure('[kinds.tidy]\nlevel = "normal"\n')
+    give_kind("tidy")
+    if blocked_read:
+        def unreadable(path):
+            raise PermissionError(path)
+
+        monkeypatch.setattr(log, "read_round", unreadable)
+    else:
+        with round_log.open("ab") as fh:
+            fh.write(b'{"event":')
+    options, positionals = commission_words
+    capsys.readouterr()
+
+    assert main([*options, *positionals]) == 2
+
+    reason, fix = capsys.readouterr().err.splitlines()
+    assert "tidy (normal)" in reason
+    assert fix.endswith(" --kind KIND")
+
+
+@pytest.mark.parametrize("unblocks", [None, "Q2"])
+def test_cli_retry_options_go_before_separator(
+        commission_words, configure, capsys, unblocks):
+    configure('[kinds.clear-path]\nlevel = "priority"\nnames_unblocked = true\n')
+    give_kind("clear-path")
+    options, positionals = commission_words
+    supplied = [] if unblocks is None else ["--unblocks", unblocks]
+    capsys.readouterr()
+
+    assert main([*options, *supplied, "--", *positionals]) == 2
+
+    fix = capsys.readouterr().err.splitlines()[-1]
+    retry = shlex.split(fix.removeprefix("  fix: "))[2:]
+    filled = ["Q2" if word == "REF" else word for word in retry]
+    parsed = _parser("moxi rounds").parse_args(filled)
+    assert (parsed.kind, parsed.unblocks) == ("clear-path", "Q2")
+    assert retry.count("--unblocks") == 1
+    assert retry[retry.index("--") + 1:] == positionals
+
+
+@pytest.mark.parametrize(("os_name", "quoted_slice"), [
+    ("posix", "'1a=two words'"),
+    ("nt", '"1a=two words"'),
+])
+def test_cli_declaration_retry_quotes_each_word_for_its_shell(
+        round_log, capsys, monkeypatch, os_name, quoted_slice):
+    # Exercise both shell renderings with the built-in fallback, even without repo.
+    load = modules.load
+
+    def without_repo(name, **kwargs):
+        if name == "repo":
+            return SimpleNamespace(ok=False)
+        return load(name, **kwargs)
+
+    monkeypatch.setattr(modules, "load", without_repo)
+    monkeypatch.setattr(checking, "os", SimpleNamespace(name=os_name))
+    capsys.readouterr()
+
+    assert main(["commission", ROUND, "--builder", "coder", "--repo", "proj-a",
+                 "--branch", "work-b1", "--slice", "1a=two words", "--minutes", "10"]) == 2
+
+    fix = capsys.readouterr().err.splitlines()[-1]
+    assert fix == (f"  fix: moxi rounds commission {ROUND} --builder coder --repo proj-a "
+                   f"--branch work-b1 --slice {quoted_slice} --minutes 10 --kind KIND")
+
+
 def test_no_kind_writes_no_field_no_level_line_and_no_block_line(repo, declare, round_log):
     declare(round_log)
     done = commission()
     assert done.level is None and done.notes == ()
     assert not {"kind", "level", "rank", "as_set"} & set(made(round_log)[0])
     assert lines(round_log) == []
+    assert levels.plain_facts(levels.of_build(states.fold(log.read(round_log)), "B1"))
     assert not any(line.startswith("level:") for line in done.block.lines)
     assert briefing.block_lines(ROUND, "B1") == list(done.block.lines)
 

@@ -159,8 +159,8 @@ def test_a_schema_three_generation_gains_the_lookup_indexes_when_memory_next_wri
     with index.writer() as writer:
         writer.connect().close()
     with index.open_read() as reader:
-        assert index.schema_version(reader.conn) == len(index.SCHEMA) == 4
-        assert index.meta_get(reader.conn, "schema") == "4"
+        assert index.schema_version(reader.conn) == len(index.SCHEMA) == 5
+        assert index.meta_get(reader.conn, "schema") == "5"
         assert {"sources_by_session", "rows_by_agent"} <= _indexes(reader.conn)
     for session_id in ("sess-000002", "agent-000002"):
         assert references.SESSION.resolve(session_id, "/no/such") is True

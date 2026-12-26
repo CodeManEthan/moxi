@@ -18,8 +18,9 @@ with one ``\\r`` before it dropped, so a body written on Windows reads the same.
 
 The line stays in the body, where the reader sees it; line zero (`machine_line.py`) is
 stripped. Only structured inputs write one: the `words` and `asked` of `api.send`,
-`api.check`, the connector's `send` tool and a session's `send` and `reply` tools, and
-the page's send box (`quotes`); a line typed into a message's text is refused. What it
+`api.check`, the connector's `send` tool and a session's `send` and `reply` tools, the
+message file of `moxi comms send` and `moxi comms reply` (`message_file`), and the page's
+send box (`quotes`); a line typed into a message's text is refused. What it
 is worth depends on who sent the message, which `words_rights` decides, for
 `moxi_comms.api.operator_words` and for a session's adapter.
 """

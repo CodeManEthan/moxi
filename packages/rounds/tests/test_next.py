@@ -614,7 +614,7 @@ def test_the_data_holds_each_group_and_each_warning(opened, capsys):
              "waits": [{"reason": "the design is not verified: it stands at none",
                         "fix": f"moxi rounds next {ROUND}"}]}],
         "close": {"waits": list(closing.waits(showing.show(ROUND).state))},
-            "warnings": [], "stalls": []}
+            "warnings": [], "stalls": [], "later": []}
 
 
 def test_text_names_each_open_stall(opened):
@@ -777,7 +777,7 @@ def test_commission_waits_on_a_design_edited_since_it_was_frozen_as_the_verb_doe
     assert said(printed, "waits:") == ["design.md changed since v1 was frozen"]
     assert said(printed, "fix:")[0] == f"moxi rounds fold {ROUND}"
     assert group(capsys)["state"] == "waiting"
-    assert main(["commission", ROUND, "B1", "--builder", "coder"]) != 0
+    assert main(["commission", ROUND, "B1", "--builder", "coder", "--kind", "work"]) != 0
     assert "design.md changed since v1 was frozen" in capsys.readouterr().err
 
 
@@ -1589,7 +1589,7 @@ def test_next_says_how_a_stage_on_hold_is_released_and_each_release_works(
     assert "level" not in by_stage["B1"][0]
     two = text.index(next_step._head(found, by_stage["B2"][0]))
     assert text[two + 1:two + 4] == [
-        "level: priority (kind ruled, rank 1)",
+        "level: parked (kind ruled, rank 1)",
         "parked: project's mark, record comms:40",
         f"release: moxi rounds mark {A} B2 --release --record PTR"]
     assert by_stage["B2"][0]["release"] == f"moxi rounds mark {A} B2 --release --record PTR"
@@ -1609,6 +1609,8 @@ def test_next_says_how_a_stage_on_hold_is_released_and_each_release_works(
     assert parked.of(state, register, "B2") is None
     after = groups_by_stage(next_step.read(A, run_trial=False))
     assert "on_hold" not in after["B1"][0] and "release" not in after["B2"][0]
+    assert after["B2"][0]["level"]["level"] == "priority"
+    assert after["B2"][0]["level"]["rank"] == 1
 
 
 def test_a_stage_parked_by_its_own_mark_says_the_mark_and_its_release(

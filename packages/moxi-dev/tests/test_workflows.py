@@ -132,6 +132,32 @@ def test_the_strict_parser_refuses_a_quoted_command_followed_by_its_arguments():
         == {"steps": [{"run": '"$GITHUB_WORKSPACE/tools/ci/a.sh" retry\n'}]}
 
 
+def uv_setups(name: str) -> list[dict]:
+    """Each step of the workflow `name` that puts uv in."""
+    loaded = yaml.safe_load(text(name))
+    return [step for job in loaded["jobs"].values() for step in job.get("steps", ())
+            if str(step.get("uses", "")).startswith("astral-sh/setup-uv@")]
+
+
+def test_every_job_puts_the_same_uv_in_and_none_without_its_checksum():
+    # One pin of setup-uv, one exact uv version, and `require-checksums`, with which the
+    # step fails where the pinned setup-uv carries no checksum for that uv. No step turns
+    # off the mirror, which setup-uv asks for uv's version list before it asks GitHub.
+    setups = [step for path in sorted(WORKFLOWS.glob("*.yml"))
+              for step in uv_setups(path.name)]
+    assert len(setups) == sum(len(re.findall(r"^ *- uses: astral-sh/setup-uv@",
+                                             text(path.name), re.MULTILINE))
+                              for path in WORKFLOWS.glob("*.yml")) > 0
+    assert len({step["uses"] for step in setups}) == 1
+    assert re.fullmatch(r"astral-sh/setup-uv@[0-9a-f]{40}", setups[0]["uses"])
+    assert len({step["with"]["version"] for step in setups}) == 1
+    assert re.fullmatch(r"\d+\.\d+\.\d+", setups[0]["with"]["version"])
+    for step in setups:
+        assert step["with"]["require-checksums"] == "true"
+        assert not {"manifest-file", "checksum",
+                    "download-from-astral-mirror"} & step["with"].keys()
+
+
 def test_ci_runs_on_every_branch_but_a_ci_one_and_on_ci_main():
     assert on_push("ci.yml") == '  push:\n    branches: ["**", "!ci/**", "ci/main"]\n'
 

@@ -989,6 +989,8 @@ export interface LaunchItem {
   /** Where it ran (`slot 3`, `headless`, `terminal`) and its comms name. */
   where: string;
   identity: string | null;
+  /** The title the user gave its session (`LaunchRow.title`); null for none. */
+  title: string | null;
 }
 
 export interface LaunchesView {
@@ -1039,6 +1041,7 @@ export function launchesView(launches: FeedState<Launches>, states: FeedState<St
     effort: row.effort,
     where: launchWhere(row),
     identity: row.identity,
+    title: typeof row.title === "string" && row.title !== "" ? row.title : null,
   }));
   if (launches.gone) return { state: "gone", rows: [], detail: null };
   if (launches.failure !== null) return { state: "failed", rows, detail: launches.failure.why };

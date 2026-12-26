@@ -1112,7 +1112,9 @@ replay once, so the chat shows what came before; a replay that fails is asked ag
 the next read. An item is `{id, kind, at, cursor, ...}`, `kind` being `message` (with
 `role` `user` or `agent`, and for a delivery its `delivery` and `state`: `queued`,
 `delivered`, `steered`, `held` or `failed`, with `reason`), `thought`, `plan`, `tool`
-(its `status`, `input`, `content` and `locations`; `status` reads `unknown` for a
+(its `status`, `input`, `content` and `locations`, and with `content` a bool
+`content_ran`: whether the call had run or was running when the agent wrote that content,
+since an agent may write a call's input there before it runs; `status` reads `unknown` for a
 subagent's call still open when the prompt's response comes, or when a turn the agent began
 is released, where the harness tells no more of a subagent after its prompt (OpenCode 2):
 it says neither that the call finished nor that it runs, and a later update for the call

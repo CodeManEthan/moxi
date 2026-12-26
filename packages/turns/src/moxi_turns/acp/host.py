@@ -27,7 +27,7 @@ from moxi_turns.host_life import _Life, _Stopped
 from moxi_turns.results import Agent, Agents, Failed, Passed, Ran, Refused, StopFacts
 
 from . import mcp
-from .chat import READ_BYTES, Chat
+from .chat import READ_BYTES, Chat, has_run
 from .hookcmd import form_command
 from .profiles import (GuardReach, HookLaunch, HookPath, HookUnplaced, ProcessConfig,
                        ProcessLaunch, Profile, get)
@@ -2958,6 +2958,11 @@ class AcpHost(Harness):
             }
             fields = {key: value for key, value in fields.items() if value is not None}
             item_id = f"tool:{sid}:{call_id}"
+            if "content" in fields:
+                # An agent may write the call's input as its content before the call runs,
+                # and leave it there after.
+                fields["content_ran"] = has_run(
+                    fields.get("status") or self._chat.value(item_id, "status"))
             if not self._chat.change(item_id, **fields):
                 self._chat.add("tool", item_id=item_id, tool_call=call_id, **fields)
             return item_id

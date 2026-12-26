@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- notes answers turns' start count (the `moxi.turns.start_previews` group) with its
+  start line for a launch's folder and environment, built by the function its start
+  row uses (`start_line`), before the launch and changing nothing. A folder not made
+  yet gets the notes directory it will have.
+
 ## 0.1.3 (2026-12-24)
 
 - The push gate asks the push address which branches and tags it has, and judges every

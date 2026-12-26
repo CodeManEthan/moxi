@@ -90,13 +90,45 @@ WRAP_VERSION = 243
 WRAP_TYPES = ("oneshot", "simple", "exec")
 #: The properties `status` reads, in one `show`.
 STATUS_PROPERTIES = ("Id,LoadState,ActiveState,SubState,MainPID,"
-                     "ActiveEnterTimestampMonotonic,Result,ExecMainStatus,NRestarts,"
-                     "ControlGroup,UnitFileState,Triggers,DropInPaths,InvocationID")
+                     "ActiveEnterTimestamp,InactiveEnterTimestamp,Result,ExecMainCode,"
+                     "ExecMainStatus,NRestarts,ControlGroup,UnitFileState,Triggers,"
+                     "DropInPaths,InvocationID,NextElapseUSecRealtime,"
+                     "NextElapseUSecMonotonic")
+#: The exit statuses systemd uses for the manager's setup errors: a process it
+#: forked failed to set up before the unit's command ran (203 EXEC, 200 CHDIR, ...).
+SYSTEMD_EXIT_CODES = frozenset(
+    (*range(200, 223), *range(224, 234), *range(235, 244), *range(245, 248)))
+#: `ExecMainCode`'s values: the main process exited, was killed, or dumped core.
+_EXITED, _KILLED, _DUMPED = "1", "2", "3"
+#: The seconds of each unit a systemd length prints (`1w 4d 1h 23min 2.9s`).
+_SPAN_UNITS = {"y": 31_557_600.0, "month": 2_629_800.0, "w": 604_800.0, "d": 86_400.0,
+               "h": 3_600.0, "min": 60.0, "s": 1.0, "ms": 1e-3, "us": 1e-6}
+_SPAN_PART = re.compile(r"([0-9]+(?:\.[0-9]+)?)([a-z]+)")
+_WALL = re.compile(r"(?:[A-Za-z]{3} )?([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})"
+                   r"(\.[0-9]+)? UTC")
+_CALENDAR = re.compile(r"\{ OnCalendar=(.*?) ; next_elapse=.*\}|\{ OnCalendar=(.*?) \}")
+_MONOTONIC = re.compile(r"\{ (On[A-Za-z]+USec)=(.*?) ; next_elapse=.*\}|"
+                        r"\{ (On[A-Za-z]+USec)=(.*?) \}")
+_DAILY_SPEC = re.compile(r"(?:(?P<days>[A-Z][a-z]{2}(?:(?:,|\.\.)[A-Z][a-z]{2})*) )?\*-\*-\* "
+                         r"(?P<h>[0-9]{2}):(?P<m>[0-9]{2}):00")
+_MINUTES = re.compile(r"(?:(?P<h>[0-9]+)h ?)?(?:(?P<m>[0-9]+)min)?")
 
 #: A timer's properties `definition` keeps: what it triggers and when.
 TIMER_FIELDS = ("Triggers", "TimersCalendar", "TimersMonotonic", "OnClockChange",
                 "OnTimezoneChange", "Persistent", "AccuracyUSec", "RandomizedDelayUSec",
                 "FixedRandomDelay", "WakeSystem", "NeedDaemonReload")
+#: Timing modifiers and their values for timers rendered from a declaration.
+_TIMER_MODIFIERS = (
+    ("AccuracyUSec", "1s"),
+    ("DeferReactivation", "no"),
+    ("FixedRandomDelay", "no"),
+    ("Persistent", "no"),
+    ("RandomizedDelayUSec", "0"),
+    ("RandomizedOffsetUSec", "0"),
+    ("WakeSystem", "no"),
+)
+#: Newer timer properties used only by the schedule read.
+_SCHEDULE_FIELDS = (*TIMER_FIELDS, "DeferReactivation", "RandomizedOffsetUSec")
 #: A service's command properties `definition` keeps, each read in its `Ex` form (with
 #: the command's prefix flags) where the manager has one.
 EXEC_FIELDS = ("ExecCondition", "ExecStartPre", "ExecStart", "ExecStartPost", "ExecStop",
@@ -1365,6 +1397,11 @@ class SystemdBackend:
             detail += f", restarted {restarts} times"
         pid = _int(_one(service, "MainPID")) if unit.kind != "socket" else None
         since = _since(head) if state == "active" else None
+        ended = code = next_run = None
+        if unit.kind == "daemon" and state != "active":
+            ended, code = _ended(head)
+        elif unit.kind == "timer" and state == "active":
+            next_run = _next_run(head)
         last = None
         if unit.kind == "timer" and service and service is not head:
             last = {"result": _one(service, "Result"),
@@ -1380,7 +1417,8 @@ class SystemdBackend:
         return UnitState(unit.module, unit.name, unit.kind, self.name, state, pid=pid,
                          since=since, last=last, detail=detail, log=self.log(unit),
                          enabled=enabled, held=held, wrapped=wrapped,
-                         triggers=named[0] if named else None)
+                         triggers=named[0] if named else None, ended=ended, exit=code,
+                         next_run=next_run)
 
     def log(self, unit: UnitRef) -> str | None:
         """`journalctl --user -u <unit>`: a timer's service, where its runs write; a
@@ -1443,6 +1481,22 @@ class SystemdBackend:
                     elif not (wrapped and _wrap_form(name, value, wrapped)):
                         fields.append((service, name, value))
         return Definition(ref, self.name, tuple(fields))
+
+    def schedule(self, ref: str, fence: Fence):
+        """`ref`'s schedule as the manager has it loaded, from one `show` of its
+        triggers and timing modifiers."""
+        from ._types import TimerSchedule
+
+        if not ref.endswith(".timer"):
+            return TimerSchedule(ref, self.name, problem=f"{ref} is not a .timer")
+        ran = fence.run("show", "--property=Id,LoadState," + ",".join(_SCHEDULE_FIELDS), ref)
+        if not ran.ok:
+            return TimerSchedule(ref, self.name, problem=ran.failure())
+        timer = _by_id(ran, [ref]).get(ref, {})
+        if _one(timer, "LoadState") != "loaded":
+            return TimerSchedule(ref, self.name, problem=f"{ref} is not loaded "
+                                 f"({_one(timer, 'LoadState') or 'not found'})")
+        return _read_schedule(ref, timer, self.name)
 
     def armed_timers(self, fence: Fence) -> ArmedTimers:
         """Active timers whose file or enable link is in the user unit directory, plus
@@ -2427,9 +2481,144 @@ def _version(text: str) -> int | None:
 
 
 def _since(block: Mapping[str, list[str]]) -> float | None:
-    """The wall time of a unit's `ActiveEnterTimestampMonotonic`, or None."""
-    mono = _int(_one(block, "ActiveEnterTimestampMonotonic"))
-    return time.time() - (time.monotonic() - mono / 1e6) if mono else None
+    """A unit's `ActiveEnterTimestamp`, the wall time systemd kept, or None."""
+    return _wall(_one(block, "ActiveEnterTimestamp"))
+
+
+def _wall(text: str) -> float | None:
+    """A time `systemctl show` printed under `TZ=UTC` (`Sat 2026-12-26 08:16:36 UTC`) as
+    seconds since 1970; None for an empty one, or one in another form or zone."""
+    from datetime import datetime, timezone
+
+    found = _WALL.fullmatch(text.strip())
+    if found is None:
+        return None
+    try:
+        at = datetime.strptime(found[1], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    return at.timestamp() + (float(found[2]) if found[2] else 0.0)
+
+
+def _timespan(text: str) -> float | None:
+    """A length `systemctl show` printed (`1w 4d 1h 23min 2.959879s`) in seconds; None for
+    an empty one, `0`, `infinity`, or one with a unit this doesn't know."""
+    parts = text.split()
+    if not parts:
+        return None
+    total = 0.0
+    for part in parts:
+        found = _SPAN_PART.fullmatch(part)
+        if found is None or found[2] not in _SPAN_UNITS:
+            return None
+        total += float(found[1]) * _SPAN_UNITS[found[2]]
+    return total or None
+
+
+def _ended(block: Mapping[str, list[str]]) -> tuple[float | None, int | None]:
+    """When a service that is not active stopped, and its main process's exit: from
+    `InactiveEnterTimestamp`, `ExecMainCode` and `ExecMainStatus`. Both None when
+    `ExecMainCode` is 0 or missing: no process ran. The exit is 128 + the signal for one
+    killed or dumped, and None for one of systemd's own codes (`SYSTEMD_EXIT_CODES`)."""
+    how = _one(block, "ExecMainCode")
+    if how not in (_EXITED, _KILLED, _DUMPED):
+        return None, None
+    status = _one(block, "ExecMainStatus")
+    code = int(status) if status.isdigit() else None
+    if code is not None and how != _EXITED:
+        code += 128
+    elif code in SYSTEMD_EXIT_CODES:
+        code = None
+    return _wall(_one(block, "InactiveEnterTimestamp")), code
+
+
+def _next_run(block: Mapping[str, list[str]]) -> float | None:
+    """When an armed timer fires next: the earlier of `NextElapseUSecRealtime` and
+    `NextElapseUSecMonotonic`, the second, a length since the machine's start, as now plus
+    what is left of it by `time.monotonic()`. None when neither is set."""
+    found = []
+    real = _wall(_one(block, "NextElapseUSecRealtime"))
+    if real is not None:
+        found.append(real)
+    mono = _timespan(_one(block, "NextElapseUSecMonotonic"))
+    if mono is not None:
+        found.append(time.time() + (mono - time.monotonic()))
+    return min(found) if found else None
+
+
+def _read_schedule(ref: str, block: Mapping[str, list[str]], backend: str):
+    """A loaded `.timer`'s schedule in declaration form when its triggers and timing
+    modifiers match a rendered declaration, else in systemd's own words."""
+    from ._types import TimerSchedule
+
+    calendar = [(m[1] or m[2]) if (m := _CALENDAR.fullmatch(v))
+                else f"TimersCalendar={_unscheduled(v)}"
+                for v in block.get("TimersCalendar", []) if v]
+    monotonic = [(m[1] or m[3], m[2] if m[1] else m[4]) if (m := _MONOTONIC.fullmatch(v))
+                 else ("TimersMonotonic", _unscheduled(v))
+                 for v in block.get("TimersMonotonic", []) if v]
+    events = [f"{name}=yes" for name in ("OnClockChange", "OnTimezoneChange")
+              if _one(block, name) == "yes"]
+    if not (calendar or monotonic or events):
+        return TimerSchedule(ref, backend)
+    modifiers = [f"{name}={value}" for name, plain in _TIMER_MODIFIERS
+                 if (value := _one(block, name)) not in ("", plain)]
+    text = ", ".join([*calendar, *(f"{name}={value}" for name, value in monotonic),
+                      *events, *modifiers])
+    if events or modifiers:
+        return TimerSchedule(ref, backend, text=text)
+    if calendar and not monotonic:
+        times, day_sets = set(), set()
+        for spec in calendar:
+            found = _DAILY_SPEC.fullmatch(spec)
+            if found is None:
+                return TimerSchedule(ref, backend, text=text)
+            times.add(f"{found['h']}:{found['m']}")
+            day_sets.add(found["days"] or "")
+        if len(day_sets) == 1:
+            days = _days_of(day_sets.pop())
+            if days is not None:
+                return TimerSchedule(ref, backend, at=tuple(sorted(times)), days=days)
+    elif monotonic and not calendar:
+        lengths = {value for _, value in monotonic}
+        names = {name for name, _ in monotonic}
+        if len(lengths) == 1 and names == {"OnActiveUSec", "OnUnitActiveUSec"}:
+            every = _every(lengths.pop())
+            if every is not None:
+                return TimerSchedule(ref, backend, every=every)
+    return TimerSchedule(ref, backend, text=text)
+
+
+def _days_of(text: str) -> tuple[str, ...] | None:
+    """Weekday names as systemd prints them (`Mon..Wed,Fri`) as a declaration's `days`, in
+    week order; empty for every day (no names, or all seven). None for a name repeated or
+    out of week order, which a declaration doesn't write."""
+    if not text:
+        return ()
+    by_name = {v: k for k, v in _DAY_NAMES.items()}
+    order = list(_DAY_NAMES)
+    days: list[str] = []
+    for part in text.split(","):
+        first, _, last = part.partition("..")
+        start, end = by_name.get(first), by_name.get(last or first)
+        if start is None or end is None or order.index(end) < order.index(start):
+            return None
+        days += order[order.index(start):order.index(end) + 1]
+    if days != sorted(set(days), key=order.index):
+        return None
+    return () if len(days) == 7 else tuple(days)
+
+
+def _every(text: str) -> str | None:
+    """A length systemd prints (`15min`, `2h`, `1h 30min`) as a declaration's `every`
+    (`15m`, `2h`, `90m`), or None when it is not whole minutes from 1 to 1440."""
+    found = _MINUTES.fullmatch(text.strip())
+    if found is None or not (found["h"] or found["m"]):
+        return None
+    minutes = int(found["h"] or 0) * 60 + int(found["m"] or 0)
+    if not 1 <= minutes <= 1440:
+        return None
+    return f"{minutes // 60}h" if minutes % 60 == 0 else f"{minutes}m"
 
 
 def _socket_read(unit: str, block: Mapping[str, list[str]]

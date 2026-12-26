@@ -75,6 +75,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import replace as _replaced
 from pathlib import Path
@@ -608,6 +609,11 @@ class LaunchdBackend:
             else:
                 state, detail = "missing", f"no plist at {path}"
             enabled = None if state in ("missing", "unknown") else disabled.get(label, True)
+            code = next_run = None
+            if unit.kind == "daemon" and label in services and state != "active":
+                code = _exit(services[label][1])
+            elif unit.kind == "timer" and state == "active" and enabled:
+                next_run = _next_run(body, time.time())
             held = (settle_hold(holds, _hold_key(label),
                                 enabled=_starts(label, disabled, body))
                     if unit.module is None and unit.kind == "daemon"
@@ -615,7 +621,8 @@ class LaunchdBackend:
             out.append(UnitState(unit.module, unit.name, unit.kind, self.name, state,
                                  pid=pid, since=since, last=last, detail=detail,
                                  log=None if state == "missing" else _log(body),
-                                 enabled=enabled, held=held))
+                                 enabled=enabled, held=held, exit=code,
+                                 next_run=next_run))
         return out
 
     def log(self, unit: UnitRef) -> str | None:
@@ -635,6 +642,20 @@ class LaunchdBackend:
                               problem=f"the plist at {path} can't be read as a plist")
         return Definition(ref, self.name, tuple(
             (ref, key, plist_json(body[key])) for key in sorted(body)))
+
+    def schedule(self, ref: str, fence: Fence):
+        """`ref`'s schedule from its plist, as `definition` reads it (`_read_schedule`).
+        No supervisor call."""
+        from ._types import TimerSchedule
+
+        path = self.plist(ref)
+        if not path.is_file():
+            return TimerSchedule(ref, self.name, problem=f"{ref} has no plist at {path}")
+        body = _load(path)
+        if body is None:
+            return TimerSchedule(ref, self.name,
+                                 problem=f"the plist at {path} can't be read as a plist")
+        return _read_schedule(ref, body, self.name)
 
     def armed_timers(self, fence: Fence) -> ArmedTimers:
         """Scheduled plists in this account's LaunchAgents directory.
@@ -1184,6 +1205,127 @@ def _domain(text: str) -> tuple[dict[str, tuple[int | None, int | str | None]],
             if found and found["value"] in ("disabled", "enabled", "true", "false"):
                 disabled[found["label"]] = found["value"] in ("enabled", "false")
     return services, disabled
+
+
+#: The last exit status launchd prints for a program it could not start (missing, or
+#: not executable): `78: EX_CONFIG`, its own, not a process's.
+SPAWN_FAILED = 78
+
+
+def _exit(status: int | str | None) -> int | None:
+    """A daemon's last exit status as the print gives it, as `UnitState.exit`: 128 + the
+    signal for a negative one (launchd prints a signal so); None for `-`, a word, or
+    `SPAWN_FAILED`, which launchd gives when no process ran, so a program that exits 78
+    itself gives None too."""
+    if isinstance(status, bool) or not isinstance(status, int) or status == SPAWN_FAILED:
+        return None
+    return 128 - status if status < 0 else status
+
+
+#: Each `StartCalendarInterval` key's values, and what a missing key matches.
+_CALENDAR_KEYS = {"Minute": range(60), "Hour": range(24), "Day": range(1, 32),
+                  "Weekday": range(8), "Month": range(1, 13)}
+#: How far `_next_run` looks: past four years, so a Feb 29 entry is met.
+_HORIZON_DAYS = 4 * 366 + 1
+
+
+def _calendar(body: Mapping | None) -> list[dict[str, int]] | None:
+    """A plist's `StartCalendarInterval` as a list of entries, each checked; None when it
+    has none, holds a key or value launchd doesn't take, or the plist has a
+    `StartInterval` too, since launchd doesn't say when that one counts from."""
+    if not body or "StartInterval" in body:
+        return None
+    raw = body.get("StartCalendarInterval")
+    entries = [raw] if isinstance(raw, dict) else raw
+    if not isinstance(entries, list) or not entries:
+        return None
+    out = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not set(entry) <= set(_CALENDAR_KEYS):
+            return None
+        for key, value in entry.items():
+            if isinstance(value, bool) or not isinstance(value, int) or (
+                    value not in _CALENDAR_KEYS[key]):
+                return None
+        out.append(dict(entry))
+    return out
+
+
+def _next_run(body: Mapping | None, now: float) -> float | None:
+    """When a plist's `StartCalendarInterval` fires first after `now`, in the machine's
+    zone: a missing key matches every value, 0 and 7 are both Sunday, and an entry with
+    both `Day` and `Weekday` fires when either matches. None without one (`_calendar`)."""
+    import datetime as dt
+
+    entries = _calendar(body)
+    if entries is None:
+        return None
+    start = dt.datetime.fromtimestamp(now)  # noqa: MX7 -- launchd fires in the machine zone
+    best: float | None = None
+    for entry in entries:
+        hours = [entry["Hour"]] if "Hour" in entry else list(range(24))
+        minutes = [entry["Minute"]] if "Minute" in entry else list(range(60))
+        weekday = entry.get("Weekday")
+        sunday_first = None if weekday is None else weekday % 7
+        for offset in range(_HORIZON_DAYS):
+            day = start.date() + dt.timedelta(days=offset)
+            if best is not None and dt.datetime.combine(day, dt.time()).timestamp() > best:
+                break
+            if "Month" in entry and day.month != entry["Month"]:
+                continue
+            # Python counts Monday 0; launchd counts Sunday 0.
+            by_day = "Day" in entry and day.day == entry["Day"]
+            by_week = sunday_first is not None and (day.weekday() + 1) % 7 == sunday_first
+            if ("Day" in entry or sunday_first is not None) and not (by_day or by_week):
+                continue
+            found = next((at for h in hours for m in minutes
+                          if (at := dt.datetime.combine(day, dt.time(h, m)).timestamp())
+                          > now), None)
+            if found is not None:
+                best = found if best is None else min(best, found)
+                break
+    return best
+
+
+def _read_schedule(ref: str, body: Mapping, backend: str):
+    """A plist's schedule in a declaration's form, as `moxi.units.schedule` gives it: a
+    lone `StartInterval` of whole minutes is `every`; a `StartCalendarInterval` whose
+    entries are exactly each `Hour` and `Minute` on each of one set of weekdays (or on
+    every day) is `at` and `days`. Anything else, a `Day` or `Month`, an entry with both
+    `Day` and `Weekday`, or both keys, is not known in that form, and launchd has no
+    words of its own for it."""
+    from ._types import TimerSchedule
+
+    order = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")
+    week = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+    unknown = TimerSchedule(ref, backend)
+    interval = body.get("StartInterval")
+    if "StartInterval" in body:
+        if "StartCalendarInterval" in body or isinstance(interval, bool) or not isinstance(
+                interval, int) or interval % 60 or not 1 <= interval // 60 <= 1440:
+            return unknown
+        minutes = interval // 60
+        return TimerSchedule(ref, backend,
+                             every=f"{minutes // 60}h" if minutes % 60 == 0 else f"{minutes}m")
+    entries = _calendar(body)
+    if entries is None:
+        return unknown
+    pairs: set[tuple[str | None, str]] = set()
+    for entry in entries:
+        if set(entry) - {"Hour", "Minute", "Weekday"} or not {"Hour", "Minute"} <= set(entry):
+            return unknown
+        day = order[entry["Weekday"] % 7] if "Weekday" in entry else None
+        pairs.add((day, f"{entry['Hour']:02d}:{entry['Minute']:02d}"))
+    times = sorted({at for _, at in pairs})
+    days = {day for day, _ in pairs}
+    if None in days:
+        if days != {None}:
+            return unknown
+        return TimerSchedule(ref, backend, at=tuple(times))
+    if pairs != {(day, at) for day in days for at in times}:
+        return unknown
+    named = tuple(d for d in week if d in days)
+    return TimerSchedule(ref, backend, at=tuple(times), days=() if len(named) == 7 else named)
 
 
 def _hold_key(label: str) -> str:

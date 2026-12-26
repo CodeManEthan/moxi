@@ -226,6 +226,17 @@ test("a running line is named by its facts, links to its place and says New for 
   assert.equal(sessionLine(one(), context({ sessions: false })).href, "/m/ui/#launch-r1");
 });
 
+test("a kept title names a running line over its facts and opens its edit, and a starting line has none", () => {
+  const facts = readFacts({ [`claude/${SID}-r1`]: { name: "billing run" } });
+  const titled = sessionLine(one({ title: "Fix the login page" }), context({ facts }));
+  assert.deepEqual([titled.name, titled.rename], ["Fix the login page", "Fix the login page"]);
+  assert.equal(titled.title, "r1-name · launch r1 · opus · slot 3 · kestrel", "the tooltip keeps the launch's name");
+  assert.equal(sessionLine(one(), context({ facts })).rename, "");
+  const desk = deskOf(running([]), null, launches([launch("s1", { title: "Draft" })]), context());
+  const [starting] = desk.boxes[0].lines;
+  assert.deepEqual([starting.name, starting.rename], ["Draft", null]);
+});
+
 test("New lasts ten minutes from the launch, and broken storage is none", () => {
   const stored = JSON.stringify({ a: NOW - 9 * MIN, b: NOW - 10 * MIN, c: "x" });
   const fresh = readNew(stored, NOW);

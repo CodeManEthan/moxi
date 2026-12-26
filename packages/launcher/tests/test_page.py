@@ -77,6 +77,7 @@ ROUTES = [
     "/api/sessions",
     "/api/state",
     "/api/targets",
+    "/api/title",
     # keep-sorted end
 ]
 #: Keys no answer of the page may declare, at any depth: an environment, a launch's
@@ -223,6 +224,7 @@ def test_the_page_declares_every_route_and_only_the_running_launches_for_the_gat
         "/api/queue-remove",
         "/api/queue-tick",
         "/api/resume",
+        "/api/title",
         # keep-sorted end
     }
     assert [p for p, r in routes.items() if r["gateway"]] == ["/api/running"]

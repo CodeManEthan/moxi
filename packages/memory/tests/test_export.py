@@ -1335,6 +1335,26 @@ def test_a_bad_line_stops_the_import_and_leaves_the_index(world):
     assert not importer.import_export(world["tmp"]).ok
 
 
+def test_an_import_over_a_pointer_it_cant_read_is_refused(world, capsys):
+    from moxi_memory import importer, index, settings
+
+    session(world["a"], "the walrus memo")
+    run()
+    export.export(world["a"], to=world["out"], push=False)
+    pointer = index.pointer_path()
+    aside = pointer.with_name("aside")
+    pointer.rename(aside)
+    pointer.mkdir()
+    assert main(["import", str(world["out"])]) == 1
+    said = capsys.readouterr()
+    assert "refused" in said.out + said.err and str(pointer) in said.out + said.err
+    assert importer.imported_from(settings.read()) is None
+    pointer.rmdir()
+    aside.rename(pointer)
+    with index.open_read() as reader:
+        assert reader.conn.execute("SELECT count(*) FROM rows").fetchone()[0]
+
+
 # -- the doctor ------------------------------------------------------------------------------
 
 def test_the_doctor_row_names_each_project_and_what_is_missing(world, clone):

@@ -180,7 +180,8 @@ then gets the request's `stamps`.
 
 **A launch's stamps** (interface 4): a `LaunchRequest`'s `stamps` are variables set on
 its environment after the scrub, under a fork's rule: each one a present module lists in
-its `SESSION_ENV` under its own prefix, never the launcher's or turns'. Its values keep
+its `SESSION_ENV` under its own prefix, never the launcher's or turns' and never the
+operator's own stamp (`MOXI_COMMS_OPERATOR`). Its values keep
 them (`STAMPS`), and a replay given stamps keeps its own the same way.
 
 **Fresh headless reuse** (interface 5): `LaunchRequest.reuse` takes only a recorded
@@ -273,7 +274,9 @@ launch a person makes (`seat_names`).
 that records a process or an endpoint, newest first, with whether its process runs now
 (`live.alive`); by default only those whose process runs. It reads the launch log and the
 process table and nothing else: it asks no other module, starts no process and writes
-nothing but an older log's schema update. So a caller with a short bound can call it.
+nothing but an older log's schema update. It reads whole only the rows of the launches it
+gives, and looks at a process only for a pid the system lists, so its cost follows what
+runs, not how many launches the log holds. So a caller with a short bound can call it.
 
 A launch in this terminal does not return on Linux and macOS: the process becomes the
 harness. On Windows it returns when the harness exits, with the harness's exit code; if
@@ -2702,8 +2705,9 @@ def fork(session_id: str, *, target: str = "terminal", slot: int | str | None = 
     `stamps` are variables set on the fork's environment after the scrub. Each must be
     one a present module lists in its `SESSION_ENV` under its own prefix
     (`MOXI_<MODULE>_`): the prefix says which module owns it. The launcher's and turns'
-    are refused, since the launch stamps those itself. On Linux and macOS a fork into this
-    terminal does not return: the process becomes the harness."""
+    are refused, since the launch stamps those itself, and so is `MOXI_COMMS_OPERATOR`,
+    which no session may hold. On Linux and macOS a fork into this terminal does not
+    return: the process becomes the harness."""
     from . import fork as forks
 
     result, _ = forks.start(
@@ -2751,7 +2755,8 @@ class Running:
     for one made from a project preset or none. `round_step` is the round's step the
     launch was made for, `{round, stage, step}` as its row records them (`stage` None for a
     round's own step), None for a launch made for none; `warn_at` is its row's warning
-    mark as text (`1x`, `1.5x`, `2x`, `30%`, `off`), None where it records none."""
+    mark as text (`1x`, `1.5x`, `2x`, `30%`, `off`), None where it records none; `title`
+    is the title the user gave its session (`moxi_launcher.names.title`), None for none."""
 
     request_id: str
     harness: str
@@ -2769,6 +2774,7 @@ class Running:
     seat: str | None = None
     round_step: dict[str, str | None] | None = None
     warn_at: str | None = None
+    title: str | None = None
 
 
 def _round_step(value: object) -> dict[str, str | None] | None:
@@ -2788,39 +2794,46 @@ def _spelled(value: object) -> str | None:
     return None if value is None or value == "" else str(value)
 
 
-def running(*, live_only: bool = True, limit: int = 200,
+#: How many launches `running` gives at most when its caller names no `limit`.
+_RUNNING_LIMIT = 200
+
+
+def running(*, live_only: bool = True, limit: int = _RUNNING_LIMIT,
             timeout_s: float = 1.0) -> tuple[Running, ...]:
     """The launches not `failed` that record a process or an endpoint, newest first, at
-    most `limit` of them, each process looked at once. With `live_only` (the default) only
-    those whose process runs now; without it the others too, with `live` false.
+    most `limit` of them. With `live_only` (the default) only those whose process runs
+    now, the look stopping at the `limit`-th; without it the newest `limit`, ended ones
+    too, with `live` false.
 
-    Reads the launch log and the process table and nothing else; each launch's
-    `round_step` and `warn_at` come from the values its row recorded, read once per row.
-    `()` when there is no launch log. Raises `Busy` when the log is held past `timeout_s`
-    seconds, and `moxi.store.StoreTooNew` when a newer launcher wrote it."""
-    found: list[Running] = []
+    Reads the launch log and the process table and nothing else (`live.looked`): the few
+    columns of each launch that may run, the system's pids once, a process only for a pid
+    that list holds, and the whole rows of the launches it gives alone, whose values give
+    each its `round_step` and `warn_at`. `()` when there is no launch log. Raises `Busy`
+    when the log is held past `timeout_s` seconds, and `moxi.store.StoreTooNew` when a
+    newer launcher wrote it."""
     with store.reading(timeout=timeout_s) as conn:
         if conn is None:
             return ()
-        for row in store.running(conn):
-            if len(found) >= limit:
-                break
-            is_live = live.alive(row)
-            if live_only and not is_live:
-                continue
-            known = store.session_ids(conn, row.request_id)
-            values = row.values
-            found.append(Running(
-                request_id=row.request_id, harness=row.harness,
-                session_id=known[-1][0] if known else row.session_id, target=row.target,
-                slot=row.slot, project_key=row.project_key, cwd=row.cwd,
-                name=names.shown(row), identity=row.identity, created_at=row.created_at,
-                live=is_live, model=_spelled(values.get("model")),
-                effort=_spelled(values.get("effort")),
-                seat=row.preset_name if row.preset_kind == "seat" else None,
-                round_step=_round_step(values.get("round_step")),
-                warn_at=_spelled(values.get("warn_at"))))
-    return tuple(found)
+        return _running_of(live.looked(conn, live_only=live_only, limit=limit))
+
+
+def _running_of(found: Iterable[tuple[store.LaunchRow, bool]]) -> tuple[Running, ...]:
+    """The `Running` value of each launch of `found`, in its order: each a row with its
+    `newest_session_id` (`live.looked`) and whether its process runs."""
+    made: list[Running] = []
+    for row, is_live in found:
+        values = row.values
+        made.append(Running(
+            request_id=row.request_id, harness=row.harness,
+            session_id=row.newest_session_id, target=row.target,
+            slot=row.slot, project_key=row.project_key, cwd=row.cwd,
+            name=names.shown(row), identity=row.identity, created_at=row.created_at,
+            live=is_live, model=_spelled(values.get("model")),
+            effort=_spelled(values.get("effort")),
+            seat=row.preset_name if row.preset_kind == "seat" else None,
+            round_step=_round_step(values.get("round_step")),
+            warn_at=_spelled(values.get("warn_at")), title=row.title))
+    return tuple(made)
 
 
 def alive(session_id: str, *, timeout_s: float = 1.0) -> bool | None:

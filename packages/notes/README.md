@@ -10,7 +10,9 @@ folder into git, and keeps secrets out of what it commits.
    an excluded folder gets none.
 2. **It says it at session start.** One line, `Notes directory: <path>`, through a turns
    start listener, at every start (a new session, a resume, a clear, a compact). Each
-   project's `handoffs/` folder lives in its notes directory.
+   project's `handoffs/` folder lives in its notes directory. turns' start count reads the
+   same line before a launch, from the launch's folder (one not made yet gets the notes
+   directory it will have) and its environment, and changes nothing.
 3. **It snapshots the notes repo.** When an agent turn or session ends, a background pass of
    repo's committer commits the notes folder, so no turn waits for git. An optional timer
    covers edits made outside sessions.

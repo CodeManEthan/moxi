@@ -133,6 +133,7 @@ def test_a_launcher_scrubs_both_stamps():
 
 def test_the_api_says_which_wrappers_take_the_flags():
     assert api.STEERED_BY == ("anyone", "director", "nobody")
-    assert api.STEERED_BY_WRAPPERS == {"claude", "codex", "opencode", "pi"}
+    assert api.STEERED_BY_WRAPPERS == {"acp", "claude", "codex", "opencode", "pi",
+                                       "terminal"}
     assert (api.STEERED_BY_ENV, api.LEAD_ENV) == ("MOXI_COMMS_STEERED_BY",
                                                   "MOXI_COMMS_LEAD")

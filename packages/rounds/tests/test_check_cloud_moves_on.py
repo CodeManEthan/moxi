@@ -1,6 +1,8 @@
 """What a check does with a cloud session that gave it no result, where the cloud is one of
 its project's places: the record it leaves, the place asked next, and a cloud that can't be
-sent or read. The cloud and the lanes are stand-ins, and the clock is the tests' own."""
+sent or read; a session's result beside a worktree with changes not committed; and a cloud
+that stays full past `cloud_check.full_wait_s`. The cloud and the lanes are stand-ins, and
+the clock is the tests' own."""
 
 from __future__ import annotations
 
@@ -14,6 +16,9 @@ from test_check_cloud_choice import (  # noqa: F401 -- a fixture
     AWAY,
     CLOUD_FIRST,
     Killed,
+    _count_real_polls,
+    _fill,
+    another,
     killed,
     line,
     nothing_held,
@@ -30,12 +35,14 @@ from test_check_in_cloud import (  # noqa: F401 -- a fixture
     events,
 )
 from test_check_in_cloud_send import (  # noqa: F401 -- fixtures
+    UNCOMMITTED,
     WAIT_S,
     answer,
     at_sleep,
     cloud,
     no_remote,
     start_set,
+    unsaved,
     waits,
 )
 from test_cut_notices import LEAD, OWNER, Teller, kinds
@@ -48,6 +55,7 @@ from moxi_rounds import (
     check_places,
     checking,
     cloud_check,
+    cloud_place,
     cloud_send,
     leads,
     log,
@@ -511,3 +519,249 @@ def test_a_cloud_that_takes_nothing_now_is_told_to_nobody(place, teller):  # noq
     place.cloud.answers = [answer(**AWAY)] * 99
     assert place.run().passed and the_run(place)["place"] == "here"
     assert teller.calls == []
+
+
+# -- changes not committed beside a session that was sent ----------------------------------
+
+def test_a_result_that_comes_after_the_worktree_changed_is_recorded_among_places(
+        place, capsys):  # noqa: F811 -- the fixture's value
+    place.set(CLOUD_FIRST)
+    place.on_sleep = lambda n: {1: lambda: unsaved(place.tree),
+                                2: lambda: place.answer(exit=1, failed_ids=["t::x"])}.get(
+        n, lambda: None)()
+
+    assert main(["check", ROUND, "B1", "--wait"]) == 1
+
+    assert place.kinds()[-1] == "check.ran" and the_run(place)["place"] == "cloud"
+    assert len(place.cloud.fires) == 1 and nothing_held()
+
+
+@pytest.mark.parametrize("goes_on", [False, True], ids=["ended", "going"])
+def test_a_check_started_again_beside_a_changed_worktree_takes_the_sessions_result(
+        place, goes_on):  # noqa: F811 -- the fixture's value
+    place.set(CLOUD_FIRST)
+    a_session_goes(place)
+    unsaved(place.tree)
+    if goes_on:
+        place.on_sleep = at_sleep(2, place.answer)
+    else:
+        place.answer()
+
+    done = place.run()
+
+    assert (done.state, len(place.cloud.fires)) == ("green", 1)
+    assert place.kinds().count("check.requested") == 1
+    assert the_run(place)["place"] == "cloud" and len(place.sleeps) == 2 * goes_on
+    assert nothing_held()
+
+
+def test_a_plain_check_beside_a_changed_worktree_records_the_result_among_places(
+        place):  # noqa: F811 -- the fixture's value
+    place.set(CLOUD_FIRST)
+    a_session_goes(place)
+    unsaved(place.tree)
+    place.answer()
+
+    done = place.run(wait_for_result=False)
+
+    assert (done.state, len(place.cloud.fires)) == ("green", 1)
+    assert the_run(place)["place"] == "cloud"
+
+
+@pytest.mark.parametrize("ends, cause", ENDS)
+def test_a_cut_beside_a_changed_worktree_is_recorded_and_then_refused(
+        place, ends, cause):  # noqa: F811 -- the fixture's value
+    place.set(CLOUD_FIRST)
+    place.on_sleep = at_sleep(1, lambda: (unsaved(place.tree), ends(place)))
+
+    with pytest.raises(Refused, match=UNCOMMITTED) as caught:
+        place.run()
+
+    assert by_cause(place) == [("cloud", cause)] and caught.value.done
+    assert place.runs() == [] and len(place.cloud.fires) == 1
+    assert place.kinds().count("check.requested") == 1 and nothing_held()
+
+
+def test_a_changed_worktree_with_no_request_sent_runs_nowhere(
+        place):  # noqa: F811 -- the fixture's value
+    place.set(CLOUD_FIRST)
+    unsaved(place.tree)
+    with pytest.raises(Refused, match=UNCOMMITTED):
+        place.run()
+    assert place.kinds() == [] and place.cloud.fires == []
+
+    place.tree.git("stash", "-q")
+    place.run(wait_for_result=False)
+    place.tree.git("stash", "pop", "-q")
+    with pytest.raises(Refused, match=UNCOMMITTED):
+        place.run()
+    assert place.kinds() == ["check.requested"] and place.cloud.fires == []
+    assert place.runs() == [] and nothing_held()
+
+
+def test_the_tip_moving_beside_a_changed_worktree_records_nothing_among_places(
+        place):  # noqa: F811 -- the fixture's value
+    place.set(CLOUD_FIRST)
+    place.on_sleep = lambda n: {1: lambda: unsaved(place.tree),
+                                2: lambda: place.tree.commit("work.txt", "committed now"),
+                                3: place.answer}.get(n, lambda: None)()
+
+    with pytest.raises(Refused, match="moved from") as caught:
+        place.run()
+
+    assert "while its check was in the cloud, so nothing is recorded" in str(caught.value)
+    assert place.kinds() == ["check.requested", "check.sending", "check.sent"]
+    assert place.runs() == [] and nothing_held()
+
+
+# -- a cloud that stays full ---------------------------------------------------------------
+
+#: What a check says once the cloud had no place for it for `full_wait_s`.
+NO_PLACE = "has had no place for this check for"
+
+
+def no_place_said(place) -> list[str]:  # noqa: F811 -- the fixture's value
+    return [said for said in place.said if NO_PLACE in said]
+
+
+def test_past_full_wait_s_a_full_cloud_leaves_the_check_to_a_machine_named_after_it(
+        place, holder, monkeypatch):  # noqa: F811 -- the fixture's value
+    place.set('["first", "cloud", "here"]', lane="", at_once=1, full_wait_s=30)
+    _count_real_polls(place, monkeypatch)
+    _fill(place)
+    holder(place.first.lock)
+    takes = []
+
+    def steps():
+        place.passed[0] += 5.0
+        if line():
+            takes.append((place.passed[0], tuple(line()[0].fields[check_line.TAKES])))
+
+    place.on_poll = steps
+    assert place.run().passed
+
+    event = the_run(place)
+    assert event["place"] == "here"
+    assert over(event)["cloud"] == "it had no place for this check for 30 s"
+    assert "first" in over(event) and not place.cloud.fires
+    began = takes[0][0]
+    assert all("here" not in one for at_s, one in takes if at_s - began < 30)
+    assert [said.split(NO_PLACE)[0] for said in no_place_said(place)] == ["the cloud "]
+    assert "the machines named after it are asked too" in no_place_said(place)[0]
+    assert nothing_held()
+
+
+def test_a_full_wait_s_of_0_asks_the_machines_after_the_cloud_at_once(
+        place):  # noqa: F811 -- the fixture's value
+    place.set(CLOUD_FIRST, at_once=1, full_wait_s=0)
+    _fill(place)
+
+    assert place.run().passed
+
+    assert the_run(place)["place"] == "here" and not place.cloud.fires
+    assert "cloud" in over(the_run(place)) and len(no_place_said(place)) == 1
+    assert place.polls <= 2 and nothing_held()
+
+
+def test_before_full_wait_s_a_full_cloud_holds_the_check_from_the_machines_after_it(
+        place):  # noqa: F811 -- the fixture's value
+    place.set(CLOUD_FIRST, at_once=1, full_wait_s=60)
+    counted = _fill(place)
+
+    def free():
+        if place.passed[0] >= 50:
+            counted.remove("another")
+
+    place.on_poll = free
+    place.on_sleep = at_sleep(1, place.answer)
+    assert place.run().state == "green"
+
+    assert the_run(place)["place"] == "cloud" and no_place_said(place) == []
+    assert len(place.cloud.fires) == 1 and nothing_held()
+
+
+def test_full_wait_s_is_read_again_during_the_wait(place):  # noqa: F811 -- the fixture's value
+    place.set(CLOUD_FIRST, at_once=1)
+    _fill(place)
+
+    def shorter():
+        if place.polls == 3:
+            place.set(CLOUD_FIRST, at_once=1, full_wait_s=5)
+
+    place.on_poll = shorter
+    assert place.run().passed
+
+    assert the_run(place)["place"] == "here" and len(no_place_said(place)) == 1
+    assert place.passed[0] < 5 + 2 * cloud_place.SETTINGS_KEPT_S and nothing_held()
+
+
+def test_past_full_wait_s_a_place_in_the_cloud_that_frees_first_is_the_checks(
+        place, holder):  # noqa: F811 -- the fixture's value
+    place.set(CLOUD_FIRST, at_once=1, full_wait_s=5)
+    counted = _fill(place)
+    holder(checking.lock_file())  # this machine is busy all through
+    later = []
+
+    def steps():
+        if no_place_said(place) and not later:
+            later.append(another("proj-a/later"))
+        if later and place.polls % 4 == 0 and counted.others("", wait_s=WAIT_S):
+            [mine] = [one for one in line() if one.fields.get(write.ROUND) == ROUND]
+            assert mine.fields[check_line.FOR_CLOUD] is True
+            assert "here" in mine.fields[check_line.TAKES]
+            # The check behind it finds an earlier one waiting for the cloud.
+            assert check_line.ahead_for_cloud(checking.lock_file(), "proj-a",
+                                              later[0]) is not None
+            if place.passed[0] >= 20:
+                counted.remove("another")
+
+    place.on_poll = steps
+    place.on_sleep = at_sleep(1, place.answer)
+    assert place.run().state == "green"
+
+    assert the_run(place)["place"] == "cloud" and len(place.cloud.fires) == 1
+    assert len(no_place_said(place)) == 1 and place.passed[0] >= 20
+    check_line.leave(checking.lock_file(), later[0])
+    assert check_line.ahead_for_cloud(checking.lock_file(), "proj-a") is None
+
+
+def test_the_full_wait_counts_while_an_earlier_check_waits_for_the_cloud(
+        place):  # noqa: F811 -- the fixture's value
+    place.set(CLOUD_FIRST, full_wait_s=5)  # the cloud has room
+    earlier = another("proj-a/earlier")
+    takes = []
+
+    def steps():
+        mine = [one for one in line() if one.fields.get(write.ROUND) == ROUND]
+        if mine:
+            takes.append((place.passed[0], tuple(mine[0].fields[check_line.TAKES])))
+
+    place.on_poll = steps
+    assert place.run().passed
+
+    event = the_run(place)
+    assert event["place"] == "here" and not place.cloud.fires
+    assert over(event)["cloud"] == "it had no place for this check for 5 s"
+    assert takes and takes[0][1] == () and len(no_place_said(place)) == 1
+    check_line.leave(checking.lock_file(), earlier)
+    assert nothing_held()
+
+
+@pytest.mark.parametrize("order", ['["cloud"]', '["here", "cloud"]'],
+                         ids=["only-the-cloud", "nothing-after-the-cloud"])
+def test_with_no_machine_after_the_cloud_a_full_cloud_is_waited_for_past_full_wait_s(
+        place, holder, order):  # noqa: F811 -- the fixture's value
+    place.set(order, at_once=1, full_wait_s=0)
+    counted = _fill(place)
+    holder(checking.lock_file())  # this machine, where named, is busy
+
+    def free():
+        if place.passed[0] >= 30:
+            counted.remove("another")
+
+    place.on_poll = free
+    place.on_sleep = at_sleep(1, place.answer)
+    assert place.run().state == "green"
+
+    assert the_run(place)["place"] == "cloud" and place.passed[0] >= 30
+    assert no_place_said(place) == [] and len(place.cloud.fires) == 1
