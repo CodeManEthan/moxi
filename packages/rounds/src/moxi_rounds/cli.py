@@ -2526,26 +2526,36 @@ def _commission(args, out) -> int:
 
 
 def _refuse_commission_without_kind(args) -> None:
-    from . import commissioning, kind_guards, showing
+    from . import checking, commissioning, folders, kind_guards, log, needs
     from . import settings as own
-    from . import state as states
 
     settings = own.load()
+    kinds = kind_guards.configured(settings)
+    suggestion = None
     try:
-        found = showing.show(args.round, settings=settings, refresh=False)
-        state = found.state
-    except RoundsError:
-        state = None
-    told = commissioning.printed_kind(state if state is not None else states.State(),
-                                      settings=settings, stage=args.stage, repo=args.repo)
-    kind_words = told.words
-    if args.unblocks is not None:
-        kind_words = kind_words.removesuffix(f" --unblocks {commissioning.UNBLOCKS_WORD}")
-    kinds = kind_guards.listed(kind_guards.configured(settings))
+        project, slug = folders.split(args.round)
+        home = needs.home(project, settings)
+        state = needs.round_state(log.round_log(home.round_dir(slug)))
+        suggestion = commissioning.suggested_kind(state, settings=settings, kinds=kinds)
+    except Exception:
+        # The optional suggestion can fail at any point without losing the refusal.
+        pass
+    kind_words = ["--kind", commissioning.KIND_WORD]
+    # The retry uses the placeholder for a kind that depends on the merge queue.
+    if suggestion is not None and not suggestion.needs_target_red:
+        kind_words[1] = suggestion.name
+        if suggestion.names_unblocked and args.unblocks is None:
+            kind_words.extend(["--unblocks", commissioning.UNBLOCKS_WORD])
+
+    words = args.commission_argv.copy()
+    position = words.index("--") if "--" in words else len(words)
+    words[position:position] = kind_words
+    retry = " ".join(checking._pasted(word) for word in words)
+
     reason = "give --kind for the build"
     if kinds:
-        reason += f". Configured kinds: {kinds}"
-    raise BadArgument(reason, f"{args.prog} {shlex.join(args.commission_argv)} {kind_words}")
+        reason += f". Configured kinds: {kind_guards.listed(kinds)}"
+    raise BadArgument(reason, f"{args.prog} {retry}")
 
 
 # -- brief -------------------------------------------------------------------------------
