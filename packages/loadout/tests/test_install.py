@@ -35,6 +35,7 @@ def project(tmp_path, name="app"):
 
 
 def test_install_places_skills_and_agents_for_each_harness(lo):
+    kit.use_pi()
     kit.manifest(lo, '[user]\nskills = ["review"]\nagents = ["helper"]\n')
     before = install.status()
     assert before.code == 1
@@ -345,6 +346,7 @@ def test_a_bad_source_is_carried_with_its_placement_kept(lo, tmp_path, break_it)
 
 
 def test_a_held_item_is_kept_in_place_and_linked_relatively(lo, tmp_path):
+    kit.use_pi()
     root = project(tmp_path)
     held = kit.skill(root / ".claude" / "skills", "own")
     kit.agent(root / ".claude" / "agents" / "lead.md", "lead")
@@ -359,6 +361,7 @@ def test_a_held_item_is_kept_in_place_and_linked_relatively(lo, tmp_path):
 
 
 def test_a_project_item_from_the_loadout_dir_is_not_the_projects_own(lo, tmp_path):
+    kit.use_pi()
     from moxi import config
 
     config.set_value("moxi", "skills.form", "copy", by="test")

@@ -176,6 +176,10 @@ def seed(shell, *, projects: bool) -> Path:
     (loadout_dir / "global.md").write_text(GLOBAL_TEXT, encoding="utf-8")
     (loadout_dir / "loadout.toml").write_text(INSTALLED, encoding="utf-8")
     (home / "code" / "atlas-api").mkdir(parents=True)
+    # A file of Pi's own, so Pi is there and gets the items that don't name it.
+    pi_settings = home / ".pi" / "agent" / "settings.json"
+    pi_settings.parent.mkdir(parents=True)
+    pi_settings.write_text("{}\n", encoding="utf-8")
     git(shell, loadout_dir, "init", "-q")
     git(shell, loadout_dir, "add", "-A")
     git(shell, loadout_dir, "commit", "-qm", "my loadout")

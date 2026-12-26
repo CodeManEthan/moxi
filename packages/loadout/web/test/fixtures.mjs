@@ -24,8 +24,8 @@ const TARGETS = {
 export const row = (over) => {
   const base = {
     scope: "user", kind: "skill", name: "tidy-notes", harness: "claude", state: "ok", reason: "",
-    target: null, replaceable: false, form: "link", edited: false, covers: null, prior: false,
-    applies: "section", ignores: false, ...over,
+    target: null, replaceable: false, mendable: false, form: "link", edited: false, covers: null, prior: false,
+    applies: "section", ignores: false, unsupported: false, ...over,
   };
   if (!("target" in over) && base.harness in TARGETS && base.kind && base.name) {
     base.target = `${TARGETS[base.harness]}/${base.kind}s/${base.name}`;
@@ -68,6 +68,8 @@ export function fullView(over = {}) {
     row({ kind: "agent", name: "code-reviewer", harness: "opencode", form: "generated" }),
     row({ kind: "hook", name: "guard-rm", harness: "claude", form: "entry", target: `${HOME}/.claude/settings.json` }),
     row({ kind: "hook", name: "guard-rm", harness: "codex", form: "entry", target: `${HOME}/.codex/hooks.json` }),
+    row({ kind: "hook", name: "guard-rm", harness: "opencode", state: "off", form: "entry", target: null,
+          reason: "OpenCode takes no hooks; it extends by plugins", unsupported: true }),
     row({ kind: "permissions", name: "git-reads", harness: "claude", form: "entry",
           target: `${HOME}/.claude/settings.json` }),
     row({ kind: "permissions", name: "*", harness: "codex", form: "entry", covers: ["git-reads"],
@@ -83,14 +85,21 @@ export function fullView(over = {}) {
     manifest: `${FOLDER}/loadout.toml`, harnesses: [...HARNESSES], present: [...HARNESSES],
     shown: [...HARNESSES], resolved_all: true,
     sections: [USER, ATLAS], items, rows,
-    item_notes: [{ kind: "hook", name: "guard-rm", harness: "codex", code: "trust" },
-                 { kind: "hook", name: "guard-rm", harness: "opencode", code: "no-hooks" }],
+    item_notes: [{ kind: "hook", name: "guard-rm", harness: "codex", code: "trust" }],
     global: { source: `${FOLDER}/global.md`, mode: "managed", chosen: true,
               files: HARNESSES.map((harness) => globalFile({ harness })) },
     codex_skills: [],
     ...over,
   };
 }
+
+/** The reason of a rule for OpenCode that a later, laxer one overrules. */
+export const OVERRULED = '"git push *": "deny" in bash doesn\'t hold in full: your "b*": "allow" stands after it, and '
+  + "OpenCode goes by the last rule that matches; move yours above it";
+
+/** The full install with git-reads holding partly in OpenCode. */
+export const partlyView = (mendable) => withRow(fullView(), { name: "git-reads", harness: "opencode" },
+                                                { state: "partly", mendable, reason: OVERRULED });
 
 /** `view` with the row matching `match` changed by `over`. */
 export function withRow(view, match, over) {
@@ -105,3 +114,15 @@ export function withRow(view, match, over) {
   if (!hit) throw new Error(`no row matches ${JSON.stringify(match)}`);
   return { ...view, rows };
 }
+
+/** `view` with git-reads' one row for OpenCode replaced by a row per one of `overs`, in
+ * that order, as an item with several rules has them. */
+export function ruleRows(view, ...overs) {
+  const at = view.rows.findIndex((r) => r.name === "git-reads" && r.harness === "opencode");
+  if (at < 0) throw new Error("no row of git-reads for OpenCode");
+  const rows = overs.map((over) => ({ ...view.rows[at], ...over }));
+  return { ...view, rows: [...view.rows.slice(0, at), ...rows, ...view.rows.slice(at + 1)] };
+}
+
+/** Each order of two values. */
+export const bothWays = (a, b) => [[a, b], [b, a]];

@@ -69,6 +69,7 @@ test("a section's label: Your items, the key, or the path in ~ form", () => {
 test("a word for every state, and their order", () => {
   const word = (state, edited = false) => stateWord({ state, edited });
   assert.equal(word("ok"), "placed");
+  assert.equal(word("partly"), "holds partly");
   assert.equal(word("off"), "off");
   assert.equal(word("missing"), "not placed");
   assert.equal(word("modified"), "changed");
@@ -78,7 +79,8 @@ test("a word for every state, and their order", () => {
   assert.equal(word("would-commit"), "would be committed");
   assert.equal(word("bad-source"), "can't be read");
   assert.equal(stateWord({ state: "blocked", edited: false }, { refused: true }), "not placed");
+  assert.equal(stateWord({ state: "partly", edited: false }, { refused: true }), "holds partly");
   assert.deepEqual([...WORD_ORDER], ["changed", "in the way", "not placed", "out of date",
-                                     "would be committed", "can't be read"]);
+                                     "would be committed", "can't be read", "holds partly"]);
   assert.ok(wordRank("strange") > wordRank("can't be read"));
 });

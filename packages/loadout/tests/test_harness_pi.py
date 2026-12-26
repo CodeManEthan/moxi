@@ -33,6 +33,7 @@ def test_pi_takes_the_global_file_and_user_and_project_skills(
     project = tmp_path / "app"
     project.mkdir()
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent_dir))
+    kit.use_pi()
     (loadout_dir / "global.md").write_text("Keep it short.\n", encoding="utf-8")
     kit.manifest(
         loadout_dir,
@@ -117,12 +118,11 @@ harnesses = ["pi"]
     states = _states(outcome)
     for name in ("mymod-tools", "mymod", "comms"):
         assert states[("mcp", name, "pi", "user")] == "blocked"
-    assert not any(entry.name in ("guard", "reads") and entry.state != "ok"
-                   for entry in outcome.rows)
-    assert any(note == "hook guard: loadout writes no hook entry for pi"
-               for note in outcome.notes)
-    assert any(note == "permissions reads: loadout writes no permissions entry for pi"
-               for note in outcome.notes)
+    assert {(r.name, r.state, r.reason, r.code) for r in outcome.rows
+            if r.name in ("guard", "reads")} == {
+        ("guard", "off", "loadout writes no hooks for Pi", 0),
+        ("reads", "off", "loadout writes no permission rules for Pi", 0)}
+    assert not any("guard" in note or "reads" in note for note in outcome.notes)
 
 
 def test_pi_writes_the_same_mcp_name_without_turns(
@@ -187,6 +187,7 @@ def test_pi_agent_dir_uses_the_cores_file_url_reader(
     loadout_dir = _configure(loadout_dir)
     agent_dir = tmp_path / "pi agent"
     monkeypatch.setenv("PI_CODING_AGENT_DIR", agent_dir.as_uri())
+    kit.use_pi()
     kit.manifest(loadout_dir, '[user]\nskills = ["review"]\n')
 
     outcome = install.install()

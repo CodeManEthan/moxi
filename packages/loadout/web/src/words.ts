@@ -108,13 +108,14 @@ export function sectionWord(section: Pick<ViewSection, "name" | "where" | "root"
 
 /** The state words, in the order Placed lists its problems: changed by hand first. */
 export const WORD_ORDER = ["changed", "in the way", "not placed", "out of date", "would be committed",
-                           "can't be read"] as const;
+                           "can't be read", "holds partly"] as const;
 
-/** A row's state word: `placed`, `off`, else the word its problem and cell show. A
- * `blocked` row reads `changed` when loadout's own placement was edited where it stands,
+/** A row's state word: `placed`, `holds partly` (in place, and part of it doesn't hold in
+ * that harness), `off`, else the word its problem and cell show. A `blocked` row reads `changed` when loadout's own placement was edited where it stands,
  * else `in the way`. A row of a section that can't be placed reads `not placed`. */
 export function stateWord(row: Pick<ViewRow, "state" | "edited">, { refused = false } = {}): string {
   if (row.state === "ok") return "placed";
+  if (row.state === "partly") return "holds partly";
   if (row.state === "off") return "off";
   if (refused) return "not placed";
   switch (row.state) {
