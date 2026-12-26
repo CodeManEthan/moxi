@@ -17,6 +17,7 @@ import asyncio
 import concurrent.futures
 import contextlib
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -434,7 +435,7 @@ def _marks(shape: dict, prefix: str = "") -> dict[str, str]:
     return found
 
 
-def test_the_phone_shapes_redact_whatever_holds_a_tools_input():
+def test_the_phone_shapes_redact_whatever_holds_a_tools_input_or_output():
     exported = loopback().export(page.PAGE)
     routes = {route["path"]: route for route in exported["routes"]}
     interaction = _marks(routes["/api/interactions"]["returns"])
@@ -447,11 +448,11 @@ def test_the_phone_shapes_redact_whatever_holds_a_tools_input():
         "interactions[].schema": "scrub",
     }
     chat = _marks(routes["/api/chat"]["returns"])
-    for key in ("input", "title", "whole_content", "locations[].path",
+    for key in ("input", "title", "content", "whole_content", "locations[].path",
                 "interaction.detail.rawInput", "interaction.detail.title",
                 "interaction.detail.locations[].path", "interaction.options[].name"):
         assert chat[f"items[].{key}"] == "redact"
-    for key in ("text", "reason", "content", "plan"):
+    for key in ("text", "reason", "plan"):
         assert chat[f"items[].{key}"] == "scrub"
     topics = routes["/api/events"]["topics"]
     assert topics["interactions"]["items"] == routes["/api/interactions"]["returns"][
@@ -625,6 +626,37 @@ def test_the_first_read_lists_the_session_with_its_facts_and_agents(make_endpoin
          "description": "look around", "parent_id": None},
         {"id": "a2", "kind": "subagent", "state": "done", "final": True,
          "description": None, "parent_id": "a1"}]}
+
+
+@pytest.mark.parametrize("name", ["chat", "options"])
+def test_a_session_that_does_not_offer_a_read_is_refused_and_not_logged(make_endpoint, caplog,
+                                                                        name):
+    make_endpoint()
+
+    async def check():
+        app = served()
+        await get(app)
+        return await get(app, f"/api/{name}", b"session=s-1")
+
+    assert run(check()) == (422, {"refused": f"this session does not offer {name}"})
+    assert [one for one in caplog.records if one.levelno >= logging.WARNING] == []
+
+
+@pytest.mark.parametrize("name", ["chat", "options"])
+def test_a_read_that_fails_for_another_reason_stays_an_error(make_endpoint, monkeypatch, name):
+    make_endpoint()
+
+    def broken(*args):
+        raise client.TurnsError("the endpoint broke", code=-32603)
+
+    monkeypatch.setattr(client.Session, name, broken)
+
+    async def check():
+        app = served()
+        await get(app)
+        return await get(app, f"/api/{name}", b"session=s-1")
+
+    assert run(check())[0] == 500
 
 
 def test_no_session_reads_as_listed_and_empty():

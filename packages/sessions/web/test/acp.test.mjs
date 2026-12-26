@@ -4,7 +4,7 @@ import test from "node:test";
 import {
   actVisibility, agentName, callWords, CHAT_UNREADABLE, chatReadNote, closedWords, hasUndrawableRequired,
   mergeChat, parseChat, parseInteraction, parseLiveSessions, parseOptions, planEntries,
-  questionErrors, questionFields, phoneAnswers, requestAgentName, toolBlocks,
+  mayHaveOutput, questionErrors, questionFields, phoneAnswers, requestAgentName, toolBlocks,
 } from "../src/acp-model.ts";
 
 const PERMISSION = {
@@ -40,8 +40,13 @@ test("a request and a tool row as the gateway sends them stay readable, the path
   assert.deepEqual(parsed.detail.locations, []);
   assert.deepEqual(parsed.options.map((one) => one.name), [null, null]);
   const chat = parseChat({ session: "s-1", cursor: 1, items: [
-    item("tool", 1, 1, { kind: "tool", tool_kind: "edit", locations: [{ path: null }], content: "[]" })] });
-  assert.deepEqual([chat.items[0].locations, chat.items[0].whole_content], [[], null]);
+    item("tool", 1, 1, { kind: "tool", tool_kind: "edit", locations: [{ path: null }], content: null, whole_content: null })] });
+  assert.deepEqual([chat.items[0].locations, chat.items[0].content, chat.items[0].whole_content], [[], null, null]);
+});
+
+test("a call may have output unless it is pending or has no status", () => {
+  assert.deepEqual(["completed", "failed", "in_progress", "unknown", "pending", null].map(mayHaveOutput),
+    [true, true, true, true, false, false]);
 });
 
 test("the phone's answers go by kind, and leave out one that allows for good, an unknown kind and two that read the same", () => {

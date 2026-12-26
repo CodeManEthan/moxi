@@ -319,6 +319,56 @@ def test_has_settings_is_true_for_a_module_row_whose_module_has_settings(site):
     assert read("/api/row", "id=slots/keeper")["row"]["has_settings"] is False
 
 
+BELL = '''
+SUMMARY = "bell"
+SETTINGS = "settings.toml"
+TIMERS = {"ring": {"command": "moxi-bell-ring", "every": "1h", "switch": "ring.enabled"},
+          "hush": {"command": "moxi-bell-hush", "every": "1h", "switch": "hush.enabled"}}
+'''
+
+BELL_SETTINGS = '''
+[ring.enabled]
+type = "bool"
+default = true
+doc = "Whether the bell rings."
+read = "use"
+label = "Ring the bell"
+
+[hush.enabled]
+type = "bool"
+default = true
+doc = "Whether the bell hushes."
+read = "use"
+'''
+
+
+def test_one_rows_read_gives_its_switchs_label_or_null(site):
+    from services_kit import add, adopted
+
+    site.module("bell", BELL)
+    site.write("moxi_bell/settings.toml", BELL_SETTINGS)
+    a_daemon()
+    add(**adopted("backup", platform="linux"))
+    assert read("/api/row", "id=bell/ring")["switch_label"] == "Ring the bell"
+    assert read("/api/row", "id=services/alerts")["switch_label"] == "Alert on failing checks"
+    # A switch whose setting has no label, a switch table's entry, and a row with none.
+    assert read("/api/row", "id=bell/hush")["switch_label"] is None
+    assert read("/api/row", "id=backup")["row"]["switch"] == "adopted.backup"
+    assert read("/api/row", "id=backup")["switch_label"] is None
+    assert read("/api/row", "id=web")["switch_label"] is None
+    # The list's rows carry no label.
+    assert "switch_label" not in by_id()["bell/ring"]
+
+
+def test_a_switchs_label_is_marked_so_the_gateway_sends_it_null():
+    # The gateway sends every value marked `redact` as null; the phone's own read is
+    # `test_browser_phone.py`'s.
+    returns = next(r for r in LB.export(page.PAGE)["routes"]
+                   if r["path"] == "/api/row")["returns"]
+    label = returns["switch_label"]
+    assert (label["type"], label["mark"], label["nullable"]) == ("string", "redact", True)
+
+
 def test_a_settings_schema_that_cannot_be_read_gives_no_settings(site):
     site.module("clock", CLOCK)
     assert [i for i, r in by_id().items() if r["has_settings"]] == ["services/alerts"]
