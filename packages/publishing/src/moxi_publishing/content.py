@@ -8,6 +8,9 @@ read whole and no attribute hides a file. Each added line is a `(path, line, tex
 triple, and each new path's name one more triple at `@path`. The triples go through secrets' `credentials` and `private-names` sets
 and then the provenance rules that apply to files. Any hit refuses the commit, named
 `path:line: set/rule`; a provenance hit is shown with its line, a secrets hit never is.
+The refusal names the key of the first hit's declared reason (a credential, a private
+name, a provenance text, or any of them in a new path's name) for the git hooks' history,
+and hands over no file and no line: what it prints quotes what it refuses.
 
 A merge is judged by its own lines only: a line counts as added when it is added against
 every parent, as git's combined diff marks it, and a path as new when no parent has it.
@@ -41,6 +44,15 @@ CONTENT = {
     "order": 50,
     "doc": "In a clean or public repo, refuse a commit that adds a credential, a private "
            "name or a provenance pointer.",
+    "reasons": {
+        "credential": "an added line holds a credential",
+        "no-flag": "the repo is marked neither clean nor public",
+        "path-name": "a new file's name holds a credential, a private name or a provenance "
+                     "pointer",
+        "private-name": "an added line holds a private name",
+        "provenance": "an added line holds a provenance pointer",
+        "unscannable": "what the commit adds could not be scanned",
+    },
 }
 
 PIECE_ID = "publishing/content"
@@ -233,11 +245,22 @@ def judge(lines, names=(), *, sets=SETS, allow=None, residue=frozenset(), rules=
     `names`, path names: one printable line per hit, in path and line order. `allow` is
     secrets' allowlist, `residue` the `.residue-allow` pairs; `rules`, the provenance rules
     that run (None: publishing's config). Raises `moxi_secrets.SetUnavailable`."""
+    return [line for _, line in _judge_reasons(lines, names, sets=sets, allow=allow,
+                                               residue=residue, rules=rules)]
+
+
+def _secret_reason(hit) -> str:
+    return "private-name" if hit.set == "private-names" else "credential"
+
+
+def _judge_reasons(lines, names=(), *, sets=SETS, allow=None, residue=frozenset(),
+                   rules=None) -> list[tuple[str, str]]:
+    """`judge`'s lines, each with the key of the piece's declared reason for its hit."""
     from moxi_publishing import rules as _rules
 
     names = list(names)
     enabled = _rules.enabled_rules() if rules is None else tuple(rules)
-    found: list[tuple[tuple, str]] = []
+    found: list[tuple[tuple, str, str]] = []
     triples = list(lines) + [(NAME_PATH, n, name) for n, name in enumerate(names, 1)]
     if sets:
         from moxi_secrets import scan_lines
@@ -247,12 +270,12 @@ def judge(lines, names=(), *, sets=SETS, allow=None, residue=frozenset(), rules=
             if hit.path == NAME_PATH:
                 by_name.setdefault(hit.line, []).append(hit.hit)
             else:
-                found.append(((hit.path, hit.line, 0),
+                found.append(((hit.path, hit.line, 0), _secret_reason(hit.hit),
                               f"{hit.path}:{hit.line}: {hit.hit.set}/{hit.hit.rule}"))
         for n, hits in by_name.items():
             shown = _masked(names[n - 1], hits)
             for hit in hits:
-                found.append(((names[n - 1], 0, 0),
+                found.append(((names[n - 1], 0, 0), "path-name",
                               f"{shown} (path name): {hit.set}/{hit.rule}"))
     by_path: dict[str, list[tuple[int, str]]] = {}
     for path, number, text in triples:
@@ -273,17 +296,17 @@ def judge(lines, names=(), *, sets=SETS, allow=None, residue=frozenset(), rules=
             if (path, matched) in residue:
                 continue
             if path == NAME_PATH:
-                found.append(((text, 0, 1),
+                found.append(((text, 0, 1), "path-name",
                               f"{masked(text, sets)} (path name): {rule}"))
             else:
-                found.append(((path, number, 1),
+                found.append(((path, number, 1), "provenance",
                               f"{path}:{number}: {rule}: {_shown(masked(text, sets))}"))
     found.sort(key=lambda item: item[0])
     seen, out = set(), []
-    for _, line in found:
+    for _, reason, line in found:
         if line not in seen:
             seen.add(line)
-            out.append(line)
+            out.append((reason, line))
     return out
 
 
@@ -337,13 +360,14 @@ def pre_commit(ctx):
         blobs = read_blobs(git, (public, residue))
         allow, pairs = allowlists(blobs, public, residue,
                                   os.path.join(ctx.common_dir, PRIVATE_ALLOW))
-        refused = judge(lines, names, allow=allow, residue=pairs)
+        refused = _judge_reasons(lines, names, allow=allow, residue=pairs)
     except Exception as exc:  # noqa: BLE001 - every failure to scan refuses, named
         return Outcome.refuse(f"what this commit adds can't be scanned, so it is refused: "
-                              f"{exc}")
+                              f"{exc}", reason="unscannable")
     if refused:
         return Outcome.refuse("this repo keeps a clean history, and what this commit adds "
-                              "can't be published:", *refused, _next_step())
+                              "can't be published:", *(line for _, line in refused),
+                              _next_step(), reason=refused[0][0])
     return Outcome.ok()
 
 

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The content, message, push and approval pieces name a declared reason for each
+  refusal, which repo's git hooks' history keeps, and hand it no file and no line.
+
 ## 0.1.1 (2026-12-24)
 
 - The push piece asks the address the push goes to which branches and tags it has, at each

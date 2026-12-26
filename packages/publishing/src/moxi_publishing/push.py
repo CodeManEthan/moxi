@@ -90,6 +90,11 @@ A push that passes is logged first: one JSON line in the module's state director
 `MOXI_PUBLISHING_PUSH_WORD` as the push carried it, or null when none, or a blank one, was
 given; the approval piece judges it.
 
+Each refusal names the key of one of the piece's declared reasons, the first reason's
+when there are several, for the git hooks' history, and hands over no file and no line:
+a reason may carry git's own words, an address or a branch. Each reason is added with its
+key (`_Reader.add`); `reasons` stays the lines that print.
+
 Standard library only at import.
 """
 
@@ -108,6 +113,32 @@ PUSH = {
            "makes public what a commit would have refused.",
     "settings": {"main": "one", "protected": "multi", "word-required": "one",
                  "free-ref": "multi", "standing-branch": "multi"},
+    "reasons": {
+        "content": "a pushed commit adds what a commit would have refused",
+        "deleted": "the push would delete a branch that may not be deleted",
+        "fetch-first": "the remote's tip isn't here, so the push can't be judged",
+        "free-ref": "the push moves a ref outside branches that free-ref doesn't name",
+        "header": "a pushed commit's or tag's header holds a credential or a private name",
+        "log": "the push log can't be written",
+        "main-ci": "main moves only to a commit whose check passed on a standing branch",
+        "message": "a pushed commit's or tag's message can't be published",
+        "no-answer": "the push address did not answer when asked what it has",
+        "no-flag": "the repo isn't marked public",
+        "not-a-commit": "a pushed ref would point at something other than a commit",
+        "ref-name": "a pushed ref's name holds a credential or a private name",
+        "release-tag": "a release tag would be moved, deleted, or created without passing "
+                       "the tag gate",
+        "repo-too-old": "the moxi-repo here is too old for the push piece",
+        "rewrite": "the push would rewrite a public branch",
+        "standing-branch": "a standing branch goes out only at the tip of its local branch",
+        "standing-setting": "the standing-branch setting holds a value that is not a good "
+                            "pattern",
+        "tags": "the push creates more than one tag",
+        "trailer": "a pushed commit still has a trailer a commit-msg hook removes",
+        "unchecked": "the push could not be checked",
+        "whole-tree": "a branch's whole tree holds what the private names now refuse",
+        "word-required": "the retired word-required setting still holds true",
+    },
 }
 
 PIECE_ID = "publishing/push"
@@ -269,13 +300,21 @@ def _identity(value: str) -> tuple[str, str]:
 
 
 class _Reader:
-    """Judges commit and tag objects' headers and messages, adding to `reasons`."""
+    """Judges commit and tag objects' headers and messages, adding to `reasons`, the lines
+    that print, and to `keys`, the key of the declared reason of each."""
 
     def __init__(self, sets=None):
         from moxi_publishing.content import SETS
 
         self.sets = SETS if sets is None else tuple(sets)
         self.reasons: list[str] = []
+        self.keys: list[str] = []
+
+    def add(self, key: str, lines) -> None:
+        """Add the printed `lines` of one reason, each under the key `key`."""
+        lines = list(lines)
+        self.reasons += lines
+        self.keys += [key] * len(lines)
 
     def judge_headers(self, where: str, headers, skip) -> None:
         """Every header but those in `skip`, through secrets' sets at `@author`; a merged
@@ -294,7 +333,7 @@ class _Reader:
                 lines.append((AUTHOR_PATH, n, f"{name} {part}"))
         for hit in scan_lines(lines, self.sets):
             name = lines[hit.line - 1][2].partition(" ")[0]
-            self.reasons.append(f"{where} {name} header: {hit.hit.set}/{hit.hit.rule}")
+            self.add("header", [f"{where} {name} header: {hit.hit.set}/{hit.hit.rule}"])
 
     def judge_tag(self, where: str, data: bytes) -> None:
         from moxi_publishing import message
@@ -302,7 +341,7 @@ class _Reader:
         headers, text = _headers(data)
         self.judge_headers(where, headers, skip=("object", "type"))
         judged = message.judge(text, sets=self.sets, whole=True)
-        self.reasons += [f"{where} message {line}" for _, line in judged.refusals]
+        self.add("message", [f"{where} message {line}" for _, line in judged.refusals])
 
 
 def judge_history(git, rev: str, from_rev: str | None, *, sets=None) -> list[str]:
@@ -332,7 +371,7 @@ def judge_history(git, rev: str, from_rev: str | None, *, sets=None) -> list[str
         short = batch.commit[:12]
         reader.judge_headers(short, batch.headers, skip=("tree", "parent"))
         judged = message.judge(batch.message, sets=reader.sets, whole=True)
-        reader.reasons += [f"{short} message {line}" for _, line in judged.refusals]
+        reader.add("message", [f"{short} message {line}" for _, line in judged.refusals])
     return reader.reasons
 
 
@@ -422,12 +461,12 @@ class _Push(_Reader):
         from moxi_repo.api import quote_arg
 
         root = quote_arg(self.ctx.root or ".")
-        self.reasons += [
+        self.add("word-required", [
             f"this repo's push piece still holds {WORD_REQUIRED} = true, which is retired: "
             "the word is push approval's now, so no push goes out until it moves there",
             f"turn approval on with moxi publishing approval enable {root} --branch PATTERN "
             f"(a pattern per branch to guard; '*' is every branch), then remove the "
-            f"setting with moxi publishing enable {root} --set {WORD_REQUIRED}="]
+            f"setting with moxi publishing enable {root} --set {WORD_REQUIRED}="])
 
     # -- each ref line --------------------------------------------------------------------
 
@@ -487,9 +526,9 @@ class _Push(_Reader):
             if not deleting:
                 end = chains[u.local_sha][-1][0]
                 if end != "commit":
-                    self.reasons.append(f"{ref}: it would point at a {end}, not a commit "
-                                        "or a tag of one; a public repo pushes no other "
-                                        "object")
+                    self.add("not-a-commit", [f"{ref}: it would point at a {end}, not a "
+                                              "commit or a tag of one; a public repo "
+                                              "pushes no other object"])
                     continue
             if ref.startswith(_HEADS):
                 pattern = self.standing.match(ref)
@@ -506,18 +545,18 @@ class _Push(_Reader):
                     if creating and not deleting:
                         self.judge_release_tag(u.local_sha, ref[len(_TAGS):])
                     else:
-                        self.reasons.append(f"{ref}: a release tag is never moved or "
-                                            "deleted")
+                        self.add("release-tag", [f"{ref}: a release tag is never moved "
+                                                 "or deleted"])
                     continue
             if not _free(ref, self.free):
                 what = "deleted" if deleting else "created" if creating else "moved"
-                self.reasons.append(
+                self.add("free-ref", [
                     f"{ref}: a ref outside branches may be {what} only when the push "
-                    f"piece's {FREE_REF} setting names it")
+                    f"piece's {FREE_REF} setting names it"])
         if created_tags > MAX_TAGS:
-            self.reasons.append(f"the push creates {created_tags} tags; a push creates at "
-                                "most one tag, so each gets its own push event and release "
-                                "run: push them one at a time")
+            self.add("tags", [f"the push creates {created_tags} tags; a push creates at "
+                              "most one tag, so each gets its own push event and release "
+                              "run: push them one at a time"])
 
     def judge_release_tag(self, local_sha: str, name: str) -> None:
         """A tag shaped like a release tag, created: the tag gate when the scheme reads it
@@ -534,13 +573,14 @@ class _Push(_Reader):
                 why = f"the workspace at {commit[:12]} can't be read: {exc}"
         if parsed is None:
             why = why or "it names no member and version at its commit"
-            self.reasons.append(f"{_TAGS}{name}: shaped like a release tag, but {why}; a "
-                                "release tag names a member and its version")
+            self.add("release-tag", [f"{_TAGS}{name}: shaped like a release tag, but "
+                                     f"{why}; a release tag names a member and its "
+                                     "version"])
             return
         where = tags.Where(f"refs/remotes/{self.remote}/{self.main}", self.main,
                            flag.config_get(self.ctx.root, "moxi-publishing.github"))
         verdict = tags.gate(self.git, name, where=where, tag_object=local_sha)
-        self.reasons += [f"{_TAGS}{name}: {line}" for line in verdict.refusals()]
+        self.add("release-tag", [f"{_TAGS}{name}: {line}" for line in verdict.refusals()])
 
     def judge_standing(self, u, pattern: str, chains, *, deleting: bool) -> None:
         """A standing branch: deleted freely; created, moved or forced only to a commit
@@ -549,15 +589,17 @@ class _Push(_Reader):
             return
         ref = u.remote_ref
         if chains[u.local_sha][0][0] != "commit":
-            self.reasons.append(f"{ref}: {u.local_sha[:12]} is a tag object; a standing "
-                                "branch takes a commit, the tip of a local branch")
+            self.add("standing-branch", [f"{ref}: {u.local_sha[:12]} is a tag object; a "
+                                         "standing branch takes a commit, the tip of a "
+                                         "local branch"])
             return
         local = _HEADS + ref[len(_HEADS) + len(pattern) - 1:]
         tip = self.branch_tip(local)
         if tip != u.local_sha:
             where = f"is at {tip[:12]}" if tip else "does not exist here"
-            self.reasons.append(f"{ref}: a branch under {pattern} goes out only at the tip "
-                                f"of {local}, which {where}, not {u.local_sha[:12]}")
+            self.add("standing-branch", [f"{ref}: a branch under {pattern} goes out only "
+                                         f"at the tip of {local}, which {where}, not "
+                                         f"{u.local_sha[:12]}"])
 
     def branch_tip(self, ref: str) -> str | None:
         """The commit the local branch `ref` (`refs/heads/x`) points at, or None when there
@@ -574,26 +616,27 @@ class _Push(_Reader):
         ref = u.remote_ref
         if deleting:
             if branch == self.main or branch in self.protected:
-                self.reasons.append(f"{ref}: {branch} is never deleted")
+                self.add("deleted", [f"{ref}: {branch} is never deleted"])
                 return
             main = self.tracking(self.main)
             if u.remote_sha not in here or main is None:
-                self.reasons.append(
+                self.add("fetch-first", [
                     f"{ref}: can't tell whether {branch} is merged into {self.main}; "
-                    f"{self.fetch_fix()}")
+                    f"{self.fetch_fix()}"])
             elif not self.is_ancestor(u.remote_sha, main):
-                self.reasons.append(
+                self.add("deleted", [
                     f"{ref}: {branch} is not merged into {self.main} as last fetched; a "
                     f"branch is deleted only once merged (if it was merged on the remote "
-                    f"since, {self.fetch_fix()})")
+                    f"since, {self.fetch_fix()})"])
             return
         if creating:
             return
         if u.remote_sha not in here:
-            self.reasons.append(f"{ref}: the remote's tip isn't here; {self.fetch_fix()}")
+            self.add("fetch-first", [f"{ref}: the remote's tip isn't here; "
+                                     f"{self.fetch_fix()}"])
         elif not self.is_ancestor(u.remote_sha, u.local_sha):
-            self.reasons.append(f"{ref}: the push would rewrite {branch}; a public branch "
-                                "is never rewritten")
+            self.add("rewrite", [f"{ref}: the push would rewrite {branch}; a public "
+                                 "branch is never rewritten"])
 
     def judge_names(self) -> None:
         from moxi_secrets import scan_lines
@@ -608,7 +651,7 @@ class _Push(_Reader):
         for n, found in sorted(hits.items()):
             shown = _masked(names[n - 1], found)
             for hit in found:
-                self.reasons.append(f"the ref name {shown}: {hit.set}/{hit.rule}")
+                self.add("ref-name", [f"the ref name {shown}: {hit.set}/{hit.rule}"])
 
     # -- what is made public --------------------------------------------------------------
 
@@ -622,9 +665,9 @@ class _Push(_Reader):
             found = outgoing(self.ctx.git, self.remote, self.updates, url=self.url)
         except Unanswered as exc:
             said = str(exc).rstrip(".")  # git's own reason may end in a full stop
-            self.reasons.append(f"{said}. Push again once it answers; {exc.fix} shows what "
-                                "git says. If your key has a passphrase, load it into "
-                                "ssh-agent")
+            self.add("no-answer", [f"{said}. Push again once it answers; {exc.fix} shows "
+                                   "what git says. If your key has a passphrase, load it "
+                                   "into ssh-agent"])
             return False
         self.commits, self.unanswered = list(found.commits), found.unanswered
         return True
@@ -646,16 +689,16 @@ class _Push(_Reader):
             committer = _identity(dict(headers).get("committer", ""))
             self.judge_headers(short, headers, skip=("tree", "parent"))
             judged = message.judge(text, passed=passed, whole=True)
-            self.reasons += [f"{short} message {line}" for _, line in judged.refusals]
+            self.add("message", [f"{short} message {line}" for _, line in judged.refusals])
             if own is None or _same(committer, own):
                 for n, line in enumerate(text.split("\n"), 1):
                     key = message.trailer_key(line)
                     if key is not None and key.lower() in drop | passed:
-                        self.reasons.append(
+                        self.add("trailer", [
                             f"{short} message line {n}: {key} is still there, so a "
-                            "commit-msg hook didn't run on this commit; reword it")
-            self.reasons += [f"{short} message: {problem}"
-                             for problem in commit_rules_problems(self.ctx.root, text)]
+                            "commit-msg hook didn't run on this commit; reword it"])
+            self.add("message", [f"{short} message: {problem}"
+                                 for problem in commit_rules_problems(self.ctx.root, text)])
         self.judge_content(batches, content)
 
     def message_keys(self, setting: str) -> set[str]:
@@ -683,8 +726,9 @@ class _Push(_Reader):
             names = [name for _, name in batch.paths]
             allow, pairs = content.allowlists(blobs, f"{sha}:{public}", f"{sha}:{residue}",
                                               private)
-            self.reasons += [f"{sha[:12]} {line}" for line in
-                             content.judge(batch.lines, names, allow=allow, residue=pairs)]
+            self.add("content", [f"{sha[:12]} {line}" for line in
+                                 content.judge(batch.lines, names, allow=allow,
+                                               residue=pairs)])
 
     def judge_tags(self, chains) -> None:
         for u in self.updates:
@@ -726,7 +770,7 @@ class _Push(_Reader):
         from moxi_repo.api import quote_arg
 
         root = quote_arg(self.ctx.root or ".")
-        self.reasons += [
+        self.add("whole-tree", [
             "the private names changed since the last whole-tree scan of a branch pushed "
             "(or it has none yet), so the whole tree at its new tip was scanned, and it "
             "holds:",
@@ -736,7 +780,7 @@ class _Push(_Reader):
             f"the repo's allowlist ({content.PUBLIC_ALLOW}, or {content.PRIVATE_ALLOW} in "
             "its git folder), or for a name, in secrets' private_names.allowed (moxi "
             "config set secrets private_names.allowed --add TEXT). moxi publishing scan "
-            f"{root} shows what is left"]
+            f"{root} shows what is left"])
 
     # -- main moves only to a commit CI passed on a standing branch ---------------------
 
@@ -747,23 +791,23 @@ class _Push(_Reader):
             return
         for u in self.updates:
             if u.remote_ref == _HEADS + self.main and not _zero(u.local_sha):
-                self.reasons += main_ci(self.git, u.local_sha, main=self.main,
-                                        patterns=self.standing.patterns,
-                                        github=self.github(), root=self.ctx.root,
-                                        remote=self.shown_remote)
+                self.add("main-ci", main_ci(self.git, u.local_sha, main=self.main,
+                                            patterns=self.standing.patterns,
+                                            github=self.github(), root=self.ctx.root,
+                                            remote=self.shown_remote))
 
     def run(self) -> None:
         if self.standing.problems:
             from moxi_repo.api import quote_arg
 
             root = quote_arg(self.ctx.root or ".")
-            self.reasons += [
+            self.add("standing-setting", [
                 *self.standing.problems,
                 f"no push goes out while {STANDING_BRANCH} holds a value that is not a "
                 f"good pattern (a fixed prefix ending in / then *, matching neither "
                 f"{self.main} nor a protected branch); fix it with moxi publishing enable "
                 f"{root} --set '{STANDING_BRANCH}=ci/*', or remove it with --set "
-                f"{STANDING_BRANCH}="]
+                f"{STANDING_BRANCH}="])
             return
         self.judge_leftover()
         if self.reasons:
@@ -780,8 +824,8 @@ class _Push(_Reader):
         for part in in_parts(self.commits, self.url):
             self.judge_commits(list(part))
         if self.unanswered and len(self.reasons) > before:
-            self.reasons.append(f"{self.unanswered.rstrip('.')}, so commits it may already "
-                                "have were checked too")
+            self.add("no-answer", [f"{self.unanswered.rstrip('.')}, so commits it may "
+                                   "already have were checked too"])
         self.judge_tags(chains)
         if not self.reasons:
             self.judge_whole_trees()
@@ -986,7 +1030,8 @@ def _update_repo() -> str:
 
 def older_repo(what: str) -> list[str]:
     """The refusal for `what` when the moxi-repo here lacks the reader of what a push
-    sends (`outgoing`, with `shown_url` and `redacted`), else nothing."""
+    sends (`outgoing`, with `shown_url` and `redacted`), else nothing. A piece refuses
+    these lines under its declared reason `repo-too-old`."""
     from moxi_repo import api
 
     if all(hasattr(api, name) for name in ("outgoing", "in_parts", "shown_url", "redacted",
@@ -1021,22 +1066,23 @@ def pre_push(ctx):
         return no_flag(ctx, PIECE_ID)
     older = older_repo("push piece")
     if older:
-        return Outcome.refuse(*older, "Nothing was pushed.")
+        return Outcome.refuse(*older, "Nothing was pushed.", reason="repo-too-old")
     push = _Push(ctx)
     try:
         push.run()
     except Exception as exc:  # noqa: BLE001 - every failure to judge refuses, named
         return Outcome.refuse(push.redacted(
-            f"this push can't be checked, so it is refused: {exc}"))
+            f"this push can't be checked, so it is refused: {exc}"), reason="unchecked")
     if push.reasons:
         # A reason may carry git's own message, which can name the push URL whole.
         return Outcome.refuse("this repo is public, and this push can't go:",
-                              *map(push.redacted, push.reasons), "Nothing was pushed.")
+                              *map(push.redacted, push.reasons), "Nothing was pushed.",
+                              reason=push.keys[0])
     try:
         _log(push.record())
     except (OSError, ValueError) as exc:
         return Outcome.refuse(f"the push log can't be written, so the push is refused: "
-                              f"{exc}")
+                              f"{exc}", reason="log")
     if push.names_scanned:
         try:
             _write_records(push.git, *push.names_scanned)

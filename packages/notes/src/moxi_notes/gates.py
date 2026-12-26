@@ -53,6 +53,12 @@ Neither gate ever opens on a failure: a set that can't run, a config or a git ca
 fails refuses with the reason. An allowlist that can't be read is judged as empty, and
 the gate says so.
 
+Each refusal names the key of one of the reasons the gate declares (`gitpieces`), which
+the git hooks' history keeps. A refusal for a secret in the content of one file also hands
+over that file and the line `<file> adds a <rule>`, for the first finding as the refusal
+prints them, ending `, and N more` when there are more; it hands over neither when a
+finding reads the file's name, or when the name holds a credential or a private name.
+
 Standard library only at import; repo's names, secrets and the config are imported inside
 the calls that use them, so a git hook pays for them only when a gate runs.
 """
@@ -74,12 +80,19 @@ ALLOWANCE = ("add an allowance to .secrets-allow at the top of the work tree (cr
              "only) or to secrets-allow-private in the git dir")
 
 
-class _Refusal(Exception):
-    """A gate that can't judge: its lines are the refusal."""
+#: The sets whose rule names the code fixes, none of them taken from a person's own list,
+#: so a finding's rule may stand in the history as the kind of secret it found.
+_FIXED_RULES = ("broad", "credentials", "notes", "personal-data", "private-names")
 
-    def __init__(self, *lines: str):
+
+class _Refusal(Exception):
+    """A gate that can't judge: its lines are the refusal, and `reason` the key of the
+    gate's declared reason for it."""
+
+    def __init__(self, *lines: str, reason: str):
         super().__init__(lines[0])
         self.lines = lines
+        self.reason = reason
 
 
 def pathspecs_off() -> dict[str, str]:
@@ -101,7 +114,7 @@ def _setup(ctx):
         sets = judge.configured_sets(settings)
     except ConfigError as exc:
         raise _Refusal(f"notes' config can't be read: {exc}",
-                       "fix: moxi config notes") from None
+                       "fix: moxi config notes", reason="config") from None
     allow, problem = judge.allowlist(ctx.root, ctx.common_dir)
     return settings, allow, problem, sets
 
@@ -116,9 +129,11 @@ def _judge(ctx, entries, settings, allow, sets):
         return judge.judge(entries, ctx.git, cap=judge.max_bytes(settings), allow=allow,
                            sets=sets)
     except SetUnavailable as exc:
-        raise _Refusal(f"a set notes judges with can't run: {exc}") from None
+        raise _Refusal(f"a set notes judges with can't run: {exc}",
+                       reason="set-unavailable") from None
     except blobs.GitError as exc:
-        raise _Refusal(f"the files could not be judged: {exc}") from None
+        raise _Refusal(f"the files could not be judged: {exc}",
+                       reason="unreadable") from None
 
 
 def _lines(found, shown=None) -> list[str]:
@@ -132,6 +147,35 @@ def _lines(found, shown=None) -> list[str]:
             out.append(f"  {where}:{f.line} {f.rule}" if f.line is not None
                        else f"  {where} {f.words()}")
     return out
+
+
+def _name_safe(path: str, findings) -> bool:
+    """Whether the git hooks' history may hold `path`: no finding of it spans its whole
+    text, as one that reads the name does, and a strict scan of the name finds no
+    credential and no private name. Reads no git; a scan that fails reads as unsafe."""
+    if any(f.whole for f in findings):
+        return False
+    try:
+        import moxi_secrets
+
+        return not moxi_secrets.scan(path, ("credentials", "private-names"), strict=True)
+    except Exception:  # noqa: BLE001 - a name that can't be judged is never kept
+        return False
+
+
+def _kept(found) -> dict:
+    """`Outcome.refuse`'s `file` and `history_line` for a refusal of the findings `found`,
+    by path: the first finding as `_lines` prints them, as `<file> adds a <rule>` with
+    `, and N more` for the rest, and the file when it is the only one. Neither when the
+    first file's name isn't `_name_safe`."""
+    first = sorted(found)[0]
+    if not _name_safe(first, found[first]):
+        return {}
+    rule = found[first][0].rule
+    kind = rule if rule.partition("/")[0] in _FIXED_RULES else "secret"
+    more = sum(len(findings) for findings in found.values()) - 1
+    line = f"{first} adds a {kind}" + (f", and {more} more" if more else "")
+    return {"history_line": line, **({"file": first} if len(found) == 1 else {})}
 
 
 def _count(found) -> str:
@@ -182,7 +226,8 @@ def pre_commit(ctx):
         try:
             [index] = blobs.added(ctx.git, index=True, want=("files",))
         except blobs.GitError as exc:
-            raise _Refusal(f"the staged files could not be read: {exc}") from None
+            raise _Refusal(f"the staged files could not be read: {exc}",
+                           reason="unreadable") from None
         found = _judge(ctx, list(index.files), settings, allow, sets)
         if not found:
             return Outcome.ok()
@@ -193,7 +238,7 @@ def pre_commit(ctx):
             return Outcome.refuse(
                 f"{len(found)} file{'' if one else 's'} changed after the snapshot judged "
                 f"{them} and hold{'s' if one else ''} a secret; the next snapshot judges "
-                f"{them} again", *_lines(found), *empty)
+                f"{them} again", *_lines(found), *empty, reason="secret", **_kept(found))
         concluding = _concluding(ctx)
         if concluding is not None:
             what, abort = concluding
@@ -201,21 +246,22 @@ def pre_commit(ctx):
                 f"{_count(found)}, and this commit concludes a {what}: leaving a file out "
                 "would drop the change it brings in", *_lines(found), *empty,
                 f"fix: take the secret out of the file or {ALLOWANCE}, git add it and "
-                f"commit again; or {abort}")
+                f"commit again; or {abort}", reason="secret", **_kept(found))
         if settings["action"] == "redact":
             return Outcome.refuse(
                 f"{_count(found)} the clean filter did not redact", *_lines(found), *empty,
                 "fix: git add the file again so the filter redacts it, or remove the "
-                f"secret, or {ALLOWANCE}")
+                f"secret, or {ALLOWANCE}", reason="secret", **_kept(found))
         try:
             # The leave-out's own read: each file's status, and the deletions it holds.
             base = _base(ctx)
             entries = _staged(ctx, base)
         except blobs.GitError as exc:
-            raise _Refusal(f"the staged files could not be read: {exc}") from None
+            raise _Refusal(f"the staged files could not be read: {exc}",
+                           reason="unreadable") from None
         return _leave_out(ctx, base, entries, found, problem)
     except _Refusal as exc:
-        return Outcome.refuse(*exc.lines)
+        return Outcome.refuse(*exc.lines, reason=exc.reason)
 
 
 def _unstage_args(paths) -> tuple[tuple[str, ...], bytes]:
@@ -252,7 +298,8 @@ def _leave_out(ctx, base, entries, found, problem):
                               *_lines(found),
                               *([f"notes judged with no allowances: {problem}"]
                                 if problem else []),
-                              f"fix: remove the secret or {ALLOWANCE}, then commit again")
+                              f"fix: remove the secret or {ALLOWANCE}, then commit again",
+                              reason="secret", **_kept(found))
     args, data = _unstage_args(reset)
     try:
         _index_git(ctx, *args, stdin_data=data)
@@ -260,15 +307,16 @@ def _leave_out(ctx, base, entries, found, problem):
                                            "--no-renames", base))
     except blobs.GitError as exc:
         return Outcome.refuse(f"{_count(found)} and could not be left out: {exc}",
-                              *_lines(found), "nothing was committed")
+                              *_lines(found), "nothing was committed", reason="leave-out")
     still = {e.path for e in after}
     stuck = [p for p in reset if p in still]
     if stuck:
         return Outcome.refuse(f"{_count(found)} and could not be left out; nothing was "
-                              "committed", *(f"  {p} is still staged" for p in stuck))
+                              "committed", *(f"  {p} is still staged" for p in stuck),
+                              reason="leave-out")
     if not still:
         return Outcome.refuse("every staged file holds a secret; nothing left to commit",
-                              *_lines(found))
+                              *_lines(found), reason="secret", **_kept(found))
     say = sys.stderr.write
     if problem:
         say(f"notes: judged with no allowances: {problem}\n")
@@ -301,7 +349,8 @@ def _pushed(ctx):
 
     if not hasattr(api, "in_parts"):
         raise _Refusal("notes' push gate needs a newer moxi-repo, one that asks the push "
-                       "address what it has", f"fix: {_update_repo()}")
+                       "address what it has", f"fix: {_update_repo()}",
+                       reason="repo-too-old")
     url = ctx.args[1] if len(ctx.args) > 1 else ""
     try:
         found = blobs.added(ctx.git, remote=ctx.args[0] if ctx.args else "",
@@ -311,8 +360,9 @@ def _pushed(ctx):
             said = str(exc).rstrip(".")  # git's own reason may end in a full stop
             raise _Refusal(f"{said}. Push again once it answers", f"fix: {exc.fix} shows "
                            "what git says; if your key has a passphrase, load it into "
-                           "ssh-agent") from None
-        raise _Refusal(f"the commits to push could not be read: {exc}") from None
+                           "ssh-agent", reason="no-answer") from None
+        raise _Refusal(f"the commits to push could not be read: {exc}",
+                       reason="unreadable") from None
     return [batch.commit for batch in found], url
 
 
@@ -369,6 +419,10 @@ def pre_push(ctx):
             public_lines.append(
                 "the remote reads without credentials, so private names are checked "
                 "here whatever sets says")
+        # The history keeps a file and a line only when every finding is in one file's
+        # content.
+        kept = _kept(found) if len(found) == 1 and not names and not texts \
+            and not set(found) & set(shown) else {}
         n = len(found) + len(names) + len(texts)
         paths = "the path @author"
         if texts:
@@ -379,9 +433,10 @@ def pre_push(ctx):
             "was pushed", *_lines(found, shown), *names, *texts, *public_lines,
             *([f"notes judged with no allowances: {problem}"] if problem else []),
             f"fix: rewrite the commits that carry it, or {ALLOWANCE} (an author or "
-            f"committer's allowance takes {paths}), then push again")
+            f"committer's allowance takes {paths}), then push again", reason="secret",
+            **kept)
     except _Refusal as exc:
-        return Outcome.refuse(*exc.lines)
+        return Outcome.refuse(*exc.lines, reason=exc.reason)
 
 
 def _judge_pushed(ctx, ids, url, settings, allow, sets, public_remote):
@@ -407,13 +462,15 @@ def _judge_pushed(ctx, ids, url, settings, allow, sets, public_remote):
     try:
         to = blobs.log_encoding(ctx.git)
     except blobs.GitError as exc:
-        raise _Refusal(f"the commits to push could not be read: {exc}") from None
+        raise _Refusal(f"the commits to push could not be read: {exc}",
+                       reason="unreadable") from None
     for part in in_parts(ids, address):
         try:
             commits = blobs.added(ctx.git, commits=part,
                                   want=("files", "headers", "message", "paths"), to=to)
         except blobs.GitError as exc:
-            raise _Refusal(f"the commits to push could not be read: {exc}") from None
+            raise _Refusal(f"the commits to push could not be read: {exc}",
+                           reason="unreadable") from None
         pairs = [pair for pair in dict.fromkeys(pair for batch in commits
                                                 for pair in batch.files)
                  if pair not in judged]
@@ -432,7 +489,8 @@ def _judge_pushed(ctx, ids, url, settings, allow, sets, public_remote):
                         names.append(f"  {who} of {batch.commit[:12]}: {f.rule}")
             part_texts, part_shown = _texts(commits, allow)
         except SetUnavailable as exc:
-            raise _Refusal(f"a set notes judges with can't run: {exc}") from None
+            raise _Refusal(f"a set notes judges with can't run: {exc}",
+                           reason="set-unavailable") from None
         texts += part_texts
         for path, where in part_shown.items():
             shown.setdefault(path, where)

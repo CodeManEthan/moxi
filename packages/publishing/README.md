@@ -22,6 +22,11 @@ history](#clean-history), so `enable` turns that on too: the clean flag, and the
 keys commit-rules refuses. Each piece reads its flag first: a piece registered in a repo
 without it refuses, since whoever registered it meant the repo to be guarded.
 
+A refusal of these three pieces, or of [push approval](#push-approval)'s, is kept in
+repo's git hooks' history with the key of the reason it names (`credential`, `rewrite`,
+`no-word` and the like), and nothing else of it: no file, no line, no word of a message,
+no name of a file, branch or remote, never a credential or a private name.
+
 `disable` removes the push piece, then the public flag. Where `enable` turned clean
 history on, or the repo was enabled before clean history existed, `disable` turns it off
 too; a repo that kept a clean history before it was made public keeps it, and `disable`
