@@ -10,11 +10,11 @@
 
 import type { Row } from "./feed.ts";
 import { named } from "./list-model.ts";
-import type { Approve } from "./opened-model.ts";
+import type { Approve, PutBack } from "./opened-model.ts";
 
 /** An act as `/api/act` names it, and the two a timer's foot tucks away. */
 export type ActName = "start" | "stop" | "restart" | "run" | "rerun" | "stop-run" | "enable" | "disable" | "remove"
-  | "approve" | "decline";
+  | "approve" | "decline" | "put_back";
 
 /** One act a row offers. */
 export interface Act {
@@ -22,7 +22,7 @@ export interface Act {
   label: string;
   /** `/api/act`'s body, less the job the page mints per press. An approve's or decline's
    * carries the waiting request's id the page drew (none when none waited) and the
-   * digest. */
+   * digest; a put-back's the digest alone. */
   body: { act: string; id: string; restart?: boolean; request?: string; digest?: string };
   /** Tucked and dim in a timer's foot. */
   tucked: boolean;
@@ -46,6 +46,7 @@ export const SPENDS = " · spends usage";
 const LABELS: Record<ActName, string> = {
   start: "Start", stop: "Stop", restart: "Restart", run: "Run now", rerun: "Run again", "stop-run": "Stop run",
   enable: "Turn on", disable: "Turn off", remove: "Remove", approve: "Approve", decline: "Decline",
+  put_back: "Put it back",
 };
 
 function act(row: Row, name: ActName, tucked = false): Act {
@@ -138,6 +139,15 @@ export function approvalActs(row: Row, approve: Approve | null): Act[] {
   });
 }
 
+/** Put it back of what `/api/row` gave the opened row, sending the digest it drew; none
+ * when there is nothing to put back or no person mark. */
+export function putBackActs(row: Row, putBack: PutBack | null): Act[] {
+  if (row.approval === null || putBack === null || putBack.lines === null || putBack.digest === null) return [];
+  const a = act(row, "put_back");
+  a.body.digest = putBack.digest;
+  return [a];
+}
+
 /** What the page says once an Approve is done on a row that is off: approving turned
  * nothing on. */
 export const APPROVED_OFF = "Approved. That turns nothing on: Turn on turns it on.";
@@ -161,7 +171,7 @@ export function phoneRoute(a: Act, sends: Sends = {}): { path: string; body: Rec
   if (a.body.act === "stop" || a.body.act === "restart") Object.assign(body, sends);
   const paths: Record<string, string> = {
     start: "api/start", stop: "api/stop", restart: "api/restart", run: "api/run", enable: "api/enable",
-    disable: "api/disable", approve: "api/approve", decline: "api/decline",
+    disable: "api/disable", approve: "api/approve", decline: "api/decline", put_back: "api/put-back",
   };
   return { path: paths[a.body.act], body };
 }
@@ -310,6 +320,10 @@ export function removeConfirm(row: Row): Confirm {
 /** Under Approve's line in the phone's sheet. */
 export const APPROVE_SHEET = "This approves what the row shows, as it is now, and turns nothing on.";
 
+/** Under Put it back's line in the phone's sheet. */
+export const PUT_BACK_SHEET = "This makes it as Moxi wrote it again, with a copy of each file kept first, "
+  + "and approves nothing.";
+
 /** The phone's sheet for an act: the desk's confirm without its redacted words, else
  * `<Act> <name>.`; ui's shell's Restart says it reloads the page. */
 export function phoneSheet(row: Row, a: Act, ends: Ends | null): string[] {
@@ -321,6 +335,7 @@ export function phoneSheet(row: Row, a: Act, ends: Ends | null): string[] {
   }
   const line = `${LABELS[a.name]} ${row.name}.`;
   if (a.name === "approve") return [line, APPROVE_SHEET];
+  if (a.name === "put_back") return [line, PUT_BACK_SHEET];
   return row.id === SHELL && a.name === "restart" ? [line, SHELL_RESTART] : [line];
 }
 
@@ -337,6 +352,7 @@ export function runningFact(a: Act): string {
     case "disable": return "turning off";
     case "approve": return "approving";
     case "decline": return "declining";
+    case "put_back": return "putting it back";
     default: return "removing";
   }
 }
@@ -345,7 +361,13 @@ export function runningFact(a: Act): string {
  * from the topic). `again` is the act offered again: `Start again` for a start, else the
  * same act. `reread` asks for the rows again. */
 export function jobSaid(a: Act, state: string): { heavy: string; again: string | null; reread: boolean } | null {
-  if (state === "done" || state === "running") return null;
+  if (state === "running") return null;
+  // A put-back's answer names where each copy is kept, so it stays on the row, done too.
+  if (a.name === "put_back") {
+    return { heavy: state === "done" ? "Put back." : state === "refused" ? "Not put back." : state === "unknown"
+      ? "It may have been put back." : "Not all of it was put back.", again: null, reread: true };
+  }
+  if (state === "done") return null;
   if (state === "unknown") return { heavy: "It may have been done.", again: null, reread: true };
   // A press approves only the block drawn when it was pressed: once refused, the row is
   // read and drawn again, and its new block brings its own Approve.

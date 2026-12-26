@@ -57,6 +57,10 @@ secrets = ["moxi-secrets[personal-data]>=0.1.2,<0.2"]
 # The services module: with it, a doctor fix that restarts comms' daemon names services'
 # restart verb. comms reaches it only through moxi.modules.load("services").
 services = ["moxi-services>=0.1.4,<0.2"]
+# memory records which session ran under which comms name and lists a session's own past
+# ones by it. comms loads nothing of memory's: it offers memory the entry in
+# `moxi.memory.session_names` below, and memory's own `comms` extra is the way back.
+memory = ["moxi-memory>=0.1.2,<0.2"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
@@ -114,6 +118,12 @@ antigravity = "moxi_comms.kinds:ANTIGRAVITY"
 grok = "moxi_comms.kinds:GROK"
 connector = "moxi_comms.kinds:CONNECTOR"
 speech = "moxi_comms.kinds:SPEECH"
+
+# The caller's name and the live session behind a name, for memory: a small module it can
+# load without comms' whole API. An entry `comms` here gives `caller_identity` and
+# `session_of` as `moxi_comms.api` does.
+[project.entry-points."moxi.memory.session_names"]
+comms = "moxi_comms.session_names"
 
 # comms' tools in chat apps: the public MCP host loads this provider, and nothing in
 # comms imports it.

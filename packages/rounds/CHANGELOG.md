@@ -2,6 +2,53 @@
 
 ## Unreleased
 
+- A lane no longer refuses every check of a project after its first one there was cut off
+  while git made the lane's repository. The repository is now made beside its name and
+  renamed once it is whole, and one left half made earlier is made anew at the next check.
+- `finish` takes no `--urgent`: it is refused for every build, before anything is
+  written, with `moxi rounds mark ROUND B<n> --level LEVEL --reason TEXT`, or for a build
+  marked urgent before levels, which keeps its place, with the plain finish that joins it
+  urgent. The lander's notices name the level: an ejected, left, held or halved member,
+  one under a red batch's diagnosis or confirmation and one ejected for a conflict say
+  the level the build stays at and how its fix job is queued (`--round`, `--stage`,
+  `--step build`), or, at the level that never runs, the `mark` that releases it; one
+  marked urgent before levels says it stays urgent, and a plain build's notices are as
+  they were. A red target's notices to its owner, its covered leads and the director
+  name the kinds that declare `needs_target_red` and the `mark` that gives an open build
+  one; the pause's notice and `queue`'s `paused:` line name the levels that land while
+  paused, and the builds marked urgent before levels while one waits. If a notice written
+  before the upgrade still names `--urgent`, the refusal says what to run.
+- Plain tool guard checks skip loading the Rounds page's row recorder. The project home
+  and root lookups load it when called.
+- The Rounds page's server no longer grows each time a branch moves. The answers kept from
+  git about a commit go once a branch leaves that commit, in every process that reads a
+  repo's branches, and a round's row that is made again reads that round's log and no
+  longer the log of each round it needs or cites, while those are unchanged.
+- The Rounds page's server keeps each open round's row, not its log (`kept_rows`): a row
+  is made under a recording of every answer its making used, files read or looked for,
+  folders listed, homes, closes asked, open builds, git, modules' settings and timers, and
+  made again only when one differs, so a change shows within seconds and the server no
+  longer holds every log, also not while it reads them first: each round's fold goes once
+  its row is made (`needs.let_go`), a log is read a line at a time, and what needs every
+  round is laid over the finished rows (`board.handed`). A record is made when opened, from the log and the row's git
+  reads, and the last 8 rounds opened, closed ones too, are kept 60 seconds after their
+  last use (`pagehandlers.Keep`; the unbounded keep of closed cards is gone).
+  `GET /api/name` reads what each row keeps for it (`by_name.facts`) and reads no open
+  round's log. While the first board is read, `GET /api/rounds` gives `so_far` beside
+  `reading`: what waits on the operator, what of it is counted, the closed rounds and the
+  queue notices, whole, and the rows made so far, answered once there is one and at least
+  1 second after the request (`FIRST_ROWS_AFTER_S`). The first reading reads the operator's
+  rounds first, most items first, with the open builds read beside them
+  (`at_once.Beside`, `at_once.each`'s `after`). The page draws those rows under the count,
+  and a press there opens once the board is whole; Home's questions row reports from
+  `so_far`'s `counted`.
+- After a merge that didn't go through, the lander puts its worktree back on its branch at
+  the commit that merge began from, and makes each retry and trial at the base afresh,
+  even after one that went through, so nothing a hook or command committed stays under
+  the next merge. A command of `generated_files` or `settled_files` that commits, ends the
+  merge, or stages a path outside `paths` fails, and a path of `paths` it staged itself
+  counts as one it wrote. `merge-target` leaves the worktree of such a commit as the
+  command left it and names `git reset --hard` to the old commit as the way back.
 - Every git call of rounds that reaches a remote goes through one function,
   `gitreads.remote`: the pushes of a finish, a check, a cloud request and the queue, the
   reads and fetches of a cloud result, and the listing and removal of CI's refs. The
@@ -30,6 +77,16 @@
   `startup` are gone from the chat app and `moxi connector status` shows a failed `rounds`
   row. Such a connector may give its version as 0.1.2 too. The cure is to install
   connector 0.1.2 or later from its release.
+- A project can name files its own commands settle in a merge: `settled_files`, with
+  `paths`, `commands` (`{target}` and `{tip}` filled in with the two commits merged) and
+  `timeout_s`. Where both sides changed one, the lander's merges (a batch's candidate and
+  the carry of a green batch onto a target that moved) and `moxi rounds merge-target` stop
+  before the commit, run the commands and commit what they wrote. A command that fails
+  counts against a build only where the same commands changed a file in another build's
+  merge in that pass; else the pass fails at the new step `settle` and blames none, while
+  builds with nothing to settle go on landing. `merge-target` also works in a repo that
+  names `settled_files` alone, and `finish` prints a line when its own merge, which settles
+  nothing, had such a file. Without the setting every merge is as before.
 - The Rounds page's first board, and each later one, take less work: inside one gather
   each round's log, each project's own log and each index summary is read once while
   unchanged and let go when the gather ends; what a reader asks of every stage of a round

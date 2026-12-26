@@ -1,5 +1,6 @@
 """memory's optional links, comms, the launcher, notes, projects and repo, each reached through
-`moxi.modules.load` at the moment it is needed.
+`moxi.modules.load` at the moment it is needed. `session_names` is the one that comes
+another way: comms offers it in an extension group that memory owns.
 
 A link is in one of three states:
 
@@ -30,9 +31,13 @@ FAILING = "failing"
 #: How a `NONE` link's reason says the module is installed without the interface.
 NO_INTERFACE = "doesn't offer interface"
 
-#: The comms interface memory speaks: `caller_identity`.
+#: The comms interface memory speaks: `caller_identity` and `session_of`.
 COMMS = "comms"
 COMMS_INTERFACE = 2
+#: The extension group comms offers its session names in: the entry named `comms` loads an
+#: object with `caller_identity` and `session_of`, as comms' API has them, and little else
+#: of comms with it.
+SESSION_NAMES_GROUP = "moxi.memory.session_names"
 #: The launcher interface memory speaks: `launch_kind` and `launch_kinds`.
 LAUNCHER = "launcher"
 LAUNCHER_INTERFACE = 1
@@ -94,6 +99,23 @@ def comms() -> Link:
     return load(COMMS, COMMS_INTERFACE)
 
 
+def session_names() -> Link:
+    """The link to comms for the caller's name and the session behind a name alone, for a
+    command that a person waits for: comms' entry in `SESSION_NAMES_GROUP`, or `comms()`
+    where the installed comms offers none or not the interface memory speaks."""
+    from moxi import modules
+
+    found = modules.announced(COMMS)
+    if found.state == modules.PRESENT and COMMS_INTERFACE in found.interfaces:
+        for entry in modules.extensions(SESSION_NAMES_GROUP, module=COMMS):
+            if entry.name == COMMS:
+                try:
+                    return Link(READY, entry.load())
+                except modules.ExtensionError as exc:
+                    return Link(FAILING, reason=exc.reason)
+    return comms()
+
+
 def launcher() -> Link:
     """The link to the launcher, for a session's launch kind."""
     return load(LAUNCHER, LAUNCHER_INTERFACE)
@@ -144,6 +166,7 @@ __all__ = [
     "READY",
     "REPO",
     "REPO_INTERFACE",
+    "SESSION_NAMES_GROUP",
     "comms",
     "launcher",
     "launcher_child",
@@ -152,5 +175,6 @@ __all__ = [
     "notes",
     "projects",
     "repo",
+    "session_names",
     # keep-sorted end
 ]

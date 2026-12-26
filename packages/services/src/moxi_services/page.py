@@ -25,8 +25,11 @@
     POST /api/approve   the operator's approval of the request and digest the page drew;
                         confirmed (202); only from a page with the person mark
     POST /api/decline   the operator's decline, as approve's
+    POST /api/put-back  the operator's whole put-back of a module daemon's switch, at the
+                        digest the page drew; confirmed (202); only from a page with the
+                        person mark
     POST /api/act       the desk's one plain act: start, stop, restart, run, enable,
-                        disable, remove, approve or decline, by `act`, queued as the
+                        disable, remove, approve, decline or put_back, by `act`, queued as the
                         page's `job`; no confirm (202 with the same status link)
     POST /api/add       `moxi services add`, a command to write or a unit to adopt; one
                         step, no confirm (202 with the same status link)
@@ -38,8 +41,8 @@ the row, records a job as `running`, hands the act to services' one job thread a
 answers 202 with `/api/status?job=<id>` at once (`moxi_services.pagehandlers`).
 
 **The phone reaches the reads, the stream, the status route, the read of what a stop of
-slots' server ends, and the eight confirmed acts on a row that exists** (start, stop,
-restart, run, enable, disable, approve and decline), and never add, remove, the unit read or the project
+slots' server ends, and the nine confirmed acts on a row that exists** (start, stop,
+restart, run, enable, disable, approve, decline and put-back), and never add, remove, the unit read or the project
 list: from the phone a service is acted on, never added, edited or
 removed, since a command sent from there would run on the desktop at every login and the
 phone could not add back what it removed. The gateway acts on these only while the shell
@@ -177,6 +180,34 @@ APPROVE = lb.Out("table", nullable=True, items={
     "why": _MAYBE,
 })
 
+#: What a press of Put it back on a module daemon's row puts back, in `/api/row`: the
+#: `digest` the press sends back, and each line of its files that goes (`goes` true) or
+#: comes back as Moxi wrote it, by file, each line that stands in the approved block too
+#: marked `approved`; `notes` what else the row says of it (files set outside the unit,
+#: the Windows task that goes whole, a launchd job that may still run the change, a
+#: reading that failed). `lines` is null, with `why`, when the request carries no person
+#: mark (`mark`) or nothing can be put back (`none`). Null for a row with no button.
+PUT_BACK_LINE = lb.Out("table", items={
+    "file": lb.Out("string", mark="path"),
+    "text": _SAYS,
+    "goes": _FLAG,
+    "approved": _FLAG,
+})
+PUT_BACK = lb.Out("table", nullable=True, items={
+    "digest": _MAYBE,
+    "lines": lb.Out("list", items=PUT_BACK_LINE, nullable=True),
+    "notes": lb.Out("list", items=_SAYS),
+    "why": _MAYBE,
+})
+
+#: How the last detached restart of a launchd module daemon went in this login, in
+#: `/api/row`: `ok` whether it loaded the plist again, `line` what the row says of it
+#: (`daemons.restart_lines`). Null for any other row, and for one with no such restart.
+RESTARTED = lb.Out("table", nullable=True, items={
+    "ok": _FLAG,
+    "line": _SAYS,
+})
+
 #: One row as the page shows it.
 #:
 #: - `id` is `<module>/<name>`; `form` is `module`, `written` or `adopted`; `kind`
@@ -284,10 +315,12 @@ TODAY = lb.Out("table", nullable=True, items={
 #: unit that runs it (a daemon's service, a timer's own unit, an adopted row's unit;
 #: null with no supervisor), `units` every id the supervisor knows it by, and `today`,
 #: a timer's runs today (null for a daemon and for a timer whose runs no run line
-#: records), and `approve`, what a press approves (`APPROVE`).
+#: records), `approve`, what a press approves (`APPROVE`), `put_back`, what a press
+#: of Put it back puts back (`PUT_BACK`), and `restarted`, how a launchd daemon's last
+#: detached restart went (`RESTARTED`).
 ONE = {"row": ROW, "runs": lb.Out("list", items=RUN), "log": _MAYBE_SAYS,
        "unit": _MAYBE, "units": lb.Out("list", items=_TEXT), "today": TODAY,
-       "approve": APPROVE}
+       "approve": APPROVE, "put_back": PUT_BACK, "restarted": RESTARTED}
 
 #: One session a stop of slots' server ends: its slot's number and the label slots gives
 #: its launch while the run pane is there.
@@ -328,8 +361,8 @@ PROJECTS = {"projects": lb.Out("list", items=PROJECT), "reason": _MAYBE_SAYS}
 
 #: An act's job. `state` is `running`, `done`, `failed`, `refused` or `unknown` (no
 #: record of this job here: the row's state shows the outcome). `act` is `start`,
-#: `stop`, `restart`, `run`, `enable`, `disable`, `remove`, `approve`, `decline` or
-#: `add`, and `id` the row's
+#: `stop`, `restart`, `run`, `enable`, `disable`, `remove`, `approve`, `decline`,
+#: `put_back` or `add`, and `id` the row's
 #: id; both null when unknown. Once it ends, `code` is the exit code the verb exits with,
 #: `lines` what it printed and `fix` the one step that fixes a failure.
 STATUS = {
@@ -364,6 +397,7 @@ ACTS = (
     "decline",
     "disable",
     "enable",
+    "put_back",
     "remove",
     "restart",
     "run",
@@ -377,12 +411,15 @@ _MAYBE_REQUEST = lb.Field("string", required=False, max=NAME_MAX)
 #: An approve or decline: the row, the waiting request's id the page drew (absent when
 #: none waited) and the digest it drew.
 APPROVAL_BODY = {"id": _ID, "request": _MAYBE_REQUEST, "digest": _DIGEST}
+#: A put-back: the row and the digest the page drew.
+PUT_BACK_BODY = {"id": _ID, "digest": _DIGEST}
 #: A job id's length on `/api/act`: 32 hex characters the page mints per press.
 ACT_JOB_LENGTH = 32
 
 #: The desk's plain act: `act` on the row `id`, queued as `job`. `restart` is a run's
 #: (its run in progress ended first); `ends` and `ends_unread` a stop's or restart's, as
-#: `STOP_BODY`'s; `request` and `digest` an approve's or decline's, as `APPROVAL_BODY`'s.
+#: `STOP_BODY`'s; `request` and `digest` an approve's or decline's, as `APPROVAL_BODY`'s;
+#: `digest` a put-back's, as `PUT_BACK_BODY`'s.
 ACT_BODY = {
     "act": lb.Field("enum", values=ACTS),
     "digest": lb.Field("string", required=False, max=DIGEST_MAX),
@@ -464,6 +501,7 @@ PAGE = lb.Page(
         _confirmed("/api/disable", "disable", ROW_BODY, gateway=True),
         _confirmed("/api/approve", "approve", APPROVAL_BODY, gateway=True),
         _confirmed("/api/decline", "decline", APPROVAL_BODY, gateway=True),
+        _confirmed("/api/put-back", "put_back", PUT_BACK_BODY, gateway=True),
         lb.Route("/api/act", "act", _target("act"), body=ACT_BODY, returns={}),
         lb.Route("/api/add", "act", _target("add"), body=ADD_BODY, returns={}),
     ),
@@ -490,6 +528,10 @@ __all__ = [
     "PROBLEM",
     "PROJECT",
     "PROJECTS",
+    "PUT_BACK",
+    "PUT_BACK_BODY",
+    "PUT_BACK_LINE",
+    "RESTARTED",
     "ROW",
     "ROWS",
     "ROW_BODY",

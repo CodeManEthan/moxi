@@ -26,7 +26,7 @@
                       [--no-wait] [--as NAME]
     moxi rounds precheck [ROUND STAGE] [--part ID | --wait] [--as NAME]
     moxi rounds render [ROUND STAGE] [--max-pages N] [--at base] [--no-wait] [--as NAME]
-    moxi rounds finish [ROUND STAGE] [--again ID | --urgent | --leave] [--as NAME]
+    moxi rounds finish [ROUND STAGE] [--again ID | --leave] [--as NAME]
     moxi rounds merge-target [ROUND STAGE] [--as NAME]
     moxi rounds ask ROUND|PROJECT TEXT --from PTR [--blocks LIST|none] [--record PTR]
                     [--option K=TEXT]... [--see PTR]... [--tags LIST] [--as NAME]
@@ -332,10 +332,10 @@ nothing would be lost, and with no merge only the scratch folder. Run with no ro
 a build's worktree, it finishes that build. In a repo whose `land` is `queue` it merges
 nothing: it reads the same gates but the target's, the check met by the scoped local
 check, and joins the repo's queue at the tip, printing its position; the repo's lander
-merges it. `--urgent` marks the build urgent: it joins ahead of every member that is not
-urgent, now and at every later finish until it lands or is dropped, and a member already
-waiting at the tip is made urgent where it stands. `--leave` takes it out of the queue at
-once.
+merges it. A build's level says how urgent it is, and it changes by `mark`: `--urgent`
+is refused for every build, before anything is written, with the `mark` that sets a
+level, or for a build marked urgent before levels, which keeps its place, the plain
+finish that joins it urgent. `--leave` takes it out of the queue at once.
 `mark ROUND thread:NAME --close` or `--accept-risk`, with `--record` naming where the
 lead wrote why, is the lead's decision on a thread of the design's verification, made
 once the last two verdicts each sent the design back and it was frozen since: no
@@ -3155,8 +3155,9 @@ def _hand_in(args, out) -> int:
 
 def _declare_merge_target(verbs) -> None:
     said = ("Merge a build's target into its branch, in the build's worktree, rebuilding "
-            "the generated files the merge left conflicted, in a repo that names "
-            "generated_files. A conflict on generated files alone is rebuilt by the "
+            "the generated files the merge left conflicted and settling the files of "
+            "settled_files both sides changed with the repo's own commands, in a repo that "
+            "names generated_files or settled_files. A conflict on generated files alone is rebuilt by the "
             "repo's commands and committed as the merge. A conflict on a source is left "
             "under way for you: resolve and stage the sources, then run it again, and it "
             "rebuilds the generated files and commits the merge. A rebuild that fails "
@@ -3196,6 +3197,10 @@ def _merge_target(args, out) -> int:
         print(f"the branch already holds {at}; nothing to merge", file=out)  # noqa: MX7 -- at names a target and commit
     elif done.outcome == merging.MERGED:
         print(f"merged {at}: {str(done.commit)[:12]}", file=out)  # noqa: MX7 -- at names a target and commit
+        if done.rebuilt:
+            print(f"settled: {', '.join(done.rebuilt)}", file=out)
+        if done.no_line is not None:
+            print(f"no Commit-Check line: {done.no_line}", file=out)
     elif done.outcome == merging.REBUILT:
         print(f"merged {at}, rebuilding the generated files: {str(done.commit)[:12]}",  # noqa: MX7 -- at names a target and commit
               file=out)
@@ -3212,12 +3217,22 @@ def _merge_target(args, out) -> int:
     elif done.outcome == merging.FAILED:
         if done.output:
             print(done.output, file=out)
-        print(f"the rebuild of the generated files failed: {done.failure}", file=out)
-        print("nothing was committed: the merge is under way as before, your staged "
-              "resolution kept and the generated files as git's merge left them",
-              file=out)
-        print("next: fix the sources and run moxi rounds merge-target again, or git "
-              "merge --abort", file=out)
+        what = ("settling files" if done.unsettled
+                else "the rebuild of the generated files")
+        print(f"{what} failed: {done.failure}", file=out)
+        fix = "command" if done.unsettled else "sources"
+        if done.moved_from is not None:
+            print("the worktree is left as the command left it: git reset --hard "
+                  f"{done.moved_from} in {done.worktree} takes it back to before the merge",
+                  file=out)
+            print(f"next: fix the {fix} so that it commits nothing, then run moxi rounds "
+                  "merge-target again", file=out)
+        else:
+            print("nothing was committed: the merge is under way as before, your staged "
+                  "resolution kept and every other file as git's merge left it",
+                  file=out)
+            print(f"next: fix the {fix} and run moxi rounds merge-target again, or git "
+                  "merge --abort", file=out)
     else:
         if done.output:
             print(done.output, file=out)
@@ -3251,31 +3266,32 @@ def _declare_finish(verbs) -> None:
                         help="run once more the command action ID, which started and "
                              "has no result at the tip, once you have looked at what "
                              "it did; taken for no other action")
-    queued = parser.add_mutually_exclusive_group()
-    queued.add_argument("--urgent", action="store_true",
-                        help="in a repo that lands through its queue, mark the build "
-                             "urgent, for a fix to a red target: it joins ahead of every "
-                             "member that is not urgent, and is batched even while the "
-                             "queue is paused, at this join and every later one until it "
-                             "lands or is dropped; a member already waiting at the tip "
-                             "is made urgent where it stands")
-    queued.add_argument("--leave", action="store_true",
+    parser.add_argument("--urgent", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--leave", action="store_true",
                         help="in a repo that lands through its queue, take the build "
                              "out of the queue at once")
     _writes(parser)
 
 
-def _refuse_urgent_over_a_level(name: str, stage: str) -> None:
-    """Refuse `finish --urgent` for a build with a level on record: a set level is
-    changed by `mark`, with a reason, and an urgent mark over it would move nothing."""
+def _refuse_urgent(name: str, stage: str) -> None:
+    """Refuse `finish --urgent`, for every build: a build's level says how urgent it is,
+    and it changes by `mark`, with a reason. A build with a level on record is told so;
+    one marked urgent before levels (`levels.stage_level`'s `old_urgent`) stays so until
+    it lands or is dropped, and a plain finish joins it urgent."""
     from . import levels
 
     placed = levels.build_levels([(name, stage)])[0]
-    if placed is None or placed["old_urgent"]:
-        return
-    raise Refused([Unmet(
-        f"{stage} has a level on record ({placed['level']}); a level changes by mark",
-        f"moxi rounds mark {name} {stage} --level LEVEL --reason TEXT")])
+    mark = f"moxi rounds mark {name} {stage} --level LEVEL --reason TEXT"
+    if placed is None:
+        unmet = Unmet("finish takes no --urgent: a build's level says how urgent it is, "
+                      "and it changes by mark", mark)
+    elif placed["old_urgent"]:
+        unmet = Unmet(f"{stage} is marked urgent already, and stays so until it lands or "
+                      "is dropped: finish it with no flag", f"moxi rounds finish {name} {stage}")
+    else:
+        unmet = Unmet(f"{stage} has a level on record ({placed['level']}); a level "
+                      "changes by mark", mark)
+    raise Refused([unmet])
 
 
 def _finish(args, out) -> int:
@@ -3291,11 +3307,10 @@ def _finish(args, out) -> int:
         raise BadArgument(f"{name} is named with no stage, and a finish is of one build",
                           f"moxi rounds finish {name} B<n>, or moxi rounds finish in the "
                           "build's worktree")
+    if args.urgent:
+        _refuse_urgent(name, stage)
     repo = joining.queue_repo(name, stage)
-    joining.refuse_flags(urgent=args.urgent, leave_=args.leave, repo=repo, name=name,
-                         stage=stage)
-    if repo is not None and args.urgent:
-        _refuse_urgent_over_a_level(name, stage)
+    joining.refuse_flags(leave_=args.leave, repo=repo, name=name, stage=stage)
     if repo is not None:
         return _queue_finish(args, name, stage, out)
 
@@ -3329,6 +3344,11 @@ def _finish(args, out) -> int:
                   f": {one.landing[:12]} on the target, which was at "
                   f"{str(one.target_before)[:12]}")
         print(f"{one.id}: {how}{landed}", file=out)
+        if one.not_settled:
+            print(f"{one.id}: both sides changed {', '.join(one.not_settled)}, which "
+                  "settled_files names and finish's own merge doesn't settle; look at "
+                  "them on the target. moxi rounds merge-target before the check settles "
+                  "them", file=out)
         if one.kept is not None:
             print(f"{one.id}: kept the checkout it added, {one.kept.place}: "
                   f"{one.kept.line()}", file=out)
@@ -3384,7 +3404,7 @@ def _queue_finish(args, name: str, stage: str, out) -> int:
                   f"and logs to {started.log}", file=out)
         return codes.OK
     try:
-        joined = joining.join(name, stage, by=_actor(args), urgent=args.urgent)
+        joined = joining.join(name, stage, by=_actor(args))
     except Locked as exc:  # its one record was not written
         raise finishing.Held.of(exc) from None
     started = lander.start(joined.repo)
@@ -3393,7 +3413,7 @@ def _queue_finish(args, name: str, stage: str, out) -> int:
     how = ("made urgent where it waits" if joined.made_urgent
            else "already queued" if joined.already else "queued")
     urgent = ", urgent" if joined.urgent else ""
-    if joined.urgent and joined.marked and not args.urgent:
+    if joined.urgent and joined.marked:
         urgent += " (the build is marked urgent until it lands or is dropped)"
     print(f"{how}: position {joined.position}{urgent}, {joined.name} {joined.stage} at "
           f"{joined.tip[:12]}; the lander merges it, and moxi rounds next names what "

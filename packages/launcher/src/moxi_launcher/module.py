@@ -208,11 +208,13 @@ SEGMENT = None
 #: export import it.
 PAGE = "moxi_launcher.page:PAGE"
 #: What the launcher offers the browser UI shell, with no panel of its own: the piece for
-#: Home's main spot that starts a session, Home's Sessions row with the launches running
-#: now, Home's Launches row, last of Home's rows, with the launch log, the run queue, a
-#: block for the Modules page, under the launcher's Components, with each launched
-#: session's state, one session's state that any host may place, and its facts for the
-#: Projects page. Each script is a file the web build writes into the page server's assets.
+#: Home's main spot that starts a session, the desk's Agents section, the desk's tool boxes
+#: with the sessions running now and the queued jobs (whose `tools` section puts Home in its
+#: desk layout), the phone's Sessions row, the launch log in the desk's last section, the
+#: run queue, the Queue row, a block for the Modules page, under the launcher's Components,
+#: with each launched session's state, one session's state that any host may place, and its
+#: facts for the Projects page. Each script is a file the web build writes into the page
+#: server's assets.
 COMPONENTS = {
     "prompt": {"script": "prompt.js", "title": "Launch", "contract": 1, "place": "block",
                "home": True, "home_as": "main", "order": 10,
@@ -222,18 +224,13 @@ COMPONENTS = {
                "doc": "Every agent started by name, running first, with All agents and New agent"},
     "running": {"script": "running.js", "title": "Sessions", "contract": 1, "place": "block",
                 "home": True, "home_as": "row", "about": "session", "order": 100,
-                "doc": "The sessions running now: how many, and opened, the first four",
+                "doc": "The phone's sessions running now: how many, and opened, the first four",
                 "attributes": {"open": {"type": "bool",
-                                        "doc": "set by Home while the row is shown opened"},
-                               "needs-drawn": {"type": "bool",
-                                               "doc": "set by Home while it draws the "
-                                                      "uncovered sessions itself"}}},
+                                        "doc": "set by Home while the row is shown opened"}}},
     "launches": {"script": "launches.js", "title": "Launches", "contract": 1,
-                 "place": "block", "home": True, "home_as": "row", "order": 999,
-                 "doc": "The launch log: each launch's state, why one failed, its folder "
-                        "and its live state, newest first, older pages in place",
-                 "attributes": {"open": {"type": "bool",
-                                         "doc": "set by Home while the row is shown opened"}}},
+                 "place": "block", "home": True, "home_as": "log", "order": 999,
+                 "doc": "The launch log: the newest launches that ended, each with its state, "
+                        "why one failed and its folder, and every launch read in place"},
     "queue": {"script": "queue.js", "title": "Queue", "contract": 1,
               "place": "block", "home": True,
               "doc": "The run queue: rotation entries, queued agent and command jobs, "
@@ -247,6 +244,10 @@ COMPONENTS = {
     "sessions": {"script": "sessions.js", "title": "Sessions", "contract": 1,
                  "place": "block", "home": True,
                  "doc": "Each launched session's recycle and keep-warm state"},
+    "tools": {"script": "tools.js", "title": "Sessions", "contract": 1, "place": "block",
+              "home": True, "home_as": "tools", "about": ["session", "harness"], "order": 10,
+              "doc": "A box per tool: its plan meters, its running sessions and the queued "
+                     "jobs for it alone"},
     "state": {"script": "state.js", "title": "Session state", "contract": 1,
               "place": "inline", "doc": "One session's state",
               "attributes": {"session": {"type": "string", "required": True,

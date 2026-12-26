@@ -1189,12 +1189,39 @@ def test_a_turn_the_dead_leader_took_with_it_ends_once_the_client_joins_the_next
         fake.control.ask(control="crash")
         until(lambda: len(fake.leader_pids()) > len(first), what="the window's new leader")
         until(lambda: _turns(heard) == ["TurnStarted", "TurnEnded"], what="the turn's end")
-        assert put(running).state == "can"
+        # The client may join the new leader before the window has opened its session there.
+        idle(running)
     finally:
         watch.close()
         found.close()
     assert running.host.way._generations == generation
     assert [e.session_id for e in heard if _kind(e) == "TurnEnded"] == [sid]
+
+
+def test_a_new_leader_takes_no_text_until_the_window_has_its_session_there(start, fake):
+    """The client joins the next leader ahead of the window: the turn the last one took
+    with it is over, and a text goes in only once the window's session is there again."""
+    fake.control.case(approval="person", restart_leader_by="window")
+    running = start()
+    sid = shown_session(running)
+    heard: list = []
+    found, watch = _watching(heard)
+    try:
+        fake.control.type("the person's turn")
+        until(lambda: _turns(heard) == ["TurnStarted"], what="the person's turn")
+        first = fake.leader_pids()
+        fake.control.case(window_waits=True)
+        fake.control.ask(control="crash")
+        until(lambda: len(fake.leader_pids()) > len(first), what="the window's new leader")
+        until(lambda: _turns(heard) == ["TurnStarted", "TurnEnded"], what="the turn's end")
+        assert put(running).code == "no-session"
+        fake.control.ask(control="let_window_in")
+        idle(running)
+        assert running.host.way.current == sid
+        assert _turns(heard) == ["TurnStarted", "TurnEnded"]
+    finally:
+        watch.close()
+        found.close()
 
 
 def test_a_list_asked_before_a_turn_began_does_not_end_it(start, fake, monkeypatch):

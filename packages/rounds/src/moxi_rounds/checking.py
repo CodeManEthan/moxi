@@ -265,9 +265,9 @@ from moxi import git as core_git
 from moxi import proc
 
 from . import (builds, check_line, check_places, check_temp, check_wait, done_when,
-               findings, flows, folders, gitreads, levels, log, open_builds, paths, places,
-               proof_gate, queue_count, queue_file, quiet, render_step, report_block, skips,
-               write)
+               findings, flows, folders, gitreads, kept_rows, levels, log, open_builds,
+               paths, places, proof_gate, queue_count, queue_file, quiet, render_step,
+               report_block, skips, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -343,14 +343,19 @@ LEVEL_READ_S = 30.0
 
 # -- what a gate compares ----------------------------------------------------------------
 
-def fill(words: Sequence[str], values: Mapping[str, str]) -> list[str]:
-    """`words` with each placeholder of `PLACEHOLDERS` replaced by its value in
-    `values`. Text in braces that is no placeholder, or one `values` lacks, is kept."""
+def fill(words: Sequence[str], values: Mapping[str, str], *,
+         also: Sequence[str] = ()) -> list[str]:
+    """`words` with each placeholder of `PLACEHOLDERS`, and of the names `also` adds for
+    one kind of command, replaced by its value in `values`. Text in braces that is no
+    placeholder, or one `values` lacks, is kept."""
+    pattern = _PLACEHOLDER if not also else re.compile(
+        r"\{(" + "|".join((*PLACEHOLDERS, *also)) + r")\}")
+
     def one(match: re.Match) -> str:
         value = values.get(match.group(1))
         return match.group(0) if value is None else str(value)
 
-    return [_PLACEHOLDER.sub(one, str(word)) for word in words]
+    return [pattern.sub(one, str(word)) for word in words]
 
 
 def declared(settings, repo: str, lane: str | None = None) -> list[str] | None:
@@ -825,7 +830,7 @@ def seen_of(state: states.State, name: str, *, settings,
             git = Git(root) if heads is None else heads.git(root)
             tip = tips.get(build.stage) or git.branch(build.branch)
             here = (places.made_here(commissioned, unrecorded_is_here=True)
-                    and commissioned.get("worktree") and worktree.is_dir())
+                    and commissioned.get("worktree") and kept_rows.is_dir(worktree))
             clean = bool(here) and _is_clean(Git(worktree), build.branch)
             head = tip if tip is not None else now.status.head
             tree = _tree(commissioned, worktree, here=bool(here))
@@ -876,7 +881,7 @@ def seen_of(state: states.State, name: str, *, settings,
             target_before=before, holds_target=holds, tree=tree,
             check_on=own.build_setting(settings, build.repo, "check_on"),
             land=own.build_setting(settings, build.repo, "land"),
-            has_generated_files=own.generated_files(settings, build.repo) is not None,
+            has_merge_target=own.has_merge_target(settings, build.repo),
             actions=tuple(own.build_setting(settings, build.repo, "finish")),
             shares=tuple(now.shares), ratify=ratify, private=private,
             first_commit_at=first_at, head_at=head_at, check_from_at=check_at,
@@ -4066,7 +4071,7 @@ def _look(view, *, name: str, stage: str, step: str | None, settings, again: str
             f"the worktree of {stage} was made on {host}, and the check runs in it there",
             f"run moxi rounds check on {host}"))
         return found
-    if not commissioned.get("worktree") or not worktree.is_dir():
+    if not commissioned.get("worktree") or not kept_rows.is_dir(worktree):
         found.unmet.append(Unmet(f"the worktree {worktree} of {stage} is not there",
                                  show))
         return found
@@ -4075,7 +4080,7 @@ def _look(view, *, name: str, stage: str, step: str | None, settings, again: str
     found.scratch_line = commissioning._restore_scratch(
         commissioned, scratch, name=name, stage=stage, repo=build.repo,
         branch=build.branch, again=again)
-    if not commissioned.get("scratch") or not scratch.is_dir():
+    if not commissioned.get("scratch") or not kept_rows.is_dir(scratch):
         found.unmet.append(Unmet(
             f"the scratch folder {scratch} of {stage}, where a run's output goes, is "
             "not there", show))

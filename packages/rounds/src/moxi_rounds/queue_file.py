@@ -357,9 +357,10 @@ def _refresh(entry: _Kept, path: Path, *, short: bool = False) -> None:
     try:
         with files.open_onward(path, mark) as onward:
             whole = not onward.same
-            new = [json.loads(raw) for _start, raw in onward.lines() if raw.strip()]
-            if short:
-                new = [_short(one) for one in new]
+            # Each event is shortened as it is parsed: the whole ones, several times the
+            # file's size in memory, are never all held at once.
+            parsed = (json.loads(raw) for _start, raw in onward.lines() if raw.strip())
+            new = [_short(one) if short else one for one in parsed]
             new_mark = onward.mark()
             new_stamp = (onward.end, onward.stat.st_mtime_ns)
             partial = onward.position < onward.end

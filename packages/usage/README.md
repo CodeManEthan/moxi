@@ -2038,13 +2038,18 @@ usage's `session-facts` component (`home_as: "facts"`, `about: "session"`, `orde
 tells Home how full each recent session's context is. It draws nothing. It sends what
 ui's `docs/home.md` asks of a facts component, a `moxi-home-facts` event: one fact for
 each session with a request in the last 24 hours (`/api/sessions`, the 500 started last),
-keyed by the session's claim, `<harness>/<session id>`, with one figure, `context`: the
+keyed by the session's claim, `<harness>/<session id>`, with the figure `context`: the
 newest request's whole prompt in tokens over its window, and the session's own 1x
-restart-point mark as its `tick`:
+restart-point mark as its `tick`; after it `context 1.5x` and `context 2x`, the tokens at
+the session's 1.5x and 2x marks, each only when that mark has a number above 0. The marks
+are not multiples of each other (each is worked out on its own), so the 2x mark is not
+twice the 1x mark in tokens:
 
 ```json
 {"facts": [{"key": "claude/<session id>",
-            "figures": [{"label": "context", "value": 82000, "max": 200000, "tick": 120000}]}]}
+            "figures": [{"label": "context", "value": 82000, "max": 200000, "tick": 120000},
+                        {"label": "context 1.5x", "value": 150000},
+                        {"label": "context 2x", "value": 172000}]}]}
 ```
 
 A session whose context or window is not known has no fact, never a 0, and one with no

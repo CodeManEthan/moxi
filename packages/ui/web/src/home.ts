@@ -13,9 +13,11 @@
 // (`data-panels` on `#moxi-shell`, and `moxi-page-frame` when that changes) Home leaves
 // the column centred in the page area: the shell reserves only the part of the options
 // panel that reaches past the right side, and only while 700 px of the page area remain.
-// With no side panel drawn, the 1100 px rule stands. Home moves the column with a margin
-// only: a transform, a filter or `contain` here would make Home, not the window, the box
-// a piece's `position: fixed` panel is placed in.
+// With no side panel drawn, the 1100 px rule stands. The desk layout's wider column also
+// narrows to the room beside the panel, so there both rules are one: it moves while 600 px
+// remain. Home moves the column with a margin and a width only: a transform, a filter or
+// `contain` here would make Home, not the window, the box a piece's `position: fixed`
+// panel is placed in.
 //
 // A row component (`home_as: "row"`) is placed in a host that stays hidden, as soon as the
 // modules list names it. It reports its line with a `moxi-home-row` event and Home draws
@@ -39,7 +41,8 @@
 // section (`home_as` `agents`, `projects`, `tools`, `log`) with its components by `order`,
 // each drawing itself at the column's full width. Rows draw no line there: they stay
 // placed and hidden, and reach the page only through the count line. Sections report and
-// take facts as rows do. The phone, and a desk without a `tools` component, keep the rows.
+// take facts as rows do. The phone, and a desk without a `tools` component, keep the rows;
+// on the phone a `log` component is a row too, in its place by `order`.
 //
 // Each draw, in either layout, hands every row's and section's last report to the shell's
 // needs list (`SENDERS_EVENT`), which the right side panel reads too, and the count line
@@ -53,8 +56,8 @@ import { components, gateway, installed, navigate, place, subscribe } from "/m/u
 import "./home-count.ts";
 import { countOf, failingAt, SENDERS_EVENT } from "./home-count-model.ts";
 import type { Count, Handed } from "./home-count-model.ts";
-import { anyNeeds, HALF_DESK_PX, handedFacts, inOrder, readFacts, readReport, readSide, rowMode, rowOpen, shownRows,
-         SIDE_FROM_PX, sideMargin } from "./home-model.ts";
+import { anyNeeds, CLEAR_PX, DESK_CLEAR_PX, DESK_COLUMN_PX, deskBeside, handedFacts, inOrder, readFacts, readReport, readSide,
+         rowMode, rowOpen, shownRows, SIDE_FROM_PX, sideMargin } from "./home-model.ts";
 import type { About, HandedFact, KeyedFact, RowReport } from "./home-model.ts";
 import { placeOnceMore, scriptFailure } from "./place-model.ts";
 import { homeFacts, homeRows, homeSections, mainPiece, refusedSeats, SECTIONS } from "./views.ts";
@@ -71,6 +74,8 @@ const ABOUTS: readonly About[] = ["session", "harness"];
 const SIDE = "moxi-home-side";
 /** Holds the column's left margin while a side panel is shown. */
 const SIDE_MARGIN = "--moxi-home-side-margin";
+/** Holds the desk column's width while a side panel stands beside it. */
+const SIDE_COLUMN = "--moxi-home-side-column";
 
 /** One row component on Home. */
 interface Row extends HomeSeat {
@@ -152,7 +157,8 @@ export class UiHome extends LitElement {
     .seat { padding: 0 2px 7px 98px; border-bottom: 1px solid var(--moxi-border); }
     .seat.bare { padding: 0; border-bottom: 0; }
     :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: -2px; }
-    :host([desk]) { max-width: 1120px; padding: 32px 0 48px; }
+    :host([desk]) { max-width: var(${unsafeCSS(SIDE_COLUMN)}, ${unsafeCSS(DESK_COLUMN_PX)}px); padding: 32px 0 48px;
+                    margin-left: var(${unsafeCSS(SIDE_MARGIN)}, auto); }
     .part { display: block; margin-top: 28px; }
     .spot.desk { min-height: 0; }
     :host([desk]) .seat { padding: 0 0 10px; margin-bottom: 18px; }
@@ -240,8 +246,11 @@ export class UiHome extends LitElement {
   protected willUpdate(changed: PropertyValues): void {
     this.#focused = this.#focusInRows();
     if (!changed.has("modules") || this.modules === null) return;
-    const sections = gateway() ? [] : homeSections(this.modules);
-    this.#seatRows([...homeRows(this.modules), ...sections].filter((row) => installed(row.module)));
+    // The phone has no sections: the log's components are rows there.
+    const sections = homeSections(this.modules);
+    const seated: HomeSeat[] = !gateway() ? sections
+      : sections.filter((item) => item.as === "log").map((item) => ({ ...item, as: "row" }));
+    this.#seatRows([...homeRows(this.modules), ...seated].filter((row) => installed(row.module)));
     this.#refused = refusedSeats(this.modules.filter((mod) => installed(mod.name)));
     this.#seatFacts(homeFacts(this.modules).filter((item) => installed(item.module)));
     this.#handFacts();
@@ -384,9 +393,11 @@ export class UiHome extends LitElement {
   }
 
   /** Moves the column beside a side panel `width` px wide, or back with 0. The page's
-   * policy allows no style attribute, so the margin is set on the style object. While the
-   * shell's own side panels are drawn, Home steps out of the way and tells the shell the
-   * width, and the shell keeps the reserve. */
+   * policy allows no style attribute, so the margin and the width are set on the style
+   * object. While the shell's own side panels are drawn, Home steps out of the way and tells
+   * the shell the panel's width and how much of the page area must stay clear of it, and the
+   * shell keeps the reserve. The desk's column is worked out again at each
+   * `moxi-page-frame`, which the shell sends whenever the window's size changes. */
   #side(from: Node | null, width: number): void {
     this.#sider = width > 0 ? from : null;
     this.#sideWidth = width;
@@ -394,16 +405,26 @@ export class UiHome extends LitElement {
   }
 
   #margin(): void {
+    const desk = this.#isDesk();
     // Home sits in the page element's shadow root, so closest() never sees the shell.
     if (shellHasPanels(this)) {
-      this.style.removeProperty(SIDE_MARGIN);
+      this.#place("", "");
       this.dispatchEvent(new CustomEvent("moxi-panels-options", {
-        detail: { width: this.#sideWidth }, bubbles: true, composed: true,
+        detail: { width: this.#sideWidth, clear: desk ? DESK_CLEAR_PX : CLEAR_PX }, bubbles: true, composed: true,
       }));
       return;
     }
-    if (this.#sideWidth > 0) this.style.setProperty(SIDE_MARGIN, sideMargin(this.#sideWidth, this.#isDesk() ? HALF_DESK_PX : undefined));
-    else this.style.removeProperty(SIDE_MARGIN);
+    if (desk) {
+      const beside = deskBeside(document.documentElement.clientWidth, this.#sideWidth);
+      this.#place(beside?.margin ?? "", beside === null ? "" : `${beside.width}px`);
+    } else this.#place(sideMargin(this.#sideWidth), "");
+  }
+
+  /** Sets the column's left margin and the desk column's width; "" leaves each as it is
+   * with no panel. */
+  #place(margin: string, column: string): void {
+    this.style.setProperty(SIDE_MARGIN, margin);
+    this.style.setProperty(SIDE_COLUMN, column);
   }
 
   async #seatMain(piece: HomeSeat | null): Promise<void> {

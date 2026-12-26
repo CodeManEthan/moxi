@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  endedFromRunning, hasMore, homeLaunch, keptOlder, launchTime, olderSessionsPath, onePath, oneSessionPath,
-  PAGE, pastByRequest, resumeSession, rowReport, SHOWN, shownLaunches, stateWord, stateWords, todayWords,
-  unseenLaunches, withoutRequests,
+  endedFromRunning, hasMore, headWords, homeLaunch, keptOlder, launchTime, listState, olderSessionsPath, onePath,
+  oneSessionPath, PAGE, pastByRequest, resumeSession, rowReport, SHOWN, shownLaunches, stateWord, stateWords,
+  todayWords, unseenLaunches, withoutRequests,
 } from "../src/launches-model.ts";
 import { addressOf, requestOf } from "../src/launch-address.ts";
 import { launchesView, olderLaunchesPath } from "../src/panel.ts";
@@ -109,34 +109,38 @@ test("a failed launch carries its reason and is marked; only a live one has a se
   assert.equal(homeLaunch(item({ run: "ended" }, live("r1")), TIMES, NOW).session, null);
 });
 
-// --- the row's line -------------------------------------------------------------------------
+// --- the heading and the report --------------------------------------------------------------
 
-test("the count says today's launches, and the row is held open and bare", () => {
+test("the heading counts today's launches and says the list is the newest that ended", () => {
   const rows = [row("r1"), row("r2", { created_at: at(26, 0, 5) }), row("r3", { created_at: at(25, 23, 55) })];
-  assert.deepEqual(rowReport(launchesView(up(rows), null, TIMES), false, TIMES, NOW),
-                   { parts: [{ text: "2 today" }], needs: 0, opens: true, open: true, bare: true });
-  assert.equal(rowReport(launchesView(up([row("r3", { created_at: at(20) })]), null, TIMES), false, TIMES, NOW).parts[0].text, "none today");
+  const view = launchesView(up(rows), null, TIMES);
+  assert.equal(headWords(view, false, false, TIMES, NOW), "2 today, the newest that ended");
+  assert.equal(headWords(view, true, false, TIMES, NOW), "2 today");
+  assert.equal(headWords(launchesView(up([row("r3", { created_at: at(20) })]), null, TIMES), false, false, TIMES, NOW),
+               "none today, the newest that ended");
+  // Every launch today counts, running ones too.
+  const running = launchesView(up([row("r1", { run: "running" }), row("r2")]), null, TIMES);
+  assert.equal(headWords(running, false, false, TIMES, NOW), "2 today, the newest that ended");
   // Every row read is today's and an older page may hold more.
-  const view = launchesView(up([row("r1"), row("r2")]), null, TIMES);
-  assert.equal(todayWords(view.rows, true, TIMES, NOW), "2+ today");
-  assert.equal(todayWords(view.rows, false, TIMES, NOW), "2 today");
+  const two = launchesView(up([row("r1"), row("r2")]), null, TIMES);
+  assert.equal(todayWords(two.rows, true, TIMES, NOW), "2+ today");
+  assert.equal(todayWords(two.rows, false, TIMES, NOW), "2 today");
 });
 
-test("nothing launched, the log not read yet or gone report no row; a log that can't be read says so", () => {
-  assert.equal(rowReport(launchesView(up([]), null, TIMES), false, TIMES, NOW), null);
-  assert.equal(rowReport(launchesView(feed(null, { loading: true }), null, TIMES), false, TIMES, NOW), null);
-  assert.equal(rowReport(launchesView(feed(null, { gone: true }), null, TIMES), false, TIMES, NOW), null);
-  assert.deepEqual(rowReport(launchesView(feed({ state: "error", detail: "x", launches: [] }), null, TIMES), false, TIMES, NOW).parts,
-                   [{ text: "can't be read" }]);
-  // The page server out of reach keeps the rows read, and their count.
-  const kept = launchesView(up([row("r1")]), null, TIMES);
+test("the section reports no parts and no needs, and unread while the log can't be read", () => {
+  assert.deepEqual(rowReport(launchesView(up([row("r1")]), null, TIMES)), { parts: [], needs: 0 });
+  assert.deepEqual(rowReport(launchesView(up([]), null, TIMES)), { parts: [], needs: 0 });
+  assert.equal(rowReport(launchesView(feed(null, { loading: true }), null, TIMES)), null);
+  assert.equal(rowReport(launchesView(feed(null, { gone: true }), null, TIMES)), null);
+  assert.deepEqual(rowReport(launchesView(feed({ state: "error", detail: "x", launches: [] }), null, TIMES)),
+                   { parts: [], needs: 0, unread: true });
   const failed = launchesView({ ...up([row("r1")]), failure: { status: 0, why: "no answer" } }, null, TIMES);
-  assert.deepEqual(rowReport(failed, false, TIMES, NOW), rowReport(kept, false, TIMES, NOW));
+  assert.deepEqual(rowReport(failed), { parts: [], needs: 0, unread: true });
 });
 
 // --- the list -------------------------------------------------------------------------------
 
-test("the list shows the newest launches, an addressed one, and with All launches every one read", () => {
+test("the list shows the newest launches that ended, an addressed one, and with All launches every one read", () => {
   const rows = Array.from({ length: SHOWN + 3 }, (_, n) => row(`r${n}`));
   const view = launchesView(up(rows), null, TIMES);
   assert.deepEqual(shownLaunches(view, false).map((r) => r.request), ["r0", "r1", "r2", "r3", "r4"]);
@@ -149,6 +153,35 @@ test("the list shows the newest launches, an addressed one, and with All launche
   assert.equal(hasMore(few, false, false), false);
   assert.equal(hasMore(launchesView(feed({ state: "error", detail: "x", launches: [] }), null, TIMES), false, true), false);
   assert.equal(PAGE, 50);
+});
+
+test("with no press the list leaves out the running and starting launches and keeps every other state", () => {
+  const rows = [
+    row("running", { run: "running" }),
+    row("starting", { state: "spawning", run: "-", session_id: null }),
+    row("failed", { state: "failed", reason: "occupied", run: "-", session_id: null }),
+    row("stale", { state: "spawning", stale: true, run: "-", session_id: null }),
+    row("unknown", { state: "ready", run: null }),
+    row("ended", { run: "ended" }),
+  ];
+  const view = launchesView(up(rows), null, TIMES);
+  assert.deepEqual(shownLaunches(view, false).map((r) => r.request), ["failed", "stale", "unknown", "ended"]);
+  assert.deepEqual(shownLaunches(view, false).map((r) => stateWord(r)), ["failed", "spawning (stale)", "ready", "ended"]);
+  // All launches shows the running and starting ones too, and has them to show.
+  assert.deepEqual(shownLaunches(view, true).map((r) => r.request), rows.map((r) => r.request_id));
+  assert.equal(hasMore(view, false, false), true);
+  // An addressed launch shows whatever its state.
+  assert.deepEqual(shownLaunches(view, false, new Set(["running"])).map((r) => r.request),
+                   ["running", "failed", "stale", "unknown", "ended"]);
+});
+
+test("with no launch that ended the list draws the heading while launches run, else nothing", () => {
+  assert.equal(listState(launchesView(up([row("r1")]), null, TIMES), false), "list");
+  const running = launchesView(up([row("r1", { run: "running" }), row("r2", { state: "spawning", run: "-" })]), null, TIMES);
+  assert.equal(listState(running, false), "none");
+  assert.equal(listState(running, true), "list");
+  assert.equal(listState(running, false, new Set(["r1"])), "list");
+  assert.equal(listState(launchesView(up([]), null, TIMES), false), "nothing");
 });
 
 test("a row a new launch pushes off the newest page is kept ahead of the older pages read", () => {

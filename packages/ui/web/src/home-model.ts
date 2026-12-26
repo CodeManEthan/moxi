@@ -71,7 +71,7 @@ export interface RowReport {
   bare: boolean;
   /** What needs the user; always empty while `needs` is 0. */
   items: RowItem[];
-  /** At most `FIGURES_MAX`. */
+  /** At most `REPORT_FIGURES_MAX`. */
   figures: RowFigure[];
   /** One plain line about what the sender holds that is not counted; null for none. */
   also: RowAlso | null;
@@ -85,8 +85,11 @@ export interface RowAlso {
   href: string;
 }
 
-/** The most figures Home reads from one report. */
+/** The most figures Home reads from one fact. */
 export const FIGURES_MAX = 6;
+/** The most figures Home reads from one report: a tools section counts its jobs and hands
+ * each tool's plan meters. */
+export const REPORT_FIGURES_MAX = 12;
 
 function oneLine(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== "" && !/[\r\n]/.test(value);
@@ -141,14 +144,14 @@ function readNoun(value: unknown): Noun | null {
   return oneLine(one) && oneLine(many) ? { one, many } : null;
 }
 
-/** The report's figures, the first `FIGURES_MAX` with a one-line `label` and a finite
- * `value`. An optional field of the wrong type reads as none, a `max` not above 0 too,
- * and `tick` counts only with `max`. */
-function readFigures(value: unknown): RowFigure[] {
+/** The figures of a report or a fact, the first `most` (`FIGURES_MAX` unless told) with a
+ * one-line `label` and a finite `value`. An optional field of the wrong type reads as none,
+ * a `max` not above 0 too, and `tick` counts only with `max`. */
+function readFigures(value: unknown, most: number = FIGURES_MAX): RowFigure[] {
   if (!Array.isArray(value)) return [];
   const figures: RowFigure[] = [];
   for (const raw of value) {
-    if (figures.length === FIGURES_MAX) break;
+    if (figures.length === most) break;
     if (typeof raw !== "object" || raw === null) continue;
     const figure = raw as Record<string, unknown>;
     if (!oneLine(figure.label) || !finite(figure.value)) continue;
@@ -167,7 +170,7 @@ function readFigures(value: unknown): RowFigure[] {
  * not a report (no `parts` list), which both mean nothing to report. A part without a
  * text is left out; `needs` that is not a number above 0 reads as 0; `open` counts only
  * with `opens`, and `bare` only with `open`. `items` are read only while `needs` is above
- * 0, every one of them; `figures` up to `FIGURES_MAX`. An item or figure that breaks its
+ * 0, every one of them; `figures` up to `REPORT_FIGURES_MAX`. An item or figure that breaks its
  * type is left out, as a part without a text is. `also` needs a one-line `text` and an
  * `href` a link may carry, and `unread` counts only as `true`.
  */
@@ -184,7 +187,7 @@ export function readReport(detail: unknown): RowReport | null {
   const opens = raw.opens === true;
   const open = opens && raw.open === true;
   return { parts, time: typeof raw.time === "string" ? raw.time : "", needs, opens, open, bare: open && raw.bare === true,
-           items: readItems(raw.items, needs), figures: readFigures(raw.figures), also: readAlso(raw.also),
+           items: readItems(raw.items, needs), figures: readFigures(raw.figures, REPORT_FIGURES_MAX), also: readAlso(raw.also),
            unread: raw.unread === true };
 }
 
@@ -265,8 +268,11 @@ export const CLEAR_PX = 700;
 /** Half of COLUMN_PX. */
 const HALF_COLUMN_PX = COLUMN_PX / 2;
 
-/** Half of the desk layout's widest column. */
-export const HALF_DESK_PX = 560;
+/** The desk layout's widest column. */
+export const DESK_COLUMN_PX = 1120;
+
+/** `CLEAR_PX` for the desk layout, whose column narrows to the room it gets. */
+export const DESK_CLEAR_PX = 600;
 
 /**
  * Reads the `detail` of a `moxi-home-side` event: the width in px of the side panel the
@@ -300,9 +306,9 @@ export function optionsReserve(optionsWidth: number, rightTaken: number): number
   return Math.max(0, options - taken);
 }
 
-/** Whether the column moves aside for `reserve`: at least `CLEAR_PX` of the page area stay. */
-export function columnMoves(pageArea: number, reserve: number): boolean {
-  return pageArea - reserve >= CLEAR_PX;
+/** Whether the column moves aside for `reserve`: at least `clear` px of the page area stay. */
+export function columnMoves(pageArea: number, reserve: number, clear: number = CLEAR_PX): boolean {
+  return pageArea - reserve >= clear;
 }
 
 /**
@@ -313,6 +319,18 @@ export function columnMoves(pageArea: number, reserve: number): boolean {
 export function columnBox(pageArea: number, reserve: number, named: number = COLUMN_PX): { room: number; width: number } {
   const room = pageArea - reserve - 64;
   return { room, width: Math.max(0, Math.min(named, room)) };
+}
+
+/**
+ * The desk layout's column beside a side panel `panel` px wide, in a page area `pageArea` px
+ * wide that holds the panel: its width, which narrows to the room the panel leaves, and its
+ * left margin. Null when there is no panel, or no room for both: the column then stays where
+ * it is and the panel lies over the page.
+ */
+export function deskBeside(pageArea: number, panel: number): { width: number; margin: string } | null {
+  if (panel <= 0 || !columnMoves(pageArea, panel, DESK_CLEAR_PX)) return null;
+  const { width } = columnBox(pageArea, panel, DESK_COLUMN_PX);
+  return { width, margin: sideMargin(panel, width / 2) };
 }
 
 /** A thing's state in a fact, drawn with `<moxi-ui-mark>`. */

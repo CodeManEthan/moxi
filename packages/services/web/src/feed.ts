@@ -11,7 +11,7 @@
 import type { ApiResult } from "/m/ui/client.js";
 
 import type { Ends } from "./acts-model.ts";
-import type { Approve, One, Run } from "./opened-model.ts";
+import type { Approve, One, PutBack, Restarted, Run } from "./opened-model.ts";
 
 /** A verdict's states, best first. */
 export const VERDICTS = ["ok", "warn", "fail", "off"] as const;
@@ -337,6 +337,30 @@ function approveOf(value: unknown): Approve | null | undefined {
            digest: value.digest, why: value.why };
 }
 
+function putBackOf(value: unknown): PutBack | null | undefined {
+  if (value === null || value === undefined) return null;
+  if (!isObj(value) || !isStrOrNull(value.digest) || !isStrOrNull(value.why)
+      || !Array.isArray(value.notes) || !value.notes.every(isStr)
+      || !(value.lines === null || Array.isArray(value.lines))) return undefined;
+  let lines: PutBack["lines"] = null;
+  if (Array.isArray(value.lines)) {
+    lines = [];
+    for (const item of value.lines) {
+      if (!isObj(item) || !isStr(item.file) || !isStr(item.text) || !isBool(item.goes) || !isBool(item.approved)) {
+        return undefined;
+      }
+      lines.push({ file: item.file, text: item.text, goes: item.goes, approved: item.approved });
+    }
+  }
+  return { digest: value.digest, lines, notes: [...value.notes], why: value.why };
+}
+
+function restartedOf(value: unknown): Restarted | null | undefined {
+  if (value === null || value === undefined) return null;
+  if (!isObj(value) || !isBool(value.ok) || !isStr(value.line)) return undefined;
+  return { ok: value.ok, line: value.line };
+}
+
 /** `/api/row`'s value less its row, which the list already has, or null when it isn't
  * one. */
 export function parseOne(data: unknown): One | null {
@@ -353,7 +377,11 @@ export function parseOne(data: unknown): One | null {
   const today = t === null ? null : { runs: t.runs as number, failed: t.failed as number, more: t.more as boolean };
   const approve = approveOf(data.approve);
   if (approve === undefined) return null;
-  return { runs, log: data.log, unit: data.unit, units: [...data.units], today, approve };
+  const putBack = putBackOf(data.put_back);
+  if (putBack === undefined) return null;
+  const restarted = restartedOf(data.restarted);
+  if (restarted === undefined) return null;
+  return { runs, log: data.log, unit: data.unit, units: [...data.units], today, approve, put_back: putBack, restarted };
 }
 
 /** `/api/ends`' value, or null when it isn't one. Unread counts stay null, never 0. */

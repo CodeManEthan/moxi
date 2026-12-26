@@ -5,6 +5,20 @@
 - Which harnesses loadout writes for, and what each one takes, is now one table in its code,
   and the folders come from the core's harness table. Every file, state and note stays as it
   was.
+- Fixed: a hook, rule or global line you had in an account's own file before loadout wrote
+  the same one for another account could be removed with its item, once the other account's
+  file was a link to yours. It now stays.
+- Fixed: of two items that share a permission rule, dropping or disabling one could take the
+  rule out although the other still wants it: from a file two account folders share, with a
+  third account in use, or while the harness has no row in the harness table.
+- Fixed: after a change of account, the install removed an MCP server from the account in
+  use instead of the old one. Each server is now removed from the account it was added to.
+- Fixed: with two Claude (or Codex) account folders whose `CLAUDE.md` or settings file is a
+  link to one file, an install under the other account took loadout's global text, hooks and
+  permission rules out of that file, and removed a `CLAUDE.md` left empty. loadout now
+  treats one file as one file whichever account folder leads to it, and leaves a file
+  another account's folder still reaches when it cleans up after an account you no longer
+  use.
 - Fixed: in OpenCode, which obeys the last rule that matches, an allow or ask could undo a
   deny written before it. loadout now places its rules so that the stricter of two rules
   for one command holds, yours or another item's; your own entries keep their order. Rules
@@ -21,6 +35,9 @@
   item that lists it changes. Of two items that decide one command differently, the
   stricter rule is written and the other item reads `blocked`; before, the item listed
   first won.
+- With usage, what the skill counts cover and what they did not read stand under the page's
+  tables. They stood above them and came a moment after the rows, so on a wide page the
+  rows moved down and a click at that moment was lost or opened the row above.
 
 ## 0.1.7 (2026-12-24)
 

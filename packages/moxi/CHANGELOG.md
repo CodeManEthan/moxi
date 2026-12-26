@@ -9,6 +9,10 @@
   own folder. Antigravity's own folder, `~/.gemini/antigravity-cli`, is in the harness
   table too, so `moxi.harnesses.own_dir` gives it. A test run that would write into your
   own Muse or Antigravity config folder is refused, as for the other harnesses.
+- `moxi.modules.extensions` takes `module`, the name of one module: it then reads the
+  group's entries from that module's own distribution and opens no other, as
+  `moxi.modules.load` does. A command that wants one module's entry starts quicker with it.
+  Without it, the group's entries come from every distribution, as before.
 - `moxi.units.differs`, new: each part of a module's unit that is not as Moxi wrote it,
   its files, drop-ins of the person's on Linux, and a pending reload, and whether a
   restart still loads it again. `moxi.units.put_back` takes `whole=True` to copy and

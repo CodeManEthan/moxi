@@ -4,6 +4,7 @@ strict app: `gather_running`, `GET /api/running` and the stream's topic `running
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 
@@ -17,10 +18,12 @@ from moxi_launcher import api, first, page, pagehandlers, slots, store
 
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 CWD = "/srv/work/proj-a"
+#: How the page server finds a harness's program, before the tests' fixture stands it in.
+REAL_FOUND = pagehandlers._found
 #: The keys of every entry, in the order they are declared.
 ENTRY = ["request_id", "harness", "harness_name", "session_id", "name", "identity", "seat", "where", "started_at",
          "model", "effort", "cache", "waits", "covered", "activity",
-         "next_keep_alive_at"]
+         "next_keep_alive_at", "round_step", "warn_at"]
 
 
 @pytest.fixture(autouse=True)
@@ -32,6 +35,8 @@ def fresh_handlers(monkeypatch):
     monkeypatch.setattr(slots, "links", lambda name: False)
     monkeypatch.setattr(slots, "api", lambda: None)
     monkeypatch.setattr(first, "turns_api", lambda quiet=False: None)
+    monkeypatch.setattr(pagehandlers, "_installed", None)
+    monkeypatch.setattr(pagehandlers, "_found", lambda harness: False)
 
 
 @pytest.fixture
@@ -61,7 +66,7 @@ def launched(conn, request_id: str, *, live: bool = True, target: str = "slot",
 
 def test_with_no_launch_log_nothing_runs():
     assert pagehandlers.gather_running() == {"state": "up", "detail": None, "count": 0,
-                                             "sessions": []}
+                                             "sessions": [], "installed_harnesses": []}
 
 
 def test_a_live_launch_is_sent_with_its_dir_and_nothing_joined(conn):
@@ -83,6 +88,7 @@ def test_a_live_launch_is_sent_with_its_dir_and_nothing_joined(conn):
         None, None, False, None)
     assert entry["next_keep_alive_at"] is None
     assert entry["seat"] is None
+    assert (entry["round_step"], entry["warn_at"]) == (None, None)
 
 
 def test_the_harness_name_is_the_one_a_person_set_asked_once_per_harness(conn, monkeypatch):
@@ -182,7 +188,7 @@ def test_a_read_that_fails_is_an_error_with_nothing_counted(monkeypatch):
     monkeypatch.setattr(api, "running", broken)
     assert pagehandlers.gather_running() == {
         "state": "error", "detail": pagehandlers.UNEXPECTED.format("PermissionError"),
-        "count": 0, "sessions": []}
+        "count": 0, "sessions": [], "installed_harnesses": []}
 
 
 # --- the route and its shape -----------------------------------------------------------------
@@ -334,3 +340,168 @@ def test_the_stream_sends_the_running_topic_and_each_change(conn, monkeypatch):
             await stream.close()
 
     asyncio.run(go())
+
+
+# --- the round's step, the warning mark and the harnesses found ------------------------------
+
+#: A round's step as a launch row records it, with the role the route leaves out.
+STEP = {"round": "billing/billing-export", "stage": "B3", "step": "build", "role": "builder"}
+
+
+def test_a_launchs_round_step_and_warning_mark_are_its_rows_own(conn):
+    launched(conn, "both", values={"model": "opus", "round_step": STEP, "warn_at": "1.5x"},
+             at="2026-03-01T10:03:00.000000Z")
+    launched(conn, "neither", at="2026-03-01T10:02:00.000000Z")
+    launched(conn, "empty", values={"model": "opus", "warn_at": ""},
+             at="2026-03-01T10:01:00.000000Z")
+    launched(conn, "own-step", values={"round_step": {"round": "billing", "stage": None,
+                                                      "step": "plan"}, "warn_at": "30%"},
+             at="2026-03-01T10:00:00.000000Z")
+    by = {entry["request_id"]: entry for entry in pagehandlers.gather_running()["sessions"]}
+    assert by["both"]["round_step"] == {"round": "billing/billing-export", "stage": "B3",
+                                        "step": "build"}
+    assert by["both"]["warn_at"] == "1.5x"
+    assert (by["neither"]["round_step"], by["neither"]["warn_at"]) == (None, None)
+    assert by["empty"]["warn_at"] is None
+    assert by["own-step"]["round_step"] == {"round": "billing", "stage": None, "step": "plan"}
+    assert by["own-step"]["warn_at"] == "30%"
+    assert all(list(entry) == ENTRY for entry in by.values())
+
+
+@pytest.mark.parametrize("broken", [
+    "billing", ["billing", "B3"], {"round": "billing"}, {"step": "build"},
+    {"round": 3, "step": "build"}, {"round": "billing", "step": None},
+])
+def test_a_round_step_that_is_no_table_of_texts_reads_as_null(conn, broken):
+    launched(conn, "r1", values={"model": "opus", "round_step": broken, "warn_at": "2x"})
+    [entry] = pagehandlers.gather_running()["sessions"]
+    assert entry["round_step"] is None and entry["warn_at"] == "2x"
+
+
+def test_a_stage_that_is_no_text_reads_as_null(conn):
+    launched(conn, "r1", values={"round_step": {"round": "billing", "stage": 3, "step": "build"}})
+    [entry] = pagehandlers.gather_running()["sessions"]
+    assert entry["round_step"] == {"round": "billing", "stage": None, "step": "build"}
+
+
+def test_the_round_step_and_warning_mark_are_declared_plain_nullable_and_no_role():
+    entry = page.RUNNING["sessions"].items.items
+    step = entry["round_step"]
+    assert step.type == "table" and step.nullable and set(step.items) == {"round", "stage", "step"}
+    assert step.items["stage"].nullable and not step.items["round"].nullable
+    assert all(out.mark is None for out in step.items.values())
+    assert entry["warn_at"].type == "string" and entry["warn_at"].nullable
+    assert entry["warn_at"].mark is None
+    listed = page.RUNNING["installed_harnesses"].items.items
+    assert set(listed) == {"harness", "harness_name"}
+    assert all(out.mark is None for out in listed.values())
+
+
+def _stand_ins(where, *names: str) -> None:
+    """A program in `where` for each harness of `names`, by the name the core's table
+    looks for, so `moxi.harnesses.binary` finds it."""
+    from moxi import harnesses
+
+    for name in names:
+        program = harnesses.built_in()[name].programs[0] + (".exe" if os.name == "nt" else "")
+        path = where / program
+        path.write_text("")
+        path.chmod(0o755)
+
+
+def test_the_harnesses_found_follow_the_path_in_the_catalogs_order_kept_a_minute(
+        tmp_path, monkeypatch):
+    from moxi import harnesses
+
+    monkeypatch.setattr(pagehandlers, "_found", REAL_FOUND)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    _stand_ins(tmp_path, "grok", "codex", "claude")
+    real = harnesses.binary
+    asked: list[str] = []
+
+    def binary(name, env=None):
+        asked.append(name)
+        if name == "copilot":
+            raise OSError("a look-up that fails")
+        return real(name, env)
+
+    monkeypatch.setattr(harnesses, "binary", binary)
+    first_read = pagehandlers.gather_running()["installed_harnesses"]
+    assert [one["harness"] for one in first_read] == ["claude", "codex", "grok"]
+    assert first_read[0] == {"harness": "claude", "harness_name": "Claude Code"}
+    assert sorted(asked) == sorted(pagehandlers.catalog.HARNESSES)
+    # A program found within the minute is not looked for: the list is the one kept.
+    _stand_ins(tmp_path, "pi")
+    asked.clear()
+    assert pagehandlers.gather_running()["installed_harnesses"] == first_read
+    assert asked == []
+    # A minute on, the programs are looked up again.
+    kept_at, kept = pagehandlers._installed
+    monkeypatch.setattr(pagehandlers, "_installed", (kept_at - pagehandlers.INSTALLED_KEEP_S, kept))
+    again = pagehandlers.gather_running()["installed_harnesses"]
+    assert [one["harness"] for one in again] == ["claude", "codex", "grok", "pi"]
+    assert asked
+
+
+def test_the_route_holds_its_shape_with_harnesses_found_and_on_an_error(conn, tmp_path,
+                                                                        monkeypatch):
+    monkeypatch.setattr(pagehandlers, "_found", REAL_FOUND)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    _stand_ins(tmp_path, "codex")
+    launched(conn, "r1", values={"round_step": STEP, "warn_at": "off"})
+    status, data, _ = get("/api/running")
+    assert status == 200
+    assert data["installed_harnesses"] == [{"harness": "codex", "harness_name": "Codex"}]
+    [entry] = data["sessions"]
+    assert entry["round_step"] == {"round": STEP["round"], "stage": "B3", "step": "build"}
+    assert entry["warn_at"] == "off" and "role" not in json.dumps(entry)
+
+    def broken(**_):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(api, "running", broken)
+    status, data, _ = get("/api/running")
+    assert status == 200 and data["state"] == "error"
+    assert data["installed_harnesses"] == [] and data["sessions"] == []
+
+
+def test_the_topic_carries_the_round_step_the_mark_and_the_harnesses(conn, monkeypatch):
+    quick(monkeypatch)
+    launched(conn, "r1", values={"round_step": STEP, "warn_at": "1x"})
+
+    async def go():
+        stream = Stream(served(), b"topics=running")
+        try:
+            return await stream.next(PROC_WAIT_S)
+        finally:
+            await stream.close()
+
+    name, data = asyncio.run(go())
+    assert name == "running" and data["installed_harnesses"] == []
+    [entry] = data["sessions"]
+    assert entry["round_step"]["stage"] == "B3" and entry["warn_at"] == "1x"
+
+
+def _counted_queries(monkeypatch) -> list[str]:
+    """Every statement `api.running` runs on the launch log, as it runs them."""
+    real = store.reading
+    ran: list[str] = []
+
+    @contextlib.contextmanager
+    def reading(**kwargs):
+        with real(**kwargs) as conn:
+            if conn is not None:
+                conn.set_trace_callback(ran.append)
+            yield conn
+
+    monkeypatch.setattr(store, "reading", reading)
+    return ran
+
+
+def test_reading_the_round_step_and_mark_makes_no_more_queries(conn, monkeypatch):
+    for n in range(3):
+        launched(conn, f"r{n}", values={"round_step": STEP, "warn_at": "1x"})
+    ran = _counted_queries(monkeypatch)
+    assert len(api.running()) == 3
+    # One read of the running launches and one of each launch's session ids.
+    assert len([one for one in ran if one.lstrip().upper().startswith(("SELECT", "WITH"))]) == 4

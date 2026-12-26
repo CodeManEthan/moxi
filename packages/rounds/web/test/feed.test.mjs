@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { BEHIND_AGAIN_MS, Feed, parseBoard, READING_AGAIN_MS, readRecord, RETRIES } from "../src/feed.ts";
+import { BEHIND_AGAIN_MS, Feed, parseBoard, READING_AGAIN_MS, readRecord, RETRIES, soFarData } from "../src/feed.ts";
 
 const settled = () => new Promise((done) => setImmediate(done));
 
@@ -199,6 +199,31 @@ test("a board behind waits for the next mark, or reads by itself after 30 s whil
   caught.feed.topic(event(MARK, "2026-11-21T12:00:20Z"));
   assert.equal(caught.feed.behind, false);
   assert.equal(caught.reads.length, 1);
+});
+
+test("what the first reading has read so far is kept beside the count, and goes with the board", async () => {
+  const soFar = { today: BOARD.today, columns: BOARD.columns, waiting: BOARD.waiting,
+                  counted: { questions: [{ holder: "kestrel/a", id: "Q1" }], decisions: [], jobs: 0, switches: 0 },
+                  closed: [], notices: [], rounds: [ROUND] };
+  const { feed, reads, release } = heldFeed([{ status: 200, data: { ...READING, so_far: soFar } },
+                                             { status: 200, data: READING }, { status: 200, data: UP }]);
+  await feed.refresh();
+  // No board yet: the page alone draws what is read so far, as a board with no strip.
+  assert.equal(feed.value, null);
+  const drawn = parseBoard(feed.soFar);
+  assert.deepEqual(drawn.rounds, [ROUND]);
+  assert.deepEqual(drawn.waiting, BOARD.waiting);
+  assert.deepEqual([drawn.recent, drawn.unreadable, drawn.usual, drawn.read_at], [[], [], {}, ""]);
+  assert.deepEqual(feed.soFar.counted, soFar.counted);
+  // A reading answer before what every row shares is read has none.
+  await release(READING_AGAIN_MS);
+  assert.equal(feed.value, null);
+  assert.equal(feed.soFar, null);
+  await release(READING_AGAIN_MS);
+  assert.equal(reads.length, 3);
+  assert.deepEqual(feed.value, BOARD);
+  assert.equal(feed.soFar, null);
+  assert.equal(soFarData("not one"), null);
 });
 
 test("a reading answer is no value and no failure, counts, and reads again after 2 s", async () => {

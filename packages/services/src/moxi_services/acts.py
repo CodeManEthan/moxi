@@ -1593,7 +1593,7 @@ def _approve_body(ident: str, *, caller: approvals.Caller, ask, by: str,
                 # so an off made outside moxi services ends it (approvals' rule).
                 on = approvals.reads_on(row, state.read_one(row), flag=state.flag(row))
                 approvals.record(row, shown, way=caller.way, pointer=None, by=name_by,
-                                 used_by=name_by if on else None)
+                                 used_by=name_by if on else None, block=block)
     name = approvals.arg(row)
     if declining:
         lines.append(f"{row.id} declined. A turn-on of it as it stands is refused until "
@@ -1607,6 +1607,57 @@ def _approve_body(ident: str, *, caller: approvals.Caller, ask, by: str,
     lines.append(f"{row.id} approved. It is not turned on; this turns it on: "
                  f"moxi services enable {name}")
     return moxi.exit.OK, None
+
+
+#: The refusal of a put-back from a caller that isn't the person.
+PUT_BACK_PERSON_ONLY = ("Put it back is for the operator, from a services page opened with "
+                        "the person mark. Nothing was changed.")
+
+
+def put_back(ident: str, *, caller: approvals.Caller, digest: str, by: str = BY) -> Outcome:
+    """The person's whole put-back of module daemon row `ident`'s switch, from the page:
+    each daemon of the switch that differs from what Moxi wrote is written again as
+    recorded, the whole of each file copied first (`daemons.put_back_whole`), and one
+    write settles every row the switch covers (`daemons.settle_whole`). It approves
+    nothing and sends no message.
+
+    `digest` is the row's digest as the page drew it. Under the core lock the row is read
+    again: another digest, no standing approval, a row that reads approved, a core that
+    can't say what differs, or nothing that differs, refuses it (exit 3) with nothing
+    changed, and the page draws the row again. A put-back that fails in part exits 1."""
+    return _outcome("put_back")(_put_back_body)(ident, caller=caller, digest=digest, by=by)
+
+
+def _put_back_body(ident: str, *, caller: approvals.Caller, digest: str, by: str,
+                   lines: list[str]):
+    from . import daemons
+
+    if caller.kind != approvals.PERSON_KIND:
+        raise Refused(PUT_BACK_PERSON_ONLY, None)
+    with _locked():
+        row = resolve(ident)
+        if not (isinstance(row, ModuleRow) and row.kind == "daemon"
+                and approvals.applies(row)):
+            raise Refused(f"{row.id} is no module daemon with a switch, so it has nothing "
+                          "to put back", None)
+        standing = store.read_ledger().standing(row.id)
+        now = approvals.read_digest(row)
+        if now.value is None or now.value != digest:
+            raise Refused(f"{row.id} is not as the page showed it. Nothing was changed; "
+                          "look at it again.", None)
+        if standing is None or standing.digest == now.value:
+            raise Refused(f"{row.id} has no approval it changed from. Nothing was "
+                          "changed.", None)
+        found = daemons.offered(row)
+        if not found:
+            raise Refused(f"Moxi can't tell what of {row.id} differs from what it wrote, "
+                          "or nothing does. Nothing was changed.", None)
+        done = daemons.put_back_whole(row, found)
+        daemons.settle_whole(row, [item.keep for item in done])
+        lines += daemons.whole_lines(done)
+        lines += daemons.after_lines(row, standing)
+    failed = any(item.result is None or item.result.problem is not None for item in done)
+    return (moxi.exit.ERROR if failed else moxi.exit.OK), None
 
 
 def note(ident: str, pointer: str, *, by: str) -> Outcome:
@@ -1939,7 +1990,7 @@ def _pausable(ident: str, *, person: bool) -> tuple[Row, bool]:
         return row, True
     found = approvals.state_of(row, store.read_ledger(), flag=flag, st=st,
                                digest=lambda: approvals.read_digest(row))
-    if found is not None and found.state == approvals.APPROVED:
+    if found is not None and found.state in (approvals.APPROVED, approvals.NOT_KNOWN):
         return row, False
     why = ("changed since the operator approved it"
            if found is not None and found.state == approvals.CHANGED
@@ -2174,6 +2225,7 @@ __all__ = [
     "PAUSE_DEFAULT_S",
     "PAUSE_MAX_S",
     "PAUSE_MIN_S",
+    "PUT_BACK_PERSON_ONLY",
     "TURNED_OFF",
     "end_run_out",
     "finish_marks",
@@ -2184,6 +2236,7 @@ __all__ = [
     "pause_record",
     "pause_seconds",
     "paused_words",
+    "put_back",
     "resume",
     "session_id",
     # keep-sorted end

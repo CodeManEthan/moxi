@@ -538,16 +538,17 @@ TYPES = _types(
     EventType("queue.join",
               ("stage", "tip", "main", "urgent", "by", "level", "as_set", "rank"),
               required=("stage", "tip")),
-    # The build was marked urgent by `by`, by a finish with --urgent at `tip`: every join
-    # of it is urgent from then on, until it lands or is dropped. The mark counts only
-    # while the build has no `build.level` on record.
+    # The build was marked urgent by `by` at `tip`, by a `finish --urgent` from before
+    # levels: such a mark stands only in a log from before levels, since finish refuses
+    # the flag. Every join of it is urgent from then on, until it lands or is dropped.
+    # The mark counts only while the build has no `build.level` on record.
     EventType("queue.urgent", ("stage", "tip", "by"), required=("stage", "by")),
     # A member left the queue: by hand, because its branch moved, or a gate it failed.
     EventType("queue.left", ("stage", "tip", "reason", "by", "batch"),
               required=("stage", "reason")),
     # A member was taken into a batch: the batch's id, the target's head it was built on
     # and its candidate commit; `rebuilt`, every path its merge's rebuild of the
-    # generated files staged, when its merge was rebuilt.
+    # generated files, or the project's own commands over its `settled_files`, staged.
     EventType("queue.batch", ("stage", "tip", "batch", "main", "candidate", "rebuilt"),
               required=("stage", "batch")),
     # A member landed in its batch, at its landing commit, with the failures its

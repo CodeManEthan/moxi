@@ -711,6 +711,70 @@ def test_extensions_returns_what_it_read_before_a_failure(site, monkeypatch):
     assert [e.name for e in modules.extensions("moxi.turns")] == ["alpha"]
 
 
+def test_extensions_of_one_module_are_its_own_entries_as_the_full_read_gives_them(site):
+    site.write("moxi_comms/__init__.py", "")
+    site.write("moxi_comms/kinds.py", "KINDS = ('mail',)\n")
+    _offer(site, "moxi-comms", "moxi.turns", {"comms.kinds": "moxi_comms.kinds:KINDS",
+                                             "comms": "moxi_comms.hooks", "also": "a.b:c"})
+    _offer(site, "moxi-cache", "moxi.turns", {"cache": "moxi_cache.hooks:listen"})
+    found = modules.extensions("moxi.turns", module="comms")
+    assert [e.name for e in found] == ["also", "comms", "comms.kinds"]
+    assert found == [e for e in modules.extensions("moxi.turns")
+                     if e.distribution == "moxi-comms"]
+    assert "moxi_comms.kinds" not in sys.modules
+    assert found[2].load() == ("mail",)
+    assert modules.extensions("moxi.repo", module="comms") == []
+
+
+def test_extensions_of_one_module_read_no_other_distribution(site, monkeypatch):
+    import importlib.metadata
+
+    _offer(site, "moxi-comms", "moxi.turns", {"comms": "moxi_comms.hooks"})
+    _offer(site, "moxi-cache", "moxi.turns", {"cache": "moxi_cache.hooks"})
+    read = []
+    real = modules._read_text
+
+    def note(source_dir, name):
+        read.append(Path(source_dir).name)
+        return real(source_dir, name)
+
+    def boom(**kwargs):
+        raise AssertionError("every distribution was listed")
+
+    monkeypatch.setattr(modules, "_read_text", note)
+    monkeypatch.setattr(importlib.metadata, "distributions", boom)
+    assert [e.name for e in modules.extensions("moxi.turns", module="comms")] == ["comms"]
+    assert set(read) == {"moxi_comms-0.1.0.dist-info"}
+
+
+@pytest.mark.parametrize("module", ["gone", "Comms", "moxi-comms", "", 3])
+def test_a_module_that_is_not_installed_offers_no_extension(site, module):
+    _offer(site, "moxi-comms", "moxi.turns", {"comms": "moxi_comms.hooks"})
+    assert modules.extensions("moxi.turns", module=module) == []
+
+
+def test_extensions_of_one_module_never_raise(site, monkeypatch):
+    def boom(module):
+        raise OSError("metadata unreadable")
+
+    monkeypatch.setattr(modules._DistInfo, "find", boom)
+    assert modules.extensions("moxi.turns", module="comms") == []
+    assert modules.extensions("not a group", module="comms") == []
+
+
+def test_extensions_of_one_module_load_no_metadata_machinery(site):
+    _offer(site, "moxi-comms", "moxi.turns", {"comms": "moxi_comms.hooks"})
+    code = ("import sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "from moxi import modules\n"
+            "print(*[e.target for e in modules.extensions('moxi.turns', module='comms')])\n"
+            "print(*sorted(m for m in ('importlib.metadata', 'json', 'dataclasses', "
+            "'typing', 'zipfile', 'inspect') if m in sys.modules))\n")
+    out = subprocess.run([sys.executable, "-c", code, str(site.root)], capture_output=True,
+                         text=True, check=True)
+    assert out.stdout.splitlines() == ["moxi_comms.hooks", ""]
+
+
 # --- light at import ---------------------------------------------------------------------
 
 def test_importing_modules_loads_nothing_heavy():

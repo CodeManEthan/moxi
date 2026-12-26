@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- More names nothing called are gone from the Python modules:
+  `catalog.PASSTHROUGH_CLASSES` and `native_windows`, `store.set_run_job` and
+  `entries_log`, and `fork_base_for` of a rotation entry, whose `fork_bases_for` gives
+  every table for a work.
+- Names nothing called are gone from the Python modules: `children.check_child_keys`,
+  `children.codex_hook_bounds` and the `hook_bounds` parameter of `children.check_child`
+  and `check_child_problems`, `queue_store.last_once` and `BASE_STATES`, and
+  `jobcap.is_check`. A child on Codex is refused as before.
 - `start_text_off` (`--start-text-off NAME`, once for each) names the start texts an agent
   goes without, each as turns' start list writes it. The module or program still does its
   work at the start; only its text stays out. It is empty by default, works in presets and
@@ -50,6 +58,23 @@
   git's own variables from the caller's shell dropped, a time limit on every call.
   `queue add --pre-merge` in a folder git gives no answer about is refused
   `pre-merge-git-unread`, with why, and a stub hand-off says why it has no HEAD line.
+- In a narrow box on Home's desk, the line above it and its buttons go on to a second row
+  instead of running out at the right.
+- Home's desk is the new page: the launcher's new `tools` component (`home_as: "tools"`)
+  turns ui's desk layout on. It draws a box per tool with its plan meters and notes, a line
+  per running or starting session (time, name, context against the launch's own limit,
+  work and state, `New` for one launched from Home in this browser) and the queued jobs
+  only that tool can run, then one line of the other queued jobs; it reports the queue's
+  counts and a count per tool to Home's count line. The Sessions row (`running`) is the
+  phone's alone: on the desk it reads and reports nothing, and its `needs-drawn` attribute
+  is gone. The Launches list is the desk's last section (`home_as: "log"`, no `open`
+  attribute): it shows the newest launches that ended, `, the newest that ended` after
+  today's count, `Past sessions` with sessions installed, `Resume` on the closed line, and
+  `No launch has ended yet.` while only running ones exist. An agent's tile takes the words
+  Home's facts give under `@<name>` first, with the amber diamond. The launch box keeps a
+  top margin over 720 px so its line of places clears the count line. `/api/running` and
+  its topic carry each launch's `round_step` and `warn_at`, and `installed_harnesses`.
+  It needs the moxi-ui released with it, which reads 12 figures from a report.
 
 ## 0.1.6 (2026-12-24)
 

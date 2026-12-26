@@ -109,7 +109,7 @@ test("a session at its cap with only holds open is the loud case", () => {
 
 // --- the row's report --------------------------------------------------------------------------
 
-const DESK = { desk: true, open: false };
+const PHONE = {};
 /** A report's line, without its items and figures. */
 const line = (report) => {
   const { items, figures, ...rest } = report;
@@ -118,51 +118,22 @@ const line = (report) => {
 };
 
 test("nothing running, a read that failed or no answer yet is no row", () => {
-  assert.equal(rowReport(null, TIMES, DESK), null);
-  assert.equal(rowReport(answer([]), TIMES, DESK), null);
-  assert.equal(rowReport(parseRunning({ state: "error", detail: "no", count: 0, sessions: [] }), TIMES, DESK), null);
-});
-
-test("at the desk with no uncovered session the row says the count and needs nothing", () => {
-  const value = answer([entry("r1"), entry("r2", { waits: agents(1), cache: warm(UNTIL), covered: true })]);
-  assert.deepEqual(line(rowReport(value, TIMES, DESK)), { parts: [{ text: "2 running" }], needs: 0, opens: true });
-});
-
-test("closed at the desk, the soonest cold uncovered session leads the row, heavy, with the count at the end", () => {
-  const value = answer([
-    entry("r1"),
-    uncovered("late", "2026-03-01T19:40:00Z", { identity: "captain" }),
-    uncovered("soon", "2026-03-01T19:22:00Z", { identity: "mate" }),
-  ]);
-  assert.deepEqual(line(rowReport(value, TIMES, DESK)), {
-    parts: [{ text: `mate goes cold at 19:22`, heavy: true }],
-    time: "3 running", needs: WAITING, opens: true,
-  });
-});
-
-test("the uncovered session's who is its comms name, else its name", () => {
-  const report = rowReport(answer([uncovered("r1")]), TIMES, DESK);
-  assert.equal(report.parts[0].text, `r1-name goes cold at 19:22`);
-});
-
-test("opened at the desk the row says the count alone and keeps its need", () => {
-  const value = answer([entry("r1"), uncovered("r2")]);
-  assert.deepEqual(line(rowReport(value, TIMES, { desk: true, open: true })), {
-    parts: [{ text: "2 running" }], needs: WAITING, opens: true,
-  });
+  assert.equal(rowReport(null, TIMES, PHONE), null);
+  assert.equal(rowReport(answer([]), TIMES, PHONE), null);
+  assert.equal(rowReport(parseRunning({ state: "error", detail: "no", count: 0, sessions: [] }), TIMES, PHONE), null);
 });
 
 test("on the phone the row is open, the count on the label's line and the fact empty", () => {
-  assert.deepEqual(line(rowReport(answer([entry("r1")]), TIMES, { desk: false, open: false })), {
+  assert.deepEqual(line(rowReport(answer([entry("r1")]), TIMES)), {
     parts: [], time: "1 running", needs: 0, opens: true, open: true,
   });
-  assert.deepEqual(line(rowReport(answer([uncovered("r1")]), TIMES, { desk: false, open: true })), {
+  assert.deepEqual(line(rowReport(answer([uncovered("r1")]), TIMES, PHONE)), {
     parts: [], time: "1 running", needs: WAITING, opens: true, open: true,
   });
 });
 
 test("the count is the answer's, not the entries it carries", () => {
-  assert.equal(rowReport(answer([entry("r1")], 7), TIMES, DESK).parts[0].text, "7 running");
+  assert.equal(rowReport(answer([entry("r1")], 7), TIMES, PHONE).time, "7 running");
 });
 
 // --- the report's items and figures -------------------------------------------------------------
@@ -176,31 +147,29 @@ test("each uncovered session is an item, soonest cold first, keyed by its launch
                                                 session_id: null, where: { target: "terminal", folder: "p" } }),
     entry("kept", { waits: agents(1), cache: warm(UNTIL), covered: true }),
   ]);
-  assert.deepEqual(rowReport(value, TIMES, { ...DESK, sessions: true }).items, [
+  assert.deepEqual(rowReport(value, TIMES, PHONE).items, [
     { key: "soon", title: "hd-draft", words: "goes cold at 19:22", harness: "codex", harness_label: "codex",
-      detail: "terminal", href: "/m/ui/#launch-soon" },
+      detail: "terminal" },
     { key: "late", title: "captain", words: "goes cold at 19:40", harness: "claude", harness_label: "Claude Code",
-      model: "opus", detail: "slot 4", href: `/m/sessions/claude/${SID}` },
+      model: "opus", detail: "slot 4" },
   ]);
 });
 
 test("an item's words say an estimated cold time, and with no time only that it goes cold", () => {
   const value = answer([uncovered("a", UNTIL, { cache: warm(UNTIL, true) }), uncovered("b", "not a time")]);
-  assert.deepEqual(rowReport(value, TIMES, DESK).items.map((item) => item.words),
+  assert.deepEqual(rowReport(value, TIMES, PHONE).items.map((item) => item.words),
                    ["goes cold at 19:22, est.", "goes cold"]);
 });
 
-test("an item links where its Open goes at the desk, and nowhere on the phone", () => {
+test("an item links nowhere", () => {
   const value = answer([uncovered("r1")]);
-  assert.equal(rowReport(value, TIMES, DESK).items[0].href, "/m/ui/#launch-r1");
-  assert.equal(rowReport(value, TIMES, { ...DESK, sessions: true }).items[0].href, `/m/sessions/claude/${SID}`);
-  const phone = rowReport(value, TIMES, { desk: false, open: true }).items[0];
+  const phone = rowReport(value, TIMES, PHONE).items[0];
   assert.equal("href" in phone, false);
   assert.equal(phone.title, "r1-name");
 });
 
 test("with no uncovered session the report has no item and needs nothing", () => {
-  const report = rowReport(answer([entry("r1"), entry("r2", { cache: { state: "cold", until: null } })]), TIMES, DESK);
+  const report = rowReport(answer([entry("r1"), entry("r2", { cache: { state: "cold", until: null } })]), TIMES, PHONE);
   assert.deepEqual(report.items, []);
   assert.equal(report.needs, 0);
 });
@@ -217,8 +186,7 @@ test("the figures count the sessions of each harness, the most first, by its dis
     { label: "Codex", value: 1, harness: "codex", harness_label: "Codex" },
     { label: "grok", value: 1, harness: "grok", harness_label: "grok" },
   ];
-  assert.deepEqual(rowReport(value, TIMES, DESK).figures, figures);
-  assert.deepEqual(rowReport(value, TIMES, { desk: false, open: true }).figures, figures);
+  assert.deepEqual(rowReport(value, TIMES, PHONE).figures, figures);
 });
 
 // --- facts Home hands the row --------------------------------------------------------------------
@@ -251,14 +219,13 @@ test("a session's fact is found by its claim, never by its launch id, and none w
   assert.equal(factFor(unknown, readHanded({ "request/r1": { name: "x" } })), undefined);
 });
 
-test("a typed name takes the place of the launcher's on the row, the line and the item", () => {
+test("a typed name takes the place of the launcher's on the row and the item", () => {
   const facts = readHanded({ [claim("r1")]: { name: "typed planner" } });
   const loud = uncovered("r1", UNTIL, { session_id: own("r1").session_id, identity: "mate" });
   assert.equal(sessionName(loud, TIMES, factFor(loud, facts)), "typed planner");
   assert.equal(sessionName(loud, TIMES), "mate");
   const value = answer([loud]);
-  const report = rowReport(value, TIMES, { ...DESK, facts });
-  assert.equal(report.parts[0].text, "typed planner goes cold at 19:22");
+  const report = rowReport(value, TIMES, { facts });
   assert.equal(report.items[0].title, "typed planner");
   assert.equal(report.items[0].key, "r1");
   assert.equal(rowAttrs(loud, TIMES, true, factFor(loud, facts)).name, "typed planner");
@@ -290,27 +257,9 @@ test("the line counts the sessions a fact says are working, and says nothing of 
   const facts = readHanded({ [claim("r1")]: { mark: "working" }, [claim("r2")]: { mark: "idle" },
                              [claim("r3")]: { mark: "working" } });
   assert.equal(workingCount(value, facts), 2);
-  assert.deepEqual(line(rowReport(value, TIMES, { ...DESK, facts })), {
-    parts: [{ text: "3 running · 2 working" }], needs: 0, opens: true });
-  assert.equal(rowReport(value, TIMES, { desk: false, open: true, facts }).time, "3 running · 2 working");
-  assert.equal(countText(value, readHanded({ [claim("r2")]: { mark: "idle" } }), false), "3 running");
-});
-
-test("with needs-drawn the line leaves out the uncovered session and says how many Home draws", () => {
-  const value = answer([own("r1"), uncovered("r2"), uncovered("r3", "2026-03-01T19:40:00Z")]);
-  const drawn = rowReport(value, TIMES, { ...DESK, drawn: true });
-  assert.deepEqual(line(drawn), { parts: [{ text: "3 running · 2 in Needs you above" }], needs: WAITING, opens: true });
-  assert.deepEqual(drawn.items.map((item) => item.key), ["r2", "r3"]);
-  assert.equal(rowReport(value, TIMES, { desk: false, open: true, drawn: true }).time,
-               "3 running · 2 in Needs you above");
-  // With nothing uncovered there is nothing to say.
-  assert.equal(countText(answer([own("r1")]), {}, true), "1 running");
-});
-
-test("with needs-drawn the opened list leaves out the uncovered sessions", () => {
-  const value = answer([own("r1"), uncovered("r2"), own("r3"), own("r4"), own("r5"), uncovered("r6")]);
-  assert.deepEqual(shownSessions(value, { drawn: true }).map((one) => one.request_id), ["r1", "r3", "r4", "r5"]);
-  assert.deepEqual(shownSessions(value).map((one) => one.request_id).slice(0, 2), ["r2", "r6"]);
+  assert.deepEqual(line(rowReport(value, TIMES, { facts })), {
+    parts: [], time: "3 running · 2 working", needs: 0, opens: true, open: true });
+  assert.equal(countText(value, readHanded({ [claim("r2")]: { mark: "idle" } })), "3 running");
 });
 
 // --- the list ------------------------------------------------------------------------------------
@@ -435,9 +384,9 @@ test("the row's tooltip is the launch's full name and its request id", () => {
   assert.equal(rowAttrs(raw, TIMES, true).name, "hd-draft");
 });
 
-test("closed at the desk, an uncovered session is named as its row names it", () => {
-  const report = rowReport(answer([uncovered("r1", UNTIL, { name: "20261201-1614-hd-draft" })]), TIMES, DESK);
-  assert.equal(report.parts[0].text, "hd-draft goes cold at 19:22");
+test("an uncovered session's item is named as its row names it", () => {
+  const report = rowReport(answer([uncovered("r1", UNTIL, { name: "20261201-1614-hd-draft" })]), TIMES, PHONE);
+  assert.equal(report.items[0].title, "hd-draft");
 });
 
 // --- where the links go -------------------------------------------------------------------------

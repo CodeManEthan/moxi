@@ -111,17 +111,27 @@ def _reads(entry: Mapping) -> list[str]:
     return [str(line) for line in ([reads] if isinstance(reads, str) else reads)]
 
 
+def _merge_target_does(settings, repo: str) -> str:
+    """What `merge-target` does in the project `repo` beyond git's merge."""
+    does = []
+    if own.generated_files(settings, repo) is not None:
+        does.append("rebuilds the generated files a merge leaves conflicted")
+    if own.settled_files(settings, repo) is not None:
+        does.append("runs the repo's own commands over the files it settles in a merge")
+    return " and ".join(does)
+
+
 def _commands(state: states.State, settings, repo: str, *, gated: bool) -> list[str]:
     """The commands a builder runs, from the worktree: `claim` first and `next` always,
     `precheck` where the pre-check's gate applies to the build (`gated`), `check` where
-    the repo declares one, `merge-target` where it names `generated_files`, and
+    the repo declares one, `merge-target` where it has one (`settings.has_merge_target`), and
     `finish` where the flow's finish is the builder's."""
     said = ["moxi rounds claim (first)", "moxi rounds next"]
     if gated:
         said.append(PRECHECK)
     if own.build_setting(settings, repo, "check") is not None:
         said.append("moxi rounds check")
-    if own.generated_files(settings, repo) is not None:
+    if own.has_merge_target(settings, repo):
         said.append(rebuilding.MERGE_TARGET)
     if _entry(state, FINISH).get("by") == BUILDER:
         said.append("moxi rounds finish")
@@ -311,8 +321,8 @@ def block(state: states.State, register: states.State, *, name: str, stage: str,
         *(_brought_line(one) for one in brought),
         f"you run {_NUMBERS.get(len(commands), len(commands))} commands, from the "
         f"worktree: {', '.join(commands)}",
-        *([f"{rebuilding.MERGE_TARGET}: to bring {target} into the branch; it rebuilds "
-           "the generated files a merge leaves conflicted"]
+        *([f"{rebuilding.MERGE_TARGET}: to bring {target} into the branch; it "
+           f"{_merge_target_does(settings, repo)}"]
           if rebuilding.MERGE_TARGET in commands else []),
         *([f"before moxi rounds check, run {PRECHECK} {name} {stage} until it says "
            "nothing is owed"] if PRECHECK in commands else []),

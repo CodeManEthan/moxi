@@ -182,6 +182,17 @@ def rules_file() -> Path:
     return codex_home() / "rules" / "loadout.rules"
 
 
+def entry_files(harness: str, env: Mapping[str, str] | None = None) -> list[Path]:
+    """Every file of `harness` that loadout's entries go in, for the account `env` names."""
+    home_dir, row = home(harness, env), takes.ROWS[harness]
+    found = [home_dir / row.global_name, home_dir / row.settings_name]
+    if harness == "claude":
+        found.append(claude_json(env))
+    elif harness == "codex":
+        found += [home_dir / rules_file().relative_to(codex_home()), home_dir / "config.toml"]
+    return found
+
+
 class Refused(harnessfile.Refused):
     """A harness file loadout can't use as it is: one line naming it and why."""
 
@@ -232,4 +243,5 @@ def _backups(harness: str) -> Path:
 
 __all__ = ["HARNESSES", "STANDING", "present", "shown", "claude_home",
            "claude_json", "codex_home", "opencode_home", "opencode_xdg_home", "pi_home", "home",
-           "place_dir", "settings_file", "global_file", "rules_file", "Refused", "Doc", "write", "backup"]
+           "place_dir", "settings_file", "global_file", "rules_file", "entry_files", "Refused",
+           "Doc", "write", "backup"]

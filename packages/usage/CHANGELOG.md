@@ -10,6 +10,9 @@
   an empty state. Neither tab, nor the strip's meter while its window fills early, takes the
   warning colour any more: `past 2×` is told in heavy words, and the mark on `Prices` takes
   the text colour.
+- `session-facts` adds, after a session's `context` figure, `context 1.5x` and `context 2x`
+  with the tokens at those marks, each only when the mark has a number above 0. The marks
+  are not multiples of each other.
 - `moxi doctor usage` no longer shows a failed row in place of its last rows, and a text
   that names a usage command no longer fails, where turns is installed but the part of it
   that answers which commands a session is refused can't be loaded: nothing is refused

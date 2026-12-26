@@ -1,5 +1,5 @@
-// What Home's Launches row says of the launch log, worked out with no DOM so the Node tests
-// can drive it. launches.ts draws it.
+// What the desk's Launches section says of the launch log, worked out with no DOM so the
+// Node tests can drive it. launches.ts draws it.
 //
 // Its facts come from `launchesView` in `panel.ts`: the launch state (with `(stale)` for
 // one not yet started; one that started says `running` or `ended` as its row's run says,
@@ -8,16 +8,18 @@
 // cell. An ended launch whose joined `/api/sessions` entry says `resumable` carries
 // `resume`, the session id `Resume` opens Home's box on.
 //
-// The row holds itself open and bare, so Home draws no line and the list shows with no
-// click under its own full-width heading: `Launches`, today's count, and `All launches` at
-// its right. The list shows the newest `SHOWN` launches; `All launches`
-// shows every launch read so far and reads the next older page of the log in place, as
-// long as the last page read was a full one.
+// The section stands last on the desk, under its own heading: `Launches`, today's count
+// and `the newest that ended`, with `All launches` and `Past sessions` at its right. With
+// no press it lists the newest `SHOWN` launches that neither run nor start (those that
+// ended, failed, went stale before a session, or whose run isn't known); the running and
+// starting ones are the tool boxes'. `All launches` shows every launch read, running ones
+// too, and reads the next older page of the log in place, as long as the last page read
+// was a full one.
 //
-// Each launch has an address on Home, `#launch-<request id>`, which opens its row
-// (`launch-address.ts`). Each row is led by the mark of its harness, and named as Home
-// names a running session (`shownName`), its launch's full name and request id in its
-// tooltip.
+// Each launch has an address on Home, `#launch-<request id>`, which shows and opens its row
+// whatever its state (`launch-address.ts`). Each row is led by the mark of its harness, and
+// named as the tool boxes name a running session (`shownName`), its launch's full name and
+// request id in its tooltip.
 //
 // Every string here goes into the page as text.
 
@@ -32,14 +34,12 @@ export const SHOWN = 5;
  * comes back shorter is the log's last. */
 export const PAGE = 50;
 
-/** The row's line, as the `detail` of a `moxi-home-row` event. */
+/** The section's report, as the `detail` of a `moxi-home-row` event: no parts and no
+ * needs, and `unread` while the log can't be read. */
 export interface RowReport {
-  parts: Array<{ text: string }>;
+  parts: [];
   needs: 0;
-  opens: true;
-  open: true;
-  /** Home draws no line: the list draws its own heading, full width. */
-  bare: true;
+  unread?: true;
 }
 
 /** One launch as Home's list draws it. */
@@ -156,20 +156,48 @@ export function todayWords(rows: readonly LaunchItem[], more: boolean, times: Ti
   return today === rows.length && more ? `${today}+ today` : `${today} today`;
 }
 
-/** The row's report to Home, held open and bare; its one part is the count the heading
- * shows. Null while there is nothing to show (the log not read yet, empty, or gone with
- * its module). */
-export function rowReport(view: LaunchesView, more: boolean, times: Times, now: TimeAt): RowReport | null {
-  const report = (text: string): RowReport => ({ parts: [{ text }], needs: 0, opens: true, open: true, bare: true });
-  if (view.state === "error") return report("can't be read");
-  if (view.rows.length === 0) return null;
-  return report(todayWords(view.rows, more, times, now));
+/** The section's report to Home: null while there is nothing read (the log not read yet,
+ * or gone with its module); `unread` while it can't be read. */
+export function rowReport(view: LaunchesView): RowReport | null {
+  if (view.state === "loading" || view.state === "gone") return null;
+  if (view.state === "error" || view.state === "failed") return { parts: [], needs: 0, unread: true };
+  return { parts: [], needs: 0 };
 }
 
-/** The launches the list shows: the newest `SHOWN` and each one `kept` (an address opened
- * it), or with `all` every one read. */
+/** Whether a launch runs or starts now: its session's run is `running`, or it is still
+ * `spawning` and not stale. The tool boxes show those. */
+export function runsOrStarts(item: LaunchItem): boolean {
+  const word = stateWord(item);
+  return word === "running" || word === "spawning";
+}
+
+/** The launches that neither run nor start, in the order read: those that ended, failed,
+ * went stale before a session, or whose run isn't known. */
+export function endedLaunches(view: LaunchesView): LaunchItem[] {
+  return view.rows.filter((row) => !runsOrStarts(row));
+}
+
+/** The launches the list shows: the newest `SHOWN` that neither run nor start and each one
+ * `kept` (an address opened it), whatever its state; or with `all` every one read. */
 export function shownLaunches(view: LaunchesView, all: boolean, kept: ReadonlySet<string> = new Set()): LaunchItem[] {
-  return all ? view.rows : view.rows.filter((row, at) => at < SHOWN || kept.has(row.request));
+  if (all) return view.rows;
+  const first = new Set(endedLaunches(view).slice(0, SHOWN).map((row) => row.request));
+  return view.rows.filter((row) => first.has(row.request) || kept.has(row.request));
+}
+
+/** The heading's dim words: today's count and `the newest that ended`, or with `all` only
+ * the count. */
+export function headWords(view: LaunchesView, all: boolean, more: boolean, times: Times, now: TimeAt): string {
+  const today = todayWords(view.rows, more, times, now);
+  return all ? today : `${today}, the newest that ended`;
+}
+
+/** What the list draws with no press: `list` its rows; `none` the heading and `No launch
+ * has ended yet.`, while launches run and none ended; `nothing` no heading and no list. */
+export function listState(view: LaunchesView, all: boolean, kept: ReadonlySet<string> = new Set()):
+    "list" | "none" | "nothing" {
+  if (all || shownLaunches(view, false, kept).length > 0) return "list";
+  return view.rows.some(runsOrStarts) ? "none" : "nothing";
 }
 
 /** The older rows to hold once the newest page went from `before` to `after`: each row of
@@ -187,7 +215,7 @@ export function keptOlder(before: readonly LaunchRow[], after: readonly LaunchRo
 /** Whether `All launches` has more to show: rows read and not shown, or an older page. */
 export function hasMore(view: LaunchesView, all: boolean, more: boolean): boolean {
   if (view.state !== "up" && view.state !== "failed") return false;
-  return (!all && view.rows.length > SHOWN) || more;
+  return (!all && view.rows.length > shownLaunches(view, false).length) || more;
 }
 
 /** The `/api/launches` path for one launch, by its request id. */

@@ -167,7 +167,10 @@ added as `--session-id`. A resume that names no id (`--continue`, `--resume` wit
 refused (`cache-unread`) until its adapter finds the session's turns endpoint. A name with no `@scope` is the global identity,
 so these two are `planner` and `reviewer`; add `@scope` only to keep apart two agents of
 one name in different projects. Each session is shown a short block at start explaining
-how to send and reply, and the current roster.
+how to send and reply, and the current roster. A launch that names `comms` among the start
+texts it goes without (the launcher's `start_text_off`) leaves both out, and the later
+lines on who joined and left with them; the session still gets its messages, and `moxi
+comms` still works in it.
 
 With the launcher installed, a seat preset's name is the seat's. A session the launcher
 started as another name, or with no comms name, is refused it and given the seat's

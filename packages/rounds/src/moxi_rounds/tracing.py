@@ -71,11 +71,15 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from . import (corrections, design_block, flows, folders, log, pointers, questions,
                ruling, searching, skips, versions)
 from . import state as states
 from .errors import NoLog, Unmet, Unreadable
+
+if TYPE_CHECKING:
+    from . import answering
 
 _STANDING = "S"
 _ROUND = "C"
@@ -90,34 +94,40 @@ _UNSEARCHED = {NO_SEARCH: "no ruling search declared",
                NO_WORDS: "no ruling search by words declared"}
 
 #: Reads another round of the project by its name, `<project>/<slug>`: the state of its
-#: log, or None where the project has no such round or its log can't be read.
-Rounds = Callable[[str], "states.State | None"]
+#: log, or None where the project has no such round or its log can't be read. A reader made
+#: with `cited` gives what a citation reads of that round alone (`answering.Cited`), which
+#: is all this module takes of it.
+Rounds = Callable[[str], "states.State | answering.Cited | None"]
 
 
-def rounds_of(project: str, rounds_dir: Path) -> Rounds:
+def rounds_of(project: str, rounds_dir: Path, *, cited: bool = False) -> Rounds:
     """A `Rounds` reader of the rounds of `project`, whose rounds folder is
     `rounds_dir`: each round's log is read and folded the first time it is asked for,
     and kept; inside `needs.reading()` the fold is the block's while the log is
-    unchanged (`needs.round_state`). A name of another project reads as None."""
-    read: dict[str, states.State | None] = {}
+    unchanged (`needs.round_state`). With `cited` what a citation reads of the round is
+    given and not its state (`needs.cited`), for a walk of many rounds that lets go of
+    their folds. A name of another project reads as None."""
+    read: dict[str, states.State | answering.Cited | None] = {}
 
-    def round_state(name: str) -> states.State | None:
+    def round_state(name: str) -> states.State | answering.Cited | None:
         if name not in read:
-            read[name] = _round_state(project, Path(rounds_dir), name)
+            read[name] = _round_state(project, Path(rounds_dir), name, cited=cited)
         return read[name]
 
     return round_state
 
 
-def _round_state(project: str, rounds_dir: Path, name: str) -> states.State | None:
+def _round_state(project: str, rounds_dir: Path, name: str, *,
+                 cited: bool) -> states.State | answering.Cited | None:
     owner, _slash, slug = name.partition("/")
     if owner != project or not folders.is_slug(slug):
         return None
     # The needs module reads through the write path, which reaches this one: it is
     # loaded when another round is first read.
     from . import needs
+    path = log.round_log(rounds_dir / slug)
     try:
-        return needs.round_state(log.round_log(rounds_dir / slug))
+        return needs.cited(path) if cited else needs.round_state(path)
     except (NoLog, Unreadable):
         return None
 
