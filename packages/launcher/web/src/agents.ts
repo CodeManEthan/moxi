@@ -15,7 +15,8 @@
 // project, where each works, its state and when it last started, Start or Open, and Edit on
 // a seat; a row with a twin says where its settings come from. The 200 names only the
 // launch log knows that were last started come first, then `Show more`. The helpers (child
-// presets) are listed at its foot. `#agents` opens it.
+// presets) are listed at its foot. `#agents` opens it, and `#agents?project=<key>` opens
+// it filtered to one project.
 //
 // New agent asks for a name and where it works, and says in plain words what that means.
 // It reads `/api/places` and `/api/agents-dir` as it opens, and offers the choices once both
@@ -41,6 +42,7 @@ import type { PropertyValues } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { api, gateway, navigate, setAddress, subscribe, times } from "/m/ui/client.js";
 
+import { parseAgentsAddress, worksInProject } from "./agents-address.ts";
 import {
   actOf, allLabel, bounded, editable, editOf, FILTERS, filtered, firstWhere, fitting, folderProblem, helpersOf, lateWords,
   markOf, nameProblem, newAgentOutcome, newAgentPost, ordered, parseAgents, parseAgentsDir, placeWords, presetOutcome,
@@ -50,8 +52,6 @@ import type { Act, Agent, Agents, AgentsDir, Fact, Filter, Helper, ProjectChoice
 import { go } from "./go.ts";
 
 const TAG = "moxi-launcher-agents";
-/** The address that opens All agents. */
-const ALL_ADDRESS = "#agents";
 /** The least time between two reads of `/api/agents`. */
 const READ_MS = 5_000;
 /** How long New agent waits for each of `/api/places` and `/api/agents-dir`. */
@@ -125,6 +125,7 @@ export class LauncherAgents extends LitElement {
     .problem, [data-where], [data-folder], [role="status"] { overflow-wrap: anywhere; }
     .where { border: 0; margin: 0; padding: 0; min-width: 0; }
     .tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+    .scope { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; color: var(--moxi-text-dim); }
     .filters { display: inline-flex; flex-wrap: wrap; gap: 6px; }
     .filters .bt[aria-pressed="true"] { border-color: var(--moxi-text-dim); background: var(--moxi-selected-soft);
                                         font-weight: 600; }
@@ -132,6 +133,8 @@ export class LauncherAgents extends LitElement {
     th { text-align: left; font-weight: 600; color: var(--moxi-text-dim); padding: 4px 8px 4px 0; }
     td { padding: 5px 8px 5px 0; border-top: 1px solid var(--moxi-border); vertical-align: top; }
     td .dim { white-space: normal; }
+    /* A long name wraps in its row, breaking inside a word where it must; a tile keeps one line. */
+    td .name { white-space: normal; overflow-wrap: anywhere; }
     td .acts { margin: 0; white-space: nowrap; }
     /* On a phone an agent is a block: its name and settings, then each fact with its column's name. */
     @media (max-width: 720px) {
@@ -152,6 +155,7 @@ export class LauncherAgents extends LitElement {
     width: { state: true },
     tail: { state: true },
     all: { state: true },
+    project: { state: true },
     filter: { state: true },
     query: { state: true },
     form: { state: true },
@@ -169,6 +173,7 @@ export class LauncherAgents extends LitElement {
   width = 0;
   tail = 0;
   all = false;
+  project: string | null = null;
   filter: Filter = "all";
   query = "";
   form: NewForm | null = null;
@@ -192,7 +197,10 @@ export class LauncherAgents extends LitElement {
     if (document.visibilityState === "visible") this.#soon();
   };
   #addressed = (): void => {
-    if (location.hash === ALL_ADDRESS) this.#openAll();
+    const address = parseAgentsAddress(location.hash);
+    if (address === null) return;
+    this.project = address.project;
+    this.#openAll();
   };
 
   connectedCallback(): void {
@@ -273,8 +281,13 @@ export class LauncherAgents extends LitElement {
   }
 
   #toggleAll(): void {
-    if (this.all) this.all = false;
-    else this.#openAll();
+    if (this.all) {
+      this.all = false;
+      this.project = null;
+    } else {
+      this.project = null;
+      this.#openAll();
+    }
   }
 
   #more(): void {
@@ -442,7 +455,9 @@ export class LauncherAgents extends LitElement {
   }
 
   #allView(value: Agents, agents: Agent[], facts: Record<string, Fact>) {
-    const rows = filtered(agents, this.filter, this.query);
+    const scoped = this.project === null ? agents
+      : agents.filter((agent) => worksInProject(agent, this.project as string));
+    const rows = filtered(scoped, this.filter, this.query);
     return html`<section class="all" aria-label="All agents">
       <h3>All agents</h3>
       <div class="tools">
@@ -451,6 +466,9 @@ export class LauncherAgents extends LitElement {
         <span class="filters" role="group" aria-label="Show">${FILTERS.map((one) => html`<button type="button" class="bt"
           aria-pressed=${this.filter === one.key ? "true" : "false"}
           @click=${() => { this.filter = one.key; }}>${one.label}</button>`)}</span>
+        ${this.project === null ? nothing : html`<span class="scope" data-project-filter=${this.project}>In ${this.project}
+          <button type="button" class="linky" data-clear-project
+            @click=${() => { this.project = null; }}>Show all</button></span>`}
       </div>
       ${rows.length === 0 ? html`<p class="quiet">No agent matches.</p>` : html`<table class="agents" role="table">
         <thead><tr><th>Name</th><th>Works in</th><th>Now</th><th>Last started</th><th></th></tr></thead>
