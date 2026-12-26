@@ -40,7 +40,12 @@ class Tool:
     """A tool a harness gives an agent, or several that do one thing. `names` are the
     harness's own names for it, and `claude` the tools of Claude's whose work it does
     (`MCP` for every MCP server's tools), none when Claude has no such tool. An agent may
-    have it only when its source allows each of those.
+    have it only when its source allows each of those. A name in angle brackets is no tool:
+    the harness puts that into the agent's instructions, and no call shows its use.
+
+    `part` marks what does the work of a smaller tool of Claude's that goes with another
+    one there. Only a source that denies `claude` is asked about it: a list of allowed
+    tools that lacks it isn't.
 
     `denied_by` is the key that takes it away in an agent file of the harness's; empty when
     nothing in the file does. `hook_names` are the names a hook's matcher finds a call by,
@@ -55,14 +60,17 @@ class Tool:
     hook_names: tuple[str, ...] = ()
     hook_gap: str = ""
     shown: bool = True
+    part: bool = False
 
 
 #: The MCP servers' tools, whatever the server: in `Tool.claude`, and Claude's own pattern.
 MCP = "mcp__*"
 
-#: Claude's other names for a tool, each with the one `Tool.claude` has.
+#: Claude's other names for a tool, each with the one `Tool.claude` has. `PowerShell` is the
+#: shell too: no harness here has one for each.
 CLAUDE_ALIASES: Mapping[str, str] = {
     "MultiEdit": "Edit",
+    "PowerShell": "Bash",
     "Task": "Agent",
     "TaskCreate": "TodoWrite",
     "TaskGet": "TodoWrite",
@@ -70,68 +78,112 @@ CLAUDE_ALIASES: Mapping[str, str] = {
     "TaskUpdate": "TodoWrite",
 }
 
-#: Claude's tools that do a part of what another does, which a harness's tool for the whole
-#: can do too: held back there only with the whole.
-CLAUDE_PARTS: Mapping[str, str] = {
-    "NotebookEdit": "Edit",
-    "NotebookRead": "Read",
-}
-
-#: Claude's tools that no harness here has a tool for, beside those a row's tools name.
+#: Claude's tools that no harness here has a tool for, beside those a row's tools name. With
+#: those and `CLAUDE_ALIASES` it is every tool of Claude Code's own tools reference
+#: (code.claude.com/docs/en/tools-reference) as read on 2026-12-26, and older ones.
 CLAUDE_ONLY = frozenset({
+    "Artifact",
     "BashOutput",
+    "CodeHost",
+    "CronCreate",
+    "CronDelete",
+    "CronList",
+    "EndConversation",
     "EnterPlanMode",
     "EnterWorktree",
     "ExitWorktree",
     "KillShell",
+    "McpEvents",
+    "PushNotification",
+    "ReadNotifications",
+    "RemoteTrigger",
+    "ReportFindings",
+    "ScheduleWakeup",
+    "SearchSkills",
+    "SendFeedback",
+    "SendUserFile",
+    "ShareOnboardingGuide",
+    "SubagentHandback",
+    "SuggestSkills",
     "ToolSearch",
+    "WaitForMcpServers",
+    "Workflow",
+    "propose_skills",
 })
 
 #: OpenCode's tools, as a run of 1.19.5 listed them; `execute`, `lsp` and `plan_exit` only
 #: with its experimental switch on. Its list also has `invalid`, which answers a call of a
 #: tool that isn't there. One permission, `edit`, covers all three that change a file.
+#: `task` can also send more to an agent it started, and `execute` runs JavaScript that
+#: calls tools. Its instructions list the skills only for an agent that has `skill`.
 OPENCODE_TOOLS = (
     Tool(("read",), ("Read",), "read"),
+    Tool(("read",), ("NotebookRead",), "read", part=True),
     Tool(("glob",), ("Glob",), "glob"),
     Tool(("grep",), ("Grep",), "grep"),
     Tool(("bash",), ("Bash",), "bash"),
     Tool(("edit",), ("Edit",), "edit"),
     Tool(("write",), ("Write",), "edit"),
     Tool(("apply_patch",), ("Edit", "Write"), "edit"),
+    Tool(("edit", "write", "apply_patch"), ("NotebookEdit",), "edit", part=True),
     Tool(("task",), ("Agent",), "task"),
+    Tool(("task",), ("SendMessage",), "task", part=True),
     Tool(("webfetch",), ("WebFetch",), "webfetch"),
     Tool(("websearch",), ("WebSearch",), "websearch"),
     Tool(("todowrite",), ("TodoWrite",), "todowrite"),
     Tool(("skill",), ("Skill",), "skill"),
+    Tool(("<available_skills>",), ("ListSkills",), "skill", part=True),
     Tool(("question",), ("AskUserQuestion",), "question"),
     Tool(("plan_exit",), ("ExitPlanMode",), "plan_exit"),
     Tool(("lsp",), ("LSP",), "lsp"),
-    Tool(("execute",), (), "execute"),
+    Tool(("execute",), ("REPL",), "execute"),
     Tool(("<server>_<tool>",), (MCP,), "<server>_*"),
 )
+
+#: What a hook on an edit doesn't get in Codex as Claude gives it.
+_PATCH_GAP = "an edit reaches it as one patch in command, with no file_path"
 
 #: Codex's tools, as runs of 0.172.0 offered them to three models and to a subagent. No
 #: key of an agent file takes one away: in those runs a subagent had every tool of its
 #: session and the session's own sandbox, whatever its file's `sandbox_mode`,
-#: `default_permissions`, `web_search` and `mcp_servers` said. Left out: `exec` and `wait`,
-#: by which some models call the others, and `tool_search`, which finds them.
+#: `default_permissions`, `web_search` and `mcp_servers` said. Left out: `tool_search`, which
+#: finds the others. Its instructions give each agent the list of skills, which it reads
+#: through the shell; its text has the same for plugins and apps, and tools to find and
+#: suggest those, which no run without a sign-in was given.
 CODEX_TOOLS = (
     Tool(("exec_command", "write_stdin"), ("Bash",), hook_names=("Bash",),
          hook_gap="text typed into a shell that is already running doesn't reach it"),
+    Tool(("exec_command", "write_stdin"), ("Monitor",), hook_names=("Bash",), part=True),
+    Tool(("exec", "wait"), ("REPL",), part=True),
     Tool(("apply_patch",), ("Edit", "Write"), hook_names=("apply_patch", "Edit", "Write"),
-         hook_gap="an edit reaches it as one patch in command, with no file_path"),
+         hook_gap=_PATCH_GAP),
+    Tool(("apply_patch",), ("NotebookEdit",), hook_names=("apply_patch", "Edit", "Write"),
+         hook_gap=_PATCH_GAP, part=True),
     Tool(("view_image",), ("Read",), hook_names=("view_image",)),
+    Tool(("view_image",), ("NotebookRead",), hook_names=("view_image",), part=True),
     Tool(("web_search",), ("WebSearch", "WebFetch")),
-    Tool(("spawn_agent", "send_input", "wait_agent", "resume_agent", "close_agent",
-          "send_message", "followup_task", "interrupt_agent", "list_agents"),
-         ("Agent",), hook_names=("spawn_agent", "Agent"),
+    Tool(("spawn_agent", "resume_agent"), ("Agent",), hook_names=("spawn_agent", "Agent"),
          hook_gap="an agent's start reaches it as spawn_agent, with agent_type in place of "
                   "subagent_type"),
+    Tool(("send_input", "send_message", "followup_task"), ("SendMessage",), part=True),
+    Tool(("list_agents",), ("ListAgents",), part=True),
+    Tool(("wait_agent",), ("TaskOutput",), part=True),
+    Tool(("close_agent", "interrupt_agent"), ("TaskStop",), part=True),
+    Tool(("<skills_instructions>",), ("Skill",)),
+    Tool(("<skills_instructions>",), ("ListSkills",), part=True),
+    Tool(("<plugins_instructions>",), ("ListPlugins",), shown=False, part=True),
+    Tool(("<apps_instructions>",), ("ListConnectors",), shown=False, part=True),
+    Tool(("list_available_plugins_to_install",), ("SearchMcpRegistry", "SearchPlugins"),
+         shown=False, part=True),
+    Tool(("request_plugin_install",), ("SuggestConnectors", "SuggestPluginInstall"),
+         shown=False, part=True),
     Tool(("request_user_input",), ("AskUserQuestion",)),
     Tool(("create_goal", "get_goal", "update_goal"), hook_names=("create_goal",)),
     Tool(("image_generation",), shown=False),
-    Tool(("mcp__<server>__<tool>", "list_mcp_resources", "list_mcp_resource_templates",
-          "read_mcp_resource"), (MCP,), hook_names=(MCP,)),
+    Tool(("mcp__<server>__<tool>",), (MCP,), hook_names=(MCP,)),
+    Tool(("list_mcp_resources", "list_mcp_resource_templates"), ("ListMcpResourcesTool",),
+         hook_names=("list_mcp_resources",), part=True),
+    Tool(("read_mcp_resource",), ("ReadMcpResourceTool",), part=True),
 )
 
 
@@ -245,5 +297,5 @@ def with_own_keys(kind: str) -> list[str]:
     return [row.name for row in ROWS.values() if row.kind(kind).own_keys is not None]
 
 
-__all__ = ["CLAUDE_ALIASES", "CLAUDE_ONLY", "CLAUDE_PARTS", "MCP", "Kind", "Tool", "Takes",
+__all__ = ["CLAUDE_ALIASES", "CLAUDE_ONLY", "MCP", "Kind", "Tool", "Takes",
            "ROWS", "TOML_HARNESS", "names", "with_own_keys"]

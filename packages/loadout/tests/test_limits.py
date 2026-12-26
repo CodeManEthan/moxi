@@ -47,11 +47,11 @@ def test_the_limits_that_are_not_about_tools():
 
 def test_every_tool_the_list_lacks_counts():
     assert left_in("codex", tools="Read, Grep, Glob") == [
-        "Bash", "Edit", "Write", "WebSearch", "WebFetch", "Agent", "AskUserQuestion",
+        "Bash", "Edit", "Write", "WebSearch", "WebFetch", "Agent", "Skill", "AskUserQuestion",
         "create_goal", "image_generation", "MCP tools"]
     assert left_in("opencode", tools="Read, Grep, Glob") == [
         "Bash", "Edit", "Write", "Agent", "WebFetch", "WebSearch", "TodoWrite", "Skill",
-        "AskUserQuestion", "ExitPlanMode", "LSP", "execute", "MCP tools"]
+        "AskUserQuestion", "ExitPlanMode", "LSP", "REPL", "MCP tools"]
 
 
 def test_a_part_of_a_tool_is_none_of_it_when_allowed_and_all_of_it_when_denied():
@@ -91,7 +91,47 @@ def test_an_unknown_name_is_no_tool_when_allowed_and_a_limit_when_denied(harness
 
 
 def test_a_tool_only_claude_has_leaves_nothing_to_hold():
-    assert left_in("codex", disallowedTools="EnterWorktree, KillShell, Skill, TodoWrite") == []
+    assert left_in("codex", disallowedTools="EnterWorktree, KillShell, Grep, TodoWrite") == []
+
+
+def test_codex_gives_an_agent_its_skills_without_a_call():
+    assert left_in("codex", disallowedTools="Skill") == ["Skill"]
+    assert "Skill" not in left_in("codex", tools="Read, Skill")
+    assert limits.anything_left("codex", limits.read({"tools": "Skill"}))
+
+
+#: Every tool of Claude Code's tools reference, by what denying it alone leaves: nothing
+#: here, or the tool, in Codex alone or in both.
+PAGE = {
+    "neither": "Artifact CodeHost CronCreate CronDelete CronList EndConversation EnterPlanMode "
+               "EnterWorktree ExitPlanMode ExitWorktree Glob Grep LSP McpEvents "
+               "PushNotification ReadNotifications RemoteTrigger ReportFindings "
+               "ScheduleWakeup SearchSkills SendFeedback SendUserFile ShareOnboardingGuide "
+               "SubagentHandback SuggestSkills TaskCreate TaskGet TaskList TaskUpdate "
+               "TodoWrite ToolSearch WaitForMcpServers Workflow propose_skills",
+    "codex": "Agent AskUserQuestion Bash Edit ListAgents ListConnectors ListMcpResourcesTool "
+             "ListPlugins Monitor PowerShell REPL Read ReadMcpResourceTool "
+             "SearchMcpRegistry SearchPlugins Skill SuggestConnectors SuggestPluginInstall "
+             "TaskOutput TaskStop WebFetch WebSearch Write",
+    "both": "ListSkills NotebookEdit SendMessage",
+}
+
+
+@pytest.mark.parametrize("where, name", [
+    (where, name) for where, names in PAGE.items() for name in names.split()])
+def test_every_tool_of_claudes_page_is_known(where, name):
+    from moxi_loadout import opencode_agents
+
+    denied = limits.read({"disallowedTools": name})
+    assert limits.unknown(denied) == []
+    assert left_in("codex", disallowedTools=name) == ([] if where == "neither" else [name])
+    kept = opencode_agents.keep("x", denied, {}, opencode_agents.Added(saw_project=True))
+    assert (name in kept.partly) is (where == "both")
+
+
+def test_a_smaller_tool_is_asked_about_only_when_it_is_denied():
+    assert not {"SendMessage", "Monitor", "TaskStop"} & set(left_in("codex", tools="Read"))
+    assert not limits.anything_left("codex", limits.read({"tools": "SendMessage"}))
 
 
 def test_a_part_of_editing_is_held_only_with_all_of_it():

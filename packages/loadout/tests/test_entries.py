@@ -608,6 +608,23 @@ def mcp_hook(name: str, command: str = "true") -> str:
             f'command = "{command}"\n')
 
 
+def test_a_matcher_the_person_can_write_for_codex_too_is_theirs_to_mend(lo):
+    pytest.importorskip("moxi_turns")
+    def hook(name: str, matcher: str) -> str:
+        return (f'[hook.{name}]\nevent = "PreToolUse"\nmatcher = "{matcher}"\n'
+                'command = "true"\n')
+
+    write(lo, '[user]\nhooks = ["none", "some"]\n' + hook("none", "mcp__a-b__.*")
+          + hook("some", "mcp__c__x, mcp__d__y|mcp__e__z"))
+    install.install()
+    state, reason, mendable = hook_rows(install.status())["none"]
+    assert (state, mendable) == ("off", True) and "mcp__a[-_]b__.*" in reason
+    trust(("PreToolUse", 0))
+    state, reason, mendable = hook_rows(install.status())["some"]
+    assert (state, mendable) == ("partly", True) and reason.startswith(
+        "mcp__c__x and mcp__d__y calls don't reach it")
+
+
 def test_a_codex_hook_is_ok_only_once_trusted_and_whole(lo):
     pytest.importorskip("moxi_turns")
     write(lo, '[user]\nhooks = ["a", "guard-rm", "note", "read"]\n' + mcp_hook("a") + HOOK

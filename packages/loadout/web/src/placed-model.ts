@@ -149,6 +149,8 @@ function sentenceOf(kind: Kind, word: string, row: ViewRow, sectionLabel: string
     case "would be committed": return `git would commit ${lower(subject)} in ${sectionLabel}`;
     case "can't be read": return `${subject} can't be read from your folder`;
     case "holds partly": return `${subject} is in place and holds only partly`;
+    // A hook whose matcher finds nothing there, though another way to write it would.
+    case "off": return `${subject} gets none of its calls in ${harnesses}`;
     default: return `${subject} reads ${word}`;
   }
 }

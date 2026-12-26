@@ -83,7 +83,43 @@ def test_a_server_the_list_names_is_kept():
 
 def test_one_denied_mcp_tool_is_denied_wherever_its_server_is():
     permission, out = made(Added(), disallowedTools="mcp__probe__look, mcp__other")
-    assert permission == {"probe_look": "deny", "other_*": "deny"} and out.partly == ""
+    assert permission == dict.fromkeys(
+        ["probe_look", "probe_look__*", "probe__look_*", "other_*"], "deny")
+    assert out.partly == ""
+
+
+@pytest.mark.parametrize("entry, taken, kept", [
+    ("mcp__reports__v2__*", ["reports__v2_run", "reports_v2__run"], ["reports_run"]),
+    ("mcp__reports__v2__run", ["reports__v2_run", "reports_v2__run"], ["reports__v2_other"]),
+    ("mcp__reports__v2", ["reports__v2_run", "reports_v2"], ["reports_v3"]),
+    ("mcp__reports", ["reports_run", "reports__v2_run"], ["reports2_run"]),
+    ("mcp__reports__*", ["reports_run", "reports__v2_run"], ["reports2_run"]),
+    ("mcp__a__get_*", ["a_get_x", "a__get_b_x"], ["a_put_x"]),
+    ("mcp__my-srv__do-it", ["my-srv_do-it"], ["my_srv_do_it"]),
+])
+def test_a_denied_entry_takes_every_tool_it_can_name_in_claude(entry, taken, kept):
+    from moxi_loadout import opencode_rules
+
+    keys = made(disallowedTools=entry)[0]
+    for name in taken:
+        assert any(opencode_rules.covers(key, name) for key in keys), (keys, name)
+    for name in kept:
+        assert not any(opencode_rules.overlap(key, name) for key in keys), (keys, name)
+
+
+def test_a_server_with_two_underscores_is_opened_by_no_list():
+    there = Added(servers=("reports", "reports__v2"), saw_project=True)
+    assert {"reports_*", "reports__v2_*"} <= set(made(there, tools="mcp__reports__v2__*, Read")[0])
+    permission = made(there, tools="mcp__reports, Read")[0]
+    assert "reports__v2_*" in permission and "reports_*" not in permission
+
+
+def test_powershell_is_the_shell():
+    permission, out = made(disallowedTools="PowerShell")
+    assert permission == {"bash": "deny"} and out.partly == ""
+    assert out.notes == ["Bash goes too, since OpenCode has one shell for Bash and PowerShell"]
+    assert made(disallowedTools="Bash, PowerShell")[1].notes == []
+    assert "bash" not in made(tools="Read, PowerShell")[0]
 
 
 def test_a_persons_own_tools_are_denied_by_their_files_name():
@@ -186,6 +222,41 @@ def test_an_items_key_that_lifts_a_standing_limit_is_named_with_it(standing, own
     assert (out.partly == "") is holds
     if not holds:
         assert "stands in OpenCode's config" in out.partly and out.mendable
+
+
+CANT_SEE = "which MCP servers a project adds"
+PLUGIN = Added(servers=("probe",), plugins=("theirs.js",), saw_project=True)
+UNREAD = Added(servers=("probe",), unread=("/x/opencode.json",), saw_project=True)
+
+
+@pytest.mark.parametrize("there, own, said", [
+    (Added(servers=("probe",)), {"*_*": "deny", "probe_*": "allow"}, ""),
+    (Added(servers=("probe",)), {"*": "deny", "read": "allow", "probe_*": "allow"}, ""),
+    (Added(servers=("probe",)), {"probe_*": "allow"}, CANT_SEE),
+    (Added(servers=("probe",)), {"*_*": "deny", "p*": "allow"}, '"p*": "allow" among'),
+    (Added(servers=("probe",)), {"*_*": "deny", "*_look": "ask"}, '"*_look": "ask" among'),
+    (Added(servers=("probe",)), {"*_*": {"x": "deny"}}, CANT_SEE),
+    (PLUGIN, {"*": "deny", "read": "allow"}, ""),
+    (PLUGIN, {"*": "deny", "probe_*": "allow"}, ""),
+    (PLUGIN, {"read": "allow", "*": "deny"}, ""),
+    (PLUGIN, {"*_*": "deny"}, "theirs.js may add tools"),
+    (PLUGIN, {"*": "deny", "m*": "allow"}, "theirs.js may add tools"),
+    (UNREAD, {"*": "deny"}, ""),
+    (UNREAD, {"*_*": "deny"}, "can't tell what it adds"),
+    (UNREAD, {"*": "deny", "read": "allow"}, 'can\'t tell whether "read": "allow" among'),
+])
+def test_what_nobody_sees_is_said_only_where_the_items_keys_leave_it_open(there, own, said):
+    _, out = made(there, {"permission": own}, tools="Read, mcp__probe")
+    assert said in out.partly and (out.partly == "") is (said == "")
+
+
+def test_a_tool_the_items_keys_close_is_not_said_to_be_left():
+    source = {"disallowedTools": "NotebookEdit, SendMessage"}
+    assert "NotebookEdit and SendMessage away" in made(**source)[1].partly
+    own = {"permission": {"edit": "deny", "task": "deny"}}
+    assert made(extra=own, **source)[1].partly == ""
+    own = {"permission": {"edit": {"*": "deny", "*.md": "allow"}, "task": "deny"}}
+    assert "takes NotebookEdit away" in made(extra=own, **source)[1].partly
 
 
 # -- what is read --------------------------------------------------------------------------

@@ -71,8 +71,8 @@ def is_mcp(entry: str) -> bool:
 
 def refused(tool: takes.Tool, limits: Limits) -> list[str]:
     """Why an agent with `limits` may not have `tool`: the denied entries that name it, and
-    each tool of Claude's whose work it does and the list of allowed ones lacks. Empty when
-    it may."""
+    each tool of Claude's whose work it does and the list of allowed ones lacks, but for one
+    that is a `part`. Empty when it may."""
     if not tool.claude:
         return [] if limits.allowed is None else [tool.names[0]]
     whole = {name for name, is_whole in map(tool_of, limits.allowed or ()) if is_whole}
@@ -84,7 +84,7 @@ def refused(tool: takes.Tool, limits: Limits) -> list[str]:
         else:
             out += [entry for entry in limits.denied if tool_of(entry)[0] == name]
             lacks = name
-        if limits.allowed is not None and name not in whole:
+        if limits.allowed is not None and name not in whole and not tool.part:
             out.append(lacks)
     return list(dict.fromkeys(out))
 
@@ -95,7 +95,10 @@ def lacks(limits: Limits, name: str) -> bool:
 
 
 def server_and_tool(entry: str) -> tuple[str, str]:
-    """The server and the tool an `mcp__` entry names; no tool for the whole server's."""
+    """The server and the tool an `mcp__` entry of a list of allowed tools names, no tool
+    for the whole server's. A server's name can hold `__` itself, so this is one of the ways
+    to read the entry (`opencode_agents` goes through each for a denied one): the one with
+    the shortest server, by which a list never allows more than it says."""
     server, _, tool = tool_of(entry)[0].removeprefix("mcp__").partition("__")
     return server, "" if tool == "*" else tool
 
@@ -111,7 +114,8 @@ def servers_allowed(limits: Limits) -> list[str]:
 def anything_left(harness: str, limits: Limits) -> bool:
     """Whether the list of allowed tools names one that `harness` has something for, and
     that isn't denied: a whole tool, or a whole MCP server."""
-    named = {name for tool in takes.ROWS[harness].tools for name in tool.claude}
+    named = {name for tool in takes.ROWS[harness].tools if not tool.part
+             for name in tool.claude}
     return bool(servers_allowed(limits)) or any(not lacks(limits, name) for name in named)
 
 
@@ -124,8 +128,7 @@ def unknown(limits: Limits) -> list[str]:
 def is_unknown(entry: str) -> bool:
     """Whether `entry` names no tool of Claude's that loadout knows, nor an MCP one."""
     known = {name for row in takes.ROWS.values() for tool in row.tools for name in tool.claude}
-    known |= takes.CLAUDE_ONLY | set(takes.CLAUDE_PARTS)
-    return not is_mcp(entry) and tool_of(entry)[0] not in known
+    return not is_mcp(entry) and tool_of(entry)[0] not in known | takes.CLAUDE_ONLY
 
 
 def beyond(harness: str, limits: Limits, held: Collection[takes.Tool] = ()) -> list[str]:
@@ -135,10 +138,6 @@ def beyond(harness: str, limits: Limits, held: Collection[takes.Tool] = ()) -> l
     row = takes.ROWS[harness]
     left = [tool for tool in row.tools if tool not in held]
     out = [name for tool in left for name in refused(tool, limits)]
-    for entry in limits.denied:
-        whole = takes.CLAUDE_PARTS.get(tool_of(entry)[0])
-        if whole is not None and any(whole in tool.claude for tool in left):
-            out.append(entry)
     return list(dict.fromkeys(out + unknown(limits)))
 
 

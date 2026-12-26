@@ -384,9 +384,9 @@ export const STATES = ["ok", "partly", "missing", "stale", "modified", "blocked"
 export const FINE: ReadonlySet<string> = new Set(["ok", "partly", "off"]);
 
 /** Whether the user has something to do about `row`: any state not in `FINE`, or a
- * `partly` row they can mend. */
+ * `partly` or `off` row they can mend. */
 export function needsYou(row: Pick<Row, "state" | "mendable">): boolean {
-  return !FINE.has(row.state) || (row.state === "partly" && row.mendable === true);
+  return !FINE.has(row.state) || row.mendable === true;
 }
 
 /**

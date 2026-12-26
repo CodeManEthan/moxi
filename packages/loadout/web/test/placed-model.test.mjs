@@ -340,6 +340,18 @@ test("a rule in the way beside one in place counts as one placement that needs y
   }
 });
 
+test("a hook whose matcher finds nothing in one harness needs you, and its reason says what to write", () => {
+  const reason = "Edit and Write calls don't reach it: write its matcher as Edit|Write";
+  const view = fullView();
+  const hook = view.items.find((i) => i.kind === "hook");
+  view.rows = view.rows.filter((r) => !(r.kind === "hook" && r.name === hook.name && r.harness === "codex"));
+  view.rows.push(row({ kind: "hook", name: hook.name, harness: "codex", state: "off", reason, mendable: true,
+                       unsupported: true }));
+  const problem = one(view);
+  assert.deepEqual([problem.sentence, problem.word, problem.fix, problem.act],
+                   [`The hook ${hook.name} gets none of its calls in Codex`, "off", reason, null]);
+});
+
 test("two rules that hold partly for two reasons are one problem that gives both", () => {
   const partly = (reason) => ({ state: "partly", mendable: true, reason });
   const problem = one(ruleRows(fullView(), partly("One"), partly("Two")));

@@ -11,7 +11,9 @@ every project a project's own servers can't be seen, and the row says so.
 
 The item's own `permission` in `loadout.toml` comes last, key by key. What it lifts of the
 source's limits by name is the person's choice; a limit that stands in OpenCode's config
-and that it lifts makes the row `partly`.
+and that it lifts makes the row `partly`. What it closes itself is closed: a reason about a
+tool the file can't deny, or one nobody sees from here, is given only where those keys leave
+it open (`_left_open`).
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ import os
 import re
 import sys
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from moxi_loadout import limits as limits_mod
@@ -229,16 +231,15 @@ def _denies(source: Limits, there: Added) -> tuple[list[str], list[str]]:
     """The keys to deny, and a note for each entry of the source's that this narrows."""
     keys, notes = [], []
     for tool in takes.OPENCODE_TOOLS:
-        if tool is not _MCP_TOOL and limits_mod.refused(tool, source):
+        if tool is not _MCP_TOOL and not tool.part and limits_mod.refused(tool, source):
             keys.append(tool.denied_by)
     if _refuses_servers(source):
         allowed = _servers_allowed(source)
         keys += [f"{server}_*" for server in map(_spelled, there.servers)
                  if server not in allowed]
     for entry in filter(limits_mod.is_mcp, source.denied):
-        server, tool = limits_mod.server_and_tool(entry)
-        if "*" not in server:   # one with a star denies every server's
-            keys.append(f"{_spelled(server)}_{_spelled(tool) or '*'}")
+        if "*" not in limits_mod.server_and_tool(entry)[0]:   # one there denies every server's
+            keys += _named_by(entry)
     if source.allowed is not None:
         for tool in there.tools:
             keys += [key for key in (tool, f"{tool}_*") if key not in _OWN_NAMES]
@@ -254,7 +255,11 @@ def _denies(source: Limits, there: Added) -> tuple[list[str], list[str]]:
         whole_name, is_whole = limits_mod.tool_of(entry)
         if not is_whole and not limits_mod.is_mcp(entry) and not limits_mod.is_unknown(entry):
             notes.append(f"{entry} takes all of {whole_name} away")
-    lost = [n for tool in takes.OPENCODE_TOOLS if tool.denied_by in keys
+    if not limits_mod.lacks(replace(source, denied=()), "Bash") and {
+            entry.partition("(")[0].strip() for entry in source.denied
+            } & {"Bash", "PowerShell"} == {"PowerShell"}:
+        notes.append("Bash goes too, since OpenCode has one shell for Bash and PowerShell")
+    lost = [n for tool in takes.OPENCODE_TOOLS if tool.denied_by in keys and not tool.part
             and not limits_mod.refused(tool, source) for n in tool.claude]
     notes += [f"{n} goes too, since OpenCode has one permission for Edit and Write"
               for n in lost]
@@ -277,8 +282,29 @@ def _spelled(name: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_*-]", "_", name)
 
 
+def _named_by(entry: str) -> list[str]:
+    """The keys that deny every tool the denied `mcp__` `entry` names in Claude. There it
+    takes the tool with that whole name, and each whose name goes on after it with `__`; and
+    since a server's name can hold `__` too, the server may end at any `__` of it, or inside
+    a star. OpenCode has one `_` where the server ends."""
+    text = _spelled(limits_mod.tool_of(entry)[0].removeprefix("mcp__").removesuffix("__"))
+    keys = []
+    for name in [text] if "*" in text else [text, f"{text}__*"]:
+        ends = [i for i in range(1, len(name)) if name.startswith("__", i)]
+        keys += [f"{name[:i]}_{name[i + 2:]}" for i in ends] + [name] * ("*" in name)
+    keys = list(dict.fromkeys(keys))
+    return [key for key in keys if not any(
+        other != key and opencode_rules.covers(other, key) for other in keys)]
+
+
 def _is_pattern(tool: str) -> bool:
     return "*" in tool or "?" in tool
+
+
+def _names_one(tool: str) -> bool:
+    """Whether an own key names one tool, or one server's tools (`probe_*`), and so nothing
+    that nobody sees from here."""
+    return not _is_pattern(tool.removesuffix("_*")) and tool != "_*"
 
 
 def _lifting(key: str, own: list[Rule]) -> Rule | None:
@@ -295,15 +321,26 @@ def _lifting(key: str, own: list[Rule]) -> Rule | None:
     return found
 
 
-def _closes_servers(own: list[Rule]) -> bool:
-    """Whether the item's own rules take every MCP tool away."""
+def _left_open(own: list[Rule], tools: str) -> tuple[bool, Rule | None]:
+    """Whether the item's own rules leave open some of the `tools`, a pattern of names
+    nobody sees from here, and the rule that opens them where one does. The last rule that
+    matches wins; one that names a tool or a server opens nothing but that."""
     for rule in reversed(own):
-        if rule.rank < _DENY and _is_pattern(rule.tool) and opencode_rules.overlap(
-                rule.tool, _EVERY_SERVER):
-            return False
+        if rule.rank < _DENY and not _names_one(rule.tool) and opencode_rules.overlap(
+                rule.tool, tools):
+            return True, rule
         if rule.rank == _DENY and rule.pattern == "*" and opencode_rules.covers(
-                rule.tool, _EVERY_SERVER):
-            return True
+                rule.tool, tools):
+            return False, None
+    return True, None
+
+
+def _closed(own: list[Rule], key: str) -> bool:
+    """Whether the item's own rules take the tool that `key` denies away whole."""
+    for rule in reversed(own):
+        if opencode_rules.overlap(rule.tool, key):
+            return (rule.rank == _DENY and rule.pattern == "*"
+                    and opencode_rules.covers(rule.tool, key))
     return False
 
 
@@ -311,7 +348,8 @@ def _short(name: str, source: Limits, there: Added, denies: list[str],
            lifted: dict[str, Rule], own: list[Rule]) -> tuple[list[str], bool]:
     """What of the source's limits, and of those that stand, doesn't hold: a line for each
     part, and whether the person can mend every one."""
-    denied = [t for t in takes.OPENCODE_TOOLS if t is _MCP_TOOL or t.denied_by in denies]
+    denied = [t for t in takes.OPENCODE_TOOLS if t is _MCP_TOOL or t.denied_by in denies
+              or _closed(own, t.denied_by)]
     held = [t for t in denied if t.denied_by not in lifted]
     unmendable, mendable = [], []
     never = limits_mod.beyond("opencode", source, denied)
@@ -324,21 +362,31 @@ def _short(name: str, source: Limits, there: Added, denies: list[str],
         texts = " and ".join(dict.fromkeys(rule.text for rule in lifted.values()))
         mendable.append(f"{texts} among its opencode keys gives it {', '.join(freed)}, which "
                         "its source doesn't allow")
-    if source.allowed is not None and there.plugins:
+    refuses = _refuses_servers(source)
+    any_tool = source.allowed is not None and _left_open(own, "*")[0]
+    if any_tool and there.plugins:
         unmendable.append(f"OpenCode's plugin {', '.join(there.plugins)} may add tools "
                           "loadout can't see")
-    refuses = _refuses_servers(source)
-    if refuses and not there.saw_project and not _closes_servers(own):
+    is_open, opener = _left_open(own, _EVERY_SERVER)
+    any_server = is_open and refuses
+    if any_server and not there.saw_project and opener is not None:
+        mendable.append(f"{opener.text} among its opencode keys gives it the tools of MCP "
+                        "servers a project adds, which loadout can't see")
+    elif any_server and not there.saw_project:
         mendable.append(
             "loadout can't see which MCP servers a project adds, and the agent has their "
             f'tools: "{_EVERY_SERVER}" = "deny" in [agent.{name}.opencode.permission] takes '
             "every MCP tool away. OpenCode then refuses its file tools outside the project's "
             "folder too, and a project's own plugin, or a tool file of its own with a name of "
             "one word, can still give it more")
-    opens = any(rule.rank < _DENY for rule in own)
-    if there.unread and (refuses or opens):
-        mendable.append(f"{' and '.join(there.unread)} can't be read, so loadout can't tell "
-                        "what it adds")
+    if there.unread:
+        unread = f"{' and '.join(there.unread)} can't be read, so loadout can't tell"
+        allows = " and ".join(rule.text for rule in own if rule.rank < _DENY)
+        if refuses and (any_tool or any_server):
+            mendable.append(f"{unread} what it adds")
+        elif allows:
+            mendable.append(f"{unread} whether {allows} among its opencode keys lifts a "
+                            "limit that stands there")
     for rule, limit in opencode_rules.lifted(own, there.permission):
         mendable.append(f"{rule.text} among its opencode keys lifts {limit.text}, which "
                         "stands in OpenCode's config")

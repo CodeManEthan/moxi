@@ -134,6 +134,7 @@ class Entry:
     by: tuple = ()   # the items' names behind a whole-file entry (the Codex rules file)
     was: list | None = None   # the key an older loadout wrote this entry under
     partly: str = ""   # what of it doesn't hold in its harness however well it stands
+    mendable: bool = False   # and whether the person can mend some of that in their source
 
     def ident(self) -> tuple[str, str]:
         kind, _, name = self.item.partition(":")
@@ -250,8 +251,9 @@ def wanted(manifest, loadout_dir, rows: dict, run: Run, records=(),
                     run.rows.append(Row(USER, kind, name, h, "off", how.off,
                                         unsupported=True))
                     continue
-                if kind == "hook" and (off := hook_reach.reach(h, table).off):
-                    run.rows.append(Row(USER, kind, name, h, "off", off, unsupported=True))
+                if kind == "hook" and (found := hook_reach.reach(h, table)).off:
+                    run.rows.append(Row(USER, kind, name, h, "off", found.off,
+                                        mendable=found.mendable, unsupported=True))
                     continue
                 try:
                     out += _build(kind, name, table, h, loadout_dir, run)
@@ -291,9 +293,10 @@ def _hook(item, name, table, h, loadout_dir, run) -> list[Entry]:
     if table.get("timeout") is not None:
         handler["timeout"] = table["timeout"]
     group = ({"matcher": matcher} if matcher else {}) | {"hooks": [handler]}
+    found = hook_reach.reach(h, table)
     return [Entry(item, h, str(hz.settings_file(h)), "hook",
                   [table["event"], matcher or "", handler["command"]], group,
-                  partly=hook_reach.reach(h, table).partly)]
+                  partly=found.partly, mendable=found.mendable)]
 
 
 def _claude_permissions(item, name, table, h, loadout_dir, run) -> list[Entry]:
@@ -1333,7 +1336,7 @@ def _mark_partly(run: Run, doc, file: str, done: set[int]) -> None:
 def _mark_hooks(run: Run, file: str | None = None) -> None:
     """Say on each hook that stands, in `file` or in any, what doesn't hold: its harness
     skips it until the person trusts it, which they can mend where loadout can tell, and
-    what of its calls doesn't reach it, which they can't."""
+    what of its calls doesn't reach it, which they can where its matcher is why."""
     for a in run.actions:
         e = a.entry
         if e is None or e.kind != "hook" or file not in (None, e.file):
@@ -1342,7 +1345,7 @@ def _mark_hooks(run: Run, file: str | None = None) -> None:
         untrusted, mendable = _untrusted(e, groups.index(e.value)) \
             if takes.ROWS[e.harness].hook_trust and e.value in groups else ("", False)
         a.partly = "; ".join(filter(None, (untrusted, e.partly)))
-        a.mendable = mendable
+        a.mendable = mendable or e.mendable
 
 
 #: Why a hook of each state of `moxi_turns.codex_hook_trust` doesn't run, and what mends it.

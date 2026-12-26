@@ -7,8 +7,8 @@ The core's own rows already show every loadout placement that isn't ok. These ad
   from it (`fail`, naming the folder and what to do: `moxi_loadout.ledger.missing_manifest`).
 - harness <name>: each harness's items and entries that need the user, `modified`,
   `blocked`, `would-commit` and the rest, a harness file loadout can't read and a `partly`
-  one they can mend among them (`warn`). A `partly` one they can't mend is named in an
-  `ok` row.
+  or `off` one they can mend among them (`warn`). A `partly` one they can't mend is named
+  in an `ok` row.
 - sections: project sections refused this run, and loadout's ignore files edited since
   it wrote them (`warn`).
 - generated: generated agent files no agent uses any more (`warn`): an install deletes
@@ -188,7 +188,7 @@ def _listing(bad) -> str:
 def _fix(bad) -> str:
     if all(r.state in ("missing", "stale") for r in bad):
         return "moxi loadout install"
-    if all(r.state == "partly" for r in bad):
+    if all(r.mendable for r in bad):
         return ("mend it as its reason says" if len(bad) == 1 else
                 "mend each as its reason in moxi loadout status says")
     return "moxi loadout status"

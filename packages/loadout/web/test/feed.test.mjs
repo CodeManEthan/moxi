@@ -93,10 +93,11 @@ test("the states and the fine ones are the page server's", () => {
   assert.deepEqual([...FINE].sort(), ["off", "ok", "partly"]);
 });
 
-test("what needs the user: any state not fine, and a partly row they can mend", () => {
+test("what needs the user: any state not fine, and a partly or off row they can mend", () => {
   const needs = STATES.filter((state) => needsYou({ state, mendable: false }));
   assert.deepEqual(needs, ["missing", "stale", "modified", "blocked", "would-commit", "bad-source"]);
   assert.equal(needsYou({ state: "partly", mendable: true }), true);
+  assert.equal(needsYou({ state: "off", mendable: true }), true);
   // A row of a job that ran before rows said it.
   assert.equal(needsYou({ state: "partly" }), false);
 });

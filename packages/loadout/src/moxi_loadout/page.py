@@ -107,8 +107,9 @@ _PROBLEM = _MAYBE_SAYS
 #: `scope` is `user` or a project section's name, null for a placement whose record
 #: names none; `name` can be a path (an ignore file's row). `replaceable` says that
 #: `install --replace` places over what stands in the row's way: an occupant, one git
-#: tracks among them, or a file edited by hand. `mendable` says that the person can make a
-#: `partly` row hold in full.
+#: tracks among them, or a file edited by hand. `mendable` says that the person can mend
+#: some of what a `partly` row doesn't hold, or bring calls to a hook that is `off` for the
+#: way its matcher is written.
 ROW = lb.Out("table", items={
     "scope": _MAYBE_SAYS,
     "kind": _MAYBE,

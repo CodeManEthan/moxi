@@ -168,8 +168,9 @@ class Row:
     """One line of the run's report: an item for one harness, or a placement no longer
     wanted (`kind` and `name` from its record, when it has one). `replaceable` says that
     `install --replace` places over what stands in its way: an occupant (one git tracks
-    among them) or a file edited by hand. `mendable` says that the person can make a
-    `partly` row hold in full; it is false in every other state. `unsupported` marks an
+    among them) or a file edited by hand. `mendable` says that the person can mend
+    some of what a `partly` row doesn't hold, or bring calls to a hook that is `off` for the
+    way its matcher is written; it is false in every other state. `unsupported` marks an
     `off` row whose harness takes no item of that kind or form, and no other `off` row: not
     one switched off, or one whose module isn't installed or is broken. The page's view
     has it (`moxi_loadout.view`), `status --json` doesn't."""
@@ -189,7 +190,7 @@ class Row:
     @property
     def needs_you(self) -> bool:
         """The person has something to do about it: any state not in `FINE`, or a `partly`
-        row they can mend."""
+        or `off` row they can mend."""
         return self.state not in FINE or self.mendable
 
     def line(self) -> str:
