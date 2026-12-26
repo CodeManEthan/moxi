@@ -24,6 +24,9 @@ from moxi_launcher.compose import claude_sandbox
 
 from moxi_launcher.saved_asking import SavedFile, SavedRule, SavedUnread, SavedValue
 
+#: The registry's own reader, which the `registry` fixture stands in for.
+REGISTRY_TEXT = saved_asking._registry_text
+
 
 @pytest.fixture
 def home(tmp_path) -> Path:
@@ -53,6 +56,20 @@ def managed(tmp_path, monkeypatch) -> dict[str, Path]:
     codex = tmp_path / "codex-managed"
     monkeypatch.setattr(saved_asking, "_codex_managed", lambda env: codex)
     return {"claude": claude, "codex": codex, "opencode": opencode}
+
+
+@pytest.fixture(autouse=True)
+def registry(monkeypatch) -> dict[str, str]:
+    """The registry's policy values, by place: none until a test adds one."""
+    held: dict[str, str] = {}
+
+    def text(place: str) -> str:
+        if place not in held:
+            raise FileNotFoundError(place)
+        return held[place]
+
+    monkeypatch.setattr(saved_asking, "_registry_text", text)
+    return held
 
 
 def write(path: Path, text: str | bytes) -> Path:
@@ -146,6 +163,42 @@ def test_a_claude_managed_dir_that_cant_be_listed_is_said(home, env, managed):
     assert [(u.file, u.key) for u in reading.unread] == [(str(drop_ins), None)]
     assert reading.unread[0].reason.startswith(saved_asking.UNREADABLE)
     assert shown(reading) == [(str(user), "permissions.defaultMode", "plan")]
+
+
+def test_claudes_registry_policies_stand_around_the_managed_files(
+        monkeypatch, home, env, managed, registry):
+    monkeypatch.setattr(saved_asking.sys, "platform", "win32")
+    machine = saved_asking.CLAUDE_MACHINE_POLICY
+    account = saved_asking.CLAUDE_ACCOUNT_POLICY
+    registry.update({machine: mode("plan"), account: mode("auto")})
+    file = write(managed["claude"] / "managed-settings.json", mode("default"))
+    user = write(home / ".claude" / "settings.json", mode("acceptEdits"))
+    reading = saved_asking.saved_asking("claude", None, env)
+    assert [(v.file, v.source, v.value) for v in reading.values] == [
+        (machine, "managed", "plan"), (str(file), "managed", "default"),
+        (account, "managed", "auto"), (str(user), "user", "acceptEdits")]
+    registry[machine] = "{ not JSON"
+    del registry[account]
+    reading = saved_asking.saved_asking("claude", None, env)
+    assert [u.file for u in reading.unread] == [machine]
+    assert reading.unread[0].reason.startswith(saved_asking.UNPARSED)
+    assert (account, False) in [(f.file, f.is_there) for f in reading.files]
+
+
+def test_the_registry_is_looked_at_on_windows_alone(monkeypatch, env, registry):
+    monkeypatch.setattr(saved_asking.sys, "platform", "linux")
+    registry[saved_asking.CLAUDE_MACHINE_POLICY] = mode("plan")
+    assert saved_asking.saved_asking("claude", None, env).values == ()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="reads Windows' registry")
+def test_a_registry_value_is_read_as_its_text():
+    version = "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\"
+    assert REGISTRY_TEXT(version + "ProductName").startswith("Windows")
+    with pytest.raises(FileNotFoundError):
+        REGISTRY_TEXT(version + "moxi-names-no-such-value")
+    with pytest.raises(ValueError):
+        REGISTRY_TEXT(version + "InstallDate")    # a number
 
 
 # -- Codex ------------------------------------------------------------------------------

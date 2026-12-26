@@ -259,7 +259,7 @@ would otherwise ask about (the row `asking.<harness>`):
 
 | Harness | File and key | Values that warn |
 |---|---|---|
-| Claude Code | the managed settings (`managed-settings.json` and the files of `managed-settings.d` in `/etc/claude-code`, on macOS in `/Library/Application Support/ClaudeCode`, and there the managed preferences), then `settings.json` in `CLAUDE_CONFIG_DIR`, else `~/.claude`: `permissions.defaultMode` | `acceptEdits`, `auto`, `bypassPermissions` |
+| Claude Code | the managed settings (`managed-settings.json` and the files of `managed-settings.d` in `/etc/claude-code`, on macOS in `/Library/Application Support/ClaudeCode`, on Windows in `C:\Program Files\ClaudeCode`; on macOS the managed preferences too, on Windows the registry's `SOFTWARE\Policies\ClaudeCode`), then `settings.json` in `CLAUDE_CONFIG_DIR`, else `~/.claude`: `permissions.defaultMode` | `acceptEdits`, `auto`, `bypassPermissions` |
 | Codex | `config.toml` in `CODEX_HOME`, else `~/.codex`: `default_permissions`, then `sandbox_mode`; independently, `approvals_reviewer` | `:danger-full-access`, `:workspace`; `danger-full-access`, and `workspace-write` except on Windows; `auto_review` |
 | Grok | `config.toml` in `GROK_HOME`, else `~/.grok`: under `[ui]`, `permission_mode`, then `yolo`, then `approval_mode`; Claude Code's `permissions.defaultMode` too | `always-approve`, `auto`, `bypassPermissions`; `true`; `always-approve`; Claude Code's `bypassPermissions` |
 | Muse | `muse/settings.json` in `XDG_CONFIG_HOME`, else `~/.config`: `permissions.default_profile` | `:unrestricted` |

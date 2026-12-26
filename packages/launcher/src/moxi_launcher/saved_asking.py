@@ -27,7 +27,12 @@ What it reads, the weightiest first:
 * **Claude Code:** the managed sources `compose.claude_sandbox.managed_paths` names for
   the system (on macOS the managed preferences for the account `USER` names, then the
   device's, before the files), the drop-ins of `managed-settings.d` in reverse name order
-  (a later one merges over an earlier one) and `managed-settings.json`; then the
+  (a later one merges over an earlier one) and `managed-settings.json`. On Windows the
+  policy in the registry comes before those files for the machine (`HKLM`) and after them
+  for the account (`HKCU`): the JSON in the value `Settings` of
+  `SOFTWARE\\Policies\\ClaudeCode`, whose `file` is its place in the registry. Unless told to
+  merge them, Claude Code uses only the first of the preferences or the machine's policy,
+  the files, and the account's policy that sets anything; this gives them all. Then the
   project's `.claude/settings.local.json` (`local`) and `.claude/settings.json` in
   `cwd`; then `settings.json` in `CLAUDE_CONFIG_DIR`, else `~/.claude`.
   `permissions.defaultMode` is a `mode` value and `sandbox.enabled` a `sandbox` value.
@@ -146,6 +151,9 @@ CODEX_TOOL = "shell"
 GROK_KEYS = (("ui", "permission_mode"), ("ui", "yolo"), ("ui", "approval_mode"))
 #: The key Claude Code keeps its permission mode under, which Grok reads too.
 CLAUDE_MODE = ("permissions", "defaultMode")
+#: Claude Code's policy values in Windows' registry, the machine's and the account's.
+CLAUDE_MACHINE_POLICY = "HKLM\\SOFTWARE\\Policies\\ClaudeCode\\Settings"
+CLAUDE_ACCOUNT_POLICY = "HKCU\\SOFTWARE\\Policies\\ClaudeCode\\Settings"
 #: OpenCode's two settings files in a folder, the later the weightier.
 OPENCODE_FILES = ("opencode.json", "opencode.jsonc")
 
@@ -216,7 +224,7 @@ class SavedReading:
 @dataclass(frozen=True)
 class _Place:
     """A file to look for: its `path`, `source` and `harness`, and how its text
-    `load`s."""
+    `load`s; with `load` `registry` the `path` is a value in Windows' registry."""
 
     path: Path
     source: str
@@ -362,6 +370,8 @@ def _claude_managed(env: Mapping[str, str]) -> list[_Place]:
     `managed-settings.d` folder that can't be listed stands in its files' place."""
     user = env.get("USER") or env.get("LOGNAME") or None
     found: list[_Place] = []
+    if sys.platform == "win32":
+        found.append(_Place(Path(CLAUDE_ACCOUNT_POLICY), "managed", "claude", "registry"))
     for path in claude_sandbox.managed_paths(sys.platform, user=user):
         if path.suffix == ".plist":
             found.append(_Place(path, "managed", "claude", "plist"))
@@ -371,6 +381,8 @@ def _claude_managed(env: Mapping[str, str]) -> list[_Place]:
             found.append(_Place(path, "managed", "claude", "json",
                                 unlisted=SavedUnread(str(path), f"{UNREADABLE} ({exc})")))
         found += [_Place(file, "managed", "claude", "json") for file in files]
+    if sys.platform == "win32":
+        found.append(_Place(Path(CLAUDE_MACHINE_POLICY), "managed", "claude", "registry"))
     return found[::-1]
 
 
@@ -759,9 +771,25 @@ def _prefix_rule(call: ast.Call) -> tuple[Any, Any] | None:
     return pattern, "allow" if decision is None else decision
 
 
+def _registry_text(place: str) -> str:
+    """The text of the value at `place` in Windows' registry (`HKLM` or `HKCU`, the key,
+    the value's name); raises `FileNotFoundError` where it isn't there and `ValueError`
+    where it isn't text."""
+    import winreg
+
+    hive, _, rest = place.partition("\\")
+    key_path, _, name = rest.rpartition("\\")
+    top = winreg.HKEY_LOCAL_MACHINE if hive == "HKLM" else winreg.HKEY_CURRENT_USER
+    with winreg.OpenKey(top, key_path, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+        value, kind = winreg.QueryValueEx(key, name)
+    if kind not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
+        raise ValueError("the value isn't text")
+    return winreg.ExpandEnvironmentStrings(value) if kind == winreg.REG_EXPAND_SZ else value
+
+
 _LOADS: Mapping[str, Callable[[str], object]] = {
-    "json": json.loads, "jsonc": _jsonc_loads, "rules": _rules_loads,
-    "toml": tomllib.loads}
+    "json": json.loads, "jsonc": _jsonc_loads, "registry": json.loads,
+    "rules": _rules_loads, "toml": tomllib.loads}
 
 
 def _read(place: _Place) -> object:
@@ -771,6 +799,8 @@ def _read(place: _Place) -> object:
     try:
         if place.load == "plist":
             data: bytes | str = place.path.read_bytes()
+        elif place.load == "registry":
+            data = _registry_text(file)
         else:
             data = place.path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:

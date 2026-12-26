@@ -72,6 +72,7 @@ REMOTE_CACHE = "remote-settings.json"
 MANAGED_DIRS: Mapping[str, str] = {
     "darwin": "/Library/Application Support/ClaudeCode",
     "linux": "/etc/claude-code",
+    "win32": "C:\\Program Files\\ClaudeCode",
 }
 #: The managed preferences domain's file on macOS, beside each user's own.
 MANAGED_PREFERENCES = "/Library/Managed Preferences"

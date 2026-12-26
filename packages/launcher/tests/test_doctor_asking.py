@@ -44,6 +44,11 @@ def no_managed_settings(tmp_path, monkeypatch):
                          for system in claude_sandbox.MANAGED_DIRS})
     monkeypatch.setattr(claude_sandbox, "MANAGED_PREFERENCES",
                         str(tmp_path / "claude-preferences"))
+    monkeypatch.setattr(saved_asking, "_registry_text", _no_registry_value)
+
+
+def _no_registry_value(place: str) -> str:
+    raise FileNotFoundError(place)
 
 
 def holding(harness: str, value: object) -> str:
@@ -423,7 +428,7 @@ def test_a_managed_default_mode_counts_before_the_users_and_names_its_file(tmp_p
     row = row_of(tmp_path, "claude")
     assert row.state == "warn" and str(user) not in row.detail
     assert row.detail.startswith(f'{managed} sets permissions.defaultMode = "bypassPermissions"')
-    assert row.fix == (f'set permissions.defaultMode to "default" in {managed}; the file is '
+    assert row.fix == (f'set permissions.defaultMode to "default" in {managed}; that is '
                        "the administrator's to change")
     managed.write_text(holding("claude", "plan"), encoding="utf-8")
     saved_file(tmp_path, "claude", holding("claude", "bypassPermissions"))

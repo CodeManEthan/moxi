@@ -349,7 +349,7 @@ def asking_row(saved: SavedAsking, *, env: Mapping[str, str] | None = None,
                 fix = (f"take {key} out of {file}" if put_back is None
                        else f"set {rules} to {json.dumps(put_back)} in {file}")
                 if found.source in saved.administered:
-                    fix += "; the file is the administrator's to change"
+                    fix += "; that is the administrator's to change"
                 outcomes.append(("warn", f"{holds}, {effect}{_launches_too(saved, env)}", fix))
             else:
                 outcomes.append(("off", holds, key))
