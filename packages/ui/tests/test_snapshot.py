@@ -104,7 +104,7 @@ def test_a_page_keeps_the_modules_that_take_it_out_of_the_band_and_a_wrong_value
     assert _one(_ok(home=True, band_unless=["sessions"]))["band_unless"] is None
 
 
-@pytest.mark.parametrize("home_as", ["main", "row"])
+@pytest.mark.parametrize("home_as", ["main", "row", "agents", "projects", "tools", "log"])
 def test_a_home_block_keeps_its_home_as_and_order(home_as):
     kept = _one(_ok(home=True, home_as=home_as, order=10))
     assert (kept["home_as"], kept["order"], kept["group"]) == (home_as, 10, None)
@@ -131,13 +131,103 @@ def test_a_home_as_that_does_not_fit_refuses_the_component(decl, reason):
     assert placed == [] and reason in refused[0]["reason"]
 
 
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_a_panel_block_keeps_its_side_order_and_icon(side):
+    kept = _one(_ok(panel=side, order=20, icon="start"))
+    assert (kept["panel"], kept["order"], kept["icon"], kept["home_as"]) == (side, 20, "start", None)
+    assert _one(_ok(panel=side))["order"] == 500
+    assert _one(_ok(panel=side))["icon"] is None
+    for wrong in ("Start", "two words", 3, ""):
+        assert _one(_ok(panel=side, icon=wrong))["icon"] is None
+    plain = _one(_ok(icon="start"))
+    assert (plain["panel"], plain["icon"]) == (None, None)
+
+
+@pytest.mark.parametrize("decl, reason", [
+    (_ok(panel="top"), "its panel is 'top'"),
+    (_ok(panel=True), "its panel is True"),
+    (_ok(panel="left", place="inline"), "it has panel but is not a block"),
+    (_ok(panel="right", home=True, home_as="row"), "it also has home_as"),
+    (_ok(panel="right", attributes={"key": {"type": "string", "required": True}}), "has a required attribute"),
+])
+def test_a_panel_that_does_not_fit_refuses_the_component(decl, reason):
+    placed, refused = check_components("usage", {"today": decl}, has_page=True, assets=ASSETS)
+    assert placed == [] and reason in refused[0]["reason"]
+
+
+_PIN_ATTRIBUTES = {"key": {"type": "string", "doc": "the pin's key"},
+                   "find": {"type": "string", "doc": "the text to find things by"}}
+
+
+def test_a_block_that_declares_a_pin_kind_keeps_it_and_its_icon():
+    kept = _one(_ok(pin_kind="work-session", icon="start", attributes=_PIN_ATTRIBUTES))
+    assert (kept["pin_kind"], kept["icon"], kept["order"], kept["home"]) == ("work-session", "start", None, False)
+    assert sorted(item["name"] for item in kept["attributes"]) == ["find", "key"]
+    assert _one(_ok(pin_kind="round", attributes=_PIN_ATTRIBUTES))["icon"] is None
+    for wrong in ("Start", "two words", 3, ""):
+        assert _one(_ok(pin_kind="round", icon=wrong, attributes=_PIN_ATTRIBUTES))["icon"] is None
+    more = {**_PIN_ATTRIBUTES, "dense": {"type": "bool"}}
+    assert _one(_ok(pin_kind="round", attributes=more))["pin_kind"] == "round"
+    assert _one(_ok(pin_kind="a" * 32, attributes=_PIN_ATTRIBUTES))["pin_kind"] == "a" * 32
+
+
+def test_every_other_component_carries_pin_kind_as_null():
+    for decl in (_ok(), _ok(home=True), _ok(home=True, home_as="row"), _ok(panel="left", icon="start"),
+                 _ok(icon="start"), _ok(pin_kind=None)):
+        assert _one(decl)["pin_kind"] is None
+    assert _one(_ok(icon="start"))["icon"] is None
+
+
+@pytest.mark.parametrize("decl, reason", [
+    (_ok(pin_kind="Two words", attributes=_PIN_ATTRIBUTES),
+     "its pin_kind is 'Two words', not lower-case words joined by hyphens"),
+    (_ok(pin_kind=True, attributes=_PIN_ATTRIBUTES), "its pin_kind is True, not lower-case"),
+    (_ok(pin_kind="", attributes=_PIN_ATTRIBUTES), "its pin_kind is '', not lower-case"),
+    (_ok(pin_kind="a" * 33, attributes=_PIN_ATTRIBUTES), "longer than 32 characters"),
+    (_ok(pin_kind="round", place="inline", attributes=_PIN_ATTRIBUTES), "it has pin_kind but is not a block"),
+    (_ok(pin_kind="round", home=True, attributes=_PIN_ATTRIBUTES), "it also has home, home_as or panel"),
+    (_ok(pin_kind="round", home=True, home_as="row", attributes=_PIN_ATTRIBUTES), "it also has home"),
+    (_ok(pin_kind="round", panel="left", attributes=_PIN_ATTRIBUTES), "it also has home, home_as or panel"),
+    (_ok(pin_kind="round"), "it has pin_kind but no string attribute key"),
+    (_ok(pin_kind="round", attributes={"key": _PIN_ATTRIBUTES["key"]}), "no string attribute find"),
+    (_ok(pin_kind="round", attributes={**_PIN_ATTRIBUTES, "key": {"type": "int"}}), "no string attribute key"),
+    (_ok(pin_kind="round", attributes={**_PIN_ATTRIBUTES, "find": {"type": "string", "required": True}}),
+     "it has pin_kind but has a required attribute"),
+    (_ok(pin_kind="round", attributes={**_PIN_ATTRIBUTES, "row": {"type": "string", "required": True}}),
+     "has a required attribute"),
+])
+def test_a_pin_kind_that_does_not_fit_refuses_the_component(decl, reason):
+    placed, refused = check_components("usage", {"today": decl}, has_page=True, assets=ASSETS)
+    assert placed == [] and reason in refused[0]["reason"]
+
+
 @pytest.mark.parametrize("about", ["session", "harness"])
-def test_a_facts_component_and_a_row_keep_what_they_are_about(about):
+def test_a_facts_component_and_a_row_keep_what_they_are_about_as_a_list(about):
     facts = _one(_ok(home=True, home_as="facts", about=about, order=40))
-    assert (facts["home_as"], facts["about"], facts["order"]) == ("facts", about, 40)
+    assert (facts["home_as"], facts["about"], facts["order"]) == ("facts", [about], 40)
     assert _one(_ok(home=True, home_as="facts", about=about))["order"] == 500
     row = _one(_ok(home=True, home_as="row", about=about))
-    assert (row["home_as"], row["about"]) == ("row", about)
+    assert (row["home_as"], row["about"]) == ("row", [about])
+
+
+@pytest.mark.parametrize("home_as", ["facts", "row", "agents", "projects", "tools", "log"])
+def test_about_may_list_both_kinds_in_the_order_given(home_as):
+    kept = _one(_ok(home=True, home_as=home_as, about=["session", "harness"]))
+    assert kept["about"] == ["session", "harness"]
+    assert _one(_ok(home=True, home_as=home_as, about=["harness"]))["about"] == ["harness"]
+
+
+def test_a_refused_component_carries_its_title_and_the_home_as_it_declared():
+    _, refused = check_components("usage", {"today": _ok(home=True, home_as="tools", about="project"),
+                                            "later": _ok(title="two\nlines", home=True, home_as="row"),
+                                            "odd": _ok(home=True, home_as="side", place="inline")},
+                                  has_page=True, assets=ASSETS)
+    by_name = {item["name"]: item for item in refused}
+    assert (by_name["today"]["title"], by_name["today"]["home_as"]) == ("Today", "tools")
+    assert (by_name["later"]["title"], by_name["later"]["home_as"]) == (None, "row")
+    assert (by_name["odd"]["title"], by_name["odd"]["home_as"]) == ("Today", None)
+    _, refused = check_components("usage", {"today": _ok()}, has_page=False, assets=ASSETS)
+    assert (refused[0]["title"], refused[0]["home_as"]) == ("Today", None)
 
 
 def test_a_component_with_no_about_carries_none():
@@ -151,10 +241,13 @@ def test_a_component_with_no_about_carries_none():
     (_ok(home=True, home_as="facts", about=None), "reports facts on Home but has no about"),
     (_ok(home=True, home_as="facts", about="project"), "its about is 'project', not one of harness, session"),
     (_ok(home=True, home_as="row", about="Session"), "its about is 'Session'"),
-    (_ok(home=True, home_as="row", about=["session"]), "its about is"),
-    (_ok(home=True, home_as="main", about="session"), "not a facts or row component on Home"),
-    (_ok(home=True, about="session"), "not a facts or row component on Home"),
-    (_ok(about="harness"), "not a facts or row component on Home"),
+    (_ok(home=True, home_as="row", about=[]), "its about is []"),
+    (_ok(home=True, home_as="row", about=["session", "project"]), "its about is"),
+    (_ok(home=True, home_as="row", about=["session", "session"]), "names a kind twice"),
+    (_ok(home=True, home_as="row", about={"session": True}), "its about is"),
+    (_ok(home=True, home_as="main", about="session"), "not a facts, row or section component on Home"),
+    (_ok(home=True, about="session"), "not a facts, row or section component on Home"),
+    (_ok(about="harness"), "not a facts, row or section component on Home"),
     (_ok(home_as="facts", about="session"), "not a block placed at home"),
     (_ok(home=True, home_as="facts", about="session", place="inline"), "not a block placed at home"),
 ])
@@ -438,6 +531,114 @@ def test_the_shell_mounts_a_new_module_without_a_restart_and_serves_its_own_rout
     assert health.probe(wait=0.2).state == "down"
 
 
+#: The seconds a cold start's first `moxi modules --json` took on a loaded Windows machine.
+COLD_LISTING_S = 14.0
+
+
+def _cold_then(answers=None):
+    """The real `run`, but a `moxi modules --json` given less than `COLD_LISTING_S` runs
+    past its limit, as the first one after a cold start does; with `answers`, one that
+    says "hang" runs past whatever limit it is given."""
+    from moxi import proc
+
+    limits = []
+
+    def run(argv, *, timeout_s, **kwargs):
+        if argv[3:] == ["moxi", "modules", "--json"]:
+            limits.append(timeout_s)
+            hang = answers is not None and (answers[0] if answers else "ok") == "hang"
+            if hang or timeout_s < COLD_LISTING_S:
+                raise subprocess.TimeoutExpired(argv, timeout_s)
+        return proc.run(argv, timeout_s=timeout_s, **kwargs)
+
+    run.limits = limits
+    return run
+
+
+def _browser(shell):
+    session_id, key = shell.sessions.store.mint()
+    return [f"Cookie: moxi-ui={session_id}", f"X-Moxi-Key: {key}",
+            "Sec-Fetch-Site: same-origin", "Sec-Fetch-Mode: cors", "Sec-Fetch-Dest: empty"]
+
+
+def _get_with_head(port, path, lines=()):
+    head = "\r\n".join([f"GET {path} HTTP/1.1", f"Host: 127.0.0.1:{port}", *lines,
+                        "Connection: close", "", ""])
+    with socket.create_connection(("127.0.0.1", port), timeout=15) as sock:
+        sock.sendall(head.encode())
+        data = b""
+        while chunk := sock.recv(65536):
+            data += chunk
+    top, body = data.split(b"\r\n\r\n", 1)
+    fields = {}
+    for line in top.split(b"\r\n")[1:]:
+        name, _, value = line.partition(b":")
+        fields[name.strip().lower().decode()] = value.strip().decode()
+    return int(top.split(b" ", 2)[1]), fields, body
+
+
+def test_a_cold_first_listing_has_the_time_it_needs_and_mounts_the_modules(site):
+    """The first listing after a cold start runs past `MODULES_TIMEOUT`: it has the
+    longer first limit, so the first request to a module's address is the module's."""
+    run = _cold_then()
+    shell, thread = _serve(snapshot=ModuleSnapshot(cwd=Layout("ui").runtime_dir(),
+                                                   dirs=[str(site)], every=0.05, run=run))
+    try:
+        browser = _browser(shell)
+        assert _get(shell.listeners.port, "/m/snone/api/echo?n=1", browser) == (200, b'{"n":1}')
+        assert shell.snapshot.listed and shell.snapshot.current.error is None
+    finally:
+        shell.stop()
+        thread.join(15)
+        shell.close()
+    assert run.limits[0] > COLD_LISTING_S
+
+
+def test_a_module_address_is_still_being_listed_until_a_listing_comes_back(site):
+    """A listing that hangs ends at its limit; until one comes back without an error a
+    module's address answers 503 with a `Retry-After`, the shell's own routes answer at
+    once, and a listing after the first good one has `MODULES_TIMEOUT` again."""
+    import moxi_ui.snapshot as snapshot_mod
+
+    answers = ["hang"]
+    run = _cold_then(answers)
+    shell, thread = _serve(snapshot=ModuleSnapshot(cwd=Layout("ui").runtime_dir(),
+                                                   dirs=[str(site)], every=0.05, run=run))
+    try:
+        browser = _browser(shell)
+        port = shell.listeners.port
+        status, fields, body = _get_with_head(port, "/m/snone/api/echo?n=1", browser)
+        assert (status, json.loads(body)) == (503, {"error": "listing", "module": "snone"})
+        assert fields["retry-after"] == "2" and fields["content-type"] == "application/json"
+        assert _get(port, "/m/nosuch/api/echo", browser)[0] == 503
+        assert _get(port, "/m/snone/api/echo?n=1")[0] == 403, "a request no session admits"
+        began = time.monotonic()
+        status, body = _get(port, "/m/ui/api/modules", browser)
+        assert status == 200 and json.loads(body)["error"]
+        assert time.monotonic() - began < 2.0
+        assert not shell.snapshot.listed
+        answers.clear()
+        deadline = time.monotonic() + PROC_WAIT_S
+        while _get(port, "/m/snone/api/echo?n=1", browser) != (200, b'{"n":1}'):
+            assert time.monotonic() < deadline, "the listing never came back"
+            time.sleep(0.05)
+        assert _get(port, "/m/nosuch/api/echo", browser)[0] == 404
+        os.utime(site)
+        refreshes = shell.snapshot.refreshes
+        deadline = time.monotonic() + PROC_WAIT_S
+        while shell.snapshot.refreshes == refreshes:
+            assert time.monotonic() < deadline, "the changed directory was never read"
+            _get(port, "/m/snone/api/echo?n=1", browser)
+            time.sleep(0.1)
+    finally:
+        shell.stop()
+        thread.join(15)
+        shell.close()
+    first = snapshot_mod.FIRST_MODULES_TIMEOUT_S
+    assert run.limits[:2] == [first, first]
+    assert run.limits[-1] == snapshot_mod.MODULES_TIMEOUT
+
+
 def test_the_stop_route_refuses_a_cookie_or_a_fetch_header(site):
     shell, thread = _serve()
     try:
@@ -652,6 +853,8 @@ def test_the_modules_value_holds_only_declared_keys():
     assert set(value) == set(MODULES_SHAPE)
     assert set(value["core"]) == set(MODULES_SHAPE["core"].items)
     assert set(value["modules"][0]) == set(MODULES_SHAPE["modules"].items.items)
+    component = MODULES_SHAPE["modules"].items.items["components"].items.items
+    assert set(value["modules"][0]["components"][0]) == set(component)
     (extra,) = modules_value([_listed("ui", optional=[_extra("gateway")])], {}, {})["modules"]
     assert set(extra["optional"][0]) == set(MODULES_SHAPE["modules"].items.items["optional"].items.items)
 

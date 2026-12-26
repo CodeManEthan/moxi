@@ -5,7 +5,8 @@
 # as the message words) and host (turns' OpenCode host, with a window in a
 # terminal or a slot and without one headless). On the acp target turns' shared
 # ACP host runs it (compose/acp.py, mode acp), which takes the launch's directory
-# and none of the other rows here. One config object is composed
+# and the model (the host's own --model, set on the open session) and none of the
+# other rows here. One config object is composed
 # from the config rows and handed over in OPENCODE_CONFIG_CONTENT, or in the
 # host's options file in host mode. `moxi doctor` checks the flag rows
 # against the installed opencode --help and opencode run --help; the host
@@ -20,7 +21,7 @@ group = "model"
 label = "Model"
 flag = "-m"
 aliases = ["--model"]
-modes = { interactive = "-m", run = "-m", host = "--model" }
+modes = { interactive = "-m", run = "-m", host = "--model", acp = "--model" }
 
 [variant]
 type = "string"

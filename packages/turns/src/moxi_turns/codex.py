@@ -2270,8 +2270,10 @@ def _launch(cwd, *, instructions=None, env=None, window=True, options=None, veri
     With `opened`, the endpoint is appended to it as soon as it is open. A stop asked
     (an exception that is not an ``Exception``) after the first load was accepted then
     leaves the endpoint up: the session is ready and other processes may hold it, so the
-    caller ends it as it ends any stop. Without `opened`, or before that point, the
-    endpoint is stopped as a failed launch."""
+    caller ends it as it ends any stop. An endpoint that ended after that point and before
+    the session was found (its window closed) is returned with None for the session, as
+    a session that ended. Without `opened`, or before that point, the endpoint is stopped
+    as a failed launch."""
     from .additions import for_host
 
     path = Path(cwd).resolve()
@@ -2289,6 +2291,10 @@ def _launch(cwd, *, instructions=None, env=None, window=True, options=None, veri
                    if harness.session_id else
                    turns_client.find(harness_pid=harness.pid))
         if session is None:
+            if opened is not None and harness._accepted.is_set() and endpoint.is_gone:
+                # The session was ready and has ended since (its window closed while
+                # the launch was finishing): an ordinary end, read off the endpoint.
+                return None, endpoint
             raise RuntimeError("the Codex endpoint opened but could not be found")
     except BaseException as exc:
         if (opened is not None and harness._accepted.is_set()

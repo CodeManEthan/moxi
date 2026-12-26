@@ -23,8 +23,10 @@ from conftest import wait_until, write_config
 ME = "claude-app"
 CALL = "claude-call"
 LISTED = f'[connector]\nidentities = ["{CALL}"]\n'
-WORDS = (f"{{q}} is held for the connector ([connector] in comms' config): only the "
-         "connector binds it. Pick another name.")
+#: An app name, held although no app is signed in under it.
+APP = "gemini-app"
+WORDS = (f"{{q}} is held for the connector ([connector] in comms' config, or a chat "
+         "app's name): only the connector binds it. Pick another name.")
 
 
 def announced_as(monkeypatch, state):
@@ -91,11 +93,17 @@ def fast():
 # --------------------------------------------------------------------------- the module
 
 
-def test_the_held_names_are_the_connectors_names_as_global_names():
+def test_the_held_names_are_every_name_comms_acts_for_as_global_names():
     settings = config.CommsConfig()
     settings.connector = config.ConnectorConfig(identity=ME, identities=(CALL,))
-    assert name_holders.held_names(settings, installed=True) == {ME, CALL}
+    assert name_holders.held_names(settings, installed=True) == {ME, CALL, *config.APP_NAMES}
     assert name_holders.held_names(settings, installed=False) == frozenset()
+
+
+def test_an_app_name_left_out_of_the_set_is_not_held():
+    settings = config.CommsConfig()
+    settings.connector = config.ConnectorConfig(identity=ME, app_names=("grok-app",))
+    assert name_holders.held_names(settings, installed=True) == {ME, "grok-app"}
 
 
 @pytest.mark.parametrize("scope", [None, "", "global"])
@@ -125,7 +133,7 @@ def test_installed_is_any_state_of_the_module_but_absent(monkeypatch, state, hel
 # --------------------------------------------------------------------------- binds
 
 
-@pytest.mark.parametrize("name", [ME, CALL])
+@pytest.mark.parametrize("name", [ME, CALL, APP])
 def test_an_ordinary_kind_is_refused_and_the_mail_waits_for_the_connector(holder, name):
     link = connector_link(name)
     assert_held_refusal(refused(name=name, global_=True, adapter="claude-shim"), name)
@@ -140,7 +148,7 @@ def test_an_ordinary_kind_is_refused_and_the_mail_waits_for_the_connector(holder
         link.stop()
 
 
-@pytest.mark.parametrize("name", [ME, CALL])
+@pytest.mark.parametrize("name", [ME, CALL, APP])
 def test_after_a_daemon_restart_the_name_is_still_held_and_the_connector_binds(holder,
                                                                               name):
     link = connector_link(name)
@@ -159,23 +167,23 @@ def test_after_a_daemon_restart_the_name_is_still_held_and_the_connector_binds(h
 
 
 @pytest.mark.parametrize("scope", ["", "global"])
-@pytest.mark.parametrize("name", [ME, CALL])
+@pytest.mark.parametrize("name", [ME, CALL, APP])
 def test_the_name_asked_for_in_the_global_scope_is_held(holder, name, scope):
     assert_held_refusal(refused(name=name, scope=scope, adapter="claude-shim"), name)
 
 
-@pytest.mark.parametrize("name", [ME, CALL])
+@pytest.mark.parametrize("name", [ME, CALL, APP])
 def test_the_name_asked_for_with_no_scope_is_held(holder, name):
     assert_held_refusal(refused(name=name, adapter="claude-shim"), name)
 
 
-@pytest.mark.parametrize("name", [ME, CALL])
+@pytest.mark.parametrize("name", [ME, CALL, APP])
 def test_the_same_name_in_another_scope_binds(holder, name):
     answer = bind(name=name, scope="proj-a", adapter="claude-shim")
     assert answer["identity"]["qualified"] == f"{name}@proj-a"
 
 
-@pytest.mark.parametrize("name", [ME, CALL])
+@pytest.mark.parametrize("name", [ME, CALL, APP])
 def test_without_the_connector_module_an_ordinary_kind_binds_the_name(rig, monkeypatch,
                                                                      name):
     announced_as(monkeypatch, modules.ABSENT)
@@ -184,7 +192,7 @@ def test_without_the_connector_module_an_ordinary_kind_binds_the_name(rig, monke
         "qualified"] == name
 
 
-@pytest.mark.parametrize("name", [ME, CALL])
+@pytest.mark.parametrize("name", [ME, CALL, APP])
 def test_with_the_connector_module_installed_and_broken_the_name_is_held(rig, monkeypatch,
                                                                         name):
     announced_as(monkeypatch, modules.BROKEN)
@@ -192,7 +200,7 @@ def test_with_the_connector_module_installed_and_broken_the_name_is_held(rig, mo
     assert_held_refusal(refused(name=name, global_=True, adapter="claude-shim"), name)
 
 
-@pytest.mark.parametrize("name", [ME, CALL])
+@pytest.mark.parametrize("name", [ME, CALL, APP])
 def test_every_kind_but_the_connector_is_refused_a_held_name(holder, name):
     others = [kind for kind in holder.daemon.kinds.names() if kind != kinds.CONNECTOR_KIND]
     assert others
@@ -274,7 +282,7 @@ def test_a_reserved_row_in_the_config_keeps_the_reserved_rows_words(holder):
 # --------------------------------------------------------------------------- identity_state
 
 
-@pytest.mark.parametrize("name", [ME, CALL])
+@pytest.mark.parametrize("name", [ME, CALL, APP])
 def test_identity_state_answers_reserved_for_the_connector_while_unbound(holder, name):
     got = api.identity_state(name)
     assert (got.qualified, got.state, got.module, got.registered) == (

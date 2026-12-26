@@ -53,6 +53,25 @@ def test_every_public_name_loads_on_first_use():
         moxi_turns.nonesuch
 
 
+def test_the_start_count_is_public_and_importing_the_package_loads_none_of_it():
+    import subprocess
+
+    import moxi_turns
+
+    count = {"PreviewRequest", "StartCost", "StartCostRow", "StartPart", "StartParts",
+             "rounded_tokens", "start_cost", "start_parts"}
+    assert count <= set(moxi_turns.__all__)
+    assert {moxi_turns._WHERE[name] for name in count} == {"startcost"}
+    own = {"OwnFile", "OwnFiles"}
+    assert own <= set(moxi_turns.__all__)
+    assert {moxi_turns._WHERE[name] for name in own} == {"own_files"}
+    loaded = subprocess.run(
+        [sys.executable, "-P", "-c", "import sys, moxi_turns\n"
+         "print(sorted(m for m in sys.modules if m.startswith(('moxi_turns', 'moxi.'))))"],
+        capture_output=True, text=True, check=True).stdout.strip()
+    assert loaded == "['moxi_turns']"
+
+
 # -- the socket protocol's table ----------------------------------------------------------
 
 #: Each value's kind and its fields on the wire. A command's `refused` writes `reason`
@@ -70,7 +89,7 @@ VALUES = {
     "failed": ("reason",),
     "passed": ("warning",),
     "stop": ("turn_id", "session_id", "stop_hook_active", "task_types", "crons"),
-    "put-in": ("state", "code", "reason"),
+    "put-in": ("state", "code", "reason", "sessions"),
     "shown": ("state", "code", "reason"),
 }
 
@@ -129,7 +148,7 @@ CAPABILITIES = {
     "fork": (True, False, False),
     "guards": (True, True, False),
     "interaction-guards": (False, False, False),
-    "interactions": (False, False, False),
+    "interactions": (True, False, False),
     "keep": (True, True, True),
     "mcp-token": (False, True, False),
     "only-if-idle": (True, True, True),
@@ -190,8 +209,10 @@ SESSION_OPTIONAL = {
     "after_tool_dropped",
     "agent_model",
     "cache_source",
+    "guards",
     "transport",
     "trouble",
+    "window",
 }
 
 #: One sample of every value, nested values filled in.
@@ -224,6 +245,8 @@ SAMPLES = [
     results.PutIn("taken"),
     results.PutIn("can"),
     results.PutIn("refused", "turn-runs", "a turn runs in Grok's terminal"),
+    results.PutIn("can", sessions="several"),
+    results.PutIn("refused", "turn-runs", "a turn runs in Grok's terminal", sessions="one"),
     results.Shown("shown"),
     results.Shown("not-yet"),
     results.Shown("never-had-it"),
@@ -277,14 +300,28 @@ def _fields(cell: str) -> set[str]:
     return set(_names(re.sub(r"\([^)]*\)", "", cell)))
 
 
+def test_put_in_s_sessions_reads_from_an_older_host_and_beside_a_key_nobody_knows():
+    older = results.from_wire({"kind": "put-in", "state": "can"})
+    assert older == results.PutIn("can") and older.sessions is None
+    newer = results.from_wire({"kind": "put-in", "state": "refused", "code": "turn-runs",
+                               "reason": "a turn runs", "sessions": "several",
+                               "later": {"more": 1}})
+    assert (newer.state, newer.code, newer.reason) == ("refused", "turn-runs",
+                                                       "a turn runs")
+    assert newer.sessions == "several"
+    assert results.PUT_IN_SESSIONS == ("one", "several", "unknown")
+
+
 def test_the_table_and_the_values_agree():
     for value in SAMPLES:
         wire = value.to_wire()
         fields = set(VALUES[wire.pop("kind")])
         if isinstance(value, results.Refused) and value.delivery is None:
             fields = {"reason"}
-        if isinstance(value, (results.PutIn, results.Shown)) and value.code is None:
-            fields = {"state"}
+        if isinstance(value, (results.PutIn, results.Shown)):
+            fields = {"state"} | ({"code", "reason"} if value.code is not None else set())
+            if getattr(value, "sessions", None) is not None:
+                fields.add("sessions")
         assert set(wire) == fields, value
     assert {v.to_wire()["kind"] for v in SAMPLES} == set(VALUES)
     for cls, fields in NESTED.items():

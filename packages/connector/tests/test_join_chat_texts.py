@@ -4,8 +4,8 @@ The rule: Moxi files a handoff only when a chat calls notes' `handoff` tool, and
 Moxi ships tells a chat to call it unasked. The texts a chat meets are `startup`'s own
 (its source and state lines, its description, the one memory line), the fixed words of
 every section it gathers (notes' last handoff, rounds' questions, comms' mail, the
-launcher's sessions), and `handoff`'s own description and refusal texts. Each module's
-string literals are read from its source, docstrings left out, so a line built in code
+launcher's sessions, memory's recent sessions), and `handoff`'s own description and
+refusal texts. Each module's string literals are read from its source, docstrings left out, so a line built in code
 counts as much as a constant. Only `handoff`'s description and title may name filing a
 handoff, and the description says to call it only when the user asks. A module that isn't
 installed beside the host is skipped.
@@ -27,7 +27,8 @@ from moxi_connector import startup
 STARTUP = "moxi_connector.startup"
 HANDOFF = "moxi_notes.connector.handoff"
 SECTIONS = ("moxi_notes.connector.lasthandoff", "moxi_rounds.connector",
-            "moxi_comms.connector.mail", "moxi_launcher.connector")
+            "moxi_comms.connector.mail", "moxi_launcher.connector",
+            "moxi_memory.connector.recent")
 
 #: A cue to file without an ask: on its own, at a time or an event, or to fill a gap an
 #: earlier session left.

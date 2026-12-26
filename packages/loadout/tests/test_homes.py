@@ -169,7 +169,7 @@ def test_harness_home_labels_read_the_harness_table():
 def test_a_job_whose_path_has_no_git_is_refused_when_the_terminals_had_it(
         lo, monkeypatch, terminal_record):
     terminal_record()
-    # The job's PATH holds the fake CLIs and nothing else: no git.
+    # The job's PATH holds the harness stand-ins and nothing else: no git.
     fakes = os.environ["PATH"].split(os.pathsep)[0]
     assert not (Path(fakes) / "git").exists()
     monkeypatch.setenv("PATH", fakes)

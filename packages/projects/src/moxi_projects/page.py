@@ -4,10 +4,16 @@
                              now; only those of `kind` when it is given; this server's
                              home folder, and whether notes is installed
     GET  /api/project        one project, by `key` (matched ignoring case)
+    GET  /api/github         the GitHub repo (`owner/name`) one project's root names, by
+                             `key`, or null; the opened project asks it apart from the
+                             list, so no read waits on git
     GET  /api/folder         what is at `path` as typed (`~` taken as this server's
                              home): whether it is a directory and a git repository, the
                              project it is in and how, and the key its last segment
                              would make, and whether that key is taken
+    GET  /api/browse         the folders in `path`, or in Browse's first root, under the
+                             roots Browse may list (the home folder and `browse.roots`),
+                             folders alone and hidden ones left out, at most 200 by name
     GET  /api/kinds          the kinds a project may have, and every contribution or kind
                              that can't be used, with why
     GET  /api/where          the store file this server reads and writes, the git it
@@ -40,8 +46,8 @@ name a path, `redact`. Only the gateway acts on a mark, and no route here is the
 gateway's.
 
 The page's assets are what the repository's web build writes from `packages/projects/web/`
-into this package's `web/`: `page.js`, the page, and `picker.js`, `card.js` and `add.js`,
-the components other pages may place.
+into this package's `web/`: `page.js`, the page, `home-projects.js`, Home's Projects
+section, and `picker.js`, `card.js` and `add.js`, the components other pages may place.
 
 The browser UI shell starts the page server on the first request for projects' page, and
 loopback stops it when it has been idle. Only that server and loopback's export command
@@ -110,6 +116,10 @@ BROKEN = lb.Out("table", items={"module": _TEXT, "reason": _SAYS})
 PROJECTS = {"projects": lb.Out("list", items=LISTED), "home": _MAYBE_PATH,
             "notes_installed": lb.Out("bool")}
 ONE = {"project": PROJECT}
+#: The GitHub repo the project's root names: `owner/name`, from the `origin` remote of
+#: the root's own git repository, or null when it names none or git didn't answer within
+#: the read's bound (`moxi_projects.pagestat.github`).
+GITHUB = {"github": _MAYBE}
 KINDS = {"found": lb.Out("list", items=KIND), "broken": lb.Out("list", items=BROKEN)}
 #: What the Add panel says under its folder field, for the `path` typed. `path` is that
 #: path with a leading `~` taken as this server's home, made normal; null, with every
@@ -124,6 +134,21 @@ KINDS = {"found": lb.Out("list", items=KIND), "broken": lb.Out("list", items=BRO
 #: `how` are null too when the path's own `stat` did not answer.
 AT_PATH = {"path": _MAYBE_PATH, "exists": _MAYBE_BOOL, "has_git": _MAYBE_BOOL,
           "project": _MAYBE, "how": _MAYBE, "key": _MAYBE, "taken": _MAYBE_BOOL}
+#: One folder Browse lists or passes through: its name, and its path as the system
+#: writes it.
+_DIR_ROW = lb.Out("table", items={"name": _SAYS, "path": _PATH})
+#: Browse's answer (`moxi_projects.browse`). `roots`: each root with its `state`, `up`
+#: (a directory now), `gone` (nothing there, or not a directory) or `unknown` (its `stat`
+#: failed another way or didn't answer in time). `note`: why only the home is offered (the
+#: config can't be read), or null. `path`: the folder listed, null when no root can be;
+#: `root`, the root it is under; `crumbs`, from the root down to `path`, the root's name
+#: the root itself. `folders`: at most `LIST_MAX` of its folders by name, and `more`, how
+#: many more there are. `problem`: why `path` isn't listed (gone, can't be read, didn't
+#: answer in time, or no root can be read), else null, with `folders` empty.
+BROWSE = {"roots": lb.Out("list", items=lb.Out("table", items={"path": _PATH, "state": _TEXT})),
+          "note": _MAYBE_SAYS, "path": _MAYBE_PATH, "root": _MAYBE_PATH,
+          "crumbs": lb.Out("list", items=_DIR_ROW), "folders": lb.Out("list", items=_DIR_ROW),
+          "more": lb.Out("int"), "problem": _MAYBE_SAYS}
 #: What a remove of `key` would meet now, without removing: `key` as stored, and one row
 #: per refusal. `module` is `projects` for the associated agents (its `sentence` names
 #: them), else the contribution's module, with its sentence, which carries its own fix;
@@ -215,8 +240,13 @@ PAGE = lb.Page(
                  query={"kind": _MAYBE_NAME}, returns=PROJECTS),
         lb.Route("/api/project", "read", _target("project"), query={"key": _KEY},
                  returns=ONE),
+        lb.Route("/api/github", "read", _target("github"), query={"key": _KEY},
+                 returns=GITHUB),
         lb.Route("/api/folder", "read", _target("at_path"),
                  query={"path": lb.Field("string", max=PATH_MAX)}, returns=AT_PATH),
+        lb.Route("/api/browse", "read", _target("browse"),
+                 query={"path": lb.Field("string", required=False, max=PATH_MAX)},
+                 returns=BROWSE),
         lb.Route("/api/kinds", "read", _target("kinds"), returns=KINDS),
         lb.Route("/api/questions", "read", _target("questions"),
                  query={"path": lb.Field("string", max=PATH_MAX), "kind": _MAYBE_NAME,
@@ -238,7 +268,7 @@ PAGE = lb.Page(
     ),
 )
 
-__all__ = ["ADD_BODY", "ADDED", "AGENT_BODY", "ANSWERS_MAX", "AT_PATH", "BROKEN", "BUDGET",
-           "KIND", "KINDS", "LISTED", "ONE", "PAGE", "PROJECT", "PROJECTS", "QUESTION",
+__all__ = ["ADD_BODY", "ADDED", "AGENT_BODY", "ANSWERS_MAX", "AT_PATH", "BROKEN", "BROWSE", "BUDGET",
+           "GITHUB", "KIND", "KINDS", "LISTED", "ONE", "PAGE", "PROJECT", "PROJECTS", "QUESTION",
            "QUESTIONS", "REMOVE_BODY", "REMOVE_CHECK",
            "SET_BODY", "STATUS", "STATUS_ROUTE", "WHERE", "WRITTEN"]

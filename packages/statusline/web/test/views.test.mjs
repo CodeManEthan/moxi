@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { Draft, moveUp, parseState, turnOn } from "../src/draft.ts";
-import { drawnBy, HOLD, pageView, timeText } from "../src/views.ts";
+import { answerView, drawnBy, HOLD, pageView, summaryOf, timeText } from "../src/views.ts";
 
 const FIELDS = ["dir", "branch", "model", "effort", "context", "session", "transcript", "lines", "cost"];
 
@@ -105,4 +105,22 @@ test("a config that can't be read can't be edited", () => {
 test("the time line", () => {
   assert.equal(timeText(34.25), "Rendered in 34.3 ms");
   assert.equal(timeText(null), "");
+});
+
+test("the header's summary: the items on both rows, then the items off", () => {
+  const s = state({ show: ["dir", "model", "row", "usage"] });
+  const draft = new Draft(s);
+  assert.deepEqual(pageView(s, draft).summary, [{ count: 3, words: "items on the line" }, { count: 7, words: "off" }]);
+  draft.set("show", ["dir"]);
+  assert.deepEqual(pageView(s, draft).summary, [{ count: 1, words: "item on the line" }, { count: 9, words: "off" }]);
+  assert.deepEqual(summaryOf(5, 4).map((c) => `${c.count} ${c.words}`).join(" · "), "5 items on the line · 4 off");
+  assert.deepEqual(summaryOf(0, 0), [{ count: 0, words: "items on the line" }, { count: 0, words: "off" }]);
+});
+
+test("what each kind of answer draws: the done mark, a warning's words at 600, a failure notice", () => {
+  assert.deepEqual(answerView({ kind: "ok", text: "Saved." }), { kind: "ok", look: "done", text: "Saved." });
+  assert.deepEqual(answerView({ kind: "warn", text: "The saved config changed." }),
+                   { kind: "warn", look: "warning", text: "The saved config changed." });
+  assert.deepEqual(answerView({ kind: "error", text: "Saving failed." }),
+                   { kind: "error", look: "failure", text: "Saving failed." });
 });

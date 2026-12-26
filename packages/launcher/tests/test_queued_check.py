@@ -15,7 +15,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from moxi_launcher import module, queue, queue_store, queued_check, round_step, store, tick
+from moxi_launcher import (module, notice_needs, queue, queue_store, queued_check,
+                           round_drive, round_step, step_result, store, tick)
 from test_round_step import Refused, Rounds
 from test_tick import Launcher, Teller, Usage, end_row, write_rotation
 
@@ -59,6 +60,32 @@ def started(monkeypatch) -> list[str]:
 
     monkeypatch.setattr(tick._Tick, "_start_command", start_command)
     return seen
+
+
+class Line:
+    """rounds' `next_line`: what `said` holds, for every stage asked; and `drive_due`,
+    which drives every end it is given."""
+
+    def __init__(self) -> None:
+        self.said = {"needs": "lead", "line": None, "step": None}
+        self.ended: list[dict] = []
+
+    def next_line(self, name, stage=None):
+        return dict(self.said)
+
+    def drive_due(self, ended=()):
+        self.ended += [dict(row) for row in ended]
+        return [{"job": row["job"], "run": row["run"], "answer": "driven"} for row in ended]
+
+
+@pytest.fixture(autouse=True)
+def line(monkeypatch) -> Line:
+    """The next line a round job's end reads at its release: a lead's, with no line,
+    unless set; every end driven."""
+    found = Line()
+    monkeypatch.setattr(notice_needs, "rounds_api", lambda: (found, None))
+    monkeypatch.setattr(round_drive, "rounds_api", lambda: (found, None))
+    return found
 
 
 @pytest.fixture
@@ -334,7 +361,9 @@ def test_a_job_with_no_round_step_queues_none(brief, tmp_path, rounds, check):
         "plain", queued_check.NOT_QUEUED) == []
 
 
-def test_a_build_jobs_other_steps_queue_none(brief, tmp_path, rounds, check):
+def test_a_build_jobs_other_steps_queue_none(brief, tmp_path, rounds, check, monkeypatch):
+    # A rounds without `launch_results`: a run that never claimed its step ends done.
+    monkeypatch.setattr(step_result, "rounds_api", lambda: None)
     queue.add(queue.Asked(brief_file=str(brief), caller_cwd=str(tmp_path), job_id="v",
                           round="p/r", stage="B2", step="land", harness="claude"))
     run_tick(rounds, check)
@@ -372,7 +401,9 @@ def test_the_builds_chain_end_is_told_as_without_a_queued_check(brief, tmp_path,
     run_tick(rounds, check, teller=teller)
     [added] = checks_added()
     [notice] = events("b", "notice")
-    assert notice.detail == {"to": [LEAD], "text": "queue: b: b ended done."}
+    # The run's end notice, marked as such, classed again at its release.
+    assert notice.detail == {"to": [LEAD], "text": "queue: b: b ended done.",
+                             "needs": "lead", queue_store.DRIVE_END: "done"}
     assert notice.once_key.startswith(f"done:{job.seq}:")
     assert [(to, text) for _, to, text in teller.sent] == [
         (["owner"], "queue: b: b ended done."), ([LEAD], "queue: b: b ended done.")]
@@ -433,7 +464,8 @@ def queued_check_job(brief, tmp_path, rounds, check) -> queue_store.Job:
 
 
 def settle_check(job: queue_store.Job, status: int, teller: Teller) -> queue_store.Job:
-    """End the queued check's run with `status` and tell its notices."""
+    """End the queued check's run with `status`, drive and release it, and tell its
+    notices."""
     conn = store.connect()
     try:
         running_job = queue_store.update(
@@ -442,20 +474,25 @@ def settle_check(job: queue_store.Job, status: int, teller: Teller) -> queue_sto
                                     "harness": "command", "cwd": job.cwd}])
         ended = tick.settle(conn, running_job, None, {"status": status, "signal": None},
                             room_api=None)
+        # As the next tick: the end handed to rounds, its notices released, then told.
+        api, why = round_drive.rounds_api()
+        round_drive.release(conn, round_drive.drive(conn, api, why), api)
         tick.tell_notices(conn, teller, retry=False)
     finally:
         conn.close()
     return ended
 
 
-@pytest.mark.parametrize(("status", "owner", "told"), [
-    (0, "owner", [["owner"]]),
-    (1, "owner", [["owner"], [LEAD]]),
-    (0, "", [[LEAD]]),
-    (1, "", [[LEAD]]),
+@pytest.mark.parametrize(("status", "owner", "needs", "told"), [
+    (0, "owner", "lead", [["owner"], [LEAD]]),
+    (0, "owner", "none", []),
+    (1, "owner", "none", [["owner"], [LEAD]]),
+    (0, "", "lead", [[LEAD]]),
+    (1, "", "lead", [[LEAD]]),
 ])
-def test_the_queued_checks_end_is_told_by_notify_on(brief, tmp_path, rounds, check, status,
-                                                    owner, told):
+def test_the_queued_checks_end_is_told_by_its_class(brief, tmp_path, rounds, check, line,
+                                                    status, owner, needs, told):
+    line.said = {"needs": needs, "line": None, "step": "finish"}
     added = queued_check_job(brief, tmp_path, rounds, check)
     teller = Teller()
     teller.owner = owner
@@ -627,8 +664,9 @@ def test_a_rounds_api_without_reading_ticks_in_no_block(tmp_path):
 
 class Stage:
     """rounds' read API at interface 12 for one stage, following a small state: its
-    branch's tip, the tips whose verification counts, whether a finding is open, and the
-    check's runs at each tip. `check_due` reads them in rounds' order; `ran` is what the
+    branch's tip, the tips whose verification counts, whether a finding is open, the
+    check's runs at each tip, and the launches that recorded a verdict. `check_due` reads
+    them in rounds' order, `launch_results` answers for the launches; `ran` is what the
     early job's or the check job's run does to them."""
 
     def __init__(self, cwd, *, wait: bool = True, early: bool = True,
@@ -640,6 +678,7 @@ class Stage:
         self.commit()
         self.verdicts: set[str] = set()
         self.finding = False
+        self.recorded: dict[str, dict] = {}
         self.runs: dict[str, list[int]] = {}
         self.no_tip = False
         self.lead: str | None = LEAD
@@ -655,10 +694,25 @@ class Stage:
         """Whether a verdict counts at the tip, or none is waited for."""
         return not (self.wait and self.verify) or self.tip in self.verdicts
 
-    def verified(self, *, publishable: bool) -> None:
+    def verified(self, *, publishable: bool, launch: str) -> None:
+        """A verdict recorded at the tip from inside `launch`."""
         if publishable:
             self.verdicts.add(self.tip)
         self.finding = not publishable
+        self.recorded[launch] = {
+            "round": "p/r", "stage": "B2", "step": queued_check.VERIFY,
+            "claimed": {"n": 1, "at": store.now()},
+            "result": {"kind": "build", "pass": "full",
+                       "verdict": "publishable" if publishable else "fold-first",
+                       "report": "r.md", "n": 2, "at": store.now()}}
+
+    def launch_results(self, launches, since=None, steps=None) -> dict:
+        found = {launch: {"round": mark["round"], "stage": mark["stage"],
+                          "step": mark["step"], "claimed": None, "result": None}
+                 for launch, mark in (steps or {}).items()
+                 if mark["step"] == queued_check.VERIFY}
+        return found | {launch: self.recorded[launch] for launch in launches
+                        if launch in self.recorded}
 
     def answer(self, name: str = "p/r", stage: str = "B2") -> dict:
         tip = None if self.no_tip else self.tip
@@ -721,7 +775,8 @@ class World:
         for _ in range(times):
             self.at += timedelta(seconds=step_s)
             done = tick.tick(room_api=Usage(), teller=self.teller, launch=Launcher(),
-                             rounds_api=self.rounds, check_api=self.check_api, at=self.at)
+                             rounds_api=self.rounds, check_api=self.check_api, at=self.at,
+                             result_api=self.stage)
             self.ticks += 1
         return done
 
@@ -748,7 +803,8 @@ class World:
                                             "at": store.now()},
                             request_id=job.request_id)
             row = store.get(conn, job.request_id)
-            settled = tick.settle(conn, job, row, tick.end_of(conn, row), room_api=None)
+            settled = tick.settle(conn, job, row, tick.end_of(conn, row), room_api=None,
+                                  result_api=self.stage)
         finally:
             conn.close()
         assert settled is not None
@@ -776,7 +832,7 @@ class World:
             ended = self.run_ends(job_id, 1)
             assert ended.state == "failed"
             return ended
-        self.stage.verified(publishable=publishable)
+        self.stage.verified(publishable=publishable, launch=find(job_id).request_id)
         ended = self.run_ends(job_id, 0)
         assert ended.state == "done", ended.reason
         return ended
@@ -1128,7 +1184,7 @@ def test_order_a_check_job_finds_the_tip_moved_past_the_verdict_and_the_lead_is_
     assert moved.detail == {"to": [LEAD], "text": (
         f"p/r B2: its check job {checking.job_id} found no counting verdict at "
         f"{stage.tip[:12]} (check-waits-verdict); the verification at this tip comes "
-        "first: moxi rounds next")}
+        "first: moxi rounds next"), "needs": "lead"}
     assert len(early_jobs()) == 1 and len(check_jobs()) == 1
     world.verify()
     world.tick()
@@ -1482,8 +1538,9 @@ def test_a_fault_inside_a_reading_leaves_no_job_no_event_and_the_mark(
         return real(conn, job, event, at)
 
     monkeypatch.setattr(queue_store, "_add_event", fault)
-    with pytest.raises(OSError):
-        world.tick()
+    # The tick's guard keeps the fault on the job it read, and the pass goes on.
+    done = world.tick()
+    assert f"{verifying}: fault at check: the disk went away" in done.lines
     monkeypatch.setattr(queue_store, "_add_event", real)
     assert len(all_jobs()) == jobs_before
     assert len(events(verifying)) == events_before
@@ -1829,6 +1886,27 @@ def test_a_failed_run_at_the_tip_read_at_the_check_jobs_own_end_names_the_job(wo
               if e.once_key.startswith("notice:check-failed-at-tip:")]
     assert told.detail == {"to": [LEAD], "text": (
         f"p/r B2: {checking.job_id} ended, but the check at its tip {stage.tip[:12]} "
-        f"failed (exit 1): /logs/{stage.tip[:6]}.log")}
+        f"failed (exit 1): /logs/{stage.tip[:6]}.log"), "needs": "lead"}
     assert len(check_jobs()) == 1
     assert_quiet(world)
+
+
+def test_a_job_read_lately_or_read_by_another_reading_writes_nothing(world, stage):
+    stage.refuse = Refused()
+    build = world.build()
+    stale = find(build)
+    world.tick()
+    written = []
+
+    conn = store.connect()
+    try:
+        # Tried less than READ_EVERY_S ago: it writes no decision, so the tick's guard
+        # takes it as a job that did not finish `check`.
+        assert queued_check.follow(conn, find(build), stage, at=world.at,
+                                   on_written=lambda: written.append(1)) is None
+        # A stale copy whose reading another has written inside check_decision.
+        assert queued_check.follow(conn, stale, stage, at=world.at + timedelta(seconds=1),
+                                   on_written=lambda: written.append(1)) is None
+        assert written == []
+    finally:
+        conn.close()

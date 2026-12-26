@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from moxi import modules
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import expect
 
 from test_browser_list import env_of, sid
@@ -25,6 +26,8 @@ pytestmark = [
 
 PANEL = "#moxi-panel > moxi-sessions-page"
 SESSION = sid(1)
+#: The acts turns' routes take by POST, each of which `TurnsRoutes` records.
+_ACTS = re.compile(r".*/m/turns/api/(answer|cancel|interrupt|next|options/set|release|send)$")
 
 _DROP_TURNS = r"""(() => {
   const fetched = window.fetch.bind(window);
@@ -174,7 +177,7 @@ class TurnsRoutes:
         page.route("**/m/turns/api/chat?*", self._chat)
         page.route("**/m/turns/api/options?*", self._options)
         page.route("**/m/turns/api/answer-status?*", self._status)
-        page.route(re.compile(r".*/m/turns/api/(answer|cancel|interrupt|next|options/set|release|send)$"), self._act)
+        page.route(_ACTS, self._act)
 
     def _status(self, route: Any) -> None:
         route.fulfill(json={"taken": self.status_taken})
@@ -252,6 +255,28 @@ def small_shell(ui_shells, tmp_path_factory):
     shell = ui_shells(leave_out=leave_out, **env_of(root))
     seed(shell.env)
     return shell
+
+
+@pytest.fixture
+def on_page() -> list:
+    """What a test does to the first page of each context opened after it adds to this list,
+    those `ui_render` opens for its shots included."""
+    return []
+
+
+@pytest.fixture
+def ui_contexts(ui_contexts, on_page):
+    """ui's `ui_contexts`, with `on_page` done to each context's first page. A service worker
+    would answer in place of a page's routes, so such a context has none."""
+    def open_context(*args: Any, **kwargs: Any) -> Any:
+        if not on_page:
+            return ui_contexts(*args, **kwargs)
+        context = ui_contexts(*args, **{"service_workers": "block", **kwargs})
+        for act in on_page:
+            act(context.pages[0])
+        return context
+
+    return open_context
 
 
 def open_session(page: Any):
@@ -351,6 +376,11 @@ def test_without_turns_there_is_no_waiting_list_or_live_chat(small_shell, ui_con
     assert not any("/m/turns/" in url for url in asked)
 
 
+#: The documents a test has the shell serve as its gateway does: a session's page, and the
+#: landing page `ui_render` opens the panel from.
+_DOCUMENTS = re.compile(r"/m/(sessions/claude/|ui/blank$)")
+
+
 def through_gateway_without_acts(page: Any) -> None:
     def serve(route: Any) -> None:
         if route.request.resource_type != "document":
@@ -363,7 +393,7 @@ def through_gateway_without_acts(page: Any) -> None:
         route.fulfill(response=response, body=text.replace(
             "<html ", '<html data-gateway="on" data-gateway-acts="off" ', 1))
 
-    page.route(re.compile(r"/m/sessions/claude/"), serve)
+    page.route(_DOCUMENTS, serve)
 
 
 @pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
@@ -435,8 +465,9 @@ def test_refused_acts_and_a_refused_picker_are_shown_and_undone(full_shell, ui_c
     TurnsRoutes(page, refuse=True)
     panel = open_session(page)
     chat = panel.locator("moxi-sessions-chat")
-    expect(chat.get_by_text(
-        "The agent started work on its own, and Moxi can't see that work end.")).to_be_visible()
+    note = chat.get_by_text("The agent started work on its own, and Moxi can't see that work end.")
+    expect(note).to_be_visible()
+    expect(note).to_have_css("padding", "8px 12px")
     composer = chat.locator("form.composer")
     composer.get_by_label("Message").fill("steer this")
     composer.get_by_role("button", name="Send", exact=True).click()
@@ -465,7 +496,7 @@ def through_gateway_with_acts(page: Any, turns: TurnsRoutes) -> None:
         route.fulfill(response=response, body=text.replace(
             "<html ", '<html data-gateway="on" data-gateway-acts="on" ', 1))
 
-    page.route(re.compile(r"/m/sessions/claude/"), serve)
+    page.route(_DOCUMENTS, serve)
 
     def prepare(route: Any) -> None:
         turns.posts.append(("answer-phone", route.request.post_data_json["body"]))
@@ -495,6 +526,127 @@ def test_the_confirmed_phone_answer_reads_its_status_back(full_shell, ui_context
     assert turns.posts[0][1]["option"] == "once"
 
 
+SECRET = "made-up-secret"
+HIDDEN = "What it would run is hidden here. You can read it at the desk."
+OUTPUT_HIDDEN = "Any output is hidden here. You can read it at the desk."
+LEFT = "Some answers can be chosen only at the desk."
+
+
+def option(key: str, name: str | None, kind: str) -> dict:
+    return {"option": key, "name": name, "kind": kind}
+
+
+def as_sent(ask: dict) -> dict:
+    """A permission as turns sends it through the gateway: the agent's own words are null."""
+    return {**ask, "title": "Run a command",
+            "detail": {**ask["detail"], "title": None, "rawInput": None,
+                       "locations": [{"path": None}]},
+            "options": [{**one, "name": None} for one in ask["options"]]}
+
+
+def as_sent_before(ask: dict) -> dict:
+    """The same permission from a turns that hides only the raw input."""
+    return {**ask, "detail": {**ask["detail"], "rawInput": None}}
+
+
+NO_WORKER = "if (navigator.serviceWorker) navigator.serviceWorker.register = () => Promise.resolve();"
+
+
+def secret_permission() -> dict:
+    """A permission whose own words hold a secret wherever an agent may put them."""
+    named = {**interaction("permission", "permission-1"), "title": SECRET}
+    named["detail"] = {**named["detail"], "title": SECRET}
+    named["options"] = [
+        option("once", f"Allow {SECRET}", "allow_once"), option("no", "No", "reject_once"),
+        option("a", f"Always {SECRET}", "allow_always"),
+        option("odd", "Odd", "allow_some")]
+    return named
+
+
+def phone_tool(key: str, at: float, status: str | None, *, kind: str = "edit",
+               before: bool = False) -> dict:
+    """A tool row as turns sends it through the gateway; with `before`, from a turns that
+    hides only the raw input."""
+    content = json.dumps([{"type": "content", "content": {"type": "text", "text": SECRET}},
+                          {"type": "diff", "newText": SECRET}]) if before else None
+    return {**chat_item(key, at, kind="tool", title=SECRET if before else None, status=status,
+                        content=content), "tool_kind": kind, "whole_content": None}
+
+
+@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                    reason="turns is not installed")
+@pytest.mark.parametrize("sent", [as_sent, as_sent_before])
+def test_the_phone_draws_a_permission_and_a_tool_row_by_kind(full_shell, ui_contexts, sent):
+    page = ui_contexts(full_shell, service_workers="block", viewport={"width": 390, "height": 844}).pages[0]
+    page.add_init_script(NO_WORKER)
+    statuses = ["completed", "failed", "in_progress", "unknown", "pending", None]
+    turns = TurnsRoutes(page, items=[
+        *(phone_tool(f"tool-{at}", at, status, before=sent is as_sent_before)
+          for at, status in enumerate(statuses, 10)),
+        chat_item("reply", 20, role="agent", text="Both files are written."),
+        chat_item("question", 30, kind="interaction", ask=interaction("question", "question-1"))])
+    turns.permission = sent(secret_permission())
+    through_gateway_with_acts(page, turns)
+    panel = open_phone_session(page)
+    waiting = panel.locator("moxi-sessions-waiting")
+    expect(waiting.get_by_role("heading", name="Run a command")).to_be_visible()
+    expect(waiting.get_by_text(HIDDEN)).to_be_visible()
+    expect(waiting.get_by_text(LEFT)).to_be_visible()
+    expect(waiting.locator(".answers button")).to_have_text(["Allow once", "Reject once"])
+    chat = panel.locator("moxi-sessions-chat")
+    expect(chat.locator('[data-kind="tool"]')).to_have_text(
+        [f"Edit {OUTPUT_HIDDEN} {status}" for status in statuses[:4]] + ["Edit pending", "Edit"])
+    expect(chat.get_by_text("Both files are written.")).to_be_visible()
+    expect(chat.get_by_label("Tell the agent").get_by_label("Summary")).to_be_visible()
+    expect(chat.get_by_text(HIDDEN)).to_have_count(0)
+    expect(panel.get_by_text(SECRET)).to_have_count(0)
+    waiting.get_by_role("button", name="Reject once").click()
+    sheet = page.locator("moxi-ui-confirm dialog")
+    expect(sheet).to_contain_text("Answer “Run a command” with “Reject once”.")
+    expect(sheet).to_contain_text(HIDDEN)
+    sheet.get_by_role("button", name="Confirm").click()
+    expect(sheet).to_be_hidden()
+    assert [body["option"] for _, body in turns.posts] == ["no"]
+
+
+@pytest.mark.render
+@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                    reason="turns is not installed")
+def test_the_phones_live_chat_cuts_off_no_text(full_shell, ui_contexts, ui_render, on_page):
+    def as_phone(page: Any) -> None:
+        page.add_init_script(NO_WORKER)
+        turns = TurnsRoutes(page, items=[
+            chat_item("ask", 10, role="user", text="Check the release and write its notes."),
+            phone_tool("ran", 11, "completed", kind="execute"),
+            phone_tool("broke", 12, "failed", kind="search"),
+            phone_tool("waits", 13, "pending"),
+            chat_item("reply", 20, role="agent", text="The checks pass; one search failed.")])
+        turns.permission = as_sent(secret_permission())
+        through_gateway_with_acts(page, turns)
+
+    on_page.append(as_phone)
+    page = ui_contexts(full_shell, viewport={"width": 390, "height": 844}).pages[0]
+    panel = open_phone_session(page)
+    expect(panel.locator("moxi-sessions-chat").get_by_text(OUTPUT_HIDDEN)).to_have_count(2)
+    ui_render(page, module="sessions", route=f"claude/{SESSION}")
+
+
+@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                    reason="turns is not installed")
+def test_the_desk_draws_an_edit_from_the_whole_content(full_shell, ui_contexts):
+    page = ui_contexts(full_shell).pages[0]
+    said = {"type": "content", "content": {"type": "text", "text": "done"}}
+    TurnsRoutes(page, items=[{
+        **chat_item("tool", 10, kind="tool", title="Edit a.py", status="completed",
+                    content=json.dumps([said])),
+        "whole_content": json.dumps([{"type": "diff", "path": "a.py", "newText": "new line"}, said])}])
+    panel = open_session(page)
+    row = panel.locator('moxi-sessions-chat [data-kind="tool"]')
+    expect(row).to_have_text(re.compile(r"Edit a\.py\s*a\.py\s*new line\s*done\s*completed"))
+    expect(panel.locator("moxi-sessions-waiting")).to_contain_text("Shell")
+    expect(panel.get_by_text(HIDDEN)).to_have_count(0)
+
+
 def limited_question() -> dict:
     ask = interaction("question", "question-1")
     ask["schema"] = json.dumps({
@@ -509,20 +661,68 @@ def limited_question() -> dict:
     return ask
 
 
+#: Notes each press and submit that reaches the page, with what it reached and where, in
+#: `window.moxiPresses`, so a press that posts nothing can be told from one that never
+#: reached the page.
+_NOTE_PRESSES = r"""(() => {
+  window.moxiPresses = [];
+  for (const type of ["pointerdown", "mousedown", "mouseup", "click", "submit"]) {
+    addEventListener(type, (event) => {
+      const at = event.composedPath()[0];
+      const name = at instanceof Element
+        ? at.localName + (at.getAttribute("name") ? `[name=${at.getAttribute("name")}]` : "")
+        : String(at);
+      const point = "clientX" in event ? ` at ${event.clientX},${event.clientY}` : "";
+      window.moxiPresses.push(`${type} on ${name}${point}`);
+    }, { capture: true });
+  }
+})()"""
+
+#: The question's state, as one line: its fields' values, whether Answer is drawn and
+#: enabled, the focused element, the chat's status line and the presses noted.
+_QUESTION_STATE = r"""(article) => {
+  let focused = document.activeElement;
+  while (focused && focused.shadowRoot && focused.shadowRoot.activeElement) {
+    focused = focused.shadowRoot.activeElement;
+  }
+  const named = (one) => one === null ? "nothing"
+    : one.localName + (one.getAttribute("name") ? `[name=${one.getAttribute("name")}]` : "");
+  const fields = Object.fromEntries(
+    [...article.querySelectorAll("input, select")].map((one) => [one.name, one.value]));
+  const answer = article.querySelector('button[value="accept"]');
+  const status = article.getRootNode().querySelector('[role="status"]');
+  return `fields ${JSON.stringify(fields)}; `
+    + `Answer ${answer === null ? "not drawn" : answer.disabled ? "disabled" : "enabled"}; `
+    + `focus on ${named(focused)}; `
+    + `status ${status === null ? "none" : JSON.stringify(status.textContent)}; `
+    + `presses that reached the page: ${(window.moxiPresses || []).join(", ") || "none"}`;
+}"""
+
+
 def open_limited_question(page: Any) -> tuple[Any, TurnsRoutes]:
     turns = TurnsRoutes(page, items=[
         chat_item("reply", 10, role="assistant", text="I need two answers."),
         chat_item("question", 30, kind="interaction", ask=limited_question()),
     ])
+    page.add_init_script(_NOTE_PRESSES)
     panel = open_session(page)
     return panel.locator("moxi-sessions-chat").get_by_label("Tell the agent"), turns
 
 
-def wait_posts(turns: TurnsRoutes) -> list:
-    for _ in range(50):
-        if turns.posts:
-            return turns.posts
-        time.sleep(0.1)
+def wait_posts(turns: TurnsRoutes, question: Any) -> list:
+    """The acts posted after a press in `question`. When none is yet, waits up to 5 s for
+    an act's request to finish. Playwright runs the route that records a post only inside
+    one of its own calls, so a request sent after the press's click returned is recorded
+    during this wait, and never during a sleep. None in that time fails, with the
+    question's state and the presses that reached the page."""
+    if not turns.posts:
+        try:
+            question.page.wait_for_event(
+                "requestfinished", predicate=lambda request: _ACTS.match(request.url),
+                timeout=5000)
+        except PlaywrightTimeoutError:
+            pass
+    assert turns.posts, f"nothing was posted: {question.evaluate(_QUESTION_STATE)}"
     return turns.posts
 
 
@@ -534,9 +734,9 @@ def test_decline_sends_with_an_empty_required_and_an_over_limit_field(full_shell
     question.get_by_label("Code").fill("abc12345678")
     expect(question.get_by_label("Code")).to_have_value("abc12345678")
     question.get_by_role("button", name="Decline", exact=True).click()
-    assert wait_posts(turns) == [("answer", {"session": SESSION,
-                                             "interaction": "question-1",
-                                             "action": "decline"})]
+    assert wait_posts(turns, question) == [("answer", {"session": SESSION,
+                                                       "interaction": "question-1",
+                                                       "action": "decline"})]
 
 
 @pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
@@ -548,9 +748,9 @@ def test_cancel_request_sends_with_an_empty_required_and_an_over_limit_field(
     question.get_by_label("Code").fill("abc12345678")
     expect(question.get_by_label("Code")).to_have_value("abc12345678")
     question.get_by_role("button", name="Cancel request", exact=True).click()
-    assert wait_posts(turns) == [("answer", {"session": SESSION,
-                                             "interaction": "question-1",
-                                             "action": "cancel"})]
+    assert wait_posts(turns, question) == [("answer", {"session": SESSION,
+                                                       "interaction": "question-1",
+                                                       "action": "cancel"})]
 
 
 @pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
@@ -561,7 +761,7 @@ def test_a_value_matching_the_pattern_in_its_middle_is_answered(full_shell, ui_c
     question.get_by_label("Name").fill("Ada")
     question.get_by_label("Code").fill("abc123")
     question.get_by_role("button", name="Answer", exact=True).click()
-    posts = wait_posts(turns)
+    posts = wait_posts(turns, question)
     assert len(posts) == 1 and posts[0][0] == "answer"
     assert json.loads(posts[0][1]["content"]) == {"name": "Ada", "code": "abc123"}
 
@@ -732,6 +932,41 @@ def test_a_subagent_s_request_shows_its_name_in_the_chat_and_beside_the_link(
 
 @pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
                     reason="turns is not installed")
+def test_a_waiting_request_stays_answerable_when_two_harnesses_share_its_session_id(full_shell, ui_contexts):
+    page = ui_contexts(full_shell).pages[0]
+    ask = sub_permission()
+    entries = [agent_entry(SUBAGENT, TITLE)]
+    turns = AgentRoutes(page, entries=entries, asks=[ask],
+                        items=[chat_item("permission", 20, kind="interaction", ask=ask)])
+    page.add_init_script(f"({_SEND_SESSIONS})(null)")
+    panel = open_session(page)
+    who = panel.locator("moxi-sessions-waiting p.who")
+    link = who.get_by_role("link", name=SESSION, exact=True)
+    expect(link).to_have_attribute("href", f"/m/sessions/claude/{SESSION}")
+    expect(who).to_have_text(f"{SESSION} · {TITLE}")
+    chat = panel.locator("moxi-sessions-chat")
+    expect(chat.get_by_role("article", name=f"Fetch · {TITLE}")).to_be_visible()
+
+    value = sessions_value(entries)
+    owner = value["sessions"][0]
+    other = {**owner, "key": "grok-live", "harness": "grok",
+             "facts": {**owner["facts"], "interactions": 0},
+             "agents": {"entries": [agent_entry(SUBAGENT, "Grok agent")], "complete": True}}
+    value["sessions"].insert(0, other)
+    page.evaluate("value => window.sendTurnsSessions(value)", value)
+
+    expect(link).to_have_count(0, timeout=5000)
+    expect(who).to_have_text(f"{SESSION} · {SUBAGENT}")
+    expect(chat.get_by_role("article", name=f"Fetch · {SUBAGENT}")).to_be_visible()
+    card = panel.locator("moxi-sessions-waiting").get_by_role("article", name="Fetch")
+    with page.expect_response("**/m/turns/api/answer"):
+        card.get_by_role("button", name="Allow once").click()
+    assert turns.posts == [("answer", {"session": SESSION, "interaction": ask["interaction"],
+                                       "option": "once"})]
+
+
+@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                    reason="turns is not installed")
 def test_a_request_from_a_subagent_s_own_session_is_named_from_the_row_that_holds_it(
         full_shell, ui_contexts):
     page = ui_contexts(full_shell).pages[0]
@@ -776,7 +1011,7 @@ def test_the_phone_shows_a_subagent_by_its_id(full_shell, ui_contexts):
     panel = open_phone_session(page)
     chat = panel.locator("moxi-sessions-chat")
     expect(chat.locator('[data-kind="message"] p.dim')).to_have_text(f"agent · {SUBAGENT}")
-    expect(chat.get_by_role("article", name=f"Shell · {SUBAGENT}", exact=True)).to_be_visible()
+    expect(chat.get_by_role("article", name=f"Run a command · {SUBAGENT}", exact=True)).to_be_visible()
     waiting = panel.locator("moxi-sessions-waiting")
     expect(waiting.locator("p.who")).to_have_text(f"{SESSION} · {SUBAGENT}")
     expect(waiting.locator("p.who").get_by_role("link", name=SESSION, exact=True)).to_be_visible()

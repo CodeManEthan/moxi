@@ -2,9 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  HERE, MARK_ATTRIBUTES, MARK_EVENT, MARK_FLAG_ATTRIBUTES, MARK_TEXT_ATTRIBUTES, MOTIONS, RAIL_ATTRIBUTES, STATES,
-  STATE_WORDS, isMarkKey, markName, motionOf, railLine, stateOf,
+  HERE, MARK_ATTRIBUTES, MARK_EVENT, MARK_FLAG_ATTRIBUTES, MARK_TEXT_ATTRIBUTES, MOTIONS, RAIL_ATTRIBUTES, ROW_STATES,
+  STATES, STATE_WORDS, isMarkKey, markForm, markName, motionOf, railLine, stateOf,
 } from "../src/rail-model.ts";
+import { SHAPES } from "../src/rail.ts";
+
+/** A step's eight states, as they were before the row states came. */
+const STEP_STATES = ["done", "none", "yours", "failed", "owed", "waiting", "todo", "child"];
+/** The five states of a row, each with its words. */
+const ROW_WORDS = { running: "running", scheduled: "on schedule", idle: "idle", held: "held", off: "off" };
 
 /** The cells for a line written as one letter a cell: `s` a settled marker, `o` one not
  * settled, `.` a cell with no marker. */
@@ -16,20 +22,20 @@ const drawn = (text) => railLine(cells(text)).map(({ before, after }) =>
 /** A mark's name for `attrs`, a flag given as `""`. */
 const name = (attrs) => markName((key) => (key in attrs ? attrs[key] : null));
 
-test("a mark takes one of eight states and reads five text attributes and seven flags", () => {
-  assert.deepEqual([...STATES], ["done", "none", "yours", "failed", "owed", "waiting", "todo", "child"]);
+test("a mark takes a step's eight states or a row's five and reads five text attributes and eight flags", () => {
+  assert.deepEqual([...STATES], [...STEP_STATES, ...Object.keys(ROW_WORDS)]);
   assert.deepEqual([...MOTIONS], ["moving", "stalled"]);
   assert.deepEqual(Object.keys(STATE_WORDS), [...STATES, ...MOTIONS]);
   assert.deepEqual([STATE_WORDS.moving, STATE_WORDS.stalled], ["moving", "stalled"]);
   assert.deepEqual([...MARK_TEXT_ATTRIBUTES], ["state", "word", "count", "label", "key"]);
-  assert.deepEqual([...MARK_FLAG_ATTRIBUTES], ["settled", "here", "open", "quiet", "wide", "moving", "stalled"]);
+  assert.deepEqual([...MARK_FLAG_ATTRIBUTES], ["settled", "here", "open", "quiet", "wide", "plain", "moving", "stalled"]);
   assert.deepEqual(MARK_ATTRIBUTES, [...MARK_TEXT_ATTRIBUTES, ...MARK_FLAG_ATTRIBUTES]);
   assert.deepEqual(RAIL_ATTRIBUTES, ["size", "vertical"]);
   assert.equal(MARK_EVENT, "moxi-rail-mark");
   assert.equal(HERE, "◂ here");
 });
 
-test("a state that is unset, blank or none of the eight draws no marker", () => {
+test("a state that is unset, blank or none of the thirteen draws no marker", () => {
   for (const state of STATES) assert.equal(stateOf(state), state);
   for (const value of [null, "", " ", "Done", "unknown", "done "]) assert.equal(stateOf(value), null, String(value));
 });
@@ -122,4 +128,42 @@ test("Enter or Space alone presses a mark; a held key, a modifier or another key
     assert.equal(isMarkKey({ key: " ", [mod]: true }), false, mod);
   }
   for (const key of ["Escape", "Tab", "ArrowRight", "a", "Spacebar"]) assert.equal(isMarkKey({ key }), false, key);
+});
+
+test("each row state has its words, and a step's eight keep theirs", () => {
+  for (const [state, words] of Object.entries(ROW_WORDS)) assert.equal(STATE_WORDS[state], words, state);
+  assert.deepEqual(STEP_STATES.map((state) => STATE_WORDS[state]), [
+    "done", "done, nothing owed", "waiting on you", "failed or sent back", "owed by an agent",
+    "waiting on something else first", "not reached yet", "built in a round of its own",
+  ]);
+  assert.deepEqual([...ROW_STATES], ["running", "scheduled", "idle", "held", "off", "done", "yours", "failed"]);
+  assert.ok(Object.isFrozen(ROW_STATES));
+});
+
+test("every state draws a shape of its own, and a step's eight are drawn as before", () => {
+  // Each class draws a fill or stroke of its own, so a shape is its geometry and classes.
+  const drawn = (state) => JSON.stringify(SHAPES[state].map(([tag, attrs, cls]) => [tag, attrs, cls]));
+  assert.deepEqual(Object.keys(SHAPES), [...STATES]);
+  assert.equal(new Set(STATES.map(drawn)).size, STATES.length);
+  assert.deepEqual(SHAPES.done, [["circle", { cx: "8", cy: "8", r: "5.5" }, "p-done"]]);
+  assert.deepEqual(SHAPES.yours, [["path", { d: "M8 1.5 14.5 8 8 14.5 1.5 8Z" }, "p-yours"]]);
+  assert.deepEqual(SHAPES.waiting, [["circle", { cx: "8", cy: "8", r: "5.5" }, "p-waiting"]]);
+  assert.deepEqual(SHAPES.todo, [["circle", { cx: "8", cy: "8", r: "3.4" }, "p-todo"]]);
+  // A row's states: a filled dot in a soft ring, a ring round a dot, a ring, two bars, a dashed ring.
+  assert.deepEqual(SHAPES.running.map(([tag, , cls]) => [tag, cls]), [["circle", "p-running-ring"], ["circle", "p-running"]]);
+  assert.deepEqual(SHAPES.scheduled.map(([tag, , cls]) => [tag, cls]),
+                   [["circle", "p-scheduled"], ["circle", "p-scheduled-dot"]]);
+  assert.deepEqual(SHAPES.idle.map(([tag, , cls]) => [tag, cls]), [["circle", "p-idle"]]);
+  assert.deepEqual(SHAPES.held.map(([tag, , cls]) => [tag, cls]), [["rect", "p-held"], ["rect", "p-held"]]);
+  assert.deepEqual(SHAPES.off.map(([tag, , cls]) => [tag, cls]), [["circle", "p-off"]]);
+});
+
+test("a plain mark is no button and no picture, whatever its other flags or its rail's size", () => {
+  const form = (flags, small = false) => markForm((name) => flags.includes(name), small);
+  assert.equal(form(["plain"]), "plain");
+  assert.equal(form(["plain", "quiet", "open"]), "plain");
+  assert.equal(form(["plain"], true), "plain");
+  assert.equal(form([]), "button");
+  assert.equal(form(["quiet"]), "picture");
+  assert.equal(form([], true), "picture");
 });

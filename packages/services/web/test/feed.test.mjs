@@ -195,9 +195,13 @@ test("an opened row's own read and the slots' read parse, and a wrong field refu
                   runs: [{ at: "2026-11-03T02:00:00Z", result: "ran", exit: 0, seconds: 1.9 },
                          { at: null, result: null, exit: null, seconds: null }] };
   assert.deepEqual(parseOne(value), { runs: value.runs, log: value.log, unit: value.unit, units: value.units,
-                                      today: value.today });
+                                      today: value.today, approve: null, put_back: null, restarted: null,
+                                      switch_label: null });
   assert.equal(parseOne({ ...value, today: null }).today, null);
-  for (const bad of [{ row: {} }, { runs: [{ at: 1 }] }, { units: [null] }, { today: { runs: 1 } }, { log: 3 }]) {
+  assert.equal(parseOne({ ...value, switch_label: "Watch the caches" }).switch_label, "Watch the caches");
+  assert.equal(parseOne({ ...value, switch_label: null }).switch_label, null);
+  for (const bad of [{ row: {} }, { runs: [{ at: 1 }] }, { units: [null] }, { today: { runs: 1 } }, { log: 3 },
+                     { switch_label: 3 }]) {
     assert.equal(parseOne({ ...value, ...bad }), null, JSON.stringify(bad));
   }
   const ends = { read: true, why: null, sessions: [{ slot: 1, label: "fix it" }, { slot: 2, label: null }], open: 1, jobs: 0 };
@@ -207,5 +211,50 @@ test("an opened row's own read and the slots' read parse, and a wrong field refu
   assert.deepEqual(parseEnds(unread), unread);
   for (const bad of [{ read: "yes" }, { sessions: [{ slot: "1" }] }, { open: 1.5 }, { sessions: {} }]) {
     assert.equal(parseEnds({ ...ends, ...bad }), null, JSON.stringify(bad));
+  }
+});
+
+test("a row's approval and the block a press approves parse, and a wrong field refuses the value", () => {
+  const approval = { state: "waiting", reason: null, request: "r-1", digest: "d".repeat(64) };
+  assert.deepEqual(parseRow(timer({ approval })).approval, approval);
+  assert.equal(parseRow(timer({ approval: null })).approval, null);
+  for (const bad of [{ ...approval, state: null }, { ...approval, request: 3 }, "waiting"]) {
+    assert.equal(parseRow(timer({ approval: bad })), null, JSON.stringify(bad));
+  }
+  const approve = { block: ["services/backup runs:", "  /usr/bin/true"], code: "K7Q", request: "r-1",
+                    digest: approval.digest, why: null };
+  const value = { row: timer({ approval }), runs: [], log: null, unit: null, units: [], today: null, approve };
+  assert.deepEqual(parseOne(value).approve, approve);
+  const none = { block: null, code: null, request: null, digest: null, why: "mark" };
+  assert.deepEqual(parseOne({ ...value, approve: none }).approve, none);
+  for (const bad of [{ block: [null] }, { block: "x" }, { why: 1 }]) {
+    assert.equal(parseOne({ ...value, approve: { ...approve, ...bad } }), null, JSON.stringify(bad));
+  }
+});
+
+test("what a press of Put it back changes parses, and a wrong field refuses the value", () => {
+  const approval = { state: "changed since approved", reason: null, request: null, digest: "d".repeat(64) };
+  const putBack = { digest: "e".repeat(64), notes: ["set outside this unit by /etc/x.conf, which stays."], why: null,
+                    lines: [{ file: "/u/moxi-cache-watch.service.d/env.conf", text: "Environment=MODE=fast", goes: true,
+                              approved: true }] };
+  const value = { row: timer({ approval }), runs: [], log: null, unit: null, units: [], today: null, approve: null,
+                  put_back: putBack };
+  assert.deepEqual(parseOne(value).put_back, putBack);
+  const none = { digest: null, lines: null, notes: [], why: "mark" };
+  assert.deepEqual(parseOne({ ...value, put_back: none }).put_back, none);
+  for (const bad of [{ lines: "x" }, { lines: [{ file: "/a", text: "b", goes: "yes", approved: false }] },
+                     { notes: [1] }, { digest: 3 }]) {
+    assert.equal(parseOne({ ...value, put_back: { ...putBack, ...bad } }), null, JSON.stringify(bad));
+  }
+});
+
+test("how a daemon's last detached restart went parses, and a wrong field refuses the value", () => {
+  const restarted = { ok: false, line: "The restart didn't bring it back: Bootstrap failed: 5: Input/output error" };
+  const value = { row: timer(), runs: [], log: null, unit: null, units: [], today: null, approve: null,
+                  put_back: null, restarted };
+  assert.deepEqual(parseOne(value).restarted, restarted);
+  assert.equal(parseOne({ ...value, restarted: null }).restarted, null);
+  for (const bad of [{ ok: "no" }, { line: null }]) {
+    assert.equal(parseOne({ ...value, restarted: { ...restarted, ...bad } }), null, JSON.stringify(bad));
   }
 });

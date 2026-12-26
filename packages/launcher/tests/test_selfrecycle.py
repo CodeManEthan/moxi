@@ -114,3 +114,82 @@ def test_an_off_the_launcher_held_names_the_item_that_made_it_so():
 def test_a_relaunch_launch_with_no_mark_is_armed_and_never_told(mark):
     assert item(row(warn_at=mark), told=False) is None
     assert item(row(warn_at=mark), told=True) == selfrecycle.NO_MARK
+
+
+# -- what a warning mark is ---------------------------------------------------------------
+
+#: Texts that name no warning mark: out of the percent's range, a number as text, a
+#: multiple that is no named mark, a percent past 90.
+BAD_MARKS = ("0%", "91%", "30", "3x", "95%")
+
+
+@pytest.mark.parametrize("mark", ["1x", "1.5x", "2x", "1%", "30%", "90%"])
+def test_a_named_mark_or_a_percent_of_the_window_is_a_mark(mark):
+    assert selfrecycle.is_mark(mark) is True
+
+
+@pytest.mark.parametrize("value", [*BAD_MARKS, " 30%", "030%", "off", "", None, 30])
+def test_anything_else_is_no_mark(value):
+    assert selfrecycle.is_mark(value) is False
+
+
+def test_a_launch_warned_at_a_percent_can_recycle_itself_and_is_told():
+    assert item(row(warn_at="30%"), told=False) is None
+    assert item(row(warn_at="30%"), told=True) is None
+
+
+@pytest.mark.parametrize("mark", BAD_MARKS)
+def test_a_launch_warned_at_no_mark_is_armed_and_told_to_set_one(mark):
+    assert item(row(warn_at=mark), told=False) is None
+    found = selfrecycle.missing_of_row(row(warn_at=mark), slots_here=lambda: True,
+                                       told=True)
+    assert found.item == selfrecycle.NO_MARK
+    assert found.problem == (f"warns at no mark (warn_at {mark}), so nothing tells it when "
+                             "to recycle")
+    assert found.hint == ("set warn_at to 1x, 1.5x or 2x, or to a percent of the context "
+                          "window such as 30%")
+
+
+def usage_of(monkeypatch, *, interface):
+    """usage as old as `interface` (none at all for 0): a load asking more is refused."""
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        SimpleNamespace(ok=False, api=None)
+        if name == "usage" and (interface == 0 or kw.get("interface", 1) > interface)
+        else real(name, **kw)))
+
+
+@pytest.mark.parametrize("interface", [19, 0])
+def test_an_older_usage_or_none_knows_the_named_marks_alone(monkeypatch, interface):
+    usage_of(monkeypatch, interface=interface)
+    assert [selfrecycle.is_mark(m) for m in selfrecycle.MARKS] == [True, True, True]
+    assert selfrecycle.is_mark("30%") is False
+    assert item(row(warn_at="30%")) == selfrecycle.NO_MARK
+    assert item(row(warn_at="2x")) is None
+
+
+def test_a_usage_that_breaks_is_no_mark_and_raises_nothing(monkeypatch):
+    def broken(name, **kw):
+        raise RuntimeError("usage is broken")
+
+    monkeypatch.setattr(modules, "load", broken)
+    assert selfrecycle.is_mark("30%") is False
+    assert selfrecycle.is_mark("2x") is True
+
+
+@pytest.mark.parametrize("value", [*selfrecycle.MARKS, "off", "", None])
+def test_the_named_marks_off_and_unset_ask_usage_nothing(monkeypatch, value):
+    from moxi_launcher import catalog
+
+    asked = []
+    real = modules.load
+
+    def load(name, **kw):
+        if name == "usage" and kw.get("interface") == catalog.MARK_USAGE_INTERFACE:
+            asked.append(kw)
+        return real(name, **kw)
+
+    monkeypatch.setattr(modules, "load", load)
+    assert selfrecycle.is_mark(value) is (value in selfrecycle.MARKS)
+    item(row(warn_at=value))
+    assert asked == []

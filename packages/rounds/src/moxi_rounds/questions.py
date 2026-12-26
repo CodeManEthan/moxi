@@ -204,11 +204,16 @@ def stages_said(state: states.State) -> str:
 
 def is_closed(name: str, settings=None) -> bool:
     """Whether the round `name` is closed: its log holds its closing. A round that can't
-    be found or read is not."""
+    be found or read is not. Inside `needs.reading()` the log is the block's fold while
+    it is unchanged (`needs.round_state`)."""
+    # The needs module reads this one's stages: it is loaded when a round is asked after.
+    from . import needs
     try:
         project, slug = folders.split(name)
         home = folders.home(project, settings)
-        events = log.read_round(log.round_log(home.round_dir(slug)))
+        path = log.round_log(home.round_dir(slug))
+        events = (needs.round_state(path).history if needs.in_block()
+                  else log.read_round(path))
     except RoundsError:
         return False
     return any(event["type"] == "round.closed" for event in events)

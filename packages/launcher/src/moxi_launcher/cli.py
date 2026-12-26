@@ -146,8 +146,9 @@ without a shell, to wait its turn. The brief or argv and settings are kept besid
 `--urgent` marks the job urgent: it is taken ahead of every job of its level, rank and
 group that is not. `--level LEVEL [--rank N]` gives a job with no build a level of rounds'
 `[levels]` and its rank there; the jobs of a build walk at the build's level and rank.
-`--notify-on failed` tells the job's notify name of its failure or cut-off only: while comms
-names a queue owner, a done end is told to the owner alone.
+`--notify NAME` names the submitter: a job outside a round tells it of each end, the queue
+owner copied. `--notify-on failed` tells it of a failure only: a done end goes to the
+queue owner alone, while comms names one. A cut-off the job goes on from is told to no one.
 `queue first` puts the jobs named ahead of the others that wait, in that order, within
 their level and rank, among the urgent jobs or among the rest, and `--clear` puts them
 back in added order. `queue
@@ -286,7 +287,8 @@ def _dump(value: object) -> str:
 
 def _request(args: argparse.Namespace):
     """The launch request the typed words ask for, its flags read against the catalog of
-    the harness the launch starts. Prints the warning for flags passed on unknown."""
+    the harness the launch starts, marked as the command line's own (`from_cli`). Prints
+    the warning for flags passed on unknown."""
     from . import api, catalog, presets
 
     left_out = tuple(args.leave_out or ())
@@ -307,7 +309,7 @@ def _request(args: argparse.Namespace):
                              children=tuple(getattr(args, "child", None) or ()),
                              cwd=os.getcwd(),
                              declaration=getattr(args, "declaration", None),
-                             round_step=mark)
+                             round_step=mark, from_cli=True)
 
 
 def _round_step(args: argparse.Namespace, typed: dict, harness: str) -> dict | None:
@@ -413,6 +415,7 @@ def _start_lines(plan, asked: Mapping[str, int]) -> list[str]:
 def _preview(args: argparse.Namespace, prog: str) -> int:
     from . import api
     from . import key_helper
+    from . import start_text
 
     request = _request(args)
     composition = api.preview(request)
@@ -450,6 +453,9 @@ def _preview(args: argparse.Namespace, prog: str) -> int:
         print(f"reach: {reach['line']}")
     if composition.skills_hash is not None:
         print(f"skills kept: {composition.skills_hash}")
+    text_off = start_text.line(composition)
+    if text_off is not None:
+        print(text_off)
     if getattr(composition, "start_plan", None) is not None:
         for line in _start_lines(composition.start_plan,
                                  getattr(composition, "start_kept", {})):
@@ -876,8 +882,23 @@ def _presets_show(args: argparse.Namespace, found) -> int:
         if seq is not None:
             listed = ", ".join(f"{e.name} ({e.state})" for e in seq.entries)
             note = "" if seq.checked else " (unchecked)"
-            print(f"names: {listed}{note}")
+            print(f"names: {listed}{note}{_names_on(preset)}")
     return codes.OK
+
+
+def _names_on(preset) -> str:
+    """What `presets show` adds to the names of a project preset that sets no target when
+    its harness takes a name on the `acp` target and not on every other it runs on:
+    ` (on acp only)`, naming the targets that take one; nothing otherwise."""
+    from . import catalog
+
+    harness = preset.values.get("harness")
+    if not harness or preset.values.get("target"):
+        return ""
+    named = catalog.named_on(harness)
+    if catalog.ACP_TARGET not in named or named == catalog.launch_targets(harness):
+        return ""
+    return f" (on {', '.join(named)} only)"
 
 
 def _rotation_show(args: argparse.Namespace, found, name: str) -> int:
@@ -1301,7 +1322,8 @@ def _resume(args: argparse.Namespace, prog: str) -> int:
     # A brief file is read against this directory, as a launch's is.
     brief_file = catalog.cli_path(args.brief_file) if args.brief_file is not None else None
     return _said(resume.resume(args.session_id, slot=args.slot, brief=args.brief,
-                               brief_file=brief_file, plain=args.plain, warn=_warn), args)
+                               brief_file=brief_file, plain=args.plain, warn=_warn,
+                               from_cli=True), args)
 
 
 def _clear_expired(args: argparse.Namespace, prog: str) -> int:
@@ -1817,8 +1839,10 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                                       "entry: harness, in_rotation, preset, off_posture, "
                                       "max_running, accepts, target, and the limit rule as "
                                       "limit.plan=HARNESS, limit.marks='[...]', "
-                                      "limit.wrap_marks='[...]' and "
-                                      "limit.when_unknown=wait|go.")
+                                      "limit.wrap_marks='[...]', "
+                                      "limit.when_unknown=wait|go, "
+                                      "limit.min_usage_points_left=POINTS and "
+                                      "limit.when_usage_points_unknown=wait|go.")
     presets.add_argument("action", nargs="?", choices=PRESET_ACTIONS, default="list",
                          help="list (the default), list child, show NAME, check, set "
                               "seat|project|child|rotation NAME ROW=VALUE ..., or remove "
@@ -2102,16 +2126,23 @@ def _act_parsers(verbs) -> None:
     listed.add_argument("--json", action="store_true", help="print one JSON object")
 
     watch = verbs.add_parser(
-        "watch", help="read whether the queue has stopped, a lead went cold or a "
-                      "keep-warm cache can't be read, and tell each once",
+        "watch", help="read whether the queue has stopped, a lead went cold, a "
+                      "keep-warm cache can't be read, a launch runs on a model usage "
+                      "can't price or is past its context safety limit, and tell each "
+                      "once",
         allow_abbrev=False,
         description="Run one pass of the launcher's watch, as its timer does every 5 "
                     "minutes: tell the queue owner and watch.queue_stop_to when the queue "
-                    "has stopped, and once more when it runs again; tell a round's lead "
-                    "whose launched session went cold with work out. While watch.enabled is "
-                    "off it makes neither check. Either way it tells a launch's directors "
+                    "has stopped, and once more when it runs again, while "
+                    "watch.queue_stop is on (as shipped); tell a round's lead whose "
+                    "launched session went cold with work out, while watch.enabled is "
+                    "on. Either way it tells a launch's directors "
                     "and the operator, once per spell, when keep-warm can't read its "
-                    "session's cache.")
+                    "session's cache, its directors, else the operator, once per "
+                    "model, when its session runs on a model usage can't price, and "
+                    "whoever leads it (a queued run's notify name, else its directors, "
+                    "else the operator) once per rise, when its session is 10 points "
+                    "past this machine's safety limit on context.")
     watch.add_argument("--dry-run", action="store_true",
                        help="read and print what would be told; write and send nothing")
     watch.add_argument("--json", action="store_true", help="print one JSON object")
@@ -2219,11 +2250,15 @@ def setting_flags() -> tuple[SettingFlag, ...]:
             "help": "what one unfinished job holds: repo (the default) or folder"}),
         SettingFlag("--notify", "notify", {
             "metavar": "NAME", "help": "the comms name told of its end and a cut-off; "
-                                       "default queue.notify_default"}),
+                                       "one the job goes on from is kept, not sent; "
+                                       "given, a job outside a round tells it of "
+                                       "every end; default queue.notify_default"}),
         SettingFlag("--notify-on", "notify_on", {
             "metavar": "failed", "choices": ("failed",),
-            "help": "tell the --notify name of a failure or a cut-off only; a done end "
-                    "goes to the queue owner alone, while one is set"}),
+            "help": "tell the --notify name of a failure only; a done end goes to "
+                    "the queue owner alone, while one is set, and a cut-off the job "
+                    "goes on from to no one. A run past the context safety limit is "
+                    "told of all the same"}),
         SettingFlag("--preset", "preset", {
             "metavar": "P",
             "help": "seat.NAME or project.NAME; default the rotation entry's"}),
@@ -2396,7 +2431,8 @@ def _queue_parsers(verbs) -> None:
     replace.add_argument("--json", action="store_true", help="print one JSON object")
     for action, what in (("show", "show one job: settings, state, runs and events"),
                          ("hold", "hold a waiting job by hand"),
-                         ("release", "let a held job go, or clear an entry's quota hold"),
+                         ("release", "let a held job go, start a re-queued job's run "
+                                     "at the next tick, or clear an entry's quota hold"),
                          ("remove", "take a job out")):
         one = actions.add_parser(action, help=what, allow_abbrev=False,
                                  description=what[0].upper() + what[1:] + ".")

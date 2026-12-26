@@ -4,7 +4,8 @@
 role, `injected`, `origin_kind` and flags, and the fields that make sessions follow a
 message with a compaction marker; never from its text. One of:
 
-* `person`: a user message the harness marks as typed at the session's prompt;
+* `person`: a user message the harness marks as typed at the session's prompt, a prompt
+  typed while the agent worked included;
 * `model`: the session's model writing its own turn, or a tool call it made;
 * `peer` and `coordinator`: mail another agent's session sent in, named only by the kind
   of the line's own `origin` object (`Message.origin_kind`), never by `Message.origin`

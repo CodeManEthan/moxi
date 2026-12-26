@@ -9,8 +9,8 @@ import pytest
 from moxi import modules
 from moxi.paths import Layout
 
-from moxi_launcher import compose, selfrecycle, store
-from moxi_launcher.compose import Additions, Context, claude, codex, common
+from moxi_launcher import catalog, compose, presets, selfrecycle, store
+from moxi_launcher.compose import Additions, Context, acp, claude, codex, common, opencode, pi
 
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
 
@@ -55,6 +55,7 @@ def test_the_launchers_own_stamps_are_named_exactly_so_its_configuration_stays()
                                      "MOXI_LAUNCHER_SCRATCH",
                                      "MOXI_USAGE_ACCOUNT", "MOXI_USAGE_CLI",
                                      "MOXI_USAGE_CROSSING_AT", "MOXI_USAGE_WARN_AT",
+                                     "MOXI_USAGE_SAFETY_AT",
                                      "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_AT_COMMIT",
                                      "MOXI_USAGE_STOP_HANDOFF",
                                      "MOXI_USAGE_STOP_HANDOFFS", "MOXI_USAGE_STOP_ROOT",
@@ -250,7 +251,8 @@ def test_a_value_for_a_module_that_cannot_load_is_not_stamped_and_the_launch_goe
 @pytest.mark.parametrize("mode", ["automatic", "on-demand"])
 def test_the_retired_subconscious_rows_stamp_nothing(mode):
     assert common.option_stamps({"subconscious": mode,
-                                 "subconscious_route": "subagent"}) == {}
+                                 "subconscious_route": "subagent"}) == {
+        "MOXI_USAGE_CLI": "off"}
 
 
 @pytest.mark.parametrize("harness, extra", [("claude", {}), ("codex", {})])
@@ -259,11 +261,11 @@ def test_a_launch_stamps_the_grant_only_with_turns(harness, extra):
     sid = SID if harness == "claude" else None
     warn = {"MOXI_USAGE_WARN_AT": "2x"}
     without = compose.compose(values, ctx(session_id=sid))
-    assert without.env == {**warn, "MOXI_LAUNCHER_REQUEST": "r1"}
+    assert without.env == {**warn, "MOXI_USAGE_CLI": "off", "MOXI_LAUNCHER_REQUEST": "r1"}
     with_turns = compose.compose(values, ctx(session_id=sid, modules=frozenset({"turns"}),
                                              host="/host"))
     assert with_turns.env == {"MOXI_TURNS_COMMANDS": "exit", **warn,
-                              "MOXI_LAUNCHER_REQUEST": "r1"}
+                              "MOXI_USAGE_CLI": "off", "MOXI_LAUNCHER_REQUEST": "r1"}
 
 
 @pytest.mark.parametrize(("values", "warm"), [
@@ -285,7 +287,7 @@ def test_the_rows_that_stamp():
     values = {"harness": "codex", "cwd": "/work", "warn_at": "1x", "notes_dir": "/n"}
     got = codex.compose(values, ctx(session_id=None))
     assert got.env == {"MOXI_USAGE_WARN_AT": "1x", "MOXI_NOTES_DIR": "/n",
-                       "MOXI_LAUNCHER_REQUEST": "r1"}
+                       "MOXI_USAGE_CLI": "off", "MOXI_LAUNCHER_REQUEST": "r1"}
 
 
 def test_the_additions_env_goes_in_only_for_claude_without_comms():
@@ -305,7 +307,8 @@ def test_the_childs_env_is_the_scrubbed_caller_with_the_stamps():
     assert env["MOXI_LAUNCHER_REQUEST"] == "r1" and env["PATH"] == "/usr/bin"
     assert not any(name.startswith("CLAUDE") for name in env) and "AI_AGENT" not in env
     # A launch records the stamps only, never the caller's environment.
-    assert composition.env == {"MOXI_USAGE_WARN_AT": "2x", "MOXI_LAUNCHER_REQUEST": "r1"}
+    assert composition.env == {"MOXI_USAGE_WARN_AT": "2x", "MOXI_USAGE_CLI": "off",
+                               "MOXI_LAUNCHER_REQUEST": "r1"}
 
 
 def test_the_childs_env_applies_the_launch_roots_before_the_scrub():
@@ -387,8 +390,9 @@ def test_on_windows_the_whole_line_is_limited():
 @pytest.mark.parametrize("values", [
     {"warn_at": "2x"}, {"warn_at": "1.5x", "limit_at": "1x"}, {"warn_at": "off"}, {}])
 def test_a_row_recorded_with_the_retired_compact_stamps_no_crossing(values):
-    assert common.option_stamps({"recycle_at_limit": "compact", **values}) == {}
-    assert common.option_stamps({"recycle_at_limit": "off", **values}) == {}
+    stamped = {"MOXI_USAGE_CLI": "off"}
+    assert common.option_stamps({"recycle_at_limit": "compact", **values}) == stamped
+    assert common.option_stamps({"recycle_at_limit": "off", **values}) == stamped
 
 
 #: A Claude slot launch in a folder, which can recycle itself once it relaunches at a mark.
@@ -415,7 +419,8 @@ def test_a_relaunch_launch_crosses_at_its_warn_at(slot_here, warn_at):
     values = {**SLOT_LAUNCH, "warn_at": warn_at}
     assert common.limit_mark(values) == warn_at
     assert common.relaunch_holds(values)
-    assert common.option_stamps(values) == {"MOXI_USAGE_CROSSING_AT": warn_at, **ASKED}
+    assert common.option_stamps(values) == {"MOXI_USAGE_CROSSING_AT": warn_at,
+                                            "MOXI_USAGE_CLI": "off", **ASKED}
 
 
 @pytest.mark.parametrize("change", [
@@ -425,14 +430,15 @@ def test_a_relaunch_launch_that_cannot_recycle_itself_is_not_stamped(slot_here, 
     values = {**SLOT_LAUNCH, "warn_at": "2x", **change}
     assert not common.relaunch_holds(values)
     # A launch with no mark is never told, and still may relaunch itself after an update.
-    assert common.option_stamps(values) == (ASKED if "warn_at" in change else {})
+    assert common.option_stamps(values) == {"MOXI_USAGE_CLI": "off",
+                                            **(ASKED if "warn_at" in change else {})}
 
 
 def test_a_relaunch_launch_where_slots_do_not_run_is_not_stamped(slot_here, monkeypatch):
     from moxi_launcher import catalog
 
     monkeypatch.setattr(catalog, "slots_here", lambda: False)
-    assert common.option_stamps({**SLOT_LAUNCH, "warn_at": "2x"}) == {}
+    assert common.option_stamps({**SLOT_LAUNCH, "warn_at": "2x"}) == {"MOXI_USAGE_CLI": "off"}
 
 
 def test_a_relaunch_launch_with_no_notes_dir_is_not_stamped(slot_here, monkeypatch):
@@ -443,7 +449,7 @@ def test_a_relaunch_launch_with_no_notes_dir_is_not_stamped(slot_here, monkeypat
         raise handoffs.NoNotesDir(cwd)
 
     monkeypatch.setattr(handoffs, "handoff_dir", homeless)
-    assert common.option_stamps({**SLOT_LAUNCH, "warn_at": "2x"}) == {}
+    assert common.option_stamps({**SLOT_LAUNCH, "warn_at": "2x"}) == {"MOXI_USAGE_CLI": "off"}
 
 
 def test_a_config_naming_a_default_mark_moves_no_launch_mark():
@@ -453,7 +459,8 @@ def test_a_config_naming_a_default_mark_moves_no_launch_mark():
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text('[marks]\ndefault = "1.5x"\n', encoding="utf-8")
     assert common.limit_mark({"recycle_at_limit": "relaunch", "warn_at": ""}) == ""
-    assert common.option_stamps({"recycle_at_limit": "relaunch", "warn_at": ""}) == {}
+    assert common.option_stamps({"recycle_at_limit": "relaunch", "warn_at": ""}) == {
+        "MOXI_USAGE_CLI": "off"}
 
 
 # -- asked to restart after an update -------------------------------------------------------
@@ -513,10 +520,10 @@ def test_a_launch_with_no_handoffs_dir_is_not_asked(slot_here, monkeypatch):
 
 def test_relaunch_after_update_off_asks_no_launch(slot_here):
     assert common.option_stamps({**SLOT_LAUNCH, "warn_at": "2x"}, after_update=False) == {
-        "MOXI_USAGE_CROSSING_AT": "2x"}
-    assert common.option_stamps(SLOT_LAUNCH, after_update=False) == {}
-    assert ctx(relaunch_after_update=False).options(SLOT_LAUNCH) == {}
-    assert ctx().options(SLOT_LAUNCH) == ASKED
+        "MOXI_USAGE_CROSSING_AT": "2x", "MOXI_USAGE_CLI": "off"}
+    assert common.option_stamps(SLOT_LAUNCH, after_update=False) == {"MOXI_USAGE_CLI": "off"}
+    assert ctx(relaunch_after_update=False).options(SLOT_LAUNCH) == {"MOXI_USAGE_CLI": "off"}
+    assert ctx().options(SLOT_LAUNCH) == {"MOXI_USAGE_CLI": "off", **ASKED}
 
 
 @pytest.mark.parametrize("offered", [None, 9])
@@ -529,7 +536,7 @@ def test_a_launch_without_a_turns_that_gives_the_line_is_not_asked(slot_here, mo
                         api=real(name, interface=offered).api if offered else None,
                         reason="not offered")
         if name == "turns" else real(name, **kw)))
-    assert common.option_stamps(SLOT_LAUNCH) == {}
+    assert common.option_stamps(SLOT_LAUNCH) == {"MOXI_USAGE_CLI": "off"}
 
 
 @pytest.mark.parametrize("case", sorted(ASK_CASES))
@@ -643,6 +650,7 @@ def test_a_launch_on_no_snapshot_outside_a_seat_has_todays_env():
     composition = compose.compose(values, ctx())
     seated = compose.compose(values, ctx(seat=None))
     assert composition.env == seated.env == {"MOXI_USAGE_WARN_AT": "2x",
+                                             "MOXI_USAGE_CLI": "off",
                                              "MOXI_LAUNCHER_REQUEST": "r1"}
     assert composition.seat is None
 
@@ -661,7 +669,7 @@ def test_a_stop_stamps_its_mark_and_the_launchs_handoff_dir(slot_here):
     assert common.stop_holds(STOP_LAUNCH)
     assert common.option_stamps(STOP_LAUNCH) == {
         "MOXI_USAGE_CROSSING_AT": "2x", "MOXI_USAGE_STOP_AT": "2.5x",
-        "MOXI_USAGE_STOP_HANDOFFS": handoff_dir, **ASKED}
+        "MOXI_USAGE_STOP_HANDOFFS": handoff_dir, "MOXI_USAGE_CLI": "off", **ASKED}
     # Naming the handoff folder doesn't make it.
     assert not handoffs.own_handoffs_dir(create=False).exists()
 
@@ -700,7 +708,7 @@ def test_a_stop_where_slots_do_not_run_is_not_stamped(slot_here, monkeypatch):
     from moxi_launcher import catalog
 
     monkeypatch.setattr(catalog, "slots_here", lambda: False)
-    assert common.option_stamps(STOP_LAUNCH) == {}
+    assert common.option_stamps(STOP_LAUNCH) == {"MOXI_USAGE_CLI": "off"}
 
 
 def test_a_usage_without_the_stop_gets_no_stop_stamps(slot_here, monkeypatch):
@@ -708,7 +716,8 @@ def test_a_usage_without_the_stop_gets_no_stop_stamps(slot_here, monkeypatch):
     monkeypatch.setattr(modules, "load", lambda name, **kw: (
         SimpleNamespace(ok=False, api=None) if name == "usage" and kw.get("interface") == 3
         else real(name, **kw)))
-    assert common.option_stamps(STOP_LAUNCH) == {"MOXI_USAGE_CROSSING_AT": "2x", **ASKED}
+    assert common.option_stamps(STOP_LAUNCH) == {"MOXI_USAGE_CROSSING_AT": "2x",
+                                                 "MOXI_USAGE_CLI": "off", **ASKED}
 
 
 def usage_offering(monkeypatch, *interfaces: int) -> None:
@@ -816,7 +825,107 @@ def test_the_harness_and_the_target_both_reach_the_answer_to_not_carried(
     assert (caught.value.problem, caught.value.hint) == (
         "toy launches take no comms name: comms reaches Claude and Codex sessions only",
         "leave identity out of a toy launch")
-    for target in ("terminal", "slot", "headless"):
-        with pytest.raises(plain.NotCarried) as caught:
+    with pytest.raises(plain.NotCarried) as caught:
+        _named("grok", "headless", str(tmp_path))
+    assert caught.value.problem.startswith("grok launches take no comms name")
+    for target in ("terminal", "slot"):
+        # A named Grok launch here runs behind comms' terminal wrapper, which this
+        # context doesn't offer.
+        with pytest.raises(plain.common.NotYet) as caught:
             _named("grok", target, str(tmp_path))
-        assert caught.value.problem.startswith("grok launches take no comms name"), target
+        assert "terminal wrapper" in caught.value.problem, target
+
+
+# -- the safety limit on context ------------------------------------------------------------
+
+
+SAFETY_ENV = "MOXI_USAGE_SAFETY_AT"
+
+
+def safety(monkeypatch, limit=60, *, offered=True):
+    """usage as `modules.load` gives it: at the safety's interface a stand-in whose
+    `safety_limit_percent` gives `limit` (or raises it, an exception), or with `offered`
+    False a usage that lacks the interface; any other load as it is."""
+    real = modules.load
+
+    def read(*, env=None):
+        if isinstance(limit, BaseException):
+            raise limit
+        return limit
+
+    def load(name, **kw):
+        if name == "usage" and kw.get("interface") == catalog.SAFETY_USAGE_INTERFACE:
+            if not offered:
+                return SimpleNamespace(ok=False, api=None)
+            return SimpleNamespace(ok=True, api=SimpleNamespace(
+                SAFETY_AT_ENV=SAFETY_ENV, safety_limit_percent=read))
+        return real(name, **kw)
+
+    monkeypatch.setattr(modules, "load", load)
+
+
+def composed(harness: str, warn_at: str, tmp_path):
+    values = {"harness": harness, "cwd": str(tmp_path), "warn_at": warn_at}
+    if harness == "claude":
+        return claude.compose(values, ctx())
+    if harness == "codex":
+        return codex.compose(values, ctx(session_id=None))
+    if harness == "opencode":
+        return opencode.compose({**values, "target": "terminal"},
+                                ctx(session_id=None, skills_dir="/state/skills"))
+    if harness == "pi":
+        return pi.compose(values, ctx(modules=frozenset({"turns"})))
+    if harness == "acp":
+        return acp.compose({**values, "harness": "claude", "target": "acp"},
+                           ctx(session_id=None, acp_host="/env/bin/moxi-turns-acp-host"))
+    # A plain harness takes no warn_at at all, and is stamped all the same.
+    found = presets.resolve(presets.Request(typed={"harness": harness, "target": "terminal"},
+                                            cwd=str(tmp_path)),
+                            presets=presets.read(presets.path()),
+                            available=lambda _module: False)
+    return compose.compose(found.values, ctx(session_id=None, mode=found.mode,
+                                             chosen=frozenset(found.chosen)))
+
+
+@pytest.mark.parametrize("warn_at", ["off", "30%", "2x"])
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode", "pi", "acp", "grok"])
+def test_every_launch_is_stamped_with_the_safety_limit_whatever_its_warn_at(
+        monkeypatch, tmp_path, harness, warn_at):
+    safety(monkeypatch, 60)
+    got = composed(harness, warn_at, tmp_path)
+    assert got.env[SAFETY_ENV] == "60%"
+
+
+def test_the_option_stamps_carry_the_limit_and_nothing_at_0(monkeypatch):
+    safety(monkeypatch, 45)
+    assert common.option_stamps({"warn_at": "off"})[SAFETY_ENV] == "45%"
+    safety(monkeypatch, 0)
+    assert SAFETY_ENV not in common.option_stamps({"warn_at": "2x"})
+
+
+def test_a_usage_without_the_safety_stamps_nothing(monkeypatch, tmp_path):
+    safety(monkeypatch, 60, offered=False)
+    assert common.safety_stamp() == {}
+    assert SAFETY_ENV not in composed("claude", "2x", tmp_path).env
+
+
+def test_a_read_that_raises_is_logged_and_the_launch_goes_on_unstamped(
+        monkeypatch, tmp_path, caplog):
+    from moxi.config import ConfigError
+
+    safety(monkeypatch, ConfigError("config.toml", "marks.safety_limit_percent", "81 is not 0 to 80",
+                                    "set it from 0 to 80"))
+    with caplog.at_level("WARNING", logger="moxi.launcher.compose"):
+        got = composed("claude", "off", tmp_path)
+    assert SAFETY_ENV not in got.env and got.argv
+    assert any("safety limit on context is not stamped" in r.getMessage()
+               and "81" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("limit", [0, 70])
+def test_an_inherited_safety_stamp_is_scrubbed(monkeypatch, limit):
+    safety(monkeypatch, limit)
+    composition = compose.compose({"harness": "claude", "cwd": "/work"}, ctx())
+    child = common.child_env({**CALLER, SAFETY_ENV: "50%"}, composition,
+                             modules.session_env(), is_windows=False)
+    assert child.get(SAFETY_ENV) == ("70%" if limit else None)

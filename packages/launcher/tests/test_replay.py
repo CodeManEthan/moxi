@@ -1215,14 +1215,23 @@ def test_a_launch_at_the_shipped_off_is_not_told_after_its_relaunch(
     replayed, _ = replayed_row(old)
     assert replayed.values["recycle_at_limit"] == "off"
     assert not any("recycle_at_limit" in said for said in replayed.warnings)
-    assert common.option_stamps(replayed.values) == {}
+    assert common.option_stamps(replayed.values) == {"MOXI_USAGE_CLI": "off"}
 
 
 def test_a_relaunch_launch_is_told_after_its_relaunch(work, harness, no_exec, recyclable):
     old = slot_row(work, recycle_at_limit="relaunch", sources={"recycle_at_limit": "preset"})
     replayed, _ = replayed_row(old)
     assert common.option_stamps(replayed.values) == {
-        "MOXI_USAGE_CROSSING_AT": "2x", "MOXI_TURNS_OLD_CODE_LINE": selfrecycle.OLD_CODE_LINE}
+        "MOXI_USAGE_CROSSING_AT": "2x", "MOXI_USAGE_CLI": "off",
+        "MOXI_TURNS_OLD_CODE_LINE": selfrecycle.OLD_CODE_LINE}
+
+
+def test_a_relaunch_goes_without_the_start_texts_its_launch_named(work, harness, no_exec):
+    api.launch(request(work, start_text_off=["memory", "machines"]))
+    replayed, new = replayed_row(row("r1"))
+    assert list(replayed.values["start_text_off"]) == ["memory", "machines"]
+    assert common.option_stamps(new.values)["MOXI_TURNS_START_TEXT_OFF"] == (
+        '["memory", "machines"]')
 
 
 def test_a_relaunch_the_install_can_no_longer_run_is_replayed_off(work, harness, no_exec,
@@ -1248,8 +1257,77 @@ def test_a_seat_row_with_no_mark_of_its_own_replays_with_none(work, harness, no_
     replayed, new = replayed_row(old)
     assert new.values["warn_at"] == "" and "usage" not in replayed.links
     assert common.option_stamps(replayed.values) == {
+        "MOXI_USAGE_CLI": "off",
         "MOXI_TURNS_OLD_CODE_LINE": selfrecycle.OLD_CODE_LINE}
     assert can(new)
+
+
+
+#: Texts that name no warning mark.
+BAD_MARKS = ("0%", "91%", "30", "3x", "95%")
+#: The hint of a `warn_at` that names no mark.
+WARN_MARK_HINT = ("set it to 1x, 1.5x or 2x, to a whole percent of the context window "
+                  "from 1% to 90% such as 30%, or to off")
+
+
+def resumed_row(old):
+    """The resume of `old` as its row records it, as `replayed_row` gives a relaunch's."""
+    replay = ReplayRequest(old, resume_of="r1", request_id="r2", actor="ann")
+    replayed = api._replayed(replay)
+    values = api._recorded(replay, replayed, dict(replayed.values))
+    return replayed, dataclasses.replace(old, values_json=json.dumps(values))
+
+
+def mark_said(replayed):
+    return [said for said in replayed.warnings if "warn_at" in said]
+
+
+@pytest.mark.parametrize("replay", [replayed_row, resumed_row])
+@pytest.mark.parametrize("mark", BAD_MARKS)
+def test_a_row_recorded_at_no_mark_comes_back_unset_with_one_warning(
+        work, harness, no_exec, recyclable, replay, mark):
+    old = slot_row(work, warn_at=mark, recycle_at_limit="relaunch",
+                   sources={"recycle_at_limit": "preset"})
+    replayed, new = replay(old)
+    assert replayed.values["warn_at"] == "" and new.values["warn_at"] == ""
+    assert mark_said(replayed) == [
+        f"warn_at {mark} is not applied: it names no mark the usage here warns at; "
+        f"{WARN_MARK_HINT}"]
+    assert "usage" not in replayed.links
+    assert "MOXI_USAGE_CROSSING_AT" not in common.option_stamps(replayed.values)
+    # Still set to relaunch, and armed.
+    assert replayed.values["recycle_at_limit"] == "relaunch" and can(new)
+    again, _ = replay(new)
+    assert mark_said(again) == []
+
+
+@pytest.mark.parametrize("replay", [replayed_row, resumed_row])
+def test_a_row_recorded_at_a_percent_replays_at_it(work, harness, no_exec, recyclable,
+                                                   replay):
+    old = slot_row(work, warn_at="30%", recycle_at_limit="relaunch",
+                   sources={"recycle_at_limit": "preset"})
+    replayed, new = replay(old)
+    assert new.values["warn_at"] == "30%" and "usage" in replayed.links
+    assert mark_said(replayed) == []
+    assert common.option_stamps(replayed.values) == {
+        "MOXI_USAGE_CROSSING_AT": "30%", "MOXI_USAGE_CLI": "off",
+        "MOXI_TURNS_OLD_CODE_LINE": selfrecycle.OLD_CODE_LINE}
+
+
+def test_a_percent_the_usage_here_is_too_old_for_is_left_out(work, harness, no_exec,
+                                                             recyclable, monkeypatch):
+    old = slot_row(work, warn_at="30%", recycle_at_limit="relaunch",
+                   sources={"recycle_at_limit": "preset"})
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        SimpleNamespace(ok=False, api=None) if name == "usage" and kw.get("interface") == 20
+        else real(name, **kw)))
+    replayed, new = replayed_row(old)
+    assert new.values["warn_at"] == ""
+    assert mark_said(replayed) == [
+        "warn_at 30% is not applied: it names no mark the usage here warns at; set it to "
+        "1x, 1.5x, 2x or off; a percent of the context window needs a newer usage: "
+        "upgrade moxi-usage"]
 
 
 # -- the model pin ------------------------------------------------------------------------
@@ -1299,3 +1377,30 @@ def test_a_row_that_names_a_model_takes_no_pin(work, harness, no_exec):
     assert got.argv[got.argv.index("--model") + 1] == "opus"
     assert "claude-fable-5-2" not in got.argv
     assert row("r2").values["model"] == "opus" and events_of("r2", api.MODEL_PIN) == []
+
+
+# -- the safety limit on context ------------------------------------------------------------
+
+
+def test_a_replay_is_stamped_with_the_safety_limit_in_force_at_the_replay(work, harness,
+                                                                        no_exec,
+                                                                        monkeypatch):
+    limit = {"now": 50}
+    real = modules.load
+
+    def load(name, **kw):
+        if name == "usage" and kw.get("interface") == catalog.SAFETY_USAGE_INTERFACE:
+            return SimpleNamespace(ok=True, api=SimpleNamespace(
+                SAFETY_AT_ENV="MOXI_USAGE_SAFETY_AT",
+                safety_limit_percent=lambda *, env=None: limit["now"]))
+        return real(name, **kw)
+
+    monkeypatch.setattr(modules, "load", load)
+    api.launch(request(work, warn_at="off"))
+    assert row("r1").env["MOXI_USAGE_SAFETY_AT"] == "50%"
+    limit["now"] = 70
+    api.launch(ReplayRequest(row("r1"), relaunch_of="r1", request_id="r2", actor="ann"))
+    assert row("r2").env["MOXI_USAGE_SAFETY_AT"] == "70%"
+    limit["now"] = 0
+    api.launch(ReplayRequest(row("r1"), relaunch_of="r1", request_id="r3", actor="ann"))
+    assert "MOXI_USAGE_SAFETY_AT" not in row("r3").env

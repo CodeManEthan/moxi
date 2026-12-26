@@ -17,8 +17,19 @@
 // Space is taken from the page, so it does not scroll. A click that ends a selection of
 // text does not toggle, so a name can be copied. The row does not open itself; the page
 // sets `open`.
+//
+// With `layout="table"` it is a row of a table instead: the page's children with
+// `slot="cell"` are its cells, laid out on the grid the page sets in `--moxi-row-columns`,
+// then a 36 px column for the chevron, a button that is the row's one control. The row
+// draws its line as `role="row"`, the chevron in a `role="cell"`, and the problem line
+// (`note`) and the opened content each as a row of one cell across the columns. A click
+// on the line sends the toggle too, unless it starts on a link, button or field in a cell
+// or ends a selection. At 720 px and under the line stacks into a card.
 
-import { ACT_SLOTS, drawnLines, isToggleKey, ROW_ATTRIBUTES, rowPlan, TOGGLE_EVENT } from "./row-model.ts";
+import {
+  ACT_SLOTS, CELL_CONTROLS, CELL_SLOT, drawnLines, isTable, isToggleKey, ROW_ATTRIBUTES, rowPlan, tablePlan,
+  TOGGLE_EVENT,
+} from "./row-model.ts";
 import type { ActSlot, Piece } from "./row-model.ts";
 
 const TAG = "moxi-ui-row";
@@ -66,6 +77,41 @@ const CSS = `
 }
 `;
 
+const TABLE_CSS = `
+:host { display: block; min-width: 0; font-size: 14px; color: var(--moxi-text); }
+:host(:not(:last-of-type)) { border-bottom: 1px solid var(--moxi-border); }
+:host([hidden]) { display: none; }
+*, *::before, *::after { box-sizing: border-box; }
+.line { display: grid; grid-template-columns: var(--moxi-row-columns, minmax(0, 1fr)) 36px; align-items: center;
+        min-height: var(--moxi-row-height, 40px); }
+:host([toggles]) .line, :host([toggles]) .problem { cursor: pointer; }
+.line:hover, .line:hover + .problem { background: var(--moxi-bg-hover); }
+::slotted([slot="cell"]) { min-width: 0; padding: 8px 12px; overflow-wrap: anywhere; color: var(--moxi-text-dim); }
+::slotted([slot="cell"]:first-child) { color: var(--moxi-text); }
+.chev { display: flex; justify-content: center; align-items: center; min-width: 0; }
+.chev button { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px;
+               padding: 0; border: 0; border-radius: var(--moxi-radius); background: none;
+               color: var(--moxi-text-dim); font: inherit; cursor: pointer; }
+.chev button:hover, .chev button:focus-visible { color: var(--moxi-text); background: var(--moxi-bg-sunken); }
+.chev button:focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: 0; }
+.chev button.up moxi-ui-icon { transform: rotate(180deg); }
+.chev button[hidden] { display: none; }
+.problem, .opened { display: block; }
+.problem > div { display: flex; align-items: baseline; gap: 8px; padding: 0 12px 8px; font-size: 13px;
+                 font-weight: 600; color: var(--moxi-text); overflow-wrap: anywhere; }
+.problem moxi-ui-icon { align-self: center; flex: none; }
+.opened > div { min-width: 0; padding: 4px 12px 12px; }
+:host(:not([open])) .opened { display: none; }
+[hidden] { display: none; }
+@media (max-width: 720px) {
+  .line { grid-template-columns: minmax(0, 1fr) 36px; align-items: start; padding: 6px 0; }
+  ::slotted([slot="cell"]) { grid-column: 1; padding: 2px 12px; }
+  ::slotted([slot="cell"]:empty) { display: none; }
+  ::slotted([slot="cell"]:first-child) { padding-top: 4px; font-weight: 600; }
+  .chev { grid-column: 2; grid-row: 1; }
+}
+`;
+
 function span(cls: string, text?: string): HTMLSpanElement {
   const node = document.createElement("span");
   node.className = cls;
@@ -77,6 +123,17 @@ function span(cls: string, text?: string): HTMLSpanElement {
 function said(piece: Piece, next: Piece | undefined): HTMLSpanElement {
   if (piece.kind === "dot") return span(next?.kind === "tail" ? "dot last" : "dot", piece.text);
   return span(piece.strong ? `${piece.kind} strong` : piece.kind, piece.text);
+}
+
+let tableStyles: CSSStyleSheet | null = null;
+
+/** The table form's one stylesheet, made the first time a row takes the form. */
+function tableSheet(): CSSStyleSheet {
+  if (tableStyles === null) {
+    tableStyles = new CSSStyleSheet();
+    tableStyles.replaceSync(TABLE_CSS);
+  }
+  return tableStyles;
 }
 
 /** Defines `<moxi-ui-row>` once. */
@@ -99,6 +156,12 @@ export function defineRow(): void {
       acts: document.createElement("slot"),
     };
     #filled = new Set<ActSlot>();
+    #table: HTMLElement[] | null = null;
+    #line = document.createElement("div");
+    #chevron = document.createElement("button");
+    #problem = document.createElement("div");
+    #problemText = span("text");
+    #twoLines: Node[] = [];
 
     static get observedAttributes(): string[] {
       return [...ROW_ATTRIBUTES];
@@ -131,7 +194,8 @@ export function defineRow(): void {
       this.#lineOne.append(this.#one, this.#actsOne);
       this.#two.append(this.#said, this.#acts);
       this.#head.append(this.#lineOne, this.#two, this.#three);
-      root.append(this.#head, document.createElement("slot"));
+      this.#twoLines = [this.#head, document.createElement("slot")];
+      root.append(...this.#twoLines);
       this.#head.addEventListener("click", (event) => {
         // A click that ends a drag over text leaves the text selected, not the row toggled.
         if (this.#outsideActs(event) && String(getSelection() ?? "") === "") this.#toggle();
@@ -146,6 +210,80 @@ export function defineRow(): void {
 
     attributeChangedCallback(): void {
       this.#render();
+    }
+
+    /** The table form's parts, made the first time the row takes it: the line of the
+     * page's cells with the chevron's cell after them, the problem line and the opened
+     * content, each a row. */
+    #tableParts(): HTMLElement[] {
+      if (this.#table !== null) return this.#table;
+      this.#line.className = "line";
+      this.#line.setAttribute("role", "row");
+      const cells = document.createElement("slot");
+      cells.name = CELL_SLOT;
+      const chev = document.createElement("div");
+      chev.className = "chev";
+      chev.setAttribute("role", "cell");
+      this.#chevron.type = "button";
+      const icon = document.createElement("moxi-ui-icon");
+      icon.setAttribute("name", "chevron");
+      this.#chevron.append(icon);
+      chev.append(this.#chevron);
+      this.#line.append(cells, chev);
+      this.#problem.className = "problem";
+      this.#problem.setAttribute("role", "row");
+      const problemCell = document.createElement("div");
+      problemCell.setAttribute("role", "cell");
+      const problemIcon = document.createElement("moxi-ui-icon");
+      problemIcon.setAttribute("name", "problem");
+      problemCell.append(problemIcon, this.#problemText);
+      this.#problem.append(problemCell);
+      const opened = document.createElement("div");
+      opened.className = "opened";
+      opened.setAttribute("role", "row");
+      const openedCell = document.createElement("div");
+      openedCell.setAttribute("role", "cell");
+      openedCell.append(document.createElement("slot"));
+      opened.append(openedCell);
+      for (const part of [this.#line, this.#problem]) {
+        part.addEventListener("click", (event) => {
+          if (this.#ownClick(event)) this.#toggle();
+        });
+      }
+      this.#table = [this.#line, this.#problem, opened];
+      return this.#table;
+    }
+
+    /** Whether a click on the table form's line is the row's: on the chevron, or on the
+     * line outside any link, button or field of a cell and not ending a selection. */
+    #ownClick(event: Event): boolean {
+      const path = event.composedPath();
+      if (path.includes(this.#chevron)) return true;
+      for (const node of path) {
+        if (node === this) break;
+        if (node instanceof Element && node.matches(CELL_CONTROLS)) return false;
+      }
+      return String(getSelection() ?? "") === "";
+    }
+
+    /** Draws the table form, putting its parts in the shadow root in place of the lines. */
+    #renderTable(): void {
+      const parts = this.#tableParts();
+      const root = this.shadowRoot;
+      if (root !== null && root.firstChild !== parts[0]) {
+        root.replaceChildren(...parts);
+        root.adoptedStyleSheets = [tableSheet()];
+      }
+      const plan = tablePlan((name) => this.getAttribute(name));
+      this.#setEmpty(false);
+      this.#problemText.textContent = plan.note ?? "";
+      this.#problem.hidden = plan.note === null;
+      this.#chevron.hidden = plan.chevron === null;
+      if (plan.chevron !== null) {
+        this.#chevron.setAttribute("aria-label", plan.chevron.name);
+        this.#chevron.setAttribute("aria-expanded", plan.open ? "true" : "false");
+        this.#chevron.classList.toggle("up", plan.chevron.up);
+      }
     }
 
     /** Whether an event began outside both act slots, so it is the row's. */
@@ -173,6 +311,15 @@ export function defineRow(): void {
     }
 
     #render(): void {
+      if (isTable((name) => this.getAttribute(name))) {
+        this.#renderTable();
+        return;
+      }
+      const root = this.shadowRoot;
+      if (root !== null && root.firstChild !== this.#head) {
+        root.replaceChildren(...this.#twoLines);
+        root.adoptedStyleSheets = sheet === null ? [] : [sheet];
+      }
       const plan = rowPlan((name) => this.getAttribute(name));
       const lines = drawnLines(plan, this.#filled);
 

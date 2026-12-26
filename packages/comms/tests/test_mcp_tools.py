@@ -8,7 +8,10 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import math
 import re
+import threading
+import time
 
 import pytest
 from conftest import (LIVE_S, projects_root, same_history_lines, wait_until, warm_session,
@@ -59,6 +62,11 @@ def send(tools, to, text, *, posture="none", **kw):
               "interrupt": False, "reply_to": None, "new": False, "new_name": False}
     params.update(kw)
     return call(tools, "send", **params)
+
+
+def state_of(tools, message_id) -> str:
+    got = call(tools, "history", identity=None, limit=20)
+    return {m["id"]: m["state"] for m in got.structured_content["messages"]}[message_id]
 
 
 def text_of(result) -> str:
@@ -189,7 +197,10 @@ def test_every_tool_declares_an_output_schema():
 # ======================================================================= send, reply
 
 def test_a_send_answers_its_fields_and_the_verbs_lines(rig, planner, reviewer, tools):
+    # The send reads the wall clock, in whole seconds, between these two readings.
+    before = math.floor(time.time())
     got = send(tools, ["reviewer"], "hello", expires="6h", interrupt=True)
+    after = time.time()
     assert not got.is_error, text_of(got)
     s = got.structured_content
     assert s["outcome"] == "sent" and s["message_id"].isdigit()
@@ -197,7 +208,7 @@ def test_a_send_answers_its_fields_and_the_verbs_lines(rig, planner, reviewer, t
     assert s["interrupt"] is True
     posted = rig.record.get_message(s["message_id"])
     assert "[interrupt]" in posted.content.splitlines()[0]
-    assert abs(s["expires_at"] - (rig.clock() + 6 * 3600)) <= 2
+    assert before + 6 * 3600 <= s["expires_at"] <= after + 6 * 3600
     assert text_of(got).startswith(f"sent {s['message_id']} to reviewer")
     wait_until(lambda: any(s["message_id"] in d for d in reviewer.digests)
                or reviewer.digests)
@@ -272,8 +283,11 @@ def test_a_send_with_no_expires_takes_the_configs_and_never_has_none(rig, planne
     default = send(tools, ["reviewer"], "a").structured_content
     assert config.load().delivery.expiry == "never"     # the suite's config
     assert default["expires_at"] is None and default["interrupt"] is False
+    # The send reads the wall clock, in whole seconds, between these two readings.
+    before = math.floor(time.time())
     days = send(tools, ["reviewer"], "a", expires="3d").structured_content
-    assert abs(days["expires_at"] - (rig.clock() + 3 * 86400)) <= 2
+    after = time.time()
+    assert before + 3 * 86400 <= days["expires_at"] <= after + 3 * 86400
     never = send(tools, "reviewer", "b", expires="never").structured_content
     assert never["expires_at"] is None
 
@@ -485,6 +499,49 @@ def test_history_shows_each_messages_state(rig, planner, reviewer, tools):
     assert "[withdrawn]" in text_of(got)
 
 
+def test_a_message_not_routed_yet_reads_as_waiting(rig, planner, reviewer, tools,
+                                                   monkeypatch):
+    """A send returns before the daemon routes its message. Until then nobody has had it
+    and no queue has a row for it."""
+    first = send(tools, ["reviewer"], "first").structured_content["message_id"]
+    assert wait_until(lambda: state_of(tools, first) == "delivered", LIVE_S)
+    let_go, real = threading.Event(), rig.daemon._route
+
+    def held(msg, **kw):
+        assert let_go.wait(LIVE_S)
+        return real(msg, **kw)
+
+    monkeypatch.setattr(rig.daemon, "_route", held)
+    try:
+        unbound = send(tools, ["later-one"], "waits", new_name=True)
+        unbound = unbound.structured_content["message_id"]
+        bound = send(tools, ["reviewer"], "on its way").structured_content["message_id"]
+        assert rig.daemon.routed_to() < int(unbound)
+        assert state_of(tools, unbound) == state_of(tools, bound) == "waiting"
+    finally:
+        let_go.set()
+    assert wait_until(lambda: state_of(tools, bound) == "delivered", LIVE_S)
+    assert state_of(tools, unbound) == "waiting", "routed, and nobody has the name"
+    assert state_of(tools, first) == "delivered"
+
+
+def test_a_message_handed_over_above_a_held_mark_reads_as_delivered(rig, planner,
+                                                                    reviewer, tools):
+    """The stored mark stays below a message that wasn't routed, until a rescan. A later
+    message is routed all the same."""
+    first = send(tools, ["reviewer"], "first").structured_content["message_id"]
+    assert wait_until(lambda: (rig.daemon.books.routed_through() or 0) >= int(first),
+                      LIVE_S)
+    rig.daemon._hold_routed()
+    later = send(tools, ["reviewer"], "later").structured_content["message_id"]
+    unbound = send(tools, ["later-one"], "waits", new_name=True)
+    unbound = unbound.structured_content["message_id"]
+    assert wait_until(lambda: state_of(tools, later) == "delivered", LIVE_S)
+    assert wait_until(lambda: rig.daemon.routed_to() >= int(unbound), LIVE_S)
+    assert rig.daemon.books.routed_through() < int(later), "the mark is held"
+    assert state_of(tools, unbound) == "waiting"
+
+
 def test_history_lines_are_the_verbs(rig, planner, reviewer, tools):
     send(tools, ["reviewer"], "one line\nand another")
     got = call(tools, "history", identity="reviewer", limit=20)
@@ -603,6 +660,143 @@ def test_each_tool_answers_over_http(rig, serving):
     author = rig.record.get_message(sent.structured_content["message_id"])
     assert author is not None
     reviewer.stop()
+
+
+# ======================================================================= the start count
+
+def endpoint_listing(daemon, token) -> list[dict]:
+    """The tools the daemon's endpoint lists to an MCP client: name, description and input
+    schema of each."""
+    import httpx2
+    from mcp.client.session import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    async def run():
+        async with httpx2.AsyncClient(headers={"Authorization": f"Bearer {token}"},
+                                      timeout=20) as http:
+            async with streamable_http_client(daemon.mcp_url, http_client=http) as (r, w):
+                async with ClientSession(r, w) as session:
+                    await session.initialize()
+                    return (await session.list_tools()).tools
+
+    tools = asyncio.run(asyncio.wait_for(run(), 30))
+    return [{"name": t.name, "description": t.description, "inputSchema": t.input_schema}
+            for t in tools]
+
+
+def counted_tools(harness: str = "codex"):
+    """comms' tools part in turns' start count for a launch of `harness` as planner, or
+    None for none."""
+    import os
+
+    from moxi_turns import PreviewRequest
+
+    from moxi_comms import start_preview
+
+    parts = start_preview.preview(PreviewRequest(harness, os.getcwd(), "planner",
+                                                 {"scope": "proj-a"}, dict(os.environ)))
+    tools = [p for p in parts if p.kind == "tools"]
+    assert len(tools) <= 1
+    return tools[0] if tools else None
+
+
+def definitions_of(part) -> list[dict]:
+    return [json.loads(line) for line in part.later_text.splitlines()]
+
+
+def test_the_counted_tools_are_the_ones_the_endpoint_lists(serving):
+    daemon, token = serving
+    listing = endpoint_listing(daemon, token)
+    part = counted_tools()
+    assert definitions_of(part) == listing
+    assert part.text == "- mcp__comms"
+    assert counted_tools("claude").text.splitlines() == [
+        f"mcp__comms__{t['name']}" for t in listing]
+
+
+def test_the_online_count_keeps_the_served_expiry_and_question_text(
+        request, monkeypatch):
+    from moxi_comms import asks
+    from moxi_comms.mcp.definitions import definitions
+
+    monkeypatch.delenv("MOXI_COMMS_DELIVERY_EXPIRY")
+    write_config(None, '[delivery]\nexpiry = "24h"\n')
+    monkeypatch.setattr(asks, "taught", lambda env=None: True)
+    daemon, token = request.getfixturevalue("serving")
+    listing = endpoint_listing(daemon, token)
+    assert listing == definitions("24h", taught=True)
+    write_config(None, '[delivery]\nexpiry = "2h"\n')
+    monkeypatch.setattr(asks, "taught", lambda env=None: False)
+    assert definitions_of(counted_tools()) == listing
+    daemon.stop()
+    assert definitions_of(counted_tools()) == definitions("2h", taught=False)
+
+
+def test_an_online_count_with_no_definition_inputs_raises(serving, monkeypatch):
+    real = DaemonClient.call
+
+    def call(self, method, *args, **kw):
+        answer = real(self, method, *args, **kw)
+        if method == "mcp_endpoint":
+            return {key: answer[key] for key in ("served", "url", "why")}
+        return answer
+
+    monkeypatch.setattr(DaemonClient, "call", call)
+    with pytest.raises(ValueError, match="tool descriptions"):
+        counted_tools()
+
+
+def test_a_daemon_that_does_not_serve_them_counts_none(rig):
+    assert DaemonClient(daemon_socket()).connect().call("mcp_endpoint")["served"] is False
+    assert counted_tools() is None
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_with_the_daemon_off_the_counted_tools_are_those_it_will_serve(rig, enabled):
+    if not enabled:
+        write_config(None, "[mcp]\nenabled = false\n")
+    rig.daemon.stop()
+    part = counted_tools()
+    daemon = Daemon(rig.record, clock=rig.clock, start_trim_thread=False,
+                    serve_tools=True, mcp_port=0)
+    rig.daemon = daemon
+    daemon.start()
+    client = DaemonClient(daemon_socket()).connect()
+    try:
+        served = client.call("mcp_endpoint")["served"]
+        assert served is enabled
+        if not enabled:
+            assert part is None
+            return
+        assert part.note == "its six message tools, once comms runs"
+        key = "64001-s64001"
+        claimfile.write(key, {"key": key, "keying": "pid", "state": "bound",
+                              "roots": [Root(64001, "s64001").as_dict()]})
+        daemon.proc_view = View({64001: (1, "s64001")})
+        client.bind(name="planner", scope="proj-a", adapter="codex", claim=key)
+        token = tokens.mint()
+        assert client.mcp_token(tokens.digest(token)) == {"served": True}
+        assert definitions_of(part) == endpoint_listing(daemon, token)
+    finally:
+        client.close()
+
+
+def test_the_definitions_and_the_preview_load_no_mcp_library():
+    """`mcp.definitions` and the start preview are read in a launch's own process."""
+    import os
+    import subprocess
+    import sys
+
+    code = ("import sys\n"
+            "import moxi_comms.mcp.definitions as d, moxi_comms.start_preview\n"
+            "d.definitions('24h', taught=True)\n"
+            "assert 'moxi_comms.daemon' not in sys.modules\n"
+            "print(sorted({n.split('.')[0] for n in sys.modules} & "
+            "{'mcp', 'uvicorn', 'starlette', 'pydantic', 'httpx2'}))")
+    done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True,
+                          text=True, timeout=120, env=dict(os.environ))
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "[]"
 
 
 # ======================================================================= the operator's words

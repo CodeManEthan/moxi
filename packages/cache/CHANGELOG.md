@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- A Watcher that is stopped or not reading, with no session to list, stands alone on the
+  Cache page: no `Sessions` heading over an empty box.
+- The Cache page takes the kit's look: a title over a line of counts, the sessions as one
+  boxed table grouped warm and cold with a status mark before each state and a chevron
+  that opens a row in place, the empty state inside the sessions' section, and the
+  Watcher in a box of its own.
+
+## 0.1.9 (2026-12-24)
+
+- A Codex session with memories off reads its clock: the `memory_mode` key on its line 1
+  no longer makes it `unknown`, `not-whole`.
+- A Claude clock's `response_s` runs from the newest stamped input before the clock
+  request, so a prompt typed while a tool ran no longer stretches it by the whole wait:
+  that prompt's line stands after the tool result but carries the older typing time.
+- A change of `timer.subscriber`, the programs the watcher starts for you, is now the
+  operator's (`CONFIG_FENCE`): `moxi config set` (`--add` and `--remove` included) and
+  `unset` from a run that isn't theirs ask their approval and write nothing, and
+  `--request ID` after a yes makes that change once.
 - A new Codex 0.172.0 thread that has made no request yet reads `fresh`, its
   `additional_tools` line among those a new thread writes.
 - The watcher keeps a clock record for each Codex session turns' Codex host runs, on Linux
@@ -35,9 +53,9 @@
   `uncovered`. The watcher's doctor row and `moxi cache doctor` warn about them; they no
   longer count as sessions without a clock, so the row doesn't fail for them.
   Interface 2's `api.uncovered()` gives them to other modules, and None while the watcher
-  isn't reading; its `api.uncovered_fix(entries)` and `api.claude_dir_words(claude_dir)` give the
-  fix and folder words cache's own row uses, so another module's row says the same.
-  isn't reading.
+  isn't reading; its `api.uncovered_fix(entries)` and `api.claude_dir_words(claude_dir)`
+  give the fix and folder words cache's own row uses, so another module's row says the
+  same.
 - cache's page names each account whose live list the watcher could not read: the
   Watcher row says `Not listing <names>`, and the clocks answer's `reading` carries
   `unread`, those accounts' names. Why is left out, since it may hold a path.

@@ -20,6 +20,16 @@ at once (`adapters.respawn`), and that adapter leaves the line in a one-shot not
 session's runtime directory. A refusal note is printed once before the next event's own
 line; an ordinary note is printed only when the event has no line (`take_note`).
 
+**A session that goes without comms' start text** (`context.leaves_start_text_out`). turns
+asks at its start all the same and drops the answer, so the listener does the start's
+work there (it seeds the roster memory and replaces a gone adapter), takes no note and
+answers None. The notes wait for the next prompt, which also tells what went wrong with
+the new adapter: a refusal leaves its own note, an adapter that can't be started is tried
+again by the prompt, and the listener itself leaves the note for `OFFLINE`, which nothing
+else would tell. One it started here that bound, or was still binding when the wait ended,
+is not told of; on Windows, and when the daemon started it, the adapter's own note tells.
+A prompt leaves out the joins and leaves and nothing else.
+
 **comms' tools.** A session whose launch carries comms' MCP entry (the wrapper stamped
 the token and the URL, `moxi_comms.mcp.additions.carries`) gets layer one's tools form at
 `start` (`context.layer_one_form`): the tools taught as the way to send and read, the CLI
@@ -55,19 +65,16 @@ way to read the setting, so the bound is fixed, and `docs/configuration.md` asks
 
 from __future__ import annotations
 
-from collections import deque
-from collections.abc import Mapping
+import _thread
 import os
-import threading
 import time
-import tomllib
 from types import SimpleNamespace
-from urllib.parse import quote
 
 from .constants import CLAIM_SOCKET_ENV, GLOBAL_ENV, NAME_ENV, SCOPE_ENV
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
 #: The harnesses this listener answers for.
@@ -89,8 +96,11 @@ INTERACTION_SEND_TIMEOUT_S = 5.0
 #: How many opened interaction ids this process remembers so each sends one notice.
 _SEEN_INTERACTIONS_CAP = 512
 
-_seen_lock = threading.Lock()
-_seen_interactions: deque[str] = deque(maxlen=_SEEN_INTERACTIONS_CAP)
+# `threading` and `collections` stay unloaded: turns imports this module at every launch
+# and session start. `_thread`'s lock is `threading.Lock`, and a dict keeps the ids in
+# the order they came.
+_seen_lock = _thread.allocate_lock()
+_seen_interactions: dict[str, None] = {}
 
 
 def memory_path(env) -> Path | None:
@@ -195,8 +205,10 @@ def answer(event) -> str | None:
     if event.harness not in HARNESSES or event.event not in ("start", "prompt"):
         return None
     from .adapters import shim_roster
+    from .context import leaves_start_text_out
     from .paths import daemon_socket
 
+    text_off = leaves_start_text_out(env)
     deadline = time.monotonic() + QUERY_TIMEOUT
     socket_path = daemon_socket(env)
     state = memory_path(env)
@@ -208,10 +220,16 @@ def answer(event) -> str | None:
             shim_roster.write_state(state, shim_roster.roster_of(info))
     elif state is not None:
         text, _online = shim_roster.delta(socket_path, state, env=env,
-                                          timeout=QUERY_TIMEOUT)
+                                          timeout=QUERY_TIMEOUT,
+                                          tell_changes=not text_off)
     from .adapters import respawn
 
-    line = respawn_gone_adapter(env, wait_s=max(0.0, deadline - time.monotonic()))
+    wait_s = max(0.0, deadline - time.monotonic())
+    if text_off and event.event == "start":
+        # turns drops this answer, so a note taken here would be lost.
+        respawn_gone_adapter(env, wait_s=wait_s, leave_note=True)
+        return None
+    line = respawn_gone_adapter(env, wait_s=wait_s)
     refused = take_note(env, respawn.REFUSED_NOTE)
     note = take_note(env, respawn.NOTE)
     if refused is not None:
@@ -227,7 +245,8 @@ def answer(event) -> str | None:
     return f"{line}\n\n{text}" if event.event == "start" else f"{line}\n{text}"
 
 
-def respawn_gone_adapter(env, *, wait_s: float = QUERY_TIMEOUT) -> str | None:
+def respawn_gone_adapter(env, *, wait_s: float = QUERY_TIMEOUT,
+                         leave_note: bool = False) -> str | None:
     """Start a new adapter for this session when its adapter is gone while it runs
     (`claimfile.adapter_gone`, its claim file found by the claim socket the wrapper
     stamped), and say how that went in one line; None while the adapter serves.
@@ -239,9 +258,15 @@ def respawn_gone_adapter(env, *, wait_s: float = QUERY_TIMEOUT) -> str | None:
     that comes after this wait is kept in a one-shot note and said at the next event. A
     headless session's adapter is not replaced: the line says the session ends with it
     (`headless_ended_line`). On Windows a start or prompt leaves an ask for the session's
-    wrapper (`session.Keeper`) and says that a new adapter is binding."""
+    wrapper (`session.Keeper`) and says that a new adapter is binding.
+
+    `leave_note`, for a caller that shows nobody the line, also leaves it as the session's
+    note (`respawn.NOTE`) when the new adapter's word is `OFFLINE`: mail is still stopped
+    then, and no other note says so. On Windows the wrapper's new adapter leaves that note
+    itself."""
     from . import claimfile
     from .adapters import respawn
+    from .adapters.word import OFFLINE
     from .claimhold import CLAIM_SOCKET_ENV
 
     value = env.get(CLAIM_SOCKET_ENV)
@@ -270,7 +295,10 @@ def respawn_gone_adapter(env, *, wait_s: float = QUERY_TIMEOUT) -> str | None:
             return headless_ended_line(who)
         except respawn.CannotRespawn as exc:
             return mail_stopped_line(who, f"a new one can't be started: {exc}")
-        return respawn_line(who, word)
+        line = respawn_line(who, word)
+        if leave_note and word is not None and word[0] == OFFLINE:
+            respawn.write_note(respawn.session_dir(key, env), line)
+        return line
     return None
 
 
@@ -320,6 +348,8 @@ def mail_stopped_line(who: str, why: str, then: str = TRIES_AGAIN) -> str:
 
 def _ui_port(env) -> int:
     """The browser UI shell's configured loopback port, or `DEFAULT_UI_PORT`."""
+    import tomllib
+
     from moxi import paths as moxi_paths
 
     config_file = moxi_paths.Layout("ui").config_dir(env) / "config.toml"
@@ -336,6 +366,8 @@ def _ui_port(env) -> int:
 def sessions_page_url(harness: str | None, session_id: str | None, *, env=None) -> str:
     """The Sessions page's address for one session, or the page's own where the session
     has no id or the page has no view of its harness."""
+    from urllib.parse import quote
+
     port = _ui_port(env)
     if harness in SESSION_VIEWS and isinstance(session_id, str) and session_id:
         return (f"http://127.0.0.1:{port}/m/sessions/"
@@ -361,6 +393,8 @@ def interaction_notice_text(who: str, record: Mapping[str, object], *,
     Sessions page address. "On what" is the kind and the title the agent wrote, cut to
     `INTERACTION_TITLE_MAX_CHARS`, which may be the command itself. The raw tool input and
     the question's schema are never read."""
+    from collections.abc import Mapping
+
     kind = record.get("kind")
     kind_words = "question" if kind == "question" else "permission prompt"
     detail = record.get("detail")
@@ -382,6 +416,8 @@ def on_interaction(event) -> None:
     """Send one notice to the session's directors when an interaction waits for an answer
     in a session that holds a comms identity and at least one director. turns tells an
     open interaction only once its policy has left it open. Observe only: returns None."""
+    from collections.abc import Mapping
+
     if getattr(event, "event", None) != "interaction":
         return None
     record = getattr(event, "interaction", None)
@@ -404,7 +440,9 @@ def on_interaction(event) -> None:
         with _seen_lock:
             if interaction_id in _seen_interactions:
                 return None
-            _seen_interactions.append(interaction_id)
+            _seen_interactions[interaction_id] = None
+            if len(_seen_interactions) > _SEEN_INTERACTIONS_CAP:
+                del _seen_interactions[next(iter(_seen_interactions))]
     scope = GLOBAL if env.get(GLOBAL_ENV) else (env.get(SCOPE_ENV) or GLOBAL)
     who = qualify(name, scope)
     text = interaction_notice_text(

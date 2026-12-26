@@ -215,6 +215,14 @@ def hold(shell, *, enabled: bool = True) -> None:
         flag.unlink(missing_ok=True)
 
 
+def person_ticket(shell) -> str:
+    """A one-use sign-in ticket for the test shell `shell`, as `moxi ui open` mints one at
+    the person's own terminal: the session it opens carries the person's mark."""
+    from moxi_ui.session import TICKETS_DIR, Tickets
+
+    return Tickets(shell.runtime_dir("ui") / TICKETS_DIR).mint(person=True)
+
+
 def waiting(shell) -> int:
     """How many reads of `/api/wait` the fixture's page servers have begun."""
     try:

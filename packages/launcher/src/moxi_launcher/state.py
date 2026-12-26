@@ -23,6 +23,10 @@ read of the session's lifetime says when a lifetime has no keep-warm window.
   wherever keep-warm can't act on this install, `keepwarm.can_act`), the open holds of
   the launch chain by name, the last run of nudges, and the last verdict.
 
+`moxi launcher show` adds, for an ACP launch of a harness whose mode row takes fewer values
+there (`compose.acp.ACP_MODE_VALUES`), the row's recorded value, its `mode_from_defaults`
+mark, and whether the launch left it out (`not_applied`): a line, and `mode` in its JSON.
+
 **`red` is true exactly when the latest ended run on the launch ended `blocked`, or in an
 outcome that needs a look, and no later run on it ended well.** The outcomes that need a
 look are the failed ones (`failed`, `not-exited`, `exit-pending` and an exit's
@@ -135,6 +139,24 @@ class KeepWarmState:
         if not self.on:
             return "off"
         return f"on ({self.window})" if self.window else "on"
+
+
+@dataclass(frozen=True)
+class ModeState:
+    """An ACP launch's mode row as its launch recorded it: the row's name, its value,
+    whether it carries the `mode_from_defaults` mark (`presets.MODE_FROM_DEFAULTS`), and
+    whether the launch gave it to the host (not in `not_applied`)."""
+
+    row: str
+    value: str
+    mode_from_defaults: bool
+    applied: bool
+
+    @property
+    def said(self) -> str:
+        words = (f"{self.row}: {self.value}; mode_from_defaults: "
+                 f"{'true' if self.mode_from_defaults else 'false'}")
+        return words if self.applied else f"{words}; not applied"
 
 
 @dataclass(frozen=True)
@@ -255,6 +277,22 @@ def of_launch(conn: sqlite3.Connection, row: store.LaunchRow, *, slots_api: Any 
         red=red is not None, since=red[1] if red else None, why=red[2] if red else None,
         word=red[0] if red else None, run_id=red[3] if red else None,
         operators=_operators(conn, runs))
+
+
+def mode_of(row: store.LaunchRow) -> ModeState | None:
+    """The mode row of an ACP launch whose harness takes fewer values there, as its row
+    recorded it; None for any other launch."""
+    from . import presets
+    from .compose import acp
+
+    if row.target != acp.TARGET or row.harness not in acp.ACP_MODE_VALUES:
+        return None
+    name = acp.ACP_MODE_VALUES[row.harness][0]
+    left = row.values.get("not_applied") or ()
+    value = row.values.get(name)
+    return ModeState(name, str(value) if value is not None else "",
+                     mode_from_defaults=row.values.get(presets.MODE_FROM_DEFAULTS) is True,
+                     applied=name not in left)
 
 
 def line(run: store.Run, gone: Any) -> RunLine:
@@ -397,8 +435,10 @@ def show(session_id: str | None = None, *, pid: int | None = None, turns: Any | 
     launch with no session id is named by request id. Either is found as an act finds it,
     so a live session's current id resolves before its launch has learned it. Exits 0
     with the state, adding `process:` and JSON `end` when its process ended, and
-    `memory:` with JSON `cap` and `peak_mib` when it ran under a job scope (`jobcap`);
-    raises a refusal for an id no launch holds."""
+    `memory:` with JSON `cap` and `peak_mib` when it ran under a job scope (`jobcap`),
+    and the mode row of an ACP launch whose harness takes fewer values there, with JSON
+    `mode` (`ModeState`, None for any other launch); raises a refusal for an id no launch
+    holds."""
     env = dict(os.environ if caller_env is None else caller_env)
     with relaunch._store(conn) as c:
         if session_id is None:
@@ -413,10 +453,13 @@ def show(session_id: str | None = None, *, pid: int | None = None, turns: Any | 
         got = of_launch(c, row, slots_api=slots_api, cache=cache, caller_env=env)
         end = live.end_words(c, row)
         memory = jobcap.words(row)
+        mode = mode_of(row)
         lines = (got.lines() + ((f"process: {end}",) if end else ())
-                 + ((f"memory: {memory}",) if memory else ()))
+                 + ((f"memory: {memory}",) if memory else ())
+                 + ((mode.said,) if mode is not None else ()))
     return relaunch.Result(codes.OK, lines,
                            data={**got.as_json(), "end": end,
+                                 "mode": asdict(mode) if mode is not None else None,
                                  "cap": dict(jobcap.cap_of(row) or {}) or None,
                                  "peak_mib": jobcap.peak_of(row),
                                  "outcome": got.word or "ok"})
@@ -427,6 +470,7 @@ __all__ = [
     "ARMED_UNTOLD",
     "FAILED",
     "KeepWarmState",
+    "ModeState",
     "NOTE_NOT_TAKEN",
     "OperatorTell",
     "RECYCLE_MODES",
@@ -436,6 +480,7 @@ __all__ = [
     "RunLine",
     "SessionState",
     "line",
+    "mode_of",
     "note_not_taken",
     "of_launch",
     "show",

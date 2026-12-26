@@ -108,21 +108,23 @@ def test_a_place_worked_in_is_one_line_under_the_list_and_its_add_makes_it_a_pro
     assert panel.locator(".grps > section").evaluate_all(
         "parts => parts.map(part => part.dataset.part)") == ["projects", "folders"]
     item = loose_rows(panel).first
-    expect(item).to_have_attribute("name", "~/code/finch-scripts")
-    expect(item).to_have_attribute("where", "2 sessions this week · $0.82")
+    expect(item.locator('[data-line="name"]')).to_have_text("~/code/finch-scripts")
+    expect(item.locator('[data-line="activity"]')).to_have_text("2 sessions this week · $0.82")
     at = report["folders"][0]["at"]
-    expect(item).to_have_attribute("fact", f"last active {kit.shown_weekday(at, ui_times.zone)} "
-                                           f"{kit.shown_clock(at, ui_times.zone, ui_times.clock)}")
+    expect(item.locator('[data-line="active"]')).to_have_text(
+        f"last active {kit.shown_weekday(at, ui_times.zone)} "
+        f"{kit.shown_clock(at, ui_times.zone, ui_times.clock)}")
     ui_times.check(panel)
-    # One line, which opens nothing; `Add` at its right end.
-    expect(item.locator(".l2")).to_be_hidden()
+    # One row in the folders table, which opens nothing; `Add` at its right end.
     assert item.get_attribute("toggles") is None
-    act = item.locator('[slot="acts-one"]')
+    act = item.locator('[data-action="add-folder"]')
     expect(act).to_have_text("Add")
     expect(act).to_be_visible()
     expect(group.locator('[data-line="more-folders"]')).to_have_count(0)
 
     act.click()
+    # Pressing Add opens the Add panel and does not open any project row.
+    expect(panel.locator("moxi-ui-row[open]")).to_have_count(0)
     # The address is the add's: what is filled lives only in the panel.
     expect_path(fixture_page, "/m/projects/add")
     aside = panel.locator('moxi-projects-panel [data-part="panel"]')
@@ -149,8 +151,8 @@ def test_with_no_project_the_places_worked_in_follow_the_empty_sentence(fixture_
     report["projects"] = {}
     kit.say(fixture_shell, report)
     panel = open_list(fixture_page, "empty")
-    expect(panel.locator('[data-line="sentence"]')).to_have_text(
-        "A project is a folder with a short name. Its sessions are then gathered under that name.")
+    expect(panel.locator('[data-part="empty"]')).to_have_attribute(
+        "detail", "A project is a folder with a short name. Its sessions are then gathered under that name.")
     expect(loose_part(panel).locator('[data-line="folders"]')).to_have_text("Worked in this week")
     expect_loose(panel, [loose(fixture_shell)])
     assert panel.locator('[data-part="empty"] ~ .grps [data-part="folders"]').count() == 1
@@ -195,6 +197,6 @@ def test_a_place_dated_by_a_report_that_is_no_activity_source_shows_nothing(fixt
     kit.say(fixture_shell, report)
     panel = open_list(fixture_page)
     # The fixture's parts are drawn, so its report was read.
-    expect(panel.locator('moxi-ui-row[data-key="atlas-api"]')).to_have_attribute("tail", re.compile(r"\$8\.49 today"))
+    expect(panel.locator('moxi-ui-row[data-key="atlas-api"] [data-line="status"]')).to_contain_text("$8.49 today")
     expect(loose_part(panel)).to_have_count(0)
     ui_times.check(panel)

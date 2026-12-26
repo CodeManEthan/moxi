@@ -25,8 +25,8 @@ page's names read answered, never against a second copy of its words.
 
 After the walks: the waiting line, rows drawn before their names come, the names that
 could not be read, a failed read and the page server's error under the foot, both links
-landing, a 404 drawing nothing, and the page at 360 px with no second heading and no
-colour but the text tokens.
+landing, a 404 drawing nothing, and the page at 360 px with its title and no colour but
+the kit's neutral tokens outside its status marks.
 """
 
 from __future__ import annotations
@@ -165,11 +165,23 @@ COLOURS = """el => {
     one.remove();
     return value;
   };
-  const tokens = {text: probe("--moxi-text"), dim: probe("--moxi-text-dim"), border: probe("--moxi-border")};
+  const background = (token) => {
+    const one = document.createElement("span");
+    one.style.backgroundColor = `var(${token})`;
+    el.shadowRoot.append(one);
+    const value = getComputedStyle(one).backgroundColor;
+    one.remove();
+    return value;
+  };
+  const tokens = {text: probe("--moxi-text"), dim: probe("--moxi-text-dim"), faint: probe("--moxi-text-faint"),
+                  border: probe("--moxi-border"), strong: probe("--moxi-border-strong"),
+                  raised: background("--moxi-bg-raised"), sunken: background("--moxi-bg-sunken"),
+                  hover: background("--moxi-bg-hover")};
   const seen = [];
   const walk = (root) => {
     for (const node of root.querySelectorAll("*")) {
-      if (["STYLE", "SCRIPT", "TEMPLATE", "SLOT"].includes(node.tagName)) continue;
+      // A status mark is the kit's, and the one place a state's colour may show.
+      if (["STYLE", "SCRIPT", "TEMPLATE", "SLOT", "MOXI-UI-MARK"].includes(node.tagName)) continue;
       const s = getComputedStyle(node);
       if (node.textContent.trim()) seen.push(["color", s.color]);
       seen.push(["background", s.backgroundColor]);
@@ -363,7 +375,8 @@ def on_both(installs, ui_contexts, moment, ui_days, ui_times):
         assert seen["small"] == seen["full"]
         for step in seen["full"]:
             placed = {line for line in step if line.startswith("<")}
-            assert placed <= {"<moxi-cache-page>", "<moxi-ui-row>"}, placed
+            assert placed <= {"<moxi-cache-page>", "<moxi-ui-empty>", "<moxi-ui-icon>", "<moxi-ui-mark>",
+                              "<moxi-ui-row>"}, placed
             for line in step:
                 said = line
                 if line.startswith("row "):
@@ -649,7 +662,7 @@ def test_the_readings_say_how_far_they_can_be_trusted(on_both, moment, clipboard
         steps.append(shown(page))
         # ... and not over a session whose record could not be read.
         lay(shell, moment, record(UNREAD, now=moment, kind="unknown", code=UNREAD_CODE), reading=FRESH_READING)
-        expect(panel.get_by_text("1 with no cache reading")).to_be_visible()
+        expect(panel.locator('[data-line="untimed"]').get_by_text("1 with no cache reading")).to_be_visible()
         expect(panel.get_by_text(EMPTY)).to_have_count(0)
         expect(panel.get_by_text(CACHE_LINE)).to_have_count(0)
         expect(foot.locator('[data-line="reading"]')).to_have_text(re.compile(rf"^Last reading (?:yesterday |tomorrow )?{hhmm(moment - 1)}$"))
@@ -682,7 +695,7 @@ def test_both_links_land(on_both, moment):
     on_both(walk)
 
 
-def test_at_360_px_the_page_fits_has_no_second_heading_and_only_text_colours(on_both, moment):
+def test_at_360_px_the_page_fits_has_its_title_and_only_the_kits_neutral_colours(on_both, moment):
     def walk(page, shell) -> list:
         lay(shell, moment, record(NAMED, now=moment, age=600), record(HEADED, now=moment, age=1800, seen=120),
             record(STRANGER, now=moment, age=4000, kind="cold"),
@@ -691,12 +704,14 @@ def test_at_360_px_the_page_fits_has_no_second_heading_and_only_text_colours(on_
         panel.locator('[data-line="untimed"]').get_by_role("button", name="Show").click()
         every_row_opened(panel, (NAMED, HEADED, STRANGER, UNREAD))
         assert page.evaluate("document.documentElement.scrollWidth") <= 360
-        expect(panel.get_by_role("heading")).to_have_count(0)
+        expect(panel.get_by_role("heading", level=1)).to_have_text("Cache")
         found = panel.evaluate(COLOURS)
         tokens = found["tokens"]
         assert found["seen"], found
-        allowed = {"color": {tokens["text"], tokens["dim"]}, "background": {"rgba(0, 0, 0, 0)"},
-                   "border": {tokens["border"]}}
+        # No accent and no state colour outside the marks: ink and grey on the kit's boxes.
+        allowed = {"color": {tokens["text"], tokens["dim"], tokens["faint"]},
+                   "background": {"rgba(0, 0, 0, 0)", tokens["raised"], tokens["sunken"], tokens["hover"]},
+                   "border": {"rgba(0, 0, 0, 0)", tokens["border"], tokens["strong"]}}
         wrong = [(kind, value) for kind, value in found["seen"] if value not in allowed[kind]]
         assert wrong == [], (wrong, tokens)
         return [shown(page)]

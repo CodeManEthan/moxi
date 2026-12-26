@@ -22,8 +22,9 @@ CODEX_NAMES = {"TOP_KINDS", "EVENT_KINDS", "RESPONSE_KINDS", "META_KEYS", "HISTO
                "CHECKED_VERSIONS"}
 
 
-def test_the_announcement_offers_interfaces_2_to_19():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19})
+def test_the_announcement_offers_interfaces_2_to_22():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+                                           21, 22})
     assert module.API == "moxi_sessions.api"
     assert module.CLI == "moxi_sessions.cli:main"
     assert module.SETTINGS == "settings.toml"
@@ -39,6 +40,9 @@ def test_the_announcement_offers_interfaces_2_to_19():
 def test_the_announcement_declares_its_doctor_its_stores_and_the_cloud_timer():
     assert module.ANNOUNCES == 1
     assert module.STORES == {
+        "descriptions": {"root": "state", "path": "descriptions.db", "kind": "sqlite",
+                         "private": True, "retention": "keep", "rebuildable": False,
+                         "lazy": True},
         "shell-tails": {"root": "state", "path": "shell-tails.jsonl", "kind": "jsonl",
                         "private": True, "retention": "8M", "rebuildable": False,
                         "lazy": True},
@@ -97,7 +101,23 @@ def test_load_finds_the_module_and_its_api():
     assert modules.load("sessions", interface=17).ok
     assert modules.load("sessions", interface=18).ok
     assert modules.load("sessions", interface=19).ok
-    assert not modules.load("sessions", interface=20).ok
+    assert modules.load("sessions", interface=20).ok
+    assert modules.load("sessions", interface=21).ok
+    assert modules.load("sessions", interface=22).ok
+    assert not modules.load("sessions", interface=23).ok
+
+
+def test_interface_22_adds_a_sessions_description():
+    from moxi_sessions import descriptions
+
+    assert {"save_description", "descriptions"} <= set(api.__all__)
+    assert api.save_description is descriptions.save_description
+    assert api.descriptions is descriptions.descriptions
+    assert list(inspect.signature(api.save_description).parameters) == [
+        "harness", "session_id", "text"]
+    parameters = inspect.signature(api.descriptions).parameters
+    assert list(parameters) == ["keys", "timeout_s"]
+    assert parameters["timeout_s"].kind is inspect.Parameter.KEYWORD_ONLY
 
 
 def test_interface_16_adds_uploads():
@@ -294,7 +314,7 @@ def test_the_schema_holds_the_roots_the_guards_switch_and_escapes_and_the_recent
     assert list(schema.keys) == ["claude.projects", "claude.account_dirs",
                                  "claude.archives", "codex.sessions", "codex.archives",
                                  "opencode.database", "muse.sessions", "grok.sessions",
-                                 "antigravity.sessions", "pi.root",
+                                 "antigravity.sessions", "pi.root", "copilot.sessions",
                                  "archives.answer_wait_s", "guard.transcript_read",
                                  "guard.transcript_read_escapes", "list.recent_s",
                                  "cowork.enabled", "cowork.desktop_dirs",
@@ -319,7 +339,7 @@ def test_the_schema_holds_the_roots_the_guards_switch_and_escapes_and_the_recent
     key = schema.keys["list.recent_s"]
     assert (key.type, key.default, key.read, key.env) == ("int", 3600, "use", None)
     for name in ("claude.projects", "codex.sessions", "opencode.database", "muse.sessions",
-                 "grok.sessions", "antigravity.sessions", "pi.root"):
+                 "grok.sessions", "antigravity.sessions", "pi.root", "copilot.sessions"):
         key = schema.keys[name]
         assert (key.type, key.default, key.read, key.env) == ("path", "", "use", None)
     key = schema.keys["guard.transcript_read"]

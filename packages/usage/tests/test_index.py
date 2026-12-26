@@ -326,7 +326,7 @@ def test_an_archive_lane_that_lists_empty_or_goes_offline_keeps_its_rows(reading
     write_config(f'[[claude.archive_roots]]\npath = {toml_string(archive)}\nid = "old"\n')
     result = run(readings)
     [row] = files("archive:old")
-    assert row["rank"] == 7 and row["held"] is None and result.read == 1
+    assert row["rank"] == index.ARCHIVE_RANK and row["held"] is None and result.read == 1
 
     shutil.move(archive / "projects", tmp_path / "away")
     (archive / "projects").mkdir()
@@ -470,8 +470,8 @@ def test_archive_ranks_follow_the_config_and_a_reorder_moves_the_claim(readings,
                  f'[[claude.archive_roots]]\npath = {toml_string(one)}\nid = "one"\n')
     result = run(readings)
     assert result.read == 0 and result.reused == 2
-    assert {row["lane"]: row["rank"] for row in files()} == {"archive:two": 7,
-                                                              "archive:one": 8}
+    assert {row["lane"]: row["rank"] for row in files()} == {
+        "archive:two": index.ARCHIVE_RANK, "archive:one": index.ARCHIVE_RANK + 1}
     assert {r["lane"] for r in requests() if r["won"]} == {"archive:two"}
 
 
@@ -1234,13 +1234,74 @@ def test_many_fresh_sources_are_read_in_workers(readings, roots, monkeypatch):
     assert len(readings.added) >= 3
 
 
+class PlainFlags:
+    """`sys.flags` as a parent started without `-P` has them, the rest as they are."""
+
+    def __init__(self, real, *, safe_path=False):
+        self._real = real
+        self.safe_path = safe_path
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+SAFE_PATH = "__import__('sys').flags.safe_path"
+
+
+def test_the_pool_s_workers_start_with_safe_path_under_a_parent_without_it(monkeypatch):
+    monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
+    monkeypatch.setattr(sys, "flags", PlainFlags(sys.flags))
+    with index._spawn_pool(2) as pool:
+        flags = [pool.submit(eval, SAFE_PATH) for _ in range(4)]
+        assert [one.result() for one in flags] == [True] * 4
+    assert "PYTHONSAFEPATH" not in os.environ
+
+
+def test_the_pool_leaves_the_env_alone_under_a_parent_with_safe_path(monkeypatch):
+    monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
+    monkeypatch.setattr(sys, "flags", PlainFlags(sys.flags, safe_path=True))
+    with index._spawn_pool(2):
+        assert "PYTHONSAFEPATH" not in os.environ
+
+
+@pytest.mark.parametrize("before", [None, "", "1"])
+@pytest.mark.parametrize("cut", [RuntimeError, KeyboardInterrupt])
+def test_the_pool_puts_back_what_the_env_held_after_an_error(monkeypatch, before, cut):
+    monkeypatch.setattr(sys, "flags", PlainFlags(sys.flags))
+    if before is None:
+        monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
+    else:
+        monkeypatch.setenv("PYTHONSAFEPATH", before)
+    with pytest.raises(cut), index._spawn_pool(2):
+        assert os.environ["PYTHONSAFEPATH"] == "1"
+        raise cut
+    assert os.environ.get("PYTHONSAFEPATH") == before
+
+
+def test_a_read_that_fails_in_the_pool_leaves_the_env_as_it_was(readings, roots, monkeypatch):
+    corpus(roots)
+    monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
+    monkeypatch.setattr(sys, "flags", PlainFlags(sys.flags))
+    seen = []
+
+    def write(*_args):
+        seen.append(os.environ.get("PYTHONSAFEPATH"))
+        raise RuntimeError("a made-up failure")
+
+    monkeypatch.setattr(index, "_write_read", write)
+    with pytest.raises(RuntimeError, match="made-up"):
+        run(readings, rebuild=True, workers=2)
+    assert seen == ["1"]
+    assert "PYTHONSAFEPATH" not in os.environ
+
+
 def test_a_cancelled_pass_keeps_what_it_read(readings, roots):
     corpus(roots)
     asked = []
 
     def cancel():
         asked.append(1)
-        return len(asked) > 9         # six lanes, the reads, then two sources
+        return len(asked) > 10        # the lanes, the reads, then two sources
 
     result = run(readings, cancel=cancel)
     assert result.cancelled and 0 < result.read < 9
@@ -1266,7 +1327,7 @@ def test_a_harness_this_machine_does_not_have_is_absent_not_offline(readings, tm
     assert {lane: state["state"] for lane, state in result.lanes.items()} == {
         "claude": "absent", "codex": "absent", "opencode": "absent",
         "muse": "absent", "grok": "absent", "antigravity": "absent", "pi": "absent",
-        "archive:usb": "offline"}
+        "copilot": "absent", "archive:usb": "offline"}
 
 
 def test_an_unknown_lane_is_refused(readings):
@@ -1325,7 +1386,7 @@ def test_status_shows_each_lane_its_holds_duplicates_and_imports(readings, roots
     found = api.report("status", fresh=False)
     lanes = {row["lane"]: row for row in found.rows}
     assert [row["lane"] for row in found.rows] == [
-        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi",
+        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi", "copilot",
         "archive:one", "archive:two"]
     assert (lanes["codex"]["files"], lanes["codex"]["excluded"],
             lanes["codex"]["requests"]) == (2, 1, 1)
@@ -1417,7 +1478,7 @@ def test_archive_roots_are_read_in_config_order(tmp_path):
     assert roots[0].path == os.path.normpath(os.path.expanduser("~/old"))
     assert roots[1].path == os.path.normpath("/mnt/usb")
     assert [lane.id for lane in index.configured_lanes()] == [
-        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi",
+        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi", "copilot",
         "archive:b", "archive:a"]
 
 

@@ -3,6 +3,7 @@ modules, the fake backend and its simulated supervisor."""
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import shutil
@@ -19,6 +20,7 @@ import pytest
 import moxi.config
 import moxi.paths
 import moxi.proc
+import moxi.run
 from moxi import cli, doctor, files, modules, place, strays, terminal, units
 from moxi.doctor import Row, _run
 from moxi.units import _backend, _path, _state
@@ -273,7 +275,8 @@ def test_json_writes_needs_only_on_a_row_that_carries_it(d, capsys, monkeypatch)
     monkeypatch.setattr(_run, "_check_doctors", lambda ctx: [marked, plain])
     assert cli.main(["doctor", "demo", "--json"]) == 0
     listed = json.loads(capsys.readouterr().out)
-    assert {**marked._asdict()} in listed
+    assert {name: value for name, value in marked._asdict().items()
+            if name not in ("problem", "fix_words", "fix_command")} in listed
     assert {"module": "demo", "name": "switch", "state": "off",
             "detail": "it is switched off", "fix": None} in listed
     assert [item["name"] for item in listed if "needs" in item] == ["projects"]
@@ -282,6 +285,38 @@ def test_json_writes_needs_only_on_a_row_that_carries_it(d, capsys, monkeypatch)
     out = capsys.readouterr().out
     assert ("off   demo  projects  projects is not installed  fix: moxi install projects\n"
             in out) and "needs" not in out
+
+
+def test_json_writes_the_problem_and_the_fix_s_parts_only_on_a_row_that_carries_them(
+        d, capsys, monkeypatch):
+    d.installed(DAEMONS=DAEMON)
+    parted = Row("demo", "relay", "warn", "relay.enabled is false", problem="The relay is off",
+                 fix_words="Turn it on",
+                 fix_command=["moxi", "config", "set", "demo", "relay.enabled", "true"])
+    plain = Row("demo", "switch", "warn", "it is switched off", "run x")
+    monkeypatch.setattr(_run, "_check_doctors", lambda ctx: [parted, plain])
+    assert cli.main(["doctor", "demo", "--json"]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    line = "moxi config set demo relay.enabled true"
+    assert {"module": "demo", "name": "relay", "state": "warn",
+            "detail": "relay.enabled is false", "fix": f"Turn it on. Run: {line}",
+            "problem": "The relay is off", "fix_words": "Turn it on",
+            "fix_command": line} in listed
+    assert {"module": "demo", "name": "switch", "state": "warn",
+            "detail": "it is switched off", "fix": "run x"} in listed
+    assert _run.as_json(Row("demo", "n", "ok", "d")) == {
+        "module": "demo", "name": "n", "state": "ok", "detail": "d", "fix": None}
+
+
+def test_the_text_line_shows_the_problem_before_the_detail():
+    row = Row("demo", "relay", "warn", "relay.enabled is false", problem="The relay is off",
+              fix_words="Turn it on")
+    assert _run.line(row) == ("warn  demo  relay  The relay is off  relay.enabled is false"
+                              "  fix: Turn it on")
+    assert _run.line(row._replace(problem=None)) == (
+        "warn  demo  relay  relay.enabled is false  fix: Turn it on")
+    assert _run.line(Row("demo", "relay", "fail", "The relay is off",
+                         problem="The relay is off")) == "fail  demo  relay  The relay is off"
 
 
 def test_module_names_restrict_the_rows(d):
@@ -973,6 +1008,9 @@ def wrong():
     return ["not a row"]
 def downgraded():
     return needing()._replace(state="warn")
+def parted():
+    return Row("demo", "anything", "fail", "the socket is closed", problem="The relay is down",
+               fix_words="Start the relay", fix_command=["moxi", "units", "start", "demo"])
 """
 
 
@@ -1006,6 +1044,17 @@ def test_health_carries_the_row_s_needs(d):
     d.module(DAEMONS=DAEMON, HEALTH="{'relay': 'moxi_demo.health:good'}",
              files_={"health.py": HEALTHS})
     assert doctor.health("demo", "relay").needs is None
+
+
+def test_health_keeps_the_problem_and_the_fix_in_parts_under_its_own_name(d):
+    d.module(DAEMONS=DAEMON, HEALTH="{'relay': 'moxi_demo.health:parted'}",
+             files_={"health.py": HEALTHS})
+    row = doctor.health("demo", "relay")
+    assert row == Row("demo", "daemon relay health", "fail", "the socket is closed",
+                      problem="The relay is down", fix_words="Start the relay",
+                      fix_command=["moxi", "units", "start", "demo"])
+    assert row.fix_command == terminal.pasted_line(["moxi", "units", "start", "demo"])
+    assert row.fix == f"Start the relay. Run: {row.fix_command}"
 
 
 def test_a_refused_health_row_fails_its_own_row_not_the_units_check(d):
@@ -1089,6 +1138,85 @@ def test_a_wrap_whose_timer_is_gone_or_failed(d, seen, state):
     assert [r.name for r in rows] == ["wrap backup.timer", "wrap backup.timer switch",
                                       "wrap backup.timer last run"]
     assert rows[0].state == state
+
+
+# -- a timer's pause ---------------------------------------------------------------------------
+
+PAUSER = {"name": "agent-a"}
+
+
+def test_a_paused_timer_shows_its_pause_after_its_switch(d):
+    time_settings("UTC", "24-hour")
+    d.installed(TIMERS=TIMER)
+    assert ("demo", "timer snapshot pause") not in d.rows("demo")
+    until = time.time() + 3600
+    units.put_pause("demo", "snapshot", until=until, by=PAUSER, why="update")
+    [state] = [s for s in units.status("demo") if s.name == "snapshot"]
+    assert state.pause.level == "off" and state.pause.text.startswith("paused until ")
+    names = [r.name for r in d.run("demo") if r.name.startswith("timer snapshot")]
+    assert names == ["timer snapshot", "timer snapshot switch", "timer snapshot pause",
+                     "timer snapshot last run"]
+    row = d.rows("demo")[("demo", "timer snapshot pause")]
+    assert (row.state, row.detail, row.fix) == ("off", state.pause.text, None)
+    units.put_pause("demo", "snapshot", until=None, by=PAUSER, why="the proof failed")
+    row = d.rows("demo")[("demo", "timer snapshot pause")]
+    assert row.state == "warn" and row.detail.endswith(
+        "; kept off by agent-a: the proof failed")
+    units.end_all_pauses("demo", "snapshot")
+    assert ("demo", "timer snapshot pause") not in d.rows("demo")
+    units.put_pause("demo", "snapshot", until=time.time() - 1, by=PAUSER, why="")
+    assert ("demo", "timer snapshot pause") not in d.rows("demo")     # it ran out
+
+
+def test_a_pause_record_that_cant_be_read_fails_and_names_its_file(d):
+    time_settings("UTC", "24-hour")
+    d.installed(TIMERS=TIMER)
+    path = moxi.run.pause_path("demo", "snapshot")
+    files.atomic_write(path, "{")
+    files.append_record(d.state_dir() / "runs.jsonl",
+                        {"unit": "demo/snapshot", "at": "2026-10-30T11:00:00Z",
+                         "seconds": 0.0, "result": "unreadable", "exit": 3,
+                         "pause_file": str(path)})
+    got = d.rows("demo")
+    pause = got[("demo", "timer snapshot pause")]
+    assert (pause.state, pause.fix) == ("fail", f"fix or remove {path}")
+    assert str(path) in pause.detail
+    last = got[("demo", "timer snapshot last run")]
+    assert last.state == "fail" and last.fix == f"fix or remove {path}"
+    assert last.detail == (f"at 2026-10-30 11:00: its pause record {path} could not be "
+                           "read, so it did not run")
+
+
+def test_a_paused_run_line_is_no_failure():
+    time_settings("UTC", "24-hour")
+    row = _run._last_row("demo", "timer t", {"result": "paused", "exit": 0,
+                                             "at": "2026-10-30T10:00:00Z"}, None)
+    assert (row.state, row.detail) == ("ok", "at 2026-10-30 10:00: paused, so it did not run")
+
+
+def test_a_wrap_s_pause_is_read_under_its_record_name(d):
+    d.installed(DAEMONS=DAEMON)
+    d.sup.extra |= {"backup.timer", "backup-run.service"}
+    d.sup.triggers["backup.timer"] = "backup-run.service"
+    d.sup.reload()
+    d.sup.state("backup.timer").update(active=True, enabled=True)
+    assert units.wrap("backup.timer", module="demo", key="rows.backup", name="backup").ok
+    units.put_pause("demo", "backup", until=None, by=PAUSER, why="held")
+    names = [r.name for r in d.run("demo") if r.name.startswith("wrap")]
+    assert names == ["wrap backup.timer", "wrap backup.timer switch",
+                     "wrap backup.timer pause", "wrap backup.timer last run"]
+    row = d.rows("demo")[("demo", "wrap backup.timer pause")]
+    assert (row.state, row.detail) == ("warn", "kept off by agent-a: held")
+
+
+def test_with_no_state_read_the_pause_comes_from_the_record(d):
+    d.module()
+    units.put_pause("demo", "backup", until=None, by=PAUSER, why="held")
+    wrapped = Wrapped("demo", "rows.backup", "backup")
+    rows = _run._wrap_rows("demo", "backup.timer", wrapped, None)
+    assert [r.name for r in rows] == ["wrap backup.timer", "wrap backup.timer switch",
+                                      "wrap backup.timer pause",
+                                      "wrap backup.timer last run"]
 
 
 # -- 5. stores ---------------------------------------------------------------------------------
@@ -1287,6 +1415,86 @@ def test_a_records_clear_hint_quotes_a_key_with_a_space(d):
     quoted = ('"c:\\a b\\r\\.git::piece::demo/watch"' if sys.platform == "win32"
               else "'c:\\a b\\r\\.git::piece::demo/watch'")
     assert row.fix == f"disable it, then: moxi doctor --clear demo {quoted}"
+
+
+def clear_line(key):
+    return terminal.pasted_line(["moxi", "doctor", "--clear", "demo", key])
+
+
+def test_a_records_command_is_its_rows_command_and_its_words_name_the_clear(d):
+    d.module(settings=None)
+    command = ["moxi", "repo", "check", "/r a/b", "it's"]
+    doctor.record("demo", "the pass failed", key="k b", problem="Commits stopped",
+                  fix_words="Check the repo", fix_command=command)
+    row = d.rows()[("demo", "record k b")]
+    assert row.problem == "Commits stopped"
+    assert row.fix_command == terminal.pasted_line(command)
+    assert row.fix_words == f"Check the repo, then clear this record: {clear_line('k b')}"
+    assert row.fix == f"{row.fix_words}. Run: {row.fix_command}"
+    assert row.detail.startswith("the pass failed (at ")
+
+
+def test_a_records_command_without_words_says_to_clear_it_afterwards(d):
+    d.module(settings=None)
+    doctor.record("demo", "t", key="k", fix_command=["moxi", "repo", "check"])
+    row = d.rows()[("demo", "record k")]
+    assert row.fix_command == terminal.pasted_line(["moxi", "repo", "check"])
+    assert row.fix_words == f"Clear this record afterwards: {clear_line('k')}"
+    assert row.problem is None
+
+
+def test_a_records_words_alone_end_by_naming_the_clear_and_give_no_command(d):
+    """As a stale lock's record: nothing to run but the person's own check."""
+    d.module(settings=None)
+    words = "If no git is running in /r, remove /r/.git/index.lock"
+    doctor.record("demo", "a stale index.lock", key="commit:/r", fix_words=words)
+    row = d.rows()[("demo", "record commit:/r")]
+    assert row.fix_command is None
+    assert row.fix_words == f"{words}, then clear this record: {clear_line('commit:/r')}"
+    assert row.fix == row.fix_words
+    assert row.fix_words.endswith(clear_line("commit:/r"))
+
+
+def test_a_records_ready_made_fix_reads_as_today_with_its_words_above(d):
+    d.module(settings=None)
+    key = "c:\\a b\\r"
+    doctor.record("demo", "watch broke", key=key, fix="disable it",
+                  fix_words="Turn the watch off", problem="The watch stopped")
+    row = d.rows()[("demo", f"record {key}")]
+    assert row.fix == f"disable it, then: moxi doctor --clear demo {_run._command_word(key)}"
+    assert (row.fix_words, row.fix_command, row.problem) == ("Turn the watch off", None,
+                                                             "The watch stopped")
+
+
+def test_a_record_with_no_fix_has_the_clear_command_as_its_command(d):
+    d.module(settings=None)
+    doctor.record("demo", "t", key="k")
+    row = d.rows()[("demo", "record k")]
+    assert row.fix == row.fix_command == "moxi doctor --clear demo k"
+    assert (row.fix_words, row.problem) == (None, None)
+
+
+def test_a_stored_value_of_the_wrong_kind_is_read_as_not_given(d, capsys):
+    d.module(settings=None)
+    doctor.record("demo", "t", key="bad", fix="run x")
+    doctor.record("demo", "t", key="list", fix_words="Check it", fix_command=["moxi", "x"])
+    path = doctor._path("demo")
+    held = json.loads(path.read_text())
+    held["bad"].update(fix_command="moxi x", problem=5, fix_words=["a"])
+    held["list"].update(fix_command=["moxi", 3])
+    held["empty"] = {"text": "t", "fix": None, "fix_command": [], "fix_words": ""}
+    path.write_text(json.dumps(held))
+    got = d.rows()
+    bad = got[("demo", "record bad")]
+    assert (bad.fix, bad.problem, bad.fix_words, bad.fix_command) == (
+        "run x, then: moxi doctor --clear demo bad", None, None, None)
+    listed = got[("demo", "record list")]
+    assert listed.fix == (f"Check it. Run: {terminal.pasted_line(['moxi', 'x'])}, then: "
+                          "moxi doctor --clear demo list")
+    assert (listed.fix_words, listed.fix_command) == ("Check it", None)
+    assert got[("demo", "record empty")].fix == "moxi doctor --clear demo empty"
+    assert cli.main(["doctor", "demo"]) == 1
+    assert "record bad" in capsys.readouterr().out
 
 
 def refuse_for_demo(tmp_path, monkeypatch):
@@ -1650,6 +1858,98 @@ def test_a_doctor_target_that_fails_is_one_fail_row(d, monkeypatch, target, word
              files_={"checks.py": CHECKS})
     row = d.rows("demo")[("demo", "DOCTOR")]
     assert row.state == "fail" and words in row.detail
+
+
+CUT_OFF = """\
+import threading
+import time
+from moxi.doctor import Row
+go_on, ended = threading.Event(), threading.Event()
+def wait():
+    go_on.wait(60)
+def one_by_one():
+    yield Row("demo", "first", "ok", "fine")
+    yield Row("demo", "second", "ok", "fine too")
+    wait()
+    yield Row("demo", "late", "ok", "too late")
+    ended.set()
+def at_the_end():
+    out = [Row("demo", "first", "ok", "fine")]
+    wait()
+    return out
+"""
+
+
+@pytest.fixture
+def cut_off(d, monkeypatch):
+    """Install a module whose `DOCTOR` waits past a bound of `seconds`, and give the target's
+    own module, whose `go_on` lets it run to its end."""
+    held = []
+
+    def install(target: str, seconds: float):
+        monkeypatch.setattr(_run, "DOCTOR_SECONDS", seconds)
+        d.module(settings=None, DOCTOR=f"'moxi_demo.checks:{target}'",
+                 files_={"checks.py": CUT_OFF})
+        # Imported here, so that the bound times the check and not a slow machine's import.
+        held.append(importlib.import_module("moxi_demo.checks"))
+        return held[-1]
+
+    yield install
+    for checks in held:
+        checks.go_on.set()
+
+
+def test_a_check_cut_off_after_good_rows_keeps_them_and_still_fails(d, cut_off):
+    checks = cut_off("one_by_one", 1)
+    rows = d.run("demo")
+    assert rows[-3:] == [
+        Row("demo", "first", "ok", "fine"),
+        Row("demo", "second", "ok", "fine too"),
+        Row("demo", "DOCTOR", "fail", "moxi_demo.checks:one_by_one did not finish in 1 s; 2 rows "
+            "came in that time, and the rest was not looked at")]
+    before = list(rows)
+    checks.go_on.set()
+    assert checks.ended.wait(30)
+    assert rows == before
+
+
+def test_a_row_given_after_the_overrun_is_not_seen_or_counted(d, cut_off, monkeypatch):
+    checks = cut_off("one_by_one", 1)
+    call = _run._call
+
+    def release_after_overrun(*args, **kwargs):
+        result = call(*args, **kwargs)
+        assert result == ("overran", None)
+        checks.go_on.set()
+        assert checks.ended.wait(30)
+        return result
+
+    monkeypatch.setattr(_run, "_call", release_after_overrun)
+    rows = d.run("demo")
+    assert all(row.name != "late" for row in rows)
+    assert rows[-3:] == [
+        Row("demo", "first", "ok", "fine"),
+        Row("demo", "second", "ok", "fine too"),
+        Row("demo", "DOCTOR", "fail", "moxi_demo.checks:one_by_one did not finish in 1 s; 2 rows "
+            "came in that time, and the rest was not looked at")]
+
+
+def test_a_check_cut_off_after_good_rows_makes_the_command_fail(cut_off, capsys):
+    cut_off("one_by_one", 1)
+    assert _run.main(["demo", "--json"]) == 1
+    states = {row["name"]: row["state"] for row in json.loads(capsys.readouterr().out)}
+    assert (states["first"], states["second"], states["DOCTOR"]) == ("ok", "ok", "fail")
+
+
+def test_a_check_that_gives_its_rows_only_at_the_end_is_one_fail_row_when_cut_off(d, cut_off):
+    cut_off("at_the_end", 0.2)
+    assert [r for r in d.run("demo") if r.name in ("first", "DOCTOR")] == [
+        Row("demo", "DOCTOR", "fail", "moxi_demo.checks:at_the_end did not finish in 0.2 s; no "
+            "row came in that time, so nothing it checks is shown")]
+
+
+def test_the_row_of_a_check_cut_off_counts_one_row_in_the_singular():
+    assert _run._came(1) == "; 1 row came in that time, and the rest was not looked at"
 
 
 def test_doctor_rows_and_entries_keep_their_own_modules(d):

@@ -16,10 +16,11 @@ and `summary`.
   those.
 - **The day is bounded.** Every row a caller without a credential can cause is in a
   collapsed class: one per refusal code, and `open` for requests to the open entries that no
-  session made. Past ten rows of one class in a minute, the rest of that minute become one
-  `summary` row with their count; once the day's file is past 64 MiB, those classes write one
-  `summary` row an hour instead. Rows of signed-in requests, acts and the sign-in events are
-  always written.
+  session made. They go through `append_record`'s `collapse` option with the writer's one
+  `moxi.files.Collapse`: past ten rows of one class in a minute, the rest of that minute
+  become one `summary` row with their count; once the day's file is past 64 MiB, those
+  classes write one `summary` row an hour instead. A summary goes to the file of the day it
+  counts. Rows of signed-in requests, acts and the sign-in events are always written.
 - **No secrets.** No row holds a query, a header, a cookie, a key, a token, a pairing code, a
   challenge, a request or response body or a session id: the writer refuses those field names.
 
@@ -35,7 +36,6 @@ import json
 import logging
 import os
 import secrets
-import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
@@ -127,9 +127,7 @@ class Audit:
         self.state_dir = Path(state_dir)
         self.dir = audit_dir(state_dir)
         self._clock = clock
-        self._lock = threading.Lock()
-        #: class -> [window start, rows seen, rows collapsed, "minute" | "hour"]
-        self._buckets: dict[str, list[Any]] = {}
+        self._window = files.Collapse(COLLAPSE_AFTER, DAY_CAP, clock=clock)
         self._pruned: str | None = None
         self._made = False
 
@@ -144,19 +142,13 @@ class Audit:
 
     def request(self, fields: Mapping[str, Any], *, signed_in: bool) -> None:
         """A request the router answered; collapsed in `open` unless a session made it."""
-        if signed_in:
-            self._write("request", fields)
-        else:
-            self._collapsed(OPEN, "request", fields)
+        self._write("request", fields, collapse=None if signed_in else OPEN)
 
     def refusal(self, code: str, fields: Mapping[str, Any], *, signed_in: bool) -> None:
         """A refusal by `code`; collapsed in its code's class unless a session made it."""
         if code not in CODES:
             raise ValueError(f"{code!r} is not an audit refusal code")
-        if signed_in:
-            self._write(code, fields)
-        else:
-            self._collapsed(code, code, fields)
+        self._write(code, fields, collapse=None if signed_in else code)
 
     def act(self, kind: str, fields: Mapping[str, Any]) -> None:
         """An act's `intent` or `outcome` row, durable: on disk when this returns."""
@@ -166,19 +158,12 @@ class Audit:
 
     def flush(self) -> None:
         """Write the summaries of the windows that have ended, and prune once a day."""
-        now = self._clock()
-        with self._lock:
-            for name in list(self._buckets):
-                start, _seen, _collapsed, per = self._buckets[name]
-                if self._window(now, per) != start:
-                    self._summary(name, self._buckets.pop(name))
+        self._window.flush()
         self.prune()
 
     def close(self) -> None:
         """Write every pending summary."""
-        with self._lock:
-            for name in list(self._buckets):
-                self._summary(name, self._buckets.pop(name))
+        self._window.close()
 
     def prune(self) -> None:
         """Delete the day files older than `RETAIN_DAYS`, once per UTC day."""
@@ -202,57 +187,20 @@ class Audit:
 
     # --- inside -------------------------------------------------------------------------
 
-    @staticmethod
-    def _window(now: float, per: str) -> int:
-        return int(now // (3600 if per == "hour" else 60))
-
-    def _collapsed(self, name: str, kind: str, fields: Mapping[str, Any]) -> None:
-        now = self._clock()
-        with self._lock:
-            per = "hour" if self._size(now) >= DAY_CAP else "minute"
-            window = self._window(now, per)
-            bucket = self._buckets.get(name)
-            if bucket is not None and (bucket[0] != window or bucket[3] != per):
-                self._summary(name, self._buckets.pop(name))
-                bucket = None
-            if bucket is None:
-                bucket = self._buckets[name] = [window, 0, 0, per]
-            bucket[1] += 1
-            if per == "minute" and bucket[1] <= COLLAPSE_AFTER:
-                self._append(now, kind, fields, durable=False)
-            else:
-                bucket[2] += 1
-
-    def _summary(self, name: str, bucket: list[Any]) -> None:
-        start, _seen, collapsed, per = bucket
-        if not collapsed:
-            return
-        span = 3600 if per == "hour" else 60
-        self._append(self._clock(), "summary",
-                     {"class": name, "count": collapsed, "per": per,
-                      "since": _stamp(start * span)}, durable=False)
-
-    def _write(self, kind: str, fields: Mapping[str, Any], *, durable: bool = False) -> None:
-        now = self._clock()
-        with self._lock:
-            self._append(now, kind, fields, durable=durable)
-
-    def _append(self, now: float, kind: str, fields: Mapping[str, Any], *, durable: bool) -> None:
+    def _write(self, kind: str, fields: Mapping[str, Any], *, durable: bool = False,
+               collapse: str | None = None) -> None:
+        """Write one row, or count it in the class `collapse` once that class is busy."""
         bad = FORBIDDEN.intersection(fields)
         if bad:
             raise ValueError(f"an audit row may not hold {', '.join(sorted(bad))}")
-        row = {"at": _stamp(now), "kind": kind, **fields}
+        now = self._clock()
         if not self._made:
             files.private_dir(self.dir)
             self._made = True
-        files.append_record(self.dir / f"{_day(now)}.jsonl", row, max_bytes=None,
-                            durable=durable)
-
-    def _size(self, now: float) -> int:
-        try:
-            return os.stat(self.dir / f"{_day(now)}.jsonl").st_size
-        except OSError:
-            return 0
+        files.append_record(self.dir / f"{_day(now)}.jsonl",
+                            {"at": _stamp(now), "kind": kind, **fields}, max_bytes=None,
+                            durable=durable,
+                            collapse=(self._window, collapse) if collapse else None)
 
 
 def _is_day(text: str) -> bool:

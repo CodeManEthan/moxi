@@ -1287,15 +1287,16 @@ def test_only_a_2x_version_changes_the_profiles_fields(version, v2):
     changed = profile_of.agent_fields(info)
     assert bool(changed) is v2
     if v2:
-        assert changed == {"self_start": True, "late_grace_ms": 500,
-                           "child_started": profile_of.child_started,
+        assert changed == {"self_start": True, "cancel_spares_own_work": True,
+                           "late_grace_ms": 500, "child_started": profile_of.child_started,
                            "children_told_in_prompt": True, "plugin_mark_late": True}
 
 
 def test_the_profile_as_shipped_keeps_its_tested_ways():
     assert PROFILE.tested == "1.19.5"
-    assert (PROFILE.self_start, PROFILE.late_grace_ms, PROFILE.child_started,
-            PROFILE.children_told_in_prompt) == (False, 2000, None, False)
+    assert (PROFILE.self_start, PROFILE.cancel_spares_own_work, PROFILE.late_grace_ms,
+            PROFILE.child_started, PROFILE.children_told_in_prompt) == \
+        (False, False, 2000, None, False)
     assert PROFILE.agent_fields is profile_of.agent_fields
     assert [p for p in profiles.names() if profiles.get(p).agent_fields] == ["opencode"]
 
@@ -1394,6 +1395,11 @@ def test_v2_a_turn_the_agent_began_takes_cancel_and_stays_open_until_release(
                       for line in log.read_text().splitlines()))
     assert endpoint.ledger.open is not None
     assert endpoint.ledger.open.turn_id == turn.turn_id
+    # Nothing is closed: Cancel is sent as for any turn, and the chat says the work goes on.
+    sent = [json.loads(line).get("method") for line in log.read_text().splitlines()]
+    assert "session/close" not in sent and "session/resume" not in sent
+    [line] = goes_on(host)
+    assert line["turn_id"] == turn.turn_id
     idle = endpoint.deliver("first", only_if_idle=True)
     assert endpoint.wait(idle.id, "ended", 5).reason == "busy-turn"
     waiting = endpoint.deliver("second", by="test")
@@ -1403,6 +1409,63 @@ def test_v2_a_turn_the_agent_began_takes_cancel_and_stays_open_until_release(
     assert endpoint.wait(waiting.id, "ended", 5).answer == "answer:second"
     idle = endpoint.deliver("third", only_if_idle=True)
     assert endpoint.wait(idle.id, "ended", 5).answer == "answer:third"
+
+
+def goes_on(host):
+    """The chat's lines that say a cancelled turn's own work may go on."""
+    return [item for item in latest(host) if item.get("event") == "goes-on"]
+
+
+def moxi_events(host):
+    return [item["event"] for item in latest(host) if item["kind"] == "moxi"]
+
+
+def test_v2_the_first_cancel_of_a_turn_the_agent_began_says_its_work_goes_on(hosted):
+    host, endpoint, _ = hosted(agent_env=V2)
+    emit(host, chunk("on its own"))
+    turn = until(lambda: endpoint.ledger.open)
+    assert host.cancel() == "sent"
+    [line] = goes_on(host)
+    assert line["text"] == "OpenCode's own work may go on after Cancel; Release ends this turn"
+    assert (line["turn_id"], line["session_id"]) == (turn.turn_id, host.session_id)
+    assert moxi_events(host) == ["cancel", "goes-on"]
+    # A second Cancel of the same turn is sent, and says it once only.
+    assert host.cancel() == "sent"
+    assert moxi_events(host) == ["cancel", "goes-on", "cancel"]
+    assert host.release(turn.turn_id)
+    # The next turn the agent begins says it again at its own first Cancel.
+    host._last_closed_at = time.monotonic() - 1  # noqa: SLF001 -- past the grace
+    emit(host, chunk("again on its own"))
+    second = until(lambda: endpoint.ledger.open)
+    assert second.turn_id != turn.turn_id
+    assert host.cancel() == "sent"
+    assert [one["turn_id"] for one in goes_on(host)] == [turn.turn_id, second.turn_id]
+    assert host.release(second.turn_id)
+
+
+def test_v2_a_turn_a_prompt_began_is_cancelled_with_no_such_line(hosted):
+    host, endpoint, delivery = held(hosted, agent_env=V2)
+    assert host.cancel() == "sent"
+    assert endpoint.wait(delivery.id, "ended", 5).outcome == "aborted"
+    assert moxi_events(host) == ["cancel"]
+
+
+@pytest.mark.parametrize("version", ["1.19.5", None])
+def test_a_turn_the_agent_began_on_another_version_says_nothing_more(hosted, version):
+    # A profile whose agent begins work of its own, on an OpenCode that isn't 2.x.
+    host, endpoint, _ = hosted(agent_env=version_env(version), self_start=True)
+    assert not host.profile.cancel_spares_own_work
+    emit(host, chunk("on its own"))
+    turn = until(lambda: endpoint.ledger.open)
+    assert host.cancel() == "sent"
+    assert moxi_events(host) == ["cancel"]
+    assert host.release(turn.turn_id)
+
+
+def test_no_other_profile_says_its_work_goes_on_after_cancel():
+    assert [name for name in profiles.names()
+            if profiles.get(name).cancel_spares_own_work] == []
+    assert profiles.test_profile(("agent",)).cancel_spares_own_work is False
 
 
 @pytest.mark.parametrize("how", ["answer", "cancel", "error", "release"])

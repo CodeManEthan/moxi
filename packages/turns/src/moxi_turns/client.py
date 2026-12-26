@@ -342,8 +342,9 @@ class Session:
     `cache_source` (where the harness keeps its sessions: OpenCode's database, Codex's
     `sessions` folder) and `agent_model` (`{"agent": name, "model": "provider/model" or
     None}`, the agent a prompt that names none runs on) when the host reports them (the
-    OpenCode host both, the Codex host the first), and `after_tool_dropped` once an
-    after-tool row has had a call's input and result dropped.
+    OpenCode host both, the Codex host the first), `after_tool_dropped` once an
+    after-tool row has had a call's input and result dropped, and `window` and `guards`
+    when the endpoint knows them (`window` and `guards` below).
     `refresh()` asks again.
     `capabilities` is what the session offers, as its hello answered. Close it with
     `close()`, or use it as a context manager; collecting it closes it too.
@@ -413,6 +414,30 @@ class Session:
         them; None when it did not."""
         value = self._info.get("agent_model")
         return dict(value) if isinstance(value, dict) else None
+
+    @property
+    def window(self) -> bool | None:
+        """Whether the session has a window: True only when Claude Code itself said a
+        person is at the prompt, False when it said nobody is (a `claude -p` run, the
+        SDK) and for turns' headless Claude host, None when turns can't tell (any other
+        harness, an endpoint that doesn't answer it, no ready yet, or a word that was no
+        boolean). None is "can't tell": a caller counts it as no window. From the last
+        `session` answer; `refresh()` asks again."""
+        value = self._info.get("window")
+        return value if isinstance(value, bool) else None
+
+    @property
+    def guards(self) -> frozenset[str] | None:
+        """The ids of the guards the session runs now: the table it read at its last
+        start, clear or compaction, so a guard switched on since is not among them until
+        the next. None when that is not known (any harness but Claude Code's own endpoint,
+        an endpoint that doesn't answer it, or no table handed over yet); an empty set
+        when the table is empty. From the last `session` answer; `refresh()` asks
+        again."""
+        value = self._info.get("guards")
+        if not isinstance(value, list) or not all(isinstance(g, str) for g in value):
+            return None
+        return frozenset(value)
 
     @property
     def capabilities(self) -> frozenset[str]:
@@ -500,7 +525,11 @@ class Session:
         return raw["taken"]
 
     def chat(self, since: int = 0) -> dict[str, Any]:
-        """Changed in-memory chat items after ``since``, and the newest cursor."""
+        """Changed in-memory chat items after ``since``, and the cursor to read on from.
+
+        ``more`` is true when the host had more than one answer carries: ``cursor`` is
+        then the last carried item's, and a read from it goes on. A host from before
+        ``more`` answers without it, which reads as false."""
         if isinstance(since, bool) or not isinstance(since, int) or since < 0:
             raise ValueError("since is a non-negative integer")
         answer = self._read(self._short, "chat", READ_S, {"since": since})
@@ -511,6 +540,7 @@ class Session:
             raise TurnsError(f"the endpoint at {self.address} answered chat with "
                              "something turns cannot read")
         return {"items": [dict(item) for item in items], "cursor": cursor,
+                "more": answer.get("more") is True,
                 "turn_self_started": answer.get("turn_self_started") is True}
 
     def options(self) -> list[dict[str, Any]]:
@@ -582,7 +612,8 @@ class Session:
         """Put `text` into the conversation a terminal host's tool shows, by the tool's
         own way in, under the caller's `ref` (at most 256 bytes as UTF-8). `taken`, or
         `refused` with its code and reason. With no text (and no ref) nothing goes in:
-        `can`, or `refused` with the reason. `sender` names who the text is from, kept
+        `can`, or `refused` with the reason, and from interface 14 `sessions`, how many
+        sessions the terminal holds open (None from an older host). `sender` names who the text is from, kept
         with the ref. Nothing is held and nothing runs out; `shown(ref)` says what became
         of it. Raises `TurnsError`: the `capability` error on a session without
         `put-in`."""
@@ -1421,8 +1452,10 @@ def _candidates() -> list[tuple[Path, dict[str, Any], int]]:
     under `v2/`, and version 1's directly under the runtime directory, each with its
     version. A version 2 directory with no readable `hello.json` is an endpoint
     starting, or one that ended before it opened, which `protocol.sweep_unopened`
-    clears."""
+    clears. On Windows a life lock file left with no directory goes too
+    (`protocol.sweep_lone_locks`)."""
     root = runtime_dir()
+    protocol.sweep_lone_locks(root)
     found = []
     for endpoint_dir in protocol.v2_endpoint_dirs(root):
         hello = protocol.read_hello(endpoint_dir)
@@ -1446,7 +1479,7 @@ def _candidates() -> list[tuple[Path, dict[str, Any], int]]:
 def _probe(endpoint_dir: Path, hello: dict[str, Any]) -> Session | None:
     """The version 2 endpoint in `directory` as a `Session`, when a connection to its
     address passes the hello and `session`. When the connect fails, the directory is
-    cleared on `moxi.ipc.sweep`'s word. Raises `VersionError` when the endpoint refuses
+    cleared on the word of its life lock or of `moxi.ipc.sweep` (`protocol.sweep`). Raises `VersionError` when the endpoint refuses
     this library's versions."""
     address = hello.get("address")
     if not isinstance(address, str) or not address:

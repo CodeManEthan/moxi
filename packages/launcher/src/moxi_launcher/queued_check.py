@@ -3,10 +3,10 @@ build, verification or check ends.
 
 A job whose round step (`round_step`, from `queue add --round/--stage/--step` or the
 pull) is a stage's `build`, `verify-build` or `check` step and that ends `done` owes a
-reading: `settle` marks it (`queue_store.CHECK_OWED`), and a tick reads it here. The two
-jobs the tick adds itself, the early job and the check job, are added already marked, so
-they are read at any end, `done`, `failed` or `removed`. A job without a round step is
-never read.
+reading: `settle` marks it (`queue_store.CHECK_OWED`), as `step_result` does for one it
+ends `done` without a settle, and a tick reads it here. The two jobs the tick adds
+itself, the early job and the check job, are added already marked, so they are read at
+any end, `done`, `failed` or `removed`. A job without a round step is never read.
 
 One reading asks rounds (its read API, interface 12, `check_due(round, stage)`) once
 whether the stage's check is due, and writes, in one transaction
@@ -44,7 +44,7 @@ on once it ended, whatever its end. The early job holds those after it as any jo
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -105,10 +105,23 @@ def read_step(settings: Mapping[str, Any]) -> Mapping[str, Any] | None:
     return mark
 
 
-def follow(conn, job: queue_store.Job, api: Any, *, at: datetime) -> str | None:
+def owing(settings: Mapping[str, Any]) -> dict[str, Any]:
+    """`settings` with the mark of a job that owes its reading, from no tries."""
+    return {**{k: v for k, v in settings.items() if k not in queue_store.CHECK_OWED_KEYS},
+            queue_store.CHECK_OWED: True}
+
+
+def _nothing() -> None:
+    return None
+
+
+def follow(conn, job: queue_store.Job, api: Any, *, at: datetime,
+           on_written: Callable[[], None] = _nothing) -> str | None:
     """Read and write whether the stage's check follows the ended `job`; the tick's line
     for it, or None when another reading has already written it or the job was tried
-    less than `READ_EVERY_S` ago."""
+    less than `READ_EVERY_S` ago. `on_written()` is called once this reading has written
+    its decision, so a caller can tell a job that wrote none (read lately, written by
+    another reading, or a check that waits for its id)."""
     if _read_lately(job, at):
         return None
     mark = read_step(job.settings) or {}
@@ -127,10 +140,11 @@ def follow(conn, job: queue_store.Job, api: Any, *, at: datetime) -> str | None:
     try:
         written = queue_store.check_decision(conn, job.seq, decide, at=store.stamp(at))
     except queue_store.IdInUse:
-        return (f"{job.job_id}: the check of {round_name} {stage} waits for its id: read "
-                "again at the next tick")
+        return (f"{job.job_id}: the check of {round_name} {stage} waits for its id: "
+                "read again at the next tick")
     if written is None:
         return None
+    on_written()
     ended, added = written
     if added is not None:
         what = "the early job" if EARLY in added.command else "the check"
@@ -317,8 +331,8 @@ def _failed_at_tip(ended: queue_store.Job, due: Mapping[str, Any], round_name: s
     return [
         queue_store.NewEvent(FAILED_AT_TIP, {"round": round_name, "stage": stage,
                                              "tip": tip, "run": run}, once_key=key),
-        queue_store.NewEvent("notice", {"to": [lead] if lead else [], "text": text},
-                             once_key=f"notice:{key}"),
+        queue_store.notice([lead] if lead else [], text, f"notice:{key}",
+                           needs=queue_store.NEEDS_LEAD),
     ]
 
 
@@ -331,8 +345,9 @@ def _moved_notice(ended: queue_store.Job, due: Mapping[str, Any], round_name: st
     text = (f"{round_name} {stage}: its check job {ended.job_id} found no counting "
             f"verdict at {tip[:12]} ({due_reason(due)}); the verification at this tip "
             "comes first: moxi rounds next")
-    return queue_store.NewEvent("notice", {"to": [lead] if lead else [], "text": text},
-                                once_key=f"notice:check-moved:{round_name}:{stage}:{tip}")
+    return queue_store.notice([lead] if lead else [], text,
+                              f"notice:check-moved:{round_name}:{stage}:{tip}",
+                              needs=queue_store.NEEDS_LEAD)
 
 
 def _unread_notice(ended: queue_store.Job, due: Mapping[str, Any], round_name: str,
@@ -343,8 +358,8 @@ def _unread_notice(ended: queue_store.Job, due: Mapping[str, Any], round_name: s
     text = (f"{round_name} {stage}: {ended.job_id} ended, but its check could not be read "
             f"after {READ_TRIES} tries ({reason}: {words}); moxi rounds next names the "
             "step")
-    return queue_store.NewEvent("notice", {"to": [to] if to else [], "text": text},
-                                once_key=f"notice:check-unread:{ended.seq}")
+    return queue_store.notice([to] if to else [], text, f"notice:check-unread:{ended.seq}",
+                              needs=queue_store.NEEDS_LEAD)
 
 
 __all__ = [
@@ -373,6 +388,7 @@ __all__ = [
     "follow",
     "is_early",
     "is_tick_check",
+    "owing",
     "read_step",
     "rounds_api",
 ]

@@ -73,7 +73,7 @@ class FakeComms:
 
 def settings(minutes=60, *, tell_stalls=True):
     return {"defaults.stall_notice_minutes": minutes, "notices.tell_stalls": tell_stalls,
-            "defaults.ready_notice_days": 7,
+            "defaults.ready_notice_days": 7, "defaults.small_fixes": "any",
             "defaults.director": "", "projects": {}, "models": {}}
 
 
@@ -499,7 +499,7 @@ def test_without_stalls_a_pass_does_its_other_jobs_and_reads_no_round(monkeypatc
 
     assert written == [] and comms.calls == []
     assert done == ["installed", "lander", ("stall",), ("stalls",),
-                    ("lander-handover",), ("landed",), "started"]
+                    ("lander-handover",), ("landed",), ("check-cut",), "started"]
     assert not notices.record_file().exists()
 
 

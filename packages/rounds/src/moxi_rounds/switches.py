@@ -18,6 +18,14 @@ that switch, by the same test `record` refuses a second one with; any other new 
 new switch of the report's stage. A row with `needs = "none"` restates a switch as not a
 switch, with `what` saying why.
 
+**A `how` a report changed.** A row's `how` is the switch's `how` from then on. A row
+whose `how` differs from the one on record by more than white space is a change of it
+(`HowChange`): `hows_changed` gives those a verdict's event made, each with the text it
+replaced, and the switch keeps the earlier text in sight (`Switch.replaced`) until a
+`switch.changed` event states `how` again. That earlier text is the `how` the verb gave
+last (`record` or `restate`), or, for a switch no verb gave a `how`, the first one on
+record; the report named is the last one that changed it.
+
 **The operator's answer.** A ruling `N<n>=on` or `N<n>=off` answers a switch, at any
 time. `on` pre-approves it; `off` keeps it off. An answer the operator gave at the
 keyboard install, read from the core when a mark finds the key answered `off` where the
@@ -71,15 +79,18 @@ The fold reads neither: what is open, due and closed comes from the log alone.
 from __future__ import annotations
 
 import contextlib
+import contextvars
+import functools
 import json
 import re
 import sys
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from . import corrections, ending, folders, places, pointers, questions, telling, write
+from . import at_once, kept_rows
+from . import corrections, ending, folders, places, pointers, questions, telling, walks, write
 from . import settings as own
 from . import stages as planned
 from . import state as states
@@ -146,7 +157,9 @@ class Switch:
     mark's fields (`mark`). `left` says its stage left the plan. `kind` is `install`
     for an install step rounds records at finish, with the `landing`, the build's
     `repo`, and the finishing environment's `prefix` and `host`. None on every other
-    switch."""
+    switch. `replaced` is the change of its `how` a report made that stands, with the
+    earlier text (`HowChange.before`), None when no report changed it or `how` was
+    stated again since."""
 
     id: str
     key: str | None
@@ -170,6 +183,7 @@ class Switch:
     repo: str | None = None
     prefix: str | None = None
     host: str | None = None
+    replaced: HowChange | None = None
 
     @property
     def module(self) -> str | None:
@@ -223,6 +237,23 @@ class Switch:
             shown.update(kind=self.kind, landing=self.landing, repo=self.repo,
                          prefix=self.prefix, host=self.host)
         return shown
+
+
+@dataclass(frozen=True)
+class HowChange:
+    """A report's row that changed a switch's `how`: the switch's `id`, the text it
+    held `before`, the text the row gave (`now`), the `report` and the line of its
+    verdict's event (`n`)."""
+
+    id: str
+    before: str
+    now: str
+    report: str | None
+    n: int
+
+    def data(self) -> dict:
+        return {"before": self.before, "now": self.now, "report": self.report,
+                "n": self.n}
 
 
 def from_body(switch_id: str, body: Mapping) -> Switch:
@@ -321,10 +352,36 @@ def _restated(was: Switch, row: Mapping, stage: str | None) -> Switch:
                    stage=was.stage or stage)
 
 
+def _same_words(one: str | None, other: str | None) -> bool:
+    """Whether two texts say the same once white space is set aside."""
+    return (one or "").split() == (other or "").split()
+
+
 def of_round(state: states.State) -> tuple[Switch, ...]:
     """Every switch of the round `state` is of, in the order recorded, as the verbs,
     the reports' rows, the answers and the marks leave each."""
+    return _fold(state)[0]
+
+
+def hows_changed(state: states.State, n: int) -> tuple[HowChange, ...]:
+    """The changes of a switch's `how` the verdict's event at line `n` made, in the
+    order of its rows: each with the text the switch held just before that row."""
+    return tuple(one for one in _fold(state)[1] if one.n == n)
+
+
+def _fold(state: states.State) -> tuple[tuple[Switch, ...], tuple[HowChange, ...]]:
+    """The switches of the round, as `of_round` gives them, and every change of a
+    switch's `how` a report's row made, in the order of the log: worked out in one pass
+    and kept beside the state while it holds that history (`walks.kept`)."""
+    return walks.kept(state, "switches", _folded)
+
+
+def _folded(state: states.State) -> tuple[tuple[Switch, ...], tuple[HowChange, ...]]:
+    """What `_fold` gives, read from the history."""
     found: dict[str, Switch] = {}
+    #: Of each switch, the `how` a verb gave last, or the first one on record.
+    said: dict[str, str] = {}
+    changes: list[HowChange] = []
     answers: list[tuple[int, str, str, str]] = []
     lines = {event.get("id"): event.get("n", 0) for event in state.history
              if event.get("type") == "ruling.recorded"}
@@ -344,6 +401,25 @@ def of_round(state: states.State) -> tuple[Switch, ...]:
     def shown(one: Switch) -> Switch:
         return replace(one, left=one.stage is not None and one.stage in out)
 
+    def restated(was: Switch, row: Mapping, stage: str | None, event: Mapping) -> None:
+        now = _restated(was, row, stage)
+        given = _said(row.get("how"))
+        if given is not None and was.how is not None and not _same_words(given,
+                                                                           was.how):
+            changes.append(HowChange(id=was.id, before=was.how, now=given,
+                                     report=event.get("report"), n=event.get("n", 0)))
+        if now.how is not None:
+            said.setdefault(was.id, now.how)
+        before = said.get(was.id)
+        if given is not None and before is not None and not _same_words(now.how,
+                                                                           before):
+            now = replace(now, replaced=HowChange(
+                id=was.id, before=before, now=now.how, report=event.get("report"),
+                n=event.get("n", 0)))
+        elif given is not None:
+            now = replace(now, replaced=None)
+        found[was.id] = now
+
     for event in states.with_rereads(state):
         kind = event.get("type")
         # The rulings given before this line answer their switches first, so a row
@@ -352,6 +428,8 @@ def of_round(state: states.State) -> tuple[Switch, ...]:
             answered(*ruled[applied])
             applied += 1
         if kind == RECORDED and isinstance(event.get("id"), str):
+            if event["id"] not in found and _said(event.get("how")) is not None:
+                said[event["id"]] = event["how"]
             found.setdefault(event["id"], Switch(
                 id=event["id"], key=_said(event.get("key")),
                 what=_said(event.get("what")), how=_said(event.get("how")),
@@ -361,11 +439,15 @@ def of_round(state: states.State) -> tuple[Switch, ...]:
                 **_install_of(event)))
         elif kind == CHANGED and event.get("id") in found:
             was = found[event["id"]]
+            stated = _said(event.get("how"))
+            if stated is not None:
+                said[event["id"]] = stated
             found[event["id"]] = replace(
                 was, stage=_said(event.get("stage")) or was.stage,
-                how=_said(event.get("how")) or was.how,
+                how=stated or was.how,
                 needs=event.get("needs") if event.get("needs") in NEEDS else was.needs,
-                install=_install(was=was.install, read=event.get("install")))
+                install=_install(was=was.install, read=event.get("install")),
+                replaced=None if stated is not None else was.replaced)
         elif kind == MARKED and event.get("id") in found:
             was = found[event["id"]]
             if event.get("turn") in ANSWERS:
@@ -383,12 +465,14 @@ def of_round(state: states.State) -> tuple[Switch, ...]:
             for row in _rows(event):
                 key = _said(row.get("key"))
                 if row["id"] in found:
-                    found[row["id"]] = _restated(found[row["id"]], row, stage)
+                    restated(found[row["id"]], row, stage, event)
                     continue
                 same = _open_for_key(map(shown, found.values()), key)
                 if same is not None:
-                    found[same.id] = _restated(same, row, stage)
+                    restated(same, row, stage, event)
                     continue
+                if _said(row.get("how")) is not None:
+                    said[row["id"]] = row["how"]
                 found[row["id"]] = Switch(
                     id=row["id"], key=key, what=_said(row.get("what")),
                     how=_said(row.get("how")),
@@ -399,7 +483,7 @@ def of_round(state: states.State) -> tuple[Switch, ...]:
     # was on record included.
     for at, switch_id, chose, answered_by in sorted([*answers, *ruled]):
         answered(at, switch_id, chose, answered_by)
-    return tuple(shown(one) for one in found.values())
+    return tuple(shown(one) for one in found.values()), tuple(changes)
 
 
 def find(state: states.State, switch_id: str) -> Switch | None:
@@ -512,8 +596,12 @@ def parse_show(text: str, name: str) -> Reading:
     return Reading(declared=False, problem=f"the installed module declares no {name}")
 
 
-#: One listing's show text, on the thread that opened it; unset outside one.
-_SHOWS = threading.local()
+#: One listing's show text, by module, in the context that opened it and the threads
+#: it hands its context to (`at_once.each`); None outside one. `_shows_lock` guards
+#: the writes of those threads.
+_SHOWS: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
+    "moxi_rounds_module_shows", default=None)
+_shows_lock = threading.Lock()
 
 
 @contextlib.contextmanager
@@ -521,12 +609,27 @@ def one_show_per_module():
     """While this is open, `module_show` runs `moxi config <module> show --json` once
     per module and reuses that text for every later key of the module. A listing
     inside another keeps the outer one's text."""
-    previous = getattr(_SHOWS, "cached", None)
-    _SHOWS.cached = {}
+    token = _SHOWS.set({})
     try:
         yield
     finally:
-        _SHOWS.cached = previous
+        _SHOWS.reset(token)
+
+
+def read_shows(modules: Iterable[str]) -> None:
+    """Inside `one_show_per_module`, run the show of each module of `modules` not read
+    yet, at most `at_once.AT_MOST` at a time, each in a thread of its own, so each later
+    key of those modules reads its text from there. Outside one, nothing runs. A refusal
+    of the test fence in one of the threads is raised here."""
+    cached = _SHOWS.get()
+    if cached is None:
+        return
+    wanted = [module for module in dict.fromkeys(modules) if module not in cached]
+    outcomes = at_once.each([functools.partial(_show_module, module) for module in wanted])
+    for module, outcome in zip(wanted, outcomes, strict=True):
+        text = outcome.get()
+        with _shows_lock:
+            cached.setdefault(module, text)
 
 
 def _show_module(module: str) -> str:
@@ -534,13 +637,13 @@ def _show_module(module: str) -> str:
     error, which `parse_show` reads as a key that shows nothing."""
     from moxi import proc
 
-    argv = [sys.executable, "-m", "moxi", "config", module, "show", "--json"]
+    argv = [sys.executable, "-P", "-m", "moxi", "config", module, "show", "--json"]
     try:
         ran = proc.run(argv, timeout_s=READ_S)
     except UnfencedTest:
         raise
     except Exception as exc:  # noqa: BLE001 -- any failure is a read that shows nothing
-        return json.dumps({"error": f"{' '.join(argv[2:])}: {exc}"})
+        return json.dumps({"error": f"{' '.join(argv[3:])}: {exc}"})
     return ran.stdout.decode("utf-8", "replace") if isinstance(ran.stdout, bytes) \
         else str(ran.stdout or "")
 
@@ -548,14 +651,18 @@ def _show_module(module: str) -> str:
 def module_show(module: str) -> str:
     """The text of one `moxi config <module> show --json`. Inside
     `one_show_per_module`, the first call for a module runs it and every later call
-    reuses that text; outside, every call runs it."""
-    cached = getattr(_SHOWS, "cached", None)
+    reuses that text; outside, every call runs it. Inside `kept_rows.recording()` the
+    text is recorded (`kept_rows.MODULE`)."""
+    cached = _SHOWS.get()
     if cached is None:
-        return _show_module(module)
-    found = cached.get(module)
-    if found is None:
         found = _show_module(module)
-        cached[module] = found
+    else:
+        found = cached.get(module)
+        if found is None:
+            found = _show_module(module)
+            with _shows_lock:
+                found = cached.setdefault(module, found)
+    kept_rows.record(kept_rows.MODULE, module, found)
     return found
 
 
@@ -568,15 +675,18 @@ def read_key(module: str, name: str) -> Reading:
 
 def fenced_timers(module: str, name: str) -> list[str]:
     """The timers the core says the key `name` of `module` switches, which it refuses
-    an agent turning on; none when the core can't say."""
+    an agent turning on; none when the core can't say. Inside `kept_rows.recording()`
+    the answer is recorded (`kept_rows.TIMERS`)."""
     from moxi import units
 
     try:
-        return list(units.switched_timers(module, name))
+        found = list(units.switched_timers(module, name))
     except UnfencedTest:
         raise
     except Exception:  # noqa: BLE001 -- a module the core can't read names no timer
-        return []
+        found = []
+    kept_rows.record(kept_rows.TIMERS, (module, name), found)
+    return found
 
 
 @dataclass(frozen=True)
@@ -730,6 +840,15 @@ def owed_by(one: Switch, core: Core | None = None) -> str | None:
     if found is None:
         return None
     return ANSWER_OWED if found.what == ANSWER_OWED else found.by
+
+
+def how_line(name: str, switch_id: str, how: str, *, shell: str | None = None) -> str:
+    """The command that states a switch's `how` as `how`, each word quoted for the
+    shell of the platform (`fix_step.quoted`; `shell` as `sys.platform` names it)."""
+    from .fix_step import quoted
+
+    return (f"moxi rounds switch {quoted(name, shell=shell)} "
+            f"{quoted(switch_id, shell=shell)} --how {quoted(how, shell=shell)}")
 
 
 def mark_line(name: str, switch_id: str) -> str:
@@ -1117,6 +1236,9 @@ __all__ = [
     "DONE",
     "fenced_timers",
     "find",
+    "how_line",
+    "HowChange",
+    "hows_changed",
     "ID",
     "INSTALL",
     "install_entry",
@@ -1155,6 +1277,7 @@ __all__ = [
     "Reading",
     "reading_of",
     "read_key",
+    "read_shows",
     "RECORDED",
     "record",
     "restate",

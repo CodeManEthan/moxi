@@ -4,13 +4,14 @@ import {
   api, confirm, gateway, gatewayActs, installed, navigate, subscribe,
 } from "/m/ui/client.js";
 import {
-  actVisibility, agentName, closedWords, hasUndrawableRequired, mergeChat, object, parseChat,
-  parseInteractions, parseLiveSessions, parseOptions, planEntries, prettyJson,
-  questionErrors, questionFields, requestAgentName, toolBlocks,
+  actVisibility, agentName, callWords, chatReadNote, closedWords, hasUndrawableRequired,
+  mayHaveOutput, mergeChat, object, parseChat, parseLiveSessions, parseOptions, phoneAnswers,
+  planEntries, prettyJson, questionErrors, questionFields, requestOrigin, toolBlocks,
 } from "./acp-model.ts";
 import type {
   AgentTitle, Chat, ChatItem, Interaction, Json, LiveSession, Picker, QuestionField, RecordLike,
 } from "./acp-model.ts";
+import { uniqueLiveById } from "./live.ts";
 
 const BASE = css`
   :host { display: block; color: var(--moxi-text); }
@@ -25,8 +26,12 @@ const BASE = css`
   pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 `;
 
-const interactionTitle = (one: Interaction): string => one.detail.title || one.title ||
-  (one.kind === "permission" ? "Permission request" : "Question");
+/** Whether the phone shows `one` with its command hidden: every permission there. */
+const hidden = (one: Interaction): boolean => gateway() && one.kind === "permission";
+const interactionTitle = (one: Interaction): string => hidden(one) ? callWords(one.detail.kind)
+  : one.detail.title || one.title || (one.kind === "permission" ? "Permission request" : "Question");
+const HIDDEN = "What it would run is hidden here. You can read it at the desk.";
+const OUTPUT_HIDDEN = "Any output is hidden here. You can read it at the desk.";
 
 /** ` · <name>` after a label, as text, for an item or request a subagent sent; nothing
  * for the main agent's. */
@@ -37,7 +42,7 @@ abstract class InteractionsElement extends LitElement {
   #acting = new Set<string>();
   protected message: string | null = null;
 
-  protected async answer(one: Interaction, body: RecordLike): Promise<void> {
+  protected async answer(one: Interaction, body: RecordLike, words: string | null = null): Promise<void> {
     if (one.session_id === null || this.#acting.has(one.interaction)) return;
     this.#acting.add(one.interaction);
     this.message = null;
@@ -46,7 +51,8 @@ abstract class InteractionsElement extends LitElement {
     try {
       if (gateway()) {
         const outcome = await confirm("turns", "api/answer-phone", payload,
-          [`Answer ${interactionTitle(one)}.`]);
+          hidden(one) ? [`Answer “${interactionTitle(one)}” with “${words}”.`, HIDDEN]
+            : [`Answer ${interactionTitle(one)}.`]);
         if (outcome.outcome === "accepted") {
           const status = outcome.status.replace(/^\//, "");
           const check = await api("turns", status);
@@ -70,7 +76,8 @@ abstract class InteractionsElement extends LitElement {
     const open = one.closed_at === null;
     const acts = !gateway() || gatewayActs();
     const fields = questionFields(one.schema);
-    const details = [one.detail.kind, ...one.detail.locations].filter(Boolean).join(" · ");
+    const details = hidden(one) ? HIDDEN
+      : [one.detail.kind, ...one.detail.locations].filter(Boolean).join(" · ");
     const title = interactionTitle(one);
     return html`<article class=${inline ? "interaction inline" : "interaction"} aria-label=${agent === null ? title : `${title} · ${agent}`}>
       <h3>${title}${byAgent(agent)}</h3>
@@ -78,8 +85,9 @@ abstract class InteractionsElement extends LitElement {
       ${one.detail.rawInput !== null ? html`<pre>${one.detail.rawInput}</pre>` : nothing}
       ${!open ? html`<p class="dim">${closedWords(one)}</p>`
         : one.kind === "permission" ? html`<div class="answers" aria-label="Permission options">${acts
-          ? one.options.map((option) => html`<button type="button" @click=${() => void this.answer(one, { option: option.option })}>${option.name}</button>`)
-          : nothing}</div>`
+          ? this.#options(one).map(({ option, words }) => html`<button type="button" @click=${() => void this.answer(one, { option }, words)}>${words}</button>`)
+          : nothing}</div>${acts && hidden(one) && phoneAnswers(one.options).left
+            ? html`<p class="dim">Some answers can be chosen only at the desk.</p>` : nothing}`
         : html`<form novalidate @submit=${(event: SubmitEvent) => this.question(event, one, fields)}>
             <div class="fields">${fields.map((field) => this.field(field))}</div>
             ${hasUndrawableRequired(fields)
@@ -92,6 +100,11 @@ abstract class InteractionsElement extends LitElement {
             </div>` : nothing}
           </form>`}
     </article>`;
+  }
+
+  #options(one: Interaction): { option: string; words: string }[] {
+    return hidden(one) ? phoneAnswers(one.options).answers
+      : one.options.map(({ option, name }) => ({ option, words: name ?? "" }));
   }
 
   private field(field: QuestionField) {
@@ -167,54 +180,47 @@ export class SessionsWaiting extends InteractionsElement {
     .who { margin: 0 0 5px; font-size: 13px; }
   `];
 
-  #interactions: Interaction[] = [];
+  static properties = { interactions: { attribute: false } };
+
+  interactions: readonly Interaction[] | null = null;
   #sessions: LiveSession[] = [];
-  #stops: (() => void)[] = [];
+  #stop: (() => void) | null = null;
 
   connectedCallback(): void {
     super.connectedCallback();
     if (!installed("turns")) return;
-    this.#stops.push(subscribe("turns", "interactions", (data) => {
-      const parsed = parseInteractions(data);
-      if (parsed !== null) { this.#interactions = parsed; this.requestUpdate(); }
-    }));
-    this.#stops.push(subscribe("turns", "sessions", (data) => {
+    const stop = subscribe("turns", "sessions", (data) => {
       const parsed = parseLiveSessions(data);
       if (parsed !== null) { this.#sessions = parsed; this.requestUpdate(); }
-    }));
-    void this.#read();
+    });
+    this.#stop = stop;
+    if (gateway()) return;
+    void api("turns", "api/sessions").then((answer) => {
+      if (this.#stop !== stop || answer.status !== 200) return;
+      const live = parseLiveSessions(answer.data);
+      if (live !== null) { this.#sessions = live; this.requestUpdate(); }
+    });
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    this.#stops.forEach((stop) => stop());
-    this.#stops = [];
-  }
-
-  async #read(): Promise<void> {
-    const interactionRead = api("turns", "api/interactions");
-    const sessionRead = gateway() ? null : api("turns", "api/sessions");
-    const [interactions, sessions] = await Promise.all([interactionRead, sessionRead]);
-    const parsed = interactions.status === 200 ? parseInteractions(interactions.data) : null;
-    if (parsed !== null) this.#interactions = parsed;
-    const live = sessions?.status === 200 ? parseLiveSessions(sessions.data) : null;
-    if (live !== null) this.#sessions = live;
-    this.requestUpdate();
+    this.#stop?.();
+    this.#stop = null;
   }
 
   render() {
-    if (!installed("turns") || this.#interactions.length === 0) return nothing;
+    if (this.interactions === null || this.interactions.length === 0) return nothing;
     const noPhoneActs = gateway() && !gatewayActs();
     return html`<section aria-labelledby="waiting-on-you"><h2 id="waiting-on-you">Waiting on you</h2>
       ${noPhoneActs ? html`<p class="dim">Requests can be shown here, but you can answer them only at the desk.</p>` : nothing}
-      <ol>${repeat(this.#interactions, (one) => one.interaction, (one) => {
-        const live = this.#sessions.find((row) => row.session_id === one.session_id) ?? null;
-        const route = live !== null && one.session_id !== null ? `${live.harness}/${one.session_id}` : null;
+      <ol>${repeat(this.interactions, (one) => one.interaction, (one) => {
+        const { session, agent } = requestOrigin(this.#sessions, one);
+        const route = session === null ? null : `${session.harness}/${session.session_id}`;
         return html`<li><p class="who">${route !== null
           ? html`<a href=${`/m/sessions/${route}`} @click=${(event: MouseEvent) => {
               if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
               event.preventDefault(); navigate("sessions", route);
-            }}>${one.session_id}</a>` : one.session_id ?? "Unknown session"}${byAgent(requestAgentName(this.#sessions, one))}</p>${this.interaction(one)}</li>`;
+            }}>${one.session_id}</a>` : one.session_id ?? "Unknown session"}${byAgent(agent)}</p>${this.interaction(one)}</li>`;
       })}</ol>${this.message ? html`<p class="status" role="status">${this.message}</p>` : nothing}</section>`;
   }
 }
@@ -235,7 +241,8 @@ export class SessionsChat extends InteractionsElement {
     .composer { display: grid; gap: 7px; padding: 10px 12px; border-top: 1px solid var(--moxi-border); }
     textarea { box-sizing: border-box; width: 100%; min-height: 68px; resize: vertical; }
     .controls { display: flex; flex-wrap: wrap; gap: 7px; }
-    .phone-note { margin: 0; padding: 8px 12px; border-top: 1px solid var(--moxi-border); }
+    .phone-note, .own-work { margin: 0; padding: 8px 12px; }
+    .phone-note { border-top: 1px solid var(--moxi-border); }
   `];
 
   static properties = { session: { type: String }, harness: { type: String } };
@@ -256,8 +263,8 @@ export class SessionsChat extends InteractionsElement {
     this.#stops.push(subscribe("turns", "sessions", (data) => {
       const parsed = parseLiveSessions(data);
       if (parsed !== null) {
-        const was = this.#sessions.find((row) => row.session_id === this.session);
-        const now = parsed.find((row) => row.session_id === this.session);
+        const was = this.#liveSession(this.#sessions);
+        const now = this.#liveSession(parsed);
         this.#sessions = parsed;
         if (now !== undefined && was?.turn_open !== now.turn_open && this.session !== "") {
           void this.#read();
@@ -265,6 +272,10 @@ export class SessionsChat extends InteractionsElement {
         this.requestUpdate();
       }
     }));
+  }
+
+  #liveSession(sessions: readonly LiveSession[]): LiveSession | undefined {
+    return sessions.find((row) => row.session_id === this.session && row.harness === this.harness);
   }
 
   disconnectedCallback(): void {
@@ -290,6 +301,7 @@ export class SessionsChat extends InteractionsElement {
     if (session !== this.session) return;
     const parsedChat = chat.status === 200 ? parseChat(chat.data) : null;
     if (parsedChat !== null) this.#chat = mergeChat(this.#chat, parsedChat);
+    this.message = chatReadNote(parsedChat, this.#chat, this.message);
     const live = sessions?.status === 200 ? parseLiveSessions(sessions.data) : null;
     if (live !== null) this.#sessions = live;
     const pickers = options?.status === 200 ? parseOptions(options.data) : null;
@@ -362,7 +374,8 @@ export class SessionsChat extends InteractionsElement {
         { inline: true, agent: agentName(agents, item.interaction.agent_id) });
     }
     const by = byAgent(agentName(agents, item.agent_id));
-    const label = item.kind === "message" ? item.role ?? "message" : item.title ?? item.kind;
+    const label = item.kind === "message" ? item.role ?? "message"
+      : gateway() && item.kind === "tool" ? callWords(item.tool_kind) : item.title ?? item.kind;
     const state = [item.state, item.status, item.delivery].filter(Boolean).join(" · ");
     if (item.kind === "thought" || item.collapsed === true) {
       return html`<li class="item" data-role=${item.role ?? nothing} data-kind=${item.kind}>
@@ -379,8 +392,16 @@ export class SessionsChat extends InteractionsElement {
           : html`<pre>${item.plan ?? ""}</pre>`}
         ${state ? html`<p class="meta">${state}</p>` : nothing}</li>`;
     }
-    const blocks = item.content !== null ? toolBlocks(item.content) : null;
-    const plain = item.text ?? item.content
+    if (gateway() && item.kind === "tool") {
+      // Whatever a turns sends of the call's input or output, the phone draws none of it.
+      return html`<li class="item" data-role=${item.role ?? nothing} data-kind=${item.kind}>
+        <p class="dim">${label}${by}</p>
+        ${mayHaveOutput(item.status) ? html`<p class="dim">${OUTPUT_HIDDEN}</p>` : nothing}
+        ${state ? html`<p class="meta">${state}</p>` : nothing}</li>`;
+    }
+    const content = item.whole_content ?? item.content;
+    const blocks = content !== null ? toolBlocks(content) : null;
+    const plain = item.text ?? content
       ?? (item.input !== null ? prettyJson(item.input) : null) ?? item.reason ?? "";
     return html`<li class="item" data-role=${item.role ?? nothing} data-kind=${item.kind}>
       <p class="dim">${label}${by}</p>
@@ -398,18 +419,21 @@ export class SessionsChat extends InteractionsElement {
 
   render() {
     if (!installed("turns") || this.session === "") return nothing;
-    const live = this.#sessions.find((row) => row.session_id === this.session) ?? null;
+    const live = this.#liveSession(this.#sessions) ?? null;
     const items = this.#chat?.items ?? [];
     if (items.length === 0 && !(live?.capabilities.includes("chat") ?? false)) return nothing;
+    // Chat items carry a bare session ID, so a title needs an unambiguous live row.
+    const owner = uniqueLiveById(this.#sessions).get(this.session);
+    const agents = owner === live ? live.agents : [];
     const acts = actVisibility(live, items, this.#chat?.turn_self_started ?? false);
     const openInteractions = items.filter((item) => item.interaction?.closed_at === null).length;
     const noPhoneActs = gateway() && !gatewayActs() && openInteractions > 0;
     return html`<section aria-labelledby="live-chat"><h2 id="live-chat">Live chat</h2>
       <ol class="chat" aria-label="Live chat, oldest first">${items.length
-        ? repeat(items, (item) => item.id, (item) => this.#item(item, live?.agents ?? []))
+        ? repeat(items, (item) => item.id, (item) => this.#item(item, agents))
         : html`<li class="dim">No live chat yet.</li>`}</ol>
       ${noPhoneActs ? html`<p class="phone-note dim">Requests can be shown here, but you can answer them only at the desk.</p>` : nothing}
-      ${acts.release ? html`<p class="dim">The agent started work on its own, and Moxi can't see that work end.</p>` : nothing}
+      ${acts.release ? html`<p class="own-work dim">The agent started work on its own, and Moxi can't see that work end.</p>` : nothing}
       ${this.#pickers.length ? html`<div class="pickers" aria-label="Session options">${this.#pickers.map((picker) => html`<label>${picker.name}
         <select @change=${(event: Event) => void this.#setPicker(picker, (event.target as HTMLSelectElement).value, event.target as HTMLSelectElement)}>
           ${picker.options.map((option) => html`<option value=${JSON.stringify(option.value)}

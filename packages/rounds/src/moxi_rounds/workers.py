@@ -49,6 +49,11 @@ WHYS = (SUPERSEDED, YIELDED, MOVED, BUILD)
 #: The events that end a build of their `stage`.
 _ENDS_STAGE = ("finish.done", "build.dropped")
 
+#: The types of event `read` reads of a history: a history cut to them gives the same
+#: workers.
+READS = frozenset({"act.agent", "build.claimed", "build.commissioned", "round.dropped",
+                   *_ENDS_STAGE})
+
 
 @dataclass(frozen=True)
 class Claim:
@@ -286,6 +291,6 @@ def read(logs: Mapping[str, Sequence[Mapping]]) -> Workers:
     return Workers(made, starts)
 
 
-__all__ = ["SUPERSEDED", "YIELDED", "MOVED", "BUILD", "WHYS", "Claim", "Worker",
+__all__ = ["SUPERSEDED", "YIELDED", "MOVED", "BUILD", "WHYS", "READS", "Claim", "Worker",
            "Workers", "settled", "claims", "step_claims", "build_id", "round_started_in",
            "read"]

@@ -21,6 +21,7 @@ from datetime import datetime
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+import fixture_kit
 import pytest
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -562,6 +563,50 @@ def test_on_the_phone_home_is_the_rows_with_no_spot_and_no_act_under_the_reads_o
     assert reads.bounding_box() == line
 
 
+#: What an install adds to the fixture's announcement to have two of the desk's sections.
+SECTIONS = '''
+COMPONENTS["log"] = {"script": "log.js", "title": "Fixture log", "doc": "What ended",
+                     "contract": 1, "place": "block", "home": True, "home_as": "log", "order": 999}
+COMPONENTS["tools"] = {"script": "tools.js", "title": "Fixture tools", "doc": "A box per tool",
+                       "contract": 1, "place": "block", "home": True, "home_as": "tools"}
+'''
+
+
+def test_on_the_phone_a_log_component_is_a_row_by_its_order_and_no_section_is_drawn(
+        phones, tmp_path_factory):
+    site = fixture_kit.install(tmp_path_factory.mktemp("sections-site"))
+    target = site / "moxi_fixture"
+    with (target / "module.py").open("a", encoding="utf-8") as fh:
+        fh.write(SECTIONS)
+    for name in ("log", "tools"):
+        (target / "web" / f"{name}.js").write_text(
+            f'import {{ defineRow }} from "./rows.js";\n\ndefineRow("{name}");\n', encoding="utf-8")
+    shell = gateway_shell(tmp_path_factory.mktemp("sections-gw"), [site])
+    bridge = PhoneBridge(shell.home, shell.gateway_port).start()
+    try:
+        page = pair_page(phones(bridge), shell)
+        home = page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")
+        log = home.locator(".entry[data-row='fixture.log']")
+        # Placed with the rows, and hidden with no line until it reports.
+        expect(log.locator("moxi-fixture-log")).to_be_attached()
+        expect(log).to_be_hidden()
+        expect(log.locator(".row")).to_have_count(0)
+        expect(home.locator("moxi-fixture-tools")).to_have_count(0)
+        expect(home.locator("[data-section]")).to_have_count(0)
+        # One that reports is a row like any other, in its place by `order`.
+        page.evaluate("""() => { for (const row of ["log", "row-one"]) {
+          window.dispatchEvent(new CustomEvent("moxi-fixture-row", {detail: {
+            row, report: {parts: [{text: `${row} here`}]}}}));
+        } }""")
+        expect(log.locator(".fact")).to_have_text("log here")
+        above = home.locator(".entry[data-row='fixture.row-one']")
+        expect(above.locator(".fact")).to_have_text("row-one here")
+        assert above.bounding_box()["y"] < log.bounding_box()["y"]
+    finally:
+        bridge.stop()
+        shell.stop()
+
+
 def test_on_the_phone_the_kit_takes_no_key_pops_nothing_out_and_its_sheet_points_to_the_desk(gw, phones):
     shell, bridge = gw
     page = pair_page(phones(bridge), shell)
@@ -612,7 +657,7 @@ def test_on_the_phone_the_modules_page_only_reads_and_an_opened_row_counts_its_c
     # Each problem one line, its module and its name, a path in the name cut to its last
     # folder name; no detail, no fix, and nothing to press.
     health = view.locator("[data-group=health]")
-    expect(health.locator(".check")).to_have_text([re.compile(r"^\s*turns\s*·\s*guard\s*failing\s*$"),
+    expect(health.locator(".notice")).to_have_text([re.compile(r"^\s*turns\s*·\s*guard\s*failing\s*$"),
                                                    re.compile(r"^\s*projects\s*·\s*roots\s*warning\s*$"),
                                                    re.compile(r"^\s*repo\s*·\s*hooks proj-b\s*warning\s*$")],
                                                   use_inner_text=True)
@@ -626,7 +671,7 @@ def test_on_the_phone_the_modules_page_only_reads_and_an_opened_row_counts_its_c
     # ui's row opens read-only: its checks as counts, its Servers, Requires and Used by,
     # and no foot.
     ui = view.locator(".item[data-module=ui]")
-    ui.locator("[data-action=open]").click()
+    ui.locator(".chev button").click()
     opened = ui.locator("[data-part=opened]")
     expect(opened).not_to_have_attribute("data-waiting", "")
     expect(ui.locator("[data-line=Checks]")).to_have_text(re.compile(r"^\s*Checks\s*1 check passes\s*$"))
@@ -635,7 +680,7 @@ def test_on_the_phone_the_modules_page_only_reads_and_an_opened_row_counts_its_c
     expect(opened.locator("[data-part=foot], [data-action=check-one], [data-action=copy]")).to_have_count(0)
     # The fixture's Components still place its blocks.
     fixture = view.locator(".item[data-module=fixture]")
-    fixture.locator("[data-action=open]").click()
+    fixture.locator(".chev button").click()
     fixture.locator("[data-action=show-components]").click()
     block = fixture.locator(".blocks section[data-block='fixture.block']")
     expect(block.locator("moxi-fixture-block").get_by_test_id("count")).to_have_text(re.compile(r"^Count: \d+$"))

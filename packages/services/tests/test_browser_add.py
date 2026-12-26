@@ -75,7 +75,7 @@ def opened(page, route: str = ""):
     services = page_of(page)
     expect(services.locator('section[data-part="list"]')).to_have_attribute("data-state", "up")
     if route == "":
-        services.locator('section[data-part="first"]').get_by_role("button", name="Add a service").click()
+        services.locator("header").get_by_role("button", name="Add a service").click()
     aside = services.locator('moxi-services-panel [data-part="panel"]')
     expect(aside).to_be_visible()
     return aside
@@ -112,7 +112,7 @@ def test_add_a_service_opens_the_panel_at_the_right_edge_and_escape_closes_it(se
     ui_page.keyboard.press("Escape")
     expect(aside).to_have_count(0)
     expect_path(ui_page, "/m/services/")
-    expect(page_of(ui_page).locator('section[data-part="first"] [data-action="add"]')).to_be_focused()
+    expect(page_of(ui_page).locator('header [data-action="add"]')).to_be_focused()
 
 
 @pytest.mark.parametrize(("name", "port", "tick", "verdict"), [
@@ -146,7 +146,7 @@ def test_a_command_added_follows_its_job_to_the_row_and_empties_the_form(seeded,
     expect(said(aside)).to_contain_text(f"Add {name}: Done.")
     assert any(url.endswith(link) for url in statuses), statuses
     assert name in stored(ui_shell)
-    item = page_of(ui_page).locator(f'section[data-project="alpha"] .item[data-id="services/{name}"]')
+    item = page_of(ui_page).locator(f'[data-project="alpha"] .item[data-id="services/{name}"]')
     expect(item).to_have_attribute("data-verdict", verdict)
     # The panel stays, its form empty again and the switch off.
     expect(aside.get_by_label("Command", exact=True)).to_have_value("")

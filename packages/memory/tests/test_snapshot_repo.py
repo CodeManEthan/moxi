@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 from moxi.paths import Layout
-from moxi_dev.testing import short_dir
 
 from moxi_memory import cli, index, links, settings, snapshot, snapshot_repo, snapshot_seat
 
@@ -18,18 +17,6 @@ AT = 1_700_000_050.0
 NEW = 1_700_000_100
 #: A marker line long enough for the default minimum, matched as this fixed text.
 MARKER = "the hand test marker line stays out of this frozen tree always"
-
-
-@pytest.fixture(autouse=True)
-def short_home(monkeypatch):
-    """On Windows, memory's home in a short folder: a snapshot's clone under the test's
-    profile passes 260 characters, which Windows refuses while long paths are off."""
-    if os.name != "nt":
-        yield
-        return
-    with short_dir() as home:
-        monkeypatch.setenv("MOXI_MEMORY_HOME", os.path.realpath(home))
-        yield
 
 
 @pytest.fixture(autouse=True)

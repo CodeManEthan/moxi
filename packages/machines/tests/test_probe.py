@@ -71,7 +71,7 @@ def end_group(pgid: int) -> None:
 def test_ssh_argv_supervises_ssh_on_linux_and_macos(monkeypatch, platform):
     near(monkeypatch, platform)
     argv = api.ssh_argv(box_a(), "uname -s")
-    assert argv == [sys.executable, "-m", "moxi_machines._ssh_session", "3", *WORDS]
+    assert argv == [sys.executable, "-P", "-m", "moxi_machines._ssh_session", "3", *WORDS]
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
@@ -147,6 +147,38 @@ def test_ssh_and_the_jump_it_starts_ignore_sighup(tmp_path):
                           timeout=60)
     assert (done.returncode, done.stdout) == (0, "Linux\n")
     assert json.loads(seen.read_text()) == {"ssh": True, "proxy": True}
+
+
+#: A stand-in ssh that writes the command lines of the supervisor that started it and of
+#: the supervisor's other children, the guard among them.
+SSH_READS_ITS_SUPERVISOR = """
+import json, os, subprocess, sys
+parent = os.getppid()
+rows = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,args="], capture_output=True,
+                      text=True, check=True).stdout.splitlines()
+lines = {}
+for row in rows:
+    pid, ppid, args = row.split(None, 2)
+    if int(pid) == parent or (int(ppid) == parent and int(pid) != os.getpid()):
+        lines[pid] = args
+with open(sys.argv[1], "w", encoding="utf-8") as fh:
+    json.dump({"parent": str(parent), "lines": lines}, fh)
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the supervisor is POSIX's")
+def test_the_supervisor_and_its_guard_start_with_dash_p(tmp_path):
+    seen = tmp_path / "seen.json"
+    ssh = script(tmp_path, "reading_ssh.py", SSH_READS_ITS_SUPERVISOR)
+    done = subprocess.run(api.ssh_argv(machine(ssh=[sys.executable, ssh, str(seen)]), "x"),
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    read = json.loads(seen.read_text())
+    helper = "-P -m moxi_machines._ssh_session "
+    supervisor = read["lines"].pop(read["parent"])
+    assert helper in supervisor and "--guard" not in supervisor
+    assert [helper in line for line in read["lines"].values()
+            if "--guard" in line] == [True]
 
 
 STUCK_JUMP = """

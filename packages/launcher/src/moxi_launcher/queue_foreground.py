@@ -77,7 +77,7 @@ def on_for(env: Mapping[str, str]) -> bool:
     try:
         from . import settings
 
-        return settings.current()[SETTING] is not False
+        return settings.unchecked()[SETTING] is not False
     except Exception:  # noqa: BLE001 - an unreadable config leaves the shipped default
         return True
 

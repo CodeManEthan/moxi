@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import test from "node:test";
 
 import {
-  cacheState, cacheWords, clockOf, coldAt, isCold, lengthWords, NO_PRICE, parseClocks, resumeCell, resumeOf, timed, WARM_NO_COST,
+  cacheState, cacheWords, clockOf, coldAt, isCold, lengthWords, NO_COST, NO_PRICE, parseClocks, resumeCell, resumeOf, timed,
 } from "../src/cache-model.ts";
 
 const NOW = 1_800_000_000;
@@ -54,7 +54,7 @@ test("a length is minutes below an hour, hours below two days, then days; warm r
 });
 
 test("the Cache cell: warm for the time left, cold for the time since; launcher's fact wins on a running launch", () => {
-  assert.equal(cacheWords(cacheState(cases[0], null, NOW), NOW), "warm for 56 m more");
+  assert.equal(cacheWords(cacheState(cases[0], null, NOW), NOW), "warm 56 m more");
   assert.equal(cacheWords(cacheState(cases[1], null, NOW), NOW), "cold 1 h");
   assert.equal(cacheWords(cacheState(record({ last_request: NOW - 36000 }), null, NOW), NOW), "cold 9 h");
   assert.equal(cacheState(cases[3], null, NOW), null);
@@ -62,7 +62,7 @@ test("the Cache cell: warm for the time left, cold for the time since; launcher'
   const launch = { state: "cold", until: NOW - 600, estimated: false };
   assert.equal(cacheWords(cacheState(cases[0], launch, NOW), NOW), "cold 10 m");
   assert.equal(cacheWords(cacheState(null, { state: "warm", until: NOW + 900, estimated: true }, NOW), NOW),
-               "warm for 15 m more, est.");
+               "warm 15 m more, est.");
   assert.equal(cacheWords(cacheState(null, { state: "cold", until: null, estimated: false }, NOW), NOW), "cold");
 });
 
@@ -72,7 +72,8 @@ test("To resume: the resume's dollars once cold, no price with why, warm with no
   const cold = { cold: true, at: NOW - 60, estimated: false };
   assert.deepEqual(resumeCell(cold, priced), { text: "$3.25", title: "The context written again at the 1-hour cache-write price of opus" });
   assert.deepEqual(resumeCell(cold, unpriced), { text: NO_PRICE, title: "the newest request names no model" });
-  assert.deepEqual(resumeCell({ cold: false, at: NOW + 60, estimated: false }, priced), { text: WARM_NO_COST, title: null });
+  assert.deepEqual(resumeCell({ cold: false, at: NOW + 60, estimated: false }, priced), { text: "no cost", title: null });
+  assert.equal(NO_COST, "no cost");
   assert.equal(resumeCell(null, priced), null);
   assert.equal(resumeCell(cold, resumeOf({ tokens: 1, window: null })), null);
   assert.equal(resumeOf(null), null);

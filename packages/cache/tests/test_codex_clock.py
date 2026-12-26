@@ -570,7 +570,7 @@ def test_a_spawned_thread_of_0_172_0_is_not_whole(tmp_path, inherited):
     ("agent_role", "explorer"), ("agent_path", "/root/look"),
     ("history_base", {"thread_id": OTHER, "end_ordinal_exclusive": 3}),
     ("subagent_history_start_ordinal", 21), ("dynamic_tools", []),
-    ("selected_capability_roots", ["/work/caps"]), ("memory_mode", "disabled"),
+    ("selected_capability_roots", ["/work/caps"]),
 ])
 def test_each_key_off_the_list_alone_on_line_1_is_not_whole(tmp_path, key, value):
     root = sessions_root(tmp_path)
@@ -579,6 +579,17 @@ def test_each_key_off_the_list_alone_on_line_1_is_not_whole(tmp_path, key, value
     assert key not in rollouts.META_KEYS
     clock = codex_read(root)
     assert (clock.kind, clock.code) == ("unknown", "not-whole")
+
+
+@pytest.mark.parametrize("version", ["0.153.0", "0.172.0"])
+def test_a_session_with_memories_off_reads_its_clock(tmp_path, version):
+    """Codex writes `memory_mode` on line 1 when memories are off; the rollout is still
+    the thread's whole history."""
+    root = sessions_root(tmp_path)
+    r = Rollout(cli_version=version, memory_mode="disabled")
+    r.turn("t1", NOW - 65).write(root)
+    clock = codex_read(root)
+    assert (clock.kind, clock.code) == ("warm", None)
 
 
 @pytest.mark.parametrize("where", ["before", "after", "none"])
@@ -680,7 +691,7 @@ def test_the_lists_are_pinned():
     assert set(rollouts.META_KEYS) == {
         "session_id", "id", "timestamp", "cwd", "originator", "cli_version", "source",
         "thread_source", "model_provider", "base_instructions", "history_mode",
-        "multi_agent_version", "context_window", "git", "account_scoped",
+        "multi_agent_version", "context_window", "git", "memory_mode", "account_scoped",
         "creator_account_id", "creator_user_id", "runtime_workspace_roots"}
     assert rollouts.HISTORY_MODES == ("legacy", "paginated")
     assert rollouts.CHECKED_VERSIONS == ("0.153.0", "0.172.0")

@@ -1,18 +1,19 @@
 """The announcement of Moxi's rounds module, which moxi.modules reads.
 
-It offers interfaces 1 to 9, 11 and 12, the read API in `moxi_rounds.api` (interface 2 adds
+It offers interfaces 1 to 14, the read API in `moxi_rounds.api` (interface 2 adds
 `queue_work` and `step_launch`, interface 3 `check_runs`, interface 4 `check_due`,
 interface 5 `stage_build`, interface 6 `check_requests`, interface 7 adds an open
 build's `worktree` and `scratch` to `stage_build`, interface 8 adds
-`make_step_scratch`, interface 9 adds `reading`, interface 11 `levels` and
-`build_levels`, interface 12 adds `check_due`'s `check-waits-verdict` and `early`), the
-verb `moxi rounds`, with
+`make_step_scratch`, interface 9 adds `reading`, interface 10 adds `launch_results`,
+interface 11 `levels` and `build_levels`, interface 12 adds `check_due`'s
+`check-waits-verdict` and `early`, interface 13 `next_line`, interface 14 the driver's
+`drive_due`), the verb `moxi rounds`, with
 ui its page in the browser UI shell, and with the connector the questions section of the
 connector's startup tool.
 """
 
 ANNOUNCES = 3
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12})
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14})
 API = "moxi_rounds.api"
 #: What `moxi rounds` runs, in process, as `main(argv, prog="moxi rounds")`.
 CLI = "moxi_rounds.cli:main"
@@ -58,8 +59,10 @@ OPTIONAL = {
     "launcher": "Gives claims the name of the launcher's request-id stamp so each claim "
                 "records the launch that started its session, and tells the launcher's "
                 "run queue when a check in a queued command job waits for the check "
-                "lock and when it runs. Without it claims record no launch id, and a "
-                "waiting check stays in the queue's command count.",
+                "lock and when it runs; moxi rounds next and the notice pass read its "
+                "queue's jobs. Without it claims record no launch id, a waiting check "
+                "stays in the queue's command count, and moxi rounds next says the "
+                "queue was not read.",
 }
 GATED = {}
 #: The install's question: whether to turn on the watched-paths guard.
@@ -79,6 +82,10 @@ INTERNAL_ENV = {
                                "run this process belongs to, read by a waiting check "
                                "to tell the queue when it leaves and rejoins the "
                                "command count",
+    "MOXI_ROUNDS_CHECK_BEGAN": "check stamp: the round, the stage and the round's last "
+                               "event as a check began, given to the fresh process that "
+                               "takes its place after an update of the install, so a "
+                               "result recorded meanwhile still ends it",
     "MOXI_ROUNDS_QUIET_TICKET": "quiet gate stamp: the live ticket file of the gated "
                                 "rounds process that started this one, so a gated "
                                 "verb it runs writes no ticket of its own",
@@ -114,9 +121,11 @@ SEGMENT = None
 #: since nothing sweeps them; the stall record, which the notice pass writes and which
 #: nothing rebuilds; `notices.jsonl`, an old store nothing reads or writes, kept so
 #: uninstalling rounds still removes it; the trial merges' kept answers, which a finish
-#: runs again whenever it reads one, kept to a size; and the cloud sessions, one small
+#: runs again whenever it reads one, kept to a size; the cloud sessions, one small
 #: file a project with a row for each check's session this machine has going, which only
-#: bounds how many go at once. The logs themselves are the user's files, in the folders
+#: bounds how many go at once; and the passes, one small file a loop (a repo's lander)
+#: with how many of its passes failed in a row, which starts again at 0 when lost. The
+#: logs themselves are the user's files, in the folders
 #: the user chose, and the lock files hold nothing, so neither is a store.
 STORES = {"ci_times": {"root": "cache", "path": "ci-times", "kind": "dir", "private": True,
                        "retention": "keep", "rebuildable": True, "lazy": True},
@@ -125,6 +134,8 @@ STORES = {"ci_times": {"root": "cache", "path": "ci-times", "kind": "dir", "priv
                              "lazy": True},
           "index": {"root": "data", "path": "index.db", "kind": "sqlite", "private": True,
                     "retention": "keep", "rebuildable": True, "lazy": True},
+          "passes": {"root": "state", "path": "passes", "kind": "dir", "private": True,
+                     "retention": "keep", "rebuildable": True, "lazy": True},
           "shots": {"root": "data", "path": "shots", "kind": "dir", "private": True,
                     "rebuildable": True, "lazy": True},
           "stalls": {"root": "state", "path": "stalls.jsonl", "kind": "jsonl",
@@ -143,7 +154,10 @@ STORES = {"ci_times": {"root": "cache", "path": "ci-times", "kind": "dir", "priv
 PAGE = "moxi_rounds.page:PAGE"
 #: What rounds offers the browser UI shell: its page; the round block, one round as the
 #: page draws it; the answers block, open questions answered into the page's tray, each
-#: block placed by attributes; and the Questions row on Home, the open questions' count.
+#: block placed by attributes; the Questions row on Home, the open questions and the
+#: decisions put to the operator, one item each; rounds' part of Home's right side, its
+#: Live tile and its feed items; and the session facts on Home, which build a session
+#: works on and which rounds a lead leads.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Rounds", "contract": 1, "place": "page",
              "group": "daily", "order": 45,
@@ -175,8 +189,18 @@ COMPONENTS = {
                     "question": {"type": "string",
                                  "doc": "one question, as <round>/<id>"},
                 }},
+    "panel-feed": {"script": "panel-feed.js", "title": "Rounds", "contract": 1,
+                   "place": "block", "panel": "right", "order": 100, "icon": "round",
+                   "doc": "Rounds' part of Home's right side: the Live tile, the lines "
+                          "with an open build, and the feed's questions and decisions "
+                          "and the builds' events of the last day"},
     "questions": {"script": "questions.js", "title": "Questions", "contract": 1,
                   "place": "block", "home": True, "home_as": "row", "order": 150,
-                  "doc": "How many questions wait on the operator, and in which rounds, "
-                         "for Home's row"},
+                  "doc": "The questions and decisions that wait on the operator, one item "
+                         "each, and in which rounds, for Home's row"},
+    "session-facts": {"script": "session-facts.js", "title": "Rounds", "contract": 1,
+                      "place": "block", "home": True, "home_as": "facts",
+                      "about": "session", "order": 40,
+                      "doc": "Which build a session works on, and which rounds a lead "
+                             "leads, for Home's facts"},
 }

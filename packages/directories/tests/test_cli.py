@@ -12,7 +12,7 @@ from moxi_directories import api, backup, coverage, state
 from moxi_directories.lookup import PROJECTS_UNREADABLE
 
 from dirs_kit import home, moxi_cmd, repo, set_row, write_kinds
-from test_backup import held_elsewhere, recorder, with_files
+from test_backup import agree, held_elsewhere, recorder, with_files
 
 
 def run_json(*argv: str) -> tuple[int, dict]:
@@ -61,7 +61,7 @@ def test_show_gives_settings_with_sources_the_lookup_and_the_last_backup():
     set_row("media.cap_mib", "5")
     set_row("media.backup", recorder())
     with_files("a.png")
-    backup.by_hand("media")
+    backup.by_hand("media", on_new_root=agree)
     code, doc = run_json("show", "media", "--path", str(home()))
     assert code == 0
     assert doc["sources"]["cap_mib"] == "file"
@@ -74,7 +74,7 @@ def test_show_gives_settings_with_sources_the_lookup_and_the_last_backup():
 def test_show_names_project_dirs_outside_the_root_and_an_old_root(monkeypatch):
     set_row("media.backup", recorder())
     with_files("a.png")
-    backup.by_hand("media")
+    backup.by_hand("media", on_new_root=agree)
     set_row("media.root", "~/media-new")
     elsewhere = home() / "big" / "alpha"
     stand_in_projects(monkeypatch, SimpleNamespace(
@@ -114,6 +114,9 @@ def test_backup_runs_each_kind_with_a_command_and_exits_on_its_result(monkeypatc
     assert (code, out.strip()) == (0, "no directory kind has a backup command it runs")
     set_row("media.backup", recorder())
     with_files("a.png")
+    code, doc = run_json("backup", "media", "--new-root")
+    assert code == 0
+    assert doc["results"][0]["state"] == "taken"
     code, doc = run_json("backup")
     assert code == 0
     assert doc["results"] == [{"kind": "media", "state": "taken",

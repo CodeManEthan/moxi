@@ -114,7 +114,8 @@ def begin_job(run_id: str, entry: str, harness: str, usage_account: str, work: s
 def finish_job(start: JobStart, ended_at: float, outcome: str,
                session_id: str | None = None, *,
                env: Mapping[str, str] | None = None) -> JobResult:
-    """Finish and ingest one observation, preserving the end if indexing fails."""
+    """Finish and ingest one observation, preserving the end if indexing fails. A run
+    with no session id has nothing to join, so it runs no index pass."""
     if not isinstance(start, JobStart):
         raise TypeError("start must be the JobStart returned by begin_job")
     ended = _number(ended_at, "ended_at")
@@ -135,6 +136,8 @@ def finish_job(start: JobStart, ended_at: float, outcome: str,
         if lane is None or _root_key(lane.source_root) != row["source_root_key"]:
             return _set_failure(start.run_id, "root-mismatch", "unavailable",
                                 "configured source root changed", env)
+        if session is None:
+            return _set_failure(start.run_id, "missing", "unavailable", "no session id", env)
         indexed = index.pass_(lanes=[lane.id], env=env, now=ended)
         if indexed is not None and indexed.lanes.get(lane.id, {}).get("state") != index.ONLINE:
             return _set_failure(start.run_id, "listing-unavailable", "unavailable",

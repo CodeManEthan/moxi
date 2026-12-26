@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -39,11 +40,12 @@ def js(body: str) -> str:
 
 def run(tmp_path, body, *, leg_served=True, name="pi", **kw) -> fake_pi.Run:
     """Run `body` under Node in `tmp_path / name`. A case `leg_served` talks to its
-    endpoint over the leg, so it skips where this Python can't serve it (Windows)."""
+    endpoint over the leg, so it skips where turns serves no Pi leg (Windows)."""
     if NODE is None:
         pytest.skip(WHY or "needs node")
-    if leg_served and not leg.serves():
-        pytest.skip("the leg's mod.sock is a Unix socket, which this Python can't serve")
+    if leg_served and not pi_endpoint.pi_leg_available():
+        pytest.skip("Windows: Pi's extension runs in Node, which can't open the leg's Unix "
+                    "socket there")
     return fake_pi.run(tmp_path / name, EXTENSION, js(body), **kw)
 
 
@@ -521,6 +523,53 @@ def test_a_judge_that_does_not_answer_in_time_refuses_removal_by_the_record(
         "[turns] guard t.judge could not check this call (")
 
 
+#: A run that makes one `ls` call and returns each tool result's texts.
+ONE_LS = """
+    pi.model = [{ tools: [{ name: 'bash', input: { command: 'ls' } }] }, { text: 'done' }]
+    await pi.start('startup')
+    await pi.prompt('go')
+    await pi.idle()
+    await pi.quit()
+    return pi.entries.filter(e => e.message.role === 'toolResult').map(e => e.message.content.map(b => b.text))
+"""
+
+
+def test_a_late_trip_gives_no_line_for_a_log_only_guard_and_logs_it(tmp_path, turns_env):
+    quiet = {**JUDGE, "id": "t.quiet", "match": None, "deadline_ms": 100, "log_only": True}
+    loud = {**JUDGE, "id": "t.loud", "match": None, "deadline_ms": 100}
+    r = run(tmp_path, ONE_LS, plan={"hello": {"guards": [quiet, loud]},
+                                    "delay_ms": {"/ask/guard": 2500}})
+    ran, *lines = r["result"][0]
+    assert ran == "ran bash"
+    assert len(lines) == 1 and lines[0].startswith(
+        "[turns] guard t.loud could not check this call (")
+    assert "moxi-turns: guard t.quiet could not check this call (" in r["stderr"]
+
+
+def test_a_match_that_does_not_compile_gives_no_line_for_a_log_only_guard(
+        tmp_path, turns_env):
+    bad = {"command": "(?P<w>ls)"}
+    quiet = {**JUDGE, "id": "t.quiet", "match": bad, "log_only": True}
+    loud = {**JUDGE, "id": "t.loud", "match": bad}
+    r = run(tmp_path, ONE_LS, plan={"hello": {"guards": [quiet, loud]}})
+    ran, *lines = r["result"][0]
+    assert ran == "ran bash"
+    assert len(lines) == 1 and lines[0].startswith(
+        "[turns] guard t.loud could not check this call (its match on command")
+    assert "moxi-turns: guard t.quiet could not check this call (its match on command" \
+        in r["stderr"]
+    assert r.asked(leg.PATH_GUARD) == []
+
+
+def test_a_log_only_guard_with_on_error_deny_still_refuses_a_late_trip(tmp_path, turns_env):
+    quiet = {**JUDGE, "id": "t.quiet", "match": None, "deadline_ms": 100, "log_only": True,
+             "on_error": "deny"}
+    r = run(tmp_path, ONE_LS, plan={"hello": {"guards": [quiet]},
+                                    "delay_ms": {"/ask/guard": 2500}})
+    assert r["result"][0][0].startswith(
+        "blocked: turns could not check this call with guard t.quiet (")
+
+
 def test_a_table_naming_the_removal_stand_in_refuses_with_no_trip(tmp_path, turns_env):
     r = run(tmp_path, REMOVAL_STEPS + """
         await pi.start('startup')
@@ -816,14 +865,16 @@ def test_an_endpoint_it_cannot_speak_to_is_refused_loudly(tmp_path, turns_env, f
 
 def test_turns_own_endpoint_that_cannot_serve_the_leg_leaves_pi_with_the_stand_in(
         tmp_path, turns_env):
-    # As on Windows, where this Python has no Unix socket server for `mod.sock`.
+    # As on a Python with no Unix socket server for `mod.sock`; on Windows Pi's own
+    # refusal comes first.
     r = run(tmp_path, STAND_IN_STEPS, plan={"no_leg": True}, endpoint="real-settings",
             leg_served=False, timeout_s=120)
     assert len(r["notices"]) == 1
     text, level = r["notices"][0]
     assert level == "error"
     assert text.startswith("moxi-turns: turns' endpoint could not start: cannot listen on ")
-    assert f"mod.sock: {pi_endpoint.NO_LEG_SERVER}; Pi runs without turns, and the removal " \
+    why = pi_endpoint.NO_LEG_WINDOWS if sys.platform == "win32" else pi_endpoint.NO_LEG_SERVER
+    assert f"mod.sock: {why}; Pi runs without turns, and the removal " \
            "guard refuses by its stand-in" in text
     assert "Claude" not in text
     assert r["stderr"].count("moxi-turns: turns' endpoint could not start") == 1

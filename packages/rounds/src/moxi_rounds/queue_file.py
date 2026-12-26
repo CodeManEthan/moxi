@@ -9,6 +9,12 @@ from the whole of it. Nothing else holds the queue's state: `read` folds the fil
 parsed and parses only what was appended since, and `read` folds those; a process that
 reads the file once opens nothing.
 
+**The short form** (`kept` and `read` with `short`) gives each `run` event without the
+fields `SHORT_LEFT_OUT` names, the bulk of a long file, which no reader of the page's
+board reads: a run's members, batches, notices and lines read as in the whole form, each
+event at its line. It is a kept file of its own: a reader that does not ask for it gets
+whole events, whichever form this process opened first.
+
 The kinds:
 
 - `join`: a build joined, at its tip `tip` (`T`) with the target's head `main` (`J`),
@@ -51,7 +57,20 @@ The kinds:
   `commit`, `tag` and `why` (the target moved, a member left, the batch ended, or the
   lander that started it ended), and `left`, the pids of an ended lander's check the
   next lander could not end, which hold the batch's carry until a record without them
-  follows. A `reach` run, and a carry's
+  follows. A `carry merge` is the batch's merge onto `onto`, made once and used again
+  while `onto` is where the batch goes: `onto`, `base`, `commit`, main's `paths`,
+  `shared`, `meeting`, `ignored` and `rebuilt`, as its `carry` holds them; the carry asks
+  its path rule again with the settings of the pass that uses it. A lander from before
+  the kind passes over it and merges again. A `local check` records the start of a
+  batch's local check, which runs in
+  the background: `commit`, its `argv`, `place` (the local check's worktree), `tag`, and
+  `head` for one at the batch's base; its `local` or `local wait` follows it, or a
+  `local check ended`, which counts nothing: `commit`, `tag`, `why` (the batch ended, it
+  made way for an older batch's run, it could not run, its result at the base went to
+  the target's head, an install update ended it, or the lander that started it ended),
+  `head` for one at the base, and `left`, the pids that could not be ended, which keep
+  every run of the lander out of the check line until a record without them follows.
+  A `reach` run, and a carry's
   `reach` and flat `ci.local` fields, are found only in records from before the carry
   took its check from the scoped check; they are read as before.
   A batch's `read` carries the clock's time of the read (`at_s`, absent from reads
@@ -67,6 +86,15 @@ The kinds:
   when a red stacked batch waits on its lower batch.
 - `lock wait`: a member's round lock was busy for a read or write; a later `ready`
   state ends that wait.
+- `merge failed`: a waiting member's merge failed at `head` (no conflict, no hook's
+  refusal) while another build's merge went through there, with git's `code` and
+  `output`, or its round couldn't be read (`unread`) while another's was. It folds as a
+  count on the member's newest join (`Member.merge_failures`), which a batch that takes
+  the member clears. An older lander passes over it.
+- `hold`: a member was set aside: by the presence rule (its batch, `failures`,
+  `comparison`), or with `cause` "merge" for a merge or a read of its round that kept
+  failing (`reason` with git's words). It waits, held, until it is finished again or
+  leaves.
 - `round write`: a mirror into a member's round log is owed or done.
 - `finish owed`, `finish done`: a landed member's finish and notices are owed, then
   complete, or, with `refused`, given up for a cause other than a busy lock.
@@ -95,12 +123,15 @@ Several batches run at once while candidates stack, or while a red batch is spli
 (`running_batches`); a group an ended batch named and no batch has been built from yet
 is `regrouped`.
 
-**Trees** (`Queue.trees`). A batch's parent is the batch its `source` names, or, for a
-stacked batch, the batch its `on` names; its root is the first batch up that chain with
-neither. A root's tree is the root and every batch whose root it is. A batch belongs to
-a hunt when a batch of its root's tree ended `halved` (`HALVED`); a hunt is such a tree
-with a batch running. A batch built `beside` (`Batch.beside`) is an ordinary batch the
-lander built while a hunt ran, and a tree whose root is one is a beside tree. A batch
+**Trees** (`Queue.trees`). A batch's parent is the batch its `on` names, the batch it
+stands on, else the batch its `source` names; its root is the first batch up that chain
+with neither. Only a survivors group outside a hunt, built on a running batch as a stack
+is, in a full pass or during a carry's check, has both, and it belongs to the tree of the
+batch it stands on. A file with no batch that has both reads the same whichever of the two
+is asked first. A root's tree is the root and every batch whose
+root it is. A batch belongs to a hunt when a batch of its root's tree ended `halved`
+(`HALVED`); a hunt is such a tree with a batch running. A batch built `beside`
+(`Batch.beside`) is an ordinary batch the lander built while a hunt ran, and a tree whose root is one is a beside tree. A batch
 stacked on a beside batch, or on a batch stacked on one, belongs to its tree; while one
 hunt runs, the stack stands on the newest running batch of the one beside tree
 (`Trees.beside_tree`). The
@@ -164,6 +195,7 @@ FLAKY = "flaky"
 FINISH_DONE = "finish done"
 FINISH_OWED = "finish owed"
 LOCK_WAIT = "lock wait"
+MERGE_FAILED = "merge failed"
 ROUND_WRITE = "round write"
 WAITING = "waiting"
 PAUSED = "paused"
@@ -191,6 +223,7 @@ KINDS = (
     LEFT,
     LEVEL,
     LOCK_WAIT,
+    MERGE_FAILED,
     PAUSED,
     RED,
     RELEASED,
@@ -212,12 +245,16 @@ HALVED = "halved"
 QUEUED = "queued"
 IN_BATCH = "in batch"
 HELD = "held"
+#: The `cause` of a hold for a merge or a round read that kept failing.
+MERGE_CAUSE = "merge"
 #: The reasons a member leaves that are not a gate: `finish --leave`, and a branch that
 #: moved after the member joined.
 BY_HAND = "by hand"
 MOVED = "moved"
 #: The kind of a `run` event that records a read of CI.
 READ_KIND = "read"
+#: The kind of a `run` event that lists a red batch's failures, once past its rerun.
+FAILURES_KIND = "failures"
 #: The start of a candidate's local branch name, `queue-<B12>-<n>`.
 BRANCH_PREFIX = "queue-"
 #: What a level's `as_set` may say of how its members run.
@@ -235,6 +272,29 @@ def queue_file(repo: str, env=None) -> Path:
     return queue_dir(repo, env) / QUEUE_FILE
 
 
+#: The fields of a `run` event the short form leaves out: what a read found of the
+#: run's workflows, what a move waited on and the jobs before it, and the command lines
+#: (`argv`, also within its `check`).
+SHORT_LEFT_OUT = frozenset({"argv", "before_jobs", "waiting", "workflows"})
+
+
+def _short(event):
+    """`event` as the short form gives it: a `run` event without `SHORT_LEFT_OUT`;
+    every other event, and a line that is no object, as it is."""
+    if not isinstance(event, dict) or event.get("event") != RUN:
+        return event
+    made = {key: value for key, value in event.items() if key not in SHORT_LEFT_OUT}
+    check = made.get("check")
+    if isinstance(check, dict) and "argv" in check:
+        made["check"] = {key: value for key, value in check.items() if key != "argv"}
+    return made
+
+
+def _kept_key(path: Path, *, short: bool) -> str | tuple[str, str]:
+    """What the kept events of the file at `path` are held under, in the form asked."""
+    return (str(path), "short") if short else str(path)
+
+
 @dataclass
 class _Kept:
     """The events one process keeps of one queue file while `kept` is open: the parsed
@@ -250,21 +310,23 @@ class _Kept:
         self.events, self.mark, self.stamp, self.partial = [], None, None, False
 
 
-#: The kept events of each open queue file, by its path, and how many `kept` blocks
-#: hold each; `_kept_lock` guards both, so two threads of one process can read.
+#: The kept events of each open queue file, by its path (with "short" beside it for the
+#: short form, `_kept_key`), and how many `kept` blocks hold each; `_kept_lock` guards
+#: both, so two threads of one process can read.
 _kept_lock = threading.Lock()
-_kept_open: dict[str, _Kept] = {}
-_kept_depth: dict[str, int] = {}
+_kept_open: dict[str | tuple[str, str], _Kept] = {}
+_kept_depth: dict[str | tuple[str, str], int] = {}
 
 
 @contextmanager
-def kept(repo: str, env=None) -> Iterator[None]:
+def kept(repo: str, env=None, *, short: bool = False) -> Iterator[None]:
     """Keep the parsed events of the repo's queue file in this process for the block:
     while it is open, `read` and `appending` parse only what was appended since the
     last read, through the core's onward read, and each call still folds its own
     `Queue`. The events are shared between those queues, so nothing may change one.
-    Outside the block every read parses the whole file, as before."""
-    key = str(queue_file(repo, env))
+    Outside the block every read parses the whole file, as before. With `short` the
+    short form is kept, for `read` with `short` alone."""
+    key = _kept_key(queue_file(repo, env), short=short)
     with _kept_lock:
         if key not in _kept_open:
             _kept_open[key] = _Kept()
@@ -279,12 +341,13 @@ def kept(repo: str, env=None) -> Iterator[None]:
                 del _kept_open[key], _kept_depth[key]
 
 
-def _refresh(entry: _Kept, path: Path) -> None:
+def _refresh(entry: _Kept, path: Path, *, short: bool = False) -> None:
     """Bring `entry`'s events up to the file at `path`, under `_kept_lock`: parse only
     what was appended since `entry`'s mark, or the whole file when the onward read's
     checks refuse the mark or the file kept its size with another time of change. A
     last line with no line end is left for the next read (`entry.partial`); a file
-    taken away reads as no events."""
+    taken away reads as no events. With `short` the events are kept in the short
+    form."""
     try:
         before = path.stat()
     except FileNotFoundError:
@@ -297,7 +360,10 @@ def _refresh(entry: _Kept, path: Path) -> None:
     try:
         with files.open_onward(path, mark) as onward:
             whole = not onward.same
-            new = [json.loads(raw) for _start, raw in onward.lines() if raw.strip()]
+            # Each event is shortened as it is parsed: the whole ones, several times the
+            # file's size in memory, are never all held at once.
+            parsed = (json.loads(raw) for _start, raw in onward.lines() if raw.strip())
+            new = [_short(one) if short else one for one in parsed]
             new_mark = onward.mark()
             new_stamp = (onward.end, onward.stat.st_mtime_ns)
             partial = onward.position < onward.end
@@ -388,7 +454,10 @@ class Member:
     ejected; `blocker`, for a conflict, the member (`<round> <stage>`) or target it
     conflicts with; `landing` where it landed. `level`, `as_set` and `rank` are its
     newest `level` event's, else its join's; `level` is None for a member with no
-    level on record."""
+    level on record. `batch_level` is the level it stood at when its newest batch was
+    built (None for no level), which that batch keeps until it ends.
+    `merge_failures` counts its `merge failed` events since its join or the newest
+    batch that took it; `cause` is its hold's, for a held member."""
 
     name: str
     stage: str
@@ -408,6 +477,9 @@ class Member:
     level: str | None = None
     as_set: dict = field(default_factory=dict)
     rank: int = 0
+    batch_level: str | None = None
+    merge_failures: int = 0
+    cause: str | None = None
 
     @property
     def key(self) -> tuple[str, str]:
@@ -489,6 +561,19 @@ class Batch:
     comparison: str | None = None
     beside: bool = False
     alone: bool = False
+
+
+def deciding_jobs_run(batch: Batch) -> bool:
+    """Whether the jobs that decide `batch` may still run: false once its newest read is
+    green, or red or cancelled with its failures listed (past its rerun). A batch that
+    reads green may still hold runners for jobs that gate nothing."""
+    read = next((one for one in reversed(batch.runs) if one.get("kind") == READ_KIND),
+                None)
+    reading = None if read is None else read.get("reading")
+    if reading == GREEN:
+        return False
+    return not (reading in (RED, "cancelled")
+                and any(one.get("kind") == FAILURES_KIND for one in batch.runs))
 
 
 @dataclass(frozen=True)
@@ -750,7 +835,7 @@ class Queue:
         return self._by_id.get(batch_id, [])
 
     def trees(self) -> Trees:
-        """The batches as trees: each one's root (parents through `source`, then `on`),
+        """The batches as trees: each one's root (parents through `on`, then `source`),
         the roots whose tree holds a halving, and the running batches."""
         by_id = {one.id: one for one in self.batches}
         roots: dict[str, Batch] = {}
@@ -762,7 +847,8 @@ class Queue:
             while found.id not in roots:
                 chain.append(found)
                 seen.add(found.id)
-                parent_id = found.source[0] if found.source else found.on
+                parent_id = found.on if found.on is not None else (
+                    found.source[0] if found.source else None)
                 parent = by_id.get(str(parent_id)) if parent_id is not None else None
                 if parent is None or parent.id in seen:
                     roots[found.id] = found
@@ -781,22 +867,24 @@ class Queue:
                      running=tuple(one for one in self.batches if not one.ended))
 
 
-def read(repo: str, env=None) -> Queue:
+def read(repo: str, env=None, *, short: bool = False) -> Queue:
     """The repo's queue as its file reads now; empty when there is no file. While
     `kept` is open for the repo, the kept events are brought up to date and folded;
     otherwise the whole file is parsed. A line ends at its line end only: a text may
-    hold another mark that `str.splitlines` would split at."""
+    hold another mark that `str.splitlines` would split at. With `short` the events
+    are the short form's, kept while `kept` with `short` is open."""
     path = queue_file(repo, env)
-    entry = _kept_open.get(str(path))
+    entry = _kept_open.get(_kept_key(path, short=short))
     if entry is not None:
         with _kept_lock:
-            _refresh(entry, path)
+            _refresh(entry, path, short=short)
             return fold(repo, entry.events)
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         text = ""
-    return fold(repo, [json.loads(line) for line in text.split("\n") if line.strip()])
+    events = [json.loads(line) for line in text.split("\n") if line.strip()]
+    return fold(repo, [_short(one) for one in events] if short else events)
 
 
 def fold(repo: str, events: list[dict], *, levels: tuple | None = None) -> Queue:
@@ -851,7 +939,8 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
         for name, stage, tip in batch.members:
             one = queue.members.get((name, stage))
             if one is not None and one.state == QUEUED and one.tip == tip:
-                one.state, one.batch = IN_BATCH, batch.id
+                one.state, one.batch, one.batch_level = IN_BATCH, batch.id, one.level
+                one.merge_failures = 0
     elif kind == BATCH and event.get("state") == ENDED:
         batch = queue.batch(str(event.get("id")))
         if batch is not None:
@@ -901,10 +990,14 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
         queue.mains.append(event)
     elif kind == TOLD:
         queue.told.append(event)
+    elif kind == MERGE_FAILED and member is not None \
+            and member.state in (QUEUED, IN_BATCH) and event.get("tip") == member.tip:
+        member.merge_failures += 1
     elif kind == HOLD and member is not None and member.waiting:
         member.state = HELD
         member.batch = event.get("batch") or member.batch
         member.reason = event.get("reason")
+        member.cause = event.get("cause")
     elif kind == RELEASED and member is not None and member.state in (HELD, QUEUED):
         member.state = QUEUED
         batch = queue.batch(str(event.get("batch")))
@@ -997,6 +1090,8 @@ __all__ = [
     "LEFT",
     "LEVEL",
     "LOCK_WAIT",
+    "MERGE_CAUSE",
+    "MERGE_FAILED",
     "MOVED",
     "NEVER",
     "NEVER_BAND",
@@ -1012,6 +1107,7 @@ __all__ = [
     "RESUMED",
     "ROUND_WRITE",
     "RUN",
+    "SHORT_LEFT_OUT",
     "TOLD",
     "Trees",
     "URGENT",

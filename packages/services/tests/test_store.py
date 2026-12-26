@@ -16,7 +16,8 @@ from services_kit import add, adopted, written
 
 OWNER_TABLE = "_moxi_store_owner"
 #: The tables the approvals step adds (with the table SQLite keeps for AUTOINCREMENT).
-APPROVAL_TABLES = ("approvals", "declines", "requests", "sqlite_sequence")
+APPROVAL_TABLES = ("approvals", "declines", "holds", "marks", "messages", "notes",
+                   "requests", "ring", "sqlite_sequence", "taken", "told", "watch")
 
 
 def test_a_read_never_creates_the_store(store_path):
@@ -558,13 +559,13 @@ def _store_at(store_path, version: int) -> None:
     conn.close()
 
 
-def test_a_step_four_store_migrates_to_step_five_keeping_every_row(store_path):
+def test_a_step_four_store_migrates_keeping_every_row(store_path):
     _store_at(store_path, 4)
     before = store.read_rows()
     assert [r.name for r in before] == ["agent", "backup", "mail", "nightly", "note", "web"]
     assert store.migrate_existing() is True
     conn = sqlite3.connect(store_path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION == 5
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION == 10
     tables = {r[0] for r in conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'")}
     conn.close()
@@ -588,6 +589,13 @@ def test_a_step_four_store_migrates_to_step_five_keeping_every_row(store_path):
     assert [a.digest for a in found.approvals] == ["d", "e"]
     assert found.standing("services/web").digest == "e"
     assert found.approvals[0].end_reason == "replaced by a new approval"
+    # The services page's way, with no pointer, as the terminal's.
+    store.write(lambda c: store.insert_approval(c, row="services/web", digest="f",
+                                                way="page", pointer=None, by="x"))
+    assert store.read_ledger().standing("services/web").way == "page"
+    with pytest.raises(sqlite3.IntegrityError):
+        store.write(lambda c: store.insert_approval(c, row="services/web", digest="g",
+                                                    way="page", pointer="page:1", by="x"))
 
 
 @pytest.mark.parametrize("version", [1, 2, 3, 4])

@@ -177,3 +177,48 @@ def test_an_id_in_more_than_one_harness_is_refused_naming_them(capsys):
 def test_the_verb_without_a_session_is_a_usage_error(capsys):
     assert cli.main(["context"]) == 2
     assert "give a SESSION id" in capsys.readouterr().err
+
+
+GROK_SESSION = "0190d000-0000-7000-8000-0000000000c1"
+
+
+def grok_session():
+    """A Grok session two turns in: the first finished with a large sum over the turn, the
+    second running, its tool calls carrying their sizes."""
+    s = sessions.testing.GrokSession(Path(sessions.root("grok")), session_id=GROK_SESSION)
+    s.user("go")
+    s.write()
+
+    def call(tokens, turn_id):
+        s.tool_call("run_terminal_command", {"command": "ls"}, turn_id=turn_id)
+        line = json.loads(s.lines[-1])
+        line["params"]["_meta"]["totalTokens"] = tokens
+        s.lines[-1] = json.dumps(line)
+
+    call(30_000, "p1")
+    s.turn_end("p1", usage=sessions.testing.grok_usage(input_tokens=900_000))
+    s.user("more")
+    call(41_000, "p2")
+    call(52_000, "p2")
+    s.flush()
+    return s
+
+
+def test_a_grok_sessions_context_is_its_newest_tool_calls_size(capsys):
+    write_config('[[model]]\nid = "grok-model-x"\ninput = 3.0\noutput = 15.0\n'
+                 'window = 200000\n')
+    grok_session()
+    found = api.context(GROK_SESSION, harness="grok")
+    assert (found.harness, found.tokens, found.window) == ("grok", 52_000, 200_000)
+    assert found.model == "grok-model-x" and found.reason is None
+    assert cli.main(["context", GROK_SESSION, "--harness", "grok"]) == 0
+    assert capsys.readouterr().out == "context 52,000 / 200,000 (26%)\n"
+
+
+def test_a_grok_session_with_no_tool_call_yet_is_unknown():
+    s = sessions.testing.GrokSession(Path(sessions.root("grok")), session_id=GROK_SESSION)
+    s.user("go")
+    s.turn_end("p1", usage=sessions.testing.grok_usage(input_tokens=900_000))
+    s.write()
+    found = api.context(GROK_SESSION, harness="grok")
+    assert not found.known and found.reason == "the session has made no tool call yet"

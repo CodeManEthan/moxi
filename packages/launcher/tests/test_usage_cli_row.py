@@ -224,3 +224,46 @@ def test_a_fork_copies_its_parents_level(usage16, level):
                                     catalog.USAGE_CLI: level})
     assert got[catalog.USAGE_CLI] == level
     assert common.option_stamps(got)[CLI_ENV] == level
+
+
+# -- with the real usage -------------------------------------------------------------------
+
+
+def real_usage():
+    """usage's API at the interface the stamp asks for, with no stand-in; the test is
+    skipped where that usage is not installed."""
+    found = modules.load("usage", interface=catalog.CLI_USAGE_INTERFACE)
+    if not found.ok or found.api is None:
+        pytest.skip("usage with interface 16 is not installed here")
+    return found.api
+
+
+def test_the_real_usage_offers_the_interface_asked_for_with_the_stamps_name():
+    usage = real_usage()
+    assert catalog.CLI_USAGE_INTERFACE == 16
+    assert usage.CLI_ENV == CLI_ENV
+
+
+def test_the_real_usage_stamps_a_launch_holding_no_value_off():
+    usage = real_usage()
+    assert common.option_stamps({})[usage.CLI_ENV] == usage.CLI_OFF == "off"
+
+
+@pytest.mark.parametrize("level", ["off", "own", "all"])
+def test_the_real_usage_stamps_each_level(level):
+    usage = real_usage()
+    assert common.option_stamps({catalog.USAGE_CLI: level})[usage.CLI_ENV] == level
+
+
+def test_the_rows_values_are_the_real_usages_words():
+    usage = real_usage()
+    row = catalog.launcher()[catalog.USAGE_CLI]
+    assert row.values == (usage.CLI_OFF, usage.CLI_OWN, usage.CLI_ALL)
+    assert row.default == usage.CLI_OFF
+
+
+def test_the_real_usages_stamp_is_a_session_stamp_of_the_launcher():
+    from moxi_launcher import module
+
+    usage = real_usage()
+    assert usage.CLI_ENV in module.SESSION_ENV

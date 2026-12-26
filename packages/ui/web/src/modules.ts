@@ -1,8 +1,13 @@
 // <moxi-ui-modules>: the Modules page, which <moxi-ui-page> places for the route `modules`
-// and every route under it. Three groups in the house's label-and-rows shape: Health, the
-// kept doctor run's problems worst first with the fix beside each; Installed, one
-// <moxi-ui-row> per installed module, the core first among equals, by verdict then name;
-// and Could add, the modules and extras a person could install, at the desk only.
+// and every route under it, drawn with `kitStyles`: the page's header (its name; how many
+// modules are installed and how many checks fail and warn; at the right when the kept run
+// was made and `Check again`), then three sections, each a heading with its icon. Health:
+// the kept run's line in a box with its plain mark, then each failing check as a failure
+// notice and each warning as a waiting notice, worst first, with the fix to copy. Installed:
+// one box holding one table, a `<moxi-ui-row layout="table">` per installed module (Module,
+// What it is, State with its plain mark, Version, and the chevron that opens it), the core
+// first among equals, by verdict then name. Could add: the modules and extras a person could
+// install, at the desk only.
 //
 // An opened row shows, each only when its fact is there: Checks (with `Check <name>`, one
 // module's doctor run shown in that row alone), Not in use, ui's Servers, Requires, Used
@@ -24,15 +29,15 @@
 
 import { css, html, LitElement, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { api, gateway, navigate, setAddress, subscribe, times, WaitClock } from "/m/ui/client.js";
+import { api, gateway, kitStyles, navigate, setAddress, subscribe, times, WaitClock } from "/m/ui/client.js";
 
 import { placeBlocks } from "./blocks.ts";
 import type { Block } from "./blocks.ts";
 import type { Checks } from "./health-model.ts";
 import {
-  BlockHold, catalogueFailure, checksView, componentsView, couldAdd, doctorFailure, footItems, healthView,
-  installedCount, installedRows, missingLine, moduleWords, openedBy, phoneCounts, pressFailure,
-  requiresLine, routeOf, serversView, usedByLine,
+  BlockHold, catalogueFailure, checksView, componentsView, couldAdd, doctorFailure, footItems, healthMark, healthView,
+  installedRows, missingLine, modulesSummary, moduleWords, openedBy, phoneCounts, pressFailure, problemKind,
+  requiresLine, routeOf, serversView, usedByLine, verdictMark,
 } from "./modules-model.ts";
 import type {
   CatalogueValue, CheckLine, FootItem, InstalledRow, ModulesValue, OwnCheck, Problem, Shown,
@@ -95,75 +100,102 @@ interface Showing {
 }
 
 const STYLES = css`
-  :host { display: block; min-width: 0; font-size: 14px; color: var(--moxi-text); }
+  :host { display: block; min-width: 0; color: var(--moxi-text); }
   * { box-sizing: border-box; }
+  /* The shell's panel already gives the page its sides and its top. */
+  .moxi-page { padding: 0; }
   p { margin: 0; overflow-wrap: anywhere; }
   code { font: 12px/18px var(--moxi-font-mono); color: var(--moxi-text); overflow-wrap: anywhere; }
   a { color: var(--moxi-text); text-decoration: none; }
   a:hover { text-decoration: underline; }
-  button { padding: 0; margin: 0; border: 0; background: none; color: var(--moxi-text); font: inherit; cursor: pointer; }
-  button:hover:not(:disabled) { text-decoration: underline; }
+  button.text { padding: 0; margin: 0; border: 0; background: none; color: var(--moxi-text); font: inherit;
+                cursor: pointer; }
+  button.text:hover:not(:disabled) { text-decoration: underline; }
+  .moxi-button moxi-ui-icon[name="chevron"] { transition: none; }
+  .moxi-button[aria-expanded="true"] moxi-ui-icon[name="chevron"] { transform: rotate(180deg); }
   :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: 2px; }
   .d { color: var(--moxi-text-dim); }
   .heavy { font-weight: 600; }
   .sep { margin: 0 8px; color: var(--moxi-text-dim); }
-  p.state { padding: 7px 2px; color: var(--moxi-text-dim); }
-  /* The house's list: a dim label at the left of each group, its rows at the right, a rule
-     between groups. No accent, and no colour for bad news. */
-  .grps { border-top: 1px solid var(--moxi-border); }
-  .grp { display: grid; grid-template-columns: 96px minmax(0, 1fr); border-bottom: 1px solid var(--moxi-border);
-         padding: 5px 2px; }
-  .gk { color: var(--moxi-text-dim); padding-top: 7px; overflow-wrap: anywhere; }
-  .gk small { display: block; font-size: 13px; line-height: 18px; margin-top: 3px; }
-  .gl { min-width: 0; }
-  @media (max-width: 720px) {
-    .grp { display: block; padding: 4px 0 6px; }
-    .gk { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; padding-top: 9px;
-          font-size: 13px; }
-    .gk small { margin-top: 0; }
+  p.state { padding: 7px 0; color: var(--moxi-text-dim); }
+  .moxi-header-acts { color: var(--moxi-text-dim); font-size: var(--moxi-font-size-sm); }
+  .moxi-header-acts .sep { margin: 0 2px; }
+  /* A line in a box: Health's counts, Could add's offer. */
+  .line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: var(--moxi-row-height);
+          padding: 8px 16px; line-height: 20px; }
+  .line > span { min-width: 0; overflow-wrap: anywhere; }
+  .line .moxi-button { margin-left: auto; }
+  /* A failing check is a failure notice, a warning a waiting notice: one neutral box, the
+     problem icon in the failed state's colour or the amber diamond, the detail at 600. */
+  .notices { display: grid; gap: 8px; margin-top: 8px; }
+  .notice { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; padding: 12px 16px;
+            border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius-lg);
+            background: var(--moxi-bg-raised); font-size: 14px; }
+  .notice > .mk { display: inline-flex; align-items: center; height: 20px; }
+  .notice[data-kind="failure"] > .mk { color: var(--moxi-state-failed); }
+  .notice > .words { min-width: 0; overflow-wrap: anywhere; }
+  .notice .sum { font-weight: 600; line-height: 20px; }
+  .notice .more { margin-top: 2px; font-size: var(--moxi-font-size-sm); line-height: 18px; color: var(--moxi-text-dim); }
+  .notice .more a { color: var(--moxi-text-dim); }
+  .cmd { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 6px; }
+  .folded, .rest { padding: 8px 2px 0; font-size: var(--moxi-font-size-sm); line-height: 18px; color: var(--moxi-text-dim); }
+  .folded { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+  /* Installed: one table, the name first in the text colour, the rest dim. Columns are
+     never sized by their content; a narrow box drops What it is, then Version, and the
+     opened row says what they said. The card at 720 px and under shows every cell. */
+  .mods { --moxi-row-columns: minmax(0, 1.4fr) minmax(0, 3fr) minmax(0, 1.8fr) minmax(0, 1fr); }
+  .mods [slot="cell"].c-name { color: var(--moxi-text); }
+  .mods .c-ver code { color: var(--moxi-text-dim); }
+  .mods moxi-ui-row.stale [slot="cell"] { color: var(--moxi-text-dim); }
+  .notices + .moxi-box { margin-top: 8px; }
+  .det .r.if-what, .det .r.if-ver { display: none; }
+  @media (min-width: 721px) {
+    @container (max-width: 959px) {
+      .mods { --moxi-row-columns: minmax(0, 1.4fr) minmax(0, 1.8fr) minmax(0, 1fr); }
+      .mods .c-what { display: none; }
+      .det .r.if-what { display: grid; }
+    }
+    @container (max-width: 599px) {
+      .mods { --moxi-row-columns: minmax(0, 1fr) minmax(0, 1fr); }
+      .mods .c-ver { display: none; }
+      .det .r.if-ver { display: grid; }
+    }
   }
-  .line { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 18px;
-          padding: 7px 0; line-height: 20px; }
-  .line > :first-child { min-width: 0; overflow-wrap: anywhere; }
-  .line > .right { margin-left: auto; color: var(--moxi-text-dim); font-size: 13px; }
-  .line > .right button { color: var(--moxi-text); }
+  .verdict.failing { color: var(--moxi-text); font-weight: 600; }
   .check { padding: 5px 0; }
   .check .l { display: flex; justify-content: space-between; align-items: baseline; gap: 18px; }
   .check .l > :first-child { min-width: 0; overflow-wrap: anywhere; }
   .check .l > :last-child { flex: none; }
-  .check .more { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
+  .check .l .moxi-state { align-items: flex-start; }
+  .check .l .mk { display: inline-flex; flex: none; align-items: center; height: 20px; }
+  .check .more { padding-left: 18px; font-size: var(--moxi-font-size-sm); line-height: 18px; color: var(--moxi-text-dim); }
   .check .more a { color: var(--moxi-text-dim); }
-  .check .more button { font-size: 13px; color: var(--moxi-text); }
-  .foot { padding: 4px 0 7px; font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
-  .foot button { color: var(--moxi-text); }
-  moxi-ui-row > .ver { font-size: 13px; color: var(--moxi-text-dim); margin-left: 14px; }
-  moxi-ui-row > button.do { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); margin-left: 14px; }
-  moxi-ui-row > button.do:hover { color: var(--moxi-text); }
+  .check .more button.text { font-size: var(--moxi-font-size-sm); }
   /* An opened row: a dim label at the left of each line, its words kept whole. */
-  .det { padding: 4px 0 8px; border-top: 1px solid var(--moxi-border); margin-top: 2px; }
+  .det { padding: 4px 0 0; font-size: 14px; }
   .det .r { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 0 8px; padding: 2px 0; }
-  .det .k { color: var(--moxi-text-dim); font-size: 13px; line-height: 20px; overflow-wrap: normal; }
-  .det .f { min-width: 0; }
+  .det .k { color: var(--moxi-text-dim); font-size: var(--moxi-font-size-sm); line-height: 20px; overflow-wrap: normal; }
+  .det .f { min-width: 0; color: var(--moxi-text); }
   .det .f > .top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 18px; }
-  .det .f > .top > .right { margin-left: auto; font-size: 13px; }
+  .det .f > .top > .right { margin-left: auto; font-size: var(--moxi-font-size-sm); }
   .det .pair { display: grid; grid-template-columns: minmax(6em, max-content) minmax(0, 1fr); gap: 0 14px; }
   .det .pair > :first-child { overflow-wrap: anywhere; }
-  .det .links { display: flex; flex-wrap: wrap; gap: 2px 18px; padding: 6px 0 0 96px; font-size: 13px; }
+  .det .links { display: flex; flex-wrap: wrap; gap: 2px 18px; padding: 6px 0 0 96px; font-size: var(--moxi-font-size-sm); }
   .det .blocks { padding: 6px 0 0; }
   .det .blocks .placed { display: grid; gap: 10px; }
   .det .blocks[data-held] { min-height: 100vh; }
   .det .blocks[data-held] .placed { visibility: hidden; }
-  .det .blocks .bt { color: var(--moxi-text-dim); font-size: 13px; line-height: 18px; margin-bottom: 4px; }
+  .det .blocks .bt { color: var(--moxi-text-dim); font-size: var(--moxi-font-size-sm); line-height: 18px; margin-bottom: 4px; }
   .det .blocks p.reading { color: var(--moxi-text-dim); }
-  .add { padding: 5px 0; }
-  .add .more { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
-  .add .cmd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
-  .add .cmd button { font-size: 13px; }
-  p.tail { padding: 10px 2px 0; color: var(--moxi-text-dim); }
+  /* Could add, opened: each module or extra a line of the box. */
+  .add { padding: 10px 16px; border-top: 1px solid var(--moxi-border); font-size: 14px; }
+  .add .nm { font-weight: 600; }
+  .add .more { font-size: var(--moxi-font-size-sm); line-height: 18px; color: var(--moxi-text-dim); }
+  p.tail { padding: 0 2px; color: var(--moxi-text-dim); }
 `;
 
 export class ModulesPage extends LitElement {
-  static styles = STYLES;
+  static styles = [kitStyles, STYLES];
 
   static properties = {
     route: { type: String },
@@ -487,95 +519,173 @@ export class ModulesPage extends LitElement {
 
   render() {
     if (this.value === null || !this.checksIn) {
-      return this.#waited.waitedMs() >= READING_AFTER_MS ? html`<p class="state" data-line="reading">Reading…</p>` : nothing;
+      return this.#waited.waitedMs() >= READING_AFTER_MS
+        ? html`<div class="moxi-page"><p class="state" data-line="reading">Reading…</p></div>` : nothing;
     }
     const tail = [this.missing !== null ? missingLine(this.missing) : "", this.#desk ? catalogueFailure(this.catalogue) : ""]
       .filter(Boolean);
-    return html`<div class="grps">
+    return html`<div class="moxi-page">
+        ${this.#header()}
         ${this.#health()}
         ${this.#installed()}
         ${this.#desk ? this.#couldAdd() : nothing}
+        ${tail.map((text) => html`<p class="tail" data-line="tail">${text}</p>`)}
+      </div>`;
+  }
+
+  /** The page's name, its counts, and at the right when the kept run was made and `Check
+   * again`, on the desk only and not while a run goes. */
+  #header() {
+    const view = healthView(this.checks, this.#listed(), times);
+    const busy = this.asking || this.checks?.running === true;
+    const again = this.#desk && view.checkAgain && !busy;
+    const acts = [
+      view.right ? html`<span data-line="checked">${view.right}</span>` : nothing,
+      again ? html`<button type="button" class="moxi-button moxi-small" data-action="check-again"
+          @click=${() => void this.#again()}>Check again</button>` : nothing,
+      this.pressed ? html`<span data-line="pressed">${this.pressed}</span>` : nothing,
+    ];
+    const parts = modulesSummary(this.value, this.checks);
+    return html`<header class="moxi-header">
+      <div>
+        <h1 class="moxi-title">Modules</h1>
+        <p class="moxi-summary" data-line="summary">${parts.map((part, at) => html`${at ? " · " : ""}<b>${part.figure}</b>${part.text}`)}</p>
       </div>
-      ${tail.map((text) => html`<p class="tail" data-line="tail">${text}</p>`)}`;
+      <div class="moxi-header-acts">${acts}</div>
+    </header>`;
+  }
+
+  /** A section's head: its icon and name, then its count as a chip when it has one. */
+  #head(id: string, icon: string, title: string, chip: string | null = null) {
+    return html`<div class="moxi-section-head"><h2 id=${id}><moxi-ui-icon name=${icon}></moxi-ui-icon>${title}</h2>${chip !== null
+      ? html`<span class="moxi-chip moxi-count" data-line="count">${chip}</span>` : nothing}</div>`;
+  }
+
+  /** A plain mark, or nothing for none. */
+  #mark(state: string | null) {
+    return state === null ? nothing : html`<moxi-ui-mark plain state=${state}></moxi-ui-mark>`;
   }
 
   #health() {
     const view = healthView(this.checks, this.#listed(), times);
-    const desk = this.#desk;
-    const busy = this.asking || this.checks?.running === true;
-    const right = [view.right ? html`<span data-line="checked">${view.right}</span>` : nothing,
-      desk && view.checkAgain && !busy
-        ? html`${view.right ? html`<span class="sep">·</span>` : nothing}<button type="button" data-action="check-again"
-            @click=${() => void this.#again()}>Check again</button>` : nothing,
-      this.pressed ? html`<span class="sep">·</span><span data-line="pressed">${this.pressed}</span>` : nothing];
-    return html`<section class="grp" data-group="health"><div class="gk">Health</div><div class="gl">
-      <div class="line" data-line="health"><span>${view.parts.map((part) => part.heavy
-        ? html`<span class="heavy">${part.text}</span>` : part.text)}</span><span class="right">${right}</span></div>
-      ${view.problems.map((problem) => this.#problem(problem, true))}
-      ${view.folded !== null ? html`<div class="line d" data-line="folded"><span>${view.folded.text}<span class="sep">·</span><button
-          type="button" data-action="show-warnings" aria-expanded=${this.warningsShown ? "true" : "false"}
-          @click=${() => { this.warningsShown = !this.warningsShown; }}>${this.warningsShown ? "Hide" : "Show"}</button></span></div>
-        ${this.warningsShown ? view.folded.problems.map((problem) => this.#problem(problem, true)) : nothing}` : nothing}
-      ${view.foot ? html`<p class="foot" data-line="rest">${view.foot}</p>` : nothing}
-    </div></section>`;
+    return html`<section class="moxi-section" data-group="health" aria-labelledby="modules-health">
+      ${this.#head("modules-health", "about", "Health")}
+      <div class="moxi-box line" data-line="health">${this.#mark(healthMark(this.checks))}<span>${view.parts.map((part) => part.heavy
+        ? html`<span class="heavy">${part.text}</span>` : part.text)}</span></div>
+      ${view.problems.length > 0 ? html`<div class="notices">${view.problems.map((problem) => this.#notice(problem))}</div>` : nothing}
+      ${view.folded !== null ? html`<div class="folded" data-line="folded"><span>${view.folded.text}</span><button type="button"
+          class="moxi-button moxi-quiet moxi-small" data-action="show-warnings" aria-expanded=${this.warningsShown ? "true" : "false"}
+          @click=${() => { this.warningsShown = !this.warningsShown; }}>${this.warningsShown ? "Hide" : "Show"}<moxi-ui-icon
+          name="chevron"></moxi-ui-icon></button></div>
+        ${this.warningsShown ? html`<div class="notices">${view.folded.problems.map((problem) => this.#notice(problem))}</div>`
+          : nothing}` : nothing}
+      ${view.foot ? html`<p class="rest" data-line="rest">${view.foot}</p>` : nothing}
+    </section>`;
   }
 
-  /** One failing or warning check: its detail and state; dim, its module (when `withModule`)
-   * and name; its fix and `Copy`. On the phone, one line. */
-  #problem(problem: Problem, withModule: boolean) {
-    const state = html`<span class=${problem.failing ? "heavy" : ""}>${problem.failing ? "failing" : "warning"}</span>`;
-    const who = !withModule ? nothing : problem.link !== null
-      ? html`<a href=${`/m/ui/${problem.link}`} data-line="module" @click=${this.#openFrom(problem.module)}>${problem.who}</a><span
-          class="sep">·</span>`
-      : html`<span data-line="module">${problem.who}</span><span class="sep">·</span>`;
+  /** The module's name in a problem's line: a link that opens its row, when it has one. */
+  #who(problem: Problem) {
+    return problem.link !== null
+      ? html`<a href=${`/m/ui/${problem.link}`} data-line="module" @click=${this.#openFrom(problem.module)}>${problem.who}</a>`
+      : html`<span data-line="module">${problem.who}</span>`;
+  }
+
+  /** A fix as code, and `Copy`. */
+  #fix(problem: Problem) {
+    const fix = problem.fix;
+    if (!fix) return nothing;
+    return html`<p class="cmd"><code>${fix}</code><button type="button" class="moxi-button moxi-quiet moxi-small"
+      data-action="copy" aria-label=${`Copy the fix for ${problem.name}`} @click=${() => void this.#copy(fix)}>${this.copied === fix
+        ? "Copied" : "Copy"}</button></p>`;
+  }
+
+  /** One failing or warning check under Health, as a notice: its detail at 600; dim, its
+   * module, its name and whether it fails or warns; its fix and `Copy`. On the phone, its
+   * module and name at 600. */
+  #notice(problem: Problem) {
+    const kind = problemKind(problem);
+    const state = html`<span class=${problem.failing ? "heavy" : ""} data-line="state">${problem.failing ? "failing" : "warning"}</span>`;
+    const mark = kind === "failure" ? html`<moxi-ui-icon name="problem"></moxi-ui-icon>`
+      : html`<moxi-ui-mark plain state="yours"></moxi-ui-mark>`;
     const key = `${problem.module}.${problem.name}`;
     if (!this.#desk || problem.detail === null) {
-      return html`<div class="check" data-check=${key}><div class="l"><span>${who}${problem.name}</span>${state}</div></div>`;
+      return html`<div class="notice" data-check=${key} data-kind=${kind}><span class="mk">${mark}</span><div class="words">
+        <p class="sum">${this.#who(problem)}<span class="sep">·</span>${problem.name}</p>
+        <p class="more">${state}</p></div></div>`;
     }
-    const fix = problem.fix;
+    return html`<div class="notice" data-check=${key} data-kind=${kind}><span class="mk">${mark}</span><div class="words">
+      <p class="sum">${problem.detail}</p>
+      <p class="more">${this.#who(problem)}<span class="sep">·</span>${problem.name}<span class="sep">·</span>${state}</p>
+      ${this.#fix(problem)}
+    </div></div>`;
+  }
+
+  /** One failing or warning check in an opened row: a line with its mark, its detail and
+   * state; dim under it its name, its fix and `Copy`. On the phone, its name. */
+  #problem(problem: Problem) {
+    const state = html`<span class=${problem.failing ? "heavy" : "moxi-need"}>${problem.failing ? "failing" : "warning"}</span>`;
+    const key = `${problem.module}.${problem.name}`;
+    const mark = html`<span class="mk">${this.#mark(problem.failing ? "failed" : "yours")}</span>`;
+    if (!this.#desk || problem.detail === null) {
+      return html`<div class="check" data-check=${key}><div class="l"><span class="moxi-state">${mark}<span>${problem.name}</span></span>${state}</div></div>`;
+    }
     return html`<div class="check" data-check=${key}>
-      <div class="l"><span>${problem.detail}</span>${state}</div>
-      <div class="l more"><span>${who}${problem.name}</span><span></span></div>
-      ${fix ? html`<div class="l more"><span><code>${fix}</code></span><button type="button" data-action="copy"
-        aria-label=${`Copy the fix for ${problem.name}`} @click=${() => void this.#copy(fix)}>${this.copied === fix
-          ? "Copied" : "Copy"}</button></div>` : nothing}
+      <div class="l"><span class="moxi-state">${mark}<span>${problem.detail}</span></span>${state}</div>
+      <div class="l more"><span>${problem.name}</span><span></span></div>
+      ${problem.fix ? html`<div class="more">${this.#fix(problem)}</div>` : nothing}
     </div>`;
   }
 
-  /** Installed's rows, keyed by name: a row that a new verdict moves keeps its element, so
-   * its opened lines and the blocks a `Show` placed in it stay. */
+  /** Installed: one box, one table, a row each, keyed by name: a row that a new verdict
+   * moves keeps its element, so its opened lines and the blocks a `Show` placed in it stay.
+   * A listing that failed says so over the last good rows, which stay dim. */
   #installed() {
     const value = this.value as ModulesValue;
     const rows = installedRows(value, this.checks);
-    return html`<section class="grp" data-group="installed"><div class="gk">Installed<small
-        data-line="count">${installedCount(value)}</small></div><div class="gl">
-      ${value.error ? html`<p class="state" data-line="error">${value.error}</p>` : nothing}
-      ${rows.length === 0 ? html`<p class="state">No module is listed.</p>` : nothing}
-      ${repeat(rows, (row) => row.name, (row) => this.#row(row))}
-    </div></section>`;
+    const stale = Boolean(value.error);
+    const count = value.modules.length + (value.core ? 1 : 0);
+    return html`<section class="moxi-section" data-group="installed" aria-labelledby="modules-installed">
+      ${this.#head("modules-installed", "project", "Installed", String(count))}
+      ${value.error ? html`<div class="notices failed"><div class="notice" data-kind="failure" data-line="error"><span class="mk"><moxi-ui-icon
+          name="problem"></moxi-ui-icon></span><div class="words"><p class="sum">${value.error}</p></div></div></div>` : nothing}
+      ${rows.length === 0 ? html`<moxi-ui-empty icon="project" line="No module is listed."></moxi-ui-empty>` : html`<div
+        class="moxi-box">
+        <div class="moxi-table mods" role="table" aria-labelledby="modules-installed">
+          <div class="moxi-labels" role="row">
+            <div role="columnheader" class="c-name">Module</div>
+            <div role="columnheader" class="c-what">What it is</div>
+            <div role="columnheader" class="c-state">State</div>
+            <div role="columnheader" class="c-ver">Version</div>
+            <div role="columnheader"><span class="moxi-visually-hidden">Open</span></div>
+          </div>
+          ${repeat(rows, (row) => row.name, (row) => this.#row(row, stale))}
+        </div></div>`}
+    </section>`;
   }
 
-  #row(row: InstalledRow) {
+  #row(row: InstalledRow, stale: boolean) {
     const open = this.open === row.name;
     const verdict = row.verdict;
-    const where = this.#desk ? row.summary || nothing : nothing;
-    const lead = this.#desk ? nothing : row.summary || nothing;
-    return html`<div class="item" data-module=${row.name} data-open=${open ? "true" : "false"}>
-      <moxi-ui-row name=${row.name} where=${where} lead=${lead} fact=${verdict?.text ?? nothing}
-        ?fact-heavy=${verdict?.weight === "heavy"} ?fact-strong=${verdict?.weight === "text"} toggles ?open=${open}
+    const words = verdict === null ? nothing : html`<span class="moxi-state">${this.#mark(verdictMark(row.name, this.checks))}<span
+      class=${verdict.weight === "heavy" ? "verdict failing" : verdict.weight === "text" ? "verdict moxi-need" : "verdict"}
+      data-line="verdict">${verdict.text}</span></span>`;
+    return html`<moxi-ui-row class=${stale ? "item stale" : "item"} layout="table" toggles name=${moduleWords(row.name)}
+        data-module=${row.name} data-open=${open ? "true" : "false"} ?open=${open}
         @moxi-row-toggle=${() => this.#toggleRow(row.name)}>
-        ${row.version ? html`<span slot="acts-one" class="ver" data-line="version">${row.version}</span>` : nothing}
-        <button type="button" slot="acts-one" class="do" data-action="open" aria-expanded=${open ? "true" : "false"}
-          aria-label=${`${open ? "Close" : "Open"} ${moduleWords(row.name)}`}
-          @click=${() => this.#toggleRow(row.name)}>${open ? "Close" : "Open"}</button>
-        ${open ? this.#openLines(row.name) : nothing}
-      </moxi-ui-row>
-    </div>`;
+      <div slot="cell" role="cell" class="c-name" data-line="name">${row.name}</div>
+      <div slot="cell" role="cell" class="c-what" data-line="summary">${row.summary}</div>
+      <div slot="cell" role="cell" class="c-state">${words}</div>
+      <div slot="cell" role="cell" class="c-ver" data-label="Version">${row.version
+        ? html`<code data-line="version">${row.version}</code>` : nothing}</div>
+      ${open ? this.#openLines(row) : nothing}
+    </moxi-ui-row>`;
   }
 
   /** The open row's lines, each only when its fact is there; ui's once `ui.servers`' first
-   * value is in, so they draw in one step. */
-  #openLines(name: string) {
+   * value is in, so they draw in one step. What it is and Version lead them while a narrow
+   * box leaves their columns out. */
+  #openLines(row: InstalledRow) {
+    const name = row.name;
     if (name === "ui" && !this.serversIn) return html`<div class="det" data-part="opened" data-waiting></div>`;
     const servers = name === "ui" ? serversView(this.servers, times) : null;
     const requires = requiresLine(name, this.value, this.checks);
@@ -583,9 +693,13 @@ export class ModulesPage extends LitElement {
     const comps = componentsView(name, this.value);
     const foot = this.#desk ? footItems(name, this.value) : [];
     return html`<div class="det" data-part="opened">
+      ${row.summary ? html`<div class="r if-what" data-line="What it is"><span class="k">What it is</span><div class="f">
+        <p>${row.summary}</p></div></div>` : nothing}
+      ${row.version ? html`<div class="r if-ver" data-line="Version"><span class="k">Version</span><div class="f">
+        <p><code>${row.version}</code></p></div></div>` : nothing}
       ${this.#desk ? this.#checks(name) : this.#phoneChecks(name)}
       ${servers !== null ? html`<div class="r" data-line="Servers"><span class="k">Servers</span><div class="f">
-          <div class="top"><span>${servers.line}<span class="sep">·</span><button type="button" data-action="show-servers"
+          <div class="top"><span>${servers.line}<span class="sep">·</span><button type="button" class="text" data-action="show-servers"
             aria-expanded=${this.allServers ? "true" : "false"}
             @click=${() => this.#toggleShown("servers")}>${this.allServers ? "Hide" : "Show"}</button></span></div>
           ${this.allServers ? servers.lines.map((line) => html`<div class="pair" data-server=${line.label}>
@@ -614,7 +728,8 @@ export class ModulesPage extends LitElement {
     const all = this.allChecks;
     const act = view.act === null ? nothing : this.own?.busy
       ? html`<span class="right d" role="status">${view.act}</span>`
-      : html`<button type="button" class="right" data-action="check-one" @click=${() => void this.#checkOne(name)}>${view.act}</button>`;
+      : html`<button type="button" class="right moxi-button moxi-small" data-action="check-one"
+          @click=${() => void this.#checkOne(name)}>${view.act}</button>`;
     const listPassing = view.folded === null || all;
     const anything = view.heading !== null || view.problems.length > 0 || view.passing.length > 0 || view.notInUse.length > 0;
     if (!anything && view.act === null) return nothing;
@@ -623,9 +738,9 @@ export class ModulesPage extends LitElement {
     return html`<div class="r" data-line="Checks"><span class="k">Checks</span><div class="f">
         <div class="top">${view.heading !== null ? html`<span class="d" data-line="own">${view.heading}</span>` : html`<span></span>`}${act}</div>
         ${view.error !== null ? html`<p class="d" data-line="own-error">${view.error}</p>` : nothing}
-        ${view.problems.map((problem) => this.#problem(problem, false))}
+        ${view.problems.map((problem) => this.#problem(problem))}
         ${view.folded !== null ? html`<p class="d" data-line="passing">${view.folded}<span class="sep">·</span><button type="button"
-            data-action="show-checks" aria-expanded=${all ? "true" : "false"}
+            class="text" data-action="show-checks" aria-expanded=${all ? "true" : "false"}
             @click=${() => this.#toggleShown("checks")}>${all ? "Hide" : "Show"}</button></p>` : nothing}
         ${listPassing ? this.#pairs(view.passing) : nothing}
       </div></div>
@@ -649,7 +764,7 @@ export class ModulesPage extends LitElement {
     const showing = this.showing !== null && this.showing.module === name ? this.showing : null;
     const held = showing !== null && showing.hold.held;
     return html`<div class="r" data-line="Components"><span class="k">Components</span><div class="f">
-        <div class="top"><span>${comps.titles}</span>${comps.blocks.length ? html`<button type="button" class="right"
+        <div class="top"><span>${comps.titles}</span>${comps.blocks.length ? html`<button type="button" class="right text"
           data-action="show-components" aria-expanded=${showing !== null ? "true" : "false"}
           @click=${() => this.#toggleShown("components")}>${showing !== null ? "Hide" : "Show"}</button>` : nothing}</div>
         ${comps.refused.map((text) => html`<p class="d">${text}</p>`)}
@@ -661,28 +776,32 @@ export class ModulesPage extends LitElement {
   #couldAdd() {
     const offer = couldAdd(this.catalogue, this.value);
     if (offer === null) return nothing;
-    return html`<section class="grp" data-group="add"><div class="gk">Could add</div><div class="gl">
-      <div class="line" data-line="add"><span>${offer.line}<span class="sep">·</span><button type="button" data-action="show-add"
-        aria-expanded=${this.add ? "true" : "false"} @click=${() => this.#toggleAdd()}>${this.add ? "Hide" : "Show"}</button></span></div>
-      ${this.add ? html`
-        ${offer.modules.map((mod) => html`<div class="add" data-add=${mod.name}>
-          <p>${mod.name}</p>
-          ${mod.summary ? html`<p class="more">${mod.summary}</p>` : nothing}
-          ${mod.with.map((text) => html`<p class="more">${text}</p>`)}
-          ${this.#command(mod.install)}
-        </div>`)}
-        ${offer.extras.map((extra) => html`<div class="add" data-add=${`${extra.module}[${extra.extra}]`}>
-          <p>${extra.title}</p>
-          ${extra.sentence ? html`<p class="more">${extra.sentence}</p>` : nothing}
-          ${this.#command(extra.install)}
-        </div>`)}` : nothing}
-    </div></section>`;
+    return html`<section class="moxi-section" data-group="add" aria-labelledby="modules-add">
+      ${this.#head("modules-add", "add", "Could add")}
+      <div class="moxi-box">
+        <div class="line" data-line="add"><span>${offer.line}</span><button type="button" class="moxi-button moxi-quiet moxi-small"
+          data-action="show-add" aria-expanded=${this.add ? "true" : "false"} @click=${() => this.#toggleAdd()}
+          >${this.add ? "Hide" : "Show"}<moxi-ui-icon name="chevron"></moxi-ui-icon></button></div>
+        ${this.add ? html`
+          ${offer.modules.map((mod) => html`<div class="add" data-add=${mod.name}>
+            <p class="nm">${mod.name}</p>
+            ${mod.summary ? html`<p class="more">${mod.summary}</p>` : nothing}
+            ${mod.with.map((text) => html`<p class="more">${text}</p>`)}
+            ${this.#command(mod.install)}
+          </div>`)}
+          ${offer.extras.map((extra) => html`<div class="add" data-add=${`${extra.module}[${extra.extra}]`}>
+            <p class="nm">${extra.title}</p>
+            ${extra.sentence ? html`<p class="more">${extra.sentence}</p>` : nothing}
+            ${this.#command(extra.install)}
+          </div>`)}` : nothing}
+      </div>
+    </section>`;
   }
 
   #command(text: string) {
     if (!text) return nothing;
-    return html`<p class="cmd"><code>${text}</code><button type="button" data-action="copy" aria-label=${`Copy ${text}`}
-      @click=${() => void this.#copy(text)}>${this.copied === text ? "Copied" : "Copy"}</button></p>`;
+    return html`<p class="cmd"><code>${text}</code><button type="button" class="moxi-button moxi-quiet moxi-small" data-action="copy"
+      aria-label=${`Copy ${text}`} @click=${() => void this.#copy(text)}>${this.copied === text ? "Copied" : "Copy"}</button></p>`;
   }
 }
 

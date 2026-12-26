@@ -15,8 +15,8 @@ import time
 from pathlib import Path
 
 import pytest
-from moxi_dev.testing import short_dir
 from moxi_sessions import api as sessions
+from snapshot_format_one import make_format_one
 
 from moxi_memory import (cli, index, links, snapshot, snapshot_check, snapshot_guard,
                          snapshot_sandbox, snapshot_seat)
@@ -37,18 +37,6 @@ PROMPT = ("please recall what we chose for the zephyrine harbour tidewater gauge
           "brass housing")
 REFUSAL = ("Refused before it ran (memory snapshot-read guard): this call reaches /x, a "
            "live notes folder.")
-
-
-@pytest.fixture(autouse=True)
-def short_home(monkeypatch):
-    """On Windows, memory's home in a short folder: a snapshot's clone under the test's
-    profile passes 260 characters, which Windows refuses while long paths are off."""
-    if os.name != "nt":
-        yield
-        return
-    with short_dir() as home:
-        monkeypatch.setenv("MOXI_MEMORY_HOME", os.path.realpath(home))
-        yield
 
 
 @pytest.fixture(autouse=True)
@@ -111,16 +99,20 @@ class Run:
     live repo the snapshot froze (`repo`); `work` is its working folder in the run's
     clone."""
 
-    def __init__(self, tmp_path, *, sandboxed=False, version="2.1.314"):
+    def __init__(self, tmp_path, *, sandboxed=False, version="2.1.314", before_cut=None):
         self.tmp = tmp_path
         notes_root()
         plant()
+        if before_cut is not None:
+            before_cut()
         markers = tmp_path / "markers.txt"
         markers.write_text(MARKER + "\n")
         self.markers = markers
         self.repo = project_repo(tmp_path)
         self.added = snapshot.add(snapshot.Ask(name="c1", at=AT, markers=(str(markers),),
                                                repo_dirs=(str(self.repo),)))
+        if before_cut is not None:
+            make_format_one(self.added.path)
         self.seat = snapshot_seat.make_snapshot_run("c1", launch_id="l1", work_dir=self.repo,
                                                     sandboxed=sandboxed)
         self.work = self.seat.plan.seat_dir
@@ -198,6 +190,25 @@ def test_a_session_id_the_snapshot_doesnt_hold_is_flagged(run):
 def test_the_runs_own_and_the_held_sessions_ids_are_not_flagged(run):
     run.t.user(f"You are session {RUN}; the snapshot holds {HELD}.")
     assert run.check().flags == []
+
+
+def test_a_session_held_only_by_a_format_1_snapshots_list_is_not_flagged(tmp_path):
+    listed = "0190b000-0000-7000-8000-00000000c00a"
+
+    def unread_session():
+        """A session before the moment that the index never read: only the list holds it."""
+        t = T.ClaudeTranscript(sessions.root("claude"), session_id=listed, start=START)
+        t.user("a session the index never read")
+        t.write()
+
+    made = Run(tmp_path, before_cut=unread_session)
+    try:
+        assert "cut-list.jsonl" in os.listdir(made.added.path)
+        made.t.user("Look into it.")
+        made.call("Bash", {"command": "moxi sessions list"}, f"claude {listed} 2026-01-01")
+        assert made.check().flags == []
+    finally:
+        made.close()
 
 
 # -- flag 2: a protected path or a loopback address that brought something back --------
@@ -661,6 +672,66 @@ def test_a_settings_file_that_differs_from_the_clone_at_the_moment_is_listed(
     assert sorted(changed) == sorted(
         f"run l2: settings file {work / '.claude' / name} differs from the one the "
         "launch found" for name in ("settings.json", "settings.local.json"))
+
+
+def _sign(run, line):
+    """A line written to the run's signs file as a command in the seat could write it."""
+    signs = run.seat.run_dir / "state" / snapshot_sandbox.SIGNS
+    with open(signs, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(line) + "\n")
+
+
+def _other_clone(run, tmp_path) -> dict:
+    """A launch line naming a clone that isn't the run's, with a good line's settings."""
+    good = probe(run, "launch").line()
+    os.unlink(run.seat.run_dir / "state" / snapshot_sandbox.SIGNS)
+    return {**good, "work": str(tmp_path / "another-run" / "work")}
+
+
+def _settings_changed(run):
+    (run.work / ".claude" / "settings.json").write_text('{"sandbox": {"enabled": false}}')
+
+
+def test_a_launch_line_naming_another_clone_after_a_good_one_is_listed(sandboxed_run,
+                                                                       tmp_path):
+    run = sandboxed_run
+    wrong = _other_clone(run, tmp_path)
+    good = probe(run, "launch")
+    assert good.work == str(run.seat.run_dir / "work")
+    _sign(run, wrong)
+    run.t.user("Look.")
+    _settings_changed(run)
+    lines = run.check().sandbox
+    assert (f"run l1: a launch probe line names the clone {wrong['work']}, not the run's "
+            f"own {good.work}, so its settings files can't be compared") in lines
+    assert (f"run l1: settings file {run.work / '.claude' / 'settings.json'} differs from "
+            "the one the launch found") in lines
+
+
+def test_a_first_launch_line_naming_another_clone_is_not_compared(sandboxed_run, tmp_path):
+    run = sandboxed_run
+    wrong = _other_clone(run, tmp_path)
+    _sign(run, wrong)
+    probe(run, "launch")
+    _sign(run, {key: value for key, value in wrong.items() if key != "work"})
+    run.t.user("Look.")
+    _settings_changed(run)
+    lines = run.check().sandbox
+    assert any(f"names the clone {wrong['work']}, not the run's own" in x for x in lines)
+    assert any("names the clone None, not the run's own" in x for x in lines)
+    assert not [x for x in lines if "differs from the one the launch found" in x]
+
+
+def test_a_refused_launch_line_is_no_launch_line(sandboxed_run, tmp_path):
+    run = sandboxed_run
+    run_dir = run.seat.run_dir
+    found = snapshot_sandbox.probe_sandbox(run_dir, kind="launch", cwd=str(tmp_path))
+    assert found.refused is not None
+    run.t.user("Look.")
+    lines = run.check().sandbox
+    assert f"run l1: a launch probe told no clone: {found.refused}" in lines
+    assert ("run l1: no launch probe line, so its settings files can't be compared"
+            in lines)
 
 
 def test_an_unsandboxed_run_computes_no_sandbox_flag_or_list(run):

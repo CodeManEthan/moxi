@@ -586,19 +586,6 @@ def chain_state(repo: Repo, event: str) -> tuple[Path, str, bool]:
     return (held or hooks)[0], shim.chain_line(event, stdin=event in STDIN_EVENTS), bool(held)
 
 
-def check_shims(repo: Repo, state: State, events) -> list[str]:
-    """Why a shim for each of `events` can't be placed, if any can't; writes nothing."""
-    if state.mode != "shim" or not repo.hooks_inside:
-        return []
-    out = []
-    for event in sorted(events):
-        try:
-            shim.check_place(repo.hooks_dir, event, moved=event in state.moved)
-        except shim.ShimRefused as exc:
-            out.append(f"{event}: {exc}")
-    return out
-
-
 def _present(path: Path) -> bool:
     return path.exists() or path.is_symlink()
 
@@ -895,5 +882,5 @@ __all__ = ["Repo", "GitDirOnly", "git_dir_only", "State", "Sync", "NotARepo", "G
            "resolve", "resolve_repo", "work_tree", "read", "register", "set_enabled", "clear_recorded",
            "apply_settings", "remove_piece",
            "set_mode", "plan_enabled", "plan_register", "plan_settings", "plan_mode", "plan_sync", "sync", "SyncPlan", "Step", "item", "remove_all", "pick_mode", "git_version", "parse_version",
-           "interpreter", "runner_file", "chain_state", "chain_hooks", "holds_chain_line", "check_shims", "key_of", "worktrees",
+           "interpreter", "runner_file", "chain_state", "chain_hooks", "holds_chain_line", "key_of", "worktrees",
            "leftovers"]

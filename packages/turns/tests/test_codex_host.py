@@ -211,6 +211,17 @@ def test_a_submitted_delivery_is_tied_to_the_app_servers_turn(turns_env):
         end_endpoint(endpoint)
 
 
+def test_the_session_answer_says_neither_window_nor_guards(turns_env):
+    endpoint, harness, app = _host(turns_env)
+    try:
+        answer = endpoint.session()
+        assert "window" not in answer and "guards" not in answer
+        session = Session(endpoint.address, answer, endpoint_dir=endpoint.dir)
+        assert (session.window, session.guards) == (None, None)
+    finally:
+        end_endpoint(endpoint)
+
+
 def test_a_deliverys_end_carries_its_turns_last_agent_message(turns_env):
     endpoint, harness, app = _host(turns_env)
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
@@ -2033,5 +2044,42 @@ def test_the_session_reports_where_its_codex_home_keeps_sessions(turns_env, tmp_
     try:
         session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
         assert session.cache_source == harness.cache_source is not None
+    finally:
+        end_endpoint(endpoint)
+
+
+@pytest.mark.parametrize("opened", [[], None], ids=["the host", "a launch"])
+def test_a_window_that_closes_before_the_launch_finds_its_session(turns_env, monkeypatch,
+                                                                  opened):
+    # The window opens on the accepted first load, so a person can close it before the
+    # launch has found the session it made. For the host that is the session's ordinary
+    # end, which it reads off the endpoint; a launch that returns a session has none.
+    made = []
+
+    class Harness(CodexHarness):
+        def __init__(self, cwd, **kwargs):
+            super().__init__(cwd, **kwargs, ping=["/env/bin/moxi-turns-ping"],
+                             client_factory=lambda **kw: FakeClient(self, **kw),
+                             app_server_factory=FakeAppServer, window_factory=_NoWindow)
+            made.append(self)
+
+    find = codex_module.turns_client.find
+
+    def find_after_the_window_closed(**kwargs):
+        assert made[0]._accepted.is_set()
+        made[0].window_closed(-9)
+        return find(**kwargs)
+
+    monkeypatch.setattr(codex_module, "CodexHarness", Harness)
+    monkeypatch.setattr(codex_module.turns_client, "find", find_after_the_window_closed)
+    if opened is None:
+        with pytest.raises(RuntimeError, match="could not be found"):
+            codex_module._launch(turns_env, window=True)
+        assert made[0].endpoint.is_gone
+        return
+    session, endpoint = codex_module._launch(turns_env, window=True, opened=opened)
+    try:
+        assert session is None and endpoint is opened[0]
+        assert endpoint.gone_reason == "the Codex window closed with status -9"
     finally:
         end_endpoint(endpoint)

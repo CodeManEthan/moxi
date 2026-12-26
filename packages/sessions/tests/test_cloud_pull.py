@@ -19,7 +19,8 @@ from cloud_kit import (ANSWER, CALLER, KEY, KEY_B, SHORT_WAIT_S, WAIT_S, WINDOWS
                        pull, stored_lines, uuids)
 from conftest import write_config
 from moxi import config as core_config
-from moxi import modules, terminal
+from moxi import git as core_git
+from moxi import modules, proc, terminal
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 
 from moxi_sessions import cli, cloud, cloudpull, cloudrepo, cloudstop
@@ -58,13 +59,15 @@ def test_purge_runs_the_same_way_before_and_after_and_its_exit_1_is_nothing_to_r
     assert cloud.read_list()["leftover"] is None
 
 
-def test_the_store_keeps_the_clouds_lines_with_the_store_id_and_no_cwd(fake):
+def test_the_store_keeps_the_clouds_lines_with_the_store_id_and_no_pull_cwd_or_entrypoint(
+        fake):
     lines = cloud_session("c", 4)
     fake.scenario(cloud=lines)
     pulled = pull()
     assert (pulled.answer, pulled.new_lines, pulled.lines_stored) == (cloud.OK, 5, 5)
     sid = cloud.store_id(KEY)
-    assert stored_lines() == [{**line, "sessionId": sid} for line in lines]
+    bare = [{k: v for k, v in line.items() if k != "entrypoint"} for line in lines]
+    assert stored_lines() == [{**line, "sessionId": sid} for line in bare]
     entry = cloud.entry_for(KEY)
     assert entry["state"] == cloud.LIVE and entry["lines_stored"] == 5
     assert entry["newest_line_at"] == "2026-12-01T10:04:30.000Z"
@@ -139,7 +142,7 @@ def test_pull_env_removes_every_moxi_name_and_sets_the_records_names(tmp_path):
 def test_pull_env_folds_case_on_windows(tmp_path):
     base = {"Path": "C:\\unit", "moxi_comms_agent": "a", "Claude_Code_Entrypoint": "cli",
             "claude_config_dir": "C:\\mine", "ai_agent": "x", "Codex_Home": "C:\\codex",
-            "SystemRoot": "C:\\Windows"}
+            "SystemRoot": "C:\\Windows", "MOXI_HOME": str(tmp_path / "moxi")}
     record = terminal.Record(tmp_path / "terminal.json",
                              {"PATH": "C:\\term", "CLAUDE_CONFIG_DIR": "C:\\term-claude"},
                              "0.0.0")
@@ -248,6 +251,35 @@ def test_a_pull_from_a_git_hook_never_touches_the_hooks_repository(fake, monkeyp
     env = fake.calls("start")[0]["env"]
     assert "GIT_DIR" not in env and "GIT_WORK_TREE" not in env
     assert env["GIT_ALLOW_PROTOCOL"] == "none"
+
+
+def test_a_pull_runs_without_the_variables_that_say_where_git_looks(tmp_path):
+    leaked = dict.fromkeys((*core_git.LOCAL_VARS, "GIT_NAMESPACE", "GIT_TEMPLATE_DIR"), "x")
+    base = {**leaked, "PATH": "/own/bin", "GIT_SSH_COMMAND": "ssh -v",
+            "MOXI_HOME": str(tmp_path / "moxi")}
+    env = cloudpull.pull_env(base, use_record=False, is_windows=False)
+    assert env == {"PATH": "/own/bin", "GIT_SSH_COMMAND": "ssh -v",
+                   "GIT_ALLOW_PROTOCOL": "none"}
+
+
+@pytest.mark.parametrize(("answer", "said"), [
+    (subprocess.TimeoutExpired("git", 30.0), "git gave no answer in 30 seconds"),
+    (PermissionError(13, "made-up reason"), "git could not run: made-up reason"),
+    (subprocess.CompletedProcess([], 3, b"", b""), "git exited 3"),
+    (subprocess.CompletedProcess([], 128, b"", b"fatal: made up\nand more\n"),
+     "fatal: made up and more"),
+], ids=["out-of-time", "not-started", "silent", "refused"])
+def test_a_pull_dir_git_cannot_make_says_what_git_did(fake, monkeypatch, answer, said):
+    def run(argv, **kwargs):
+        assert "init" in argv, "nothing else may start"
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(proc, "run", run)
+    pulled = pull()
+    assert (pulled.answer, pulled.line) == (cloud.FAILED, f"git init failed: {said}")
+    assert cloudstop.stopped() is None
 
 
 # --- the account ------------------------------------------------------------------------
@@ -529,7 +561,7 @@ def test_one_pull_runs_at_a_time(fake, enabled):
     assert a_end <= b_start
 
 
-def test_a_list_write_completes_while_a_pull_holds_the_pull_lock(fake):
+def test_a_list_write_completes_while_a_pull_holds_the_pull_lock(fake, enabled):
     cloud.cloud_add(KEY, source="startup")
     fake.scenario(sleep_after_s=3.0)
     done: list[cloudpull.Pulled] = []

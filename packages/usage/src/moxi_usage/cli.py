@@ -17,6 +17,10 @@
     moxi usage skills [--utc] [--no-pass] [--json]
     moxi usage index [--rebuild] [--force] [--no-wait] [--check] [--json]
 
+An agent the launcher starts runs these at its launch's `usage_cli` level
+(`moxi_usage.access`): `off` none, `own` only those naming its own session, `all` every
+one. A refusal prints one line on stderr and exits 3.
+
 `prices MODEL` prints the model's facts and where each came from, and exits 1 when the
 table does not know the model; `prices` alone prints the layers in effect. `prices update`
 fetches LiteLLM's price file and writes the snapshot layer (`moxi_usage.prices`); a fetch
@@ -60,7 +64,9 @@ from the index (`moxi_usage.reports`). Days are cut in the shown zone, or UTC wi
 `--utc`; `--since` and `--until` are days (`YYYY-MM-DD`, `YYYYMMDD`, `Nov 5`, `today`),
 both included, or times (`YYYY-MM-DDTHH:MM`) in the same zone. A cost the model table
 cannot give is never printed as $0: the row is marked and the tokens are counted as
-unpriced.
+unpriced. A report that counts a stored cloud copy says once, under its rows, that its
+figures are a lower bound, with what sessions says the copies lack
+(`lower_bound_lines`); its `--json` holds the same as `lower_bound`.
 
 `terms` prints every term of each cost: per price group, each token class's tokens, the
 price it paid and the dollars, adding up to the group's cost; then the total and the cost
@@ -102,6 +108,7 @@ from moxi import exit as codes
 from moxi import times
 from moxi.config import ConfigError
 
+from . import access
 from . import harnesses
 
 #: How many model ids `prices update` names per change before it counts the rest.
@@ -110,8 +117,15 @@ SHOWN = 20
 
 def main(argv: Sequence[str] | None = None, *, prog: str = "moxi usage") -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    level = access.level()
+    if level == access.CLI_OFF:
+        return access.print_refusal(access.OFF_LINE.format(prog=prog))
     if args[:2] == ["prices", "update"]:
-        return _update(_update_parser(prog).parse_args(args[2:]), prog)
+        parsed_update = _update_parser(prog).parse_args(args[2:])
+        if level == access.CLI_OWN:
+            return access.print_refusal(
+                access.OWN_LINE.format(prog=prog, command="prices update"))
+        return _update(parsed_update, prog)
     parser = argparse.ArgumentParser(prog=prog, description="Model facts, limits, room "
                                      "under a limit rule, context and token costs.")
     verbs = parser.add_subparsers(dest="verb", metavar="VERB")
@@ -149,6 +163,10 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi usage") -> int:
     _skills_parser(verbs)
     _index_parser(verbs)
     parsed = parser.parse_args(args)
+    if level == access.CLI_OWN:
+        line = access.refusal(prog, *access.command(parsed))
+        if line is not None:
+            return access.print_refusal(line)
     try:
         if parsed.verb == "limits":
             return _limits(parsed, prog)
@@ -673,8 +691,10 @@ def _main_limits() -> set[str]:
 
 
 def _points_text(value: float | None) -> str:
-    """A usage point in text: one decimal."""
-    return "?" if value is None else f"{value:.1f}"
+    """A usage point in text: one decimal, `under 0.1` for a small share."""
+    from .points import shown_points
+
+    return "?" if value is None else shown_points(value)
 
 
 def _point_marks(value: Any) -> str:
@@ -688,7 +708,7 @@ def _point_marks(value: Any) -> str:
 def _point_cell(value: Any, *, per_hour: bool = False) -> str:
     if value.value is None:
         return "?" + _point_marks(value)
-    return f"{value.value:.1f}{'/h' if per_hour else ''}" + _point_marks(value)
+    return f"{_points_text(value.value)}{'/h' if per_hour else ''}" + _point_marks(value)
 
 
 def _percent_rate_cell(value: Any) -> str:
@@ -738,6 +758,12 @@ def _room_parser(verbs: Any) -> None:
                       help="a wrap mark at a percent; repeat for more than one")
     room.add_argument("--when-unknown", choices=("wait", "go"),
                       help="what to answer when a mark cannot be told; wait by default")
+    room.add_argument("--min-usage-points-left", type=float, metavar="POINTS",
+                      help="the usage points of 100 each window must keep after the job")
+    room.add_argument("--when-usage-points-unknown", choices=("wait", "go"),
+                      help="what to answer when the floor cannot be told on a window; "
+                           "wait by default")
+    room.add_argument("--work", help="the job's work label, whose profile the floor reads")
     room.add_argument("--no-pull", dest="pull", action="store_false",
                       help="never runs a harness's usage command, even when the newest "
                            "reading is stale")
@@ -756,7 +782,7 @@ def _room(args: argparse.Namespace, prog: str) -> int:
         return codes.USAGE
     try:
         answer = room(args.harness, mapping, pull=args.pull,
-                      usage_account=args.usage_account)
+                      usage_account=args.usage_account, work=args.work)
     except StoreTooNew as exc:
         print(f"{prog} room: {exc}", file=sys.stderr)
         return exc.exit_code
@@ -801,6 +827,10 @@ def _command_rule(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
         mapping["wrap_marks"] = wrap_marks
     if args.when_unknown is not None:
         mapping["when_unknown"] = args.when_unknown
+    if args.min_usage_points_left is not None:
+        mapping["min_usage_points_left"] = args.min_usage_points_left
+    if args.when_usage_points_unknown is not None:
+        mapping["when_usage_points_unknown"] = args.when_usage_points_unknown
     problems.extend(_shape_problems(mapping))
     return mapping, problems
 
@@ -1177,11 +1207,25 @@ def _footnotes(found: Any, *, days: bool) -> list[str]:
     if total.get("unknown_rows"):
         lines.append(f"?: {total['unknown_rows']} requests had a token count their harness "
                      "did not report; those totals are at least the sums shown.")
+    lines.extend(lower_bound_lines(found))
     lines.extend(f"rule: {rule}" for rule in found.rules)
     zone = "local time" if found.tz == "local" else found.tz
     lines.extend(line for line in (f"days in {zone}" if days else None,
                                    found.index.get("note")) if line)
     return lines
+
+
+def lower_bound_lines(found: Any) -> list[str]:
+    """A report's word that it counts stored cloud copies, so its figures are at least
+    what they show: one line, then what sessions says the copies lack, a line each; none
+    for a report that counts no copy."""
+    bound = getattr(found, "lower_bound", None)
+    if not bound:
+        return []
+    count = bound["copies"]
+    said = f"{count} cloud cop{'y' if count == 1 else 'ies'}"
+    return [f"lower bound: these figures count {said}, so they are at least what they "
+            "show.", *(f"  {line}" for line in bound["lacks"])]
 
 
 #: Where the dollars start on a line of `terms`'s text.

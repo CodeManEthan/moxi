@@ -28,7 +28,39 @@ pull's answer and first error line, when a pull last brought a new line, its new
 line's time, its interval, its state (`STATES`), its counts of misses and failures in a
 row, its gaps, how many lines are stored, and `repo`, the repository's name Claude Code
 asked a checkout of. The list's `leftover` names a pull's copy the last pull couldn't
-remove. The stop that holds every pull is no part of the list (`moxi_sessions.cloudstop`).
+remove.
+
+**The folder.** Once its copy is placed, an entry also holds `folder`, the folder its
+repository is checked out in on this machine, which every stored line names as its `cwd`
+(`""` when a look found none), and `folder_looked_at`, when its repository was last looked
+for (`now_stamp`; `moxi_sessions.cloudpull.place_copies`). An entry without `folder` was
+never placed: `new_entry` leaves it out, and the next look places it. The stop that holds every pull is no part of the list (`moxi_sessions.cloudstop`).
+While `cloud.enabled` is off, `cloud_add` records nothing for a source no person types
+(`UNTYPED_SOURCES`) and returns None.
+
+**Hand-overs.** A session the connector's `startup` handed over also holds `handover_at`,
+when `startup` last handed it over, and, once a newer session's hand-over made it the
+previous one, `next_handover_at`, that hand-over's time (`HANDOVER_KEYS`; an entry without
+them reads as none), and `identity` (`IDENTITY`), the identifier the call that gave its
+newest hand-over named, the agent's name. `identity` is no key of `new_entry`: an entry
+without it (one added by hand, by the cloud module, or written by an older sessions)
+reads as no name, and nothing rewrites the list to add one.
+`record_handover(session, at=..., identity=...)` records the id (source `startup`), its
+hand-over and its name under one write of the list, and names the session that became the
+previous one, which the caller pulls, and whether the entry's name changed.
+
+"The previous one" is per identifier: a hand-over is compared only with the entries that
+hold the same identifier. The previous session is the newest one before this hand-over
+when it is the newest one, or this session itself when a newer hand-over is already
+recorded (two hand-overs recorded out of order). The same session handed over again under
+the same name moves only its own time; a previous session handed over again is no longer
+previous. A session handed over under another identifier takes the newer one, and has a
+new place among that identifier's sessions: the one before it there becomes previous,
+also when it was the newest under its old identifier, whose entries are left as they are.
+An entry without a name is nobody's previous session and has none itself: its hand-over
+time is recorded, and nothing is pulled for it. A hand-over without a name leaves a stored
+name as it is, and one at or before the entry's own hand-over (recorded late) changes
+nothing, its name included.
 
 **Gaps.** A gap is turns no pull brought: `since` and `until`, the times of the lines on
 either side of it (`since` None for a session whose start was never pulled), and
@@ -75,6 +107,9 @@ LIST_NAME = "cloud.json"
 LIST_FORMAT = 1
 PULL_DIR_NAME = "cloud-pull"
 PULL_LOCK_NAME = "cloud-pull.lock"
+#: The core's folder of a module's logs, under its state dir, and the cloud copies' log.
+LOGS_DIR_NAME = "logs"
+LOG_NAME = "cloud.log"
 #: The pull folder's name as Claude Code keeps it in the name of the project folder it
 #: writes a pull's copy into. Claude Code makes that name from the folder's path, each
 #: character but a letter or a digit turned to `-`, and shortens one longer than
@@ -102,6 +137,15 @@ MISSES = (NOT_FOUND, NO_HISTORY, NO_CHECKOUT, REFUSED)
 
 #: Where a session's id came from.
 SOURCES = ("hand", "startup", "cloud-cli")
+#: The sources no person types: `cloud_add` records them only while `cloud.enabled` is on.
+UNTYPED_SOURCES = ("startup", "cloud-cli")
+#: A session's hand-over keys: when `startup` last handed it over, and the time of the
+#: newer session's hand-over that made it the previous one.
+HANDOVER_AT = "handover_at"
+NEXT_HANDOVER_AT = "next_handover_at"
+HANDOVER_KEYS = (HANDOVER_AT, NEXT_HANDOVER_AT)
+#: The key of the identifier the newest hand-over gave (the agent's name), when one did.
+IDENTITY = "identity"
 
 INTERVAL_MIN_S = 5 * 60
 INTERVAL_MAX_S = 2 * 60 * 60
@@ -173,6 +217,12 @@ def pull_dir(env: Mapping[str, str] | None = None) -> Path:
 def pull_lock_path(env: Mapping[str, str] | None = None) -> Path:
     """The pull lock: one pull runs at a time."""
     return state_dir(env) / PULL_LOCK_NAME
+
+
+def log_path(env: Mapping[str, str] | None = None) -> Path:
+    """sessions' log of its cloud copies, `<sessions state dir>/logs/cloud.log`, the file
+    a hand-over's child writes to; on macOS and Windows the `cloud` timer's log too."""
+    return state_dir(env) / LOGS_DIR_NAME / LOG_NAME
 
 
 def store_root(env: Mapping[str, str] | None = None) -> Path:
@@ -269,6 +319,24 @@ def stamp_seconds(stamp: str | None) -> float | None:
         return None
 
 
+def handover_stamp(at: datetime) -> str:
+    """A stored hand-over stamp for `at`: UTC, to the microsecond, so two hand-overs in one
+    second keep their order."""
+    return at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")  # noqa: MX7 -- a stored machine stamp
+
+
+def handover_moment(stamp: object) -> datetime | None:
+    """The moment of a stored or given hand-over stamp, aware and in UTC, or None for
+    anything that isn't one."""
+    if not isinstance(stamp, str) or not stamp:
+        return None
+    try:
+        at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return at.astimezone(UTC) if at.tzinfo is not None else None
+
+
 def _empty() -> dict:
     return {"format": LIST_FORMAT, "sessions": {HARNESS: {}}, "leftover": None}
 
@@ -348,30 +416,121 @@ def new_entry(key: str, form: str, source: str, now: float) -> dict:
     }
 
 
+def is_switched_off(source: str) -> bool:
+    """True when `source` is one no person types (`UNTYPED_SOURCES`) and `cloud.enabled`
+    is off. Raises `moxi.config.ConfigError` when the config can't be read."""
+    if source not in UNTYPED_SOURCES:
+        return False
+    from . import settings
+
+    return not settings.cloud_enabled()
+
+
+def _added(doc: dict, key: str, form: str, source: str, when: float) -> dict:
+    """The entry of `key` in `doc`, made when it isn't there, with `source` among its
+    sources; a `settled` or `unpullable` one turns `live` again."""
+    rows = doc["sessions"][HARNESS]
+    entry = rows.get(key)
+    if entry is None:
+        entry = rows[key] = new_entry(key, form, source, when)
+        return entry
+    if source not in entry["sources"]:
+        entry["sources"].append(source)
+    if entry["state"] in (SETTLED, UNPULLABLE):
+        revive(entry)
+    return entry
+
+
 def cloud_add(session: str, *, source: str, now: float | None = None,
-              env: Mapping[str, str] | None = None) -> dict:
+              env: Mapping[str, str] | None = None) -> dict | None:
     """Record the cloud session `session` (an id in either form, or its link) as come from
     `source`, and return its entry. A session already listed gains the source; one that
     was `settled` or `unpullable` turns `live` again, since its id reached Moxi again.
-    Raises `Refused` for a bad form, and keeps nothing then."""
+    While `cloud.enabled` is off, a source no person types (`startup`, `cloud-cli`)
+    records nothing, whatever its form, and the answer is None; `hand` records all the
+    same. Raises `Refused` for a bad form, and keeps nothing then, and
+    `moxi.config.ConfigError` when the switch can't be read for a source it covers."""
     if source not in SOURCES:
         raise ValueError(f"unknown source {source!r}")
+    if is_switched_off(source):
+        return None
     key, form = parse(session)
     when = datetime.now(UTC).timestamp() if now is None else now
+    return change(lambda doc: dict(_added(doc, key, form, source, when)), env)
 
-    def add(doc: dict) -> dict:
-        rows = doc["sessions"][HARNESS]
-        entry = rows.get(key)
-        if entry is None:
-            entry = rows[key] = new_entry(key, form, source, when)
-            return dict(entry)
-        if source not in entry["sources"]:
-            entry["sources"].append(source)
-        if entry["state"] in (SETTLED, UNPULLABLE):
-            revive(entry)
-        return dict(entry)
 
-    return change(add, env)
+def identity_of(entry: Mapping) -> str | None:
+    """The identifier `entry` holds (`IDENTITY`), or None for an entry without one."""
+    name = entry.get(IDENTITY)
+    return name if isinstance(name, str) and name.strip() else None
+
+
+def record_handover(session: str, *, at: datetime, identity: str | None = None,
+                    now: float | None = None, env: Mapping[str, str] | None = None
+                    ) -> tuple[dict, str | None, bool] | None:
+    """Record `session` as `startup` handed it over at `at` (source `startup`) for the
+    identifier `identity` (None or blank for none), with its hand-over and its name, under
+    one write of the list. Returns its entry, the key of the session this hand-over made
+    the previous one, which the caller pulls, or None for none, and whether the entry's
+    name changed (see the module's docs). While `cloud.enabled` is off it records nothing
+    and returns None. Raises `Refused` for a bad form, and `moxi.config.ConfigError` when
+    the switch can't be read."""
+    if is_switched_off("startup"):
+        return None
+    key, form = parse(session)
+    when = datetime.now(UTC).timestamp() if now is None else now
+    moment = at.astimezone(UTC)
+    name = identity if isinstance(identity, str) and identity.strip() else None
+
+    def apply(doc: dict) -> tuple[dict, str | None, bool]:
+        entry = _added(doc, key, form, "startup", when)
+        previous, is_renamed = _hand_over(doc["sessions"][HARNESS], entry, moment, name)
+        return dict(entry), previous, is_renamed
+
+    return change(apply, env)
+
+
+def _hand_over(rows: Mapping[str, dict], entry: dict, at: datetime,
+               identity: str | None) -> tuple[str | None, bool]:
+    """Set `entry`'s hand-over to `at`, and its name to `identity` when that is given,
+    among `rows`; return the key of the session it made the previous one, or None, and
+    whether the entry's name changed."""
+    own = handover_moment(entry.get(HANDOVER_AT))
+    if own is not None and own >= at:
+        return None, False
+    was = identity_of(entry)
+    name = identity or was
+    is_renamed = name != was
+    if is_renamed:
+        entry[IDENTITY] = name
+    entry[HANDOVER_AT] = handover_stamp(at)
+    if name is None:
+        # Nobody's previous session, and none of its own.
+        return None, False
+    others = [(moment, other) for other in rows.values()
+              if other is not entry and identity_of(other) == name
+              if (moment := handover_moment(other.get(HANDOVER_AT))) is not None]
+    if own is not None and not is_renamed and all(moment <= own for moment, _ in others):
+        # It was its identifier's newest hand-over already: only its own time moves.
+        entry.pop(NEXT_HANDOVER_AT, None)
+        return None, False
+    newer = [moment for moment, _ in others if moment > at]
+    older = [(moment, other) for moment, other in others if moment <= at]
+    if not newer:
+        entry.pop(NEXT_HANDOVER_AT, None)
+        if not older:
+            return None, is_renamed
+        _, previous = max(older, key=lambda pair: pair[0])
+        previous[NEXT_HANDOVER_AT] = handover_stamp(at)
+        return previous["key"], is_renamed
+    entry[NEXT_HANDOVER_AT] = handover_stamp(min(newer))
+    if older:
+        # The session handed over just before this one now leads to this hand-over.
+        _, before = max(older, key=lambda pair: pair[0])
+        its_next = handover_moment(before.get(NEXT_HANDOVER_AT))
+        if its_next is None or its_next > at:
+            before[NEXT_HANDOVER_AT] = handover_stamp(at)
+    return entry["key"], is_renamed
 
 
 def revive(entry: dict) -> None:
@@ -491,13 +650,18 @@ def lacks_of(sid: str, env: Mapping[str, str] | None = None) -> list[str]:
     return [] if entry is None else lacks(entry)
 
 
-__all__ = ["CloudRefused", "FAILED", "FAILING", "FORM_RE", "HARNESS", "INTERVAL_MAX_S", "INTERVAL_MIN_S",
-           "IN_A_ROW", "NO_CHECKOUT", "NO_SUBAGENTS", "REFUSED_IN_A_ROW", "LINK_PREFIX", "LIVE", "MISSES", "NAMESPACE", "NEW", "NOT_FOUND",
+__all__ = ["CloudRefused", "FAILED", "FAILING", "FORM_RE", "HANDOVER_AT", "HANDOVER_KEYS",
+           "HARNESS", "IDENTITY", "INTERVAL_MAX_S", "INTERVAL_MIN_S",
+           "IN_A_ROW", "NO_CHECKOUT", "NO_SUBAGENTS", "REFUSED_IN_A_ROW", "LINK_PREFIX", "LIVE", "MISSES", "NAMESPACE", "NEW",
+           "NEXT_HANDOVER_AT", "NOT_FOUND",
            "NO_HISTORY", "OK", "REFUSED", "Refused", "SETTLED", "SOURCES", "STATES",
-           "STORE_PROJECT", "UNPULLABLE", "after_pull", "by_store_id", "change",
-           "cloud_add", "cloud_sessions", "entries", "entry_for", "forget", "gaps_of", "head_cwd", "is_due",
-           "is_pull_copy", "is_pull_cwd", "is_settled", "lacks", "lacks_of", "link", "list_path",
+           "STORE_PROJECT", "UNPULLABLE", "UNTYPED_SOURCES", "after_pull", "by_store_id", "change",
+           "cloud_add", "cloud_sessions", "entries", "entry_for", "forget", "gaps_of",
+           "handover_moment", "handover_stamp", "head_cwd", "identity_of", "is_due",
+           "is_pull_copy", "is_pull_cwd", "is_settled", "is_switched_off", "lacks", "lacks_of",
+           "link", "list_path", "log_path",
            "may_be_pull_project", "may_hold_pull_copies", "new_entry",
-           "now_stamp", "parse", "pull_dir", "pull_lock_path", "read_list", "revive",
+           "now_stamp", "parse", "pull_dir", "pull_lock_path", "read_list", "record_handover",
+           "revive",
            "stamp_seconds", "state_dir", "store_dir", "store_id", "store_path",
            "store_root"]

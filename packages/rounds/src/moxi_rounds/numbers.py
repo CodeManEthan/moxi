@@ -94,8 +94,8 @@ _NAMES_A_COMMIT = {"check.ran": "commit", "check.unfinished": "commit",
 
 def _named(state: states.State, build: builds.Build) -> list[tuple[int, str]]:
     """Each commit the log names for `build` after its commission, with the line that
-    names it, oldest first: the commit of a check run, of one in the cloud
-    that didn't finish or of a read of CI, the head a report read, the tip of a finish record, and each commit of a lead's mark."""
+    names it, oldest first: the commit of a check run, of one that
+    gave no result or of a read of CI, the head a report read, the tip of a finish record, and each commit of a lead's mark."""
     prefix = f"{build.stage}."
     found = []
     for event in state.history:

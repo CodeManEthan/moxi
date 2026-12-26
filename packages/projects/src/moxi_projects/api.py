@@ -1,4 +1,5 @@
-"""The projects read API, interfaces 1 to 3: the list of named places, read in process.
+"""The projects API, interfaces 1 to 4: the list of named places, read in process, and an
+agent's own folder made and taken back.
 
 A module that takes projects as optional reaches this through the core, `available()`
 first and `load()` only on yes:
@@ -26,6 +27,18 @@ Interface 2 is interface 1 and one more call; a module that calls it loads proje
 Interface 3 is interface 2 and `Project.dirs`, a read-only mapping of directory name to
 stored path (absolute, or relative to the owning module's root).
 
+Interface 4 is interface 3 and three calls about an agent's own folder, a folder under
+the agents folder that projects' setting `agents_dir` names (`moxi_projects.agent_projects`
+holds the steps):
+
+- `agents_dir()`: an `AgentsDir`, where a new agent's own folder would go and whether it
+  can be used now. It writes nothing and never raises.
+- `make_agent_project(key, *, from_page=False)`: the folder `key` under the agents folder
+  and a project of kind `agent` at it, made together, as a `MadeProject`; nothing is left
+  when it raises.
+- `take_back(made)`: undoes one `make_agent_project`, returning a sentence for each thing
+  that stays.
+
 A missing store is an answer, not an error: no projects, `NotFound`, None. A store this
 code can't read raises `Unreadable` (with the reason and the fix); one written by a newer
 version of projects raises `TooNew`, which is both an `Unreadable` and the core's
@@ -33,11 +46,13 @@ version of projects raises `TooNew`, which is both an `Unreadable` and the core'
 `exit_code`, the code a command exits with on it.
 
 A read never writes: it never creates the store, never migrates it and never changes a
-byte of it. Writes are not part of this API; projects' own verbs and page make them.
+byte of it. `make_agent_project` and `take_back` are the API's only writes; projects' own
+verbs and page make the rest.
 
 This module sits on hook paths, so it imports `os`, `sqlite3`, `collections.abc`, `types`
 (which `os` and `importlib` have loaded already) and the core's store helper, and nothing
-heavier: no `dataclasses`, `pathlib` or `typing` of its own.
+heavier: no `dataclasses`, `pathlib` or `typing` of its own. Interface 4's calls load their
+code inside the call, as `kinds()` does.
 """
 
 from __future__ import annotations
@@ -263,6 +278,32 @@ class Kinds(_Record):
     broken: tuple[tuple[str, str], ...]
 
 
+class AgentsDir(_Record):
+    """Where a new agent's own folder goes (interface 4): `path`, the agents folder the
+    setting names, or None when it isn't set; `exists`, whether a folder is there now;
+    `reason` and `fix`, why it can't be used now and what to do, each None when it can.
+    It can be used when it is a folder, or when it is absent and its parent is one."""
+
+    __slots__ = _fields = ("path", "exists", "reason", "fix")
+
+    path: str | None
+    exists: bool
+    reason: str | None
+    fix: str | None
+
+
+class MadeProject(_Record):
+    """What `make_agent_project` made (interface 4): `project`, the row as written;
+    `made_agents_dir`, whether the call made the agents folder too; `warnings`, the
+    sentences of the add's plan (a contribution skipped since it won't load)."""
+
+    __slots__ = _fields = ("project", "made_agents_dir", "warnings")
+
+    project: Project
+    made_agents_dir: bool
+    warnings: tuple[str, ...]
+
+
 # --- reading the store ------------------------------------------------------------------
 
 def _store_path(env: Mapping[str, str] | None = None) -> str:
@@ -396,6 +437,39 @@ def kinds() -> Kinds:
         return contributions.load().kinds()
     except Exception as exc:  # noqa: BLE001 - kinds() answers rather than raises
         return Kinds(found=(), broken=(("projects", f"reading the kinds failed: {exc}"),))
+
+
+def agents_dir() -> AgentsDir:
+    """Where a new agent's own folder would go now, and whether it can be used
+    (interface 4). Writes nothing; never raises."""
+    try:
+        from . import agent_projects
+
+        return agent_projects.agents_dir()
+    except Exception as exc:  # noqa: BLE001 - agents_dir() answers rather than raises
+        return AgentsDir(path=None, exists=False,
+                         reason=("The agents folder can't be read from projects' settings: "
+                                 f"{type(exc).__name__}."),
+                         fix="Correct it in Settings, under Projects.")
+
+
+def make_agent_project(key: str, *, from_page: bool = False) -> MadeProject:
+    """Make the folder `key` under the agents folder and the project `key` of kind
+    `agent` at it, together (interface 4). `from_page` asks ui's check first that the
+    write lands where the user's terminal writes. Raises a `ProjectsError` with `reason`
+    and `fix`, leaving nothing of what it made."""
+    from . import agent_projects
+
+    return agent_projects.make_agent_project(key, from_page=from_page)
+
+
+def take_back(made: MadeProject) -> tuple[str, ...]:
+    """Undo one `make_agent_project` (interface 4): the project, then its folder, each
+    only as that call made it. Returns a sentence for each thing that stays; empty when
+    nothing does."""
+    from . import agent_projects
+
+    return agent_projects.take_back(made)
 
 
 def for_path(path: str) -> Project | None:
@@ -597,5 +671,6 @@ def _main_work_tree(top: str) -> str | None:
 
 
 __all__ = ["ProjectsError", "NotFound", "Unreadable", "TooNew", "Busy", "Project", "Kind",
-           "Question", "Kinds", "DEFAULT_KIND", "list_projects", "get", "for_path",
-           "for_paths", "kinds"]
+           "Question", "Kinds", "AgentsDir", "MadeProject", "DEFAULT_KIND", "list_projects",
+           "get", "for_path", "for_paths", "kinds", "agents_dir", "make_agent_project",
+           "take_back"]

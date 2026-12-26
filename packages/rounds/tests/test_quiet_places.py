@@ -10,6 +10,7 @@ import os
 import shlex
 import subprocess
 import sys
+import time
 
 import pytest
 from moxi_dev.testing import PROC_WAIT_S, wait_for
@@ -234,6 +235,41 @@ def test_a_run_on_a_lane_holds_a_ticket_from_before_the_send_until_its_record(
     done = checking.check(ROUND, "B1", by="coder", **options)
     assert done.passed and done.lane == "far"
     assert seen == [("sent", 1, 0), ("let go", 1, 1)] and quiet.live_tickets() == []
+
+
+@pytest.mark.parametrize("project", ["", 'check_places = ["far", "here"]'],
+                         ids=["no list", "a list"])
+def test_no_lane_session_of_a_check_is_open_as_it_waits_for_an_update(
+        build, lanes, holder, update, monkeypatch, project):
+    """Each session takes a while to end once it is let go, as one over ssh may."""
+    path, _tree, _made = build
+    lanes.configure(project=project)
+    opened: list = []
+    open_at_the_wait: list[bool] = []
+
+    class SlowToEnd(sending._Session):
+        def __init__(self, argv):
+            super().__init__(argv)
+            opened.append(self)
+
+        def end(self, wait_s):
+            time.sleep(1.0)
+            return super().end(wait_s)
+
+    waits = quiet.wait_clear
+
+    def waiting(**options) -> None:
+        open_at_the_wait.extend(one.popen.poll() is None for one in opened)
+        waits(**options)
+
+    monkeypatch.setattr(sending, "_Session", SlowToEnd)
+    monkeypatch.setattr(quiet, "wait_clear", waiting)
+    update.locks = []
+    holder(checking.lock_file())
+    holder(lanes.lane.lock)
+    met(update, say=starting(update, "lane far (far-test) is busy"))
+    assert open_at_the_wait and not any(open_at_the_wait)
+    assert ran(path) == []
 
 
 def not_ready(lanes) -> None:  # noqa: F811 -- the fixture's value

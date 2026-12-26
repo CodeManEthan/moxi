@@ -27,3 +27,11 @@ read = "use"
 label = "Schedule guard"
 line = "Agents may not turn on timers or login services from a shell; they are sent to moxi services, which asks your approval."
 hurts = { when = "off", says = "turns this guard off", confirm = "From its next shell call, an agent in any session can turn on a timer or a login service from its shell without your approval." }
+
+[prompt_approval.enabled]
+type = "bool"
+default = false
+doc = "Run the prompt-approval guard in Claude sessions: when a prompt typed to the session (at its terminal, or from the Claude apps through Remote Control) says approve and the code of a timer or daemon that session's agent asked to turn on, services records the approval, and the agent's moxi services enable goes through. Another program can type that prompt into an agent's session, and Moxi can't tell."
+read = "use"
+label = "Approve by typing to the agent"
+line = "A prompt you type to the Claude session that asked, saying approve and the code, approves its timer or daemon."

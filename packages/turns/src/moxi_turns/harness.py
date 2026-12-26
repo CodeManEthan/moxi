@@ -374,6 +374,18 @@ class Harness:
         """Whether this adapter has no accepted load to receive input."""
         return False
 
+    def has_window(self) -> bool | None:
+        """Whether a person is at the session's prompt, as the harness itself said: True
+        or False, or None when it can't tell. The base can't. The `session` answer's
+        `window`, left out for None."""
+        return None
+
+    def held_guards(self) -> tuple[str, ...] | None:
+        """The ids of the guard table the session runs now, as this endpoint last handed
+        it over, or None when that is not known. The base doesn't know. The `session`
+        answer's `guards`, left out for None."""
+        return None
+
     def recent_turns(self, count: int) -> tuple:
         """The session's last `count` turns, each a `(prompt, answer)` pair of text,
         oldest first, read live from the harness. The base gives none."""

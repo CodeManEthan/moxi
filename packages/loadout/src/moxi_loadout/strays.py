@@ -39,7 +39,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from moxi_loadout import convert
+from moxi_loadout import convert, takes
 from moxi_loadout.manifest import USER, ManifestError
 
 #: The folder each kind's sources live in, under the loadout folder, and the folder name a
@@ -48,7 +48,7 @@ KIND_DIRS = {"skill": "skills", "agent": "agents"}
 #: What an agent source's file name ends in: Markdown, or a Codex agent's `.toml`.
 AGENT_SUFFIXES = convert.SOURCE_FORMS
 #: The harness whose agents folders a `.toml` agent may be taken from.
-TOML_HARNESS = convert.TOML_HARNESS
+TOML_HARNESS = takes.TOML_HARNESS
 
 
 @dataclass(frozen=True)
@@ -70,7 +70,8 @@ class Refused(Exception):
 
 def place_dirs(plan) -> list[tuple[str, str, str, Path]]:
     """Each folder loadout places into, as `(section, harness, kind, place_dir)`: the user
-    section's from the core's harness table, then each resolved project section's."""
+    section's from the core's harness table, then each resolved project section's. A
+    folder only loadout's own row names (`takes.Takes.place_dirs`) is not among them."""
     from moxi import place
 
     table, _ = place.harnesses()
@@ -136,13 +137,12 @@ def _tracked(place_dir: str, git) -> set[str] | None:
     if not repo_link.in_work_tree(place_dir):
         return set()
     try:
-        done = git.run(["git", "-C", place_dir, "ls-files", "-z", "--", "."], None)
+        answer = git.run(place_dir, "ls-files", "-z", "--", ".")
     except ignores.GitError:
         return None
-    if done.returncode != 0:
+    if not answer.ok:
         return None
-    files = done.stdout.decode("utf-8", "surrogateescape").split("\0")
-    return {f.split("/", 1)[0] for f in files if f}
+    return {f.split("/", 1)[0] for f in answer.text.split("\0") if f}
 
 
 def stray_at(plan, path: str | os.PathLike) -> Stray:
@@ -221,6 +221,13 @@ def take(path: str | os.PathLike, *, project: str | None = None, user: bool = Fa
     status = install.status_plan(loadout_dir=loadout_dir,
                                  resolver=resolver or planner.resolve_key)
     plan = status.plan
+    from moxi.exit import REFUSED
+
+    from moxi_loadout import ledger
+
+    gone = ledger.missing_manifest(plan.manifest.path, plan.ledger)
+    if gone:
+        raise ManifestError(None, gone, exit_code=REFUSED)
     stray = stray_at(plan, path)
     name = source_name(stray)
     found = plan.manifest

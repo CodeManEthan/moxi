@@ -18,6 +18,7 @@ from moxi.paths import Layout
 from moxi_ui import api as ui_api
 from moxi_ui import settings
 from moxi_ui.loopback.routes import project
+from moxi_ui.testing.shell import Session, TestShell
 
 import fixture_kit
 from test_settings import SCHEMA, Run, _key, _request, _Shell
@@ -278,15 +279,36 @@ def test_save_passes_the_sessions_person_mark_to_each_change(tmp_path, monkeypat
 
 def _save(shell, module, changes):
     """POST a save of `changes`, each `(key, value, reset, was)`."""
-    body = {"module": module, "keys": [c[0] for c in changes],
-            "values": [c[1] for c in changes], "resets": [c[2] for c in changes],
-            "was": [c[3] for c in changes]}
-    return _request(shell.shell.listeners.port, "POST", "/m/ui/api/settings/save",
-                    shell.browser, body)
+    return shell.post("save", module=module, keys=[c[0] for c in changes],
+                      values=[c[1] for c in changes], resets=[c[2] for c in changes],
+                      was=[c[3] for c in changes])
 
 
-def _file(module="fixture"):
-    path = Layout(module).config_file()
+class _PersonShell:
+    """A test shell in a process of its own, as `moxi-ui-shell` is, and a session signed in
+    at the person's own terminal. The core takes the mark on a write only from a child of
+    ui's own program, which the shell `_Shell` runs inside pytest is not."""
+
+    def __init__(self, kit):
+        self.env = kit.env
+        self.session = Session.sign_in(kit.port, fixture_kit.person_ticket(kit), timeout=60)
+
+    def post(self, what, **body):
+        return self.session.post(f"/m/ui/api/settings/{what}", body)
+
+
+@pytest.fixture
+def person_shell(tmp_path):
+    kit = TestShell(tmp_path / "kit", site=[fixture_kit.install(tmp_path / "kit-site")])
+    kit.start()
+    try:
+        yield _PersonShell(kit)
+    finally:
+        kit.stop()
+
+
+def _file(module="fixture", env=None):
+    path = Layout(module).config_file(env)
     return tomllib.loads(path.read_text()) if path.exists() else {}
 
 
@@ -294,7 +316,8 @@ def _outcomes(data):
     return [(r["key"], r["outcome"]) for r in data["results"]]
 
 
-def test_a_save_runs_in_order_and_a_refusal_does_not_stop_the_next_change(shell):
+def test_a_save_runs_in_order_and_a_refusal_does_not_stop_the_next_change(person_shell):
+    shell = person_shell
     before = time.time()
     status, data = _save(shell, "fixture", [
         ("greeting", '"hi"', False, '"hello"'), ("limit", '"nope"', False, "10"),
@@ -309,13 +332,39 @@ def test_a_save_runs_in_order_and_a_refusal_does_not_stop_the_next_change(shell)
     assert [r["mark"] for r in data["results"]] == [
         "applies now", "applies now", "applies at next start", "applies now", "applies now"]
     assert before <= data["saved_at"] <= time.time()
-    assert _file() == {"greeting": "hi", "workers": 3, "rows": {"backup": True},
-                       "tags": ["a", "b c"]}
+    assert _file(env=shell.env) == {"greeting": "hi", "workers": 3, "rows": {"backup": True},
+                                    "tags": ["a", "b c"]}
     # A reset unsets the key; an unset of a key the file doesn't hold is unchanged.
     status, data = _save(shell, "fixture", [("greeting", "", True, '"hi"'),
                                             ("limit", "", True, "10")])
     assert _outcomes(data) == [("greeting", "saved"), ("limit", "unchanged")]
-    assert "greeting" not in _file()
+    assert "greeting" not in _file(env=shell.env)
+
+
+def test_a_save_without_the_persons_mark_is_refused_a_timers_switch_and_writes_none_of_it(
+        shell):
+    from test_settings import _history
+
+    way = ("`moxi services enable fixture/backup`" if modules.present("services")
+           else "Turning a timer on is for the operator, at their own terminal.")
+    on = ("rows.backup", "true", False, "false")
+    status, data = _save(shell, "fixture", [on])
+    assert status == 200 and _outcomes(data) == [("rows.backup", "refused")]
+    assert way in data["results"][0]["problem"]
+    assert not Layout("fixture").config_file().exists() and _history() is None
+    # Beside other changes: they are saved, and nothing of the refused one is.
+    status, data = _save(shell, "fixture", [("greeting", '"hi"', False, '"hello"'), on,
+                                            ("tags", '["a"]', False, "[]")])
+    assert _outcomes(data) == [("greeting", "saved"), ("rows.backup", "refused"),
+                               ("tags", "saved")]
+    assert _file() == {"greeting": "hi", "tags": ["a"]}
+    assert b"rows" not in _history()
+    # Turning it off stays open to every session.
+    path = Layout("fixture").config_file()
+    path.write_text("[rows]\nbackup = true\n")
+    status, data = _save(shell, "fixture", [("rows.backup", "false", False, "true")])
+    assert _outcomes(data) == [("rows.backup", "saved")]
+    assert _file() == {"rows": {"backup": False}}
 
 
 def test_a_pair_a_check_across_keys_refuses_saves_on_a_second_save(shell):

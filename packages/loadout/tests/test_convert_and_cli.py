@@ -128,6 +128,7 @@ def test_disable_and_remove_install_their_item_and_leave_no_lock_file(lo, capsys
 
 
 def test_status_json_and_its_exit_codes(lo, capsys):
+    kit.use_pi()
     assert main(["status", "--json"]) == 1
     data = json.loads(capsys.readouterr().out)
     assert {r["state"] for r in data["rows"]} == {"missing"} and data["exit"] == 1

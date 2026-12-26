@@ -17,8 +17,9 @@ is a record.
    <lead>; round folder <path>.` (`FIXED_LINE`), at a line's start, the folder written
    whole. Nothing else in the brief starts that way.
 3. The build's commission block as `commission` printed it, read from the round's log
-   and its project's as they stood at the commission, then each ruling changed since
-   (`commission_block.changed`).
+   and its project's as they stood at the commission, then the build's level now where
+   a mark or an answer has changed it since (`level now: LEVEL, kind KIND, rank N`), and
+   each ruling changed since (`commission_block.changed`).
 4. The role's paragraph (`ROLE_PARAGRAPHS`). A `fix` with no slices file says "Fix the
    findings below, in order" where a split `fix` says "the findings of your slice".
 5. For a `build`, a split `fix` and a `merge`, the numbered slice list. A `build`'s
@@ -45,7 +46,10 @@ is a record.
    carries `FIX_STOP_LINE`: fix the findings in order and hand off between them once the
    session says the context passed its mark; with `--goes fix`, `FIX_GOES_STOP_LINE`,
    which says it holds the findings sent to a fixer. None names a figure: the mark lives in
-   the run's own settings. In the same section, the foreground line
+   the run's own settings. Each ends with `HAND_OFF_LINE`, which says where the hand-off
+   goes and names its keys, as `moxi rounds hand-in` reads them; the `build` and `fix`
+   paragraphs ask for the same block as the report's last section, `## Hand-in`, at
+   every end. In the same section, the foreground line
    (`FOREGROUND_LINE`) and the commit line (`COMMIT_LINE`); a `check` brief carries
    the foreground line alone, in a section of its own.
 7. The repo's lines for the role (`role_brief.<role>`, the `defaults` lines then the
@@ -84,26 +88,38 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from moxi import files
 
-from . import (builds, checking, commission_block, flows, leads, next_step, paths,
-               places, report_block, showing, sizing, stages, steps)
+from . import (builds, checking, commission_block, flows, leads, levels, next_step,
+               paths, places, report_block, showing, sizing, stages, steps)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, Unmet
+from .gitreads import Git
 
 #: The roles a brief is written for.
 ROLES = own.BRIEF_ROLES
+#: How long one look for a `--base-read` path at the base commit gets, in seconds.
+BASE_READ_TIMEOUT_S = 30.0
 BUILD, FIX, MERGE, CHECK = ROLES
 
 #: The fixed line, which a scope that reads a worker's first prompt matches.
 FIXED_LINE = ("Brief for round {round}, stage {stage}, role {role}; lead {lead}; "
               "round folder {folder}.")
+
+#: Where a hand-off goes and the keys it holds, in every stop line. Line 1 is the one
+#: the queue reads; the key lines are what `moxi rounds hand-in` reads.
+HAND_OFF_LINE = (
+    "If your session gives you a hand-off file, the hand-off goes there; otherwise it "
+    "goes in your report as its last section. Its first line is `state: done`, "
+    "`state: left` or `state: blocked: <why>`; then, each on a line of its own and "
+    "each optional, `left: <what the brief asks that is not done>` and `owed: <what "
+    "must happen elsewhere for the work to count>`, with `none` for nothing; prose "
+    "follows. Name no count of files: the count is read from git.")
 
 #: The stop line a split `fix` and a `merge` brief carry.
 STOP_LINE = (
@@ -112,8 +128,7 @@ STOP_LINE = (
     "doesn't need. If the slice can't be finished, commit nothing: write a short "
     "hand-off (`state: left`; what of the slice is done, what is left, where, and what "
     "is in the tree uncommitted) and end; the slice goes on in a fresh session from it. "
-    "If your session gives you a hand-off file, the hand-off goes there; otherwise it "
-    "goes in your report as its last section.")
+    + HAND_OFF_LINE)
 
 #: The stop line a `build` brief carries. It names no figure: the mark lives in the run's
 #: own settings.
@@ -126,9 +141,7 @@ BUILD_STOP_LINE = (
     "slice in hand if it needs nothing more than that; if it can't be finished, commit "
     "nothing of it. Then write a short hand-off (`state: left`; which slices are built "
     "and in which commits, which are left, where, and what of the one in hand is in the "
-    "tree uncommitted) and end. A fresh builder goes on from it. If your session gives "
-    "you a hand-off file, the hand-off goes there; otherwise it goes in your report as "
-    "its last section.")
+    "tree uncommitted) and end. A fresh builder goes on from it. " + HAND_OFF_LINE)
 
 #: The stop line a `fix` brief carries when it holds every open finding. It names no
 #: figure: the mark lives in the run's own settings.
@@ -140,9 +153,7 @@ FIX_STOP_LINE = (
     "needs nothing more than that; if it can't be finished, commit nothing of it. Then "
     "write a short hand-off (`state: left`; which findings are fixed and in which "
     "commits, which are left, where, and what of the one in hand is in the tree "
-    "uncommitted) and end. A fresh fixer goes on from it. If your session gives you a "
-    "hand-off file, the hand-off goes there; otherwise it goes in your report as its "
-    "last section.")
+    "uncommitted) and end. A fresh fixer goes on from it. " + HAND_OFF_LINE)
 
 #: The stop line a `fix` brief carries when it holds the findings the checker sent to a
 #: fixer (`--goes fix`).
@@ -173,11 +184,15 @@ ROLE_PARAGRAPHS = {
             "the round folder: its commit, what it built, the tests and the check with "
             "their results, and what the next slice must know. After the last slice, "
             "close the report with any decision the design left open, its weight, and "
-            "whether it forecloses anything."),
+            "whether it forecloses anything. End the report with a `## Hand-in` "
+            "section, whether the build is done or not, written as the hand-off the "
+            "stop below describes."),
     FIX: ("Fix the findings of your slice, each with a test that fails without the "
           "fix, unless the report says none is needed. A finding you judge wrong is not "
           "fixed, and the report says why. Change nothing else. Append each finding's "
-          "entry to a \"Fix pass\" section of {report} in the round folder."),
+          "entry to a \"Fix pass\" section of {report} in the round folder, and end "
+          "{report} with a `## Hand-in` section for this pass, whether it is done or "
+          "not, written as the hand-off the stop below describes."),
     MERGE: ("Run `moxi rounds merge-target` in the worktree and resolve each conflict "
             "keeping both sides' intent. Append a \"Merge\" section to {report} in the "
             "round folder."),
@@ -232,10 +247,14 @@ def _open_build(target: str, stage_id: str, settings) -> _Build:
     build = builds.current(state, stage_id)
     if stage is None or stages.build_of(state, stage_id) != stages.BUILDING \
             or build is None:
+        from . import commissioning
+
         raise Refused([Unmet(f"{stage_id} of {found.name} has no open build, and a brief "
                              "is of an open build",
-                             f"moxi rounds commission {found.name} {stage_id} "
-                             "--builder NAME")])
+                             commissioning.with_kind(
+                                 f"moxi rounds commission {found.name} {stage_id} "
+                                 "--builder NAME",
+                                 state, settings=settings, stage=stage_id))])
     return _Build(found, stage, build, checking.commission_of(state, build), settings)
 
 
@@ -262,7 +281,8 @@ def _block_lines(it: _Build) -> list[str]:
         repo=event["repo"], branch=event["branch"], base=event["base"],
         target=event["target"], worktree=Path(places.expand_home(event["worktree"])),
         scratch=Path(places.expand_home(event["scratch"])), settings=it.settings,
-        brought=event.get("brought") or (), others=others_then)
+        brought=event.get("brought") or (), others=others_then,
+        level=commission_block.level_of(event))
     return list(made.lines)
 
 
@@ -274,10 +294,25 @@ def block_lines(target: str, stage_id: str, *, settings=None) -> list[str]:
 
 
 def _changed_lines(it: _Build) -> list[str]:
-    return [line for one in commission_block.changed(it.found.state, it.found.register,
-                                                     it.build.stage,
-                                                     others=it.found.others)
-            for line in commission_block.lines(one.data())]
+    return [*_level_now(it),
+            *(line for one in commission_block.changed(it.found.state, it.found.register,
+                                                       it.build.stage,
+                                                       others=it.found.others)
+              for line in commission_block.lines(one.data()))]
+
+
+def _level_now(it: _Build) -> list[str]:
+    """The build's level now, where its newest level line gives another level, kind or
+    rank than its commission recorded; nothing where it gives the same or none."""
+    now = levels.recorded(it.found.state, it.build.stage)
+    if now is None:
+        return []
+    event = it.event
+    said = (now.get("level"), now.get("kind"), now.get("rank", 0))
+    if said == (event.get("level"), event.get("kind"), event.get("rank", 0)):
+        return []
+    kind = f", kind {now['kind']}" if now.get("kind") else ""
+    return [f"level now: {now.get('level')}{kind}, rank {now.get('rank', 0)}"]
 
 
 def _lines_of(file: Path | str, what: str) -> list[str]:
@@ -432,7 +467,8 @@ def _base_reads(paths: Sequence[str], it: _Build) -> tuple[list[Path], list[str]
                                    "name a file of the round folder, or a path in the repo"))
             continue
         posix = path.as_posix()
-        if not _at_base(worktree, it.event["base"], posix):
+        if not Git(worktree).holds_at(it.event["base"], posix,
+                                      timeout_s=BASE_READ_TIMEOUT_S):
             unmet.append(Unmet(f"--base-read {given} is no file of the round folder and "
                                f"no path at the base commit {it.event['base'][:7]}",
                                f"git -C {worktree} ls-tree -r --name-only "
@@ -442,16 +478,6 @@ def _base_reads(paths: Sequence[str], it: _Build) -> tuple[list[Path], list[str]
     if unmet:
         raise Refused(unmet)
     return files, repo_paths
-
-
-def _at_base(worktree: Path, base: str, path: str) -> bool:
-    try:
-        done = subprocess.run(["git", "-C", str(worktree), "cat-file", "-e",
-                               f"{base}:{path}"], capture_output=True, check=False,
-                              timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return done.returncode == 0
 
 
 def _check_lines(it: _Build) -> list[str]:

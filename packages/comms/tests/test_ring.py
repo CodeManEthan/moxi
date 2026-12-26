@@ -438,7 +438,7 @@ def test_the_retry_bound_backs_off_and_one_accept_clears_it():
     assert accepted - fourth == 960
     assert (doc()["fails"], doc()["next_ring_at"]) == (0, None)
     r.link.push(msg(4))
-    assert until_rung(r) - accepted == 60
+    assert until_rung(r) - accepted == 10               # after an accept, only the gap
 
 
 def test_the_backoff_grows_to_its_cap():
@@ -449,6 +449,73 @@ def test_the_backoff_grows_to_its_cap():
         ring.outcome(d, 1, ring.REFUSED_CLASS, reason="no")
         gaps.append(ring.parse_stamp(d["next_ring_at"]) - T0)
     assert gaps == [120, 240, 480, 960, 1800, 1800]
+
+
+def test_the_gap_is_ten_seconds_and_the_backoff_keeps_its_minute():
+    assert (ring.RING_GAP_S, ring.RING_BACKOFF_S) == (10, 60)
+
+
+def test_a_second_message_3_s_later_rings_10_s_after_the_first(r):
+    r.link.push(msg(1))
+    assert once(r) == 0 and len(r.run.calls) == 1
+    r.clock.t = T0 + 3
+    r.link.push(msg(2))
+    assert once(r) == pytest.approx(7) and len(r.run.calls) == 1
+    r.clock.t = T0 + 10
+    assert once(r) == 0 and len(r.run.calls) == 2
+    assert ends(r.run.calls[1][2]) == ["2"] and doc()["last_at"] == address.stamp(T0 + 10)
+
+
+def test_a_ring_still_open_past_the_gap_holds_every_other_ring_until_it_ends(
+        r, monkeypatch):
+    monkeypatch.setattr(ring, "resolve", lambda s: CLAUDE)
+    monkeypatch.setattr(ring, "redaction", lambda: (redactor, None))
+    seen = {}
+
+    def meanwhile():                               # 15 s into the ring, past the gap
+        r.clock.t = T0 + 15
+        r.link.push(msg(2))
+        other = make(clock=Clock(T0 + 15))          # a second look at the same file
+        other.link.push(msg(3))
+        seen["look"] = once(other)
+        seen["look_calls"] = len(other.run.calls)
+        by_cli = Runner()
+        seen["ring_chat"] = ring.ring_chat(by="memory", what="x", clock=lambda: T0 + 15,
+                                           run=by_cli)
+        seen["ring_chat_calls"] = len(by_cli.calls)
+    r.run.during = meanwhile
+    r.link.push(msg(1))
+    assert once(r) == 0
+    assert seen["look"] > 0 and seen["look_calls"] == 0
+    assert seen["ring_chat"].state == "too-soon" and seen["ring_chat"].wait_s > 0
+    assert seen["ring_chat_calls"] == 0
+    r.run.during = None
+    assert once(r) == 0                            # ended: the next goes at once
+    assert len(r.run.calls) == 2 and ends(r.run.calls[1][2]) == ["2"]
+    assert doc()["last_at"] == address.stamp(T0 + 15)
+
+
+def test_five_messages_in_five_seconds_make_at_most_two_rings(r):
+    for i in range(5):
+        r.clock.t = T0 + i
+        r.link.push(msg(i + 1))
+        once(r)
+    r.clock.t = T0 + 10
+    rings_until_idle(r)
+    assert len(r.run.calls) <= 2
+    carried = [mid for c in r.run.calls for mid in ends(c[2])]
+    assert sorted(carried, key=int) == ["1", "2", "3", "4", "5"]
+    assert states() == {str(i): ("done", 0) for i in range(1, 6)}
+
+
+def test_a_refused_ring_waits_two_minutes_as_before():
+    record()
+    r = make({"ok": False, "error": "policy"}, {"ok": True})
+    r.link.push(msg(1))
+    once(r)
+    assert doc()["next_ring_at"] == address.stamp(T0 + 120)
+    r.clock.t = T0 + 30                            # past the gap, inside the backoff
+    assert once(r) == pytest.approx(90) and len(r.run.calls) == 1
 
 
 def test_a_takeover_during_an_attempt():
@@ -607,11 +674,11 @@ def test_ring_chat_shares_the_gap_and_the_backoff_and_opens_with_comms(monkeypat
     assert got.state == "rung"
     assert runner.calls[0][2] == ("[comms] notice from Moxi's memory module, not typed by "
                                   "the user: recall found new pieces")
-    soon = ring.ring_chat(by="memory", what="again", clock=lambda: T0 + 10, run=runner)
-    assert soon.state == "too-soon" and soon.wait_s == pytest.approx(50)
-    r = make(clock=Clock(T0 + 10))
+    soon = ring.ring_chat(by="memory", what="again", clock=lambda: T0 + 4, run=runner)
+    assert soon.state == "too-soon" and soon.wait_s == pytest.approx(6)
+    r = make(clock=Clock(T0 + 4))
     r.link.push(msg(1))
-    assert once(r) == pytest.approx(50)            # the link shares the gap
+    assert once(r) == pytest.approx(6)             # the link shares the gap
     update(lambda old: {**old, "next_ring_at": address.stamp(T0 + 500)})
     later = ring.ring_chat(by="memory", what="again", clock=lambda: T0 + 100, run=runner)
     assert later.state == "too-soon" and later.wait_s == pytest.approx(400)
@@ -984,7 +1051,7 @@ def test_the_ring_row_reads_the_last_seq_from_the_file(monkeypatch):
     [(_n, level, text)] = r.ringer.status_rows()   # ring_chat from another process
     assert level == "warn" and text.startswith("last attempt 2, made before")
     assert text.endswith(f"1 refused in a row, the next ring waits until "
-                         f"{address.stamp(T0 + 60 + 2 * ring.RING_GAP_S)}")
+                         f"{address.stamp(T0 + 60 + 120)}")
 
     update(lambda old: (lambda d: (ring.claim(d, identity=ME, session=A, ids=[],
                                                       now=T0 + 300), d)[1])(ring.view(old)))
@@ -1094,7 +1161,7 @@ def test_a_text_that_cant_be_built_claims_nothing_and_looks_again_in_a_minute(
         raise RuntimeError("the redaction failed")
     monkeypatch.setattr(r.ringer, "_text", broken)
     r.link.push(msg(1))
-    assert first_delay(r, monkeypatch) == [ring.RING_GAP_S]
+    assert first_delay(r, monkeypatch) == [60]
     d = doc()
     assert d["seq"] == 0 and d["attempt"] is None and states() == {}
     assert r.run.calls == [] and r.link.settled == [("d1", False)]
@@ -1495,10 +1562,10 @@ def test_an_alert_that_couldnt_be_posted_goes_at_a_later_look_across_a_restart(p
     r = make(ARCHIVED)
     r.link.push(msg(1))
     assert once(r) == 0
-    assert once(r) == ring.RING_GAP_S              # it looks again within a minute
+    assert once(r) == 60                           # it looks again within a minute
     assert posts.sent == [] and doc()["alert"]["state"] == "stale"
     restarted = make()
-    assert once(restarted) == ring.RING_GAP_S
+    assert once(restarted) == 60
     posts.down = False
     assert once(restarted) is None
     assert posts.to() == ["helper", "queue-lead"] and doc()["alert"] is None

@@ -1,8 +1,11 @@
-"""Tests for the fake-harness test kits' done-mark protocol."""
+"""Tests for the fake-harness test kits' done-mark protocol, and for what the page kit's
+harness answers that is no session."""
 
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -65,3 +68,32 @@ def test_runs_ignores_an_unmarked_record_until_its_done_mark_exists(
     with open(mark_path, "x"):
         pass
     assert harness.runs() == [record]
+
+
+@pytest.mark.parametrize("words", [["plugin", "list", "--json"], ["plugin", "marketplace", "list"]],
+                         ids=["list", "other"])
+def test_the_page_kits_harness_answers_a_plugin_command_at_once_and_records_no_run(
+        tmp_path: Path, words: list[str]):
+    """A harness that stays for a session answers a `plugin` command at once, an empty
+    list for `plugin list --json`, and `runs()` holds no record of it."""
+    harness = launcher_page_kit.Harness(tmp_path, stay=True)
+    claude = shutil.which("claude", path=str(harness.bin))
+    assert claude is not None
+    done = subprocess.run([claude, *words], capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, timeout=30, check=False)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == ("[]\n" if words[1] == "list" else "")
+    assert harness.runs() == []
+    assert not list(harness.seen.iterdir())
+
+
+def test_the_page_kits_harness_records_a_session_run(tmp_path: Path):
+    """A call that is no `plugin` command is a session's: it is recorded as before."""
+    harness = launcher_page_kit.Harness(tmp_path)
+    claude = shutil.which("claude", path=str(harness.bin))
+    assert claude is not None
+    done = subprocess.run([claude, "--print", "hi"], capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, cwd=tmp_path, timeout=30, check=False)
+    assert done.returncode == 0, done.stderr
+    [run] = harness.runs()
+    assert run["argv"][1:] == ["--print", "hi"] and run["cwd"] == str(tmp_path)

@@ -63,7 +63,7 @@ def test_a_launch_sets_the_mode_and_model_on_the_host_and_passes_the_effort_on(t
 
 def test_a_harness_whose_acp_mode_takes_no_model_still_refuses_one(tmp_path):
     with pytest.raises(NotCarried):
-        over_acp(tmp_path, harness="grok", chosen=("model",), model="g")
+        over_acp(tmp_path, harness="claude", chosen=("model",), model="opus")
 
 
 def test_a_mode_that_asks_nobody_needs_off_posture():

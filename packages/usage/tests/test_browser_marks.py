@@ -1,11 +1,12 @@
 """Each session's own restart-point marks on usage's page in a browser, through a real shell
 that starts usage's, launcher's and cache's real page servers: the 1x, 1.5x and 2x ticks
-and `past 2×` on Sessions' context bar, the marks and `passed 2×` on a session tab's curve
+and `past 2×` on Sessions' context bar, told in words with no warning colour, the marks and `passed 2×` on a session tab's curve
 with the ended-at sentence under it, Compare's marks and its sentence, and Overview's
 needs-a-look row for the running sessions past their 2x mark, with `cold` and the resume
 cost where cache says cold and `Compare them`. Without cache the row has no cold words; while
 launcher's read fails it is absent, and the next good answer puts it back. A session with no
-marks draws none of them anywhere.
+marks draws none of them anywhere. The render test looks at the tab of the session past its 2x
+mark and cold.
 
 The sessions are Claude Code sessions of steadily growing context, written and indexed in
 the shell's own environment, so usage works their marks out from their own calls:
@@ -34,8 +35,9 @@ import time
 import pytest
 from playwright.sync_api import expect
 
-from tab_shells import build_index, run
+from tab_shells import build_index, cut_text, run
 
+_browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
 pytest.importorskip("moxi_launcher.api", reason="launcher is not installed")
 pytest.importorskip("moxi_cache.api", reason="cache is not installed")
 
@@ -239,13 +241,13 @@ def test_sessions_tick_each_mark_on_the_context_bar_and_name_the_highest_passed(
 
     past = context(COLD)
     expect(past.locator("moxi-ui-meter")).to_have_attribute("tick", re.compile(r"^\d+ \d+ \d+$"))
-    expect(past.locator("moxi-ui-meter")).to_have_attribute("tone", "warn")
+    expect(past.locator("moxi-ui-meter")).not_to_have_attribute("tone", re.compile(r"."))
     expect(past.locator("[data-part=past]")).to_have_text("past 2×")
-    expect(past.locator("[data-part=past]")).to_have_class(re.compile(r"\bwarn\b"))
+    expect(past.locator("[data-part=past]")).to_have_class(re.compile(r"\bmoxi-need\b"))
     mid = context(MID)
     expect(mid.locator("[data-part=past]")).to_have_text("past 1.5×")
-    expect(mid.locator("[data-part=past]")).not_to_have_class(re.compile(r"\bwarn\b"))
-    expect(mid.locator("moxi-ui-meter")).not_to_have_attribute("tone", "warn")
+    expect(mid.locator("[data-part=past]")).not_to_have_class(re.compile(r"\bmoxi-need\b"))
+    expect(mid.locator("moxi-ui-meter")).not_to_have_attribute("tone", re.compile(r"."))
     short = context(SHORT)
     expect(short.locator("moxi-ui-meter")).to_have_attribute("tick", re.compile(r"^\d+ \d+ \d+$"))
     expect(short.locator("[data-part=past]")).to_have_count(0)
@@ -266,7 +268,9 @@ def test_a_sessions_curve_draws_its_marks_and_where_it_passed_the_highest(page):
     expect(ended).to_have_text(re.compile(
         rf"^Ended at {TOKENS} of 200k: \d+\.\d× the restart point \({TOKENS} for this session\)\. "
         r"Past the 2× mark: a call's read cost is over twice the least it can be\.$"))
-    expect(ended).to_have_class(re.compile(r"\bwarn\b"))
+    # Past the 2× mark the line needs the person: the problem icon and heavier words.
+    expect(ended.locator("span.moxi-need")).to_have_text(re.compile(r"^Ended at "))
+    expect(ended.locator("moxi-ui-icon[name=problem]")).to_have_count(1)
 
 
 def test_a_session_past_only_its_15x_mark_says_so_with_no_warning(page):
@@ -276,7 +280,7 @@ def test_a_session_past_only_its_15x_mark_says_so_with_no_warning(page):
     ended = tab.locator("[data-part=ended]")
     expect(ended).to_have_text(re.compile(
         rf"^Ended at {TOKENS} of 200k: \d+\.\d× the restart point \({TOKENS} for this session\)\.$"))
-    expect(ended).not_to_have_class(re.compile(r"\bwarn\b"))
+    expect(ended.locator(".moxi-need, moxi-ui-icon")).to_have_count(0)
 
 
 def test_compares_sentence_names_the_one_session_past_its_2x_mark(page):
@@ -310,3 +314,25 @@ def test_a_session_with_no_marks_draws_no_mark_line_crossing_or_ended_sentence(p
     expect(tab.locator("g[data-mark]")).to_have_count(0)
     expect(tab.locator("[data-part=crossing]")).to_have_count(0)
     expect(tab.locator("[data-part=ended]")).to_have_count(0)
+
+
+# --- the render test -------------------------------------------------------------------------
+
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+def test_a_session_past_its_2x_mark_and_cold_cuts_off_no_text_at_any_width(shell, ui_contexts, ui_render,
+                                                                            pytestconfig):
+    """The tab of `builder-1`, past its 2x mark and cold: with `--ui-shots` its shots; else
+    the clipped-text check at each width with the band of pages shown and hidden, which
+    finds nothing cut but what lies past the shown edge of a box that scrolls by design."""
+    route = f"sessions/claude/{COLD}"
+    page = ui_contexts(shell, viewport={"width": 1280, "height": 900}).pages[0]
+    tab = open_page(page, route).locator("[data-part=session-tab]")
+    expect(tab.locator("[data-part=ended] span.moxi-need")).to_be_visible()
+    expect(tab.locator("[data-part=cache]")).to_have_text(re.compile(r"^Cold since "))
+    if pytestconfig.getoption("--ui-shots"):
+        ui_render(page, module="usage", route=route)
+        return
+    read = _browser.read_clipped(page, module="usage", route=route)
+    assert len(read) == 16
+    assert cut_text(read) == []

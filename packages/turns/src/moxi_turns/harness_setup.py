@@ -14,16 +14,24 @@
    in the user's OpenCode plugin folder, so every OpenCode run on the machine is judged.
 4. Pi's step (`pi_setup.place`): turns' extension and its settings file in Pi's global
    extensions folder, so every Pi run on the machine loads turns' guards.
+5. Grok's step (`grok_user.place`): turns' hook file and the script it runs in Grok's
+   hooks folder, so every Grok run on the machine is judged. Setup then runs the script as
+   Grok would and fails the step when it doesn't end with 0. It runs where Grok is
+   installed or a file of turns' is there already, and makes no Grok folder.
 
 Each step is skipped, with one line, when its harness isn't installed here (Claude Code's
 when `claude` isn't on PATH, Codex's when `codex_user.installed` says no, OpenCode's when
-`opencode_plugin.installed` says no, Pi's when `pi_setup.installed` says no), and writes nothing then: run `moxi install turns`
-again once that harness is installed. Codex's terminal-shell line goes all the same. Each step runs whatever the one before it did, and
-`setup()` returns 1 when any failed.
+`opencode_plugin.installed` says no, Pi's when `pi_setup.installed` says no, Grok's when
+`grok_user.installed` says no and no file of turns' is there, or Grok's folder isn't there
+yet), and writes nothing then: run `moxi install turns` again once that harness is
+installed. Codex's terminal-shell line goes all the same. Each step runs whatever the one
+before it did, and `setup()` returns 1 when any failed.
 
 `teardown()` takes the cloud hook and its seal out of Claude Code's user settings
 (`claude_cloud.disable`), turns' hook and its terminal-shell line out of the user's Codex config, its
-plugin out of the user's OpenCode plugin folder and its extension out of Pi's extensions folder, whether or not that harness is still installed, then runs
+plugin out of the user's OpenCode plugin folder, its extension out of Pi's extensions folder
+and its hook file, script and record out of Grok's hooks folder and turns' state, whether
+or not that harness is still installed, then runs
 Claude's teardown, which removes the marketplace and every placement of turns'. A step
 that fails stops the uninstall.
 """
@@ -32,7 +40,7 @@ from __future__ import annotations
 
 import sys
 
-from . import claude_setup, codex_user, opencode_plugin, pi_setup
+from . import claude_setup, codex_user, grok_user, opencode_plugin, pi_setup
 
 
 def setup() -> int:
@@ -42,6 +50,7 @@ def setup() -> int:
     failed = _codex_step() or failed
     failed = _opencode_step() or failed
     failed = _pi_step() or failed
+    failed = _grok_step() or failed
     return 1 if failed else 0
 
 
@@ -113,6 +122,33 @@ def _pi_step() -> bool:
     return False
 
 
+def _grok_step() -> bool:
+    """Grok's step; True when it failed."""
+    if not grok_user.installed() and not grok_user.placed_any():
+        print(f"turns: {grok_user.SKIPPED}")
+        return False
+    try:
+        base = grok_user.grok_dir()
+        if not base.is_dir():
+            print(f"turns: no Grok guards hook placed: Grok's folder {base} isn't there "
+                  "yet, so Grok runs every call unguarded. Run grok once, then moxi install "
+                  "turns again to place it.")
+            return False
+        print(f"turns: {grok_user.place()}")
+    except (grok_user.GrokHookError, OSError, LookupError) as exc:
+        print(f"turns: cannot place the Grok guards hook: {exc}. Grok runs every call "
+              "unguarded until it is placed; fix that and run moxi install turns again",
+              file=sys.stderr)
+        return True
+    ok, said = grok_user.run_check()
+    if not ok:
+        print(f"turns: the Grok guards hook is written but doesn't run: {said}. Fix that "
+              "and run moxi install turns again", file=sys.stderr)
+        return True
+    print(f"turns: {said}")
+    return False
+
+
 def teardown() -> int:
     """turns' `TEARDOWN`. Returns 0, or 1 when a step failed, which stops the uninstall."""
     from . import claude_cloud
@@ -154,7 +190,24 @@ def teardown() -> int:
               "or uninstall without it: moxi uninstall turns --skip-teardown",
               file=sys.stderr)
         return 1
+    try:
+        for line in grok_user.remove():
+            print(f"turns: {line}")
+    except OSError as exc:
+        print(f"turns: cannot remove the Grok guards hook: {exc}. Fix that and uninstall "
+              "again, or uninstall without it: moxi uninstall turns --skip-teardown, then "
+              f"delete {_grok_hook_file()}", file=sys.stderr)
+        return 1
     return claude_setup.teardown()
+
+
+def _grok_hook_file() -> str:
+    """The Grok hook file to delete by hand, or where it is when its folder can't be
+    found."""
+    try:
+        return str(grok_user.hook_path())
+    except LookupError:
+        return f"{grok_user.HOOK_FILE} in Grok's hooks folder"
 
 
 __all__ = ["setup", "teardown"]

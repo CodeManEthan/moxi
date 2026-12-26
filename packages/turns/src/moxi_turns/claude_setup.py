@@ -61,6 +61,7 @@ when it can't tell or the install would not fix it.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -105,6 +106,8 @@ PACKAGE_DIR = ("moxi_turns", "claude")
 PLACED_ROW = "claude placed copy"
 #: The doctor row that reads the placed `endpoint.json`.
 ENDPOINT_ROW = "claude endpoint.json"
+#: The doctor row, on Windows alone, that says why the endpoint can't listen there.
+SOCKET_ROW = "claude session socket"
 #: How each doctor row that speaks of Claude's plugin, its endpoint or its runner says
 #: Claude Code isn't here (`installed`).
 NOT_INSTALLED = "Claude Code is not installed here"
@@ -441,7 +444,8 @@ def installed() -> bool:
 
 def _run(argv: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(argv, capture_output=True, text=True, check=False,
-                          timeout=CLAUDE_TIMEOUT_S, stdin=subprocess.DEVNULL)
+                          timeout=CLAUDE_TIMEOUT_S, stdin=subprocess.DEVNULL,
+                          env=dict(os.environ))
 
 
 def _json_list(claude: str, *args: str) -> list:
@@ -608,7 +612,8 @@ def rows() -> list:
     would use, the placed copy against the package, whether the placed `endpoint.json`
     names the command the config and the environment give now, the leg of the runner
     Claude Code runs at user scope (its cached copy) against the endpoint's, and the
-    Claude Code version against the ones the probes passed.
+    Claude Code version against the ones the probes passed. On Windows a row follows
+    (`_windows_rows`): why the endpoint can't listen, when it can't.
 
     A missing or stale `endpoint.json` fails when the runner is installed at user scope,
     since every such session then runs without turns and nothing but SETUP rewrites the
@@ -657,7 +662,41 @@ def rows() -> list:
             out.append(_endpoint_file_row(Row, MODULE, problem))
     out.extend(_installed_runner_rows(Row, MODULE))
     out.append(_version_row(Row, MODULE))
+    if sys.platform == "win32":
+        out.extend(_windows_rows(Row, MODULE))
     return out
+
+
+def _windows_rows(row_type, module) -> list:
+    """The row Windows alone shows: `claude session socket` fails with the reason a trial
+    listen gave (`socket_problem`), and is left out when it listened."""
+    problem = socket_problem()
+    return [] if problem is None else [row_type(module, SOCKET_ROW, "fail", problem)]
+
+
+def socket_problem() -> str | None:
+    """Why the Claude endpoint can't listen here, or None when it can. It tries: a host's
+    run's endpoint (`claude_endpoint.GuardsOnly`) makes a folder of its own under version
+    2's root, listens on `mod.sock` there as the endpoint does
+    (`claude_endpoint.serve_private`), and is closed at once, which removes the folder.
+    The reason is that no Unix sockets open here, that both of `mod.sock`'s paths are too
+    long, or that a folder or the socket can't be made private."""
+    import io
+
+    from . import claude_endpoint, protocol, unix_link
+
+    if sys.platform == "win32" and not unix_link.has_unix_sockets():
+        return "Windows here opens no Unix sockets (version 1803 or later has them)"
+    harness = claude_endpoint.GuardsOnly(io.BytesIO())
+    try:
+        sock = protocol.endpoint_socket(harness.make_dir(), protocol.MOD_SOCK)
+        claude_endpoint.serve_private(harness, sock)
+    except Exception as exc:  # noqa: BLE001 - a doctor reports, it does not raise
+        return f"the endpoint can't listen: {exc}"
+    finally:
+        with contextlib.suppress(Exception):
+            harness.close()
+    return None
 
 
 def _not_installed_rows(row_type, module) -> list:
@@ -721,6 +760,12 @@ def reach(timeout_s: float = REACH_TIMEOUT_S) -> str | None:
       the runner listed with `enabled` false (SETUP leaves that as it is), or
       `endpoint.json` naming another executable command, which may be the one another
       environment gives.
+
+    On Windows that one command runs through `moxi.proc.run` with `end_leftovers`, so
+    a `claude` that hangs, one whose child holds the output open, and one that isn't
+    there each give an answer within the bound, and nothing they started is left
+    running. On Linux and macOS it runs in a process group of its own, which is killed
+    at the bound.
     """
     claude = _claude()
     if claude is None:
@@ -753,13 +798,20 @@ def _is_executable(path: str) -> bool:
 
 
 def _bounded_plugin_list(claude: str, timeout_s: float) -> list | None:
-    """`claude plugin list --json`'s list, or None when it failed, printed no list or did
-    not finish within `timeout_s`.
+    """`claude plugin list --json`'s list, or None when it failed, printed no list, could
+    not be started, or did not finish within `timeout_s`.
 
-    The command runs in a process group of its own, and the whole group is killed at the
-    bound, so a child of `claude` that holds its output open can't keep the read past it.
-    Where the platform has no POSIX process groups the command is not run, and the reach
-    reads None."""
+    On Linux and macOS the command runs in a process group of its own, and the whole
+    group is killed at the bound, so a child of `claude` that holds its output open
+    can't keep the read past it. Where those systems have no POSIX process groups the
+    command is not run, and the reach reads None.
+
+    On Windows the command runs through `moxi.proc.run` with `end_leftovers`, which
+    holds it in a job and ends that job when the command ends and at the bound. A
+    `claude` that hangs, one whose child holds the output open, and one that isn't
+    there each read None within the bound, and nothing they started is left running."""
+    if os.name == "nt":
+        return _bounded_plugin_list_windows(claude, timeout_s)
     if not hasattr(os, "killpg"):
         return None
     try:
@@ -789,6 +841,29 @@ def _bounded_plugin_list(claude: str, timeout_s: float) -> list | None:
     try:
         data = json.loads(out)
     except ValueError:
+        return None
+    return data if isinstance(data, list) else None
+
+
+def _bounded_plugin_list_windows(claude: str, timeout_s: float) -> list | None:
+    """The Windows plugin list: `moxi.proc.run` with `end_leftovers`, or None when the
+    command can't be started, fails, prints no list, or runs past `timeout_s`."""
+    from moxi.proc import run
+
+    try:
+        done = run([claude, "plugin", "list", "--json"], timeout_s=timeout_s,
+                   end_leftovers=True)
+    except subprocess.TimeoutExpired:
+        log.info("`claude plugin list --json` did not finish within %g s", timeout_s)
+        return None
+    except OSError as exc:
+        log.info("`claude plugin list --json` could not start: %s", exc)
+        return None
+    if done.returncode != 0 or not done.stdout:
+        return None
+    try:
+        data = json.loads(done.stdout)
+    except (ValueError, UnicodeError):
         return None
     return data if isinstance(data, list) else None
 

@@ -97,16 +97,30 @@ def is_user(module: str) -> bool:
 
 
 def own_units() -> dict[str, str]:
-    """services' own declared units, its announcement's `DAEMONS` and `TIMERS`, as
-    `{name: kind}`. Its run-time declarations (the user's written rows) are not among
-    them. Empty when services' announcement does not load."""
+    """services' own declared units, its announcement's `DAEMONS` and `TIMERS` and the
+    approval watch while it is declared, as `{name: kind}`. Its other run-time
+    declarations (the user's written rows) are not among them. Empty when services'
+    announcement does not load."""
     import moxi.modules
 
     found = moxi.modules.load(MODULE)
     if found.state != moxi.modules.PRESENT:
         return {}
     return {**{name: "daemon" for name in found.daemons or {}},
-            **{name: "timer" for name in found.timers or {}}}
+            **{name: "timer" for name in found.timers or {}},
+            **{name: "timer" for name in _watch()}}
+
+
+def _watch() -> dict:
+    """The approval watch's declaration while it is declared, else empty; empty too when
+    the store can't be read."""
+    from . import watch
+    from .errors import ServicesError
+
+    try:
+        return watch.declared()
+    except ServicesError:
+        return {}
 
 
 
@@ -450,8 +464,9 @@ def module_rows(modules: Iterable[str] | None = None
     """Every daemon and timer the installed modules declare (or those of `modules`), by
     id, and the problems met as `(module, reason)` pairs.
 
-    services' own `DAEMONS` and `TIMERS` are module rows of services; its run-time
-    declarations are the user's written rows, so they never are. A module that won't load is skipped (the core's doctor reports it). When a
+    services' own `DAEMONS` and `TIMERS`, and the approval watch while it is declared,
+    are module rows of services; its other run-time declarations are the user's written
+    rows, so they never are. A module that won't load is skipped (the core's doctor reports it). When a
     module's `UNITS_FROM` fails, its `DAEMONS` and `TIMERS` are still listed and the
     failure is a problem; a run-time entry the core rejected is left out (the core's
     doctor shows why)."""
@@ -467,7 +482,8 @@ def module_rows(modules: Iterable[str] | None = None
         if found.state != moxi.modules.PRESENT:
             continue
         if module == MODULE:
-            rows += _entries(module, found.daemons or {}, found.timers or {})
+            rows += _entries(module, found.daemons or {},
+                             {**(found.timers or {}), **_watch()})
             continue
         if not found.daemons and not found.timers and found.units_from is None:
             continue

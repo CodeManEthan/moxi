@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { parseLimits } from "../src/feed.ts";
-import { harnessName, limitLabel, limitRoute, limitsModel, percentWords, spanWords } from "../src/limits-model.ts";
+import { earlyWords, harnessName, limitLabel, limitRoute, limitsModel, percentWords, spanWords } from "../src/limits-model.ts";
 import { timesFor } from "../../../ui/web/src/times.ts";
 
 /** A clock that reads every moment in UTC, on 24 hours. */
@@ -293,7 +293,28 @@ test("a window whose period began with a reset ahead of schedule says when, from
                   before_percent: 88, scheduled_reset_at: "2026-11-11T00:52:00Z" };
   const found = model([codexWeek({ unscheduled_reset: early }), codex()]);
   const week = found.groups[0].rows.find((item) => item.minutes === 10080);
-  assert.equal(week.early, "reset early 18:01 from 88% used, ahead of Wed 00:52");
+  assert.equal(week.early, "reset early today 18:01 from 88% used, ahead of Wed 00:52");
   assert.equal(found.groups[0].rows.find((item) => item.minutes === 300).early, null);
   assert.equal(model([codexWeek({ unscheduled_reset: null })]).groups[0].rows[0].early, null);
+});
+
+test("an early reset names the day of both its times when they fall on different days in the shown zone", () => {
+  const chicago = timesFor({ zone: "America/Chicago", clock: "12-hour" });
+  const words = (seen, scheduled, today) => earlyWords(codexWeek({ unscheduled_reset: {
+    observed_at: seen, used_percent: 0, before_observed_at: seen, before_percent: 88,
+    scheduled_reset_at: scheduled } }), today, chicago);
+  // Dec 19 4:01 PM and Dec 20 6:52 PM in Chicago, read on Dec 20.
+  assert.equal(words("2026-12-19T22:01:00Z", "2026-12-21T00:52:00Z", "2026-12-20"),
+               "reset early yesterday 4:01 PM from 88% used, ahead of today 6:52 PM");
+  // One day, today and three days on.
+  assert.equal(words("2026-12-19T22:01:00Z", "2026-12-20T00:52:00Z", "2026-12-19"),
+               "reset early 4:01 PM from 88% used, ahead of 6:52 PM");
+  assert.equal(words("2026-12-19T22:01:00Z", "2026-12-20T00:52:00Z", "2026-12-22"),
+               "reset early Sat 4:01 PM from 88% used, ahead of Sat 6:52 PM");
+  // 11:00 PM Dec 19 and 1:00 AM Dec 20 in Chicago, both on Dec 20 in UTC.
+  assert.equal(words("2026-12-20T05:00:00Z", "2026-12-20T07:00:00Z", "2026-12-20"),
+               "reset early yesterday 11:00 PM from 88% used, ahead of today 1:00 AM");
+  // 5:00 PM and 7:00 PM Dec 19 in Chicago, a UTC midnight between them.
+  assert.equal(words("2026-12-19T23:00:00Z", "2026-12-20T01:00:00Z", "2026-12-19"),
+               "reset early 5:00 PM from 88% used, ahead of 7:00 PM");
 });

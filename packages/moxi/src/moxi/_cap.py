@@ -77,9 +77,6 @@ _own_pid = os.getpid
 _NAME = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
 #: How a scope's Description starts: `moxi cap; ` and its fields, joined by `; `.
 CAP_WORDS = "moxi cap; "
-#: How a scope with a waiter and no other field is described: the reaper reads the
-#: waiter back from it.
-WAITER_WORDS = "moxi cap; waiter "
 #: The field a scope's Description carries when its starter ends its run at a line below
 #: its MemoryHigh (`Cap.line`).
 LINE_FIELD = "line"
@@ -164,7 +161,7 @@ def described(words: str) -> Described | None:
     names the waiter; a `line` field (`LINE_FIELD`) declares the line; any other field,
     `no waiter` among them, is ignored. `capped_argv` writes the waiter field, when there
     is one, last, and any other field before it, so a Description that starts with
-    `moxi cap; waiter ` (`WAITER_WORDS`) has no other field."""
+    `moxi cap; waiter ` has no other field."""
     if not words.startswith(CAP_WORDS):
         return None
     fields = [part.strip() for part in words[len(CAP_WORDS):].split(";")]

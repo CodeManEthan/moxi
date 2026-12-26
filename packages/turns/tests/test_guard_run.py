@@ -57,7 +57,7 @@ def leg_entry(d: dict, harness: str, max_wait: int) -> dict | None:
     out = {k: d[k] for k in ("id", "who", "match", "match_flags", "judge", "deny", "wants",
                              "on_error")}
     return {**out, "calls": d["calls"][harness],
-            "deadline_ms": min(d["deadline_ms"], max_wait), "step": "call"}
+            "deadline_ms": min(d["deadline_ms"], max_wait), "step": "call", "log_only": False}
 
 
 # -- the shared cases --------------------------------------------------------------------
@@ -282,6 +282,60 @@ def test_a_break_lets_the_call_through_with_the_agents_line_and_a_record(rig, fn
     assert r.written() == [("record", f"guard t.b could not check a Bash call on claude "
                             f"({why}); the call ran unchecked", "guard:t.b",
                             "moxi config set turns guards.run --remove /g/t.py")]
+
+
+def module_pair(fn, **kw) -> tuple[Found, Found]:
+    """Two guards of one module's file, both judged by `fn`: `quiet`, which the file names
+    in `LOG_ONLY_BREAKS`, and `loud`, which it doesn't."""
+    quiet = Guard(name="quiet", calls={"claude": ("Bash",)}, judge=":j", **kw)
+    loud = Guard(name="loud", calls={"claude": ("Bash",)}, judge=":j", **kw)
+    space = SimpleNamespace(j=fn, GUARDS=(quiet, loud), LOG_ONLY_BREAKS=("quiet",))
+    return (Found("m.quiet", quiet, "module", module="m", space=space),
+            Found("m.loud", loud, "module", module="m", space=space))
+
+
+@pytest.mark.parametrize("fn, why", [
+    (_raise, "it raised Boom: judge fell over"),
+    (lambda c: 5, "it answered int, not None, Allow or Deny"),
+    ("late", "it took longer than 80 ms"),
+], ids=["raise", "nonsense", "late"])
+def test_a_log_only_guards_break_gives_no_line_and_keeps_its_record(rig, fn, why):
+    gate = rig.gate()
+    judge = (lambda c: gate.wait(5)) if fn == "late" else fn
+    r = rig(*module_pair(judge, deadline_ms=80))
+    assert [e["log_only"] for e in r.runner.table()] == [True, False]
+    got = r.ask()
+    assert got.deny is None and got.lines == ()
+    assert got.broken == (break_line("m.loud", why),)
+    assert [(b.id, b.why, b.denied, b.log_only) for b in got.breaks] == [
+        ("m.quiet", why, False, True), ("m.loud", why, False, False)]
+    records = [w for w in r.written() if w[0] == "record"]
+    assert [w[2] for w in records] == ["guard:m.quiet", "guard:m.loud"]
+    assert why in records[0][1] and records[0][1].endswith("the call ran unchecked")
+
+
+def test_a_log_only_guard_with_on_error_deny_still_refuses(rig):
+    for first in (0, 1):
+        pair = module_pair(_raise, on_error="deny")
+        r = rig(pair[first], pair[1 - first])
+        got = r.ask()
+        why = "it raised Boom: judge fell over"
+        assert got.deny == break_deny(pair[first].id, why) and got.broken == ()
+        assert [b.denied for b in got.breaks] == [True, True]
+
+
+def test_a_log_only_guards_clean_judge_clears_its_record(rig):
+    state = {"fail": True}
+
+    def fn(call):
+        if state["fail"]:
+            raise Boom("broken")
+
+    r = rig(module_pair(fn)[0])
+    assert r.ask().broken == ()
+    state["fail"] = False
+    assert r.ask() == Answer()
+    assert [w[0] for w in r.written()] == ["record", "clear"]
 
 
 def test_on_error_deny_refuses_with_the_guard_and_the_reason(rig):
@@ -629,7 +683,6 @@ def leg_rig(turns_env, rig):
         w.close()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_the_hello_carries_claudes_table_and_the_leg_is_6(leg_rig):
     ep, runner, r = leg_rig(judged("a", lambda c: None, match={"command": "rm"}),
                             data_only("b", "no", calls=("Agent",)))
@@ -638,13 +691,12 @@ def test_the_hello_carries_claudes_table_and_the_leg_is_6(leg_rig):
     assert runner.first["guards"] == [
         {"id": "t.a", "calls": ["Bash"], "who": "any", "match": {"command": "rm"},
          "match_flags": "", "judge": True, "deny": "", "wants": [], "on_error": "allow",
-         "deadline_ms": 500, "step": "call"},
+         "deadline_ms": 500, "step": "call", "log_only": False},
         {"id": "t.b", "calls": ["Agent"], "who": "any", "match": None, "match_flags": "",
          "judge": False, "deny": "no", "wants": [], "on_error": "allow", "deadline_ms": 500,
-         "step": "call"}]
+         "step": "call", "log_only": False}]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_the_hello_and_each_guards_line_say_whether_the_config_read_and_what_stands_in(
         leg_rig):
     ep, runner, r = leg_rig(judged("a", lambda c: None))
@@ -658,7 +710,6 @@ def test_the_hello_and_each_guards_line_say_whether_the_config_read_and_what_sta
     assert [e["id"] for e in line["table"]] == ["t.a"]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_each_ready_sends_the_table_again_and_names_a_load_failure_once(leg_rig):
     problem = Problem("t.bad", "load", "the file does not load: OSError: gone", on=True)
     ep, runner, r = leg_rig(judged("a", lambda c: None), problems=(problem,))
@@ -674,7 +725,6 @@ def test_each_ready_sends_the_table_again_and_names_a_load_failure_once(leg_rig)
     assert answer["context"] is None
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_ask_guard_builds_the_call_from_the_leg_and_the_endpoint(leg_rig):
     seen = {}
 
@@ -711,7 +761,6 @@ def test_ask_guard_builds_the_call_from_the_leg_and_the_endpoint(leg_rig):
     (7, "/work"),
     (["/x"], "/work"),
 ], ids=["absolute", "root", "none", "empty", "relative", "dot-relative", "number", "list"])
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_ask_guard_takes_an_absolute_cwd_from_the_ask_else_the_launch_dir(
         leg_rig, given, want):
     seen = {}
@@ -735,14 +784,12 @@ def test_ask_guard_takes_an_absolute_cwd_from_the_ask_else_the_launch_dir(
     {"call": {"tool": "Bash"}},
     {"call": {"tool": "Bash"}, "guards": ["t.a", 3]},
 ], ids=["no-call", "no-tool", "input-not-object", "no-guards", "bad-id"])
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_malformed_ask_is_400(leg_rig, body):
     ep, runner, r = leg_rig(judged("a", lambda c: None))
     status, answer = post(runner.mod_sock, leg.PATH_GUARD, body)
     assert status == 400 and answer["ok"] is False
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_an_ask_holds_its_request_thread_no_longer_than_its_deadline(leg_rig, rig):
     gate = rig.gate()
     ep, runner, r = leg_rig(judged("h", lambda c: gate.wait(10), deadline_ms=300))
@@ -830,7 +877,6 @@ def test_decide_matches_by_step():
     assert entries[1].to_leg()["step"] == "ask"
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_ask_guard_at_the_ask_step_carries_the_mode_and_the_record_path(leg_rig):
     seen = {}
 
@@ -859,7 +905,6 @@ def test_ask_guard_at_the_ask_step_carries_the_mode_and_the_record_path(leg_rig)
 
 # -- the record of the last table ----------------------------------------------------------
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_an_ask_step_entry_records_ask_step(leg_rig):
     from moxi_turns.guards import seen
 
@@ -870,7 +915,6 @@ def test_an_ask_step_entry_records_ask_step(leg_rig):
         "removal": False, "no_nested_agents": False, "ask_step": True}
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_record_that_cant_be_written_costs_no_line(turns_env, rig, tmp_path, caplog):
     blocked = tmp_path / "a-file"
     blocked.write_text("")
@@ -892,7 +936,6 @@ def test_a_record_that_cant_be_written_costs_no_line(turns_env, rig, tmp_path, c
         w.close()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_config_that_wont_read_leaves_the_last_record_standing(turns_env, tmp_path,
                                                                    caplog):
     from moxi_turns.guards import seen
@@ -1214,7 +1257,6 @@ def headless(turns_env):
         w.close()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_headless_endpoint_sends_the_unwatched_table_and_serves_as_any_session(
         turns_env, headless):
     from moxi_turns.guards import seen
@@ -1242,7 +1284,6 @@ def test_a_headless_endpoint_sends_the_unwatched_table_and_serves_as_any_session
     assert runner.post(leg.PATH_STOP, {"stop_hook_active": False})["ok"] is True
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_headless_endpoint_counts_each_reported_turn(turns_env, headless):
     from moxi_turns import run_limit
 
@@ -1260,7 +1301,6 @@ def test_a_headless_endpoint_counts_each_reported_turn(turns_env, headless):
     assert runner.post(leg.PATH_GUARD, body).get("deny") is None
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_the_full_endpoint_keeps_removals_own_on_error_and_question_mode(turns_env):
     write_config(turns_env, SHIPPED_ON)
     rd, w = pipe_pair()
@@ -1279,6 +1319,126 @@ def test_the_full_endpoint_keeps_removals_own_on_error_and_question_mode(turns_e
     finally:
         ep.stop("the test ended")
         w.close()
+
+
+# -- the guards a session runs now -------------------------------------------------------
+
+REMOVAL_ON = "[guards]\nremoval = true\nno_nested_agents = false\nquestion_mode = false\n"
+BOTH_ON = "[guards]\nremoval = true\nno_nested_agents = true\nquestion_mode = false\n"
+
+
+@pytest.fixture
+def session_ep(turns_env):
+    """The full endpoint of a Claude Code session on turns' config, `watched` or not."""
+    made = []
+
+    def make(*, watched=True):
+        rd, w = pipe_pair()
+        harness = ClaudeHarness(w, pid=os.getpid(), cwd="/work", watched=watched)
+        ep = Endpoint(harness, registry=Registry())
+        ep.prepare()
+        harness.serve(str(ep.dir / protocol.MOD_SOCK))
+        runner = FakeRunner(rd)
+        assert harness.first_line()
+        runner.wait_first()
+        runner.session("s-1")
+        ep.open()
+        made.append((ep, w))
+        return ep, runner
+
+    yield make
+    for ep, w in made:
+        ep.stop("the test ended")
+        w.close()
+
+
+def _ready_table(runner, source="startup"):
+    """A ready, and the ids of the table its `guards` line handed over."""
+    runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": source, "session_id": "s-1"})
+    return [entry["id"] for entry in runner.tables.get(timeout=2)]
+
+
+def test_the_first_lines_table_is_the_sessions_before_any_ready(turns_env, session_ep):
+    write_config(turns_env, SHIPPED_ON)
+    ep, runner = session_ep()
+    ids = [entry["id"] for entry in runner.first["guards"]]
+    assert ids == ["turns.removal", "turns.no-nested-agents", "turns.question-mode"]
+    assert ep.session()["guards"] == ids
+    assert moxi_turns.find(session_id="s-1").guards == frozenset(ids)
+
+
+def test_a_guard_switched_on_after_the_last_ready_is_in_guards_after_the_next(
+        turns_env, session_ep):
+    write_config(turns_env, REMOVAL_ON)
+    ep, runner = session_ep()
+    s = moxi_turns.find(session_id="s-1")
+    assert _ready_table(runner) == ["turns.removal"]
+    write_config(turns_env, BOTH_ON)
+    s.refresh()
+    assert s.guards == {"turns.removal"}
+    assert ep.session()["guards"] == ["turns.removal"]
+    assert _ready_table(runner, "clear") == ["turns.removal", "turns.no-nested-agents"]
+    s.refresh()
+    assert s.guards == {"turns.removal", "turns.no-nested-agents"}
+
+
+def test_a_guard_switched_off_stays_in_guards_until_the_next_ready(turns_env, session_ep):
+    write_config(turns_env, BOTH_ON)
+    ep, runner = session_ep()
+    assert _ready_table(runner) == ["turns.removal", "turns.no-nested-agents"]
+    write_config(turns_env, REMOVAL_ON)
+    assert ep.session()["guards"] == ["turns.removal", "turns.no-nested-agents"]
+    assert _ready_table(runner, "compact") == ["turns.removal"]
+    assert ep.session()["guards"] == ["turns.removal"]
+
+
+def test_a_table_whose_write_failed_changes_nothing(turns_env, session_ep, monkeypatch):
+    write_config(turns_env, REMOVAL_ON)
+    ep, runner = session_ep()
+    assert ep.session()["guards"] == ["turns.removal"]
+    write_config(turns_env, BOTH_ON)
+    monkeypatch.setattr(ep.harness._lines, "write", lambda obj: False)
+    runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "clear", "session_id": "s-1"})
+    assert ep.session()["guards"] == ["turns.removal"]
+
+
+def test_the_session_answer_loads_no_table(turns_env, session_ep, monkeypatch):
+    write_config(turns_env, REMOVAL_ON)
+    ep, _ = session_ep()
+    write_config(turns_env, BOTH_ON)
+
+    def no_reload():
+        raise AssertionError("the session answer loaded a table")
+
+    monkeypatch.setattr(ep.harness.guards, "reload", no_reload)
+    assert ep.session()["guards"] == ["turns.removal"]
+    assert moxi_turns.find(session_id="s-1").guards == {"turns.removal"}
+
+
+def test_a_headless_sessions_guards_leave_question_mode_out(turns_env, session_ep):
+    write_config(turns_env, SHIPPED_ON)
+    ep, runner = session_ep(watched=False)
+    assert ep.session()["guards"] == ["turns.removal", "turns.no-nested-agents"]
+    assert _ready_table(runner) == ["turns.removal", "turns.no-nested-agents"]
+    assert ep.session()["guards"] == ["turns.removal", "turns.no-nested-agents"]
+
+
+def test_a_table_made_while_the_config_did_not_read_is_the_answer(turns_env, session_ep):
+    write_config(turns_env, REMOVAL_ON)
+    ep, runner = session_ep()
+    assert ep.session()["guards"] == ["turns.removal"]
+    write_config(turns_env, "[guards\n")
+    runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "clear", "session_id": "s-1"})
+    line = runner.guards_lines.get(timeout=2)
+    assert line["guards_ok"] is False
+    assert ep.session()["guards"] == [entry["id"] for entry in line["table"]]
+
+
+def test_an_empty_table_is_an_empty_list(leg_rig):
+    ep, runner, _ = leg_rig()
+    assert runner.first["guards"] == []
+    assert ep.session()["guards"] == []
+    assert moxi_turns.find(session_id="s-1").guards == frozenset()
 
 
 # -- a host's run's endpoint --------------------------------------------------------------
@@ -1308,7 +1468,6 @@ def guards_only(turns_env):
         w.close()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_hosts_run_endpoint_serves_the_guards_and_adds_nothing_else(turns_env,
                                                                      guards_only):
     from moxi_turns.guards import seen
@@ -1348,7 +1507,6 @@ def test_a_hosts_run_endpoint_serves_the_guards_and_adds_nothing_else(turns_env,
         runner.lines.get(timeout=0.2)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_hosts_run_endpoint_counts_each_reported_turn(turns_env, guards_only):
     from moxi_turns import run_limit
 
@@ -1373,7 +1531,6 @@ def test_a_hosts_run_endpoint_counts_each_reported_turn(turns_env, guards_only):
     assert runner.post(leg.PATH_GUARD, body)["deny"] == run_limit.NO_TURN
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_hosts_run_endpoint_whose_config_doesnt_read_stands_in_by_the_record(
         turns_env, guards_only):
     from moxi_turns.guards import seen
@@ -1653,3 +1810,52 @@ def test_the_shipped_guards_rows_on_opencode_are_their_own_patterns():
         if g.patterns("opencode"):
             on = On(Found(f"turns.{g.name}", g, "module"), ("switch",))
             assert entry_for(on, "opencode", 3000).calls == g.patterns("opencode")
+
+
+# -- log-only guards ---------------------------------------------------------------------
+
+def _named(log_only: object, *, source: str = "module") -> Found:
+    g = Guard(name="quiet", calls={"claude": ("Bash",)}, judge=":j")
+    other = Guard(name="loud", calls={"claude": ("Bash",)}, judge=":j")
+    space = SimpleNamespace(j=lambda c: None, GUARDS=(g, other), LOG_ONLY_BREAKS=log_only)
+    if source == "module":
+        return Found("m.quiet", g, "module", module="m", space=space)
+    return Found("file:m.quiet", g, "py", path="/g/m.py", space=space)
+
+
+@pytest.mark.parametrize("value, named", [
+    (("quiet",), True),
+    (["quiet", "loud"], True),
+    (("loud",), False),
+    ((), False),
+    ("quiet", False),
+    (("quiet", "gone"), False),
+    (("quiet", 3), False),
+    ({"quiet": True}, False),
+    (None, False),
+], ids=["tuple", "list", "other", "empty", "a-string", "a-stranger", "not-text", "dict",
+        "absent"])
+def test_log_only_reads_a_tuple_of_the_files_own_names(value, named):
+    from moxi_turns.guards import is_log_only
+
+    assert is_log_only(_named(value)) is named
+
+
+def test_a_custom_file_is_never_read_for_log_only():
+    from moxi_turns.guards import is_log_only
+
+    found = _named(("quiet",), source="py")
+    assert is_log_only(found) is False
+    on = On(found, ("list",))
+    assert entry_for(on, "claude", 3000).log_only is False
+
+
+def test_the_leg_form_carries_log_only_and_reads_its_absence_as_false():
+    on = On(_named(("quiet",)), ("list",))
+    e = entry_for(on, "claude", 3000)
+    leg_form = e.to_leg()
+    assert leg_form["log_only"] is True
+    assert Entry.of(e.id, leg_form).log_only is True
+    without = {k: v for k, v in leg_form.items() if k != "log_only"}
+    assert Entry.of(e.id, without).log_only is False
+    assert Entry.of(e.id, {**without, "log_only": "yes"}).log_only is False

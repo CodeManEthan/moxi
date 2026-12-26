@@ -224,7 +224,7 @@ def test_a_click_on_the_usage_row_opens_usages_page(filling, ui_contexts):
 # --- without usage and comms ---------------------------------------------------------------
 
 def test_without_usage_and_comms_home_draws_neither_row_and_names_neither(ui_shells, ui_contexts):
-    shell = ui_shells(leave_out=["usage", "comms"])
+    shell = ui_shells(leave_out=["usage", "comms", "launcher"])
     asked: list[str] = []
     context = ui_contexts(shell)
     page = context.pages[0]

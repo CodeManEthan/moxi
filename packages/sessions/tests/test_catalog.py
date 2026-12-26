@@ -1253,7 +1253,7 @@ def test_with_a_cut_list_an_entry_that_no_longer_checks_out_is_not_read_and_is_n
     [unread] = gathered.roots
     assert unread.parts == 1
     assert [why for _, why in unread.lost] == [
-        "changed since the snapshot: the file's bytes before its cut differ"]
+        "changed since it was listed: the file's bytes before its cut differ"]
 
 
 # --- a subagent's end as a hook reads it ------------------------------------------------------

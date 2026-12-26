@@ -37,13 +37,11 @@ def _log(state: Path) -> list[str]:
         return []
 
 
-#: The mark of a reach that asks `claude`: it runs the plugin list only where it can kill
-#: the command's whole process group at the bound, so on Windows the reach reads None.
+#: A reach that kills a shell stand-in's process group. Windows ends the job instead,
+#: in test_the_reach_is_none_past_its_bound_and_ends_a_hanging_claude_and_its_child.
 ASKS_CLAUDE = pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="Windows: no POSIX process groups (os.killpg), so the reach never runs claude "
-           "there and reads None, which test_the_reach_is_none_without_posix_process_groups "
-           "covers")
+    os.name != "posix",
+    reason="the stand-in is a shell script and the child is read from /proc")
 
 @pytest.fixture
 def placed(turns_env, claude_root):
@@ -821,6 +819,66 @@ def test_check_carries_the_claude_rows(turns_env, fake_claude):
     assert "claude placed copy" in names
 
 
+def _v2_children(turns_env) -> list[str]:
+    from moxi_turns import protocol
+
+    root = protocol.v2_root(turns_env)
+    return sorted(p.name for p in root.iterdir()) if root.is_dir() else []
+
+
+def test_no_windows_row_where_the_endpoint_listens(turns_env, placed, fake_claude):
+    """Where a trial listen works the doctor shows no socket row and no guards row, on
+    every system. The trial leaves nothing in version 2's root."""
+    rows = _rows()
+    assert claude_setup.SOCKET_ROW not in rows
+    assert "claude guards" not in rows
+    assert _v2_children(turns_env) == []
+
+
+def test_the_trial_listen_finds_nothing_wrong_and_leaves_nothing(turns_env):
+    assert claude_setup.socket_problem() is None
+    assert _v2_children(turns_env) == []
+
+
+@pytest.mark.parametrize("where", ["endpoint_socket", "serve_private"])
+def test_a_trial_listen_that_fails_gives_the_reason_and_leaves_nothing(
+        turns_env, monkeypatch, where):
+    """A socket path too long, or a socket that can't be made private, is the socket row's
+    reason, and the trial's folder is gone after it."""
+    from moxi_turns import claude_endpoint, protocol
+
+    def too_long(*_):
+        raise OSError(36, "both of mod.sock's paths are too long")
+
+    def shared(*_):
+        raise PermissionError("mod.sock grants access to others than this user")
+
+    if where == "endpoint_socket":
+        monkeypatch.setattr(protocol, "endpoint_socket", too_long)
+        want = "both of mod.sock's paths are too long"
+    else:
+        monkeypatch.setattr(claude_endpoint, "serve_private", shared)
+        want = "mod.sock grants access to others than this user"
+    problem = claude_setup.socket_problem()
+    assert problem is not None and problem.startswith("the endpoint can't listen: ")
+    assert want in problem
+    assert _v2_children(turns_env) == []
+    from moxi.doctor import Row
+
+    rows = claude_setup._windows_rows(Row, "turns")
+    assert [(r.name, r.state) for r in rows] == [(claude_setup.SOCKET_ROW, "fail")]
+    assert want in rows[0].detail
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Winsock is asked on Windows alone")
+def test_a_windows_with_no_unix_sockets_says_so(turns_env, monkeypatch):
+    from moxi_turns import unix_link
+
+    monkeypatch.setattr(unix_link, "has_unix_sockets", lambda: False)
+    assert "opens no Unix sockets" in claude_setup.socket_problem()
+    assert _v2_children(turns_env) == []
+
+
 # -- the reach ---------------------------------------------------------------------------
 
 
@@ -834,7 +892,6 @@ def _name_in_endpoint_file(placed: Path, command: str) -> None:
     (placed / "moxi-turns" / "endpoint.json").write_text(json.dumps({"command": command}))
 
 
-@ASKS_CLAUDE
 def test_the_reach_is_start_with_the_runner_and_a_current_endpoint_json(placed, fake_claude):
     _runner_listed(fake_claude, enabled=True)
     claude_setup.write_endpoint_file()
@@ -845,7 +902,6 @@ def test_the_reach_is_start_with_the_runner_and_a_current_endpoint_json(placed, 
     assert claude_setup.reach() == "start"
 
 
-@ASKS_CLAUDE
 def test_the_reach_is_setup_when_the_install_would_fix_it(placed, fake_claude):
     claude_setup.write_endpoint_file()
     _runner_listed(fake_claude, scope="project")
@@ -901,7 +957,29 @@ def test_the_reach_is_none_past_its_bound_and_kills_a_child_holding_the_pipes(
     assert not _alive(child)
 
 
+HELD_CLAUDE_WINDOWS = """\
+import os, subprocess, sys
+state = os.environ["FAKE_CLAUDE_DIR"]
+subprocess.Popen(
+    [sys.executable, "-c",
+     "import os, time; p = os.path.join(os.environ['FAKE_CLAUDE_DIR'], 'child');"
+     "open(p, 'w', encoding='utf-8').write(str(os.getpid())); time.sleep(60)"],
+    close_fds=False)
+with open(os.path.join(state, "self"), "w", encoding="utf-8") as fh:
+    fh.write(str(os.getpid()))
+"""
+#: The same, and the stand-in itself never answers within a bound either.
+HANGING_CLAUDE_WINDOWS = HELD_CLAUDE_WINDOWS + "import time\ntime.sleep(60)\n"
+
+
 def _alive(pid: int) -> bool:
+    if os.name == "nt":
+        import psutil
+
+        try:
+            return psutil.Process(pid).is_running()
+        except psutil.Error:
+            return False
     try:
         stat_line = Path(f"/proc/{pid}/stat").read_text()
     except OSError:
@@ -930,12 +1008,53 @@ def test_the_reach_is_none_when_endpoint_json_names_another_executable(placed, f
     assert claude_setup.reach() is None
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows asks claude through the core's run")
 def test_the_reach_is_none_without_posix_process_groups(placed, fake_claude, monkeypatch):
     _runner_listed(fake_claude)
     claude_setup.write_endpoint_file()
-    monkeypatch.delattr(os, "killpg", raising=False)            # none on Windows
+    monkeypatch.delattr(os, "killpg", raising=False)
     assert claude_setup.reach() is None
     assert "plugin list --json" not in _log(fake_claude)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the job that ends a hanging claude is Windows")
+@pytest.mark.parametrize("source", [
+    pytest.param(HANGING_CLAUDE_WINDOWS, id="claude-hangs"),
+    pytest.param(HELD_CLAUDE_WINDOWS, id="its-child-holds-the-output")])
+def test_the_reach_is_none_past_its_bound_and_ends_a_hanging_claude_and_its_child(
+        placed, fake_claude, source):
+    """A `claude` that sleeps, or one that has ended, and a child of it that keeps the
+    output open are both gone once the bound passes, and the reach has an answer."""
+    import time
+
+    from moxi_dev.testing import console_script
+
+    exe = Path(shutil.which("claude"))
+    console_script(exe.parent, "claude", source)
+    claude_setup.write_endpoint_file()
+    began = time.monotonic()
+    assert claude_setup.reach(timeout_s=3.0) is None
+    elapsed = time.monotonic() - began
+    assert 2.5 <= elapsed < 12.0
+    self_pid = int((fake_claude / "self").read_text())
+    child = int((fake_claude / "child").read_text())
+    deadline = time.monotonic() + PROC_WAIT_S
+    while (_alive(self_pid) or _alive(child)) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _alive(self_pid)
+    assert not _alive(child)
+
+
+def test_the_reach_is_none_when_the_named_claude_is_not_there(placed, monkeypatch, tmp_path):
+    """A `claude` the reach was told about, which is not on disk, answers at once."""
+    import time
+
+    missing = tmp_path / ("claude.exe" if os.name == "nt" else "claude")
+    monkeypatch.setattr(claude_setup, "_claude", lambda: str(missing))
+    claude_setup.write_endpoint_file()
+    began = time.monotonic()
+    assert claude_setup.reach(timeout_s=5.0) is None
+    assert time.monotonic() - began < 2.0
 
 
 def _tree(*roots: Path) -> dict:
@@ -947,7 +1066,6 @@ def _tree(*roots: Path) -> dict:
     return out
 
 
-@ASKS_CLAUDE
 def test_the_reach_writes_nothing(turns_env, placed, fake_claude, claude_root):
     from moxi.paths import Layout
 
@@ -959,3 +1077,25 @@ def test_the_reach_writes_nothing(turns_env, placed, fake_claude, claude_root):
     before = _tree(*roots)
     assert claude_setup.reach() == "start"
     assert _tree(*roots) == before
+
+
+def test_claude_is_started_with_a_copy_of_this_env(monkeypatch):
+    """`_run` gives its command a mapping, a copy of this process's env."""
+    seen = []
+    real = subprocess.run
+
+    def run(*args, **kwargs):
+        seen.append(kwargs.get("env", None))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setenv("MOXI_START_MARK", "from-this-process")
+    done = claude_setup._run([sys.executable, "-c",
+                              "import os; print(os.environ.get('MOXI_START_MARK', ''))"])
+    assert done.returncode == 0
+    assert done.stdout.strip() == "from-this-process"
+    assert len(seen) == 1
+    env = seen[0]
+    assert isinstance(env, dict) and env is not os.environ
+    assert env == dict(os.environ)
+    assert env["MOXI_START_MARK"] == "from-this-process"

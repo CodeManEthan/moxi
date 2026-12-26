@@ -8,7 +8,8 @@ order with first badge and position, last ended jobs, opening a job to its setti
 brief, runs, hand-offs and events, usage's limits card under usage's Components where
 usage is installed, and the four acts (Hold, Release, Remove, Tick now) with no add,
 rotation edit or queue first controls; and Home's Queue row, which counts the running,
-waiting and held jobs while the block stays on the Modules page.
+waiting and held jobs while the block stays on the Modules page; on the desk the row draws no
+line and the count line says the jobs.
 """
 
 from __future__ import annotations
@@ -20,12 +21,13 @@ import sys
 from pathlib import Path
 
 import pytest
+from moxi_dev.testing import wait_for
 from playwright.sync_api import expect
 
 import launcher_page_kit as kit
 from moxi_launcher import presets, queue_store, store, tick
 
-pytest.importorskip("moxi_ui.testing", reason="ui is not installed")
+WAIT_S = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").WAIT_S
 
 pytestmark = [
     pytest.mark.browser,
@@ -380,26 +382,37 @@ def test_full_install_queue_and_usage_components_at_desk_and_390px(
     ui_width_check(page)
 
 
+#: Keeps in the page what Home's Queue row reports, in order.
+_KEEP_QUEUE_REPORTS = """(() => {
+  window.__queueReports = [];
+  window.addEventListener("moxi-home-row", (event) => {
+    if (event.composedPath()[0].localName === "moxi-launcher-queue-row") {
+      window.__queueReports.push(event.detail);
+    }
+  }, true);
+})()"""
+
+
 def test_home_has_a_queue_row_that_counts_running_waiting_and_held_jobs(
         ui_shells, ui_contexts, ui_times, tmp_path):
     pytest.importorskip("moxi_usage.api", reason="usage is not installed")
     shell = ui_shells()
     _seed_full(shell, tmp_path)
     page = ui_times.context(shell, viewport=DESK).pages[0]
+    page.add_init_script(_KEEP_QUEUE_REPORTS)
     page.goto("/m/ui/")
     home = page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")
-    entry = home.locator(".entry[data-row='launcher.queue-row']")
     # Two jobs run, a waiting one and a continuing one and the one moved first wait, one
-    # is held; the ended one is not counted.
-    expect(entry.locator(".label")).to_have_text("Queue")
-    expect(entry.locator(".fact")).to_have_text("2 running · 3 waiting · 1 held")
-    # It needs nothing and opens nothing: a line, neither a link nor a toggle, below Usage's
-    # row and above Health's.
-    expect(entry.locator("a.row, button.row")).to_have_count(0)
-    rows = home.locator(".entry:not([hidden])").evaluate_all("els => els.map(el => el.dataset.row)")
-    assert rows.index("launcher.queue-row") < rows.index("ui.health")
-    if "usage.row" in rows:
-        assert rows.index("usage.row") < rows.index("launcher.queue-row")
+    # is held; the ended one is not counted. On the desk the row is placed and draws no
+    # line: the count line says the jobs, as the tool boxes count them.
+    expect(home.locator(".entry[data-row='launcher.queue-row'] .row:visible")).to_have_count(0)
+    expect(home.locator("moxi-ui-home-count")).to_contain_text("2 jobs running, 3 waiting, 1 held")
+    wait_for(lambda: (page.evaluate("window.__queueReports") or [None])[-1] is not None, WAIT_S,
+             what="the Queue row's report")
+    report = page.evaluate("window.__queueReports")[-1]
+    assert report["parts"][0]["text"] == "2 running · 3 waiting · 1 held", report
+    # It needs nothing and opens nothing.
+    assert report["needs"] == 0 and not report.get("opens"), report
     # The queue keeps its block under the launcher's Components on the Modules page.
     page.goto("/m/ui/modules/launcher/components")
     expect(_module_block(page, "launcher", "queue").locator("moxi-launcher-queue")).to_be_visible()

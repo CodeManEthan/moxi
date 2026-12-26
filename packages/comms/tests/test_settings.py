@@ -36,6 +36,18 @@ def test_cache_required_is_declared_off_by_default_and_read_at_start():
     assert config.load().cache.required is False
 
 
+def test_connector_steer_words_is_declared_on_by_default_and_read_at_each_use():
+    key = config.schema().keys["connector.steer_words"]
+    assert (key.type, key.default, key.read, key.env) == ("bool", True, "use", None)
+    assert config.load().connector.steer_words is True
+    assert config.ConnectorConfig().steer_words is True
+    write_config(None, "[connector]\nsteer_words = false\n")
+    assert config.load().connector.steer_words is False
+    write_config(None, '[connector]\nsteer_words = "no"\n')
+    with pytest.raises(config.ConfigError):
+        config.load()
+
+
 def test_the_defaults_with_no_file():
     cfg = config.load()
     assert cfg.source == "defaults"

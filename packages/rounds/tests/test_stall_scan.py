@@ -5,7 +5,8 @@ from types import SimpleNamespace
 import pytest
 from test_notice_timer import FakeComms, settings
 
-from moxi_rounds import flows, listing, log, needs, notice_timer, notices, opening, queue_file
+from moxi_rounds import (flows, listing, log, needs, notice_timer, notices, opening, queue_file,
+                         queue_read)
 from moxi_rounds import state as states
 from moxi_rounds.errors import RoundsError
 
@@ -78,18 +79,18 @@ class World:
             monkeypatch.setattr(notice_timer, "_read_launcher",
                                 lambda _since: (tuple(self.jobs), tuple(self.launches)))
         elif launcher == "absent":
-            monkeypatch.setattr(notice_timer.modules, "available", lambda _name: False)
+            monkeypatch.setattr(queue_read.modules, "available", lambda _name: False)
         elif launcher == "old":
-            monkeypatch.setattr(notice_timer.modules, "available", lambda _name: True)
-            monkeypatch.setattr(notice_timer.modules, "load", lambda *_args, **_kwargs:
+            monkeypatch.setattr(queue_read.modules, "available", lambda _name: True)
+            monkeypatch.setattr(queue_read.modules, "load", lambda *_args, **_kwargs:
                                 SimpleNamespace(ok=False, reason="older than interface 7"))
         else:
             def stage_jobs(_since):
                 raise OSError("busy")
 
             api = SimpleNamespace(stage_jobs=stage_jobs, running=lambda: ())
-            monkeypatch.setattr(notice_timer.modules, "available", lambda _name: True)
-            monkeypatch.setattr(notice_timer.modules, "load", lambda *_args, **_kwargs:
+            monkeypatch.setattr(queue_read.modules, "available", lambda _name: True)
+            monkeypatch.setattr(queue_read.modules, "load", lambda *_args, **_kwargs:
                                 SimpleNamespace(ok=True, api=api))
 
     def add(self, name, state, *groups):
@@ -765,7 +766,7 @@ def test_the_list_folds_the_stall_record_once(monkeypatch, tmp_path, add_project
 
 def test_a_job_or_launch_in_the_worktree_spelled_in_another_case_holds_it_where_case_folds(
         monkeypatch):
-    monkeypatch.setattr(notice_timer.accounts, "_CASELESS", True)
+    monkeypatch.setattr(queue_read.accounts, "_CASELESS", True)
     world = World(monkeypatch)
     world.add(NAME, fold(opened(), stage(2), commissioned(3, worktree="/work/Proj-A")),
               check())

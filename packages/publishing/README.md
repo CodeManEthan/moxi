@@ -22,6 +22,11 @@ history](#clean-history), so `enable` turns that on too: the clean flag, and the
 keys commit-rules refuses. Each piece reads its flag first: a piece registered in a repo
 without it refuses, since whoever registered it meant the repo to be guarded.
 
+A refusal of these three pieces, or of [push approval](#push-approval)'s, is kept in
+repo's git hooks' history with the key of the reason it names (`credential`, `rewrite`,
+`no-word` and the like), and nothing else of it: no file, no line, no word of a message,
+no name of a file, branch or remote, never a credential or a private name.
+
 `disable` removes the push piece, then the public flag. Where `enable` turned clean
 history on, or the repo was enabled before clean history existed, `disable` turns it off
 too; a repo that kept a clean history before it was made public keeps it, and `disable`
@@ -288,9 +293,15 @@ creates more than three.) Moving or deleting a `free-ref` tag, or pushing a bran
 the one tag, is not counted.
 
 Everything the push makes public for the first time is judged as a commit would have
-been. Already public means reachable from the remote's tracking refs or a ref's remote
-tip; a remote with no tracking refs here is asked for its refs, and only an empty one is
-scanned whole. For each commit sent, read through repo's shared reader as the content
+been. Already public means reachable from a branch or tag that the address the push goes
+to lists, asked at each push, or from a ref's remote tip. An address that doesn't answer
+refuses the push, unless every ref pushed moves on from a tip this repo holds. The question
+may ask you to sign in a second time (a passphrase, a touch key, a name and password), with
+at most 90 s to answer. A long first push can take minutes and says how far it is; if you
+end it while it checks, nothing has been sent. If the host closes the connection
+meanwhile, push an older commit first, then the rest; with a standing branch, push that
+commit there (`git branch start COMMIT`, `git push NAME start:refs/heads/ci/start`), since
+`main` waits for CI. For each commit sent, read through repo's shared reader as the content
 piece's are:
 
 - its added lines and new path names, as the content piece reads them (a merge by its own
@@ -331,7 +342,7 @@ branch: one CI runs on, which a tool pushes and removes as it goes. It keeps its
 | a standing branch deleted | always, whatever its tip, with no merge check and no fetch first |
 
 What it sends is judged as any push's, with no setting that narrows it; a forced one sends
-what the remote's tracking refs and its old tip lack. A tag under the prefix (`refs/tags/ci/x`)
+what the remote and its old tip lack. A tag under the prefix (`refs/tags/ci/x`)
 is no standing branch.
 
 A standing branch needs no word from the push piece, and push approval guards one only
@@ -638,6 +649,20 @@ the run of `check-job` that the push of `main` starts.
   The file's opening
   comment says which re-run is for which failure.
 
+The build takes its build tools from `.github/build-constraints.txt` when the repo has
+that file: `uv build --build-constraints .github/build-constraints.txt --require-hashes`,
+so each tool the packages' `[build-system]` needs, and each of its own requirements, is
+the version the file names and must match one of its hashes; one missing or not matching
+stops the build. Without the file the build takes the newest versions the packages admit,
+as before, and a warning on the run says the build tools aren't pinned. The siblings
+`ci siblings` builds from the tagged tree take the same file. Make or refresh it at the
+repo's root with one command, naming what your packages' `[build-system]` requires and
+the Python the release job uses:
+
+```sh
+echo hatchling | uv pip compile - --generate-hashes --universal --python-version 3.12 --output-file .github/build-constraints.txt
+```
+
 Each job holds `contents: read` only, but for `actions: read` where the gate runs and
 where the build writes the notes, `id-token: write` for the upload and `contents: write` for the GitHub Release. The
 upload uses no stored token: it needs a trusted publisher on the index for each package
@@ -864,4 +889,4 @@ which holds the pattern sets and lists the pieces read.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-publishing-v0.1.0/packages/publishing/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-publishing-v0.1.1/packages/publishing/LICENSE).

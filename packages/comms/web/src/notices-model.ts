@@ -80,3 +80,46 @@ export function noticeRow(notice: ExpiryNotice, times: Times): NoticeRow {
     lead: `Expired ${times.moment(notice.expired_at)}${reason}`,
   };
 }
+
+/** The kinds of notice the page draws: a copy whose owner refused it fails; the rest wait on
+ * their owner. */
+export type NoticeKind = "failure" | "waiting";
+
+/** One framed notice: the copies of one kind, each a line of its folded detail. */
+export interface NoticeGroup {
+  kind: NoticeKind;
+  summary: string;
+  cause: string;
+  more: string;
+  lines: { key: string; text: string }[];
+}
+
+const copies = (n: number): string => (n === 1 ? "1 message copy" : `${n} message copies`);
+
+/** The notices as the page frames them: one failure notice for the copies whose owner
+ * refused them, then one waiting notice for the rest, each newest first as listed; a kind
+ * with no copy draws none. */
+export function noticeGroups(notices: readonly ExpiryNotice[], times: Times): NoticeGroup[] {
+  const line = (notice: ExpiryNotice): { key: string; text: string } => {
+    const row = noticeRow(notice, times);
+    return { key: row.key, text: [row.name, row.where, row.fact, row.lead].join(" · ") };
+  };
+  const refused = notices.filter((notice) => notice.state === "refused");
+  const waiting = notices.filter((notice) => notice.state !== "refused");
+  const groups: NoticeGroup[] = [];
+  if (refused.length > 0) {
+    groups.push({
+      kind: "failure", summary: `${copies(refused.length)} expired and couldn't be handed to an owner`,
+      cause: "Each still needs resolving: moxi comms notices --resolve marks one done.",
+      more: `Show the ${refused.length === 1 ? "copy" : `${refused.length} copies`}`, lines: refused.map(line),
+    });
+  }
+  if (waiting.length > 0) {
+    groups.push({
+      kind: "waiting", summary: `${copies(waiting.length)} expired undelivered`,
+      cause: "Each waits on its owner: moxi comms notices --resolve marks one done.",
+      more: `Show the ${waiting.length === 1 ? "copy" : `${waiting.length} copies`}`, lines: waiting.map(line),
+    });
+  }
+  return groups;
+}

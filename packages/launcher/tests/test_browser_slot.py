@@ -1,6 +1,6 @@
 """Real slots in a browser, through a real shell whose page server launches on them: a
 past slot session resumed from Home (`Resume` on its row of the Launches list, the box's
-button, the job it starts, and the new launch's row arriving by push), and a launch from
+button, the job it starts, and the new launch's line arriving by push in its tool box), and a launch from
 the box on Home, which starts the fake harness in a slot and names that slot under the box.
 
 The fake harness stays running in its slot, as a session must past the launcher's startup
@@ -92,7 +92,11 @@ def test_a_past_slot_session_resumes_in_its_slot_from_home_and_the_new_row_arriv
     expect(started).to_have_text(re.compile(
         rf"^Resumed in slot 3 · {re.escape(kit.clock_text(new.created_at, ui_times))}(?: · .+)?$"))
     ui_times.check(piece)
-    expect(launches.locator(f'li[data-request="{new.request_id}"]')).to_have_count(1)
+    # The resumed session runs: its line arrives by push in its tool's box on the desk, and
+    # the Launches list, which shows launches that ended, leaves it out.
+    tools = ui_page.locator("moxi-launcher-tools")
+    expect(tools.locator(f'li[data-request="{new.request_id}"]')).to_have_count(1)
+    expect(launches.locator(f'li[data-request="{new.request_id}"]')).to_have_count(0)
     ui_times.check(launches)
     assert (new.target, new.slot, new.session_id) == ("slot", "3", sid)
     [run] = wait_for(lambda: [run for run in harness.runs() if run["cwd"] == str(work)], 20,

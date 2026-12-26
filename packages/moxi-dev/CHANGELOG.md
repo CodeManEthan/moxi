@@ -2,6 +2,76 @@
 
 ## Unreleased
 
+- `moxi-dev settle-changelogs --target REV --tip REV`: in a merge not committed yet, a
+  build's new CHANGELOG lines go back under `## Unreleased` where the target has released
+  since the build left it, and the released sections stay as the target has them. A merge
+  queue runs it through rounds' `settled_files` setting.
+- The test fence waits for the writes a module finishes on a thread of its own (turns'
+  record of a start's sizes) before it goes up and before it comes down, so such a write
+  never lands in another test's fence.
+
+## 0.1.3 (2026-12-24)
+
+- `moxi-dev check`'s skip and shown-time steps, its durations record, `moxi-dev timed`,
+  `timed show`, `timed take` and `moxi-dev shots` run git through the core, with a limit of
+  ten minutes. A git that gave no answer is said as that, where it could let a package
+  stand on a check rounds recorded, or read as a tree outside git, a tree with no changes,
+  or a base from before the shown-time step. A package git gave no answer about runs its
+  suite, and the output says why. `timed take --record-dir` needs no git.
+- `moxi-dev timed`, `timed show`, `timed take` and the durations record say git's words for a
+  repository git refuses to read, where they took the folder for one outside git.
+- `moxi-dev timed` exits 2 with git's words when git can't list the tree's changes, where
+  it kept the run as the commit's.
+- `moxi-dev check` has a `starts` step (`MX8`): a helper Python starts with `-P` or `-I`.
+  It runs with the static steps and alone as `--only starts`.
+- Helper processes start with `-P`, so they run the same from every folder.
+- Programs start with the environment the command was given.
+- `moxi-dev check`, `contract` and `precheck` run git through the core, with a limit of
+  ten minutes where a git that hung held them for good. A git that gave no answer
+  (out of time, ended, or not on PATH) is said as that, where it could read as "not in a
+  git checkout", "no merge base", a `--target` that names no commit, or a tree that moved
+  during a pre-check part. The contract check still walks the folder where there is no git
+  to ask.
+- The core's `github` is one of the core modules another module may import
+  (`CORE_MODULES`).
+- The contract check counts `git` among the core modules another module may import, and
+  the names check reads its surface.
+- The browser jobs' apt retry moves each later try to another of Ubuntu's own archive
+  hosts: after a try that reached its limit or whose fetch failed, the next host goes to
+  the head of the runner's apt mirror list (its own hosts in order, then
+  archive.ubuntu.com and security.ubuntu.com), and the log names the host each try uses.
+  The packages are still checked with the sources' Ubuntu keyring; the limits and the
+  12-minute window are as before.
+- `moxi-dev check` no longer runs the `renames` step, so `--static` and the full check
+  no longer read the whole tree against the identifier table; the summary line has no
+  `renames` field, and `--only renames` is a usage error. A pre-check record that holds
+  a `static:renames` part still reads, and the part is not asked for.
+- `moxi-dev`'s `rename` verb is gone, and the package no longer ships the identifier
+  table.
+- `moxi-dev check`'s release step refuses a line a change adds to a `CHANGELOG.md` that
+  would stand under a version already released on the branch it lands on: it merges each
+  CHANGELOG as git will (the file's `union` driver, the work tree's uncommitted lines
+  included), and the problem names the line, the version and the fix, to move the line
+  under that branch's `## Unreleased`. Correcting or removing a line of a released version
+  passes, and so does a line that could be either. A release commit, a package new there,
+  a merge with a conflict and a check that reads no changed paths (`--full`, `--static`)
+  pass as before.
+- `moxi-dev check` and `moxi-dev precheck show` and `run` take `--target REV`, the branch
+  the change lands on, for a `--base` that names the merge base, where no later release
+  shows. Without it the tip of `--base` is the target. A name that can't be read here, or
+  is an older copy than the base, is said, and the base is used.
+- `--basetemp` refuses the folder of a pytest run still in progress, a numbered
+  `pytest-<N>` whose `.lock` names a process that runs, and any path inside it, since
+  pytest empties the folder it is given. A test run that a test of that same run starts
+  inside the run's own folder is let through.
+- `moxi-dev timed show` names the error and the location of the same exception, the
+  last of a chain (`raise ... from ...`, or an error raised while handling another),
+  where it used to pair the first exception's error with the last one's line.
+- `moxi-dev precheck settings` holds the Python the project asks for, `3.12`, where it
+  held the version the check's environment had: unknown until lint made that
+  environment, and the patch version after, so each part that passed before lint was
+  owed again. The settings change once with this update: each branch's pre-check owes
+  its parts once more.
 - `moxi_dev.setting_keys.check_setting_keys` runs a module's guards on sample calls, each
   in a new empty home, and fails a guard that reads a setting its `SETTING_KEYS` entry
   doesn't name.
@@ -25,7 +95,6 @@
 - Under `moxi-dev timed`, a timed test that passes without calling `timed_reading` fails
   and says so. The timed record keeps a skip's and an xfail's reason, and
   `moxi-dev timed show` prints a row's cause after "no reading".
-
 - `moxi-dev check`'s release step refuses a `CHANGELOG.md` with no `## Unreleased`
   heading, and its fix says how to add one. Such a file used to pass when its first
   version heading was the package's version.

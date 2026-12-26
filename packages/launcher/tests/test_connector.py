@@ -1,5 +1,5 @@
 """The launcher's provider for the connector: the seam, the `work` section's lines and
-counts, its redaction, and the fallback for a connector without interface 2."""
+counts, its redaction, and the refusal of a connector without interface 8."""
 
 from __future__ import annotations
 
@@ -18,8 +18,8 @@ TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 HERE = SimpleNamespace(env=None)
 
 
-def host(interface: int = connector.INTERFACE):
-    found = modules.load("connector", interface=interface)
+def host():
+    found = modules.load("connector", interface=connector.INTERFACE)
     assert found.ok, found.reason
     return found.api
 
@@ -100,12 +100,13 @@ def test_the_provider_gives_the_work_section_and_no_tools():
     assert "work" in api.SECTION_KINDS
 
 
-def test_with_only_interface_one_it_gives_no_section_and_says_so():
-    launcher, provider = connector.build(host(1), interface=1)
-    assert provider.section is None
-    rows = provider.status()
-    assert [(r.name, r.level) for r in rows] == [("section", "warn")]
-    assert "interface 2" in rows[0].text
+def test_a_host_without_interface_8_is_refused_with_the_reason(monkeypatch):
+    api = host()
+    monkeypatch.setattr(connector.modules, "load", lambda name, *, interface: (
+        SimpleNamespace(ok=interface < 8, api=api, state="broken",
+                        reason="it offers 1 to 7")))
+    with pytest.raises(ImportError, match="interface 8: it offers 1 to 7"):
+        connector.build()
 
 
 # --- the lines -------------------------------------------------------------------------
@@ -288,22 +289,7 @@ def test_the_section_reads_the_live_launches_from_the_launch_log():
     assert reading.counts == {"sessions": 1, "projects": 1}
 
 
-def test_the_provider_acts_as_no_identity_only_where_the_host_reads_it(monkeypatch):
-    """Its tools and section are the same whatever the grant, so it says `identity="none"`
-    to a host offering interface 8, and says nothing to an older one."""
-    import importlib
-    from types import SimpleNamespace
-
-    from moxi import modules as moxi_modules
-
-    provider_module = importlib.import_module("moxi_launcher.connector")
-
-    def provider():
-        got = provider_module.build()
-        return got[1] if isinstance(got, tuple) else got
-
-    assert provider().identity == "none"
-    real = moxi_modules.load
-    monkeypatch.setattr(moxi_modules, "load", lambda name, interface=None: (
-        SimpleNamespace(ok=False) if interface == 8 else real(name, interface=interface)))
-    assert provider().identity is None
+def test_the_provider_acts_as_no_identity():
+    """Its section is the same whatever the grant, so it says so."""
+    _, provider = built()
+    assert provider.identity == "none"

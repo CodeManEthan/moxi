@@ -229,6 +229,23 @@ def agent(view=None, run: Run | None = None) -> str | None:
     return _Walk(view, run, is_windows=windows, facts=facts).harness_above()
 
 
+def first_module(view=None, run: Run | None = None) -> str | None:
+    """The Moxi module whose program (E1) or unit (E3) the walk meets first above `run`
+    (default: this process), the run's own unit included, or None when it meets anything
+    else first (an agent, a process it can't place) or nothing. It reads no start mark
+    and no tool mark, the run's own or a process's: a program Moxi started carries the
+    start mark whoever started it, so only the program or unit above it can say which
+    module that was. `agent` is a separate question."""
+    view = _view.default_view() if view is None else view
+    facts = _known()
+    run = Run.here(facts) if run is None else run
+    windows = bool(getattr(view, "windows", False))
+    found = _Walk(view, run, is_windows=windows, facts=facts, marks=False).go()
+    if isinstance(found, Evidence) and found.kind in (E1, E3):
+        return found.module
+    return None
+
+
 def _known() -> Mapping:
     from moxi import harnesses
 
@@ -263,8 +280,11 @@ def pytest_run_named(value: str | None, view=None) -> int | None:
 
 
 class _Walk:
-    def __init__(self, view, run: Run, *, is_windows: bool, facts: Mapping | None = None):
+    def __init__(self, view, run: Run, *, is_windows: bool, facts: Mapping | None = None,
+                 marks: bool = True):
         self.view, self.run, self.windows = view, run, is_windows
+        #: Whether the start mark and the tool marks count (`first_module` reads neither).
+        self.marks = marks
         self.seen: set[int] = set()
         facts = {} if facts is None else facts
         self.programs = owners(facts, "programs")
@@ -331,6 +351,8 @@ class _Walk:
     def own_env(self) -> Evidence | None:
         """E4's mark, then E2's tool marks, in the run's own start environment as noted at
         import; read before any process is."""
+        if not self.marks:
+            return None
         program = self.own_program()
         if self.run.started_by is not None:
             return Evidence(E4, self.run.pid, program, self.run.started_by)
@@ -456,7 +478,7 @@ class _Walk:
         from moxi import _mark
 
         env: Mapping[str, str] | None = proc.env
-        if not env:
+        if not env or not self.marks:
             return None
         if self.windows:
             return next((v for k, v in env.items() if k.upper() == _mark.STARTED_BY_ENV), None)

@@ -1102,9 +1102,7 @@ def test_module_timer_enabled_with_its_unit_not_written_names_the_command(fake, 
     assert asked == [("notes", "snapshot.enabled")]
 
 
-def test_module_timer_enabled_with_a_core_without_unwritten_timers_says_only_the_switch(
-        fake, notes):
-    assert not hasattr(fake, "unwritten_timers")
+def test_module_timer_enabled_with_its_unit_written_says_only_the_switch(fake, notes):
     out = acts.enable("notes/snapshot", caller=PERSON)
     assert out.code == 0 and out.lines == ("notes snapshot.enabled set to true",)
 

@@ -627,3 +627,142 @@ def test_a_message_or_path_allowance_lets_its_hit_through(pushing, where):
         add_named(root, f"{token()}.md", "fine\n")
     done = push(root, "origin", "main")
     assert done.returncode == 0, done.stderr
+
+
+# -- the address the push goes to -----------------------------------------------------------
+
+@pytest.fixture
+def carried(pushing, tmp_path) -> tuple[Path, Path, Path]:
+    """A repo whose remote already holds a commit with a made-up key, a clean branch on
+    top of it, and an empty bare repo."""
+    root, remote = pushing
+    add_commit(root, "plan.md", secret())
+    sh(root, "push", "-q", "--no-verify", "origin", "main")
+    sh(root, "switch", "-q", "-c", "side")
+    add_commit(root, "clean.md", "fine\n")
+    empty = tmp_path / "empty.git"
+    sh(tmp_path, "init", "-q", "--bare", str(empty))
+    return root, remote, empty
+
+
+def test_a_branch_at_a_new_address(carried):
+    root, remote, empty = carried
+    assert push(root, "origin", "side").returncode == 0
+    sh(root, "push", "-q", "origin", "--delete", "side")
+    sh(root, "remote", "set-url", "origin", str(empty))
+    done = push(root, "origin", "side")
+    assert done.returncode != 0 and "plan.md:1 credentials/github-pat" in done.stderr
+    assert refs(empty) == ""
+
+
+def test_a_separate_push_address(carried):
+    root, remote, empty = carried
+    sh(root, "remote", "set-url", "--push", "origin", str(empty))
+    done = push(root, "origin", "side")
+    assert done.returncode != 0 and "plan.md:1 credentials/github-pat" in done.stderr
+    assert refs(empty) == ""
+
+
+def test_a_typed_address_under_a_rewrite_rule(carried, tmp_path):
+    root, remote, empty = carried
+    # A typed address the push is sent elsewhere for: the gate asks where it goes.
+    sh(root, "config", f"url.{empty}.pushInsteadOf", str(remote))
+    done = push(root, str(remote), "side")
+    assert done.returncode != 0 and "plan.md:1" in done.stderr
+    sh(root, "config", "--unset-all", f"url.{empty}.pushInsteadOf")
+    # A shorthand for the address that has the commits works as it did.
+    sh(root, "config", f"url.{remote.parent}/.insteadOf", "short:")
+    done = push(root, "short:remote.git", "side")
+    assert done.returncode == 0, done.stderr
+
+
+def test_a_replaced_commit_is_judged_as_sent(pushing, tmp_path):
+    root, _ = pushing
+    add_commit(root, "plan.md", secret())
+    sha = sh(root, "rev-parse", "HEAD").stdout.strip()
+    sh(root, "replace", sha, clean_twin(root, sha))
+    empty = tmp_path / "empty.git"
+    sh(tmp_path, "init", "-q", "--bare", str(empty))
+    sh(root, "remote", "set-url", "origin", str(empty))
+    done = push(root, "origin", "main")
+    assert done.returncode != 0 and "plan.md:1" in done.stderr
+
+
+def test_no_answer_shows_no_userinfo(pushing, monkeypatch):
+    import subprocess
+
+    from moxi_repo.api import HookContext
+
+    root, _ = pushing
+    password = "".join(reversed("drowssap-pu-edam"))
+    url = "https:/" + f"/alice:{password}@example.invalid/notes.git"
+    add_commit(root, "clean.md", "fine\n")
+    head = sh(root, "rev-parse", "HEAD").stdout.strip()
+
+    class Unreachable(HookContext):
+        def git(self, *args, **more):
+            if "ls-remote" in args and "--get-url" not in args:
+                # An address that never answers, its git naming it whole.
+                raise subprocess.TimeoutExpired(["git", *args], 1, stderr=url.encode())
+            return super().git(*args, **more)
+
+    monkeypatch.chdir(root)
+    out = gates.pre_push(Unreachable(
+        "pre-push", args=("origin", url),
+        stdin=f"refs/heads/side {head} refs/heads/side {'0' * 40}\n".encode()))
+    said = "\n".join(out.lines)
+    assert out.kind == "refuse" and password not in said and "alice" not in said, said
+    assert said.startswith("can't tell what https://example.invalid/notes.git already has")
+    assert "fix: git ls-remote https://example.invalid/notes.git shows what git says" in said
+
+
+def test_a_reason_that_ends_in_a_full_stop_keeps_one(pushing, monkeypatch):
+    from moxi_notes import blobs
+    from moxi_repo.api import HookContext
+
+    root, remote = pushing
+
+    def unanswered(*args, **more):
+        raise blobs.GitError("can't tell what it already has: Could not read from remote "
+                             "repository.", fix="git ls-remote it")
+
+    monkeypatch.setattr(blobs, "added", unanswered)
+    monkeypatch.chdir(root)
+    head = sh(root, "rev-parse", "HEAD").stdout.strip()
+    out = gates.pre_push(HookContext(
+        "pre-push", args=("origin", str(remote)),
+        stdin=f"refs/heads/side {head} refs/heads/side {'0' * 40}\n".encode()))
+    assert out.kind == "refuse"
+    assert "remote repository. Push again once it answers" in "\n".join(out.lines)
+
+
+def test_an_older_repo_refuses_in_plain_words(pushing, monkeypatch):
+    from moxi_repo import api
+    from moxi_repo.api import HookContext
+
+    root, remote = pushing
+    monkeypatch.delitem(api.REEXPORTS, "in_parts")
+    monkeypatch.chdir(root)
+    head = sh(root, "rev-parse", "HEAD").stdout.strip()
+    out = gates.pre_push(HookContext(
+        "pre-push", args=("origin", str(remote)),
+        stdin=f"refs/heads/side {head} refs/heads/side {'0' * 40}\n".encode()))
+    assert out.kind == "refuse"
+    assert out.lines[0].startswith("notes' push gate needs a newer moxi-repo")
+    assert out.lines[1].startswith("fix: ") and "disable" not in "\n".join(out.lines)
+
+
+def test_a_long_push_is_judged_in_parts(pushing, tmp_path):
+    root, remote = pushing
+    add_commit(root, "plan.md", secret())
+    stream = "".join(f"commit refs/heads/main\ncommitter A <a@example.invalid> {i} +0000\n"
+                     f"data 2\nc\n{'from refs/heads/main^0' if i == 0 else ''}\n"
+                     for i in range(240))
+    sh(root, "fast-import", "--quiet", stdin_data=stream)
+    empty = tmp_path / "empty.git"
+    sh(tmp_path, "init", "-q", "--bare", str(empty))
+    sh(root, "remote", "set-url", "origin", str(empty))
+    sh(root, "reset", "-q", "--hard", "main")
+    done = push(root, "origin", "main")
+    assert done.returncode != 0 and "plan.md:1" in done.stderr
+    assert f"checking 242 commits for {empty}" in done.stderr

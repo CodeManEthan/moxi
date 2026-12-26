@@ -326,6 +326,14 @@ class Registry:
         """Whether the door serves `facilitate`: unless it is withheld."""
         return facilitate_mod.TOOL_NAME not in self.withheld
 
+    def label_refusal(self, records: Mapping[str, Mapping], *, label: str | None,
+                      kind: str, now: float, days: int) -> str | None:
+        """Why a mint of `kind` with `label` would lose what a label holds, or None: the
+        labels whose facilitate switch is on, and the live sign-ins on by id alone
+        (`facilitate.label_refusal`). `records` is every grant the grants file keeps."""
+        return facilitate_mod.label_refusal(self.facilitate.switches.view(), records,
+                                            label=label, kind=kind, now=now, days=days)
+
     def reply_keys(self) -> tuple[str, ...]:
         """The fixed keys of valid declarations on started providers."""
         return tuple(sorted({entry.provider.reply_key for entry in self._started()

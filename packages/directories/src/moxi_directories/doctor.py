@@ -9,13 +9,17 @@
 - `<kind>: root`: the root, and whether it exists; `ok` either way, since the first file
   saved makes it.
 - `<kind>: backup`: `ok` naming the setting for a kind backed up elsewhere, with no walk.
-  `warn` for no command, for a program not found on this PATH, and for a root that is the
-  root last backed up but lacks the marker that backup left (an unmounted disk's empty
-  folder, which a pass refuses). Otherwise a walk of the root (`backup.walk`) is compared
-  with the last taken state: `ok` only when the fingerprint, the root and the command
-  all match it; `warn` naming what isn't taken (changes, a new root, a new command, or
-  no backup that worked). A root that doesn't exist and was never taken is `ok`: nothing
-  saved yet. A failed run also shows as the core's `fail` record row, `backup.<kind>`.
+  `warn` for no command, for a program not found on this PATH, for a state file that
+  can't be read (passes then run nothing), and for a root that is the root last backed
+  up but lacks the marker that backup left (an unmounted disk's empty folder, which a
+  pass refuses; its fix is `backup.marker_fix`, which says what `--new-root` does before
+  it names it). Otherwise a walk of the root (`backup.walk`) is compared with the last
+  taken state: `ok` only when the fingerprint, the root and the command all match it;
+  `warn` naming what isn't taken (changes, a new root, a new command, or no backup that
+  worked; for a new root and no backup that worked, passes run nothing until one
+  `moxi directories backup KIND` by hand). A root that doesn't exist and was never taken
+  is `ok`: nothing saved yet. A failed run also shows as the core's `fail` record row,
+  `backup.<kind>`.
 - `<kind>: outside root`: for a kind with a command, a cap or `backed_up_elsewhere`, the
   project folders of the kind outside its root, and for a kind running a command an old
   root still holding files, each with what it misses (`coverage.misses`); `warn` when
@@ -152,7 +156,13 @@ def _backup_row(kind, walk_once) -> Row:
         return Row(MODULE, name, "warn", f"the backup program {kind.backup[0]} is not "
                    "found on this PATH (a timer's PATH can differ from your shell's)",
                    f"give its absolute path in kinds.{kind.name}.backup")
-    held = state.read(kind.name)
+    try:
+        held = state.read(kind.name, strict=True)
+    except state.Unreadable as exc:
+        return Row(MODULE, name, "warn", f"the state file {exc.path} can't be read "
+                   f"({exc.why}), so the last backup is not known and passes run nothing",
+                   f"{fix}, which says what it will back up and asks first, then writes a "
+                   "fresh state file")
     taken = held.get("taken") if isinstance(held.get("taken"), dict) else None
     if backup.marker_gone(held, kind):
         if not os.path.isdir(kind.root):
@@ -160,20 +170,21 @@ def _backup_row(kind, walk_once) -> Row:
                        f"the backup at {_when(taken.get('at'))} took it (a disk not "
                        "mounted?), so passes run nothing",
                        f"mount the disk that holds it; if you removed it on purpose, make "
-                       f"the folder and run {fix}")
+                       f"the folder and {backup.new_root_fix(kind)}")
         return Row(MODULE, name, "warn", backup.marker_refusal(kind),
-                   f"mount the disk that holds the root; if this folder is the root now, "
-                   f"{fix}")
+                   backup.marker_fix(kind))
     found = walk_once()
     if found is None and taken is None:
         return Row(MODULE, name, "ok", f"nothing saved yet: {kind.root} doesn't exist")
     if taken is None:
         return Row(MODULE, name, "warn", f"{kind.name} is not backed up yet: no backup "
-                   "has worked", fix)
+                   "has worked on this machine, so passes run nothing until one by hand",
+                   fix)
     at = _when(taken.get("at"))
     if taken.get("root") != str(kind.root):
         return Row(MODULE, name, "warn", f"the root is now {kind.root}; the backup at {at} "  # noqa: MX7 -- at is times.moment
-                   f"took {taken.get('root')}, so the new root is not backed up yet", fix)
+                   f"took {taken.get('root')}, so the new root is not backed up yet, and "
+                   "passes run nothing until one by hand", fix)
     if taken.get("command") != list(kind.backup):
         return Row(MODULE, name, "warn", f"the backup command changed after the backup at "
                    f"{at}, and the new command has not run yet", fix)  # noqa: MX7 -- at is times.moment

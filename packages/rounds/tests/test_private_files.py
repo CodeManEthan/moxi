@@ -887,3 +887,13 @@ def test_the_read_walks_only_the_trees_on_the_private_paths(git_repo):
 
     assert found == []
     assert trees.read == commits_n + 1 + 1
+
+
+def test_the_tree_reader_runs_a_git_found_by_path_that_no_git_variable_steers(
+        git_repo, monkeypatch):
+    head = git_repo.commit("a.txt")
+    tree = Git(git_repo.root).tree(head)
+    monkeypatch.setenv("GIT_DIR", str(git_repo.root / "nowhere"))
+    with private_files.Trees(git_repo.root) as trees:
+        assert b"a.txt" in [name for _mode, name, _oid in trees.entries(tree.encode())]
+        assert os.path.isabs(trees._proc.args[0])

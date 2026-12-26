@@ -1,7 +1,7 @@
 """A launch's children fired at its prompts and ended: the child rows turns calls, the
 detached firing process against a stand-in turns, the one path that ends a child, the
-child mark in park, restore and crash discovery, and the check against Codex's hook
-limit."""
+child mark in park, restore and crash discovery, and the refusal of a Codex child
+whatever its hold."""
 
 from __future__ import annotations
 
@@ -174,10 +174,12 @@ def prompt(request_id="p1", **over):
 # -- wait_ms ------------------------------------------------------------------------------
 
 
-def test_wait_ms_is_the_longest_hold_with_the_flight_bound(conn):
+def test_wait_ms_is_the_longest_hold_with_the_flight_bound(conn, tmp_path):
     parent(conn, kids=[child("a", hold_cap_s=50), child("b", hold_cap_s=200),
                        child("c", trigger="none", hold_cap_s=900)])
-    assert listen_children.wait_ms({listeners.REQUEST_ENV: "p1"}) == 210_000
+    # A Moxi home of its own: with none, turns' flight bound is this machine's.
+    env = {listeners.REQUEST_ENV: "p1", "MOXI_HOME": str(tmp_path / "moxi")}
+    assert listen_children.wait_ms(env) == 210_000
 
 
 def test_wait_ms_is_none_for_no_launch_or_no_child(conn):
@@ -1174,6 +1176,43 @@ def test_the_crashed_parent_sweep_forces_out_a_child_still_in_its_turn(
     assert outcomes == ["forced"] and _ended(process) and clock.now == 15.0
 
 
+def test_only_the_live_orphans_rows_are_read_whole(conn, monkeypatch):
+    import psutil
+
+    parent(conn)
+    conn.execute("UPDATE launches SET endpoint = '100@1' WHERE request_id = 'p1'")
+    me = proc.identity(os.getpid())
+    top = max(psutil.pids())
+    for n in range(50):
+        child_launch(conn, f"ended-{n}", session_id=f"ended-sid-{n}")
+        store.set_state(conn, f"ended-{n}", "started", pid=top + 1000 + 4 * n,
+                        pid_started=1.0)
+    child_launch(conn, "c-live")
+    store.set_state(conn, "c-live", "started", pid=me.pid, pid_started=me.started)
+    child_launch(conn, "c-kept", parent_sid="no-such-parent", session_id="kept-sid")
+    store.set_state(conn, "c-kept", "started", pid=me.pid, pid_started=me.started)
+    store.insert(conn, request_id="plain", by="someone", harness="claude", target="slot",
+                 cwd="/work", values={}, argv=["claude"], env={}, posture="operator",
+                 session_id="plain-sid")
+    store.set_state(conn, "plain", "started", pid=me.pid, pid_started=me.started)
+    monkeypatch.setattr(store, "endpoint_gone", lambda endpoint: endpoint == "100@1")
+    made: list[str] = []
+    real = store._row
+
+    def counted(cursor, values, **extra):
+        row = real(cursor, values, **extra)
+        if row is not None:
+            made.append(row.request_id)
+        return row
+
+    monkeypatch.setattr(store, "_row", counted)
+    found = firing.orphaned_children(conn)
+    assert [row.request_id for row in found] == ["c-kept", "c-live"]
+    assert found == [store.get(conn, "c-kept"), store.get(conn, "c-live")]
+    # Beside the orphans' own rows, only the parent `store.resolve` finds is read whole.
+    assert set(made) <= {"c-kept", "c-live", "p1"}
+
+
 def test_a_refire_forces_out_the_earlier_child_before_it_launches(conn, monkeypatch, stuck):
     from moxi.paths import Layout
 
@@ -1647,7 +1686,7 @@ def test_a_child_launch_is_marked_and_no_other(conn):
     assert fork.child_launch(None) is False
 
 
-# -- Codex's hook limit -------------------------------------------------------------------
+# -- a Codex child's hold -----------------------------------------------------------------
 
 
 def _check(harness, **over):
@@ -1655,22 +1694,16 @@ def _check(harness, **over):
               "delivery": "with-prompt",
               "target": ["slot"], "brief": "look", "report": {"to": "parent"}, **over}
     return children.check_child("sub", values, harness, available=lambda m: True,
-                                conditions=lambda n: True,
-                                hook_bounds=lambda: (10.0, 600.0))
+                                conditions=lambda n: True)
 
 
-def test_a_codex_child_is_refused_before_its_hold_limit_matters(monkeypatch):
+def test_a_codex_child_is_refused_whatever_its_hold(monkeypatch):
     monkeypatch.setattr(children, "_check_tools", lambda *a: None)
     with pytest.raises(children.ChildRefused) as caught:
         _check("codex", hold_cap_s=588)
     assert caught.value.code == "child-needs"
     assert "Codex" in caught.value.problem
     assert _check("claude", hold_cap_s=3000).settings["hold_cap_s"] == 3000
-
-
-def test_the_hook_bounds_come_from_turns():
-    bounds = children.codex_hook_bounds()
-    assert bounds is not None and bounds[1] == float(turns.CODEX_HOOK_LIMIT_S)
 
 
 # -- fresh children and the subagent route ------------------------------------------------

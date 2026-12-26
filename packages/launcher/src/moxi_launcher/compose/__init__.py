@@ -18,8 +18,9 @@ parent session file (`fork.recorded_file`) and full model window
 from its models cache, the skills a launch with a `skills` row would see
 (`skills.installed`), the handoff
 folder, turns' Codex host and OpenCode host, for a Claude launch without comms and for a Pi launch,
-turns' launch additions, which write nothing, and for a headless Pi launch with turns,
-whether turns can serve its endpoint here (`pi_leg`).
+turns' launch additions, which write nothing, for a headless Pi launch with turns,
+whether turns can serve its endpoint here (`pi_leg`), and for a Grok launch that isn't
+over ACP, whether turns' Grok hook judges its calls (`grok_points`).
 
 A launch on a memory snapshot (`memory_seat`) is planned here, reading only: its seat's
 stamps go with the option rows', and it is composed in the seat's folder while its values
@@ -52,7 +53,9 @@ from moxi import paths
 from moxi.paths import Layout
 
 from .. import (catalog, codex_trust, first, folder_trust, handoffs, identity, memory_seat,
-                own_key, presets, scratch, settings, skills, slots, store)
+                own_key, presets, scratch, settings, skills, slots, start_text,
+                store)
+from .. import named_terminal
 from . import acp, claude, codex, common, opencode, pi, plain
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,
                      SettingsFile, TooLong, TurnsAdditions, Unreadable, child_env, first_turn,
@@ -134,7 +137,8 @@ def context(values: Mapping[str, object], *, request_id: str,
             modules: frozenset[str] | None = None, create: bool = False,
             replay: Mapping[str, object] | None = None,
             launch_scratch_dir: str | None = None,
-            given: catalog.Settings | None = None) -> Context:
+            given: catalog.Settings | None = None,
+            seat: memory_seat.Seat | None = None, persons: bool = False) -> Context:
     """Gather the context of one launch. `mode` is the resolver's, None to let the
     composer work it out. `create` lets notes make its handoff folder when it is missing
     (a launch); `preview` leaves it alone. The launcher's own handoff folder is never made
@@ -143,13 +147,21 @@ def context(values: Mapping[str, object], *, request_id: str,
     `environ` is the caller's environment; `child_environ` the one the child's is built
     from, which turns' launch additions are asked with (default `environ`; a replay's
     differs). `replay` holds the `Context` fields a replay sets (`posture`, `resume`,
-    `fork_of`, `relaunched`, `extra_stamps`). `given` is the launch's settings as its
+    `fork_of`, `relaunched`, `extra_stamps`); with `handoff_by_path`, the first turn
+    gives the hand-off by its path alone (`first.HANDOFF_BY_PATH`). `given` is the launch's settings as its
     resolver read them, which are read here only when it did not. A harness whose catalog names its `links`
     sees only those of the installed modules: the links of the launch's target
     (`catalog.linked`), `terminal` when `values` name none. `launch_scratch_dir` is the
     launch's own scratch folder, which the composers stamp and add to `add_dir`; nothing
     here makes it. A Codex launch off the `acp` target reads the user's `config.toml` for
-    it (`codex.user_config`)."""
+    it (`codex.user_config`). `seat` is the launch's memory
+    snapshot seat as already planned, None to plan it here; a seat whose main session is
+    a copy of a cut session (`copy_of`) makes the launch a resume of the copy, or, before
+    the copy is made, of the session it copies. `persons` says that a person started the
+    launch (`seat_names.is_persons_launch`): an ACP launch whose values carry the
+    `mode_from_defaults` mark then takes its mode row unchosen (`Context.acp_saved_mode`),
+    and at the row's loosest value it skips the files check and tells the host
+    `--off-posture`, since no file can make the harness ask less."""
     env = dict(os.environ if env is None else env)
     child = env if child_env is None else dict(child_env)
     launch_env = common.launch_env(values, child)
@@ -159,13 +171,24 @@ def context(values: Mapping[str, object], *, request_id: str,
     if own is not None:
         links = links & frozenset(own)
     who = by if by is not None else first.actor(launch_env)
-    seat = memory_seat.plan(values, request_id=request_id, env=env, links=links,
-                            harness=str(harness),
-                            resume=bool((replay or {}).get("resume")),
-                            fork=bool((replay or {}).get("fork_of")))
+    if seat is None:
+        seat = memory_seat.plan(values, request_id=request_id, env=env, links=links,
+                                harness=str(harness),
+                                resume=bool((replay or {}).get("resume")),
+                                fork=bool((replay or {}).get("fork_of")))
+    if seat is not None and seat.sandboxed:
+        common.refuse_sandbox(str(harness), {**env, **launch_env})
+    if seat is not None and seat.copy_of:
+        session_id = seat.copy_id or seat.copy_of
+        replay = {**(replay or {}), "resume": True}
 
     brief = values.get("brief") or _read("brief_file", values.get("brief_file"))
-    handoff_text = _read("handoff", values.get("handoff"))
+    replay = dict(replay or {})
+    if replay.pop("handoff_by_path", False) and values.get("handoff"):
+        # The launch with the hand-off's text was past a size limit: give its path.
+        handoff_text = first.HANDOFF_BY_PATH.format(path=values["handoff"])
+    else:
+        handoff_text = _read("handoff", values.get("handoff"))
     instructions = values.get("instructions") or _read(
         "instructions_file", values.get("instructions_file"))
 
@@ -236,6 +259,9 @@ def context(values: Mapping[str, object], *, request_id: str,
 
     comms = bool(values.get("identity")) and "comms" in links
     comms_api = presets.comms_api() if comms else None
+    if named_terminal.runs_named(harness, defaults):
+        named_terminal.refuse(str(harness), defaults, launch_env, comms=comms_api,
+                              has_comms=comms)
     codex_comms = harness == "codex" and comms
     key = handoffs.key_of_row(SimpleNamespace(
         identity=values.get("identity") if comms else None, preset_kind=preset_kind,
@@ -256,12 +282,15 @@ def context(values: Mapping[str, object], *, request_id: str,
             else opencode_host_script() if harness == "opencode" else None)
     acp_launch = values.get("target") == acp.TARGET
     acp_warnings: tuple[str, ...] = ()
+    acp_saved = (acp_launch and persons
+                 and values.get(presets.MODE_FROM_DEFAULTS) is True)
+    saved_loosest = acp_saved and acp.is_loosest(str(harness), values)
     if acp_launch:
         presets.acp_command(harness, launch_env)
         # Read here and not with the posture rows, so a resume or a relaunch, which keeps
         # its stored values, is checked against the files as they are now.
         acp_cwd = str(values.get("cwd") or os.getcwd())
-        if not values.get("off_posture"):
+        if not values.get("off_posture") and not saved_loosest:
             presets.check_posture_files(harness, acp_cwd, launch_env)
         acp_warnings = presets.check_acp_guards(harness, acp_cwd, launch_env)
     additions = None
@@ -275,6 +304,10 @@ def context(values: Mapping[str, object], *, request_id: str,
     pi_leg = None
     if harness == "pi" and "turns" in links and values.get("target") == "headless":
         pi_leg = pi_leg_available()
+    grok_guards = None
+    if harness == "grok" and not acp_launch:
+        # Grok's links leave turns out, so turns is asked whatever they say.
+        grok_guards = grok_points(scrub(launch_env, moxi_modules.session_env()))
 
     return Context(request_id=request_id, session_id=session_id, mode=mode, actor=who,
                    modules=links, chosen=frozenset(chosen), project_key=project_key,
@@ -297,8 +330,10 @@ def context(values: Mapping[str, object], *, request_id: str,
                    skills_dir=str(Layout(MODULE).state_dir(launch_env) / skills.SETTINGS_DIR),
                    moxi=moxi_command(), host=host,
                    acp_host=presets.acp_host() if acp_launch else None,
-                   acp_off_posture=(acp_launch and bool(values.get("off_posture"))
+                   acp_off_posture=(acp_launch
+                                    and (bool(values.get("off_posture")) or saved_loosest)
                                     and presets.acp_takes_off_posture(harness)),
+                   acp_saved_mode=acp_saved,
                    acp_needs_guards=acp_launch and values.get("needs_guards") is True,
                    acp_warnings=acp_warnings,
                    comms_wrapper=comms and presets.comms_wrapper(harness, comms_api),
@@ -307,8 +342,11 @@ def context(values: Mapping[str, object], *, request_id: str,
                                        and presets.comms_codex_resume()),
                    comms_headless=comms and harness in presets.comms_headless(comms_api),
                    comms_has_policy=comms and presets.comms_has_policy(comms_api),
+                   comms_acp=(presets.comms_acp_flags(comms_api)
+                              if comms and acp_launch else None),
                    launch_scratch_dir=launch_scratch_dir, codex_config=codex_config,
-                   pi_leg=pi_leg, seat=seat, **dict(replay or {}))
+                   pi_leg=pi_leg, grok_points=grok_guards, seat=seat,
+                   **dict(replay or {}))
 
 
 def pi_leg_available() -> bool:
@@ -318,6 +356,34 @@ def pi_leg_available() -> bool:
     api = first.turns_api(quiet=True)
     available = getattr(api, "pi_leg_available", None) if api is not None else None
     return bool(available()) if callable(available) else False
+
+
+def grok_points(env: Mapping[str, str]) -> dict[str, object]:
+    """turns' answer to whether its hook judges a Grok launch's calls, asked with `env`,
+    the environment the launch gives Grok (`turns.grok_points`): `{"pre", "after",
+    "reason"}`. With no turns that can be used, a turns too old to say, or one that fails
+    to answer, `pre` is false and `reason` says so. Never raises: a launch is never refused
+    for the answer."""
+    def off(reason: str) -> dict[str, object]:
+        return {"pre": False, "after": False, "reason": reason}
+
+    try:
+        api = first.turns_api(quiet=True)
+    except Exception as exc:  # noqa: BLE001 - a turns that fails to load is no answer
+        return off(f"turns can't be used here ({exc})")
+    if api is None:
+        return off("turns is not installed here, or can't be used")
+    read = getattr(api, "grok_points", None)
+    if not callable(read):
+        return off("this turns is too old to say whether its Grok hook is in place")
+    try:
+        answer = read(env)
+    except Exception as exc:  # noqa: BLE001 - turns' failure is no answer
+        return off(f"turns couldn't say whether its Grok hook is in place ({exc})")
+    if not isinstance(answer, Mapping):
+        return off("turns gave no answer on its Grok hook")
+    return {"pre": bool(answer.get("pre")), "after": bool(answer.get("after")),
+            "reason": str(answer.get("reason") or "")}
 
 
 def launch_additions(*, cwd: str, env: Mapping[str, str], session_id: str | None,
@@ -352,7 +418,8 @@ def launch_additions(*, cwd: str, env: Mapping[str, str], session_id: str | None
 def build(request, resolved, *, env: Mapping[str, str] | None = None,
           child_env: Mapping[str, str] | None = None,
           modules: frozenset[str] | None = None, create: bool = False,
-          fork_of_name: str | None = None) -> Composition:
+          fork_of_name: str | None = None,
+          seat: memory_seat.Seat | None = None) -> Composition:
     """Compose the launch `request` asks for, from its `resolved` values
     (`presets.resolve`'s `Resolved`). `fork_of_name` is the comms name the session a
     fresh fork forks ran as (`identity.shown`'s form), read from that session's
@@ -373,6 +440,14 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
     and, with `run`, the `RELAUNCH_ENV` stamp. A fork (`fork_of` set) names the session
     it forks to its composer, and carries its `stamps` with the launch's own; a child
     fork carries its mark's stamps too (`api.ChildMark`).
+
+    A seat launch whose main session is a copy of a cut session (`memory_snapshot_session`)
+    composes as the resume of that session, refused when its composer can't resume one.
+    Nothing is copied here: a launch makes the copy (`memory_seat.copy_session`) and
+    composes again with `seat`, the seat that names it, as the resume of the copy.
+
+    A launch whose `start_text_off` names a text that can't be left out carries a warning
+    for it (`start_text.warnings`), last.
     """
     values = dict(resolved.values)
     children = tuple(getattr(resolved, "children", ()) or ())
@@ -399,34 +474,65 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
         values["off_posture"] = bool(resolved.off_posture)
     if getattr(resolved, "needs_guards", False):
         values["needs_guards"] = True
+    if getattr(resolved, "mode_from_defaults", False):
+        values[presets.MODE_FROM_DEFAULTS] = True
     launch_scratch_dir = str(scratch.place_of(request_id, getattr(request, "scratch_job", None), env))
-    ctx = context(values, request_id=request_id, session_id=session_id,
-                  mode=getattr(resolved, "mode", None),
-                  by=getattr(request, "actor", None),
-                  chosen=getattr(resolved, "chosen", ()),
-                  project_key=getattr(resolved, "project_key", None),
-                  preset_kind=getattr(resolved, "preset_kind", None),
-                  preset_name=getattr(resolved, "preset_name", None),
-                  env=env, child_env=child_env, modules=modules,
-                  create=create, replay=_with_fork_name(
-                      replay if replay is not None else _stamped(request), fork_of_name),
-                  launch_scratch_dir=launch_scratch_dir,
-                  given=getattr(resolved, "settings", None))
+    asked = dict(request_id=request_id, mode=getattr(resolved, "mode", None),
+                 by=getattr(request, "actor", None),
+                 chosen=getattr(resolved, "chosen", ()),
+                 project_key=getattr(resolved, "project_key", None),
+                 preset_kind=getattr(resolved, "preset_kind", None),
+                 preset_name=getattr(resolved, "preset_name", None),
+                 env=env, child_env=child_env, modules=modules,
+                 create=create, replay=_with_fork_name(
+                     replay if replay is not None else _stamped(request), fork_of_name),
+                 launch_scratch_dir=launch_scratch_dir,
+                 given=getattr(resolved, "settings", None),
+                 persons=bool(getattr(resolved, "persons_launch", False)))
+    ctx = context(values, session_id=session_id, seat=seat, **asked)
     if ctx.seat is None:
-        return compose(values, ctx)
-    return _on_seat(values, ctx)
+        composition = compose(values, ctx)
+    elif ctx.seat.copy_of and ctx.seat.copy_id is None:
+        composition = _resuming(values, ctx, session_id)
+    else:
+        composition = _on_seat(values, ctx)
+    told = start_text.warnings(composition.values, env=env)
+    if not told:
+        return composition
+    return dataclasses.replace(composition, warnings=(*composition.warnings, *told))
+
+
+def _resuming(values: dict[str, object], ctx: Context,
+              session_id: str | None) -> Composition:
+    """A seat launch composed as the resume of the session its main session copies, or
+    the refusal of a harness whose composer can't resume a session here: the composer's
+    own refusal when the launch can't be composed without the resume either."""
+    try:
+        return _on_seat(dict(values), ctx)
+    except (catalog.Refused, ValueError) as exc:
+        words = getattr(exc, "problem", None) or str(exc)
+        _on_seat(dict(values), dataclasses.replace(ctx, resume=False, session_id=session_id))
+        harness = values.get("harness") or "claude"
+        raise memory_seat.SeatRefused(
+            memory_seat.SESSION_ROW,
+            f"the launcher can't resume a {harness} session here ({words}), so the main "
+            "session can't start as a copy of a cut session",
+            f"leave {memory_seat.SESSION_ROW} out") from None
 
 
 def _on_seat(values: dict[str, object], ctx: Context) -> Composition:
     """Compose a launch on a memory snapshot: told of the seat's folder, where it starts,
     its values keeping the live folder and the snapshot's name (taken from the caller's
     seat when the launch names none), so a relaunch, a replay or a fork makes a new run
-    from them. The guard's line, when it has one, goes with the composer's warnings."""
+    from them. The guard's line, when it has one, goes with the composer's warnings, and
+    so does the line of a main session started as a copy of a cut session."""
     seat = ctx.seat
     live = values["cwd"]
     values[memory_seat.ROW] = seat.name
     composition = compose({**values, "cwd": seat.seat_dir}, ctx)
     warnings = composition.warnings + ((seat.warning,) if seat.warning else ())
+    if seat.copy_of:
+        warnings += (memory_seat.copy_line(seat),)
     return dataclasses.replace(composition, seat=seat, warnings=warnings,
                                values={**composition.values, "cwd": live})
 
@@ -465,7 +571,8 @@ def _replay(request) -> dict[str, object] | None:
 def _stamped(request) -> dict[str, object] | None:
     """The `Context` fields a fresh request sets: its `stamps`, a fresh child launch's
     mark's stamps (`api.ChildMark`), its reuse and prompt-layout fields, and a queued
-    run's hand-off words, stop file and job id, or None when it gives none of them."""
+    run's hand-off words, stop file, job id and whether its hand-off is given by its path
+    (`handoff_by_path`), or None when it gives none of them."""
     stamped = {str(k): str(v) for k, v in dict(getattr(request, "stamps", None) or {}).items()}
     child = getattr(request, "child", None)
     if child is not None:
@@ -473,6 +580,7 @@ def _stamped(request) -> dict[str, object] | None:
     reuse = getattr(request, "reuse", None)
     if (not stamped and reuse is None and not getattr(request, "stable_prefix", False)
             and not getattr(request, "context_handoff", None)
+            and not getattr(request, "handoff_by_path", False)
             and not getattr(request, "queue_stop", None)
             and not getattr(request, "queue_job", None)
             and not getattr(request, "queue_dirs", None)
@@ -484,6 +592,8 @@ def _stamped(request) -> dict[str, object] | None:
         out["fork_of"] = reuse.session_id if reuse.kind == "fork" else None
     out["stable_prefix"] = bool(getattr(request, "stable_prefix", False))
     out["context_handoff"] = getattr(request, "context_handoff", None)
+    if getattr(request, "handoff_by_path", False):
+        out["handoff_by_path"] = True
     out["queue_stop"] = getattr(request, "queue_stop", None)
     out["queue_job"] = getattr(request, "queue_job", None)
     out["queue_dirs"] = tuple(getattr(request, "queue_dirs", None) or ())

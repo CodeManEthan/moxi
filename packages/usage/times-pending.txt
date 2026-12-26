@@ -12,7 +12,7 @@ packages/usage/web/src/chart-model.ts: parts.push(`${total.charAt(0).toUpperCase
 packages/usage/web/src/opened-session.ts: ? ` at ${when(first)}`
 packages/usage/web/src/opened-session.ts: const at = dear.ts === null ? "" : ` at ${when(dear.ts)}`;
 packages/usage/web/src/overview.ts: line.when === null ? nothing : html`, ${line.when}`}${line.flat === null ? nothing
-packages/usage/web/src/page.ts: html`<td class=${table.columns[i]?.num ? "n" : ""}>${cell}${i === table.markAt ? this.#notWhole(row.why) : nothing}</td>`)}</tr>`)}</tbody>
+packages/usage/web/src/page.ts: html`<td class=${table.columns[i]?.num ? "moxi-num" : ""}>${cell}${i === table.markAt ? this.#notWhole(row.why) : nothing}</td>`)}</tr>`)}</tbody>
 packages/usage/web/src/prices.ts: <label>${CUSTOM.split(" ")[0]} <input type="date" name="since" .value=${days.since} max=${today}></label>
 packages/usage/web/src/prices.ts: <label>to <input type="date" name="until" .value=${days.until} max=${today}></label>
 packages/usage/web/src/projects-model.ts: return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;

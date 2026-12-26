@@ -8,8 +8,9 @@ matches, `ci.stood_for`) also holds that job's name as `stands_for`. A job
 failed when it completed with a conclusion of
 `FAILED_CONCLUSIONS`; a job cancelled beside a failing one is not counted.
 
-`tests_of_log` reads those lines from the text `gh run view --log-failed` prints, each
-line `<job>\\t<step>\\t<line>`, colour codes left out.
+`tests_of_job_log` reads those lines from one job's own log, every step's lines each
+after its time stamp; `tests_of_log` reads them from the text `gh run view --log-failed`
+prints for a whole run, each line `<job>\\t<step>\\t<line>`. Colour codes are left out.
 
 **The target's own** (`new` gives the rest). A candidate's failure is compared with the
 job of the target's run it stands for, its `stands_for`, else the job of its own name.
@@ -56,12 +57,28 @@ def tests_of_log(text: str) -> dict[str, list[str]]:
     return found
 
 
-def failed_jobs(jobs: Iterable[Mapping], names: Sequence[str] | None = None) -> list[str]:
-    """The names of the jobs that failed, of `names` only when given."""
-    return [str(one.get("name")) for one in jobs
+def tests_of_job_log(text: str) -> list[str]:
+    """The tests one job's log names as failed, in any of its steps, in the order first
+    named."""
+    found: list[str] = []
+    for line in text.splitlines():
+        for match in FAILED_LINE.finditer(_COLOUR.sub("", line)):
+            if match.group(1) not in found:
+                found.append(match.group(1))
+    return found
+
+
+def failed_of(jobs: Iterable[Mapping], names: Sequence[str] | None = None) -> list[Mapping]:
+    """The jobs that failed, of `names` only when given."""
+    return [one for one in jobs
             if one.get("status") == "completed"
             and one.get("conclusion") in FAILED_CONCLUSIONS
             and (names is None or one.get("name") in names)]
+
+
+def failed_jobs(jobs: Iterable[Mapping], names: Sequence[str] | None = None) -> list[str]:
+    """The names of the jobs that failed, of `names` only when given."""
+    return [str(one.get("name")) for one in failed_of(jobs, names)]
 
 
 def of_run(jobs: Sequence[str], tests: Mapping[str, Sequence[str]],
@@ -273,6 +290,7 @@ __all__ = [
     "comparison",
     "evidence",
     "failed_jobs",
+    "failed_of",
     "fixed_unit",
     "halves",
     "implicated",
@@ -282,6 +300,7 @@ __all__ = [
     "resolved_path",
     "said",
     "split",
+    "tests_of_job_log",
     "tests_of_log",
     "unit_of",
 ]

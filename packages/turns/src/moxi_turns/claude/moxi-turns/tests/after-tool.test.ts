@@ -419,7 +419,7 @@ describe('what the context asks carry', () => {
     const w = world(on)
     await attached($, w)
     await $.classic.SessionStart({ source: 'clear', session_id: 'S-2', transcript_path: '/p/S-2.jsonl' })
-    expect(contextAsks(w)[0]).toEqual({ event: 'ready', source: 'clear', session_id: 'S-2', transcript_path: '/p/S-2.jsonl' })
+    expect(contextAsks(w)[0]).toEqual({ event: 'ready', source: 'clear', session_id: 'S-2', transcript_path: '/p/S-2.jsonl', is_interactive: true })
   })
 
   test('a typed prompt\'s ask carries its text and the composer origin', async ($: E, on) => {

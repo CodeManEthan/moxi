@@ -378,3 +378,60 @@ def test_the_landers_alert_goes_to_the_projects_director(repo, write_config):  #
     assert made.lander and made.minutes == 30
     assert made.recipient({write.ROUND: "queue/proj-a"}) == "proj-director"
     assert made.lock_path == checking.lock_file()
+
+
+# -- time out of the line ------------------------------------------------------------------
+
+def levels_read(readings: list[str | None], clock: Clock, said: list[str]):
+    """A build's level as a waiting run reads it, from `readings` in turn (each a runs
+    value, or None for no level), the last kept once they are used up; its clock and its
+    sleeps are `clock`'s. Made at the test's run, so the module still loads where
+    `checking` has no level watch."""
+
+    class Levels(checking._LevelWatch):
+        def __init__(self):
+            super().__init__(None, ROUND, "B2", None, say=said.append)
+            self.readings = list(readings)
+
+        def read(self) -> None:
+            self.read_at = clock()
+            runs = self.readings.pop(0) if len(self.readings) > 1 else self.readings[0]
+            self.placed = None if runs is None else {
+                "level": "stop", "as_set": {"runs": runs}, "rank": 0, "less": 2}
+
+    return Levels()
+
+
+def test_the_alert_counts_none_of_the_time_out_of_the_line_and_starts_again(
+        fenced, monkeypatch):
+    comms, clock, said = Comms(), Clock(), []
+    monkeypatch.setattr(checking, "_monotonic", clock)
+    monkeypatch.setattr(checking, "_sleep", lambda seconds: setattr(
+        clock, "at", clock.at + seconds))
+    out_s = 3 * MINUTES * 60
+    reads = int(out_s // checking.LEVEL_READ_S)
+    watch = levels_read([None, "never", *["never"] * reads, None], clock, said)
+    watch.read()
+    one = alert(comms, clock)
+    ticket = check_line.take(lock(), fields())
+    assert watch.poll(lock(), one, ticket) is None
+
+    clock.at += checking.LEVEL_READ_S
+    again = watch.poll(lock(), one, ticket)
+
+    assert again is not None
+    assert [one.path for one in check_line.tickets(lock())] == [again]
+    assert comms.tells == [] and len(said) == 2
+    assert said[0].startswith(f"{ROUND} B2 is stop, so its check waits out of")
+    assert said[1] == f"{ROUND} B2 is at no level now, so its check takes a ticket in the " \
+                      "line again"
+    started = clock.at
+    one(again)
+    clock.at = started + MINUTES * 60 - 1
+    one(again)
+    assert comms.tells == []
+    clock.at = started + MINUTES * 60
+    one(again)
+    [told] = comms.tells
+    assert told["text"].startswith(f"{ROUND} B2: its check has waited 2h in this")
+    assert told["key"][2] == str(int(again.stem))

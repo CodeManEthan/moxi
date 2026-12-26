@@ -13,7 +13,7 @@
      3. extensions: each entry of a group `moxi.<m>` or `moxi.<m>.<part>` whose owner `m`
         is absent (`off`, needing `m`, when the offering module lists `m` in `OPTIONAL`);
      4. units: `moxi.units.plan` against what is written, the supervisor's state from one
-        `moxi.units.status` call, each timer's switch and newest run line, each active
+        `moxi.units.status` call, each timer's switch, pause and newest run line, each active
         daemon's `HEALTH`, a `HEALTH` key that names no daemon, and each wrap the module
         holds on a foreign timer (a daemon with a `socket`: see `_daemon_seen`);
      5. stores: each declared store's existence, mode and size cap, and the core's own
@@ -69,7 +69,8 @@ Module names restrict the rows to those modules; `moxi` names the core's own row
 `DOCTOR` target and a `moxi.doctor` entry run in a worker thread with `DOCTOR_SECONDS`
 each, a `HEALTH` target with `HEALTH_SECONDS`; one that overruns, raises or returns
 another type is a `fail` row naming it, and a thread that overran is left to finish on
-its own (a daemon thread, its result dropped).
+its own (a daemon thread, its result dropped). The rows a `DOCTOR` target or an entry gave
+before it overran are kept, above its `fail` row, which says how many came.
 
 The checks only read (the placements too: the doctor never places or removes one), with
 four exceptions: the refusal rows remove each note of a refused store upgrade that no
@@ -372,6 +373,7 @@ def _module_units(found, by_unit: Mapping) -> list[Row]:
             label = f"timer {change.name}"
             if change.switch is not None:
                 rows.append(_switch_row(found, label, change.switch))
+            rows += _pause_rows(module, change.name, label, state)
             rows.append(_last_row(module, label, _run_line(state, module, change.name),
                                   state.log if state is not None else None))
         # Only a running daemon's HEALTH runs, so a daemon idle under its listening socket
@@ -631,6 +633,25 @@ def _switch_row(found, label: str, switch: str) -> Row:
                turn_on)
 
 
+def _pause_rows(module: str, name: str, label: str, state) -> list[Row]:
+    """A timer's (or a wrap's) pause, as `status` read it, or from its record when no
+    state was read: one row while an entry stands or the record can't be read, else
+    none. A timed pause is `off`, a kept one `warn`, an unreadable record `fail`."""
+    from .. import units
+
+    if state is not None:
+        pause = state.pause
+    else:
+        try:
+            pause = units.pause_of(module, name)
+        except ValueError:
+            return []
+    if pause is None:
+        return []
+    fix = f"fix or remove {pause.file}" if pause.level == "fail" else None
+    return [Row(module, f"{label} pause", pause.level, pause.text, fix)]
+
+
 def _run_line(state, module: str, name: str) -> dict | None:
     """The newest run line of `<module>/<name>`: from the state `status` read, else from
     the gate's file."""
@@ -667,6 +688,13 @@ def _last_row(module: str, label: str, line: Mapping | None, log: str | None) ->
         return Row(module, name, "warn", f"ran at {at}, exit {code}", log)  # noqa: MX7 -- at is shared-formatter output
     if result == "off":
         return Row(module, name, "ok", f"at {at}: switched off, so it did not run")  # noqa: MX7 -- at is shared-formatter output
+    if result == "paused":
+        return Row(module, name, "ok", f"at {at}: paused, so it did not run")  # noqa: MX7 -- at is shared-formatter output
+    if result == "unreadable" and line.get("pause_file"):
+        pause_file = line["pause_file"]
+        return Row(module, name, "fail",
+                   f"at {at}: its pause record {pause_file} could not be read, so it did "  # noqa: MX7 -- at is shared-formatter output
+                   "not run", f"fix or remove {pause_file}")
     if result == "unreadable":
         return Row(module, name, "fail",
                    f"at {at}: its config file could not be read, so it did not run",  # noqa: MX7 -- at is shared-formatter output
@@ -699,6 +727,7 @@ def _wrap_rows(module: str, ref: str, wrapped, state) -> list[Row]:
     else:
         rows = [Row(module, label, "warn", f"{ref}: {state.state} ({state.detail})")]
     rows.append(_switch_row(modules.load(module), label, wrapped.key))
+    rows += _pause_rows(module, wrapped.name, label, state)
     line = None
     if state is not None and state.last is not None:
         line = {k: v for k, v in state.last.items() if k != "supervisor"} or None
@@ -745,7 +774,7 @@ def _health_row(module: str, daemon: str, target: str | None) -> Row:
     outcome, value = _call(check, HEALTH_SECONDS, f"health {module}/{daemon}")
     if outcome != "ok":
         return Row(module, label, "fail", _failure(target, outcome, value, HEALTH_SECONDS))
-    return Row(module, label, value.state, value.detail, value.fix, needs=value.needs)
+    return value._replace(module=module, name=label)
 
 
 # -- 5. stores ---------------------------------------------------------------------------------
@@ -1005,8 +1034,6 @@ def _check_records(ctx: _Context) -> list[Row]:
             continue
         for key, record in sorted(held.items()):
             record = record if isinstance(record, dict) else {"text": str(record)}
-            clear = f"moxi doctor --clear {module} {_command_word(key)}"
-            fix = record.get("fix")
             at = record.get("at")
             if at:
                 from .. import times
@@ -1014,8 +1041,43 @@ def _check_records(ctx: _Context) -> list[Row]:
                 at = times.moment(at)
             rows.append(Row(module, f"record {key}", "fail",
                str(record.get("text", "")) + (f" (at {at})" if at else ""),  # noqa: MX7 -- at is shared-formatter output
-                            f"{fix}, then: {clear}" if fix else clear))
+                            **_record_fix(module, key, record)))
     return rows
+
+
+def _record_fix(module: str, key: str, record: Mapping) -> dict:
+    """A record's fix as the doctor's row gives it, ending with the command that clears
+    the record, and the record's `problem`. A stored value of the wrong kind is read as
+    not given. A ready-made `fix` (one that is not the record's words) stays, the clear
+    command after it in `_command_word`'s quoting; a fix in parts keeps its command as the
+    row's `fix_command` and names the clear command in its words."""
+    from ..terminal import pasted_line
+
+    problem = _stored_text(record.get("problem"))
+    words = _stored_text(record.get("fix_words"))
+    command = record.get("fix_command")
+    if not (isinstance(command, list) and command
+            and all(isinstance(word, str) for word in command)):
+        command = None
+    fix = record.get("fix")
+    clear = ["moxi", "doctor", "--clear", module, key]
+    out = {"problem": problem}
+    if command is None and fix and fix != words:
+        clear_line = f"moxi doctor --clear {module} {_command_word(key)}"
+        return {**out, "fix": f"{fix}, then: {clear_line}", "fix_words": words}
+    if command is None and words is None:
+        return {**out, "fix_command": clear}
+    clear_line = pasted_line(clear)
+    if words is None:
+        words = f"Clear this record afterwards: {clear_line}"
+    else:
+        words = f"{words}, then clear this record: {clear_line}"
+    return {**out, "fix_words": words, "fix_command": command}
+
+
+def _stored_text(value: object) -> str | None:
+    """A record's stored text, or None when it is not a non-empty string."""
+    return value if isinstance(value, str) and value else None
 
 
 def _check_refusals(ctx: _Context) -> list[Row]:
@@ -1297,48 +1359,75 @@ def doctor_rows(found) -> list[Row]:
 def _rows_of(target: str, load: Callable[[], Callable], module: str,
              label: str) -> list[Row]:
     """The rows a `DOCTOR` target or a `moxi.doctor` entry returns, or one `fail` row
-    naming it."""
+    naming it. One that overruns keeps the rows it gave in time, with the `fail` row after
+    them; a row it gives later is dropped."""
+    given: list[Row] = []
+    given_lock = threading.Lock()
+    deadline = time.monotonic() + DOCTOR_SECONDS
+
     def check():
         value = load()()
         if (isinstance(value, (Row, str, bytes, Mapping))
                 or not isinstance(value, Iterable)):
             raise _WrongType(f"returned {type(value).__name__}, not an iterable of "
                              "moxi.doctor.Row")
-        out = list(value)
-        for item in out:
+        for item in value:
             if not isinstance(item, Row):
                 raise _WrongType(f"returned a {type(item).__name__} among its rows, not a "
                                  "moxi.doctor.Row")
-        return out
+            with given_lock:
+                if time.monotonic() <= deadline:
+                    given.append(item)
 
-    outcome, value = _call(check, DOCTOR_SECONDS, f"{label} {module}")
-    if outcome != "ok":
-        return [Row(module, label, "fail", _failure(target, outcome, value,
-                                                     DOCTOR_SECONDS))]
-    return value
+    outcome, value = _call(check, DOCTOR_SECONDS, f"{label} {module}", deadline=deadline)
+    if outcome == "ok":
+        return given
+    kept = []
+    failure = _failure(target, outcome, value, DOCTOR_SECONDS)
+    if outcome == "overran":
+        with given_lock:
+            kept = list(given)
+        failure += _came(len(kept))
+    return [*kept, Row(module, label, "fail", failure)]
+
+
+def _came(count: int) -> str:
+    """What a check that overran had given, as the end of its `fail` row's detail."""
+    if count == 0:
+        return "; no row came in that time, so nothing it checks is shown"
+    rows = "1 row" if count == 1 else f"{count} rows"
+    return f"; {rows} came in that time, and the rest was not looked at"
 
 
 class _WrongType(Exception):
     """A target that returned something other than what the doctor reads."""
 
 
-def _call(fn: Callable[[], object], seconds: float, label: str) -> tuple[str, object]:
+def _call(fn: Callable[[], object], seconds: float, label: str,
+          *, deadline: float | None = None) -> tuple[str, object]:
     """`fn()` in a daemon worker thread, waited on for `seconds`: `("ok", value)`,
-    `("raised", exc)` or `("overran", None)`."""
-    box: list = []
+    `("raised", exc)` or `("overran", None)`. A `deadline` bounds the wait and the
+    worker's result by the same clock as the rows it gives."""
+    box: list[tuple[str, object]] = []
+    result_lock = threading.Lock()
 
     def work():
         try:
-            box.append(("ok", fn()))
+            result = ("ok", fn())
         except BaseException as exc:  # the thread's whole outcome goes back to the caller
-            box.append(("raised", exc))
+            result = ("raised", exc)
+        with result_lock:
+            if deadline is None or time.monotonic() <= deadline:
+                box.append(result)
 
     thread = threading.Thread(target=work, name=f"moxi-doctor {label}", daemon=True)
     thread.start()
-    thread.join(seconds)
-    if not box:
-        return "overran", None
-    return box[0]
+    wait_s = seconds if deadline is None else max(0.0, deadline - time.monotonic())
+    thread.join(wait_s)
+    with result_lock:
+        if not box:
+            return "overran", None
+        return box[0]
 
 
 def _failure(target: str, outcome: str, value, seconds: float) -> str:
@@ -1880,16 +1969,21 @@ def main(argv: list[str]) -> int:
 
 
 def as_json(row: Row) -> dict:
-    """One row as `moxi doctor --json` prints it: `needs` only on a row that carries it."""
+    """One row as `moxi doctor --json` prints it: `needs`, `problem`, `fix_words` and
+    `fix_command` only on a row that carries them; `fix` always, null when there is
+    none."""
     out = row._asdict()
-    if out["needs"] is None:
-        del out["needs"]
+    for name in ("needs", "problem", "fix_words", "fix_command"):
+        if out[name] is None:
+            del out[name]
     return out
 
 
 def line(row: Row) -> str:
-    """One row as `moxi doctor` prints it: state, module, name, detail, then the fix."""
-    text = f"{row.state:<4}  {row.module}  {row.name}  {row.detail}"
+    """One row as `moxi doctor` prints it: state, module, name, the problem when there is
+    one that is not the detail itself, the detail, then the fix."""
+    problem = f"  {row.problem}" if row.problem and row.problem != row.detail else ""
+    text = f"{row.state:<4}  {row.module}  {row.name}{problem}  {row.detail}"
     return text + (f"  fix: {row.fix}" if row.fix else "")
 
 

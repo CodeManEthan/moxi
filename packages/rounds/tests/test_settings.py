@@ -78,6 +78,15 @@ DEFAULTS = {
     "defaults.stage_files": 0,
     "defaults.stage_packages": 0,
     "defaults.start_when_ready": False,
+    "defaults.start_kind": "work",
+    "defaults.drive": False,
+    "defaults.drive_fix_passes": 2,
+    "defaults.hurry_words": ["urgent", "urgently", "asap", "right away", "immediately",
+                             "hurry", "rush", "top priority"],
+    "defaults.land_command": [],
+    "defaults.widening_words": ["standing", "always", "never", "every time", "each time",
+                                "from now on", "without asking", "on its own",
+                                "permanently", "for good"],
     "defaults.disposable": [".venv", "__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache",
                             ".mypy_cache", "node_modules", "*.egg-info"],
     "defaults.batches_at_once": 1,
@@ -88,8 +97,12 @@ DEFAULTS = {
     "sweep.armed": False,
     "sweep.at_start": False,
     "sweep.grace_hours": 2,
+    "start_lines.max": 8,
+    "start_lines.rounds": 5,
     "notices.timer": False,
     "notices.tell_stalls": True,
+    "drive.per_tick": 4,
+    "drive.sweep_minutes": 30,
     "check_lock.at_once": 1,
     "check_lock.need_mib": 0,
     "check_lock.stall_notice_minutes": 120,
@@ -137,14 +150,22 @@ TYPES = {
     "defaults.stage_files": "int",
     "defaults.stage_packages": "int",
     "defaults.start_when_ready": "bool",
+    "defaults.start_kind": "string",
+    "defaults.drive": "bool",
+    "defaults.drive_fix_passes": "int",
+    "defaults.hurry_words": "list",
+    "defaults.land_command": "list",
+    "defaults.widening_words": "list",
     "defaults.disposable": "list",
     "defaults.batches_at_once": "int", "defaults.ci_server_error_minutes": "int",
     "defaults.let_finish_minutes": "int",
     "defaults.brief": "list",
     "defaults.role_brief": "table",
     "sweep.armed": "bool",
-    "sweep.at_start": "bool", "sweep.grace_hours": "int", "notices.timer": "bool",
+    "sweep.at_start": "bool", "sweep.grace_hours": "int",
+    "start_lines.max": "int", "start_lines.rounds": "int", "notices.timer": "bool",
     "notices.tell_stalls": "bool",
+    "drive.per_tick": "int", "drive.sweep_minutes": "int",
     "check_lock.at_once": "int", "check_lock.need_mib": "int",
     "check_lock.stall_notice_minutes": "int",
     "check_lock.reserve_growth": "bool",
@@ -284,6 +305,8 @@ def test_moxi_config_shows_each_key_with_a_label_and_the_words_of_each_enum_valu
         "defaults.small_fixes_most": "fixes",
         "defaults.stage_files": "files",
         "defaults.stage_packages": "packages",
+        "defaults.drive_fix_passes": "passes",
+        "drive.per_tick": "rounds", "drive.sweep_minutes": "minutes",
         "defaults.render.max_pages": "pages", "defaults.render.timeout_s": "seconds",
         "sweep.grace_hours": "hours", "check_lock.need_mib": "MiB",
         "check_lock.reserve_mib": "MiB", "check_lock.growth_mib": "MiB",
@@ -807,3 +830,32 @@ def test_moxi_config_rounds_check_names_the_rule_a_levels_table_breaks(
     assert rule in capsys.readouterr().err
     write_config(_tables(levels=SHIPPED_LEVELS, kinds=SHIPPED_KINDS))
     assert cli.main(["config", "rounds", "check"]) == 0
+
+
+def test_the_hurry_words_ship_as_a_list_a_project_may_replace(write_config, capsys):
+    write_config("""
+        [defaults]
+        hurry_words = []
+
+        [projects.proj-b]
+        hurry_words = ["pronto"]
+        """)
+    read = settings.load()
+    assert settings.round_setting(read, "proj-a", "hurry_words") == []
+    assert settings.round_setting(read, "proj-b", "hurry_words") == ["pronto"]
+    write_config("[defaults]\nhurry_words = \"asap\"\n")
+    assert cli.main(["config", "rounds", "check"]) != 0
+    assert "hurry_words" in capsys.readouterr().err
+
+
+def test_the_widening_words_ship_as_a_list_a_project_may_replace(write_config):
+    write_config("""
+        [defaults]
+        widening_words = []
+
+        [projects.proj-b]
+        widening_words = ["for ever"]
+        """)
+    read = settings.load()
+    assert settings.round_setting(read, "proj-a", "widening_words") == []
+    assert settings.round_setting(read, "proj-b", "widening_words") == ["for ever"]

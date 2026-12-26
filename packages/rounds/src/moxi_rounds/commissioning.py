@@ -77,6 +77,12 @@ group's and this is its one stage in its own project, also again after its build
 dropped (`small_fixes.commission_unmet`). The refusal gives the `fix add` command to use
 instead.
 
+**A kind at the self-start.** A commission the self-start asks for with no kind chooses
+one under the lock (`start_kinds.choose`): the start kind a lead set ahead, else the
+round's kind, else the round setting `start_kind`, passing over each that can't be given,
+and with none it goes in with no kind. The rule on a kind at another level than the
+round's (`other_level_unmet`) is not run for a chosen kind, and `wait` reads as `below`.
+
 **A stage on hold** (`on_hold`) is commissioned like any other, and the commission
 releases it: a hold of its own by the log's order, and its project's by `project_hold`,
 the pointer of that hold, which the event then carries. A commission the self-start asks
@@ -93,17 +99,14 @@ from __future__ import annotations
 
 import os
 import shlex
-import subprocess
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from moxi import proc
-
 from . import (acts, builds, by_branch, claiming, commission_block, design_block, ending,
-               folders, freezing, gitreads, index, on_hold, open_builds, paths, places, pointers,
-               private_files, sizing, skips, small_fixes, stages, stepping, steps, tracing,
-               versions, write)
+               folders, freezing, index, kind_guards, level_asks, levels, on_hold,
+               open_builds, paths, places, pointers, private_files, sizing, skips,
+               small_fixes, stages, start_kinds, stepping, steps, tracing, versions, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet, Unreadable
@@ -156,6 +159,15 @@ class Commissioned:
     brought: tuple[dict, ...] = ()
     caller: acts.Caller = acts.NO_SESSION
     act: str | None = None
+    #: The `build.level` line a commission with a kind wrote, None without a kind.
+    level: dict | None = None
+    #: The level question this commission put (`asked` true) or named, None for none.
+    question: str | None = None
+    asked: bool = False
+    #: How the level was reached, in words, None when the kind's level was given as is.
+    why: str | None = None
+    #: The lines printed below the block about the build's level.
+    notes: tuple[str, ...] = ()
 
     @property
     def act_line(self) -> str | None:
@@ -219,6 +231,125 @@ class Declaring:
     systems: tuple[str, ...] = ()
 
 
+#: The word a printed commission line uses where it cannot name the round's kind.
+KIND_WORD = "KIND"
+#: The word a printed line uses for what a kind that names it unblocks.
+UNBLOCKS_WORD = "REF"
+
+
+@dataclass(frozen=True)
+class PrintedKind:
+    """The kind words a printed `moxi rounds commission` line carries.
+
+    `words` is `--kind NAME`, plus `--unblocks REF` when that kind names what it
+    unblocks, or `--kind KIND` when the round's kind can't be named. `kinds` is the
+    sentence naming the configured kinds, set only beside `KIND`."""
+
+    words: str
+    kinds: str | None = None
+
+
+def suggested_kind(state: states.State, *, settings,
+                   kinds: dict[str, kind_guards.Kind]) -> kind_guards.Kind | None:
+    """The configured round kind, when it still has a level and its ruling guard holds."""
+    given = level_asks.round_kind(
+        state, configured=levels.configured(settings), kinds=kinds)
+    if given is None or given.level is None:
+        return None
+    known = kinds.get(given.kind)
+    if known is not None and kind_guards.ruled(known, name=given.kind, state=state) is not None:
+        return None
+    return known
+
+
+def printed_kind(state, *, settings, stage: str | None = None,
+                 repo: str | None = None, env=None) -> PrintedKind:
+    """The kind words for a commission of `stage` (or of a stage declared in `repo`).
+
+    Names the round's kind when that kind is configured, still has a level, and the
+    guards that can be read from the stage pass: `needs_ruling`, and `needs_target_red`
+    when the stage's repo, or `repo`, is known. A kind that names what it unblocks is
+    named with `--unblocks REF`. Anything else is `--kind KIND`, and, where kinds are
+    configured, the sentence that lists them."""
+    kinds = _configured_kinds(settings)
+    if kinds is None:
+        return PrintedKind(f"--kind {KIND_WORD}")
+    known = suggested_kind(state, settings=settings, kinds=kinds)
+    if known is None:
+        return _placeholder(kinds)
+    if repo is None and stage is not None:
+        repo = next((one.repo for one in state.stages
+                     if one.id == stage and one.repo), None)
+    if known.needs_target_red and (
+            repo is None or kind_guards.target_red(
+                known, repo, settings=settings, env=env) is not None):
+        return _placeholder(kinds)
+    words = f"--kind {_token(known.name)}"
+    if known.names_unblocked:
+        words = f"{words} --unblocks {UNBLOCKS_WORD}"
+    return PrintedKind(words)
+
+
+def with_kind(command: str, state, *, settings, stage: str | None = None,
+              repo: str | None = None, env=None) -> str:
+    """`command` followed by the kind words `printed_kind` gives, and the kinds
+    sentence on the same line when there is one."""
+    return _beside(command, printed_kind(
+        state, settings=settings, stage=stage, repo=repo, env=env))
+
+
+def _configured_kinds(settings) -> dict[str, kind_guards.Kind] | None:
+    # Settings from a load has no .get; a test's partial dict may have no kinds key.
+    try:
+        table = settings["kinds"]
+    except (KeyError, TypeError):
+        return None
+    if not hasattr(table, "items") or not table:
+        return None
+    return kind_guards.configured(settings)
+
+
+def _kinds_sentence(kinds: dict[str, kind_guards.Kind]) -> str:
+    listed = ", ".join(
+        f"{kind.name} ({kind.level})" + (f": {kind.doc}" if kind.doc else "")
+        for kind in kinds.values())
+    return f"the kinds are: {listed}"
+
+
+def _placeholder(kinds: dict[str, kind_guards.Kind]) -> PrintedKind:
+    return PrintedKind(f"--kind {KIND_WORD}", _kinds_sentence(kinds))
+
+
+def _beside(command: str, told: PrintedKind) -> str:
+    line = f"{command} {told.words}"
+    if told.kinds:
+        return f"{line}; {told.kinds}"
+    return line
+
+
+def _token(name: str) -> str:
+    quoted = shlex.quote(name)
+    return name if quoted == name else quoted
+
+
+def other_level_unmet(kind: str, known: kind_guards.Kind,
+                      given: level_asks.RoundKind | None, reason: str | None,
+                      again: str) -> Unmet | None:
+    """The unmet condition of a kind at another level than the round's, with no reason;
+    its fix is `again` with `--reason TEXT`.
+
+    The round's own kind needs none, and so does a kind at the round's level, a round
+    with no kind or no level, and a reason already given."""
+    if (given is None or given.level is None or given.kind == kind
+            or known.level == given.level
+            or (reason is not None and str(reason).strip())):
+        return None
+    return Unmet(
+        f"kind {kind} gives {known.level}, and the round's kind {given.kind} goes in "
+        f"at {given.level}: a kind at another level needs --reason TEXT",
+        f"{again} --reason TEXT")
+
+
 def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
                repo: str | None = None, branch: str | None = None,
                slices: Sequence[tuple[str, str, int]] = (),
@@ -226,7 +357,8 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
                record: str | None = None, existing: bool = False, settings=None, wait_s: float = write.WAIT_S,
                at: str | None = None, env=None,
                caller_: acts.Caller | None = None,
-               self_start: bool = False) -> Commissioned:
+               self_start: bool = False, kind: str | None = None, rank=None,
+               unblocks: str | None = None, reason: str | None = None) -> Commissioned:
     """Commission the stage `stage_id` of the round `name`, `<project>/<slug>`; or, with
     no stage, declare one as it is commissioned.
 
@@ -245,7 +377,25 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
       new act id.
     - `self_start`: the self-start commissions it, which the event records, so that a
       later pass can finish a start that was cut off. A stage on hold then refuses the
-      commission, which otherwise releases it.
+      commission, which otherwise releases it. With no `kind`, the kind is chosen in the
+      gate that places the level, from the log as it reads under the lock
+      (`start_kinds.choose`), and the build then goes in as with that kind given, at the
+      kind's own rank, with the start kind's `reason` recorded as the commission's; the
+      event records where the kind came from (`kind_from`) and each kind passed over
+      (`passed_over`). A kind that can't be given leaves the build with no kind. A level
+      that asks reads `wait` as `below` here, so the self-start is never refused for its
+      kind.
+    - `kind`: the build's kind, a configured one; with None the build has no kind and
+      no level on record, as before kinds. `rank` (from -99 to 99, else the kind's),
+      `unblocks` (what a kind that names it unblocks) and `reason` (the lead's, in
+      words) go only with a kind. `reason` is demanded when the kind's level differs
+      from the level the round's kind goes in at, and recorded whenever it is given;
+      the round's own kind needs none. The kind's guards run once the
+      stage is found and may be commissioned (`kind_guards.refusals`), and the build goes
+      in at the level `level_asks.kind_placed` gives, written in `build.commissioned`
+      and in a `build.level` line after it in the same append. A level that asks puts its
+      question, or names the open one; under `unanswered` `wait` the commission makes
+      nothing, writes the question alone where none is open, and is refused naming it.
 
     Raises `BadArgument` for a builder with no name, for a stage given with a repo,
     branch, slices, render pages or systems, for no stage without both a repo and a
@@ -263,10 +413,18 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
     `Commissioned.over_cap`."""
     if not isinstance(builder, str) or not builder.strip():
         raise BadArgument("the build has no builder", "name who builds it: --builder NAME")
-    declaring = _declaring(name, stage_id, repo=repo, branch=branch, slices=slices,
-                           render_pages=render_pages, systems=systems)
-    project, slug = folders.split(name)
+    if kind is None:
+        alone = [flag for flag, value in (("--rank", rank), ("--unblocks", unblocks),
+                                          ("--reason", reason)) if value is not None]
+        if alone:
+            raise BadArgument(f"{', '.join(alone)} goes with a kind, and no --kind is given",
+                              "give it with --kind KIND")
+    elif not isinstance(kind, str) or not kind.strip():
+        raise BadArgument("the kind given is blank", "give --kind KIND, a configured kind")
     settings = own.load() if settings is None else settings
+    declaring = _declaring(name, stage_id, repo=repo, branch=branch, slices=slices,
+                           render_pages=render_pages, systems=systems, settings=settings)
+    project, slug = folders.split(name)
     home = folders.home(project, settings)
     name = f"{home.project}/{slug}"
     round_dir = home.round_dir(slug)
@@ -284,18 +442,37 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
             *(word for system in declaring.systems for word in ("--system", system))])
     if existing:
         again += " --existing"
+    for flag, value in (("--kind", kind), ("--rank", rank), ("--unblocks", unblocks),
+                        ("--reason", reason)):
+        if value is not None:
+            again += f" {flag} {shlex.quote(str(value))}"
     caller_ = acts.caller() if caller_ is None else caller_
     act = acts.new_act() if caller_.has_session else None
     looked: dict[int, _Look] = {}
     blocked: on_hold.Hold | None = None
+    kind_noted = False
+
+    def note_kind(view) -> None:
+        # The retry command names a kind once the round is read: the round's kind
+        # where its guards pass, else KIND. A kind the caller gave is already on it.
+        nonlocal again, kind_noted
+        if kind_noted:
+            return
+        kind_noted = True
+        if kind is not None:
+            return
+        again += " " + printed_kind(
+            view.state, settings=settings, stage=stage_id,
+            repo=None if declaring is None else declaring.repo, env=env).words
 
     def look(view) -> _Look:
         # One look for one reading of the log: each gate and the act speak of it.
+        note_kind(view)
         if id(view) not in looked:
             looked[id(view)] = _look(view, name=name, round_dir=round_dir, stage_id=stage_id,
                                      declaring=declaring, builder=builder, by=by,
                                      existing=existing, settings=settings, again=again,
-                                     env=env)
+                                     env=env, kind=kind)
         return looked[id(view)]
 
     def ready(view):
@@ -317,6 +494,7 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
             f"moxi rounds mark {name} {found.stage} --release --record PTR")
 
     def has_a_pointer(view):
+        note_kind(view)
         if record is None:
             return None
         return pointers.unmet(record, f"{again} --record PTR",
@@ -329,7 +507,89 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
             stage_id=stage_id,
             repo=look(view).repo or (None if stage is None else stage.repo))
 
+    level: dict = {}
+    chosen: dict = {}
+
+    def placing(view):
+        # The kind's guards and its level, once the stage is found and may be
+        # commissioned; under `wait`, the question it puts instead of the build. A
+        # self-start given no kind chooses one here, from the log as it reads under
+        # the lock.
+        level.clear()
+        chosen.clear()
+        found = look(view)
+        if found.unmet or found.stage is None:
+            return None
+        state = (view.state if found.declared is None
+                 else stages.with_stage(view.state, found.declared))
+        use_kind, use_unblocks, use_reason = kind, unblocks, reason
+        if kind is None and self_start:
+            picked = start_kinds.choose(state, found.stage, name=name, project=home.project,
+                                        settings=settings, env=env)
+            chosen.update(picked=picked)
+            use_kind, use_unblocks, use_reason = picked.kind, picked.unblocks, picked.reason
+        if use_kind is None:
+            return None
+        kinds = kind_guards.configured(settings)
+        known = kinds.get(use_kind)
+        if chosen:
+            # The choice ran the kind's guards; no lead is there to give a reason.
+            unmet = []
+        else:
+            unmet = kind_guards.refusals(kind, name=name, state=state, stage=found.stage,
+                                         unblocks=unblocks, rank_value=rank,
+                                         settings=settings, env=env)
+            if known is not None:
+                given = level_asks.round_kind(
+                    state, configured=levels.configured(settings), kinds=kinds)
+                other = other_level_unmet(kind, known, given, reason, again)
+                if other is not None:
+                    unmet.append(other)
+        if unmet:
+            return unmet
+        configured = levels.configured(settings)
+        base = {"stage": found.stage, "kind": use_kind, "by": by}
+        for key, value in (("unblocks", use_unblocks), ("reason", use_reason)):
+            if value is not None:
+                base[key] = value
+        placed = level_asks.kind_placed(
+            state, found.stage, kind=known, configured=configured, kinds=kinds,
+            rank=int(str(rank).strip()) if rank is not None else known.rank, base=base,
+            reason=use_reason, settings=settings, env=env, wait_reads_below=self_start)
+        waits = placed.fields is None
+        question, put = None, None
+        if placed.asked is not None:
+            question = level_asks.open_question(view.state, placed.asked.name)
+        if question is None and placed.asked is not None:
+            origin = record
+            if origin is None and not (waits and found.declared is not None):
+                origin = pointers.build_origin(found.stage, found.base)
+            if origin is None:
+                return Unmet(f"kind {use_kind} gives {placed.asked.name}, which waits for the "
+                             "operator's answer, and a stage declared here is not "
+                             "declared while it waits, so the question needs a pointer",
+                             f"{again} --record PTR")
+            put = level_asks.question_entry(
+                view.state, name=name,
+                stage=None if waits and found.declared is not None else found.stage,
+                level=placed.asked, configured=configured, kind=use_kind, origin=origin,
+                by=by, at=at)
+        if waits and question is not None:
+            return Unmet(f"kind {use_kind} gives {placed.asked.name}, which waits for the "
+                         f"operator's answer to {question.id}, so nothing is "
+                         "commissioned yet", f"after a yes to {question.id}: {again}")
+        line = None if waits else dict(placed.fields)
+        asked = (question.id if question is not None
+                 else put.fields["id"] if put is not None
+                 else None if line is None else line.get("asked"))
+        if line is not None and asked is not None:
+            line["asked"] = asked
+        level.update(line=line, put=put, asked=asked, why=placed.why, kind=use_kind)
+        return None
+
     def make(view) -> tuple[str, Path, bool]:
+        if level and level["line"] is None:
+            return None
         found = look(view)
         build_id = found.adopt or places.new_build_id()
         names = {"round": name, "stage": found.stage, "repo": found.repo,
@@ -351,9 +611,12 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         return build_id, scratch, found.adopt is not None, brought
 
     def event(view, result) -> list[write.Entry]:
+        if result is None:
+            # Under `wait`: the question alone, and the commission refused after it.
+            return [level["put"]]
         found = look(view)
         build_id, scratch, _adopted, brought = result
-        entries = []
+        entries = [] if not level or level["put"] is None else [level["put"]]
         if found.declared is not None:
             stage = found.declared
             declared = {
@@ -382,14 +645,29 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         hold = on_hold.of(view.state, view.project_state, found.stage)
         if hold is not None and hold.whose == on_hold.PROJECT:
             fields["project_hold"] = hold.record
-        return [*entries, write.Entry("build.commissioned", fields)]
+        picked = chosen.get("picked")
+        if not level:
+            if picked is not None and picked.passed_over:
+                fields["passed_over"] = [dict(one) for one in picked.passed_over]
+            return [*entries, write.Entry("build.commissioned", fields)]
+        line = {**level["line"], "build": build_id}
+        fields["kind"] = level["kind"]
+        for key in ("level", "as_set", "rank", "unblocks", "reason"):
+            if line.get(key) is not None:
+                fields[key] = line[key]
+        if picked is not None:
+            fields["kind_from"] = picked.came_from
+            if picked.passed_over:
+                fields["passed_over"] = [dict(one) for one in picked.passed_over]
+        return [*entries, write.Entry("build.commissioned", fields),
+                write.Entry(levels.LEVEL, line)]
 
     where = write.Where(home.project, home.rounds_dir, slug)
     try:
         written = write.record(
             where, by=by,
             gates=[ending.takes_new_work(name, "a new build"), ready, has_a_pointer,
-                   self_start_clear, not_a_small_fix],
+                   self_start_clear, not_a_small_fix, placing],
             act=make, event=event, with_project=self_start, wait_s=wait_s, at=at)
     except Refused as exc:
         if blocked is not None:
@@ -399,7 +677,13 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         if self_start and exc.file == where.project_log:
             raise SelfStartProjectUnreadable(exc) from None
         raise
-    one = written.events[-1]
+    if written.result is None:
+        asked = level["put"].fields["id"]
+        raise Refused([Unmet(
+            f"kind {level['kind']} gives a level that waits for the operator's answer: asked the "
+            f"operator as {asked}, and nothing is commissioned yet",
+            f"after a yes to {asked}: {again}")])
+    one = next(event for event in written.events if event["type"] == "build.commissioned")
     if act is not None:
         acts.start_settler(name=name, stage=one["stage"], build=one["build"], act=act,
                            verb="commission", caller_=caller_)
@@ -412,7 +696,7 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         after, written.view.project_state, name=name, stage=one["stage"],
         repo=one["repo"], branch=one["branch"], base=one["base"], target=one["target"],
         worktree=worktree, scratch=scratch, settings=settings,
-        brought=one.get("brought") or (),
+        brought=one.get("brought") or (), level=commission_block.level_of(one),
         others=tracing.rounds_of(home.project, home.rounds_dir))
     limit = own.round_setting(settings, home.project, sizing.LIMIT)
     declared = [event for event in written.events if event["type"] == "stage.declared"]
@@ -426,7 +710,33 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         slice_minutes=limit,
         over_cap=freezing.over_cap({"stage": _as_frozen(after, one["stage"])}, caps),
         caps=caps, failed=written.failed,
-        brought=tuple(one.get("brought") or ()), caller=caller_, act=act)
+        brought=tuple(one.get("brought") or ()), caller=caller_, act=act,
+        level=level.get("line") and {**level["line"], "build": one["build"]},
+        question=level.get("asked"), asked=bool(level.get("put")), why=level.get("why"),
+        notes=() if self_start else _notes(after, name=name, stage=one["stage"],
+                                            kind=kind, level=level, settings=settings))
+
+
+def _notes(state: states.State, *, name: str, stage: str, kind: str | None,
+           level: dict, settings) -> tuple[str, ...]:
+    """What is printed below the block about the build's level: the question put or
+    named, in `mark`'s words, or how an agreed level was reached; with no kind in a
+    round that has one, the round's kind and the command that gives it."""
+    if kind is None:
+        given = level_asks.round_kind(state, configured=levels.configured(settings),
+                                      kinds=kind_guards.configured(settings))
+        if given is None:
+            return ()
+        level_words = "" if given.level is None else f" ({given.level})"
+        return (f"the round's kind is {given.kind}{level_words}, and this build has no kind: "
+                f"moxi rounds mark {name} {stage} --kind {given.kind} --reason TEXT",)
+    line = level.get("line") or {}
+    if level.get("asked") is not None:
+        put = "asked the operator as" if level.get("put") else "the operator's question is open:"
+        return (f"{put} {level['asked']}; {level.get('why')}",)
+    if line.get("agreed") is not None and level.get("why"):
+        return (f"agreed: {line['agreed']}; {level['why']}",)
+    return ()
 
 
 def _recorded_render(settings, repo: str) -> dict:
@@ -457,26 +767,33 @@ def _as_frozen(state: states.State, stage_id: str) -> list[dict]:
 def _declaring(name: str, stage_id: str | None, *, repo: str | None, branch: str | None,
                slices: Sequence[tuple[str, str, int]],
                render_pages: Sequence[str] = (),
-               systems: Sequence[str] = ()) -> Declaring | None:
+               systems: Sequence[str] = (), settings) -> Declaring | None:
     """What the form with no stage declares, or None for the form that names one.
     Raises `BadArgument` for a mix of the two forms, a slice that can't be one, a
     render page that is no page's name or is given twice, and a system that is none a
     stage may target or is given twice."""
     if stage_id is not None:
         if repo is not None or branch is not None or slices or render_pages or systems:
+            told = printed_kind(states.State(), settings=settings)
+            fix = (f"moxi rounds commission {name} {stage_id} --builder NAME "
+                   f"{told.words}, or leave the stage out to declare one")
+            if told.kinds:
+                fix = f"{fix}; {told.kinds}"
             raise BadArgument(
                 f"{stage_id} is a stage of the plan, and --repo, --branch, --slice, "
-                "--render-page and --system declare a stage of their own",
-                f"moxi rounds commission {name} {stage_id} --builder NAME, or leave "
-                "the stage out to declare one")
+                "--render-page and --system declare a stage of their own", fix)
         return None
     if not repo or not branch:
+        told = printed_kind(states.State(), settings=settings)
+        left = (f"moxi rounds commission {name} --repo KEY --branch NAME --builder "
+                f"NAME {told.words}")
+        right = f"moxi rounds commission {name} B<n> --builder NAME {told.words}"
+        fix = f"{left}, or name a stage of the plan: {right}"
+        if told.kinds:
+            fix = f"{fix}; {told.kinds}"
         raise BadArgument(
             "no stage is named, so the stage is declared here, and that needs both "
-            "the repo and the branch",
-            f"moxi rounds commission {name} --repo KEY --branch NAME --builder NAME, "
-            f"or name a stage of the plan: moxi rounds commission {name} B<n> "
-            "--builder NAME")
+            "the repo and the branch", fix)
     found: list[dict] = []
     for slice_id, what, minutes in slices:
         if not isinstance(slice_id, str) or not design_block.SLICE_ID.fullmatch(slice_id):
@@ -522,7 +839,7 @@ def _declaring(name: str, stage_id: str | None, *, repo: str | None, branch: str
 
 def _look(view, *, name: str, round_dir: Path, stage_id: str | None,
           declaring: Declaring | None, builder: str, by: str, existing: bool,
-          settings, again: str, env) -> _Look:
+          settings, again: str, env, kind: str | None = None) -> _Look:
     found = _Look()
     state = view.state
     show = f"moxi rounds show {name}"
@@ -535,7 +852,7 @@ def _look(view, *, name: str, round_dir: Path, stage_id: str | None,
         return found
     if declaring is not None:
         stage = _to_declare(found, state, name=name, declaring=declaring,
-                            builder=builder, by=by)
+                            builder=builder, by=by, settings=settings)
         if stage is None:
             return found
         found.declared = stage
@@ -559,9 +876,14 @@ def _look(view, *, name: str, round_dir: Path, stage_id: str | None,
     step = steps.one(state, steps.COMMISSION, stage_id, name=name,
                      register=view.project_state)
     if step is not None and step.state == steps.DONE:
+        started = next((event for event in reversed(state.history)
+                        if event["type"] == "build.commissioned"
+                        and event.get("stage") == stage_id), {})
         found.unmet.append(Unmet(
             f"{stage_id} has a build that is open or finished, and a stage is built by "
-            "one build at a time", show))
+            "one build at a time",
+            f"moxi rounds mark {name} {stage_id} --kind {shlex.quote(kind)} --reason TEXT"
+            if kind is not None and started.get("self_start") else show))
         return found
     if step is not None:
         waits = list(step.waits)
@@ -589,7 +911,8 @@ def _look(view, *, name: str, round_dir: Path, stage_id: str | None,
 
 
 def _to_declare(found: _Look, state: states.State, *, name: str,
-                declaring: Declaring, builder: str, by: str) -> states.Stage | None:
+                declaring: Declaring, builder: str, by: str,
+                settings) -> states.Stage | None:
     """The stage the form with no stage declares, or None with what refuses it in
     `found`."""
     if stepping.has_step(state, stages.VERIFIES):
@@ -610,7 +933,8 @@ def _to_declare(found: _Look, state: states.State, *, name: str,
             f"{unbuilt.id} is a stage of {name} in {repo} with no open or finished "
             "build, and a declared stage is commissioned by its id: a second stage "
             "would be the same work twice",
-            f"moxi rounds commission {name} {unbuilt.id} --builder {builder}"))
+            with_kind(f"moxi rounds commission {name} {unbuilt.id} --builder {builder}",
+                      state, settings=settings, stage=unbuilt.id)))
         return None
     return states.Stage(id=stages.next_id(state), repo=repo, branch=declaring.branch,
                         round=None, after=(), slices=declaring.slices, why=None,
@@ -826,16 +1150,7 @@ def _add_worktree(found: _Look, *, existing: bool) -> None:
     `existing`, add the worktree on the branch that is there."""
     found.worktree.parent.mkdir(parents=True, exist_ok=True)
     tail = [found.branch] if existing else ["-b", found.branch, found.base]
-    argv = ["git", "-C", str(found.root), "worktree", "add", "--quiet",
-            str(found.worktree), *tail]
-    try:
-        done = proc.run(argv, timeout_s=gitreads.GIT_TIMEOUT_S,
-                        env=gitreads.git_env(), stdin_data="")
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise GitError(argv, f"could not run: {exc}") from None
-    if done.returncode != 0:
-        said = " ".join((done.stderr or "").split())[:200]
-        raise GitError(argv, f"exited {done.returncode}" + (f": {said}" if said else ""))
+    Git(found.root)._run("worktree", "add", "--quiet", str(found.worktree), *tail)
 
 
 def _mark(path: Path, marker: places.Marker, again: str) -> None:
@@ -889,4 +1204,4 @@ def _is_own_scratch(place: Path, build_id: str, names: dict) -> bool:
 
 
 __all__ = ["BUILD", "Commissioned", "RECORDED_RENDER", "SelfStartHeld",
-           "SelfStartProjectUnreadable", "commission"]
+           "SelfStartProjectUnreadable", "commission", "other_level_unmet"]

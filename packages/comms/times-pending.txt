@@ -22,12 +22,12 @@ packages/comms/src/moxi_comms/spans.py: return time.strftime(_STAMP, time.gmtime
 packages/comms/src/moxi_comms/store/upgrade_0_2.py: return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
 packages/comms/src/moxi_comms/teller.py: parts.append(f"trying {names} ({reason}, until {until})")
 packages/comms/web/src/agents-model.ts: return { text: `warm until ${when(cache.until)}`, heavy: false };
-packages/comms/web/src/agents-model.ts: line: { lead: `wrote to you ${when(oldest)}, wants one reply`, heavy: false, more: null } };
+packages/comms/web/src/agents-model.ts: line: { lead: `wrote to you ${when(oldest)}`, heavy: false, more: null } };
 packages/comms/web/src/agents-model.ts: const parts = [...(sinces.length > 0 ? [`since ${when(Math.min(...sinces))}`] : []),
 packages/comms/web/src/agents-model.ts: if (from.length > 0) more = `from ${authorsWords(from)}${since !== null ? ` ${when(since)}` : ""}`;
 packages/comms/web/src/agents-model.ts: else if (since !== null) more = `since ${when(since)}`;
 packages/comms/web/src/agents-model.ts: line: { lead: `waiting on ${name}'s reply${ask !== null ? ` since ${when(ask.at)}` : ""}`, heavy: false,
-packages/comms/web/src/agents-model.ts: more: lead.last !== null ? `last message ${when(lead.last)}` : null } };
+packages/comms/web/src/agents-model.ts: const more = lead.last !== null ? `last message ${when(lead.last)}` : null;
 packages/comms/web/src/agents-model.ts: if (address.waiting !== null) text += ` since ${when(address.waiting.since)}`;
 packages/comms/web/src/box-model.ts: : { lead: `Answering ${nameOf(this.reply.author)}'s ${when(this.reply.at)} message:`, text: this.reply.text },
 packages/comms/web/src/frame-model.ts: lastRead: down !== null && kept !== null ? `Last read ${when(kept.at)}. It may have changed since.` : null,

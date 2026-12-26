@@ -541,13 +541,10 @@ def test_a_harness_digest_carries_one_invocation_and_ordinary_mail_stays_whole()
     port = Port()
     port.identity = RECIPIENT
     port.offline = False
-    port.replay_notice = "CATCHUP-NOTE"
     for row in (payload(5), payload(6, "inv-a"), payload(7, "inv-b")):
         port._on_push("deliver", {"payload": row})
     text = port.flush()
     assert port.got == [("inv-a", 1, text)]
-    assert "CATCHUP-NOTE" not in text
-    assert port.replay_notice == "CATCHUP-NOTE"
     assert [p["message_id"] for p in port.queue] == ["5", "7"]
     port.flush()
     assert port.got[-1][0] == "inv-b"

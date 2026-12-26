@@ -80,7 +80,7 @@ def test_a_share_link_and_junk_are_refused_and_nothing_is_kept(given):
     assert not cloud.list_path().exists()
 
 
-def test_the_list_keeps_the_form_given_and_one_entry_per_session():
+def test_the_list_keeps_the_form_given_and_one_entry_per_session(enabled):
     entry = cloud.cloud_add(f"cse_{SUFFIX}", source="startup", now=T0)
     assert (entry["key"], entry["form"], entry["sources"]) == (KEY, "cse", ["startup"])
     assert entry["store_id"] == cloud.store_id(KEY)
@@ -229,7 +229,7 @@ def test_a_session_quiet_past_settle_days_turns_settled_and_isnt_due():
     assert [e["key"] for e in cloudpull.settle_due(settle_days=10, now=T0)] == [KEY_B]
 
 
-def test_a_new_add_makes_a_settled_or_unpullable_session_one_the_timer_pulls():
+def test_a_new_add_makes_a_settled_or_unpullable_session_one_the_timer_pulls(enabled):
     cloud.cloud_add(KEY, source="startup", now=T0)
     cloud.cloud_add(KEY_B, source="startup", now=T0)
     set_fields(KEY, state=cloud.SETTLED, lines_stored=4, last_pull_at=cloud.now_stamp(T0),
@@ -276,7 +276,7 @@ def test_with_cloud_pulls_off_every_command_but_list_and_remove_exits_3(argv, ca
 
 
 def test_with_cloud_pulls_off_list_and_remove_still_run(capsys):
-    cloud.cloud_add(KEY, source="startup")
+    cloud.cloud_add(KEY, source="hand")
     assert cli.main(["cloud", "list"]) == 0
     assert KEY in capsys.readouterr().out
     assert cli.main(["cloud", "remove", KEY]) == 0
@@ -285,7 +285,7 @@ def test_with_cloud_pulls_off_list_and_remove_still_run(capsys):
 
 
 def test_with_cloud_pulls_off_the_timers_run_exits_3_and_pulls_nothing(capsys):
-    cloud.cloud_add(KEY, source="startup")
+    cloud.cloud_add(KEY, source="hand")
     assert cloudcli.timer_main(["--due"]) == 3
     assert cloudpull.OFF_LINE in capsys.readouterr().err
     assert cloud.entry_for(KEY)["last_pull_at"] is None
@@ -316,6 +316,26 @@ def test_add_records_and_list_shows_it(enabled, capsys):
     assert [(e["key"], e["form"], e["store_id"]) for e in doc["sessions"]] == [
         (KEY, "cse", sid)]
     assert doc["leftover"] is None
+
+
+def test_an_entrys_name_is_kept_by_a_hand_over_shown_by_json_and_not_by_list(enabled, capsys):
+    from datetime import UTC, datetime
+
+    entry = cloud.cloud_add(KEY, source="hand")
+    assert cloud.IDENTITY not in entry and cloud.identity_of(entry) is None
+    assert cloud.IDENTITY not in cloud.new_entry(KEY, "session", "hand", T0)
+    assert cli.main(["cloud", "list"]) == 0
+    plain = capsys.readouterr().out
+    at = datetime(2026, 12, 22, 10, 0, tzinfo=UTC)
+    named, previous, is_renamed = cloud.record_handover(KEY, at=at, identity="alpha")
+    assert (named[cloud.IDENTITY], previous, is_renamed) == ("alpha", None, True)
+    assert cloud.identity_of(cloud.entry_for(KEY)) == "alpha"
+    assert cli.main(["cloud", "list"]) == 0
+    assert capsys.readouterr().out.replace("from hand,startup", "from hand") == plain
+    assert cli.main(["cloud", "list", "--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert [e.get(cloud.IDENTITY) for e in doc["sessions"]] == ["alpha"]
+    assert [e.get(cloud.IDENTITY) for e in cloud.cloud_sessions()] == ["alpha"]
 
 
 def test_an_empty_list_says_so(capsys):

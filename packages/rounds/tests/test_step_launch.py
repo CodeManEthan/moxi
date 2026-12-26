@@ -13,6 +13,8 @@ import design_kit
 import pytest
 from moxi import modules
 from test_check_slots import refuse_holder_reads
+from test_queue_read import Launcher, stand_in
+from test_queue_read import job as queue_job
 
 from moxi_rounds import (api, check_line, checking, commissioning, dropping, freezing,
                          leads, log, opening, paths, places, ruling, step_launch,
@@ -92,13 +94,27 @@ def test_rounds_announces_interface_4_with_check_due():
     assert found.api.check_due is api.check_due
 
 
-def test_rounds_announces_interface_12_with_check_due_beside_4_and_11_but_not_10():
+def test_rounds_announces_interface_12_with_check_due_beside_4_10_and_11():
     found = modules.load("rounds", interface=12)
     assert found.ok
     assert found.api.check_due is api.check_due
-    assert modules.load("rounds", interface=4).ok
-    assert modules.load("rounds", interface=11).ok
-    assert not modules.load("rounds", interface=10).ok
+    for iface in (4, 10, 11):
+        assert modules.load("rounds", interface=iface).ok
+
+
+def test_rounds_announces_interface_13_with_next_line_beside_10_and_12():
+    found = modules.load("rounds", interface=13)
+    assert found.ok
+    assert found.api.next_line is api.next_line
+    for iface in (10, 12):
+        assert modules.load("rounds", interface=iface).ok
+
+
+def test_rounds_announces_interface_14_with_drive_due():
+    found = modules.load("rounds", interface=14)
+    assert found.ok
+    assert found.api.drive_due is api.drive_due
+    assert not modules.load("rounds", interface=15).ok
 
 
 # -- queue_work() ------------------------------------------------------------------------
@@ -182,6 +198,85 @@ def test_queue_work_gates_round_own_steps_on_next_readiness(project_env, capsys)
     # Dropped round produces no work.
     dropping.drop(ROUND, by="lead", record="comms:1234567", run_by="planner")
     assert api.queue_work() == []
+
+
+def test_queue_work_reads_the_queue_once_for_every_round_and_not_at_all_with_none_queued(
+        project_env, capsys, monkeypatch):
+    _git_repo, notes_dir = project_env
+    launcher = stand_in(monkeypatch)
+    for slug in ("one", "two", "three"):
+        opening.open_round(f"proj-a/{slug}", description="a full round", by="planner",
+                           flow="full")
+    capsys.readouterr()
+
+    assert api.queue_work() == []
+    assert launcher.asked == []
+
+    for slug in ("one", "two", "three"):
+        brief = write_brief(notes_dir / "rounds" / slug, name="design-brief.md")
+        step_workers.mark(f"proj-a/{slug}", "design", queued=True, brief=brief,
+                          by="planner")
+    capsys.readouterr()
+
+    assert [row["round"] for row in api.queue_work()] == [
+        "proj-a/one", "proj-a/three", "proj-a/two"]
+    assert len(launcher.asked) == 1
+
+
+def test_queue_work_still_gives_a_step_whose_own_job_is_open(project_env, capsys,
+                                                             monkeypatch):
+    _git_repo, notes_dir = project_env
+    opening.open_round(ROUND, description="a full round", by="planner", flow="full")
+    brief = write_brief(notes_dir / "rounds" / "a-round", name="design-brief.md")
+    step_workers.mark(ROUND, "design", queued=True, brief=brief, by="planner")
+    capsys.readouterr()
+    stand_in(monkeypatch, Launcher([queue_job("d-1", "waiting", name=ROUND, stage=None,
+                                              step="design")]))
+
+    assert [(row["step"], row["stage"]) for row in api.queue_work()] == [("design", None)]
+
+
+def test_a_queued_re_check_is_given_after_a_fix_commit_and_not_while_a_fix_job_is_open(
+        checked_build, git_repo, project_env, capsys, monkeypatch):
+    path, worktree, tip = checked_build
+    _git_repo, notes_dir = project_env
+    brief = write_brief(notes_dir / "rounds" / "a-round", 'stage = "B1"',
+                        'verify = "build"', name="vb1.md")
+    step_workers.mark(ROUND, "verify-build", stage="B1", queued=True, brief=brief,
+                      harness="claude", by="planner")
+    verdict_at(path, tip, git_repo.rev("main"), "fold-first", [
+        {"id": "L" + "1", "severity": "major", "state": "open", "text": "a fault"}])
+    work = type(git_repo)(worktree)
+    work.commit("work.txt", "fixed work")
+    capsys.readouterr()
+    launcher = stand_in(monkeypatch)
+
+    assert [(row["step"], row["stage"]) for row in api.queue_work()] == [
+        ("verify-build", "B1")]
+
+    launcher.jobs = [queue_job("fix-1", "running", name=ROUND, step="fix")]
+    assert api.queue_work() == []
+
+    launcher.jobs = [queue_job("fix-1", "failed", name=ROUND, step="fix",
+                               ended_at="2026-01-01T00:00:00Z")]
+    assert [(row["step"], row["stage"]) for row in api.queue_work()] == [
+        ("verify-build", "B1")]
+
+
+def test_queue_work_with_a_queue_that_can_t_be_read_answers_as_without_one(
+        checked_build, git_repo, project_env, capsys, monkeypatch):
+    path, worktree, tip = checked_build
+    _git_repo, notes_dir = project_env
+    brief = write_brief(notes_dir / "rounds" / "a-round", 'stage = "B1"', name="c1.md")
+    step_workers.mark(ROUND, "check", stage="B1", queued=True, brief=brief, by="planner")
+    capsys.readouterr()
+
+    stand_in(monkeypatch, installed=False)
+    absent = api.queue_work()
+    stand_in(monkeypatch, Launcher(fails=OSError("busy")))
+
+    assert api.queue_work() == absent
+    assert [(row["step"], row["stage"]) for row in absent] == [("check", "B1")]
 
 
 # -- step_launch() -----------------------------------------------------------------------
@@ -514,6 +609,184 @@ def test_check_due_refuses_bad_arguments_and_unknown_rounds(checked_build):
         api.check_due(ROUND, "not-a-stage")
     with pytest.raises(NoRound):
         api.check_due("proj-a/no-such-round", "B1")
+
+
+# -- launch_results (interface 10) --------------------------------------------------------
+
+def _logged(round_dir: Path, kind: str, fields: dict, at: str | None = None) -> dict:
+    from moxi_rounds import log
+
+    if kind.endswith(".claimed"):
+        fields = {"act": "0123456789abcdef", **fields}
+    if kind == "build.claimed":
+        fields = {"build": "b1", **fields}
+    return log.append(log.round_log(round_dir), kind, fields, by="tester", at=at)
+
+
+def _verdict(round_dir: Path, launch: str | None, **fields) -> dict:
+    fields = {"kind": "design", "pass": "re-check", "verdict": "fold-first",
+              "report": "r.md", **fields}
+    if launch is not None:
+        fields["launch"] = launch
+    return _logged(round_dir, "verdict.recorded", fields)
+
+
+@pytest.fixture
+def full_round(project_env, capsys):
+    _git_repo, notes_dir = project_env
+    opening.open_round(ROUND, description="a full round", by="planner", flow="full")
+    capsys.readouterr()
+    return notes_dir / "rounds" / "a-round"
+
+
+def test_launch_results_reads_a_design_recheck_recorded_under_its_launch(full_round):
+    claim = _logged(full_round, "step.claimed", {"step": "verify-design",
+                                                 "role": "checker", "launch": "req-1"})
+    verdict = _verdict(full_round, "req-1")
+
+    assert api.launch_results(["req-1", "req-none"]) == {"req-1": {
+        "round": ROUND, "step": "verify-design", "stage": None,
+        "claimed": {"n": claim["n"], "at": claim["at"]},
+        "result": {"kind": "design", "pass": "re-check", "verdict": "fold-first",
+                   "report": "r.md", "n": verdict["n"], "at": verdict["at"]}}}
+    assert "launch_results" in api.__all__
+    assert modules.load("rounds", interface=10).api is api
+
+
+@pytest.mark.parametrize("pass_", ["re-check", "drift"])
+def test_launch_results_reads_a_build_recheck_and_a_drift_as_verify_build(
+        full_round, pass_):
+    _logged(full_round, "build.claimed", {"stage": "B1", "role": "checker",
+                                          "launch": "req-2"})
+    _verdict(full_round, "req-2", kind="build", stage="B1", verdict="publishable",
+             **{"pass": pass_})
+
+    [answer] = api.launch_results(["req-2"]).values()
+    assert (answer["step"], answer["stage"], answer["result"]["pass"]) == (
+        "verify-build", "B1", pass_)
+
+
+def test_launch_results_reads_a_retro_after_its_round_closed_only_from_since(
+        full_round):
+    _logged(full_round, "step.claimed", {"step": "retro", "role": "lead",
+                                         "launch": "req-3"})
+    _logged(full_round, "verdict.recorded", {"kind": "retro", "report": "retro.md",
+                                             "launch": "req-3"})
+    _logged(full_round, "round.closed", {"numbers": {}}, at="2026-12-13T10:00:00Z")
+
+    [answer] = api.launch_results(["req-3"], since="2026-12-13T09:00:00Z").values()
+    assert (answer["step"], answer["result"]["kind"]) == ("retro", "retro")
+    assert api.launch_results(["req-3"], since="2026-12-13T11:00:00Z") == {}
+
+
+def test_launch_results_holds_no_result_for_what_is_not_its_launchs_step(full_round):
+    # A verdict under L for another step than L's claim.
+    _logged(full_round, "step.claimed", {"step": "retro", "role": "lead",
+                                         "launch": "req-a"})
+    _verdict(full_round, "req-a")
+    # A verdict carrying no launch, and one carrying another.
+    _logged(full_round, "step.claimed", {"step": "verify-design", "role": "checker",
+                                         "launch": "req-b"})
+    _verdict(full_round, None)
+    _verdict(full_round, "req-other")
+    # A verdict before the claim.
+    _verdict(full_round, "req-c")
+    claim = _logged(full_round, "step.claimed", {"step": "verify-design",
+                                                 "role": "checker", "launch": "req-c"})
+
+    found = api.launch_results(["req-a", "req-b", "req-c", "req-d"])
+    assert sorted(found) == ["req-a", "req-b", "req-c"]
+    assert all(one["result"] is None for one in found.values())
+    assert found["req-c"]["claimed"] == {"n": claim["n"], "at": claim["at"]}
+
+
+def test_a_checkers_build_claim_with_no_verdict_reads_verify_build(full_round):
+    # The full flow has verify-design before verify-build, both by the checker: a
+    # build claim is for the stage's step alone.
+    claim = _logged(full_round, "build.claimed", {"stage": "B1", "role": "checker",
+                                                  "launch": "req-check"})
+
+    assert api.launch_results(["req-check"]) == {"req-check": {
+        "round": ROUND, "step": "verify-build", "stage": "B1",
+        "claimed": {"n": claim["n"], "at": claim["at"]}, "result": None}}
+
+
+def test_a_builders_claim_gets_no_answer(full_round):
+    _logged(full_round, "build.claimed", {"stage": "B1", "role": "builder",
+                                          "launch": "req-builder"})
+    assert api.launch_results(["req-builder"]) == {}
+
+
+def test_launch_results_answers_a_mark_no_claim_names_by_its_step(full_round):
+    _logged(full_round, "step.claimed", {"step": "verify-design", "role": "checker",
+                                         "launch": "req-claimed"})
+    marks = {f"req-{step}": {"round": ROUND, "stage": "B1" if step.endswith("build")
+                           or step in ("build", "check") else None, "step": step}
+             for step in ("verify-design", "verify-build", "retro", "build", "check",
+                          "design")}
+    marks["req-claimed"] = {"round": ROUND, "stage": None, "step": "build"}
+
+    found = api.launch_results(list(marks), steps=marks)
+
+    assert sorted(found) == ["req-claimed", "req-retro", "req-verify-build", "req-verify-design"]
+    assert found["req-verify-build"] == {"round": ROUND, "step": "verify-build",
+                                       "stage": "B1", "claimed": None, "result": None}
+    assert found["req-claimed"]["step"] == "verify-design"
+    assert found["req-claimed"]["claimed"] is not None
+
+
+
+def test_a_mark_no_claim_names_reads_the_verdict_stamped_with_its_own_id(full_round):
+    """A run that recorded its verdict and never claimed its step: the first verdict of
+    the mark's round, step and stage stamped with its own id is its result; `claimed`
+    stays None."""
+    mark = {"round": ROUND, "stage": "B1", "step": "verify-build"}
+    build = {"kind": "build", "stage": "B1", "verdict": "publishable"}
+    _verdict(full_round, None, **build)
+    _verdict(full_round, "req-other", **build)
+    _verdict(full_round, "req-mine", **{**build, "stage": "B2"})
+    _verdict(full_round, "req-mine")  # a design verdict: another step
+    first = _verdict(full_round, "req-mine", **build)
+    _verdict(full_round, "req-mine", **{**build, "verdict": "fold-first"})
+
+    found = api.launch_results(["req-mine"], steps={"req-mine": mark})
+
+    assert found == {"req-mine": {
+        "round": ROUND, "step": "verify-build", "stage": "B1",
+        "claimed": None,
+        "result": {"kind": "build", "pass": "re-check", "verdict": "publishable",
+                   "report": "r.md", "n": first["n"], "at": first["at"]}}}
+
+
+@pytest.mark.parametrize("stamp, step, stage", [
+    (None, "verify-build", "B1"), ("req-other", "verify-build", "B1"),
+    ("req-mine", "verify-build", "B2"), ("req-mine", "verify-design", None)])
+def test_a_mark_no_claim_names_takes_no_verdict_of_another_run_step_or_stage(
+        full_round, stamp, step, stage):
+    kind = "build" if step == "verify-build" else "design"
+    _verdict(full_round, stamp, kind=kind, stage=stage, verdict="publishable")
+    mark = {"round": ROUND, "stage": "B1", "step": "verify-build"}
+
+    found = api.launch_results(["req-mine"], steps={"req-mine": mark})
+
+    assert found["req-mine"]["result"] is None and found["req-mine"]["claimed"] is None
+
+def test_launch_results_skips_an_unreadable_round_and_writes_nothing(
+        full_round, tmp_path, project_env):
+    from moxi_rounds import log
+
+    _logged(full_round, "step.claimed", {"step": "verify-design", "role": "checker",
+                                         "launch": "req-9"})
+    _verdict(full_round, "req-9")
+    broken = full_round.parent / "b-round"
+    broken.mkdir()
+    log.round_log(broken).write_bytes(b'{"req-9": not json\n')
+    before = snapshot(tmp_path)
+
+    found = api.launch_results(["req-9"])
+
+    assert found["req-9"]["result"]["verdict"] == "fold-first"
+    assert snapshot(tmp_path) == before
 
 
 # -- check_due() and the verdict a project waits for ---------------------------------------

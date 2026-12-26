@@ -34,6 +34,7 @@ WAIT_S = 30.0
 RUN_S = 150.0
 WORDS = "a Codex window needs a console, and standard input is not one"
 WM_CLOSE = 0x0010
+GA_ROOTOWNER = 3
 
 
 class Console:
@@ -158,15 +159,27 @@ def test_a_host_whose_input_is_a_file(console):
 def test_a_console_closed_under_a_running_host_leaves_nothing(console):
     """The driver runs in a console of its own, which is closed as a person closes it:
     its window is told to close, and every process on it hears the close. Nothing else
-    ends them: no job of the test's holds them."""
+    ends them: no job of the test's holds them.
+
+    The console starts hidden, so it stays off a person's screen and out of their Windows
+    Terminal. Where Windows hands it to Windows Terminal all the same, its own window is a
+    stand-in of class PseudoConsoleWindow that ignores a close, and the terminal's window,
+    which owns it, is closed instead."""
     import ctypes
     from ctypes import wintypes
 
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
                                     wintypes.LPARAM]
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetAncestor.restype = wintypes.HWND
+    hidden = subprocess.STARTUPINFO()
+    hidden.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    hidden.wShowWindow = subprocess.SW_HIDE
     driver = subprocess.Popen([sys.executable, str(DRIVER), str(console.spec("hold"))],
-                              env=console.env, creationflags=subprocess.CREATE_NEW_CONSOLE)
+                              env=console.env, startupinfo=hidden,
+                              creationflags=subprocess.CREATE_NEW_CONSOLE)
     try:
         deadline = time.monotonic() + WAIT_S * 2
         while not console.result.exists() and time.monotonic() < deadline:
@@ -176,14 +189,19 @@ def test_a_console_closed_under_a_running_host_leaves_nothing(console):
         pids = [pid for group in seen["pids"].values() for pid in group]
         assert len(pids) == 5, seen         # host, window, app-server and two children
         assert seen["console_window"], seen
-        if not user32.PostMessageW(seen["console_window"], WM_CLOSE, 0, 0):
+        window = seen["console_window"]
+        kind = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(window, kind, 64)
+        if kind.value == "PseudoConsoleWindow":
+            window = user32.GetAncestor(window, GA_ROOTOWNER) or window
+        if not user32.PostMessageW(window, WM_CLOSE, 0, 0):
             raise ctypes.WinError(ctypes.get_last_error())
         deadline = time.monotonic() + PROC_WAIT_S
         left = pids
         while left and time.monotonic() < deadline:
             left = [pid for pid in pids if _alive(pid)]
             time.sleep(0.05)
-        assert left == [], seen
+        assert left == [], (kind.value, seen)
     finally:
         # The fixture ends whatever the records name and is left.
         driver.kill()

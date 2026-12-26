@@ -77,14 +77,39 @@ MODELS_SHOWN = 12
 
 _PRICES_UPDATE = "moxi usage prices update"
 _INDEX = "moxi usage index"
+#: The index row's words when there is no index yet.
+_NO_INDEX = ("no token index yet: `moxi usage index` builds it, and each report builds it "
+             "first")
 _CONFIG = "moxi config usage"
 _DAY = 86400.0
 
 
 def rows(*, now: float | None = None,
          env: Mapping[str, str] | None = None) -> Iterator[Row]:
-    """Every check's row, in the order the module docstring gives. `now` is epoch
-    seconds (the clock when None); `env` the environment the roots are read from."""
+    """Every check's row, in the order the module docstring gives, as its reader may act
+    on it (`_for_reader`). `now` is epoch seconds (the clock when None); `env` the
+    environment the roots are read from."""
+    for row in _rows(now=now, env=env):
+        yield _for_reader(row, env)
+
+
+def _for_reader(row: Row, env: Mapping[str, str] | None) -> Row:
+    """`row` as its reader may act on it: a `fix` that is a usage command, and the index
+    row's words on building the index, name the user at their own terminal when the
+    reader's process would be refused the command (`access.is_refused`)."""
+    from . import access
+
+    if row.fix in (_INDEX, _PRICES_UPDATE) and access.is_refused(row.fix, env):
+        row = row._replace(fix=f"the user runs {row.fix} at their own terminal")
+    if row.name == "index" and row.detail == _NO_INDEX and access.is_refused(_INDEX, env):
+        row = row._replace(detail="no token index yet: the user builds it with moxi usage "
+                                  "index at their own terminal, and each report builds it "
+                                  "first")
+    return row
+
+
+def _rows(*, now: float | None = None,
+          env: Mapping[str, str] | None = None) -> Iterator[Row]:
     when = time.time() if now is None else now
     yield store_row(env=env)
     yield accounts_row(env=env)
@@ -372,9 +397,7 @@ def index_row(found: IndexOpen, *, now: float) -> Row:
     if found.conn is None:
         if found.problem is not None:
             return Row(MODULE, "index", "warn", found.problem, found.fix)
-        return Row(MODULE, "index", "ok",
-                   "no token index yet: `moxi usage index` builds it, and each report "
-                   "builds it first")
+        return Row(MODULE, "index", "ok", _NO_INDEX)
     status, problem = _status(found)
     if status is None:
         return Row(MODULE, "index", "warn", problem, _INDEX)
@@ -467,9 +490,11 @@ def points_row(found: IndexOpen, *, env: Mapping[str, str] | None = None) -> Row
     requests = 0
     if found.conn is not None:
         try:
+            # The stored claims, not the `claimed` view, which numbers every request of
+            # the index first. `+won` keeps SQLite on each file's primary key.
             requests = found.conn.execute(
-                "SELECT count(*) FROM claimed WHERE usage_account_id IS NOT NULL"
-            ).fetchone()[0]
+                "SELECT count(*) FROM files f CROSS JOIN requests r ON r.file_id = f.id "
+                "WHERE f.usage_account_id IS NOT NULL AND +r.won = 1").fetchone()[0]
         except sqlite3.Error as exc:
             return Row(MODULE, "points", "warn",
                        f"the account-attributed token evidence cannot be read: {exc}",
@@ -506,8 +531,9 @@ def points_row(found: IndexOpen, *, env: Mapping[str, str] | None = None) -> Row
 # --- marks ------------------------------------------------------------------------------
 
 def marks_row(*, now: float, env: Mapping[str, str] | None = None) -> Row:
-    """Sweep the fired-mark files, the stop latches and the ceiling's markers past their
-    ages, and count."""
+    """Sweep the marks files, the stop latches and the ceiling's markers past their ages,
+    and count; of the kept marks files, count the sessions with a safety limit stamped,
+    those whose size can't be read and those on an assumed window."""
     from . import marks
     from .settings import current
 
@@ -519,10 +545,17 @@ def marks_row(*, now: float, env: Mapping[str, str] | None = None) -> Row:
         return Row(MODULE, "marks", "warn", f"usage's config cannot be read, so nothing "
                    f"was swept: {exc}", _CONFIG)
     swept = marks.sweep(now=now, marks_days=marks_days, ceiling_days=ceiling_days, env=env)
-    detail = (f"{_n(swept.kept, 'session')} with fired marks kept; deleted "
-              f"{_n(swept.marks, 'fired-mark file')} and {_n(swept.stops, 'stop latch', 'stop latches')} "
+    detail = (f"{_n(swept.kept, 'session')} with marks files kept; deleted "
+              f"{_n(swept.marks, 'marks file')} and {_n(swept.stops, 'stop latch', 'stop latches')} "
               f"older than {_days(int(marks_days))} and the ceiling markers of {_n(swept.ceiling, 'agent')} older than "
               f"{_days(int(ceiling_days))}")
+    from .safety import stamped_sessions
+
+    stamped = stamped_sessions(env)
+    if stamped.sessions:
+        detail += (f"; {_n(stamped.sessions, 'session')} with a safety limit, "
+                   f"{stamped.unreadable} whose size can't be read and "
+                   f"{stamped.assumed} on an assumed window")
     if swept.problems:
         shown = "; ".join(swept.problems[:REASONS_SHOWN])
         return Row(MODULE, "marks", "warn", f"{detail}; could not delete: {shown}")

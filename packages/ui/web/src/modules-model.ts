@@ -1,7 +1,9 @@
-// The Modules page's words, worked out with no DOM so the tests can read them: Health from
-// the kept doctor run; Installed's rows, their verdicts and each opened row's lines from
-// the kept run, `ui.modules` and `ui.servers`; the hold on the blocks a `Show` places;
-// Could add from the catalogue; and what an address opens.
+// The Modules page's words, worked out with no DOM so the tests can read them: the
+// header's summary (how many are installed, failing and warning); Health from the kept
+// doctor run, its mark and the kind of notice each problem is; Installed's rows, their
+// verdicts and marks and each opened row's lines from the kept run, `ui.modules` and
+// `ui.servers`; the hold on the blocks a `Show` places; Could add from the catalogue; and
+// what an address opens.
 // Every line here is put into the page as text, never as HTML.
 //
 // The rule for a row about a part that is not installed: a kept row that carries the
@@ -9,8 +11,9 @@
 // decides it, and nothing here names a row or a module to hide.
 
 import type { Times } from "./client.ts";
-import { healthEntries, healthRest, healthWords, isMarked } from "./health-model.ts";
+import { healthEntries, healthRest, healthWords, isMarked, runFailed } from "./health-model.ts";
 import type { CheckRow, Checks, HealthEntry } from "./health-model.ts";
+import type { MarkState } from "./rail-model.ts";
 import type { Later } from "./reading-model.ts";
 import { FAILS_IN_ROW, homeBlocks } from "./views.ts";
 import type { DoctorRow, ModuleView, ServerRow } from "./views.ts";
@@ -97,6 +100,47 @@ export function healthView(value: Checks | null, listed: ReadonlySet<string> | n
   return { parts: healthWords(value), right, checkAgain: !running, problems: full, folded, foot };
 }
 
+/** One part of the header's summary: its figure, drawn in the text colour, and the dim
+ * words after it. */
+export interface SummaryPart {
+  figure: number;
+  text: string;
+}
+
+/**
+ * The header's summary: how many modules are installed, the core counted, then, where
+ * there are any, how many checks fail and how many warn in the kept run, the rows a
+ * module marks with `needs` left out (`21 installed · 1 failing · 2 warnings`). Empty
+ * before the first `ui.modules`.
+ */
+export function modulesSummary(value: ModulesValue | null, checks: Checks | null): SummaryPart[] {
+  if (value === null) return [];
+  const parts: SummaryPart[] = [{ figure: value.modules.length + (value.core ? 1 : 0), text: " installed" }];
+  const entries = healthEntries(checks);
+  const fails = entries.filter((entry) => entry.failing).length;
+  const warns = entries.length - fails;
+  if (fails > 0) parts.push({ figure: fails, text: " failing" });
+  if (warns > 0) parts.push({ figure: warns, text: warns === 1 ? " warning" : " warnings" });
+  return parts;
+}
+
+/** The plain mark before Health's line: `failed` while a check fails or the run could
+ * not run, `yours` (the amber diamond) while checks only warn, `done` when nothing is
+ * wrong, and none while no run is kept. */
+export function healthMark(value: Checks | null): MarkState | null {
+  if (value === null || value.at === null) return null;
+  if (runFailed(value)) return "failed";
+  const entries = healthEntries(value);
+  if (entries.some((entry) => entry.failing)) return "failed";
+  return entries.length > 0 ? "yours" : "done";
+}
+
+/** The kind of notice a failing or warning check is drawn as: a failure, or a waiting
+ * notice with the amber diamond. */
+export function problemKind(problem: HealthEntry): "failure" | "waiting" {
+  return problem.failing ? "failure" : "waiting";
+}
+
 /** What the page says, dim beside the press, when a press got no 200: `status` 0 is no
  * answer at all. */
 export function pressFailure(status: number): string {
@@ -148,6 +192,21 @@ export function verdictOf(name: string, value: Checks | null): Verdict | null {
   if (warns > 0) return { text: warnings, weight: "text" };
   if (oks > 0) return { text: count(oks, "check passes", "checks pass"), weight: "dim" };
   return { text: `${shown.length} not in use`, weight: "dim" };
+}
+
+/**
+ * The plain mark before module `name`'s verdict, from the rows `verdictOf` counts:
+ * `failed` while one fails, `yours` (the amber diamond) while one warns, `done` while
+ * one passes, `idle` when the module is not checked yet or its rows are not in use;
+ * null where `verdictOf` gives no verdict.
+ */
+export function verdictMark(name: string, value: Checks | null): MarkState | null {
+  if (verdictOf(name, value) === null) return null;
+  const shown = (value as Checks).rows.filter((row) => row.module === name && !isMarked(row));
+  if (shown.some((row) => row.state === "fail")) return "failed";
+  if (shown.some((row) => isWarn(row.state))) return "yours";
+  if (shown.some((row) => row.state === "ok")) return "done";
+  return "idle";
 }
 
 /** One row of Installed. */

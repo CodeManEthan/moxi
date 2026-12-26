@@ -1,9 +1,9 @@
 """The session name in Home's Options panel in a browser, through a real shell that starts
 the launcher's real page server: the name the shipped template gives, which a model picked
-leaves as it is; a name typed over it, a change that reaches the launch; the template's
+leaves as it is; a name typed over it, a change that reaches that one launch; the template's
 editor rendering each edit unsaved, refusing a template the page server would refuse, and
 saving through the shell's own settings route, after which the next read names the saved
-template; a folder inside a project named, and its template kept, as that project's; and
+template; the editor opened before the name is read, which opens on the template once it is; a folder inside a project named, and its template kept, as that project's; and
 the save refused on a shell started with the template's key locked.
 
 The shell's clock is real, so a name holding the date is matched by the minutes about now
@@ -181,11 +181,15 @@ def test_the_name_is_the_shipped_templates_and_a_typed_name_is_a_change_until_th
     expect(note(panel)).to_have_text("Typed for this launch. Use the template")
     expect(piece.locator('[data-line="changed"] [data-change="name"]')).to_have_text("Session name")
     expect(piece.get_by_role("button", name="Options · 1")).to_be_visible()
+    # `Use the template` lets go of it.
+    note(panel).get_by_role("button", name="Use the template").click()
+    expect(name).to_have_value("")
+    expect(piece.locator('[data-line="changed"]')).to_have_count(0)
+    name.fill("orders-skeleton")
     body = launch(page, piece, "name this launch as typed")
     assert body["values"]["name"] == "orders-skeleton", body
     assert kit.newest_launch(shell).values["name"] == "orders-skeleton"
-    # `Use the template` lets go of it.
-    note(panel).get_by_role("button", name="Use the template").click()
+    # It names that one launch: once it starts the row is the template's again.
     expect(name).to_have_value("")
     expect(name).to_have_attribute("placeholder", re.compile(rf"^{stamps}-{work_dir.name}$"))
     expect(piece.locator('[data-line="changed"]')).to_have_count(0)
@@ -304,3 +308,34 @@ def test_on_a_shell_started_with_the_template_locked_the_save_is_refused_in_the_
     ui_times.check(piece)
     written_file = locked_shell.config_file("launcher")
     assert not written_file.exists() or "<project>-locked" not in written_file.read_text()
+
+
+
+def test_the_editor_opened_before_the_name_is_read_opens_on_the_template_once_it_is(
+        page, work_dir, unsaved):
+    # The name's reads are held until the caret is pressed, as on a slow page server.
+    held = []
+    released = False
+
+    def hold(route):
+        if released:
+            route.continue_()
+        else:
+            held.append(route)
+    page.route(re.compile(r"/m/launcher/api/name\?"), hold)
+    piece = kit.open_home(page)
+    panel = name_row(piece)
+    for _ in range(200):
+        if held:
+            break
+        page.wait_for_timeout(100)
+    assert held, "the panel asked for no name in 20 s"
+    caret = panel.get_by_role("button", name="Edit the name template")
+    caret.click()
+    expect(caret).to_have_attribute("aria-expanded", "true")
+    released = True
+    for route in held:
+        route.continue_()
+    found = panel.locator("[data-editor]")
+    expect(found.locator(".tok")).to_have_text(["date", "time", "project", "agent"])
+    expect(written(found)).to_have_value(SHIPPED)

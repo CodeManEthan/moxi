@@ -9,6 +9,7 @@ import ast
 import dataclasses
 import json
 import os
+import re
 import stat
 import threading
 import time
@@ -222,14 +223,18 @@ def filled(preset: dict) -> dict:
     """The request a form filled from `/api/form` for `preset` sends untouched, as the
     panel builds it: each field with a value in `values`, each empty one in `leave_out`
     (an unticked bool among them, unless its default is true: that one sends "false"), a
-    withheld text kept and in neither."""
+    withheld text kept and in neither. A row the launch's target doesn't take sends
+    nothing, as the panel draws it off for that target (`fieldsFor`, `formValues`)."""
     said = form_of(preset)
     harness = said["harness"]
     values: dict = {"harness": harness}
     leave_out = []
+    target = next((found["value"] for found in said["rows"] if found["name"] == "target"),
+                  None) or "terminal"
+    taken = catalog.offered(harness, slots.links, target)
     for found in said["rows"]:
         name = found["name"]
-        if name == "harness" or found["withheld"]:
+        if name == "harness" or found["withheld"] or name not in taken:
             continue
         row = catalog.row(harness, name)
         if found["items"] is not None:
@@ -586,6 +591,9 @@ def _sample(row: catalog.Row, work: Path, harness: str = "") -> tuple[object, di
         return str(work), {}
     if row.type == "float":
         return 2.5, {}
+    if row.name == "warn_at":
+        # A text that takes only a mark: one other than the shipped 2x.
+        return "1.5x", {}
     return f"x-{row.name}", {}
 
 
@@ -675,6 +683,44 @@ def test_the_policy_opt_out_round_trips_through_the_form(work, monkeypatch):
         edited(body, {"takes_policy_directors": "false"}, []), "r3")
     assert unticked.typed["takes_policy_directors"] is False
     assert "--no-takes-policy-directors" in command
+
+
+def test_a_headless_grok_or_muse_form_drops_the_policy_switch_its_named_launch_takes(
+        work, monkeypatch):
+    # The switch is taken in a terminal, a slot and on acp; a headless form sends it on,
+    # its default, which says nothing; turned off it is refused.
+    monkeypatch.setattr(slots, "links", _every_module_but_projects)
+    write_presets(f'[defaults]\ncwd = {toml_string(work)}\n')
+    for harness in ("grok", "muse"):
+        body = {"seat": "", "values": {"harness": harness, "target": "headless",
+                                       "brief": "go", "takes_policy_directors": "true"},
+                "leave_out": []}
+        request, command = pagehandlers.launch_request(body, "r1")
+        assert "takes_policy_directors" not in request.typed, harness
+        assert "takes-policy-directors" not in " ".join(command), harness
+        with pytest.raises(catalog.NeedsModule, match="takes_policy_directors"):
+            pagehandlers.launch_request(
+                edited(body, {"takes_policy_directors": "false"}, []), "r2")
+
+
+def test_a_form_drawn_with_no_target_sends_a_terminal_antigravity_launch_its_policy_switch(
+        work, monkeypatch):
+    # The switch is taken on acp alone; a form with no target draws it on, as its default.
+    monkeypatch.setattr(slots, "links", _every_module_but_projects)
+    write_presets(f'[defaults]\ncwd = {toml_string(work)}\n[seat.s]\nharness = "antigravity"\n')
+    body = {"seat": "s", "values": {"harness": "antigravity", "target": "terminal",
+                                    "takes_policy_directors": "true"}, "leave_out": []}
+    request, command = pagehandlers.launch_request(body, "r1")
+    assert "takes_policy_directors" not in request.typed
+    assert "takes-policy-directors" not in " ".join(command)
+    # Turned off, it says something a terminal launch can't carry: refused.
+    with pytest.raises(catalog.NeedsModule, match="takes_policy_directors"):
+        pagehandlers.launch_request(
+            edited(body, {"takes_policy_directors": "false"}, []), "r2")
+    # On acp it is taken as typed.
+    on_acp, _ = pagehandlers.launch_request(
+        edited(body, {"target": "acp", "takes_policy_directors": "false"}, []), "r3")
+    assert on_acp.typed["takes_policy_directors"] is False
 
 
 # --- groups of rows that exclude each other ---
@@ -1176,6 +1222,41 @@ def test_a_second_request_file_for_one_id_is_refused():
     request_file()
     with pytest.raises(FileExistsError):
         request_file()
+
+
+def test_a_request_file_is_written_through_a_temp_name_shorter_than_its_own(monkeypatch):
+    request_id = str(uuid.uuid4())
+    handed: list[str] = []
+    real = job.files.atomic_write
+
+    def atomic_write(path, *args, **kwargs):
+        handed.append(Path(path).name)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(job.files, "atomic_write", atomic_write)
+    path = request_file(request_id)
+    assert len(handed) == 1 and re.fullmatch(r"\.[0-9a-f]{8}\.tmp", handed[0]), handed
+    # atomic_write's own temp beside it: `.<name>.<8 hex>.tmp`.
+    assert len(f".{handed[0]}.{'0' * 8}.tmp") < len(path.name)
+    assert [entry.name for entry in path.parent.iterdir()] == [path.name]
+
+
+def test_a_request_file_whose_path_is_just_inside_windows_limit_is_written(tmp_path,
+                                                                           monkeypatch):
+    request_id = str(uuid.uuid4())
+    # A folder deep enough that the request file's path is 255 characters, under the
+    # 260 of a Windows without long paths.
+    left = 255 - len(f"{request_id}{targets.REQUEST_FILE}") - 1 - len(str(tmp_path))
+    if left < 2:
+        pytest.skip(f"the temp folder {tmp_path} is too deep for this test")
+    deep = tmp_path
+    while left > 52:
+        deep, left = deep / ("d" * 50), left - 51
+    deep = deep / ("e" * (left - 1))
+    monkeypatch.setattr(targets, "runs_dir", lambda env=None: deep)
+    path = request_file(request_id)
+    assert len(str(path)) == 255
+    assert json.loads(path.read_text(encoding="utf-8"))["request_id"] == request_id
 
 
 @pytest.mark.parametrize("typed,code", [

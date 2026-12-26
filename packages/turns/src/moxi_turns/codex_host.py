@@ -42,7 +42,7 @@ on Windows, when a window is wanted and the host's standard input or output is n
 console (`window_refusal`, asked right after, before the log is set up; the reason on
 stderr), 2 for a bad flag. A stop that comes
 once the first load is accepted ends the session with 0, even while the launch is still
-finishing; one before that point exits 1. With a window, the host's log goes to
+finishing, and so does a window that closes then; one before that point exits 1. With a window, the host's log goes to
 `codex-host.log` in turns' state folder, since the terminal belongs to the window; without
 one, to stderr.
 """
@@ -437,6 +437,8 @@ def _put(config: dict, key: list[str], value) -> None:
 def _why(exc: BaseException) -> str:
     if isinstance(exc, OSError) and exc.strerror:
         return exc.strerror
+    if isinstance(exc, TimeoutError) and not str(exc):
+        return "the request did not answer in time"
     return str(exc) or type(exc).__name__
 
 

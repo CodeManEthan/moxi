@@ -20,7 +20,8 @@ yet ended, compared without case; an ended job's id may be taken again.
 `shared_order` merges the walk's order project by project, so each lane's places are
 shared between projects (`share`), and `positions` numbers the walked jobs in it.
 
-A job's states: `waiting`, `held` (by hand), `launching` (its request id stored, its
+A job's states: `waiting`, `held` (by hand, or put aside by the tick, its reason
+`put aside: <words>`), `launching` (its request id stored, its
 launch not yet known to have started), `running`, `continuing` (waiting again to go on),
 and the end states `done`, `failed` and `removed`. `reason` says why a job is held or how
 it ended.
@@ -84,6 +85,8 @@ STATES = ("waiting", "held", "launching", "running", "continuing", "done", "fail
           "removed")
 #: A job's end states.
 ENDED = ("done", "failed", "removed")
+#: The states of a job not ended.
+OPEN = tuple(state for state in STATES if state not in ENDED)
 #: The states of a job that holds its folder: from its launch until it ends.
 HOLDING = ("launching", "running", "continuing")
 #: The states of a job the pick walks.
@@ -91,6 +94,13 @@ PICKABLE = ("waiting", "continuing")
 #: The settings key holding the rank `queue first` gives a job: an int, a lower one walked
 #: first; absent for a job in added order. Only `write_first_ranks` sets or removes it.
 FIRST_RANK = "first_rank"
+#: The settings keys of a job the queue re-queued (`requeue.py`): how many times, counting
+#: only causes that count, and the earliest time it may run again (UTC). A job with no
+#: `requeues` was re-queued 0 times.
+REQUEUES = "requeues"
+REQUEUE_AT = "requeue_at"
+#: The key a re-queued run's end records its cause under (`requeue.py`).
+RUN_MARK = "requeued"
 #: A running command job's run-wait mark and its counted-apart flag (`counting`).
 COUNT_APART = "count_apart"
 COUNT_WAIT = "count_wait"
@@ -99,9 +109,16 @@ COUNT_KEYS = (COUNT_APART, COUNT_WAIT)
 KEPT = (FIRST_RANK, *COUNT_KEYS)
 #: The settings key that marks a job urgent (`queue add --urgent`): true, or absent.
 URGENT = "urgent"
+#: The settings key of the step a job faults at pass after pass (the tick's
+#: `_Tick._keep_faults`): the step, the passes in a row it faulted there (`passes`),
+#: since when (`since`, UTC), the last fault's words, and whether another job went
+#: through that step in a pass of the streak (`others_through`). A pass that takes the
+#: job through the step, `queue release` and an `--again` copy each leave it behind.
+FAULTS = "faults"
+#: The reason of a job the tick put aside starts with it: `put aside: <words>`.
+PUT_ASIDE = "put aside"
 
-#: A base build's states and the failures in a row that latch its generation.
-BASE_STATES = ("building", "ready", "failed", "expired", "displaced")
+#: The failed builds in a row that latch a fork base's generation.
 LATCH_FAILURES = 3
 
 #: A fork base's key: its rotation entry, work, the repository's canonical Git common
@@ -440,23 +457,80 @@ def jobs(conn: sqlite3.Connection, states: Iterable[str] | None = None) -> list[
         _SELECT + f" WHERE state IN ({marks}) ORDER BY seq", states)]
 
 
+def last_ended(conn: sqlite3.Connection, limit: int) -> list[Job]:
+    """The `limit` jobs that ended last: by `ended_at`, the newest first, one with none
+    last, and those that ended at one moment in the order added."""
+    marks = ", ".join("?" * len(ENDED))
+    return [_job(v) for v in conn.execute(
+        _SELECT + f" WHERE state IN ({marks}) ORDER BY COALESCE(ended_at, '') DESC, seq "
+        "LIMIT ?", (*ENDED, int(limit)))]
+
+
 def stage_jobs(conn: sqlite3.Connection, ended_since: str) -> list[dict[str, Any]]:
     """Each open job, and each job that ended after `ended_since`, in added order.
 
     The rows hold only the fields another module needs to tie a job to a round's work.
-    A job not added for a round's step has None for `round`, `stage` and `step`.
+    A job not added for a round's step has None for `round`, `stage` and `step`. `reason`
+    is the job's reason (None for none), and `requeues` how many times the queue has
+    re-queued it, 0 for a job with none recorded. `requeued` says whether the job waits
+    because the queue re-queued it (its last run's end bears `RUN_MARK`), whatever the
+    cause, a cause not counted included; `requeue_at` is the earliest time such a job may
+    run again, None for a job that doesn't wait re-queued or whose wait has no time.
     """
-    fields = ("job_id", "state", "work_dir", "round", "stage", "step", "ended_at")
+    fields = ("job_id", "state", "work_dir", "round", "stage", "step", "ended_at",
+              "reason", REQUEUES, REQUEUE_AT, RUN_MARK)
     rows = conn.execute(
         "SELECT job_id, state, cwd, "
         "json_extract(settings_json, '$.round_step.round'), "
         "json_extract(settings_json, '$.round_step.stage'), "
-        "json_extract(settings_json, '$.round_step.step'), ended_at "
+        "json_extract(settings_json, '$.round_step.step'), ended_at, reason, "
+        f"json_extract(settings_json, '$.{REQUEUES}'), "
+        f"json_extract(settings_json, '$.{REQUEUE_AT}'), "
+        "CASE WHEN json_array_length(runs_json) > 0 THEN json_extract(runs_json, "
+        f"'$[' || (json_array_length(runs_json) - 1) || '].end.{RUN_MARK}') END "
         "FROM queue_jobs WHERE state NOT IN ('done', 'failed', 'removed') "
         "OR ended_at > ? ORDER BY seq",
         (ended_since,),
     )
-    return [dict(zip(fields, row)) for row in rows]
+    found = [dict(zip(fields, row)) for row in rows]
+    for one in found:
+        count = one[REQUEUES]
+        one[REQUEUES] = count if isinstance(count, int) else 0
+        waits = one["state"] == "waiting" and bool(one.pop(RUN_MARK))
+        at = one.pop(REQUEUE_AT)
+        one["requeued"] = waits
+        one[REQUEUE_AT] = at if waits and isinstance(at, str) and at else None
+    return found
+
+
+def notices_since(conn: sqlite3.Connection, since: str) -> list[dict[str, Any]]:
+    """Each notice written after `since`, oldest first, with the round step its job
+    records: `id`, `at`, `job_id`, `round`, `stage`, `step`, `needs` (`needs_of`, with
+    `NEEDS_NOTHING` as `"nothing"`), `to`, `text` and `told` (its told record, None while
+    untold). A notice with no job, or whose job records no round step, has None for
+    `round`, `stage` and `step`. A notice still held for the drive is left out: its
+    class is not settled until its release, which tells it."""
+    rows = conn.execute(
+        "SELECT e.id, e.at, e.job_seq, e.job_id, e.kind, e.detail_json, e.once_key, "
+        "e.told, e.step_key, json_extract(j.settings_json, '$.round_step.round'), "
+        "json_extract(j.settings_json, '$.round_step.stage'), "
+        "json_extract(j.settings_json, '$.round_step.step') "
+        "FROM queue_events e LEFT JOIN queue_jobs j ON j.seq = e.job_seq "
+        "WHERE e.kind = 'notice' AND e.at > ? AND " + _not_held("e")
+        + " ORDER BY e.at, e.id", (since,))
+    found = []
+    for values in rows:
+        event = _event(values[:9])
+        round_name, stage, step = values[9:]
+        needs = needs_of(event)
+        to = event.detail.get("to")
+        found.append({"id": event.id, "at": event.at, "job_id": event.job_id,
+                      "round": round_name, "stage": stage, "step": step,
+                      "needs": "nothing" if needs is NEEDS_NOTHING else needs,
+                      "to": [str(n) for n in to] if isinstance(to, list) else [],
+                      "text": str(event.detail.get("text") or ""),
+                      "told": dict(event.told) if event.told is not None else None})
+    return found
 
 
 def walk_key(job: Job, levels: Mapping[int, Any] | None = None
@@ -598,14 +672,27 @@ def events_log(conn: sqlite3.Connection, *, limit: int | None = None,
     return [_event(v) for v in conn.execute(sql, params)]
 
 
+#: The test that leaves out a notice held for the drive (`HELD`).
+def _not_held(table: str = "") -> str:
+    """The test that a notice is not held for the drive, its event table named `table`
+    where given."""
+    column = f"{table}.detail_json" if table else "detail_json"
+    return f"json_extract({column}, '$.held') IS NOT 'drive'"
+
+
+_NOT_HELD = _not_held()
+
+
 def untold(conn: sqlite3.Connection, seq: int | None = None) -> list[QueueEvent]:
-    """Notices not yet told, oldest first; only job `seq`'s when given."""
+    """Notices not yet told, oldest first, but for those held for the drive; only job
+    `seq`'s when given."""
     if seq is None:
         return [_event(v) for v in conn.execute(
-            _EVENT_SELECT + " WHERE kind = 'notice' AND told IS NULL ORDER BY at, id")]
+            _EVENT_SELECT + " WHERE kind = 'notice' AND told IS NULL AND " + _NOT_HELD
+            + " ORDER BY at, id")]
     return [_event(v) for v in conn.execute(
-        _EVENT_SELECT + " WHERE kind = 'notice' AND told IS NULL AND job_seq = ? "
-        "ORDER BY at, id", (seq,))]
+        _EVENT_SELECT + " WHERE kind = 'notice' AND told IS NULL AND " + _NOT_HELD
+        + " AND job_seq = ? ORDER BY at, id", (seq,))]
 
 
 def trying(conn: sqlite3.Connection) -> list[QueueEvent]:
@@ -623,14 +710,6 @@ def get_event(conn: sqlite3.Connection, event_id: int) -> QueueEvent | None:
 def has_once(conn: sqlite3.Connection, once_key: str) -> bool:
     return conn.execute("SELECT 1 FROM queue_events WHERE once_key = ?",
                         (once_key,)).fetchone() is not None
-
-
-def last_once(conn: sqlite3.Connection, prefix: str) -> QueueEvent | None:
-    """The newest event whose once key starts with `prefix`."""
-    like = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-    values = conn.execute(_EVENT_SELECT + " WHERE once_key LIKE ? ESCAPE '\\' "
-                          "ORDER BY at DESC, id DESC LIMIT 1", (like,)).fetchone()
-    return _event(values) if values else None
 
 
 def last_event(conn: sqlite3.Connection, seq: int, kind: str) -> QueueEvent | None:
@@ -651,6 +730,35 @@ class NewEvent:
     once_key: str | None = None
     #: The round step key `(round, stage, step, brief_sha256)` the pull matched it by.
     step_key: Sequence[str | None] | None = None
+
+
+#: Who a notice needs, its detail's `needs`: a lead (the job's notify name, the tender
+#: copied), the tender alone, or nobody (`NEEDS_NOTHING`, kept and sent to no one).
+NEEDS = "needs"
+NEEDS_LEAD, NEEDS_TENDER, NEEDS_NOTHING = "lead", "tender", None
+NEEDS_VALUES = (NEEDS_LEAD, NEEDS_TENDER, NEEDS_NOTHING)
+#: `needs_of` a notice written before notices were classed: told as then.
+UNCLASSED = "unclassed"
+
+
+def notice(to: Sequence[str], text: str, once_key: str | None, *, needs: str | None,
+           extra: Mapping[str, Any] | None = None) -> NewEvent:
+    """The `notice` event telling `text` to `to`, kept once by `once_key`, classed by
+    `needs` (one of `NEEDS_VALUES`, required so that no notice goes out unclassed), its
+    detail laid over with `extra`."""
+    if needs not in NEEDS_VALUES:
+        raise ValueError(f"a notice needs a lead, the tender or nothing, not {needs!r}")
+    return NewEvent("notice", {**dict(extra or {}), "to": list(to), "text": text,
+                               NEEDS: needs}, once_key=once_key)
+
+
+def needs_of(event: QueueEvent) -> str | None:
+    """Who the notice `event` needs: one of `NEEDS_VALUES`; `NEEDS_TENDER` for one
+    written before notices were classed and told to the queue owner alone
+    (`owner_alone`), and `UNCLASSED` for any other written before then."""
+    if NEEDS in event.detail:
+        return event.detail[NEEDS]
+    return NEEDS_TENDER if event.detail.get("owner_alone") else UNCLASSED
 
 
 @dataclass(frozen=True)
@@ -799,11 +907,12 @@ def displace(conn: sqlite3.Connection, base: Base, job: Job, *, why: str,
     `removed` (reason `displaced`), so it holds no lane or place from now, `events` added
     to it, and the base asked for again for the build's cause. None, with nothing
     changed, when the build is no longer `building` or its job no longer `launching` or
-    `running`."""
+    `running`, or when it carries a round step, whose end only `update` writes."""
     when = at or store.now()
     with store._writing(conn):
         found = get(conn, job.seq)
-        if found is None or found.state not in ("launching", "running"):
+        if found is None or found.state not in ("launching", "running") \
+                or _round_job(found):
             return None
         cursor = conn.execute(
             "UPDATE queue_bases SET state = 'displaced', why = ?, ended_at = ? "
@@ -824,11 +933,12 @@ def end_unaccepted(conn: sqlite3.Connection, base: Base | None, job: Job, *, why
     """In one transaction: base job `job`, which no entry accepts, `removed` with reason
     `why` and `events` added, and its build `base` (when given and still `building`)
     `displaced` with `why`, so it is no failed build and asks for nothing. None, with
-    nothing changed, when the job is no longer `waiting` or `launching`."""
+    nothing changed, when the job is no longer `waiting` or `launching`, or when it carries
+    a round step, whose end only `update` writes."""
     when = at or store.now()
     with store._writing(conn):
         found = get(conn, job.seq)
-        if found is None or found.state not in ("waiting", "launching"):
+        if found is None or found.state not in ("waiting", "launching") or _round_job(found):
             return None
         if base is not None:
             conn.execute("UPDATE queue_bases SET state = 'displaced', why = ?, "
@@ -840,6 +950,13 @@ def end_unaccepted(conn: sqlite3.Connection, base: Base | None, job: Job, *, why
         for event in events:
             _add_event(conn, new, event, when)
         return new
+
+
+def _round_job(job: Job) -> bool:
+    """Whether `job` carries a round step, so only `update` may end it."""
+    from . import round_step
+
+    return isinstance(job.settings.get(round_step.ROUND_STEP), Mapping)
 
 
 def ids_like(conn: sqlite3.Connection, stem: str) -> set[str]:
@@ -863,7 +980,14 @@ def update(conn: sqlite3.Connection, seq: int, *, expect: Iterable[str] | None =
     `count_wait` or `count_apart`: it always keeps the values on the row read in this
     transaction. Only `counting`'s writes change the last two: `admit`, run after the
     job is read, returns them for a command job's first write (or raises, writing
-    nothing), and `counting` gives them; a None value removes one."""
+    nothing), and `counting` gives them; a None value removes one.
+
+    The drive's mark is the same: a settings change never sets or removes
+    `DRIVE_OWED` or its tries, and keeps `CHECK_OWED` and its tries from the row read
+    when it doesn't name `CHECK_OWED`, so a write from an older copy of the job drops neither.
+    A write that ends a job carrying a round step (`_drive_mark`) sets `DRIVE_OWED` in
+    the same write, and every notice in `events` is written held for the drive
+    (`HELD`), which `untold` leaves out until `release_drive` releases it."""
     when = at or store.now()
     with store._writing(conn):
         job = get(conn, seq)
@@ -874,13 +998,23 @@ def update(conn: sqlite3.Connection, seq: int, *, expect: Iterable[str] | None =
             counted.update(admit(conn, job))
         if counted and "settings" not in changes:
             changes["settings"] = job.settings
+        mark = _drive_mark(conn, job, changes, when)
+        if mark is not None and "settings" not in changes:
+            changes["settings"] = job.settings
         cols: dict[str, Any] = {}
         for name, value in changes.items():
             if name in ("settings", "runs"):
                 if name == "settings":
-                    given = value(job.settings) if callable(value) else value
-                    settings = {k: v for k, v in dict(given).items() if k not in KEPT}
-                    settings.update({k: job.settings[k] for k in KEPT if k in job.settings})
+                    given = dict(value(job.settings) if callable(value) else value)
+                    settings = {k: v for k, v in given.items()
+                                if k not in KEPT and k not in DRIVE_OWED_KEYS}
+                    settings.update({k: job.settings[k] for k in (*KEPT, *DRIVE_OWED_KEYS)
+                                     if k in job.settings})
+                    if CHECK_OWED not in given:
+                        settings.update({k: job.settings[k] for k in CHECK_OWED_KEYS
+                                         if k in job.settings})
+                    if mark is not None:
+                        settings[DRIVE_OWED] = mark
                     for key in COUNT_KEYS:
                         if key in counted:
                             settings.pop(key, None)
@@ -899,8 +1033,50 @@ def update(conn: sqlite3.Connection, seq: int, *, expect: Iterable[str] | None =
         conn.execute(f"UPDATE queue_jobs SET {sets} WHERE seq = ?", (*cols.values(), seq))
         new = get(conn, seq)
         for event in events:
+            if mark is not None and event.kind == "notice":
+                event = _held(event, mark["state"])
             _add_event(conn, new, event, when)
         return new
+
+
+def _drive_mark(conn: sqlite3.Connection, job: Job, changes: Mapping[str, Any],
+                when: str) -> dict[str, Any] | None:
+    """The `DRIVE_OWED` mark a write of `changes` to `job`, as read in its transaction,
+    sets: None unless the job carries a round step and the write ends it (an end state
+    from an open one, or `continuing` from a run in hand). The mark says what ended: the
+    state, the run (the next number for an end that had no run of its own, such as a
+    removal of a job that waits after a run), that run's launch request and its start
+    (None for a run that never started, or for no run)."""
+    from . import round_step
+
+    state = changes.get("state")
+    in_hand = job.state in ("launching", "running")
+    ends = ((state in ENDED and job.state not in ENDED)
+            or (state == "continuing" and in_hand))
+    if not ends or not isinstance(job.settings.get(round_step.ROUND_STEP), Mapping):
+        return None
+    runs = list(changes.get("runs") or job.runs)
+    if not in_hand or not runs:
+        return {"state": state, "run": len(runs) + 1, "launch": None, "started": None,
+                "at": when}
+    run = runs[-1]
+    launch = run.get("request_id") or changes.get("request_id") or job.request_id
+    started = None
+    if job.state == "running" or run.get("end") is not None:
+        row = store.get(conn, str(launch)) if launch else None
+        started = (run.get("started_at") or (row.created_at if row is not None else None)
+                   or job.updated_at)
+    return {"state": state, "run": len(runs), "launch": launch, "started": started,
+            "at": when}
+
+
+def _held(event: NewEvent, state: str) -> NewEvent:
+    """`event`, a notice an end write makes, held for the drive: the run's end notice
+    marked with its end state, one that keeps its site's class (`KEEPS_CLASS`) not."""
+    detail = {**dict(event.detail), HELD: HELD_DRIVE}
+    if not detail.get(KEEPS_CLASS):
+        detail[DRIVE_END] = state
+    return NewEvent(event.kind, detail, event.once_key, event.step_key)
 
 
 def _as_checked(job: Job) -> tuple[Any, ...]:
@@ -1166,6 +1342,88 @@ def _check_decision(conn: sqlite3.Connection, seq: int, decide, when: str):
         return job, added
 
 
+#: The settings key a job carrying a round step holds from the write that ends it until
+#: the tick records the drive of its round (`release_drive`): what ended (`_drive_mark`).
+#: Only `update` sets it, from the row it reads; only `release_drive` drops it.
+DRIVE_OWED = "drive_owed"
+#: The put-back tries counted so far, and when the last was counted.
+DRIVE_OWED_TRIES = "drive_owed_tries"
+DRIVE_OWED_TRIED_AT = "drive_owed_tried_at"
+DRIVE_OWED_KEYS = (DRIVE_OWED, DRIVE_OWED_TRIES, DRIVE_OWED_TRIED_AT)
+#: A notice's detail key, and its value, for a notice held until the drive is recorded.
+HELD = "held"
+HELD_DRIVE = "drive"
+#: A held notice's detail key: the end state of the run's end notice it is.
+DRIVE_END = "drive_end"
+#: A notice's detail key: true for a notice of an end that keeps its site's class at its
+#: release, so it is not the run's end notice (`commits:`, `uncommitted:`).
+KEEPS_CLASS = "keeps_class"
+
+
+def owed_drives(conn: sqlite3.Connection) -> list[Job]:
+    """The jobs, in any state, that still carry `DRIVE_OWED`, in the order added."""
+    return [job for job in (_job(v) for v in conn.execute(
+        _SELECT + " WHERE json_extract(settings_json, '$." + DRIVE_OWED
+        + "') IS NOT NULL ORDER BY seq")) if job is not None]
+
+
+def held_notices(conn: sqlite3.Connection, seq: int) -> list[QueueEvent]:
+    """Job `seq`'s notices held for the drive, oldest first."""
+    return [_event(v) for v in conn.execute(
+        _EVENT_SELECT + " WHERE kind = 'notice' AND job_seq = ? AND "
+        "json_extract(detail_json, '$.held') = 'drive' ORDER BY at, id", (seq,))]
+
+
+def release_drive(conn: sqlite3.Connection, seq: int, mark: Mapping[str, Any],
+                  classify: Callable[[Job, QueueEvent], Mapping[str, Any]], *,
+                  at: str | None = None) -> Job | None:
+    """Record the drive of job `seq`'s end `mark`, in one transaction: the job read in
+    it, `DRIVE_OWED` and its tries dropped from its settings and nothing else, and each
+    notice held for the drive released: `held` taken out of its detail, laid over with
+    what `classify` gives for it (its `needs`, its text). None, changing nothing, when
+    the job is gone or its mark is no longer `mark` (another end, or a release, came
+    first)."""
+    when = at or store.now()
+    with store._writing(conn):
+        job = get(conn, seq)
+        if job is None or job.settings.get(DRIVE_OWED) != dict(mark):
+            return None
+        settings = {k: v for k, v in job.settings.items() if k not in DRIVE_OWED_KEYS}
+        conn.execute("UPDATE queue_jobs SET settings_json = ?, updated_at = ? WHERE seq = ?",
+                     (_encode(settings), when, seq))
+        job = get(conn, seq)
+        assert job is not None
+        for event in held_notices(conn, seq):
+            detail = {k: v for k, v in event.detail.items() if k != HELD}
+            detail.update(classify(job, event))
+            conn.execute("UPDATE queue_events SET detail_json = ? WHERE id = ?",
+                         (_encode(detail), event.id))
+        return job
+
+
+def drive_put_back(conn: sqlite3.Connection, seq: int, mark: Mapping[str, Any], *,
+                   counts: bool, every_s: float, at: str | None = None) -> int | None:
+    """Keep job `seq`'s end `mark` and its held notices for a later tick; with `counts`,
+    count one try, no sooner than `every_s` after the last counted. Gives the tries
+    counted, or None, changing nothing, when the job is gone or its mark is no longer
+    `mark`."""
+    when = at or store.now()
+    with store._writing(conn):
+        job = get(conn, seq)
+        if job is None or job.settings.get(DRIVE_OWED) != dict(mark):
+            return None
+        tries = int(job.settings.get(DRIVE_OWED_TRIES) or 0)
+        last = job.settings.get(DRIVE_OWED_TRIED_AT)
+        if not counts or (last and (store.parse_time(when) - store.parse_time(str(last))
+                                    ).total_seconds() < every_s):
+            return tries
+        tries += 1
+        settings = {**job.settings, DRIVE_OWED_TRIES: tries, DRIVE_OWED_TRIED_AT: when}
+        conn.execute("UPDATE queue_jobs SET settings_json = ?, updated_at = ? WHERE seq = ?",
+                     (_encode(settings), when, seq))
+        return tries
+
+
 def pull_refused(conn: sqlite3.Connection, step_key: Sequence[str | None],
                  detail: Mapping[str, Any], to: Sequence[str], text: str, *,
                  at: str | None = None) -> bool:
@@ -1187,9 +1445,9 @@ def pull_refused(conn: sqlite3.Connection, step_key: Sequence[str | None],
             "VALUES (?, NULL, NULL, 'pull-refused', ?, ?)",
             (when, _encode(dict(detail)), key))
         refused_id = int(cursor.lastrowid)
-        _add_event(conn, None, NewEvent("notice", {"to": list(to), "text": text,
-                                                   "event": refused_id},
-                                        once_key=f"pull-refused:{refused_id}"), when)
+        _add_event(conn, None, notice(to, text, f"pull-refused:{refused_id}",
+                                      needs=NEEDS_TENDER, extra={"event": refused_id}),
+                   when)
     return True
 
 
@@ -1204,9 +1462,8 @@ def levels_unread(conn: sqlite3.Connection, cause: str, detail: Mapping[str, Any
         if not _add_event(conn, None, NewEvent("levels-unread", detail,
                                                 once_key=f"levels-unread:{cause}"), when):
             return False
-        _add_event(conn, None, NewEvent("notice", {"to": [], "text": text,
-                                                   "cause": cause},
-                                        once_key=f"levels-unread-told:{cause}"), when)
+        _add_event(conn, None, notice([], text, f"levels-unread-told:{cause}",
+                                      needs=NEEDS_TENDER, extra={"cause": cause}), when)
     return True
 
 
@@ -1222,14 +1479,15 @@ def sweep(conn: sqlite3.Connection, keep_days: float, *, at: str | None = None,
     """Delete ended jobs, and their events, that ended more than `keep_days` ago, events
     of no job older than that, and base builds that ended before then and whose
     generation is not latched; say how many of each went (`queue_bases` only when one
-    did). A job waiting on a swept
+    did). A job that still owes its drive (`DRIVE_OWED`) stays. A job waiting on a swept
     one through `after` keeps the swept job's end on its binding."""
     moment = store.parse_time(at) if at else datetime.now(timezone.utc)
     cutoff = store.stamp(moment - timedelta(days=keep_days))
     with store._writing(conn):
         candidates = conn.execute(
             "SELECT seq, state FROM queue_jobs WHERE state IN ('done','failed','removed') "
-            "AND ended_at < ? ORDER BY ended_at", (cutoff,)).fetchall()
+            "AND ended_at < ? AND json_extract(settings_json, '$." + DRIVE_OWED
+            + "') IS NULL ORDER BY ended_at", (cutoff,)).fetchall()
         old = []
         for seq, state in candidates:
             notices = [_event(values) for values in conn.execute(
@@ -1283,6 +1541,10 @@ def event_line(event: QueueEvent) -> str:
     """One event as `log --table queue` prints it."""
     detail = event.detail
     words = detail.get("text") or detail.get("reason") or detail.get("cause") or ""
+    if event.kind == "requeued":
+        words = (f"{words} (re-queue {detail.get('n')} of {detail.get('max')}), runs "
+                 f"from {times.moment(detail['not_before'])}" if detail.get("not_before")
+                 else f"{words} (not counted)")
     if not words and detail:
         words = ", ".join(f"{k} {v}" for k, v in detail.items() if v not in (None, ""))
     job = event.job_id or "-"
@@ -1291,6 +1553,8 @@ def event_line(event: QueueEvent) -> str:
         to = detail.get("to")
         names = ", ".join(to) if isinstance(to, list) else (to or "-")
         state = (event.told or {}).get("state") or "not yet told"
+        why = (event.told or {}).get("why")
+        state += f" ({why})" if why else ""
         owner = (event.told or {}).get("owner") or {}
         owner_words = (f"; owner {owner.get('name') or '-'} "
                        f"{owner.get('state') or 'not-sent'}" if owner else "")
@@ -1298,13 +1562,21 @@ def event_line(event: QueueEvent) -> str:
         copy_words = ("; copies " + ", ".join(
             f"{one.get('name') or '-'} {one.get('state') or 'not-sent'}"
             for one in copies) if copies else "")
-        sent = f"  to {names or '-'}, {state}{owner_words}{copy_words}"
+        needs = needs_of(event)
+        needs_words = ("" if needs == UNCLASSED else
+                       f"; needs {needs or 'nothing'}")
+        sent = f"  to {names or '-'}, {state}{owner_words}{copy_words}{needs_words}"
     return f"{times.moment(event.at, show_seconds=True)}  {job}  {event.kind}  {words}{sent}".rstrip()
 
 
 def notice_resolved(event: QueueEvent) -> bool:
     """Whether a notice reached the configured owner, or, when it had none, at least
-    one intended named recipient. Older `sent` records predate the explicit flag."""
+    one intended named recipient; a notice that needs nobody (`NEEDS_NOTHING`) is
+    resolved once written, and one still held for the drive is not. Older `sent` records predate the explicit flag."""
+    if event.detail.get(HELD) == HELD_DRIVE:
+        return False
+    if NEEDS in event.detail and event.detail[NEEDS] is NEEDS_NOTHING:
+        return True
     told = event.told or {}
     resolved = told.get("resolved")
     return resolved if isinstance(resolved, bool) else told.get("state") == "sent"
@@ -1313,7 +1585,6 @@ def notice_resolved(event: QueueEvent) -> bool:
 __all__ = [
     # keep-sorted start
     "AddChange",
-    "BASE_STATES",
     "Base",
     "BaseKey",
     "CHECK_AFTER",
@@ -1325,21 +1596,41 @@ __all__ = [
     "COUNT_APART",
     "COUNT_KEYS",
     "COUNT_WAIT",
+    "DRIVE_END",
+    "DRIVE_OWED",
+    "DRIVE_OWED_KEYS",
+    "DRIVE_OWED_TRIED_AT",
+    "DRIVE_OWED_TRIES",
     "Demand",
     "ENDED",
+    "FAULTS",
     "FIRST_RANK",
     "FirstRefused",
+    "HELD",
+    "HELD_DRIVE",
     "HOLDING",
     "IdInUse",
     "Job",
+    "KEEPS_CLASS",
     "KEPT",
     "LATCH_FAILURES",
+    "NEEDS",
+    "NEEDS_LEAD",
+    "NEEDS_NOTHING",
+    "NEEDS_TENDER",
+    "NEEDS_VALUES",
     "NewEvent",
     "NewJob",
+    "OPEN",
     "PICKABLE",
+    "PUT_ASIDE",
     "QueueEvent",
+    "REQUEUES",
+    "REQUEUE_AT",
+    "RUN_MARK",
     "Ranked",
     "STATES",
+    "UNCLASSED",
     "add",
     "add_base",
     "add_event",
@@ -1349,6 +1640,7 @@ __all__ = [
     "demand",
     "demands",
     "displace",
+    "drive_put_back",
     "drop_demand",
     "end_base",
     "end_unaccepted",
@@ -1363,17 +1655,23 @@ __all__ = [
     "get_base",
     "get_event",
     "has_once",
+    "held_notices",
     "ids_like",
     "jobs",
+    "last_ended",
     "last_event",
-    "last_once",
     "levels_unread",
     "mark_last_run",
+    "needs_of",
+    "notice",
     "notice_resolved",
+    "notices_since",
     "of_request",
     "owed_checks",
+    "owed_drives",
     "positions",
     "pull_refused",
+    "release_drive",
     "replace",
     "set_told",
     "shared_order",

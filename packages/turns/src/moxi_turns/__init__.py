@@ -78,13 +78,34 @@ out of the harness. This package is turns' whole public API, the announcement's
     names = turns.mcp_server_names(harness, *, cwd, env)
                               # {server name: module}: each MCP server a launch of harness
                               # registers through the additions; asks as the doctor does
-    p = turns.start_plan(harness, env=None, *, kept_chars=None)
+    p = turns.start_plan(harness, env=None, *, kept_chars=None, off=())
                               # StartPlan(harness, total, limit, ceiling, entries,
                               # skipped): the start list as a session would get it, each
                               # StartEntry(name, kind, share, size, kept_chars) with its
                               # nominal share, kept_chars {entry: length} of the kept
                               # text its caller says an entry answers taken off first;
+                              # the entries `off` names take no share and are skipped;
                               # runs no listener
+    parts = turns.start_parts(turns.PreviewRequest(harness, cwd, name=None, settings={},
+                                                   env={}), wait_s=2.0)
+                              # StartParts: every package's start preview (group
+                              # moxi.turns.start_previews, a list of StartPart(kind, text,
+                              # later_text, route, kept, most_chars, note, if_off) each),
+                              # the start list, its files and the last start's sizes,
+                              # asked at once; changes nothing
+    cost = turns.start_cost(parts, *, off=(), reached=True)
+                              # StartCost(harness, rows, total_chars, total_tokens,
+                              # at_least, room_chars, used_chars, later_chars,
+                              # later_tokens, unlisted, reached, own_files): one count
+                              # of the start, a StartCostRow per package part;
+                              # as_dict() is plain JSON with no text in it
+    cost.own_files            # OwnFiles(is_known, reason, files, total_chars,
+                              # total_tokens, at_least, gaps): the instruction files of
+                              # the person's own (CLAUDE.md, AGENTS.md) Claude Code, Codex
+                              # or OpenCode reads at each start, an OwnFile(path, scope,
+                              # chars, tokens, reason, needs_approval) each; outside the
+                              # total, the same whatever `off` and `reached` say
+    turns.rounded_tokens(chars)   # characters as tokens, rounded as the count shows them
     turns.KeptText(text)      # a start row's answer the start keeps whole: its length
                               # comes off the total first, cut only when kept texts
                               # together pass it
@@ -179,6 +200,11 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # of that harness
     turns.report_flight_s(env=None)   # the flight bound (report.flight_s), in seconds
     turns.CODEX_HOOK_LIMIT_S  # the most Codex lets a turns hook run, in seconds
+    turns.grok_points(env=None)   # {"pre", "after", "reason"}: whether turns' Grok hook
+                              # judges calls for env's environment, read from the files
+                              # placed there (pre true when the hook, its script and the
+                              # ping it runs are there; reason then lists the ids of the
+                              # guards on whose tools its matcher lacks); starts no process
     turns.opencode_points(env=None)   # {"pre", "after", "reason"}: whether turns acts
                               # at OpenCode's calls for env's environment, read from the
                               # plugin placed there (both true only for this turns' own
@@ -214,6 +240,10 @@ out of the harness. This package is turns' whole public API, the announcement's
     turns.glob_links(paths, *, untouched=())   # ShellPaths: where the patterns of paths
                               # lead through a symbolic link there now, within fixed limits;
                               # nothing under a folder of untouched is opened or stated
+    turns.START_TEXT_OFF_ENV  # the variable a launcher stamps with the start-list entries
+                              # whose text the session goes without, a JSON list
+    turns.start_text_off(env)    # those names as a frozenset; empty with no stamp or an
+                              # unreadable one
     turns.OLD_CODE_LINE_ENV   # the variable a launcher stamps with the line turns gives
                               # the session's main agent once its process holds old code
 
@@ -289,8 +319,22 @@ _WHERE = {
     **dict.fromkeys(("codex_rate_limits", "CodexLimits"), "codex_appserver"),
     "FORK_OF_ENV": "fork_context",
     "OLD_CODE_LINE_ENV": "old_code",
-    **dict.fromkeys(("start_plan", "StartPlan", "StartEntry", "SMALLEST_START_CHARS"),
-                    "listeners"),
+    **dict.fromkeys(("OwnFile", "OwnFiles"), "own_files"),
+    **dict.fromkeys(("start_plan", "StartPlan", "StartEntry", "SMALLEST_START_CHARS",
+                     "START_TEXT_OFF_ENV", "start_text_off"), "listeners"),
+    **dict.fromkeys((
+        # keep-sorted start
+        "PreviewRequest",
+        "StartCost",
+        "StartCostRow",
+        "StartPart",
+        "StartParts",
+        "rounded_tokens",
+        "start_cost",
+        "start_parts",
+        # keep-sorted end
+    ), "startcost"),
+    "grok_points": "grok_user",
     "opencode": "opencode",     # a host's namespace (`turns.opencode.launch`): the module
     "opencode_host_available": "opencode_host",
     "opencode_command_lookup": "opencode_shell",
@@ -334,14 +378,29 @@ __all__ = [
     "codex_host_available", "claude_host_refusal",
     "codex_host_refusal",
     "codex_command_lookup",
+    "grok_points",
     "OLD_CODE_LINE_ENV",
     "opencode",
     "opencode_host_available",
     "opencode_command_lookup",
     "opencode_points",
     "pi_leg_available",
+    "OwnFile",
+    "OwnFiles",
     "codex_rate_limits", "CodexLimits", "start_plan", "StartPlan", "StartEntry",
     "SMALLEST_START_CHARS",
+    "START_TEXT_OFF_ENV",
+    "start_text_off",
+    # keep-sorted start
+    "PreviewRequest",
+    "StartCost",
+    "StartCostRow",
+    "StartPart",
+    "StartParts",
+    "rounded_tokens",
+    "start_cost",
+    "start_parts",
+    # keep-sorted end
     "launch_additions", "mcp_server_names", "LaunchAdditions", "Contribution",
     "AdditionsRequest", "McpServer", "Session", "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError",
     *_RESULT_EXPORTS,

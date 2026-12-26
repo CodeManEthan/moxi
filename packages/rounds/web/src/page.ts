@@ -52,12 +52,12 @@ import {
   addressRoute, ageWord, ALL_PROJECTS, arrange, AT_DESK, CANT_READ, cardView, cellAt, chips, CLOSED_FOLD,
   closedFoldText, closedWords, EMPTY_HEAD, EMPTY_TEXT, foldKey, footWords, holdLines, holdOf, isManyProjects, isOpenNow,
   isShown, isUnreadableShown, itemAddress, itemMarker, itemsOf, itemView, KEY_CODES, KEY_CODES_FOOT, KEY_CODES_HEAD, KEY_COLUMNS,
-  KEY_HERE, KEY_STATES, KEY_TITLE,
+  KEY_HERE, KEY_STATES, KEY_TITLE, KEY_USUAL,
   markAttributes, markKey, noLongerOpen, NOTHING_WAITS, OPEN_ROUNDS,
-  parseAddress, parseMarkKey, PASSAGE_LINES, phoneWaiting, PHONE_PX, POP_WIDE, POP_WIDTH,
+  parseAddress, parseMarkKey, PASSAGE_LINES, phoneUsual, phoneWaiting, PHONE_PX, POP_WIDE, POP_WIDTH,
   popoverWidth,
-  lineMotion, READ_PASSAGE, READING, READING_AFTER_MS, recentMotion, recordQuery, revealing, roundSession, rulingQuery,
-  sheetMarks, sheetQuestions, SHOW_LINE,
+  lineMotion, READ_PASSAGE, READING, READING_AFTER_MS, readingWords, recentMotion, recordQuery, revealing, roundSession, rulingQuery,
+  sheetMarks, sheetQuestions, SHOW_LINE, usualAll,
   slugOf, stateWords, stepCell, stepHead, stepName, stepSections, STRIP_CAPTION, STRIP_EMPTY, STRIP_HEAD, stripCard, stripKey,
   stripStep, stripTabs, UNREADABLE_LEAD, unreadableWords, WAITING_LEAD, waitingCounts, walkFoot, WALK_BUTTON,
   walkStep, dropLines, dropReceipt, hasOpenBuild, leadFromProject, leadOf, PARKED_HEAD, parkedGroups, parkedWords, parkingWords,
@@ -242,6 +242,8 @@ export class RoundsPage extends LitElement {
     .phone .round .grow { flex: 1; }
     .phone .round .phrase { display: block; padding: 4px 0 0; white-space: normal; min-width: 0; contain: none; }
     .phone .sheetbtn { margin-top: 8px; }
+    .phone .round .usual, .sheet .usual { display: block; font-size: 12px; color: var(--moxi-text-dim); overflow-wrap: anywhere; }
+    .phone .round .usual { padding-top: 2px; }
     .phone .recent { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 6px 2px; }
     .phone .recent .strong { overflow-wrap: anywhere; }
     .phone .recent .on { color: var(--moxi-text-dim); overflow-wrap: anywhere; }
@@ -293,6 +295,8 @@ export class RoundsPage extends LitElement {
   /** The open record: its route, what was read, its round's `rev` then, and `#acts` when
    * its read began. */
   #record: { route: string; read: RecordRead | null; rev: string | null; seen: number } | null = null;
+  /** Whether the open record answered `reading`, so it is read again once the board is whole. */
+  #recordAgain = false;
   /** How many times a send answered the open item; a record read before the last of them
    * may not show that answer yet. */
   #acts = 0;
@@ -339,9 +343,10 @@ export class RoundsPage extends LitElement {
     this.#untray = this.#tray.listen(() => this.requestUpdate());
     const feed = new Feed<Board>(() => api(MODULE, "api/rounds"), parseBoard, () => this.#onValue(feed));
     this.#feed = feed;
-    void feed.refresh().then(() => {
-      if (this.#feed === feed) this.#stop = subscribe(MODULE, "rounds", (data) => feed.topic(data));
-    });
+    void feed.refresh();
+    // Beside the first read, not after it: the topic's count of the server's first
+    // reading shows while the route still waits for the board.
+    this.#stop = subscribe(MODULE, "rounds", (data) => feed.topic(data));
     if (installed("turns")) void this.#readSessions();
     if (installed("sessions") && installed("comms")) void this.#readRoster();
     void this.#readAgents();
@@ -460,6 +465,10 @@ export class RoundsPage extends LitElement {
 
   #onValue(feed: Feed<Board>): void {
     const value = feed.value;
+    if (value !== null && this.#recordAgain && feed.reading === null && this.#address) {
+      this.#recordAgain = false;
+      void this.#readRecord(this.#address);
+    }
     if (value !== null) {
       this.#openFromAddress(value);
       const round = this.#record && this.#address ? this.#roundOf(this.#address, value) : null;
@@ -579,6 +588,12 @@ export class RoundsPage extends LitElement {
     const read = await readRecord(() => api(MODULE, route));
     // A read begun before a later one that has landed already is older than what shows.
     if (this.#record?.route !== route || (this.#record.read !== null && this.#record.seen > seen)) return;
+    if (read.kind === "reading") {
+      // The server reads its first board: what was asked stays, and is read once it is whole.
+      this.#recordAgain = true;
+      this.requestUpdate();
+      return;
+    }
     if (read.kind === "gone" && this.#record?.read?.kind === "record" && this.#trayHolds(address)) {
       // An item answered from the page keeps its popover, on the record it had, for the receipt.
       this.#record = { ...this.#record, rev };
@@ -599,7 +614,17 @@ export class RoundsPage extends LitElement {
   /** Opens `address`; with `sequence`, the items the popover's arrows move through. */
   #open(address: Address, { anchor = { kind: "board" } as Anchor, sequence = [] as Item[] } = {}): void {
     const value = this.#feed?.value;
-    if (!value) return;
+    if (!value) {
+      // Pressed in the first rows: kept, and opened once the board is whole.
+      if (!this.#feed?.soFar) return;
+      this.#notes = [];
+      this.#address = address;
+      this.#anchor = anchor;
+      if (address.kind !== "walk") this.#sequence = sequence;
+      setAddress(MODULE, addressRoute(address));
+      this.requestUpdate();
+      return;
+    }
     this.#notes = [];
     this.#address = address;
     this.#anchor = anchor;
@@ -675,7 +700,9 @@ export class RoundsPage extends LitElement {
     const key = (event as CustomEvent<{ key: string | null }>).detail?.key;
     if (!key) return;
     const { column, stage } = parseMarkKey(key);
-    const value = this.#feed!.value!;
+    // In the first rows, the marker is read on what is read so far.
+    const value = this.#feed!.value ?? parseBoard(this.#feed!.soFar);
+    if (value === null) return;
     const line = round.lines[Number((event.target as HTMLElement).dataset.line ?? 0)];
     const cell = line ? cellAt(line, value.columns, column) : null;
     if (cell?.state === "yours" && stage === null) {
@@ -757,12 +784,28 @@ export class RoundsPage extends LitElement {
     const value = feed.value;
     if (value === null) {
       if (feed.failure) return html`<p class="lead">${CANT_READ}</p><p class="dim">${feed.failure.why}</p>`;
+      if (feed.reading) return this.#soFar(feed);
       return this.#slow ? html`<p class="dim">${READING}</p>` : nothing;
     }
     if (value.state === "error") {
       return html`<p class="lead">${CANT_READ}</p><p class="dim">${value.detail ?? ""}</p>${this.#foot(value)}`;
     }
     return this.#phone ? this.#phoneView(value) : this.#desk(value);
+  }
+
+  /** The reading line while the server reads its first board, and on the desk under it
+   * what it has read so far: what waits on the operator, the queue notices and the rows
+   * made so far. What is pressed there opens once the board is whole. */
+  #soFar(feed: Feed<Board>): TemplateResult {
+    const line = html`<p class="dim" data-line="reading">${readingWords(feed.reading!)}</p>`;
+    const soFar = this.#phone ? null : parseBoard(feed.soFar);
+    if (soFar === null) return line;
+    return html`${line}
+      <div data-so-far>
+        ${this.#waitingLine(soFar)}
+        ${this.#unresolved(soFar)}
+        ${soFar.rounds.length === 0 ? nothing : this.#board(soFar)}
+      </div>`;
   }
 
   /** The time now and the shared `duration` form, for every length the page shows. */
@@ -782,7 +825,7 @@ export class RoundsPage extends LitElement {
   }
 
   #desk(value: Board): TemplateResult {
-    const stale = this.#feed?.failure ? "stale" : "";
+    const stale = this.#feed?.failure || this.#feed?.reading ? "stale" : "";
     return html`
       <div class=${stale}>
         ${this.#waitingLine(value)}
@@ -910,6 +953,7 @@ export class RoundsPage extends LitElement {
   #lineHost(many: boolean): LineHost {
     return {
       unfolded: this.#unfolded, many, now: this.#feed?.now() ?? null, duration, hasSessions: installed("sessions"),
+      usual: this.#feed?.value?.usual ?? {},
       flip: (key) => this.#flip(key),
       isOpenLine: (round, line) => this.#isOpenLine(round, line),
       openKey: (round, line) => this.#openKey(round, line),
@@ -969,7 +1013,8 @@ export class RoundsPage extends LitElement {
 
   #foot(value: Board): TemplateResult {
     const feed = this.#feed!;
-    const lines = [...footWords(value, feed.readAt, feed.failure?.why ?? null, value.today, times), ...this.#notes];
+    const lines = [...footWords(value, feed.readAt, feed.failure?.why ?? null, value.today, times,
+                                feed.behind || feed.reading !== null), ...this.#notes];
     const parked = parkedWords(value);
     // The parked questions' list opens from the foot at the desk only: the phone does not act.
     return html`<div class="foot">${lines.map((one) => (one === parked && !this.#phone
@@ -1010,6 +1055,7 @@ export class RoundsPage extends LitElement {
       body = html`${KEY_STATES.map((one) => html`<div class="key-row"><moxi-ui-rail><moxi-ui-mark
         ${attributes({ state: one.state, quiet: "", label: stateWords({ ...DONE, state: one.state }) })}></moxi-ui-mark></moxi-ui-rail>
         <span>${one.words}</span></div>`)}<p>${KEY_HERE}</p><p class="dim">${KEY_COLUMNS}</p>
+        <p class="dim">${KEY_USUAL}</p>
         <div class="sec keycodes"><h3>${KEY_CODES_HEAD}</h3>${KEY_CODES.map((one) => html`<div class="key-code">
           <span class="code">${one.code}</span><span>${one.words}</span></div>`)}
           <p class="dim">${KEY_CODES_FOOT}</p></div>`;
@@ -1500,7 +1546,7 @@ export class RoundsPage extends LitElement {
         ${smallRail(entry.cells, card.label, { lengths, motion, position: motionPosition })}<span class="on">${card.on}</span>
         <span class="dim">${card.age}</span></div>`;
     })}`;
-    return html`<div class="phone ${this.#feed?.failure ? "stale" : ""}">
+    return html`<div class="phone ${this.#feed?.failure || this.#feed?.reading ? "stale" : ""}">
       <div class="waiting ${counted ? "" : "none"}">${this.#oneMark(counted ? { ...DONE, state: "yours", settled: false }
         : DONE)}<span class="strong">${phoneWaiting(value)}</span></div>
       ${this.#unresolved(value)}
@@ -1516,7 +1562,8 @@ export class RoundsPage extends LitElement {
           const row = html`<span class="slug">${round.slug}</span>
             <span class="top">${smallRail(line.cells, round.slug, { lengths, motion, position: motionPosition })}<span class="grow"></span>
               <span class="dim">${ageWord(round.last_at, lengths)}</span></span>
-            <span class="phrase">${phraseView(round.phrase)}</span>`;
+            <span class="phrase">${phraseView(round.phrase)}</span>
+            ${phoneUsual(round, value.usual, value.columns, lengths).map((one) => html`<span class="usual">${one}</span>`)}`;
           return html`<div class="roundbox" data-box=${round.name}>
             ${lead ? html`<a class="round" data-name=${round.name} href=${`/m/sessions/${lead.route}`} title=${lead.title}
                 @click=${(event: Event) => { event.preventDefault(); navigate("sessions", lead.route); }}>${row}</a>`
@@ -1542,6 +1589,8 @@ export class RoundsPage extends LitElement {
       ${round.description ? html`<p>${round.description}</p>` : nothing}
       <moxi-ui-rail vertical>${sheetMarks(round, value.columns, this.#lengths(), this.#sessions).map((mark) => html`<moxi-ui-mark
         ${attributes(mark.attributes)}></moxi-ui-mark>`)}</moxi-ui-rail>
+      ${usualAll(round, value.usual, value.columns, this.#lengths()).map((one) => html`<p class="usual"
+        title=${one.title || nothing}>${one.text}</p>`)}
       ${questions.length ? html`${questions.map((one) => html`<p>${one}</p>`)}<p class="dim">${AT_DESK}</p>` : nothing}
       ${holdLines(round.on_hold).map((line) => html`<p class="onhold" data-on-hold=${round.name}>${line}</p>`)}
       ${(round.stalls ?? []).map((stall) => html`<p class="stall" data-stall=${`${stall.scope}:${stall.step}`}>

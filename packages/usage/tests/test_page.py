@@ -348,9 +348,10 @@ def test_every_path_carries_the_path_mark_and_every_title_the_redact_mark():
                                                "used.rows[].name"}
 
 
-def test_the_page_serves_its_five_components_and_the_build_stamp():
+def test_the_page_serves_its_six_components_and_the_build_stamp():
     assert loopback().export(page.PAGE)["assets"] == ["build-stamp.txt", "cost.js", "limits.js",
-                                                      "page.js", "project-facts.js", "row.js"]
+                                                      "page.js", "project-facts.js", "row.js",
+                                                      "session-facts.js"]
 
 
 def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
@@ -363,7 +364,8 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
             for name, c in module.COMPONENTS.items()} == {
         "page": ("page", False, "page.js"), "limits": ("block", True, "limits.js"),
         "cost": ("block", True, "cost.js"), "row": ("block", True, "row.js"),
-        "project-facts": ("inline", False, "project-facts.js")}
+        "project-facts": ("inline", False, "project-facts.js"),
+        "session-facts": ("block", True, "session-facts.js")}
     row = module.COMPONENTS["row"]
     assert (row["title"], row["home_as"], row["order"]) == ("Usage", "row", 300)
     facts = module.COMPONENTS["project-facts"]
@@ -371,25 +373,32 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert all(spec["type"] == "string" for spec in facts["attributes"].values())
     found = modules.load("usage", interface=1)
     assert found.ok and found.page == module.PAGE
-    assert set(found.components) == {"page", "limits", "cost", "row", "project-facts"}
+    session = module.COMPONENTS["session-facts"]
+    assert (session["home_as"], session["about"], session["order"], session["contract"]) == (
+        "facts", "session", 40, 1)
+    assert set(found.components) == {"page", "limits", "cost", "row", "project-facts", "session-facts"}
 
 
-def test_usage_offers_interfaces_1_to_15_and_18_to_20_and_no_other():
+def test_usage_offers_interfaces_1_to_22_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, 19,
-                                 20}
-    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, 19, 20):
+    assert module.INTERFACES == set(range(1, 23))
+    for interface in range(1, 23):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
     # a number this version leaves out is refused, and the reason names it
-    for missing in (16, 17, 21):
+    for missing in (0, 23):
         refused = modules.load("usage", interface=missing)
         assert not refused.ok and refused.api is None
         assert refused.reason.endswith(f"the caller speaks {missing}")
     # what interface 19 gives is the usage points' present shape
     assert callable(api.job_usage_points) and "PointBounds" in api.__all__
+    # what interface 16 adds is the name of the launch's usage_cli stamp and its words
+    assert (api.CLI_ENV, api.CLI_OFF, api.CLI_OWN, api.CLI_ALL) == (
+        "MOXI_USAGE_CLI", "off", "own", "all")
+    # what interface 17 adds is the account a launch's own sessions root belongs to
+    assert callable(api.observed_account)
     # what interface 15 adds is the read-only stored sign-in reads
     assert callable(api.signin_state) and callable(api.signin_states)
     assert "state" in api.SigninResult.__slots__
@@ -407,7 +416,7 @@ def test_usage_offers_interfaces_1_to_15_and_18_to_20_and_no_other():
     # what interface 9 adds is the queue stop's stamps and fired-purpose reading
     assert callable(api.fired_purposes)
     assert api.session_readers() == (
-        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi")
+        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi", "copilot")
     assert (api.STOP_HANDOFF_ENV, api.STOP_WAY_OUT_ENV) == (
         "MOXI_USAGE_STOP_HANDOFF", "MOXI_USAGE_STOP_WAY_OUT")
     assert api.QUEUE_STOP_WAY_OUT == "queue"
@@ -789,6 +798,24 @@ def test_a_session_is_split_by_agent_and_model(seeded):
                                     "last_ts", *ROW_KEYS}
     assert body["rows"][0]["title"] == "Tidy the parser" and body["rows"][4]["title"] is None
     assert body["filters"] == [{"name": "session", "value": "s1"}]
+
+
+def test_a_cloud_copys_session_says_its_figures_are_a_lower_bound(seeded):
+    """`lower_bound` holds what sessions says the copy lacks; a local session's is
+    empty."""
+    assert get("/api/session", session="s1", utc="true")["lower_bound"] == []
+    sessions.cloud.cloud_add("session_0123456789abcdefABCDEF", source="hand")
+    sid = sessions.cloud.store_id("session_0123456789abcdefABCDEF")
+    t = ClaudeTranscript(sessions.cloud.store_root(), session_id=sid,
+                         project=sessions.cloud.STORE_PROJECT, cwd="/w/copy")
+    t.user("go")
+    t.assistant("done", usage=usage(output=5), request_id="req_cloud_copy")
+    t.write()
+    index.pass_(projects=None, readings=SimpleNamespace(prune=lambda **kw: 0), workers=1)
+    body = get("/api/session", session=sid, harness="claude", utc="true")
+    assert body["rows"] and body["lower_bound"] == sessions.cloud.lacks_of(sid)
+    assert body["lower_bound"][-1] == sessions.cloud.NO_SUBAGENTS
+    assert get("/api/session", session="s1", utc="true")["lower_bound"] == []
 
 
 def test_projects_send_a_key_or_a_cwd(seeded):

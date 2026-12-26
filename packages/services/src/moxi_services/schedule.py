@@ -33,15 +33,26 @@ or `doas` before it), another machine (`--host`, `--machine`, `schtasks /s`) and
 account (`schtasks /ru`, `Register-ScheduledTask -User`) are the operator's: services
 holds only the user's own units.
 
-**Approval aims.** `moxi services approve` or `decline` handed on by a program (`script`,
-`setsid`, `systemd-run`, `ssh`, `screen`, `tmux` and the rest of `HANDERS`, or `setsid`,
-`sudo`, `doas` or `nohup` before it), and a waiting request's code inside a command that
-types into a terminal (`tmux send-keys`, `screen -X stuff`, `xdotool type`, PowerShell's
-`SendKeys` and the rest of `_typing`). The codes are read from services' store at the
-call, and only for such a command; any other command that holds a code passes.
+**Approval aims.** `moxi services approve` or `decline`, or `moxi launcher answer`
+(`_APPROVAL_AIMS`), handed on by a program (`script`, `setsid`, `systemd-run`, `ssh`,
+`screen`, `tmux` and the rest of `HANDERS`, or `setsid`, `sudo`, `doas` or `nohup` before
+it) or inside a command that types into a terminal (`tmux send-keys`, `screen -X stuff`,
+`xdotool type`, `wtype`, `kitty @ send-text`, PowerShell's `SendKeys`, osascript's
+`keystroke` and the rest of `_typing`), quotes inside its words or not; and a waiting
+request's code inside a command that types into a terminal. The codes are read from
+services' store at the call, and only for such a command; any other command that holds a
+code passes. An agent's own `moxi launcher answer ID yes --said WORDS` passes, and the
+launcher judges it.
 
-**What passes:** whatever only stops, disables, lists or reads, and every plain `moxi`
-command. A command word that is a relative path (`./batch`) is the agent's own program.
+**The approval watch.** The raw forms that stop, disable or take away services' approval
+watch, naming its unit: `systemctl` `stop`, `disable`, `mask`, `kill`, `edit`, `revert`
+or `set-property`; `launchctl` `unload`, `bootout`, `disable`, `remove` or `kill`;
+`schtasks /delete`, `/end` and `/change ... /disable`; `Disable-ScheduledTask`,
+`Unregister-ScheduledTask` and `Stop-ScheduledTask`. The watch's name is read from
+services' store at the call; with no store there is nothing to refuse.
+
+**What passes:** whatever else only stops, disables, lists or reads, and every plain
+`moxi` command. A command word that is a relative path (`./batch`) is the agent's own program.
 
 **What it reads.** turns' shell reader reads the command, as PowerShell for Claude's
 `PowerShell`, Pi's `powershell` and Codex's `Bash` on Windows, as `sh` otherwise. Every
@@ -112,6 +123,10 @@ BATCH_FIX = AT_FIX + " If it's your own script, run it by path (./batch)."
 #: The refusal of an approval aim.
 AIM = ("Refused before it ran (schedule guard): this would answer an approval request, "
        "and only the operator answers those. Put the block to them and wait.")
+#: The refusal of a raw stop of the approval watch.
+WATCH_REFUSAL = ("Refused before it ran (schedule guard): services keeps this timer, its "
+                 "approval watch, while something is approved, and only the operator "
+                 "stops it.")
 #: The `moxi services` commands the fixes name.
 ADD_TIMER = "moxi services add NAME --timer --every N|--at TIME -- PROGRAM ARGS"
 ADD_DAEMON = "moxi services add NAME --enable -- PROGRAM ARGS"
@@ -136,9 +151,10 @@ def text(kind: str, fix: str) -> str:
 #: What turns' shell readers take out of a word before the judge names it: quotes, the
 #: escapes of sh, PowerShell and cmd, the `$` of `$'...'`, and a line continuation.
 _DROPS = r"""[\\'"`^$\r\n]*"""
-#: Characters that may stand between a command's words in the pre-filter: anything but
-#: the operators that end a command, and a line continuation.
-_BETWEEN = r"(?:[^;&|\n]|\\\n)*?"
+#: What may stand between a command's words: anything but the operators that end a
+#: command, and a line continuation; `_BETWEEN` is a run of them.
+_GAP = r"(?:[^;&|\n]|\\\n)"
+_BETWEEN = _GAP + "*?"
 
 
 def _word(*names: str) -> str:
@@ -150,7 +166,16 @@ def _word(*names: str) -> str:
 
 
 def _pair(command: Sequence[str], verbs: Sequence[str]) -> str:
-    return _word(*command) + _BETWEEN + _word(*verbs)
+    """A pre-filter for a word of `command`, then one of `verbs` in the same command.
+    The gap stops where the command's word comes again, which reads the rest itself, so
+    each stretch is read once and the time grows with the text and no faster. It doesn't
+    stop where a verb begins inside that word (`systemct'l'ink`), so it passes every text
+    an unstopped gap passes."""
+    first, then = _word(*command), _word(*verbs)
+    inside = "|".join(_DROPS.join(re.escape(c) for c in name[:n])
+                      for name in command for n in range(1, len(name) + 1))
+    stop = rf"(?={first})(?!(?:^|[^A-Za-z0-9_=-])(?:{inside}){_DROPS}{then})"
+    return first + rf"(?:(?!{stop}){_GAP})*?" + then
 
 
 def _all(*groups: Sequence[str]) -> str:
@@ -181,6 +206,21 @@ _BEFORE = (r"""(?:(?:[A-Za-z_]\w*=(?:[^\s;&|"']|"[^"]*"|'[^']*')*"""
 _PATH_BEFORE = r"""(?:[^\s;&|()'"`]*[/\\])?"""
 
 
+#: The approval channels a program may not be handed: `moxi`, a module's word, then one of
+#: its verbs. The pre-filter's parts and the judge's `_APPROVE` are made from it.
+_APPROVAL_AIMS = (
+    ("launcher", ("answer",)),
+    ("services", ("approve", "decline")),
+)
+
+
+def _aim_part(module: str, verbs: Sequence[str]) -> str:
+    """A pre-filter for `module` followed by one of `verbs`, options allowed between, in a
+    text that holds `moxi`. Read from the text's start once, so it takes no longer than
+    `_pair` does."""
+    return "^" + rf"(?=[\s\S]*{_word('moxi')})" + r"[\s\S]*" + _pair([module], verbs)
+
+
 def _command_word(*names: str) -> str:
     """A pre-filter for these words where a command may start, past assignments,
     redirects, `_PREFIXES` and a folder. A script an `echo` pipes to a shell isn't seen
@@ -208,7 +248,9 @@ MATCH_PARTS = (
           "set-itemproperty"),
     _pair(["reg"], ["add", "import"]),
     _pair(["sc"], ["config", "create"]),
+    # services' words also anywhere, in any order.
     _all(["moxi"], ["services"], ["approve", "decline"]),
+    *(_aim_part(module, verbs) for module, verbs in _APPROVAL_AIMS),
     _all(["tmux"], ["send-keys", "send", "set-buffer", "setb", "load-buffer", "loadb",
                     "paste-buffer", "pasteb"]),
     _all(["screen"], ["stuff"]),
@@ -216,6 +258,11 @@ MATCH_PARTS = (
     _all(["xdotool", "ydotool"], ["type"]),
     _all(["osascript"], ["keystroke"]),
     _word("wtype", "sendkeys"),
+    # A stop of the approval watch, which only a text naming its unit can be.
+    r"^(?=[\s\S]*" + _spelled("services") + _DROPS + r"[.\-]" + _DROPS
+    + _spelled("approvals") + r")[\s\S]*" + _word(
+        "systemctl", "launchctl", "schtasks", "disable-scheduledtask",
+        "unregister-scheduledtask", "stop-scheduledtask"),
 )
 MATCH = "|".join(MATCH_PARTS)
 #: The second guard's pre-filter, read case-blind: a word ending in `sh` (`bash`, `x.sh`,
@@ -282,11 +329,17 @@ def shell_dialect(harness: str, tool: str, *, system: str | None = None) -> str:
 
 
 def refusal(command: str, *, dialect: str = "sh", cwd: str | None = None,
-            codes: set[str] | None = None, rows: list | None = None) -> str | None:
+            codes: set[str] | None = None, rows: list | None = None,
+            watch: str | None = None) -> str | None:
     """The refusal for `command` read in `dialect`, or None. `cwd` is the folder a
-    relative path is opened from (none: such a file isn't opened). `codes` and `rows`
-    stand in for the waiting codes and the user rows in services' store."""
-    return _Reader(cwd, codes, rows).read(command, dialect, SCRIPT_DEPTH)
+    relative path is opened from (none: such a file isn't opened). `codes`, `rows` and
+    `watch` stand in for the waiting codes, the user rows and the approval watch's name
+    in services' store."""
+    return _Reader(cwd, codes, rows, watch).read(command, dialect, SCRIPT_DEPTH)
+
+
+#: A read of the store not made yet.
+_UNSET = object()
 
 
 def _turns() -> Any:
@@ -345,10 +398,11 @@ class _Reader:
     """One call's read: its folder, and the store's codes and rows once asked for."""
 
     def __init__(self, cwd: str | None, codes: set[str] | None,
-                 rows: list | None) -> None:
+                 rows: list | None, watch: object = None) -> None:
         self.cwd = cwd
         self._codes = codes
         self._rows = rows
+        self._watch = _UNSET if watch is None else watch
 
     # -- the store -----------------------------------------------------------------------
 
@@ -372,6 +426,35 @@ class _Reader:
             except Exception:  # noqa: BLE001 - a lookup that fails finds nothing
                 self._rows = []
         return self._rows
+
+    def watch_name(self) -> str | None:
+        """The approval watch's name, read from the store now; None with no store, one
+        that can't be read, or one that holds none."""
+        if self._watch is _UNSET:
+            try:
+                from . import store
+
+                found = store.read_watch()
+                self._watch = None if found is None else found.name
+            except Exception:  # noqa: BLE001 - a store that can't be read refuses nothing
+                self._watch = None
+        return self._watch
+
+    def names_watch(self, word: str) -> bool:
+        """Whether `word` names the approval watch's unit: its systemd unit, launchd
+        label (or plist), or Task Scheduler task, with or without this home's tag."""
+        name = self.watch_name()
+        if not name or _unread(word):
+            return False
+        last = re.split(r"[\\/]", word.casefold().rstrip("\\/"))[-1]
+        for suffix in (".timer", ".service", ".plist"):
+            last = last.removesuffix(suffix)
+        return re.fullmatch(rf"(?:moxi[-.](?:\S+[-.])?)?services[-.]{re.escape(name.casefold())}",
+                            last) is not None
+
+    def watch_stop(self, words: Sequence[str]) -> str | None:
+        """`WATCH_REFUSAL` when one of `words` names the approval watch's unit."""
+        return WATCH_REFUSAL if any(self.names_watch(w) for w in words) else None
 
     def held(self, unit: str, *, windows: bool = False) -> str | None:
         """The name of the user row that holds `unit`, or None."""
@@ -476,12 +559,14 @@ class _Reader:
     def aim(self, cmd: _Command) -> str | None:
         program = cmd.program
         joined = cmd.said or " ".join(cmd.words)
-        if program in HANDERS and _APPROVE.search(joined):
+        if program in HANDERS and _aims_at(joined):
             return AIM
         if program == "moxi" and any(_program(w) in _DETACHERS for w in cmd.before) \
-                and _APPROVE.search(joined):
+                and _aims_at(joined):
             return AIM
         if _typing(program, cmd.words):
+            if _aims_at(joined):
+                return AIM
             found = _words_of(joined)
             for code in self.codes():
                 span = len(code)
@@ -496,6 +581,8 @@ class _Reader:
         if not operands:
             return None
         verb, units = operands[0], operands[1:]
+        if verb in _WATCH_SYSTEMCTL and (reason := self.watch_stop(units)) is not None:
+            return reason
         if _unread(verb):
             kind, unit = TIMER, None
         elif verb in _TIMER_VERBS or verb in _EDIT_VERBS:
@@ -613,6 +700,8 @@ class _Reader:
         if not operands:
             return None
         verb = operands[0]
+        if verb in _WATCH_LAUNCHCTL and (reason := self.watch_stop(operands[1:])) is not None:
+            return reason
         if verb == "submit":
             return text(TIMER, services_fix(ADD_TIMER))
         if verb == "enable":
@@ -695,6 +784,10 @@ class _Reader:
             if word[:1] in ("/", "-") and len(word) > 1 and word.lstrip("/-")[:1].isalpha():
                 value = rest[index + 1] if index + 1 < len(rest) else None
                 options[word.lstrip("/-").casefold()] = value
+        stops = ("delete" in options or "end" in options
+                 or ("change" in options and "disable" in options))
+        if stops and options.get("tn") and self.names_watch(options["tn"]):
+            return WATCH_REFUSAL
         if "create" in options:
             kind = TIMER
         elif "change" in options:
@@ -723,6 +816,12 @@ class _Reader:
         if _other_account(params.get("user")):
             return text(TIMER, OPERATOR)
         return text(TIMER, services_fix(self._task_fix(params.get("taskname"))))
+
+    def scheduled_task_off(self, cmd: _Command) -> str | None:
+        """`Disable-`, `Unregister-` and `Stop-ScheduledTask` of the approval watch."""
+        params = _ps_params(cmd.rest)
+        task = params.get("taskname") or params.get("")
+        return self.watch_stop([task]) if task else None
 
     def reg(self, cmd: _Command) -> str | None:
         operands = [w for w in cmd.rest if not w.startswith(("/", "-"))]
@@ -788,6 +887,7 @@ _FORMS = {
     "busctl": _Reader.dbus,
     "crontab": _Reader.crontab,
     "dbus-send": _Reader.dbus,
+    "disable-scheduledtask": _Reader.scheduled_task_off,
     "enable-scheduledtask": _Reader.scheduled_task,
     "gdbus": _Reader.dbus,
     "launchctl": _Reader.launchctl,
@@ -803,9 +903,15 @@ _FORMS = {
     "set-itemproperty": _Reader.item_property,
     "set-scheduledtask": _Reader.scheduled_task,
     "set-service": _Reader.set_service,
+    "stop-scheduledtask": _Reader.scheduled_task_off,
     "systemctl": _Reader.systemctl,
     "systemd-run": _Reader.systemd_run,
+    "unregister-scheduledtask": _Reader.scheduled_task_off,
 }
+#: The verbs whose naming of the approval watch's unit is refused.
+_WATCH_SYSTEMCTL = frozenset({"disable", "edit", "kill", "mask", "revert", "set-property",
+                              "stop"})
+_WATCH_LAUNCHCTL = frozenset({"bootout", "disable", "kill", "remove", "unload"})
 
 #: systemctl's verbs that turn a unit on or add it to what starts; those of them that
 #: make a unit start at login; and those that change a unit's definition.
@@ -850,9 +956,22 @@ HANDERS = frozenset({"abduco", "doas", "dtach", "expect", "nohup", "screen", "sc
                      "setsid", "ssh", "su", "sudo", "systemd-run", "tmux", "unbuffer"})
 #: Words before a command word that run it away from the caller's terminal.
 _DETACHERS = frozenset({"doas", "nohup", "setsid", "sudo"})
+#: An approval aim in a command's text: `moxi` and an entry of `_APPROVAL_AIMS`, in order.
 _APPROVE = re.compile(
-    r"\bmoxi(?:\.exe)?\b[^;&|\n]*?\bservices\b[^;&|\n]*?\b(?:approve|decline)\b",
+    r"\bmoxi(?:\.exe)?\b" + _BETWEEN + r"\b(?:" + "|".join(
+        rf"{re.escape(module)}\b{_BETWEEN}\b(?:{'|'.join(map(re.escape, verbs))})"
+        for module, verbs in _APPROVAL_AIMS) + r")\b",
     re.IGNORECASE)
+#: The quotes and escapes a word's text may still hold from a script handed on in it.
+_QUOTES = re.compile(r"""[\\'"`^]""")
+
+
+def _aims_at(text_: str) -> bool:
+    """Whether `text_` holds an approval aim, read as it is or with its quotes taken out."""
+    return _APPROVE.search(text_) is not None or \
+        _APPROVE.search(_QUOTES.sub("", text_)) is not None
+
+
 #: tmux's commands that put text into a pane, with their short names.
 _TMUX_TYPING = frozenset({"send-keys", "send", "set-buffer", "setb", "load-buffer",
                           "loadb", "paste-buffer", "pasteb"})

@@ -251,7 +251,8 @@ def test_the_location_look_precedes_the_write_lock(tmp_path, monkeypatch):
 
     monkeypatch.setattr(_store_claim, "source", look)
     store.migrate(conn, ["SELECT 1", "SELECT 2"])
-    assert looked == [False]
+    # A core in a site folder looks once more, for the claim; no look is under the lock.
+    assert looked and not any(looked)
     conn.close()
 
 

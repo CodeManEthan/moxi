@@ -534,6 +534,14 @@ def _sweep(repo: Repo) -> None:
     _records.sweep(repo.common_dir)
 
 
+def _trim(repo: Repo) -> None:
+    """Delete the git hooks' history files of days past keeping; one that can't be
+    deleted is left for the next time."""
+    from moxi_repo import _history
+
+    _history.trim(repo.common_dir)
+
+
 # -- verbs --------------------------------------------------------------------------------
 
 def available() -> dict:
@@ -595,6 +603,7 @@ def add(path: str | os.PathLike, *piece_ids: str | list[str] | tuple[str, ...],
         # A plan that writes nothing in the repo takes no lock there.
         report = _write(plan, expect)
     _sweep(repo)
+    _trim(repo)
     return report
 
 
@@ -1040,6 +1049,7 @@ def disable(path: str | os.PathLike, piece_id: str) -> Report:
             raise Failure(str(exc)) from None
     report.lines.append(f"disabled {piece_id} in {repo.root}")
     _sweep(repo)
+    _trim(repo)
     return report
 
 
@@ -1082,6 +1092,7 @@ def refresh(path: str | os.PathLike | None = None, *, expect: str | None = None,
         if not done:
             continue
         _sweep(repo)
+        _trim(repo)
         if not report.already:
             report.lines.append(f"refreshed {repo.root}")
     if path is None:
@@ -1851,31 +1862,38 @@ def _guard_problems(event: str, text: str, python: str, runner: str,
 
 
 #: Each name this module hands out for another module -> the module it comes from. This
-#: includes the package exports, the added-data reader, and supporting names from repo's
-#: committer, git hooks, project resolver and commit-proof reader.
+#: includes the package exports, the added-data reader, the reader of what a push sends,
+#: supporting names from repo's committer, git hooks, project resolver and commit-proof
+#: reader, and one from the core's git call.
 REEXPORTS = {
     **_PACKAGE_EXPORTS,
     "Added": "moxi_repo.added",
     "CommitProof": "moxi_repo.proof_read",
     "FileChange": "moxi_repo.added",
     "NotARepo": "moxi_repo.gitconf",
-    "PATHSPEC_VARS": "moxi_repo.gitrun",
+    "Outgoing": "moxi_repo.outgoing",
+    "PATHSPEC_VARS": "moxi.git",
     "ProjectUnavailable": "moxi_repo.projects",
     "Proof": "moxi_repo.proof_read",
     "ReadError": "moxi_repo.added",
     "ScanError": "moxi_repo.added",
     "SpecError": "moxi_repo.committer",
+    "Unanswered": "moxi_repo.outgoing",
     "comment_prefix": "moxi_repo.commit_rules",
     "identity": "moxi_repo.added",
+    "in_parts": "moxi_repo.outgoing",
     "interpreter": "moxi_repo.gitconf",
     "last_commit_time": "moxi_repo.committer",
+    "outgoing": "moxi_repo.outgoing",
     "parse_patch": "moxi_repo.added",
     "quote_arg": "moxi_repo.run",
     "read_added": "moxi_repo.added",
     "reads_anonymously": "moxi_repo.anonymous",
+    "redacted": "moxi_repo.outgoing",
     "resolve_project": "moxi_repo.projects",
     "resolve_repo": "moxi_repo.gitconf",
     "saved_spec": "moxi_repo.committer",
+    "shown_url": "moxi_repo.outgoing",
 }
 
 

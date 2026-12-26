@@ -12,6 +12,7 @@ from conftest import LIVE_S, clock_reads_warm, cursor_of, wait_until
 
 from fake_codex import calls, control_call, events, install
 from moxi import proc as moxi_proc
+from moxi_comms import codex_threads
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32",
@@ -112,6 +113,36 @@ def test_mail_sent_through_the_daemon_reaches_the_hosted_thread_and_settles(
     assert proc.returncode == 0, output
 
 
+def test_a_launch_without_comms_start_text_starts_its_thread_and_takes_mail(
+        rig, tmp_path, monkeypatch, spawn):
+    """The launch leaves comms' start text out: turns' host starts the thread with no
+    developer instructions, the thread's record holds no mark of them, and a message
+    arrives as it does on any launch."""
+    clock_reads_warm(monkeypatch, "codex")
+    monkeypatch.setenv("MOXI_TURNS_START_TEXT_OFF", '["comms"]')
+    records = tmp_path / "records"
+    records.mkdir()
+    proc = wrapper(spawn, records, tmp_path)
+    try:
+        assert wait_until(lambda: calls(records, "thread/start"), LIVE_S), \
+            proc.stdout.read() if proc.poll() is not None else "thread/start did not arrive"
+        assert not calls(records, "thread/start")[0]["params"].get("developerInstructions")
+        assert wait_until(lambda: IDENTITY in rig.daemon.bindings
+                          and rig.daemon.bindings[IDENTITY].session_id, LIVE_S)
+        record = codex_threads.read_meta(IDENTITY)
+        assert record["thread_id"] and "layer_one" not in record
+        code, out = rig.cli(["send", "--posture", "none", IDENTITY, "still arrives"],
+                            name="main", scope="proj-a")
+        assert code == 0, out
+        mid = out.split()[1]
+        assert wait_until(lambda: digest_with(records, mid), LIVE_S), calls(records)
+        control_call(records, {"op": "complete"})
+        assert wait_until(lambda: cursor_of(IDENTITY) == mid, LIVE_S)
+    finally:
+        output = stop(proc)
+    assert proc.returncode == 0, output
+
+
 def test_the_wrapper_runs_turns_real_host_and_passes_the_roster_options(
         rig, tmp_path, spawn):
     records = tmp_path / "records"
@@ -176,8 +207,6 @@ def test_a_launch_told_to_resume_resumes_the_thread_under_the_same_name(
         rig, tmp_path, spawn):
     """A first launch starts a thread and injects its item; a second, `--name ...
     --resume T`, has turns' host resume T, and the name is bound to T as a resume."""
-    from moxi_comms import codex_threads
-
     records = tmp_path / "records"
     records.mkdir()
     first = wrapper(spawn, records, tmp_path)

@@ -34,8 +34,8 @@ import pytest
 from moxi import modules
 from playwright.sync_api import expect
 
-from test_browser_list import (DAYS, ZONE, claude, clock_pattern, clock_words, day_key, day_words, env_of, group,
-                               in_zone, noon, open_list, row, sid, tid)
+from test_browser_list import (ZONE, claude, clock_pattern, clock_words, day_key, day_words, days_since, env_of,
+                               group, in_zone, noon, open_list, row, sid, tid)
 from test_browser_running import SMALL, LauncherStub, labels, launch, launched_row, seed, small_shell  # noqa: F401
 from test_browser_running import full_shell  # noqa: F401
 
@@ -58,7 +58,7 @@ def words_at(at: float, times=None) -> str:
     AM`); in the clock of the arrangement `times` exactly, or in either without one."""
     moment = datetime.fromtimestamp(at, ZoneInfo(ZONE))
     clock = T if times is None else re.escape(clock_words(times, moment.hour, moment.minute))
-    ago = (DAYS.today() - moment.date()).days
+    ago = days_since(moment)
     return clock if ago == 0 else rf"{re.escape(day_words(ago))} {clock}"
 
 
@@ -259,7 +259,7 @@ def test_on_a_running_launch_launchers_fact_wins(full_shell, ui_contexts, ui_tim
     bare["cache"] = None
     warm_two = record(sid(2), cold_in=600)
     _, view, _ = open_with(full_shell, ui_contexts, [record(sid(1), cold_in=-300), warm_two], [held, bare], ui_times)
-    expect(labels(view)).to_have_text(["2 running", "Active recently"])
+    expect(labels(view)).to_have_text(["Running", "Active recently"])
     # Launcher says warm for 20 minutes; cache's cold record is not drawn. A launch's own
     # fact gives the time alone, its Cache line the day too when it is not today.
     until = datetime.fromisoformat(held["cache"]["until"]).timestamp()

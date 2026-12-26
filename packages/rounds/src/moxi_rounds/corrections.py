@@ -70,9 +70,17 @@ CREDIT = builds.CREDIT
 #: stage off what another waits for.
 UNSTAGE = questions.UNSTAGE
 UNAFTER = questions.UNAFTER
+#: A kind opened to the round's builds, `kind:KIND`: a kind that needs the operator's
+#: ruling before a build of the round is given it.
+KIND = "kind:"
 
 #: The thing a ruling that stands on its own rules: any such ruling may replace another.
 ALONE = ""
+
+#: How a printed command asks for a sentence and the operator's words beside it, where
+#: `PTR` is the pointer `--record` gives: `rule` copies the words from a comms message
+#: itself, and takes `--said` beside any other pointer.
+TEXT_AND_SAID = " --text TEXT [--said SAID unless PTR is comms:<digits>]"
 
 #: The id of a ruling: `C<n>` in a round's log, `S<n>` in a project's.
 ID = re.compile(r"[CS]([1-9][0-9]*)")
@@ -148,13 +156,19 @@ def _move_it_back(ruling: states.Ruling, state: states.State, name: str) -> Unme
 
 
 def _rule_it_again(ruling: states.Ruling, state: states.State, name: str) -> Unmet:
+    """The way out from correcting a taking back: rule again what it took back, a plain
+    ruling of a round that owes a kind for its work naming one (`level_asks.owes_kind`)."""
+    from . import level_asks
+
     first = find(state, ruling.revokes or "")
     item = "ITEM" if first is None else first.rules
-    said = "" if first is not None and first.text is None else " --text TEXT --said SAID"
+    said = "" if first is not None and first.text is None else TEXT_AND_SAID
+    kind = (" --build-kind KIND" if first is not None and item is None
+            and "/" in name and level_asks.owes_kind(state) else "")
     return Unmet(
         f"{ruling.id} took {ruling.revokes} back, and a taking back is not itself "
         f"taken back: what {ruling.revokes} ruled is ruled again",
-        f"moxi rounds rule {name}{'' if item is None else ' ' + item}{said} "
+        f"moxi rounds rule {name}{'' if item is None else ' ' + item}{said}{kind} "
         "--record PTR")
 
 
@@ -228,6 +242,9 @@ KINDS: tuple[Kind, ...] = (
     Kind("a ruling of a switch",
          lambda rules: rules.partition("=")[0]
          if rules and _SWITCH.fullmatch(rules) else None, undo=lambda ruling: {}),
+    # Readers take the kind rulings that stand, so one taken back closes the kind to the
+    # round's builds unless another stands; it may be ruled again.
+    Kind("a kind opened", _starts(KIND), undo=lambda ruling: {}),
 )
 
 
@@ -403,7 +420,7 @@ def _said(rules: str | None) -> str:
 
 __all__ = ["REVOKE", "MOVE", "PARK", "NARROW", "WITHDRAW", "SKIP",
            "SKIP_ACTION", "SKIP_PRECHECK", "FLOW", "CREDIT", "UNSTAGE", "UNAFTER",
-           "ALONE", "ID", "Kind",
+           "ALONE", "TEXT_AND_SAID", "ID", "Kind",
            "KINDS", "kind_of", "item_of", "stands", "live", "find", "newest_replacing",
            "standing", "put_by",
            "ended", "can_be_taken_back", "taking_back", "replaces"]

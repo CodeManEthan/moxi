@@ -54,7 +54,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
-from . import github
+from moxi import github
 
 #: The guard's id, which every refusal names.
 GUARD_ID = "cloud.triggers"

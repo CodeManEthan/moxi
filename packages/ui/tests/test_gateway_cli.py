@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import pytest
 from gateway_kit import windows_profile_env
 
+from moxi import exit as codes
 from moxi import modules
 from moxi.paths import Layout
 from moxi_ui import cli, settings
@@ -271,13 +272,19 @@ class World:
     """The seams `on` and `off` reach, recorded."""
 
     def __init__(self, monkeypatch, env, *, address=None, kind="tcp", extra=True,
-                 state=("current", None), tty=True, answer=True, shell="up"):
+                 state=("current", None), tty=True, answer=True, shell="up", person=True,
+                 exits=0, applied=()):
         self.ran: list[list[str]] = []
+        #: What the verbs set in this process: each call's arguments and its `by`.
+        self.switched: list[tuple] = []
         self.started = 0
         self.address = address
         runtime = Layout("ui").runtime_dir(env, create=True)
         self.runtime = runtime
-        monkeypatch.setattr(verbs, "_run", lambda argv: self.ran.append(list(argv)) or 0)
+        monkeypatch.setattr(verbs, "_run", lambda argv: self.ran.append(list(argv)) or exits)
+        monkeypatch.setattr(verbs.terminal, "person", lambda: person)
+        monkeypatch.setattr(verbs.core_config, "set_value", lambda module, key, value, *, by: (
+            self.switched.append((module, key, value, by)) or list(applied)))
         monkeypatch.setattr(verbs, "_tty", lambda: tty)
         monkeypatch.setattr(verbs, "_ask", lambda q: self.asked.append(q) or answer)
         monkeypatch.setattr(verbs, "_layout", lambda: SimpleNamespace(
@@ -317,7 +324,13 @@ def test_on_checks_in_order_and_names_each_fix(env, tmp_path, monkeypatch):
         world.runtime.chmod(0o777)
         with pytest.raises(cli.Refused, match="the gateway's socket"):
             verbs.cmd_enable(_ns(), print, env=env)
-        assert world.ran == []  # nothing set, nothing started
+        assert world.ran == [] and world.switched == []  # nothing set, nothing started
+
+
+#: The switch as `on` sets it for the person, in its own process.
+SET = ("ui", "gateway.enabled", True, "moxi ui gateway enable")
+#: `on`'s child for any other run, which the core's fence judges.
+SET_CHILD = ["config", "set", "--", "ui", "gateway.enabled", "true"]
 
 
 def test_on_sets_the_switch_starts_the_shell_waits_for_the_hold_then_adds_the_entry(
@@ -326,14 +339,40 @@ def test_on_sets_the_switch_starts_the_shell_waits_for_the_hold_then_adds_the_en
     endpoint.write_hold(world.runtime, 8461, pid=os.getpid())
     said = []
     assert verbs.cmd_enable(_ns(), said.append, env=env) == 0
-    assert world.words() == [["config", "set", "--", "ui", "gateway.enabled", "true"],
-                             ["tunnel", "add", "ui/gateway"]]
+    assert world.switched == [SET]
+    assert world.words() == [["tunnel", "add", "ui/gateway"]]
     assert world.started == 1  # the socket held the port, so the unit was started
     world.address = Address()
     world.ran.clear()
     assert verbs.cmd_enable(_ns(), said.append, env=env) == 0
-    assert world.words() == [["config", "set", "--", "ui", "gateway.enabled", "true"]]
+    assert world.switched == [SET, SET] and world.words() == []
     assert said[-1] == "the gateway is on at https://box.example.ts.net:8461/"
+
+
+def test_on_from_a_run_that_is_not_the_persons_sets_nothing_itself_and_stops_at_the_refusal(
+        env, monkeypatch):
+    world = World(monkeypatch, env, person=False, exits=codes.REFUSED, shell="socket")
+    endpoint.write_hold(world.runtime, 8461, pid=os.getpid())
+    with pytest.raises(cli.Refused, match="`moxi ui gateway enable` at their own terminal") as no:
+        verbs.cmd_enable(_ns(), print, env=env)
+    assert no.value.code == codes.REFUSED
+    assert world.switched == [] and world.words() == [SET_CHILD] and world.started == 0
+
+
+def test_on_from_a_run_that_is_not_the_persons_goes_on_when_the_core_lets_the_set_pass(
+        env, monkeypatch):
+    # The core refuses only a turn-on, so a gateway that is on already passes.
+    world = World(monkeypatch, env, person=False, address=Address())
+    endpoint.write_hold(world.runtime, 8461, pid=os.getpid())
+    assert verbs.cmd_enable(_ns(), print, env=env) == 0
+    assert world.switched == [] and world.words() == [SET_CHILD]
+
+
+def test_on_stops_when_the_shells_unit_could_not_be_applied(env, monkeypatch):
+    world = World(monkeypatch, env, applied=[SimpleNamespace(ok=False)], shell="socket")
+    with pytest.raises(cli.Refused, match="gateway.enabled is set, and applying"):
+        verbs.cmd_enable(_ns(), print, env=env)
+    assert world.switched == [SET] and world.ran == [] and world.started == 0
 
 
 def test_on_stops_with_the_doctors_text_when_no_hold_comes(env, monkeypatch):
@@ -344,7 +383,8 @@ def test_on_stops_with_the_doctors_text_when_no_hold_comes(env, monkeypatch):
 
 
 def test_off_clears_the_switch_and_asks_about_the_entry(env, monkeypatch):
-    world = World(monkeypatch, env)
+    # Turning off is open to every run.
+    world = World(monkeypatch, env, person=False)
     said = []
     verbs.cmd_disable(_ns(), said.append)
     assert world.words() == [["config", "unset", "--", "ui", "gateway.enabled"]]

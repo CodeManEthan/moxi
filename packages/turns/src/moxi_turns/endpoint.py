@@ -89,6 +89,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from moxi import config as moxi_config
 from moxi import modules
 from moxi.paths import Layout
 
@@ -107,7 +108,7 @@ from .fork_context import FORK_OF_ENV
 from . import protocol
 from .harness import SHELL_STOP_S, CommandRequest, Delivery, Harness, Live
 from .ledger import Reading, Turn, TurnLedger
-from .results import HOLDS, Fired
+from .results import HOLDS, Fired, answerable
 from .results import (COMMANDS, DELIVERY_REFUSALS, FAILED_TIMEOUT, LOST_DENIED, LOST_GONE,
                       LOST_UNKNOWN, OUTCOMES, SHELL_UNLISTED, Agents, DeliveryRef, Ended, Facts, Failed, Gone,
                       LeftShell, Lost, OpenTurn, Passed, Ran, Ready, REFUSED_GONE, Refused,
@@ -157,6 +158,9 @@ AWAIT_MARGIN_S = 0.5
 #: How much longer than the session's Stop bound (`Endpoint.stop_bound_s`) each layer
 #: that carries a Stop to the endpoint waits for its answer.
 STOP_MARGIN_S = 1.0
+#: The `session` answer's keys `hello.json` leaves out: they can change at any ready, and
+#: the file is written again only when the session id changes.
+NOT_IN_HELLO = ("guards", "window")
 #: How often a reporting child's wait for its awaited steer reads the run limit again:
 #: the limit signals nothing, so the wait ends within this of it.
 AWAIT_STEP_S = 0.5
@@ -166,6 +170,10 @@ WAKE_FLOOR_ROW = "turns.wake"
 #: The after-tool floor row sent at 0 while the old-code line is owed (`old_code`), and
 #: left out once it is given. Not a listener row: an ask that names it asks no listener.
 OLD_CODE_FLOOR_ROW = "turns.old-code"
+#: The bound on the first start text of an endpoint's life on Windows, where that first
+#: ask loads the listeners' code: a first start after an install took over 4 s there.
+#: A `listen.wait_ms` the user set stands instead (`first_ready_wait_s`).
+FIRST_READY_WAIT_WINDOWS_S = 6.0
 #: How long past this endpoint's own bound a harness still waits for an after-tool
 #: or prompt answer. Past that the answer is not shown, so wake items are not taken
 #: for it.
@@ -184,6 +192,16 @@ _STARTED, _DONE = "started", "done"
 def new_nonce() -> str:
     """A new launch's nonce, the key in its endpoint's name (`protocol.endpoint_name`)."""
     return secrets.token_hex(6)
+
+
+def first_ready_wait_s(settings: moxi_config.Settings) -> float:
+    """The bound on the first start text of an endpoint's life, in seconds: on Windows
+    `FIRST_READY_WAIT_WINDOWS_S` while `listen.wait_ms` is its default, else
+    `listen.wait_ms`, whether the user set it longer or shorter."""
+    listen_s = max(0, int(settings["listen.wait_ms"])) / 1000
+    if sys.platform == "win32" and settings.source("listen.wait_ms") == moxi_config.DEFAULT:
+        return FIRST_READY_WAIT_WINDOWS_S
+    return listen_s
 
 
 def package_version() -> str:
@@ -437,6 +455,9 @@ class Endpoint:
         #: How long a Stop waits for the stop handler's answer.
         self.stop_wait_s = max(0, int(settings[turns_config.STOP_WAIT])) / 1000
         self.listen_wait_s = max(0, int(settings["listen.wait_ms"])) / 1000
+        #: The bound on the first start text of this endpoint's life, for a harness that
+        #: asks it apart (`ready(wait_s=...)`).
+        self.first_ready_wait_s = first_ready_wait_s(settings)
         #: The bound on one tool call's after-tool rows together, and on a floor read.
         self.after_tool_wait_s = max(0, int(settings["after_tool.wait_ms"])) / 1000
         #: The most an invocation stays in flight (`invocations`).
@@ -492,7 +513,7 @@ class Endpoint:
         self._pending_own: bool = False
         self._attached = False
         #: The hold on `protocol.life_lock` this endpoint keeps from `prepare()` until its
-        #: directory is gone (not on Windows).
+        #: directory is gone.
         self._life: contextlib.ExitStack | None = None
         self._holder: _Holder | None = None
         #: The session's interactions by id, open and closed.
@@ -601,7 +622,11 @@ class Endpoint:
         """Attach the adapter, take `protocol.life_lock`, and make the endpoint's
         directory (0700), without opening the address. An adapter that needs the
         directory before callers may find the endpoint (the Claude half's `mod.sock`)
-        calls this first; `open()` calls it too. Safe to repeat."""
+        calls this first; `open()` calls it too. Safe to repeat.
+
+        On Windows version 2's root and the directory are made by `moxi.files.private_dir`,
+        with an access list that names this user alone, and a root that is a link or a
+        junction is refused (`protocol.private_real_dir`) before anything is made in it."""
         from moxi import files
 
         if not self._attached:
@@ -609,17 +634,23 @@ class Endpoint:
             self._attached = True
         self.layout.runtime_dir(self.env, create=True)
         root = self.dir.parent
-        root.mkdir(mode=0o700, exist_ok=True)
-        with contextlib.suppress(OSError):
-            os.chmod(root, 0o700)
-        if self._life is None and sys.platform != "win32":
-            # Held before the directory exists, so a directory with no hello.json whose
-            # lock is free is one an ended endpoint left (`protocol.sweep_unopened`).
+        if sys.platform == "win32":
+            protocol.private_real_dir(root)
+        else:
+            root.mkdir(mode=0o700, exist_ok=True)
+            with contextlib.suppress(OSError):
+                os.chmod(root, 0o700)
+        if self._life is None:
+            # Held before the directory exists, so a directory whose lock is free is one
+            # an ended endpoint left (`protocol.sweep_unopened`).
             life = contextlib.ExitStack()
             life.enter_context(files.lock(protocol.life_lock(self.dir), timeout_s=0))
             self._life = life
-        self.dir.mkdir(mode=0o700, exist_ok=True)
-        os.chmod(self.dir, 0o700)
+        if sys.platform == "win32":
+            files.private_dir(self.dir)
+        else:
+            self.dir.mkdir(mode=0o700, exist_ok=True)
+            os.chmod(self.dir, 0o700)
         return self
 
     def open(self) -> "Endpoint":
@@ -784,6 +815,18 @@ class Endpoint:
         self._closed.set()
         log.info("endpoint %s ended: %s", self.nonce, reason)
 
+    def settle_report(self, reason: str, *, timeout_s: float) -> bool:
+        """The harness says its session ends, where no signal will come to end this
+        endpoint first (Claude Code's session-end hook on Windows): a report this session
+        holds is settled as `stop` settles it (`Reporter.gone`), waiting up to
+        `timeout_s` for a settling another thread already runs. The endpoint goes on
+        serving. True when nothing is left being settled."""
+        reporter = self.reporter
+        if reporter is None or self._gone is not None:
+            return True
+        reporter.gone(reason)
+        return reporter.wait_settled(timeout_s)
+
     def wait_closed(self, timeout: float | None = None) -> bool:
         return self._closed.wait(timeout)
 
@@ -811,7 +854,8 @@ class Endpoint:
         `cache_source` and `agent_model` are the host's report on its prompt cache (the
         OpenCode host's both, the Codex host's the first), each only when it has one.
         `after_tool_dropped`, once there is one, counts per after-tool row the calls of a
-        tool it names whose input and result would not fit a message."""
+        tool it names whose input and result would not fit a message. `window` and
+        `guards` are the harness's `has_window` and `held_guards`, each only when known."""
         code = self.refresh_code()
         with self._lock:
             answer = {
@@ -837,6 +881,12 @@ class Endpoint:
                 value = getattr(self.harness, key, None)
                 if value is not None:
                     answer[key] = value
+        window = self.harness.has_window()
+        if window is not None:
+            answer["window"] = window
+        held = self.harness.held_guards()
+        if held is not None:
+            answer["guards"] = list(held)
         dropped = self._after_tool.dropped()
         if dropped:
             answer["after_tool_dropped"] = dropped
@@ -867,6 +917,8 @@ class Endpoint:
 
     def _write_hello(self) -> None:
         hello = {"address": self.address, "protocol": protocol.VERSION, **self.session()}
+        for key in NOT_IN_HELLO:
+            hello.pop(key, None)
         data = json.dumps(hello, indent=1, sort_keys=True) + "\n"
         tmp = self.dir / protocol.HELLO_TMP
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -890,7 +942,9 @@ class Endpoint:
             return
         gone = not os.path.lexists(self.dir)
         life.close()
-        if gone:
+        if gone and sys.platform == "win32":
+            protocol.remove_free_lock(str(protocol.life_lock(self.dir)))
+        elif gone:
             with contextlib.suppress(OSError):
                 protocol.life_lock(self.dir).unlink()
 
@@ -921,7 +975,8 @@ class Endpoint:
             self._pump()
 
     def ready(self, source: str | None, session_id: str | None, *,
-              announce: bool = True, late: bool = False) -> str | None:
+              announce: bool = True, late: bool = False,
+              wait_s: float | None = None) -> str | None:
         """A session started, resumed, was cleared or compacted. Returns the listeners'
         added context for the event. `announce=False` asks the listeners without raising
         ``Ready``, for an event whose ``Ready`` the host already raised. `late=True` says
@@ -932,6 +987,9 @@ class Endpoint:
         A Claude Code fork's start (`listeners.is_claude_fork`) asks no start entry; its
         context is one note (`fork_note`), which carries the duty line's text, and a
         candidate report is then answered with a one-word close.
+
+        `wait_s` bounds the listeners' asks in place of `listen_wait_s`: a harness gives
+        `first_ready_wait_s` for the first start text of the endpoint's life.
 
         The `ready` event carries the adapter's `record_path` as it stands when the event
         is asked (None for an adapter that has none)."""
@@ -956,7 +1014,7 @@ class Endpoint:
             refresh = threading.Thread(target=self.floors.refresh, args=(event,),
                                        name="turns-floors", daemon=True)
             refresh.start()
-        context = self._ask(event)
+        context = self._ask(event, wait_s=wait_s)
         if refresh is not None:
             refresh.join(self.after_tool_wait_s + 1.0)
         owes = self.reporter is not None and self.reporter.owes
@@ -1669,8 +1727,11 @@ class Endpoint:
                               else received_at))
 
     def _ask(self, event: SessionEvent, *, wait: bool = False,
-             reply_text_listeners: frozenset[int] | None = None) -> str | None:
-        return turns_listeners.ask(self.registry, event, self.listen_wait_s, wait=wait,
+             reply_text_listeners: frozenset[int] | None = None,
+             wait_s: float | None = None) -> str | None:
+        return turns_listeners.ask(self.registry, event,
+                                   self.listen_wait_s if wait_s is None else wait_s,
+                                   wait=wait,
                                    after=self.floors.after_call,
                                    reply_text_listeners=reply_text_listeners)
 
@@ -2498,7 +2559,7 @@ class Endpoint:
     def chat(self, since: int = 0) -> dict[str, Any]:
         """Read an ACP host's in-memory chat after ``since``."""
         read = getattr(self.harness, "chat", None)
-        return read(since) if read is not None else {"items": [], "cursor": 0}
+        return read(since) if read is not None else {"items": [], "cursor": 0, "more": False}
 
     def options(self) -> list[dict[str, Any]]:
         read = getattr(self.harness, "options", None)
@@ -2532,11 +2593,14 @@ class Endpoint:
             event = self._event("interaction", interaction=dict(record))
         self._ask(event)
 
-    def interaction_closed(self, record: dict[str, Any]) -> None:
-        """Record one closed interaction, tell watchers and listeners."""
+    def interaction_closed(self, record: dict[str, Any], *, tell: bool = True) -> None:
+        """Record one closed interaction and tell watchers, and with `tell` the
+        listeners."""
         with self._lock:
             self._interactions[str(record["interaction"])] = dict(record)
             self._emit(InteractionClosed(dict(record)))
+            if not tell:
+                return
             event = self._event("interaction", interaction=dict(record))
         self._ask(event)
 
@@ -2547,9 +2611,10 @@ class Endpoint:
                     if r.get("closed_at") is None]
 
     def interaction_count(self) -> int:
+        """The open interactions Moxi can answer: each with options or a schema."""
         with self._lock:
             return sum(1 for r in self._interactions.values()
-                       if r.get("closed_at") is None)
+                       if r.get("closed_at") is None and answerable(r))
 
     def answer_interaction(self, interaction: str, answer: dict[str, Any]) -> bool:
         """Answer one open interaction through the harness; True when taken. The
@@ -2629,7 +2694,9 @@ class Endpoint:
                      box=live.box if live else None,
                      live_error=None if live else (live_error or "failed"),
                      interactions=self.interaction_count()
-                     if "interactions" in self.harness.can else None)
+                     if "interactions" in self.harness.can
+                     and getattr(self.harness, "answer_interaction", None) is not None
+                     else None)
 
     def agents(self) -> Agents:
         """The session's subagents as the harness records them, within the harness's live

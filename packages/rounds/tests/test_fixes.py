@@ -276,7 +276,9 @@ def test_next_says_what_the_verification_reads_and_owes(built):
 
     assert group["reads"][0].startswith("the diff ") and group["reads"][0].endswith(
         "..work")
-    assert group["then"] == [f"moxi rounds verdict {ROUND} <your report>"]
+    assert group["then"] == [
+        f"moxi rounds hand-in {ROUND} B1 b1-build.md: no hand-in is on record at the "
+        "build's tip", f"moxi rounds verdict {ROUND} <your report>"]
     assert group["tier"] == "third"
     assert f"owes:  the newest report of B1, at {read_at[:7]}, is fold-first" in text
     # The checker claims first, in the role the flow gives verify-build.

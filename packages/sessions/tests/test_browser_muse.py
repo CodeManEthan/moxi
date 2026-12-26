@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -56,7 +57,7 @@ def test_grok_and_muse_sessions_open_from_the_list(seeded, ui_shell, ui_contexts
     expect(row(view, "muse", seeded["muse"])).to_be_visible()
     one, det = None, None
     one = row(view, "muse", seeded["muse"])
-    one.locator(".l1").click()
+    one.get_by_role("button", name=re.compile("^Open ")).click()
     expect(one).to_have_attribute("open", "")
     det = one.locator('[data-part="opened"]')
     expect(det.locator('[data-line="resume"] code')).to_have_text(

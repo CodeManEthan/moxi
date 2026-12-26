@@ -21,7 +21,7 @@ def test_the_module_offers_interface_1_through_the_core():
 def test_the_module_offers_interface_2_with_for_paths():
     from moxi_projects import module
 
-    assert module.INTERFACES == frozenset({1, 2, 3})
+    assert module.INTERFACES == frozenset({1, 2, 3, 4})
     moxi.modules.reset()
     found = moxi.modules.load("projects", interface=2)
     assert found.ok, found.reason

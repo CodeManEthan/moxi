@@ -11,7 +11,8 @@ import textwrap
 from pathlib import Path
 
 import pytest
-from conftest import LAUNCHES, wait_for_queue, wait_until
+from conftest import (LAUNCHES, StartFails, WrapperHandle, startup_failure_logged,
+                      wait_for_queue, wait_until)
 from fake_turns import FakeSession, fake_find
 
 import moxi_turns
@@ -20,8 +21,11 @@ from moxi import paths as moxi_paths
 from moxi_comms import cache, cli, listener, listeners, machine_line
 from moxi_comms.adapters import acp, acp_wrapper
 from moxi_comms.adapters.acp import AcpAdapter, AcpAgent, kind_for
+from moxi_comms.adapters.session import stamp_tools
 from moxi_comms.claimhold import ClaimServer
+from moxi_comms.context import NO_SHELL_LINE, TOOLS, TOOLS_ONLY, layer_one_form
 from moxi_comms.mcp import tools as mcp_tools
+from moxi_comms.mcp.additions import SHELL_REACH_ENV, SHELL_REACH_OFF
 from moxi_comms.paths import daemon_socket
 from moxi_dev.testing import toml_string
 from moxi_turns import SessionEvent
@@ -446,7 +450,7 @@ def test_acp_wrapper_dry_run_builds_host_argv_and_writes_layer_one(tmp_path, cap
     launch_line = next(line for line in out.splitlines() if line.startswith("  launch"))
     assert "--harness muse" in launch_line
     assert f"--cwd {tmp_path}" in launch_line
-    assert "--agent-arg --flag" in launch_line
+    assert "--agent-arg=--flag" in launch_line
     assert "--instructions-file" in launch_line
     instructions_path = Path(launch_line.split("--instructions-file ")[1].split()[0])
     content = instructions_path.read_text(encoding="utf-8")
@@ -474,6 +478,166 @@ def test_acp_wrapper_skips_layer_one_file_for_claude_harness(tmp_path):
     assert item.writes_layer_one is False
     argv = item.host_argv("moxi-turns-acp-host")
     assert "--instructions-file" not in argv
+
+
+# --------------------------------------------------------------------------- the host's options
+
+#: Options of `moxi comms acp` the wrapper reads itself: comms' own, and the three every
+#: such wrapper takes.
+NOT_HANDED_ON = frozenset({
+    "--cwd",
+    "--director",
+    "--dry-run",
+    "--global",
+    "--harness",
+    "--instructions-file",
+    "--lead",
+    "--name",
+    "--no-policy-directors",
+    "--project",
+    "--scope",
+    "--steered-by",
+})
+
+#: Every option of `ACP_WRAPPER_FLAGS`, given at once, with its value when it takes one.
+EVERY_HOST_OPTION = {
+    "--add-dir": ["--add-dir", "folder one"],
+    "--agent-arg": ["--agent-arg=--flag"],
+    "--effort": ["--effort", "high"],
+    "--keep-stricter": ["--keep-stricter"],
+    "--mode": ["--mode", "auto"],
+    "--model": ["--model", "model m"],
+    "--needs-guards": ["--needs-guards"],
+    "--off-posture": ["--off-posture"],
+    "--resume": ["--resume", "ses-1"],
+}
+
+
+def _host_argv(tmp_path, *words, harness: str = "antigravity", endpoint=None):
+    args = acp_wrapper.build_parser().parse_args([
+        "--harness", harness, "--name", "worker", "--cwd", str(tmp_path), *words])
+    item = acp_wrapper.plan(args, check_profile=lambda _h, _m: None, endpoint=endpoint)
+    return item, item.host_argv("moxi-turns-acp-host")
+
+
+def test_each_host_option_reaches_the_host_once_with_its_spaces(tmp_path):
+    _item, argv = _host_argv(
+        tmp_path, "--model", "model with spaces", "--effort", "high",
+        "--add-dir", "second folder", "--agent-arg=--first", "--resume", "ses 1",
+        "--mode", "auto", "--add-dir", "a folder", "--keep-stricter", "--needs-guards",
+        "--off-posture", "--agent-arg", "second word")
+    flags = argv[5:argv.index("--instructions-file")]
+    for flag in sorted(acp_wrapper.ACP_WRAPPER_FLAGS - {"--add-dir", "--agent-arg"}):
+        assert flags.count(flag) == 1, flag
+    pairs = {flag: flags[flags.index(flag) + 1]
+             for flag in ("--model", "--effort", "--resume", "--mode")}
+    assert pairs == {"--model": "model with spaces", "--effort": "high",
+                     "--resume": "ses 1", "--mode": "auto"}
+    added_dirs = [flags[at + 1] for at, word in enumerate(flags) if word == "--add-dir"]
+    assert added_dirs == ["second folder", "a folder"]
+    agent_words = [word for word in flags if word.startswith("--agent-arg")]
+    assert agent_words == ["--agent-arg=--first", "--agent-arg=second word"]
+    assert len(flags) == 2 * 6 + 3 + 2
+
+
+def test_an_agent_word_with_a_dash_reaches_the_host_as_one_word(tmp_path):
+    _item, argv = _host_argv(tmp_path, "--agent-arg=--flag", "--agent-arg=-x",
+                             harness="muse")
+    assert [w for w in argv if "--flag" in w or w.endswith("-x")] == [
+        "--agent-arg=--flag", "--agent-arg=-x"]
+    assert "--flag" not in argv and "-x" not in argv
+
+
+def test_the_acp_wrapper_flags_are_the_parsers_host_options(tmp_path):
+    parser = acp_wrapper.build_parser()
+    options = {word for action in parser._actions for word in action.option_strings}
+    assert options - {"-h", "--help"} - NOT_HANDED_ON == acp_wrapper.ACP_WRAPPER_FLAGS
+    assert set(EVERY_HOST_OPTION) == acp_wrapper.ACP_WRAPPER_FLAGS
+
+    _item, argv = _host_argv(tmp_path, *(w for ws in EVERY_HOST_OPTION.values()
+                                         for w in ws))
+    for flag in sorted(acp_wrapper.ACP_WRAPPER_FLAGS):
+        assert any(word == flag or word.startswith(flag + "=") for word in argv), flag
+
+
+def test_turns_acp_host_takes_every_option_the_wrapper_hands_on(tmp_path):
+    """The installed host's parser takes every word the wrapper composed: given a
+    harness turns doesn't know, it ends past its parser, with turns' own refusal, and
+    one option it doesn't have ends it as a usage error. No harness starts."""
+    host = moxi_paths.script(acp_wrapper.HOST)
+    assert host is not None
+    _item, argv = _host_argv(tmp_path, *(w for ws in EVERY_HOST_OPTION.values()
+                                         for w in ws), "--add-dir", "folder two")
+    told = tmp_path / "told.md"
+    told.write_text("instructions\n", encoding="utf-8")
+    argv[argv.index("--instructions-file") + 1] = str(told)
+    argv[argv.index("--harness") + 1] = "no-such-harness"
+    argv[0] = str(host)
+
+    def run(words):
+        return subprocess.run(words, capture_output=True, text=True, timeout=60,
+                              env=dict(os.environ), stdin=subprocess.DEVNULL)
+
+    taken = run(argv)
+    assert taken.returncode == moxi_exit.ERROR, taken.stderr
+    assert "unknown ACP harness" in taken.stderr
+    assert "unrecognized arguments" not in taken.stderr
+
+    refused = run([*argv, "--no-such-option"])
+    assert refused.returncode == moxi_exit.USAGE, refused.stderr
+    assert "unrecognized arguments" in refused.stderr
+
+
+TOOLS_URL = "http://127.0.0.1:9/mcp"
+
+
+def _taught(tmp_path, harness, mode, *, tools=True, inherited=None):
+    words = [] if mode is None else ["--mode", mode]
+    args = acp_wrapper.build_parser().parse_args([
+        "--harness", harness, "--name", "worker", "--cwd", str(tmp_path), *words])
+    item = acp_wrapper.plan(args, endpoint=lambda: (TOOLS_URL if tools else None, ""))
+    base = {"PATH": os.environ.get("PATH", "")}
+    if inherited is not None:
+        base[SHELL_REACH_ENV] = inherited
+    env = item.env(base)
+    stamp_tools(env, item.tools_url, token="placeholder")
+    lines: list[str] = []
+    acp_wrapper.print_plan(item, item.host_argv("moxi-turns-acp-host"), say=lines.append)
+    shell = [line for line in lines if line.startswith("  shell")]
+    return env.get(SHELL_REACH_ENV), layer_one_form(env), shell
+
+
+def test_an_antigravity_session_in_auto_is_taught_the_tools_only(tmp_path):
+    stamp, form, shell = _taught(tmp_path, "antigravity", "auto")
+    assert (stamp, form) == (SHELL_REACH_OFF, TOOLS_ONLY)
+    assert shell == ["  shell      can't reach comms; the agent sends through comms' "
+                     f"tools ({SHELL_REACH_ENV}={SHELL_REACH_OFF})"]
+    for mode in ("default", "accept-edits", "plan", None):
+        assert _taught(tmp_path, "antigravity", mode) == (None, TOOLS, []), mode
+    assert _taught(tmp_path, "antigravity", "auto", tools=False) == (None, None, [])
+    assert _taught(tmp_path, "grok", "auto") == (None, TOOLS, [])
+    for mode in (None, *moxi_turns.acp_profile("muse").modes):
+        assert "auto" != mode
+        assert _taught(tmp_path, "muse", mode) == (None, TOOLS, []), mode
+    assert _taught(tmp_path, "antigravity", "default",
+                   inherited=SHELL_REACH_OFF) == (None, TOOLS, [])
+    assert _taught(tmp_path, "antigravity", "auto", tools=False,
+                   inherited=SHELL_REACH_OFF) == (None, None, [])
+
+
+def test_the_dry_run_of_an_antigravity_session_in_auto_writes_the_tools_only_text(
+        tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(acp_wrapper, "tools_endpoint", lambda: (TOOLS_URL, ""))
+    code = acp_wrapper.main(["--harness", "antigravity", "--name", "probe", "--cwd",
+                             str(tmp_path), "--mode", "auto", "--model", "M",
+                             "--effort", "high", "--add-dir", "D", "--dry-run"])
+    assert code == moxi_exit.OK
+    out = capsys.readouterr().out
+    launch_line = next(line for line in out.splitlines() if line.startswith("  launch"))
+    assert "--mode auto --model M --effort high --add-dir D" in launch_line
+    assert "  shell      can't reach comms" in out
+    told = Path(launch_line.split("--instructions-file ")[1].split()[0])
+    assert NO_SHELL_LINE in told.read_text(encoding="utf-8")
 
 
 @LAUNCHES
@@ -547,6 +711,80 @@ def test_acp_wrapper_binds_the_name_before_it_execs_the_host(rig, tmp_path):
     finally:
         _out, err = proc.communicate("\n", timeout=30)
     assert proc.returncode == 0, err
+    assert wait_until(lambda: WORKER not in rig.daemon.bindings)
+
+
+_WRAPPER_CHILD = textwrap.dedent("""
+    import json, sys
+    from moxi_comms.adapters import acp_wrapper
+
+    execs = []
+
+    def exec_(binary, argv, env):
+        execs.append(list(argv))
+        print(json.dumps({"execs": execs}), flush=True)
+        sys.stdin.readline()
+        return 0
+
+    args = acp_wrapper.build_parser().parse_args([
+        "--harness", "muse", "--name", "worker", "--scope", "proj-a",
+        "--cwd", sys.argv[1], *sys.argv[2:]])
+    item = acp_wrapper.plan(args, endpoint=lambda: (None, ""))
+    code = acp_wrapper.start(item, "/opt/acp-host", exec_=exec_, roster={})
+    print(json.dumps({"code": code, "execs": execs}), flush=True)
+""")
+
+
+def _wrapper(tmp_path, *words):
+    """comms' real ACP wrapper for WORKER, its host a stand-in that says it was started
+    and waits for a line on stdin."""
+    return subprocess.Popen(
+        [sys.executable, "-c", _WRAPPER_CHILD, str(tmp_path), *words],
+        env=dict(os.environ), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True)
+
+
+@LAUNCHES
+def test_acp_wrapper_refuses_a_name_another_session_holds_and_starts_no_host(
+        rig, tmp_path):
+    """A launch into a name another session holds ends with 3 and the daemon's words,
+    and its host never starts: it doesn't wait for the name and run without it."""
+    holder = _launch_adapter(rig, tmp_path)
+    try:
+        assert rig.daemon.bindings[WORKER].adapter == "muse"
+        wrapper = _wrapper(tmp_path)
+        try:
+            out, err = wrapper.communicate("\n", timeout=60)
+        finally:
+            if wrapper.poll() is None:
+                wrapper.kill()
+                wrapper.wait()
+        told = json.loads(out.strip().splitlines()[-1])
+        assert (wrapper.returncode, told) == (0, {"code": moxi_exit.REFUSED, "execs": []})
+        assert "worker@proj-a was not launched" in err
+        assert rig.daemon.bindings[WORKER].adapter == "muse", "the holder keeps it"
+    finally:
+        holder.stop()
+
+
+@LAUNCHES
+def test_acp_wrapper_resumes_its_own_name_once_the_earlier_session_let_it_go(
+        rig, tmp_path):
+    """The launch's own name, held by its earlier session until that ended, binds again
+    for its resume, and the host starts told to resume."""
+    earlier = _launch_adapter(rig, tmp_path)
+    earlier.stop()
+    assert wait_until(lambda: WORKER not in rig.daemon.bindings)
+    wrapper = _wrapper(tmp_path, "--resume", "acp-ses-1")
+    try:
+        line = wrapper.stdout.readline()
+        assert line, wrapper.stderr.read()
+        (argv,) = json.loads(line)["execs"]
+        assert argv[argv.index("--resume") + 1] == "acp-ses-1"
+        assert rig.daemon.bindings[WORKER].adapter == "muse"
+    finally:
+        _out, err = wrapper.communicate("\n", timeout=60)
+    assert wrapper.returncode == 0, err
     assert wait_until(lambda: WORKER not in rig.daemon.bindings)
 
 
@@ -729,3 +967,19 @@ def test_a_request_policy_answers_sends_no_notice_and_one_that_waits_sends_one(
     assert waits.wait_ended(timeout_s=10).outcome == "answer"
     [notice] = [item["text"] for item in lead.queue]
     assert "permission prompt: Run deployment check" in notice
+
+
+@pytest.mark.parametrize(("harness", "shown"), [("antigravity", "Antigravity"),
+                                               ("opencode", "OpenCode")])
+def test_an_acp_adapter_startup_failure_names_its_own_harness(caplog, harness, shown):
+    from moxi_comms.adapters import word
+
+    cause = RuntimeError("the daemon refused the bind")
+    said = []
+    adapter = StartFails(cause, harness=harness)
+    code = acp.serve(adapter, WrapperHandle(),
+                     say=lambda kind, why="": said.append((kind, why)))
+    assert code == moxi_exit.ERROR
+    assert said == [(word.FAILED, str(cause))]
+    assert startup_failure_logged(caplog, adapter) == [
+        f"the {shown} adapter for planner@proj-a failed during startup: {cause}"]

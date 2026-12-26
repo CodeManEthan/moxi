@@ -120,3 +120,17 @@ def test_a_path_git_shows_no_line_for_is_not_version_only(git_repo, write_config
     git_repo.git("commit", "-q", "-m", "mode only")
     head = git_repo.rev("main")
     assert not bookkeeping.is_version_only(Git(git_repo.root), "README", base, head)
+
+
+def test_a_diff_that_is_not_utf_8_is_not_version_only(git_repo, write_config):
+    write_config(TABLE)
+    path = git_repo.root / "uv.lock"
+    found = []
+    for version in (b"0.1.0", b"0.1.\xe9"):
+        path.write_bytes(b'version = "' + version + b'"\n')
+        git_repo.git("add", "--", "uv.lock")
+        git_repo.git("commit", "-q", "-m", "a change")
+        found.append(git_repo.rev("main"))
+    base, head = found
+    assert not bookkeeping.is_version_only(Git(git_repo.root), "uv.lock", base, head)
+    assert ignored(git_repo, base, head) == ()

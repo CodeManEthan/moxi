@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+- The Git hooks page shows today's refusals and breaks per repo. Open a repo for
+  details and the earlier days, up to 30 days in the page's time zone. When a
+  history file filled up, the page shows the counts as lower bounds.
+- Git hook history omits optional text that cannot be written as UTF-8. If a piece's
+  record fails, the runner still tries to keep the other pieces' records.
+- A git hook piece that refuses or breaks leaves one record in the repo's git folder,
+  `moxi-repo/hook-history/`, one file per UTC day, kept 30 days: its id, the event, the
+  time, and only what it handed over. A declaration may name `reasons`, and
+  `Outcome.refuse` takes `reason`, `file` and `history_line`; repo's interface is 5.
+  commit-rules and commit-proof name their reasons, and commit-rules hands over its first
+  problem's line. The git hook's answer is the same when a record can't be kept.
+## 0.1.4 (2026-12-24)
+
+- On Windows, a program named without a folder is looked up on `PATH` by the git hook
+  runner, as on Linux and macOS. Programs start with the environment the command was
+  given: a git hook piece's `ctx.git` gives git a copy of it.
+- Inside repo, `gitconf.check_shims`, which nothing used, is gone. `add` still refuses a
+  shim it can't place, and `refresh` and `enable` still name it, in the same words.
+- The Git hooks page is drawn with the shell's ui kit: a header with its title, a summary
+  of its counts and when it was read, and `Add a repo`; what needs you in one box; and
+  `Repos` as one table of the kit's rows, with columns for the repo, its pieces, its state,
+  its latest news and its act, the projects with no hooks in a `No hooks` group of their
+  own, and a chevron that opens a row in place. A need's news is the row's problem line;
+  the rest is its latest news.
+- repo's `git()`, `git_env()` and `RefTransaction` run git through the core's `moxi.git`,
+  with the same arguments, results and exceptions. Git is looked up on `PATH` on every
+  system, and a background process opens no console window for each one on Windows.
+  The read of `core.sshCommand` before a command that reaches a remote now counts toward
+  that command's time limit, and when git doesn't answer it the command isn't started,
+  where before it went on in ssh's batch mode without the repo's own ssh. The committer
+  then says that the push was not started and why, and sends the same piece on the next
+  try.
+- `outgoing`, in interface 4, lists the commits a push sends, from the branches and tags
+  its address lists; `in_parts` hands them out 200 at a time and says how far it is;
+  `read_added` takes `url=`.
+- A git hook piece's `ctx.git` ends the whole process tree at its time limit on Windows.
+- The record of a push that ran out of 32 minutes gives the command to push once by
+  hand.
 - The committer no longer stops on a tracked folder replaced by a link, or on a pass with
   tens of thousands of new files. Tracked paths under a folder that is now a link (or a
   junction) leave the pass's index, with nothing on disk touched or followed, so the

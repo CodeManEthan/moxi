@@ -70,8 +70,8 @@ from typing import Protocol, runtime_checkable
 
 from ._fence import Fence, Ran
 from ._types import (
-    Acted, Applied, ArmedTimers, Definition, PathSource, Program, PutBack, SearchPath,
-    UnitChange, UnitState, Wrapped, Written)
+    Acted, Applied, ArmedTimers, Definition, Difference, LogLine, PathSource, Program, PutBack,
+    SearchPath, TimerSchedule, UnitChange, UnitState, Wrapped, Written)
 
 # The paths `backend()` reads. Tests point them into their tmp.
 _SYSTEMD_INIT = "/run/systemd/system"
@@ -300,6 +300,11 @@ class Spec:
     it has none). `entry` is the declaration as read. `env` is the variables the
     unit runs with (`moxi.units.unit_env`), as `(name, value)` pairs: `MOXI_HOME` for a
     tagged home and `PATH` where `plan` writes one, sorted by name.
+
+    `title`, `purpose` and `needed_by` are the entry's words for a person, each None when
+    it gives none (`needed_by` is always None for a timer). They are for a page to show:
+    no backend writes them into a unit's text, and they are left out of equality, so a
+    change to them changes no unit.
     """
 
     module: str
@@ -319,6 +324,9 @@ class Spec:
     schedule: Schedule | None = None
     socket: Socket | None = None
     env: tuple[tuple[str, str], ...] = ()
+    title: str | None = field(default=None, compare=False)
+    purpose: str | None = field(default=None, compare=False)
+    needed_by: str | None = field(default=None, compare=False)
 
     @property
     def unit(self) -> str:
@@ -690,6 +698,12 @@ class Backend(Protocol):
         can't read gives a `Definition` with `problem` set, never an error."""
         ...
 
+    def schedule(self, ref: str, fence: Fence) -> TimerSchedule:
+        """When the timer `ref` runs, from the same read `definition` makes, with what is
+        switched off left out (`moxi.units.schedule`). A unit it can't read gives a
+        `TimerSchedule` with `problem` set, never an error."""
+        ...
+
     def armed_timers(self, fence: Fence) -> ArmedTimers:
         """The user's timers that are armed now, through read-only supervisor calls.
 
@@ -706,8 +720,23 @@ class Backend(Protocol):
         """
         ...
 
-    def put_back(self, written: Written, keep: Path, fence: Fence) -> PutBack:
-        """Copy every file before changing it, then restore ``written.program``."""
+    def differs(self, written: Written, fence: Fence) -> Difference:
+        """What differs between the unit as it is and ``written``, through read-only
+        verbs alone, writing nothing: the files a whole put-back would change, with their
+        lines now and as recorded; the files it can't change that set the program
+        (``left``) and the others that apply to the unit (``beside``); a pending systemd
+        reload; launchd's mark that the plist is to be loaded again. A unit the reading
+        couldn't read gives ``problem``, never "nothing differs"."""
+        ...
+
+    def put_back(self, written: Written, keep: Path, fence: Fence, *,
+                 whole: bool = False) -> PutBack:
+        """Copy every file before changing it, then restore ``written.program``. With
+        ``whole``, change exactly what ``differs`` names, read by the same function: each
+        file copied first, then written as recorded or, for a file Moxi did not write,
+        removed. Nothing differing changes nothing, and a reading with a problem changes
+        nothing either. A task's on and off switch and the running process are left as
+        they are."""
         ...
 
     def hold(self, ref: str, fence: Fence) -> Acted:
@@ -717,6 +746,15 @@ class Backend(Protocol):
 
     def release(self, ref: str, fence: Fence) -> Acted:
         """Remove `hold` from a foreign daemon, without starting it now."""
+        ...
+
+    def log_lines(self, unit: UnitRef, count: int,
+                  fence: Fence) -> tuple[tuple[LogLine, ...], str | None]:
+        """The newest `count` whole lines of `unit`'s log, oldest first, and the problem
+        that kept any from being read (`moxi.units.log_lines`): on systemd the journal of
+        the unit `log` names, read with the fence's `journal`; on launchd the file the
+        plist names; on Task Scheduler the gate's log, none for a foreign task. A log
+        that can't be read gives the problem, never an error."""
         ...
 
     def log(self, unit: UnitRef) -> str | None:

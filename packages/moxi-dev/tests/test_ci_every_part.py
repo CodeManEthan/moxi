@@ -7,6 +7,7 @@ The program is the repository's, not the package's; an sdist has no `tools/`.
 
 from __future__ import annotations
 
+import contextlib
 import http.server
 import importlib.util
 import json
@@ -112,7 +113,7 @@ def test_every_page_of_the_list_is_read():
         return {"total_count": len(every), "jobs": every[start:start + EVERY.PAGE_SIZE]}
 
     assert EVERY.every_job(page) == every
-    assert asked == [1, 2, 3]
+    assert asked == list(range(1, -(-len(every) // EVERY.PAGE_SIZE) + 1))
 
 
 def test_a_full_last_page_ends_at_the_total_or_an_empty_page():
@@ -142,24 +143,61 @@ def test_both_workflows_run_it_with_the_pick_s_browser_rows():
 
 
 class _Jobs(http.server.BaseHTTPRequestHandler):
-    """GitHub's jobs list of one run, 2 jobs a page."""
+    """GitHub's jobs list of one run, `size` jobs a page. Each request takes the first of
+    `faults` while there is one: an HTTP status to answer with, or `drop` to send half an
+    answer and close the connection."""
 
     jobs: list[dict[str, object]] = []
     asked: list[str] = []
+    size = 2
+    faults: list[int | str] = []
 
     def do_GET(self):  # noqa: N802 -- the name http.server calls
         type(self).asked.append(f"{self.path} {self.headers.get('Authorization')}")
+        fault = type(self).faults.pop(0) if type(self).faults else None
+        if isinstance(fault, int):
+            self.send_error(fault)
+            return
         query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-        number = int(query["page"][0])
+        number, size = int(query["page"][0]), int(query["per_page"][0])
         body = json.dumps({"total_count": len(self.jobs),
-                           "jobs": self.jobs[(number - 1) * 2:number * 2]}).encode()
+                           "jobs": self.jobs[(number - 1) * size:number * size]}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
+        if fault == "drop":
+            self.wfile.write(body[:len(body) // 2])
+            self.wfile.flush()
+            self.close_connection = True
+            return
         self.wfile.write(body)
 
     def log_message(self, *args):
         pass
+
+
+@contextlib.contextmanager
+def github(monkeypatch, jobs, faults=()):
+    """The stand-in of GitHub's jobs list serving `jobs` with `faults`, and the program's
+    `env` for it; the program's pauses are recorded, not slept."""
+    # The stand-in is on this machine: no proxy of the environment's stands between.
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(name, "127.0.0.1")
+    paused: list[float] = []
+    monkeypatch.setattr(EVERY, "pause", paused.append)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Jobs)
+    _Jobs.jobs, _Jobs.asked, _Jobs.faults = jobs, [], list(faults)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield {"GITHUB_TOKEN": "a-token",
+               "GITHUB_API_URL": f"http://127.0.0.1:{server.server_address[1]}",
+               "GITHUB_REPOSITORY": "owner/repo", "GITHUB_RUN_ID": "7"}, paused
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
 
 
 @pytest.mark.parametrize(("skip", "status"), [(None, 0), ("browser (ui, chromium)", 1)])
@@ -170,25 +208,93 @@ def test_the_program_reads_the_run_s_latest_jobs_with_its_token(monkeypatch, ski
         if job["name"] == skip:
             job["conclusion"] = "skipped"
     monkeypatch.setattr(EVERY, "PAGE_SIZE", 2)
-    # The stand-in is on this machine: no proxy of the environment's stands between.
-    for name in ("NO_PROXY", "no_proxy"):
-        monkeypatch.setenv(name, "127.0.0.1")
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Jobs)
-    _Jobs.jobs, _Jobs.asked = jobs, []
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        env = {"ROWS": json.dumps(rows), "GITHUB_TOKEN": "a-token",
-               "GITHUB_API_URL": f"http://127.0.0.1:{server.server_address[1]}",
-               "GITHUB_REPOSITORY": "owner/repo", "GITHUB_RUN_ID": "7"}
-        assert EVERY.main(env) == status
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=10)
+    with github(monkeypatch, jobs) as (env, _paused):
+        assert EVERY.main({**env, "ROWS": json.dumps(rows)}) == status
     assert _Jobs.asked == [
         f"/repos/owner/repo/actions/runs/7/jobs?filter=latest&per_page=2&page={number} "
         f"Bearer a-token" for number in (1, 2)]
+
+
+def a_big_run(count: int = 90) -> tuple[list[dict[str, object]], str]:
+    """A run of `count` jobs, the first of them the one browser row's, and that row."""
+    rows = [{"name": "job 0"}]
+    return ran([f"job {number}" for number in range(count)]), json.dumps(rows)
+
+
+def test_the_program_asks_for_50_jobs_a_page_and_reads_90_in_two_pages(monkeypatch):
+    assert EVERY.PAGE_SIZE == 50
+    jobs, rows = a_big_run()
+    with github(monkeypatch, jobs) as (env, paused):
+        assert EVERY.main({**env, "ROWS": rows}) == 0
+    assert [one.split(" ")[0] for one in _Jobs.asked] == [
+        f"/repos/owner/repo/actions/runs/7/jobs?filter=latest&per_page=50&page={number}"
+        for number in (1, 2)]
+    assert paused == []
+
+
+@pytest.mark.parametrize("fault", [502, "drop"])
+def test_a_server_error_or_a_dropped_answer_is_asked_for_again(monkeypatch, capsys, fault):
+    jobs, rows = a_big_run()
+    with github(monkeypatch, jobs, [fault]) as (env, paused):
+        assert EVERY.main({**env, "ROWS": rows}) == 0
+    assert [one.rsplit("page=", 1)[1].split(" ")[0] for one in _Jobs.asked] == [
+        "1", "1", "2"]
+    assert paused == [EVERY.FIRST_PAUSE_S]
+    said = capsys.readouterr().err.splitlines()
+    assert len(said) == 1
+    assert said[0].startswith("every part: page 1 of the run's jobs failed (")
+    assert said[0].endswith(f"asking again in {EVERY.FIRST_PAUSE_S} s")
+
+
+def test_a_server_error_at_every_try_fails_after_the_tries_with_today_s_text(monkeypatch,
+                                                                             capsys):
+    jobs, rows = a_big_run()
+    with github(monkeypatch, jobs, [502] * EVERY.TRIES) as (env, paused):
+        assert EVERY.main({**env, "ROWS": rows}) == 1
+    assert len(_Jobs.asked) == EVERY.TRIES
+    assert paused == [EVERY.FIRST_PAUSE_S * 2 ** number for number in range(EVERY.TRIES - 1)]
+    said = capsys.readouterr().err.splitlines()
+    assert len(said) == EVERY.TRIES
+    assert said[-1] == "every part: can't read the run's jobs (HTTP Error 502: Bad Gateway)"
+
+
+@pytest.mark.parametrize("status", [404, 401])
+def test_a_client_error_fails_after_one_request(monkeypatch, capsys, status):
+    jobs, rows = a_big_run()
+    with github(monkeypatch, jobs, [status]) as (env, paused):
+        assert EVERY.main({**env, "ROWS": rows}) == 1
+    assert len(_Jobs.asked) == 1 and paused == []
+    said = capsys.readouterr().err.splitlines()
+    assert len(said) == 1
+    assert said[0].startswith(f"every part: can't read the run's jobs (HTTP Error {status}")
+
+
+def test_a_time_out_and_an_answer_that_is_not_json_are_asked_for_again(monkeypatch):
+    paused: list[float] = []
+    monkeypatch.setattr(EVERY, "pause", paused.append)
+    answers = [TimeoutError("timed out"), ValueError("not JSON"),
+               {"total_count": 1, "jobs": [{"name": "one"}]}]
+
+    def page(number: int):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    assert EVERY.every_job(EVERY.tried(page)) == [{"name": "one"}]
+    assert paused == [EVERY.FIRST_PAUSE_S, EVERY.FIRST_PAUSE_S * 2]
+
+
+def test_every_try_timing_out_stays_well_inside_the_job_s_limit():
+    # Each page's worst case: every try runs to its time-out, with every pause between.
+    page_s = (EVERY.TRIES * EVERY.REQUEST_TIMEOUT_S
+              + sum(EVERY.FIRST_PAUSE_S * 2 ** number for number in range(EVERY.TRIES - 1)))
+    for name in ("ci.yml", "queue.yml"):
+        text = (REPO / ".github" / "workflows" / name).read_text(encoding="utf-8")
+        block = text[text.index("\n  browser-every-part:\n"):]
+        limit_s = 60 * int(re.search(r"timeout-minutes: (\d+)", block).group(1))
+        # A run of up to twice PAGE_SIZE jobs, both pages at their worst, in half the limit.
+        assert 2 * page_s <= limit_s / 2, name
 
 
 @pytest.mark.parametrize("rows", ["", "[]", '[{"package": "ui"}]'])

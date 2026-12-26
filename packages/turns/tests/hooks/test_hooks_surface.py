@@ -1,4 +1,4 @@
-"""Nine public names in three modules, with the signatures the package docstring states.
+"""Five public names in two modules, with the signatures the package docstring states.
 
 A kit's surface is a promise about what a consumer may call and what it may pass. A
 signature that drifts by one default breaks a consumer that never changed.
@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import inspect
 
+import moxi_turns.hooks.run
+import moxi_turns.hooks.wire
 from moxi_turns import hooks
 
 P = "POSITIONAL_OR_KEYWORD"
@@ -22,13 +24,9 @@ def _params(fn):
     ]
 
 
-def test_the_surface_is_nine_names_in_three_modules():
-    assert hooks.wire.__all__ == ["envelope", "field", "plain", "read_event"]
-    assert hooks.text.__all__ == ["clamp"]
-    assert hooks.run.__all__ == ["emit", "guard", "remaining", "run"]
-    names = (hooks.wire.__all__ + hooks.text.__all__ + hooks.run.__all__)
-    assert len(names) == 9
-    assert len(set(names)) == 9
+def test_the_surface_is_five_names_in_two_modules():
+    assert hooks.wire.__all__ == ["envelope", "read_event"]
+    assert hooks.run.__all__ == ["emit", "guard", "run"]
 
 
 def _public(module):
@@ -41,21 +39,19 @@ def _public(module):
     }
 
 
-def test_the_package_exposes_the_three_modules_and_nothing_else():
-    assert hooks.__all__ == ["run", "text", "wire"]
-    assert _public(hooks) <= {"run", "text", "wire"}
+def test_the_package_exposes_the_two_modules_and_nothing_else():
+    assert _public(hooks) == set()
 
 
 def test_no_module_carries_a_public_name_the_surface_does_not_name():
-    """Every name a consumer can reach in a kit module is one of the nine. `run` holds
-    `envelope`, `read_event` and `clamp` because it composes them; nothing else is
-    reachable anywhere, so the package surface and its stated list cannot drift."""
-    nine = set(hooks.wire.__all__) | set(hooks.text.__all__) | set(
-        hooks.run.__all__)
-    for module in (hooks.wire, hooks.text, hooks.run):
+    """Every name a consumer can reach in a kit module is one of the five. `run` holds
+    `envelope` and `read_event` because it composes them; nothing else is reachable
+    anywhere, so the package surface and its stated list cannot drift."""
+    five = set(hooks.wire.__all__) | set(hooks.run.__all__)
+    for module in (hooks.wire, hooks.run):
         public = _public(module)
         assert set(module.__all__) <= public, f"{module.__name__} lost a name"
-        assert public <= nine, f"{module.__name__}: {public - nine}"
+        assert public <= five, f"{module.__name__}: {public - five}"
 
 
 def test_the_signatures_are_the_stated_signatures():
@@ -63,16 +59,7 @@ def test_the_signatures_are_the_stated_signatures():
         ("stream", P, None),
         ("on_error", KW, None),
     ]
-    assert _params(hooks.wire.field) == [("data", P, ...), ("keys", VAR, ...)]
     assert _params(hooks.wire.envelope) == [("event", P, ...), ("text", P, ...)]
-    assert _params(hooks.wire.plain) == [("event", P, ...), ("text", P, ...)]
-
-    # `marker` is keyword-only and has no default: the kit words no admission itself.
-    assert _params(hooks.text.clamp) == [
-        ("text", P, ...),
-        ("cap", P, ...),
-        ("marker", KW, ...),
-    ]
 
     assert _params(hooks.run.guard) == [
         ("body", P, ...),
@@ -83,14 +70,11 @@ def test_the_signatures_are_the_stated_signatures():
         ("where", KW, "body"),
     ]
     assert _params(hooks.run.emit) == [("line", P, ...), ("out", P, None)]
-    assert _params(hooks.run.remaining) == []
     assert _params(hooks.run.run) == [
         ("event", P, ...),
         ("body", P, ...),
         ("stream", KW, None),
         ("out", KW, None),
-        ("cap", KW, None),
-        ("marker", KW, None),
         ("seconds", KW, None),
         ("render", KW, hooks.wire.envelope),
         ("on_error", KW, None),

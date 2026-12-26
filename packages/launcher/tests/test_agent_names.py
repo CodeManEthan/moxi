@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import os
 from itertools import islice
 from types import MappingProxyType, SimpleNamespace
 
+import psutil
 import pytest
+from moxi import proc
 
 from moxi_launcher import agent_names, presets, store
 
@@ -156,12 +159,26 @@ def test_preset_with_identity_and_seat_preset_have_no_sequence():
         assert list(agent_names.candidates(item, _project("kestrel"))) == []
 
 
-def test_a_project_preset_on_a_plain_harness_has_no_sequence():
+def test_a_project_preset_on_a_plain_harness_has_a_sequence_only_where_acp_may_name_it():
     grok = _project_preset("kestrel-grok", project="kestrel", harness="grok")
+    slot = _project_preset("kestrel-grok", project="kestrel", harness="grok", target="slot")
+    acp = _project_preset("kestrel-grok", project="kestrel", harness="grok", target="acp")
     claude = _project_preset("kestrel-claude", project="kestrel", harness="claude")
-    assert not agent_names.has_sequence(grok)
-    assert list(agent_names.candidates(grok, _project("kestrel"))) == []
+    pi = _project_preset("kestrel-pi", project="kestrel", harness="pi")
+    assert not agent_names.has_sequence(slot)
+    assert list(agent_names.candidates(slot, _project("kestrel"))) == []
+    assert agent_names.has_sequence(acp) and agent_names.has_sequence(grok)
     assert agent_names.has_sequence(claude)
+    assert not agent_names.has_sequence(pi)
+
+
+@pytest.mark.parametrize("harness", ["antigravity", "copilot", "grok", "muse"])
+def test_a_preset_setting_no_target_has_a_sequence_when_its_acp_target_takes_a_name(harness):
+    assert agent_names.has_sequence(_project_preset("k", project="kestrel", harness=harness))
+    assert agent_names.has_sequence(_project_preset("k", project="kestrel", harness=harness,
+                                                    target="acp"))
+    assert not agent_names.has_sequence(_project_preset("k", project="kestrel",
+                                                        harness=harness, target="terminal"))
 
 
 def test_two_project_presets_of_one_project_share_one_sequence():
@@ -316,11 +333,43 @@ def test_fallback_reads_live_launches_from_store(monkeypatch, tmp_path):
         conn.close()
 
     monkeypatch.setattr(agent_names.live, "alive", lambda row: row.pid == 4242)
+    # The system's pids list both made-up processes, so each is asked about.
+    monkeypatch.setattr(psutil, "pids", lambda: [4242, 9999])
     comms = _comms_of({"kestrel-lead": "offline"})
     preset = _project_preset("kestrel", project="kestrel")
     proj = _project("kestrel", lead="kestrel-lead")
     name, checked = agent_names.next_name(preset, project=proj, env=env, comms=comms)
     assert (name, checked) == ("kestrel-helper", False)
+
+
+def test_the_names_held_now_are_read_with_no_row_read_whole(monkeypatch, tmp_path):
+    env = {"MOXI_HOME": str(tmp_path)}
+    me = proc.identity(os.getpid())
+    top = max(psutil.pids())
+    conn = store.connect(env=env)
+    try:
+        for n in range(50):
+            store.insert(conn, request_id=f"req-ended-{n}", by="you", harness="claude",
+                         target="terminal", cwd=str(tmp_path), values={}, argv=("claude",),
+                         env={}, posture="", session_id=f"sess-ended-{n}",
+                         identity=f"ended-{n}", scope="proj")
+            store.set_state(conn, f"req-ended-{n}", "started", pid=top + 1000 + 4 * n,
+                            pid_started=1.0)
+        for name, scope in (("kestrel-lead", None), ("kestrel-helper", "proj")):
+            store.insert(conn, request_id=f"req-{name}", by="you", harness="claude",
+                         target="terminal", cwd=str(tmp_path), values={}, argv=("claude",),
+                         env={}, posture="", session_id=f"sess-{name}", identity=name,
+                         scope=scope)
+            store.set_state(conn, f"req-{name}", "started", pid=me.pid,
+                            pid_started=me.started)
+    finally:
+        conn.close()
+    made = []
+    real = store._row
+    monkeypatch.setattr(store, "_row", lambda *args, **kwargs: made.append(1) or real(
+        *args, **kwargs))
+    assert agent_names.running_identities(env=env) == {"kestrel-lead", "kestrel-helper@proj"}
+    assert made == []
 
 
 def test_without_comms_there_is_no_sequence():

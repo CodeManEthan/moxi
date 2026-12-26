@@ -8,7 +8,8 @@
 `script` prints the setup script for a cloud environment's Setup script box, the same
 for every project (`moxi_cloud.script`); `--env` prints the `NAME=value` lines for its
 Environment variables box instead. A refusal prints its line on stderr, nothing on
-stdout, and exits 1.
+stdout, and exits 1. With `session_guards.enabled` on, stderr also says what the script
+carries into the session and who can read it; stdout holds the script alone.
 
 `setup` runs inside a cloud session (`moxi_cloud.setup`): one line per piece, then exit
 0 whatever it skipped; outside a session it refuses and exits 1. It runs only in a cloud
@@ -79,6 +80,8 @@ def _script(args) -> int:
     made = script.make()
     if made.text is None:
         return _refuse("script", made.refused or "refused")
+    for line in made.told:
+        print(line, file=sys.stderr)
     _write(made.text)
     return 0
 

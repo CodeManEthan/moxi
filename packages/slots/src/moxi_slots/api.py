@@ -30,12 +30,13 @@ placed under (`server`), the caller's `status_trusted`, and, once its pane dies,
 ended (`ended`, a `RunEnd`).
 
 `read_screen` says which of the given screens (`AGY_CARD`, `AGY_FILE_ACCESS`, `AGY_QUOTA`, `AGY_TRUST_DIR`,
-`CLAUDE_TRUST_DIR`, `CLAUDE_DEV_CHANNELS`, `CLAUDE_BYPASS_WARNING`,
+`CLAUDE_TRUST_DIR`, `CLAUDE_ADD_DIR`, `CLAUDE_DEV_CHANNELS`, `CLAUDE_BYPASS_WARNING`,
 `CLAUDE_EXIT_DIALOG`, `CLAUDE_THEME_PICKER`, `CLAUDE_WELCOME`,
 `CLAUDE_CHROME_DIALOG`) a slot's run pane shows;
 `answer_screen` answers one by its keys after a full match, and is the only call that
 sends a key. `AGY_CARD`, `AGY_FILE_ACCESS`, `AGY_QUOTA`, `AGY_TRUST_DIR` and the last three Claude screens are
-read only: `answer_screen` refuses them.
+read only: `answer_screen` refuses them. `CLAUDE_ADD_DIR` names a directory, and is
+answered only bound to one with `Screen.for_dir`, while it names exactly that one.
 `capture` gives the run pane's visible rows as plain text, through the same read;
 a slot with no run pane is answered in its `why`, not raised.
 `pane_use` is the read behind a check for a person at the pane.
@@ -56,7 +57,8 @@ from .jobs import job, jobs, run_job
 from .launch import respawn, start, wait_ended
 from .model import (Answer, Capture, Drift, Ended, Hold, Job, Last, Listing, PaneUse,
                     Placed, Removed, RunEnd, Seen, Slot)
-from .screens import (AGY_CARD, AGY_FILE_ACCESS, AGY_QUOTA, AGY_TRUST_DIR, CLAUDE_BYPASS_WARNING, CLAUDE_CHROME_DIALOG,
+from .screens import (AGY_CARD, AGY_FILE_ACCESS, AGY_QUOTA, AGY_TRUST_DIR, CLAUDE_ADD_DIR,
+                      CLAUDE_BYPASS_WARNING, CLAUDE_CHROME_DIALOG,
                       CLAUDE_DEV_CHANNELS,
                       CLAUDE_EXIT_DIALOG, CLAUDE_THEME_PICKER, CLAUDE_TRUST_DIR,
                       CLAUDE_WELCOME, Screen)
@@ -70,7 +72,7 @@ __all__ = ["AGY_CARD", "AGY_FILE_ACCESS", "AGY_QUOTA", "AGY_TRUST_DIR", "REASONS
            "remove", "rename", "hold", "release", "settle", "attach_argv", "start",
            "respawn", "wait_ended",
            "run_job", "job", "jobs", "Screen", "Seen", "Answer", "PaneUse", "Capture",
-           "CLAUDE_TRUST_DIR", "CLAUDE_DEV_CHANNELS", "CLAUDE_BYPASS_WARNING",
+           "CLAUDE_ADD_DIR", "CLAUDE_TRUST_DIR", "CLAUDE_DEV_CHANNELS", "CLAUDE_BYPASS_WARNING",
            "CLAUDE_EXIT_DIALOG", "CLAUDE_THEME_PICKER", "CLAUDE_WELCOME",
            "CLAUDE_CHROME_DIALOG", "read_screen",
            "answer_screen", "capture", "pane_use"]

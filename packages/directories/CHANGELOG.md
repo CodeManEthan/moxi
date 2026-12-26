@@ -2,11 +2,38 @@
 
 ## Unreleased
 
-- A directory kind can name archive folders, read after its root in order. New items still
-  go to the root. Moxi does not move items, and it does not back up or size-cap an
-  archive. `moxi directories find KIND ITEM` reports where one item is. Interface 2 adds
-  `find_item`. A kind whose settings clash is held: list prints it, and show, backup and
-  find refuse it.
+- turns' start count (`moxi.turns.start_previews`) now gets directories' start line for a
+  launch's folder, the one a start there gives, without testing an archive folder or
+  writing anything; a folder that isn't there yet counts as the start once it is made.
+
+## 0.1.1 (2026-12-24)
+
+- A backup pass after a turn or on the timer now runs the command only on the root the
+  last backup that worked was taken of, while it holds that backup's marker file. With no
+  such backup on this machine (a first backup, a new machine), a changed root or a state
+  file that can't be read, it runs nothing, writes nothing over that state file, and
+  doctor's backup row asks for one `moxi directories backup KIND`. That backup says first
+  what it will back up (the folder, its files and bytes, the last backup's root and file
+  count) and that a command that deletes at the destination, such as `rclone sync`,
+  leaves only these files there; it asks `[y/N]` at a terminal, and elsewhere stops with
+  exit 3 unless given the new `--new-root`, which takes one KIND. A root missing its
+  marker goes on by hand only with `--new-root`, and its fix now says to mount the disk
+  first. A backup that works today goes on as before, with no question.
+- Setting, changing or taking away a kind's `backup` command is now the operator's: an
+  agent's `moxi config set` or `unset` of `kinds.<kind>.backup` asks their approval and
+  writes nothing, and `--request ID` after a yes makes that change once. The kinds table's
+  hook gains `preview` and `person_only`, and its `change` takes `base`, refusing a file
+  that changed since the preview.
+- A directory kind can name archive folders (`kinds.<kind>.archives`), read after its root
+  in order. New items still go to the root. Moxi does not move items, and it does not back
+  up or size-cap an archive. `moxi directories find KIND ITEM` reports where one item is.
+  `archives.answer_wait_s` (5) and `archives.start_wait_ms` (500) set how long a command and
+  the start row wait for archives to answer. Interface 2 adds `find_item`. A kind whose
+  settings clash is held: list prints it, and show, backup and find refuse it.
+- With projects installed, a project's row can name its own folder for a kind (`moxi
+  projects set KEY --dir KIND=PATH`), and a session in that project gets that folder.
+  `--no-dir KIND` clears it. A folder outside the kind's root is not backed up or counted
+  in the size cap; doctor and `moxi directories show KIND` name it with that fix.
 - Contributes to projects through the `moxi.projects` entry-point group (interface 4):
   `prepare` fills each enabled directory kind's computed relative path for a new
   project's root so moving the code keeps its folder and moving the kind's root takes

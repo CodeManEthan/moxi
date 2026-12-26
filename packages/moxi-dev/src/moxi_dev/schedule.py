@@ -485,7 +485,10 @@ def _put(target: Path, data: bytes, mode: int = 0o644) -> None:
 def _lock(source: Path, tree: Path, *, has_git: bool) -> int:
     """The run lock of a run tree, taken without waiting; ScheduleError when it is held."""
     if has_git:
-        record_dir = timed.common_record_dir(source)
+        try:
+            record_dir = timed.common_record_dir(source)
+        except timed.TimedError as exc:
+            raise ScheduleError(str(exc)) from exc
         if record_dir is None:
             raise ScheduleError(f"{source}: git names no common directory")
         lock_path = record_dir / timed.RUN_LOCK

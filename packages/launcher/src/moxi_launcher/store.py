@@ -93,6 +93,11 @@ its `request_id` link, and adds four columns, null on every row made before vers
 `allow_question`, the module's words the user is asked; and `allow_command`, the act's
 command as a JSON list of arguments.
 
+Schema version 18 adds `launches.title`, the title the user gave a launch's session on its
+row (`set_title`), shown over the name its tool knows it by; null on every other row and
+on every row made before version 18. A resume or a relaunch that goes on with the same
+session takes its predecessor's title (`insert`).
+
 Each later version adds through `migrate`; no row of an earlier one is lost.
 
 **A later step never moves a row's state back.** The states go forward in one order,
@@ -761,10 +766,33 @@ ALTER TABLE declarations_new RENAME TO declarations;
 CREATE INDEX declarations_created_at ON declarations(created_at);
 """
 
+# Version 16: who a module's request tells of its answer (`allow_asker`, None for nobody)
+# and which sessions were shown it, since when (`allow_shown`, JSON). A request recorded
+# before keeps both NULL and is read as before: its declarer is told, and a typed yes
+# counts from when it was asked.
+SCHEMA_16 = """
+ALTER TABLE declarations ADD COLUMN allow_asker TEXT;
+ALTER TABLE declarations ADD COLUMN allow_shown TEXT;
+"""
+
+# Version 17: the parts of a module's request whose words go out in several messages
+# (`allow_parts`, JSON): the door they went to, how many there are, and the message id
+# of each part comms took. NULL on every other row, and on every row made before.
+SCHEMA_17 = """
+ALTER TABLE declarations ADD COLUMN allow_parts TEXT;
+"""
+
+# Version 18: the title the user gave a launch's session (`title`). NULL on every other
+# row, and on every row made before.
+SCHEMA_18 = """
+ALTER TABLE launches ADD COLUMN title TEXT;
+"""
+
 #: The schema's steps, one per version; `PRAGMA user_version` counts those run.
 STEPS: tuple[str, ...] = (SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6,
                           SCHEMA_7, SCHEMA_8, SCHEMA_9, SCHEMA_10, SCHEMA_11, SCHEMA_12,
-                          SCHEMA_13, SCHEMA_14, SCHEMA_15)
+                          SCHEMA_13, SCHEMA_14, SCHEMA_15, SCHEMA_16, SCHEMA_17,
+                          SCHEMA_18)
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -870,7 +898,8 @@ class LaunchRow:
     session id a fork launch copied, null on any other launch. `declaration` is the id of
     the declaration the launch used (`run --declaration`), null on any other launch.
     `child_of`, `child` and `lifetime` mark a child launch: its parent's session id, the
-    name it runs under and when it ends; null on any other launch.
+    name it runs under and when it ends; null on any other launch. `title` is the title
+    the user gave the launch's session (`set_title`), null when none was given.
     """
 
     request_id: str
@@ -907,6 +936,7 @@ class LaunchRow:
     child_of: str | None = None
     child: str | None = None
     lifetime: str | None = None
+    title: str | None = None
     newest_session_id: str | None = None
 
     @property
@@ -1141,6 +1171,11 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
 
     `child_of`, `child` and `lifetime` mark a child launch (`LaunchRow`).
 
+    A resume or a relaunch takes the title of the launch it goes on from (`resume_of`,
+    else `relaunch_of`) when it is the same session going on: its fork mark and its child
+    mark are the predecessor's, or unset. A fresh child that reuses its parent's session
+    is another session, and keeps no title of the parent's.
+
     `declaration` is the id of the declaration the launch uses (`run --declaration`). The
     same transaction reads it and hands it, or None when there is none, to
     `declaration_check`, which returns the refusal to raise, or None; then it writes the
@@ -1184,7 +1219,7 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
         "updated_at": at,
         "base_env_json": None if base_env is None else _encode(dict(base_env)),
         "fork_of": fork_of, "declaration": declaration,
-        "child_of": child_of, "child": child, "lifetime": lifetime,
+        "child_of": child_of, "child": child, "lifetime": lifetime, "title": None,
     }
     conn.execute("PRAGMA synchronous = FULL")
     try:
@@ -1203,6 +1238,8 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
                         how = _running(held, parse_time(at), starting_s or 0.0)
                         if how is not None:
                             raise SessionLive(session_id, held, how)
+            if (before := resume_of or relaunch_of) is not None:
+                row["title"] = _carried_title(get(conn, before), row)
             if declaration is not None and declaration_check is not None:
                 refused = declaration_check(get_declaration(conn, declaration))
                 if refused is not None:
@@ -1228,6 +1265,18 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
     finally:
         conn.execute("PRAGMA synchronous = NORMAL")
     return Inserted(LaunchRow(**row), new=True)
+
+
+def _carried_title(before: LaunchRow | None, row: Mapping[str, Any]) -> str | None:
+    """The title a resume or relaunch `row` takes from the launch `before` it, or None
+    when it is another session: a fork or child mark set and not `before`'s."""
+    if before is None or before.title is None:
+        return None
+    if row["fork_of"] is not None and row["fork_of"] != before.fork_of:
+        return None
+    if (row["child_of"], row["child"]) not in ((None, None), (before.child_of, before.child)):
+        return None
+    return before.title
 
 
 def _running(row: LaunchRow, at: datetime, starting_s: float) -> str | None:
@@ -1295,6 +1344,19 @@ def set_facts(conn: sqlite3.Connection, request_id: str, *, at: str | None = Non
     the row exists."""
     with _writing(conn):
         return _write_facts(conn, request_id, facts, at or now())
+
+
+def set_title(conn: sqlite3.Connection, request_id: str,
+              title: str | None) -> LaunchRow | None:
+    """Keep `title` as the title of a launch's session, or clear it with None or an empty
+    title, and return the row as it now is; None when no launch has `request_id`. Only
+    the title is written: the launch's name, identity, state and `updated_at` stay."""
+    with _writing(conn):
+        cursor = conn.execute("UPDATE launches SET title = ? WHERE request_id = ?",
+                              (title or None, request_id))
+        if cursor.rowcount != 1:
+            return None
+        return get(conn, request_id)
 
 
 def add_values(conn: sqlite3.Connection, request_id: str, *, at: str | None = None,
@@ -1757,14 +1819,87 @@ def places(conn: sqlite3.Connection, by: str, limit: int = 5) -> list[Place]:
     return list(found.values())
 
 
-def running(conn: sqlite3.Connection) -> list[LaunchRow]:
+class Candidate(NamedTuple):
+    """A launch that may still run, as `candidates` reads it: the columns a look at its
+    process takes (`live.alive`), and those of its comms name and its parent."""
+
+    request_id: str
+    pid: int | None
+    pid_started: float | None
+    endpoint: str | None
+    identity: str | None
+    scope: str | None
+    child_of: str | None
+
+
+#: The most request ids one statement of `rows_of` or `newest_session_ids` names.
+IDS_PER_READ = 500
+
+
+def candidates(conn: sqlite3.Connection) -> list[Candidate]:
     """Agent launches that may still run, newest first: every non-command row not
-    `failed` that records a process or endpoint to look at. Whether that process runs is
-    the caller's look. Queue command rows are read through the queue store instead."""
-    cursor = conn.execute(f"{_SELECT} WHERE harness != 'command' AND state != 'failed' "
-                          "AND (pid IS NOT NULL OR endpoint IS NOT NULL) "
-                          "ORDER BY created_at DESC, rowid DESC")
-    return [_row(cursor, values) for values in cursor.fetchall()]
+    `failed` that records a process or endpoint to look at, each as a `Candidate`, its
+    other columns not read. Whether that process runs is the caller's look. Queue command
+    rows are read through the queue store instead."""
+    return [Candidate(*values) for values in conn.execute(
+        f"SELECT {', '.join(Candidate._fields)} FROM launches "
+        "WHERE harness != 'command' AND state != 'failed' "
+        "AND (pid IS NOT NULL OR endpoint IS NOT NULL) "
+        "ORDER BY created_at DESC, rowid DESC")]
+
+
+def _chunks(request_ids: Iterable[str]) -> Iterator[list[str]]:
+    ids = list(dict.fromkeys(request_ids))
+    for start in range(0, len(ids), IDS_PER_READ):
+        yield ids[start:start + IDS_PER_READ]
+
+
+def rows_of(conn: sqlite3.Connection, request_ids: Iterable[str]) -> list[LaunchRow]:
+    """The rows of the launches `request_ids` names, in the order asked, each once; an id
+    with no row is left out. At most `IDS_PER_READ` ids go in one statement."""
+    asked = list(dict.fromkeys(request_ids))
+    found: dict[str, LaunchRow] = {}
+    for chunk in _chunks(asked):
+        cursor = conn.execute(f"{_SELECT} WHERE request_id IN ({', '.join('?' * len(chunk))})",
+                              chunk)
+        for values in cursor.fetchall():
+            row = _row(cursor, values)
+            found[row.request_id] = row
+    return [found[request_id] for request_id in asked if request_id in found]
+
+
+def newest_session_ids(conn: sqlite3.Connection,
+                       request_ids: Iterable[str]) -> dict[str, str]:
+    """The session id each launch of `request_ids` was last known by (the last of
+    `session_ids`), by request id; a launch known by none is left out. At most
+    `IDS_PER_READ` ids go in one statement."""
+    found: dict[str, str] = {}
+    for chunk in _chunks(request_ids):
+        for request_id, session_id in conn.execute(
+                "SELECT request_id, session_id FROM session_ids WHERE request_id IN "
+                f"({', '.join('?' * len(chunk))}) ORDER BY seen_at, rowid", chunk):
+            found[request_id] = session_id
+    return found
+
+
+@contextmanager
+def read_together(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    """Run the block's reads in one read transaction, so that they all see the log as it
+    was at the first: a row the first read found is still there for the next, whatever
+    another connection writes meanwhile. Inside a transaction already, the block joins it.
+    The connection must be one `connect` opened (no implicit transactions)."""
+    if conn.in_transaction:
+        yield conn
+        return
+    conn.execute("BEGIN")
+    try:
+        yield conn
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    if conn.in_transaction:
+        conn.execute("COMMIT")
 
 
 def events(conn: sqlite3.Connection, request_id: str) -> list[Event]:
@@ -2080,15 +2215,6 @@ def drop_run(conn: sqlite3.Connection, run_id: str) -> bool:
         conn.execute("DELETE FROM run_events WHERE run_id = ?", (run_id,))
         return conn.execute("DELETE FROM runs WHERE run_id = ? AND state <> 'ended'",
                             (run_id,)).rowcount == 1
-
-
-def set_run_job(conn: sqlite3.Connection, run_id: str, job: str) -> bool:
-    """Record an open run's job (`proc:<pid>@<start>`), for a spawner that records it
-    after its spawn; say whether the run was open."""
-    with _writing(conn):
-        return conn.execute("UPDATE runs SET job = ?, updated_at = ? "
-                            "WHERE run_id = ? AND state <> 'ended'",
-                            (job, now(), run_id)).rowcount == 1
 
 
 def _end(conn: sqlite3.Connection, run_id: str, outcome: str, *, word: str | None,
@@ -2481,22 +2607,6 @@ def close_entry(conn: sqlite3.Connection, entry_id: str, state: str, *,
             (state, restore_request_id, at or now(), cut(detail), entry_id)).rowcount == 1
 
 
-def entries_log(conn: sqlite3.Connection, *, limit: int | None = None,
-                before: str | datetime | None = None) -> list[ParkEntry]:
-    """Every park entry, open or closed, newest first, at most `limit`, only those made
-    before `before` when it is given."""
-    sql, params = _SELECT_ENTRY, []
-    if before is not None:
-        moment = before if isinstance(before, datetime) else parse_time(before)
-        sql += " WHERE created_at < ?"
-        params.append(stamp(moment))
-    sql += " ORDER BY created_at DESC, entry_id DESC"
-    if limit is not None:
-        sql += " LIMIT ?"
-        params.append(int(limit))
-    return [ParkEntry(*values) for values in conn.execute(sql, params)]
-
-
 # -- declarations ------------------------------------------------------------------------
 
 #: The kinds a declaration names: a session that leads lasting work, or one for one task.
@@ -2530,8 +2640,13 @@ class Declaration:
     of the quote found; why no request reached the user; and, on a row of kind `change`
     (`CHANGE_KIND`), the change's steps as JSON. On a row of kind `request`
     (`REQUEST_KIND`), the module that asks, its digest of the act, the words the user is
-    asked and the act's command as JSON. A change or request row's `request_id` is its own
-    id once the change is made or the request used."""
+    asked and the act's command as JSON; who is told of its answer (`allow_asker`, None
+    for nobody) and the sessions shown it, as JSON of `session:ID` and `by:NAME` to the
+    time (`allow_shown`), both NULL on a request recorded before they were kept; and, for
+    words longer than one message takes, the parts sent (`allow_parts`, JSON of `door`,
+    `n` and `taken`, part number to message id), NULL on any other row. A change
+    or request row's `request_id` is its own id once the change is made or the request
+    used."""
 
     declaration_id: str
     created_at: str
@@ -2563,6 +2678,9 @@ class Declaration:
     allow_digest: str | None = None
     allow_question: str | None = None
     allow_command: str | None = None
+    allow_asker: str | None = None
+    allow_shown: str | None = None
+    allow_parts: str | None = None
 
     def as_json(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -2648,15 +2766,15 @@ def declarations_asked(conn: sqlite3.Connection) -> list[Declaration]:
         "ORDER BY created_at, rowid")]
 
 
-def requests_open(conn: sqlite3.Connection, *, by: str, module: str,
+def requests_open(conn: sqlite3.Connection, *, module: str,
                   digest: str) -> list[Declaration]:
-    """The unused request rows (`REQUEST_KIND`) of `by` for `module` and `digest` that
-    wait for an answer or hold a yes (`asked`, `untold` or `allowed`), newest first."""
+    """The unused request rows (`REQUEST_KIND`) for `module` and `digest`, whoever asked,
+    that wait for an answer or hold a yes (`asked`, `untold` or `allowed`), newest first."""
     return [_declaration(values) for values in conn.execute(
-        f"{_SELECT_DECLARATION} WHERE kind = ? AND actor = ? AND allow_module = ? "
+        f"{_SELECT_DECLARATION} WHERE kind = ? AND allow_module = ? "
         "AND allow_digest = ? AND request_id IS NULL "
         "AND allow IN ('asked', 'untold', 'allowed') ORDER BY created_at DESC, rowid DESC",
-        (REQUEST_KIND, by, module, digest))]
+        (REQUEST_KIND, module, digest))]
 
 
 def note_once(conn: sqlite3.Connection, kind: str, key: str) -> bool:
@@ -2933,7 +3051,7 @@ __all__ = ["CAP", "add_values", "COLUMNS", "DECLARATION_COLUMNS", "DECLARE_KINDS
            "Declaration", "DeclarationUsed", "add_declaration", "declarations_log", "get_declaration",
            "launched", "new_declaration_id", "ENTRY_COLUMNS", "ENTRY_KINDS", "ENTRY_OUTCOMES",
            "ENTRY_STATES", "EXIT_COLUMNS", "EntryOpen", "HOLDER_PREFIX", "ParkEntry",
-           "add_entry", "close_entry", "entries_log", "entries_of", "get_entry",
+           "add_entry", "close_entry", "entries_of", "get_entry",
            "new_park_id", "open_entries", "open_entry", "park_holder", "set_entry", "FACTS", "HARNESSES", "MINTED",
            "HOWS", "JOB_GONE", "KINDS", "LAUNCHER", "LIMIT_COMPACT_RETIRED", "RETIRED", "LAUNCH_REFUSED", "LEAVES", "PLACES_SCAN",
            "PRUNE_LIMIT", "RECLAIMED",
@@ -2946,10 +3064,10 @@ __all__ = ["CAP", "add_values", "COLUMNS", "DECLARATION_COLUMNS", "DECLARE_KINDS
            "NoLaunchLog", "claim", "connect", "crossing_key", "cut", "drop_run", "end_blocked",
            "end_run", "endpoint_gone", "events", "exits_log", "get", "get_run", "held_by_sibling",
            "holds", "insert",
-           "holds_log", "insert_run", "is_launch_parent", "kinds", "launch_of_process", "launched_by", "learn_session", "log", "log_lines",
-           "made_by", "reading",
+           "holds_log", "Candidate", "candidates", "IDS_PER_READ", "insert_run", "is_launch_parent", "kinds", "launch_of_process", "launched_by", "learn_session", "log", "log_lines",
+           "made_by", "newest_session_ids", "read_together", "reading", "rows_of",
            "new_run_id",
            "now", "open_hold", "open_holds", "open_run", "parse_endpoint", "parse_time", "path",
            "picked", "places", "prune", "release_hold", "resolve", "children_of",
-           "running", "run_events", "run_stale", "runs", "seen_at", "session_ids", "set_facts",
-           "set_run_job", "set_state", "stale_after_s", "stamp", "table", "table_lines"]
+           "run_events", "run_stale", "runs", "seen_at", "session_ids", "set_facts",
+           "set_state", "stale_after_s", "stamp", "table", "table_lines"]

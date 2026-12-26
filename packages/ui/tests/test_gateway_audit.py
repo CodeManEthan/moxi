@@ -124,6 +124,22 @@ def test_a_class_past_ten_rows_a_minute_becomes_one_summary(tmp_path: Path) -> N
                    for p in audit_dir.glob("*.jsonl"))
 
 
+def test_a_summary_goes_to_the_file_of_the_day_it_counts(tmp_path: Path) -> None:
+    now = [20_000 * 86400 - 30.0]
+    writer = audit_mod.Audit(tmp_path, clock=lambda: now[0])
+    for _ in range(12):
+        writer("host", {"path": "/x"})
+    now[0] += 60
+    writer("host", {"path": "/x"})
+    writer.flush()
+    by_day = {path.stem: [json.loads(line) for line in path.read_text().splitlines()]
+              for path in audit_mod.audit_dir(tmp_path).glob("*.jsonl")}
+    assert {day: [row["kind"] for row in rows] for day, rows in by_day.items()} == {
+        "2024-10-03": ["host"] * 10 + ["summary"], "2024-10-04": ["host"]}
+    last = by_day["2024-10-03"][-1]
+    assert (last["count"], last["since"]) == (2, "2024-10-03T23:59:00.000Z")
+
+
 def test_past_the_day_cap_a_class_writes_one_summary_an_hour(tmp_path: Path, monkeypatch) -> None:
     now = [1_000_000.0]
     monkeypatch.setattr(audit_mod, "DAY_CAP", 10)

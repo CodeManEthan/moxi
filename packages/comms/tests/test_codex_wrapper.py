@@ -19,7 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import LAUNCHES, WrapperHandle, wait_until
+from conftest import LAUNCHES, StartFails, WrapperHandle, startup_failure_logged, wait_until
 
 import bind_kit
 from moxi import exit as moxi_exit
@@ -462,17 +462,18 @@ def codex_adapter(rig, tmp_path):
                         status_sink=lambda text: None, exit_hook=lambda: None)
 
 
-def test_an_adapter_startup_failure_names_its_cause(caplog):
+def test_an_adapter_startup_failure_names_its_cause_and_codex(caplog):
     from moxi_comms.adapters import word
 
     cause = RuntimeError("stops.handle refused: another connection handles this session")
     said = []
-    adapter = SimpleNamespace(agent=SimpleNamespace(qualified="planner@proj-a"))
-    code = codex_wrapper._startup_failure(
-        adapter, cause, lambda kind, why: said.append((kind, why)))
+    adapter = StartFails(cause, harness="codex")
+    code = codex_wrapper.serve(adapter, WrapperHandle(),
+                               say=lambda kind, why="": said.append((kind, why)))
     assert code == moxi_exit.ERROR
     assert said == [(word.FAILED, str(cause))]
-    assert f"Codex adapter for planner@proj-a failed during startup: {cause}" in caplog.text
+    assert startup_failure_logged(caplog, adapter) == [
+        f"the Codex adapter for planner@proj-a failed during startup: {cause}"]
 
 
 @LAUNCHES

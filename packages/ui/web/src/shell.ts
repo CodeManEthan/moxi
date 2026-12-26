@@ -25,8 +25,45 @@
 // the right in place of Settings, with no band of pages. `Back into the page` shows the
 // route in the page of the window that opened this one, if that window is still there,
 // and closes this one; else it opens the page here.
+//
+// On Home, a side is drawn only while a section fills it. With none, nothing of either
+// side is in the document and the page is as it is without them. A section is a module's
+// block that declares `panel`: the shell places each once per visit to Home and removes
+// it on leaving Home or when the module goes. A left section draws its rows under its
+// heading and reports `moxi-panel-section` `{count, needs}` for its strip item. A right section draws nothing:
+// it sends `moxi-panel-feed` `{tiles, items}`, and the shell draws the tiles over one feed
+// (`feed.ts`). Sections may also come on the window event `moxi-panel-sections`
+// (`panel-model.ts` reads the detail), drawn as headings. Each side is open or closed to a
+// strip, kept in `localStorage`, and the page area is the window less what the two sides
+// take.
+//
+// The needs list is kept here, once (`NeedsList`): Home hands its senders on
+// `SENDERS_EVENT` and gets the count back, and the right toggle, the Waiting tile, its
+// strip item and the Needs you filter draw from the same list at the same change.
+//
+// While a module announces a kind of pin (`pin_kind`), the left side is there with the
+// Pinned section first (`pinned.ts`): the pins in order, a finder to pin more, and an item
+// on the left strip for `Pinned` and for each pin. With no kind, nothing of it is drawn
+// and nothing is asked for.
 
+import { arrangeChildren } from "./child-order.ts";
 import type { ComponentInfo } from "./client.ts";
+import { FeedView, diamond } from "./feed.ts";
+import { mergeFeed, readFeed } from "./feed-model.ts";
+import type { Feed } from "./feed-model.ts";
+import { NeedsList, readHanded, SENDERS_EVENT } from "./home-count-model.ts";
+import { PinnedView } from "./pinned.ts";
+import type { Clock, PinsValue } from "./pinned.ts";
+import type { PinAnswer } from "./pin.ts";
+import type { Count } from "./home-count-model.ts";
+import { CLEAR_PX, columnMoves, optionsReserve, readSide } from "./home-model.ts";
+import {
+  DOCK_FROM, LEFT_DEFAULT, LEFT_MAX, LEFT_MIN, NUDGE_PX, PANELS_STORAGE, RIGHT_DEFAULT, RIGHT_MAX,
+  RIGHT_MIN, canOpen, clampWidth, intent, isFilter, layout, nudge, readKept, readSections, stripCount, stripIndex, windowKind,
+  writeKept,
+} from "./panel-model.ts";
+import type { FeedFilter, PageFrame, Section, Side } from "./panel-model.ts";
+import { bindOpen, setShowsState } from "./panels.ts";
 import type { Gate } from "./hold-model.ts";
 import { freshN } from "./passkey.ts";
 import type { UpstreamState } from "./push.ts";
@@ -34,6 +71,7 @@ import { placeOnceMore, scriptFailure } from "./place-model.ts";
 import type { Named } from "./place-model.ts";
 import { REVIEW_EVENT, reviewLine } from "./review-model.ts";
 import type { Review } from "./review-model.ts";
+import type { PanelBlock, PinKind } from "./views.ts";
 import { BACK_INTO, backInto, pagePathOf, where as whereIn, windowLine } from "./window-model.ts";
 
 /** One installed module as the band sees it. */
@@ -51,6 +89,19 @@ export interface ShellDeps {
   gateway: boolean;
   installed(module: string): boolean;
   known(module: string): boolean;
+  /** The installed modules' side panel blocks, in their order. */
+  blocks(): PanelBlock[];
+  /** The kinds of pin the installed modules announce (`pinKinds`). */
+  pinKinds(): PinKind[];
+  /** The pins with the file's state, on the tab's one subscription to `ui.pins`. */
+  pinsValue(fn: (value: PinsValue) => void): () => void;
+  pin(kind: string, key: string, label: string): Promise<PinAnswer>;
+  unpin(kind: string, key: string): Promise<PinAnswer>;
+  /** The pin act's `move`: before the pin named, or to the end for null. */
+  move(kind: string, key: string, before: { kind: string; key: string } | null): Promise<PinAnswer>;
+  toast(text: string, action?: { label: string; run: () => void }): unknown;
+  /** A clock for a line shown only after a while (`WaitClock`). */
+  clock(dueMs: number): Clock;
   place(host: Element, module: string, name: string, attrs?: Record<string, string>): Promise<Element | null>;
   modules(): PanelModule[];
   onModules(fn: () => void): void;
@@ -268,6 +319,669 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLE
   return node;
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+const FRAME_EVENT = "moxi-page-frame";
+const SECTIONS_EVENT = "moxi-panel-sections";
+const SECTION_EVENT = "moxi-panel-section";
+const FEED_EVENT = "moxi-panel-feed";
+
+/** A placed panel block, with what it last reported. */
+interface Seated {
+  block: PanelBlock;
+  key: string;
+  host: HTMLElement;
+  count: number;
+  needs: boolean;
+  feed: Feed | null;
+}
+
+/** One item of a strip. */
+interface StripItem {
+  id: string;
+  label: string;
+  /** A glyph's name, `diamond` for the Waiting item's, or "" for none. */
+  icon: string;
+  count: number;
+  /** Whether the count is amber. */
+  waits: boolean;
+  /** The filter a click opens the right side at; null for the side as it stands. */
+  filter: FeedFilter | null;
+  /** The accessible name and the words beside the strip, in place of the label and count. */
+  name?: string;
+  /** A `<moxi-ui-mark>` state drawn plain at the glyph's foot. */
+  mark?: string;
+  /** Words drawn in place of a glyph. */
+  text?: string;
+  /** Whether it is one pin's item. */
+  pin?: boolean;
+  /** What a press does once the side is open. */
+  opens?: () => void;
+}
+
+/** The shell's side panels: the toggles, the strips, the open sides and the page area.
+ * With no section on Home, it leaves the document as it found it. */
+function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, settings: HTMLElement,
+                     deps: Pick<ShellDeps, "blocks" | "place" | "gateway" | "pinKinds" | "pinsValue" | "pin" | "unpin"
+                                 | "move" | "toast" | "clock">): { draw: () => void; seat: () => void } {
+  let kept = readKept(null);
+  try {
+    kept = readKept(localStorage.getItem(PANELS_STORAGE));
+  } catch {
+    // A blocked store reads as the defaults.
+  }
+  /** What this visit chose, for the kind of window it was chosen in (`windowKind`). */
+  let session: { left: boolean | null; right: boolean | null } = { left: null, right: null };
+  let kind = windowKind(window.innerWidth);
+  let sections: Section[] = [];
+  let seeded: Section[] = [];
+  const seated = new Map<string, Seated>();
+  /** Where every placed block's host waits while its side's panel isn't drawn. */
+  const held = el("div");
+  held.className = "moxi-panel-held";
+  held.hidden = true;
+  root.append(held);
+  const list = new NeedsList();
+  let count: Count | null = null;
+  let needs = 0;
+  let filter: FeedFilter = "needs";
+  let optionsWidth = 0;
+  /** How much of the page area Home wants clear of the options panel before it moves. */
+  let optionsClear = CLEAR_PX;
+  let current: PageFrame | null = null;
+  let body: HTMLElement | null = null;
+  let area: HTMLElement | null = null;
+  let leftAside: HTMLElement | null = null;
+  let rightAside: HTMLElement | null = null;
+  let backdrop: HTMLElement | null = null;
+  let label: HTMLElement | null = null;
+  let parked: ParentNode | null = null;
+  let parkedNext: ChildNode | null = null;
+  const leftButton = toggleButton("left");
+  const rightButton = toggleButton("right");
+  const feed = new FeedView({
+    scroller: () => rightAside?.querySelector<HTMLElement>(".moxi-open") ?? null,
+    onFilter: (next) => {
+      filter = next;
+      draw();
+    },
+  });
+  const pinned = new PinnedView({
+    gateway: deps.gateway, kinds: deps.pinKinds, pinsValue: deps.pinsValue, pin: deps.pin, unpin: deps.unpin,
+    move: deps.move, place: deps.place, toast: deps.toast, clock: deps.clock, onStrip: () => draw(),
+  });
+  const hasKinds = (): boolean => deps.pinKinds().length > 0;
+  /** The frame's height the strip last fitted its pins to. */
+  let frameHeight = 0;
+  const rightCount = el("span");
+  rightCount.className = "moxi-panel-count";
+  rightCount.hidden = true;
+  rightButton.append(rightCount);
+
+  function save(): void {
+    try {
+      localStorage.setItem(PANELS_STORAGE, writeKept(kept));
+    } catch {
+      // Kept for this load only.
+    }
+  }
+
+  function onHome(): boolean {
+    const at = where(location.pathname);
+    return at !== null && at.module === "ui" && !at.windowed && isHomeRoute(at.route);
+  }
+
+  function toggleButton(side: Side): HTMLButtonElement {
+    const button = el("button");
+    button.type = "button";
+    button.className = "moxi-panel-toggle";
+    button.dataset.side = side;
+    button.append(document.createTextNode(side === "left" ? "Pinned" : "Needs you"));
+    button.addEventListener("click", () => onToggle(side, false));
+    return button;
+  }
+
+  function onToggle(side: Side, forceOpen: boolean): void {
+    if (side === "right" && optionsWidth > 0) return;
+    const windowPx = window.innerWidth;
+    const now = intent(windowPx, kept, session)[side];
+    const next = forceOpen ? true : !now;
+    session[side] = next;
+    if (windowPx >= DOCK_FROM) {
+      kept[side].open = next;
+      save();
+    }
+    draw();
+  }
+
+  function glyph(name: string): HTMLElement {
+    const node = document.createElement("moxi-ui-icon");
+    node.setAttribute("name", name);
+    return node;
+  }
+
+  function sectionBlock(section: Section): HTMLElement {
+    const box = el("section");
+    box.className = "moxi-panel-block";
+    box.dataset.section = section.id;
+    const head = el("h2");
+    if (section.icon !== "") head.append(glyph(section.icon));
+    head.append(el("span", section.title));
+    box.append(head);
+    const host = seated.get(section.id)?.host;
+    if (host !== undefined) box.append(host);
+    return box;
+  }
+
+  /** The sections: the placed blocks', then those the window event brought, by order. */
+  function gather(): void {
+    const own: Section[] = [...seated.values()].map((item) => ({
+      side: item.block.side, id: item.key, title: item.block.title, icon: item.block.icon,
+      order: item.block.order, count: item.count,
+    }));
+    const ids = new Set(own.map((item) => item.id));
+    sections = [...own, ...seeded.filter((item) => !ids.has(item.id))]
+      .sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    feed.setFeeds([...seated.values()].filter((item) => item.block.side === "right" && item.feed !== null)
+      .map((item) => ({ order: item.block.order, feed: item.feed as Feed })));
+  }
+
+  /** Keeps the named panel blocks for this visit to Home. */
+  function seat(): void {
+    const home = onHome();
+    const blocks = home ? deps.blocks() : [];
+    const wanted = new Map(blocks.map((block) => [`${block.module}.${block.name}`, block]));
+    for (const [key, item] of seated) {
+      if (wanted.has(key)) continue;
+      item.host.remove();
+      seated.delete(key);
+    }
+    for (const [key, block] of wanted) {
+      const old = seated.get(key);
+      if (old !== undefined) {
+        old.block = block;
+        continue;
+      }
+      const host = el("div");
+      host.className = "moxi-panel-host";
+      const item: Seated = { block, key, host, count: 0, needs: false, feed: null };
+      host.addEventListener(SECTION_EVENT, (event) => {
+        event.stopPropagation();
+        const detail = (event as CustomEvent).detail as { count?: unknown; needs?: unknown } | null;
+        const next = typeof detail?.count === "number" && Number.isFinite(detail.count) && detail.count > 0
+          ? Math.floor(detail.count) : 0;
+        item.count = next;
+        item.needs = typeof detail?.needs === "number" && detail.needs > 0;
+        gather();
+        draw();
+      });
+      host.addEventListener(FEED_EVENT, (event) => {
+        event.stopPropagation();
+        const next = readFeed(block.module, (event as CustomEvent).detail);
+        if (next === null) return;
+        item.feed = mergeFeed(item.feed, next);
+        gather();
+        draw();
+      });
+      held.append(host);
+      seated.set(key, item);
+      void deps.place(host, block.module, block.name);
+    }
+    gather();
+    if (!home || !hasKinds()) {
+      if (pinned.started) pinned.stop();
+      pinned.element.remove();
+    } else {
+      pinned.refresh();
+    }
+  }
+
+  /** A side's strip items: the left's sections; the right's Waiting on you, then each
+   * section's tile, or the section itself where it sends none. */
+  function stripItems(side: Side): StripItem[] {
+    const mine = sections.filter((item) => item.side === side);
+    const plain = (section: Section): StripItem => ({
+      id: section.id, label: section.title, icon: section.icon, count: section.count,
+      waits: seated.get(section.id)?.needs ?? false, filter: null,
+    });
+    if (side === "left") {
+      frameHeight = body?.clientHeight ?? 0;
+      return [...pinned.strip(frameHeight, mine.length), ...mine.map(plain)];
+    }
+    const waiting: StripItem = { id: "ui:needs", label: "Waiting on you", icon: "diamond", count: needs, waits: true,
+                                 filter: "needs" };
+    return [waiting, ...mine.map((section) => {
+      const tile = seated.get(section.id)?.feed?.tile ?? null;
+      if (tile === null) return plain(section);
+      const opens = isFilter(tile.opens) ? tile.opens : null;
+      return { id: tile.key, label: tile.label, icon: section.icon, count: tile.count ?? 0, waits: false, filter: opens };
+    })];
+  }
+
+  function onStripKey(strip: HTMLElement, event: KeyboardEvent): void {
+    const buttons = [...strip.querySelectorAll("button")];
+    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    const next = stripIndex(at < 0 ? 0 : at, buttons.length, event.key);
+    if (next === null) return;
+    event.preventDefault();
+    buttons.forEach((button, index) => { button.tabIndex = index === next ? 0 : -1; });
+    buttons[next].focus();
+  }
+
+  function onSepKey(side: Side, sep: HTMLElement, event: KeyboardEvent): void {
+    const grow = side === "left" ? "ArrowRight" : "ArrowLeft";
+    const shrink = side === "left" ? "ArrowLeft" : "ArrowRight";
+    if (event.key !== grow && event.key !== shrink) return;
+    event.preventDefault();
+    kept[side].width = nudge(side, kept[side].width, event.key === grow ? NUDGE_PX : -NUDGE_PX);
+    save();
+    draw();
+    sep.focus();
+  }
+
+  function onDrag(side: Side, sep: HTMLElement, event: PointerEvent): void {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startW = kept[side].width;
+    const move = (ev: PointerEvent): void => {
+      const delta = ev.clientX - startX;
+      kept[side].width = clampWidth(side, side === "left" ? startW + delta : startW - delta);
+      draw();
+    };
+    const up = (): void => {
+      sep.removeEventListener("pointermove", move);
+      sep.removeEventListener("pointerup", up);
+      save();
+    };
+    sep.setPointerCapture(event.pointerId);
+    sep.addEventListener("pointermove", move);
+    sep.addEventListener("pointerup", up);
+  }
+
+  function sideEl(side: Side): HTMLElement {
+    const aside = el("aside");
+    aside.className = "moxi-side";
+    aside.dataset.side = side;
+    aside.id = side === "left" ? "moxi-side-left" : "moxi-side-right";
+    aside.tabIndex = -1;
+    aside.setAttribute("aria-label", side === "left" ? "Pinned" : "Needs you");
+    const strip = el("div");
+    strip.className = "moxi-strip";
+    strip.setAttribute("role", "toolbar");
+    strip.setAttribute("aria-orientation", "vertical");
+    strip.setAttribute("aria-label", side === "left" ? "Pinned" : "Needs you");
+    strip.addEventListener("keydown", (event) => onStripKey(strip, event));
+    const open = el("div");
+    open.className = "moxi-open";
+    if (side === "right") open.addEventListener("scroll", () => feed.scrolled(), { passive: true });
+    const sep = el("div");
+    sep.className = "moxi-sep";
+    sep.setAttribute("role", "separator");
+    sep.setAttribute("aria-orientation", "vertical");
+    sep.tabIndex = 0;
+    const min = side === "left" ? LEFT_MIN : RIGHT_MIN;
+    const max = side === "left" ? LEFT_MAX : RIGHT_MAX;
+    sep.setAttribute("aria-valuemin", String(min));
+    sep.setAttribute("aria-valuemax", String(max));
+    sep.setAttribute("aria-label", side === "left" ? "Resize the Pinned panel" : "Resize the Needs you panel");
+    sep.addEventListener("keydown", (event) => onSepKey(side, sep, event));
+    sep.addEventListener("pointerdown", (event) => onDrag(side, sep, event));
+    sep.addEventListener("dblclick", () => {
+      kept[side].width = side === "left" ? LEFT_DEFAULT : RIGHT_DEFAULT;
+      save();
+      draw();
+    });
+    aside.append(strip, open, sep);
+    return aside;
+  }
+
+  /** Runs `move`, which takes the page out of the document and back, and gives the focus
+   * it dropped to the element that held it. */
+  function keepFocus(move: () => void): void {
+    let held = document.activeElement;
+    while (held?.shadowRoot?.activeElement) held = held.shadowRoot.activeElement;
+    const inPage = panel.contains(document.activeElement);
+    move();
+    if (inPage && held instanceof HTMLElement && held.isConnected) held.focus({ preventScroll: true });
+  }
+
+  let labelButton: HTMLElement | null = null;
+  /** Shows a strip item's words beside the strip, or hides them with null. */
+  function showLabel(side: Side, button: HTMLElement | null): void {
+    if (label === null || body === null) return;
+    labelButton = button;
+    label.hidden = button === null;
+    if (button === null) return;
+    const box = button.getBoundingClientRect();
+    const frameTop = body.getBoundingClientRect().top;
+    let centre = box.top + box.height / 2;
+    label.textContent = button.getAttribute("aria-label");
+    const pin = button.hasAttribute("data-pin");
+    label.toggleAttribute("data-pin", pin);
+    label.dataset.side = side;
+    if (pin) {
+      const half = label.getBoundingClientRect().height / 2;
+      centre = Math.max(Math.max(0, frameTop) + half, Math.min(centre, window.innerHeight - half));
+    }
+    label.style.top = `${centre - frameTop}px`;
+  }
+
+  /** A side that lies over the page starts where the frame does. The frame gives way to a
+   * line the shell shows above it at any time, so its size is watched. */
+  const placeTop = (): void => {
+    if (body !== null) root.style.setProperty("--moxi-side-top", `${body.getBoundingClientRect().top + body.clientTop}px`);
+  };
+  const watch = new ResizeObserver(() => {
+    placeTop();
+    // The strip fits its pins to the frame's height.
+    if (body !== null && hasKinds() && body.clientHeight !== frameHeight) draw();
+  });
+
+  function ensureBody(): void {
+    if (body !== null) return;
+    parked = panel.parentNode;
+    parkedNext = panel.nextSibling;
+    body = el("div");
+    body.className = "moxi-body";
+    leftAside = sideEl("left");
+    rightAside = sideEl("right");
+    area = el("div");
+    area.className = "moxi-page-area";
+    backdrop = el("div");
+    backdrop.className = "moxi-panel-backdrop";
+    backdrop.hidden = true;
+    label = el("div");
+    label.className = "moxi-strip-label";
+    label.setAttribute("role", "tooltip");
+    label.setAttribute("aria-hidden", "true");
+    label.hidden = true;
+    body.append(leftAside, area, rightAside, backdrop, label);
+    const frame = body;
+    const inner = area;
+    watch.observe(frame);
+    keepFocus(() => {
+      parked?.insertBefore(frame, panel);
+      inner.append(panel);
+    });
+    leftButton.setAttribute("aria-controls", leftAside.id);
+    rightButton.setAttribute("aria-controls", rightAside.id);
+  }
+
+  function releaseBody(): void {
+    if (body === null || parked === null) return;
+    for (const item of seated.values()) held.append(item.host);
+    if (pinned.started) held.append(pinned.element);
+    watch.disconnect();
+    root.style.removeProperty("--moxi-side-top");
+    const home = parked;
+    keepFocus(() => { home.insertBefore(panel, parkedNext); });
+    body.remove();
+    body = null;
+    area = null;
+    leftAside = null;
+    rightAside = null;
+    backdrop = null;
+    label = null;
+    labelButton = null;
+    panel.style.paddingRight = "";
+  }
+
+  function placeToggle(button: HTMLButtonElement, side: Side, show: boolean): void {
+    if (!show) {
+      button.remove();
+      return;
+    }
+    if (button.isConnected) return;
+    if (side === "left") top.insertBefore(button, top.firstChild);
+    else settings.after(button);
+  }
+
+  function paintSide(aside: HTMLElement, side: Side, pose: PageFrame["left"]["pose"], width: number): void {
+    const strip = aside.querySelector(".moxi-strip") as HTMLElement;
+    const open = aside.querySelector(".moxi-open") as HTMLElement;
+    const sep = aside.querySelector(".moxi-sep") as HTMLElement;
+    const items = stripItems(side);
+    const key = JSON.stringify(items);
+    if (aside.dataset.strip !== key) {
+      aside.dataset.strip = key;
+      const previous = [...strip.querySelectorAll("button")];
+      const keep = side === "left" && (hasKinds() || previous.some((button) => button.dataset.item === "ui:pinned"));
+      if (!keep) showLabel(side, null);
+      const focused = keep ? previous.find((button) => button === document.activeElement) : undefined;
+      const tab = focused ?? previous.find((button) => button.tabIndex === 0);
+      const at = tab === undefined ? 0 : previous.indexOf(tab);
+      const keptAt = keep ? items.findIndex((entry) => entry.id === tab?.dataset.item) : -1;
+      const nextAt = keptAt >= 0 ? keptAt : Math.min(at, items.length - 1);
+      const buttons = items.map((entry, index) => {
+        let button = keep ? previous.find((item) => item.dataset.item === entry.id) : undefined;
+        if (button === undefined) {
+          const made = el("button");
+          made.type = "button";
+          made.className = "moxi-strip-item";
+          made.dataset.item = entry.id;
+          for (const name of ["pointerenter", "focus"]) made.addEventListener(name, () => showLabel(side, made));
+          for (const name of ["pointerleave", "blur"]) made.addEventListener(name, () => showLabel(side, null));
+          button = made;
+        }
+        button.tabIndex = index === nextAt ? 0 : -1;
+        button.setAttribute("aria-label", entry.name ?? (entry.count > 0 ? `${entry.label}, ${entry.count}` : entry.label));
+        button.toggleAttribute("data-pin", entry.pin === true);
+        button.toggleAttribute("data-counted", entry.count > 0);
+        button.replaceChildren();
+        if (entry.icon === "diamond") button.append(diamond());
+        else if (entry.icon !== "") button.append(glyph(entry.icon));
+        if (entry.text !== undefined) button.append(el("span", entry.text));
+        if (entry.mark !== undefined && entry.mark !== "") {
+          const mark = document.createElement("moxi-ui-mark");
+          mark.setAttribute("plain", "");
+          mark.setAttribute("state", entry.mark);
+          mark.className = "moxi-strip-mark";
+          button.append(mark);
+        }
+        if (entry.count > 0) {
+          const badge = el("span", stripCount(entry.count));
+          badge.className = "moxi-strip-count";
+          if (entry.waits) badge.dataset.waits = "";
+          button.append(badge);
+        }
+        button.onclick = () => {
+          if (entry.filter !== null) {
+            filter = entry.filter;
+            feed.setFilter(entry.filter);
+          }
+          onToggle(side, true);
+          entry.opens?.();
+        };
+        return button;
+      });
+      if (keep) {
+        arrangeChildren(strip, buttons);
+        if (focused !== undefined && !strip.contains(focused)) buttons[nextAt]?.focus();
+        if (label?.dataset.side === side && !strip.contains(labelButton)) showLabel(side, null);
+      } else strip.replaceChildren(...buttons);
+    }
+    const mine = sections.filter((item) => item.side === side);
+    const blocks = JSON.stringify(mine.map((item) => [item.id, item.title, item.icon]));
+    if (side === "right") {
+      if (open.firstChild !== feed.element) open.replaceChildren(feed.element);
+    } else if (aside.dataset.sections !== `${hasKinds()}${blocks}`) {
+      aside.dataset.sections = `${hasKinds()}${blocks}`;
+      keepFocus(() => open.replaceChildren(...(hasKinds() ? [pinned.element] : []), ...mine.map(sectionBlock)));
+      if (!hasKinds()) pinned.element.remove();
+    }
+    aside.hidden = pose === "none";
+    aside.dataset.pose = pose;
+    aside.style.width = pose === "none" ? "" : `${width}px`;
+    if (pose !== "strip" && label?.dataset.side === side) showLabel(side, null);
+    strip.hidden = pose !== "strip";
+    if (pose === "strip" && labelButton?.hasAttribute("data-pin") && strip.contains(labelButton)) {
+      showLabel(side, labelButton);
+    }
+    open.hidden = pose === "strip" || pose === "none";
+    sep.hidden = pose === "strip" || pose === "none";
+    sep.setAttribute("aria-valuenow", String(kept[side].width));
+  }
+
+  function showNeeds(number: number): void {
+    rightCount.replaceChildren();
+    if (number <= 0) {
+      rightCount.hidden = true;
+      return;
+    }
+    rightCount.hidden = false;
+    rightCount.append(diamond(), document.createTextNode(String(number)));
+  }
+
+  function applyReserve(laid: PageFrame, drawn: boolean): void {
+    if (!drawn) {
+      panel.style.paddingRight = "";
+      return;
+    }
+    const reserve = optionsReserve(optionsWidth, laid.right.takes);
+    const extra = columnMoves(laid.pageArea, reserve, optionsClear) ? reserve : 0;
+    panel.style.paddingRight = extra > 0 ? `${32 + extra}px` : "";
+  }
+
+  function publish(laid: PageFrame, home: boolean, rightFilled: boolean): void {
+    setShowsState({
+      home, rightPose: laid.right.pose, optionsOpen: optionsWidth > 0, filter, rightFilled,
+    });
+  }
+
+  function closeOver(): boolean {
+    if (current === null) return false;
+    let changed = false;
+    for (const side of ["left", "right"] as const) {
+      if (current[side].pose !== "over") continue;
+      session[side] = false;
+      if (window.innerWidth >= DOCK_FROM) kept[side].open = false;
+      changed = true;
+    }
+    if (!changed) return false;
+    if (window.innerWidth >= DOCK_FROM) save();
+    draw();
+    return true;
+  }
+
+  function draw(): void {
+    const home = onHome();
+    const fill = {
+      left: home && (sections.some((item) => item.side === "left") || hasKinds()),
+      right: home && sections.some((item) => item.side === "right"),
+    };
+    const windowPx = window.innerWidth;
+    if (windowKind(windowPx) !== kind) {
+      kind = windowKind(windowPx);
+      session = { left: null, right: null };
+    }
+    const laid = layout(windowPx, kept, intent(windowPx, kept, session), fill);
+    current = laid;
+    const drawn = laid.left.pose !== "none" || laid.right.pose !== "none";
+    root.toggleAttribute("data-panels", drawn);
+    if (!drawn) {
+      pinned.setOpen(false);
+      releaseBody();
+      placeToggle(leftButton, "left", false);
+      placeToggle(rightButton, "right", false);
+      applyReserve(laid, false);
+      publish(laid, home, fill.right);
+      window.dispatchEvent(new CustomEvent(FRAME_EVENT));
+      return;
+    }
+    ensureBody();
+    if (laid.left.pose !== "none" && hasKinds()) pinned.start();
+    pinned.setOpen(laid.left.pose === "docked" || laid.left.pose === "over");
+    paintSide(leftAside as HTMLElement, "left", laid.left.pose, laid.left.width);
+    paintSide(rightAside as HTMLElement, "right", laid.right.pose, laid.right.width);
+    if (backdrop !== null) backdrop.hidden = !laid.backdrop;
+    placeTop();
+    placeToggle(leftButton, "left", laid.left.pose !== "none");
+    placeToggle(rightButton, "right", laid.right.pose !== "none");
+    leftButton.setAttribute("aria-expanded", String(laid.left.pose === "docked" || laid.left.pose === "over"));
+    rightButton.setAttribute("aria-expanded", String(laid.right.pose === "docked" || laid.right.pose === "over"));
+    showNeeds(needs);
+    applyReserve(laid, true);
+    publish(laid, home, fill.right);
+    window.dispatchEvent(new CustomEvent(FRAME_EVENT));
+  }
+
+  bindOpen((section) => {
+    const home = onHome();
+    const rightFilled = sections.some((item) => item.side === "right");
+    if (!canOpen({ home, rightFilled, windowPx: window.innerWidth, optionsOpen: optionsWidth > 0 })) return false;
+    session.right = true;
+    if (window.innerWidth >= DOCK_FROM) {
+      kept.right.open = true;
+      save();
+    }
+    filter = section;
+    feed.setFilter(section);
+    draw();
+    feed.focus();
+    return true;
+  });
+
+  root.addEventListener("moxi-panels-options", (event) => {
+    const { detail } = event as CustomEvent;
+    const next = readSide(detail);
+    const clear = typeof detail?.clear === "number" ? detail.clear : CLEAR_PX;
+    if (next === optionsWidth && clear === optionsClear) return;
+    optionsWidth = next;
+    optionsClear = clear;
+    if (current !== null) applyReserve(current, root.hasAttribute("data-panels"));
+    const home = onHome();
+    publish(current ?? layout(window.innerWidth, kept, intent(window.innerWidth, kept, session), {
+      left: false, right: false,
+    }), home, sections.some((item) => item.side === "right"));
+  });
+  addEventListener("resize", () => draw());
+  addEventListener(SECTIONS_EVENT, (event) => {
+    const read = readSections((event as CustomEvent).detail);
+    if (read === null) return;
+    seeded = read.sections;
+    gather();
+    draw();
+  });
+  // Home's senders: the list takes them, Home gets the count back before the dispatch
+  // returns, and the right side draws the same count in the same task.
+  let painting = false;
+  addEventListener(SENDERS_EVENT, (event) => {
+    const detail = (event as CustomEvent).detail as { senders?: unknown; count?: Count | null } | null;
+    const handed = readHanded(detail);
+    if (detail === null || handed === null) return;
+    list.take(handed);
+    count = list.count();
+    detail.count = count;
+    feed.setNeeds(count, list.heard);
+    const next = list.heard ? count.needs : 0;
+    if (next === needs || painting) {
+      needs = next;
+      return;
+    }
+    needs = next;
+    painting = true;
+    queueMicrotask(() => {
+      painting = false;
+      draw();
+    });
+  });
+  document.addEventListener("keydown", (event) => {
+    // The Pinned finder takes Escape in its window handler.
+    if (event.key !== "Escape" || event.defaultPrevented || optionsWidth > 0 || pinned.finderOpen) return;
+    if (!closeOver()) return;
+    event.preventDefault();
+  });
+  document.addEventListener("click", (event) => {
+    const target = event.target as Node | null;
+    if (target === null) return;
+    if (leftButton.contains(target) || rightButton.contains(target)) return;
+    if (leftAside?.contains(target) || rightAside?.contains(target)) return;
+    closeOver();
+    // Before the page's own handlers, so a click that opens a side doesn't close it again.
+  }, { capture: true });
+  return { draw, seat };
+}
+
 export function boot(deps: ShellDeps): void {
   const root = document.getElementById("moxi-shell") as HTMLElement;
   const top = root.querySelector(".moxi-top") as HTMLElement;
@@ -281,6 +995,7 @@ export function boot(deps: ShellDeps): void {
   const choices = root.querySelector("#moxi-review") as HTMLElement | null;
   const windowName = root.querySelector("#moxi-window-name") as HTMLElement;
   const back = root.querySelector("#moxi-back-into") as HTMLButtonElement;
+  const sides = mountPanels(root, top, panel, settings, deps);
   let shown = "";
   let reviews = 0;
   let pageTitle: string | null = null;
@@ -434,6 +1149,8 @@ export function boot(deps: ShellDeps): void {
           link.href = `/m/${entry.module}/${entry.route}`;
           link.dataset.module = entry.module;
           link.dataset.route = entry.route;
+          // The name's words again, for shell.css to hold their width at 600.
+          link.dataset.text = entry.title;
           if (isCurrent(entry, at)) link.setAttribute("aria-current", "page");
           return link;
         }));
@@ -460,6 +1177,7 @@ export function boot(deps: ShellDeps): void {
     band.hidden = !open;
     bandShown = open && narrow.matches;
     button.setAttribute("aria-expanded", String(open));
+    sides.draw();
   };
   /** Whether the band is open at a phone's width, where Escape, a click outside and a
    * focus a person moves outside close it and Tab walks it (`bandTab`). */
@@ -469,9 +1187,11 @@ export function boot(deps: ShellDeps): void {
   narrow.addEventListener("change", settle);
 
   const go = (): void => {
+    sides.seat();
     settle();
     renderBand();
     renderPanel();
+    sides.draw();
   };
 
   // A link marked with its module, the shell's own or one a page draws in its shadow
@@ -588,6 +1308,8 @@ export function boot(deps: ShellDeps): void {
   // Each event that reads the review again starts the read before it asks for a draw, so
   // the draw waits for its line.
   deps.onModules(() => {
+    sides.seat();
+    sides.draw();
     renderBand();
     void showReview();
     gate.refresh(signature() !== shown, redraw);
@@ -617,4 +1339,6 @@ export function boot(deps: ShellDeps): void {
   renderBand();
   void showReview();
   renderPanel();
+  sides.seat();
+  sides.draw();
 }

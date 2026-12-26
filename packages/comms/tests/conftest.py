@@ -33,6 +33,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,6 +45,7 @@ from moxi_comms import scoped as scoped_mod
 from moxi_comms.adapters.claude_shim import ACTIVITY_METHODS, ClaudeShim
 from moxi_comms.claimfile import HOLDS
 from moxi_comms.claimhold import CLAIM_SOCKET_ENV, ClaimServer
+from moxi_comms.client import DaemonError
 from moxi_comms.daemon import Daemon
 from moxi_comms.local_record import LocalRecord
 from moxi_comms.membership import SELF, root_of
@@ -148,6 +150,33 @@ class WrapperHandle:
 
     def close(self) -> None:
         pass
+
+
+class StartFails:
+    """A stand-in for an adapter whose start raises `cause`, for a wrapper's `serve`: it
+    has what `serve` sets and reads before the start, and `HARNESS`."""
+
+    def __init__(self, cause: BaseException, *, harness: str = "", qualified="planner@proj-a"):
+        self.cause, self.HARNESS = cause, harness
+        self.agent = types.SimpleNamespace(qualified=qualified)
+        self.tool_token = object()
+        self.exit_requested = threading.Event()
+        self.stopped = False
+
+    def start(self) -> None:
+        raise self.cause
+
+    def stop(self) -> None:
+        self.stopped = True
+
+
+def startup_failure_logged(caplog, adapter: StartFails) -> list[str]:
+    """The lines `serve` logged for `adapter`'s failed start, after checking they came
+    from the wrappers' shared logger, which names no harness."""
+    lines = [r for r in caplog.records if "failed during startup" in r.getMessage()]
+    assert [r.name for r in lines] == ["comms.wrapper"], caplog.text
+    assert adapter.stopped
+    return [r.getMessage() for r in lines]
 
 
 #: The mark of a test that makes a Unix socket of its own (a 0.2 daemon or holder, a
@@ -698,6 +727,21 @@ def threads_end():
 
 
 @pytest.fixture(autouse=True)
+def stop_secrets_worker(threads_end):
+    """secrets' fallback worker, if a test started it, is stopped when the test comes
+    down, before `threads_end` looks.
+
+    Where google-re2 is not installed (its `re2` extra installs it only below Python
+    3.15), secrets scans in a child process with a thread kept for the life of the
+    process. secrets is an optional module, reached at call time: a test run where it is
+    absent, or never loaded, imports nothing of it here."""
+    yield
+    fallback = sys.modules.get("moxi_secrets.fallback")
+    if fallback is not None:
+        fallback.shutdown()
+
+
+@pytest.fixture(autouse=True)
 def no_daemon_outlives_its_test(env):
     """No comms daemon still serves the test's own address when the test comes down.
 
@@ -1099,6 +1143,30 @@ def frame_kinds(frames, kind):
 # The queue's release points ride `activity` frames from the
 # binding's own connection. These send them raw through an adapter's own daemon client,
 # so a test of the daemon does not depend on which adapter code sends them.
+
+def reregister(adapter) -> None:
+    """Replace a harness adapter's live registration: close its connection and register
+    again, trying until the daemon has dropped the old binding.
+
+    It holds `claims.register_lock` throughout, as `start` does, so the adapter's
+    supervisor skips its turn while the claim is offline here. The old connection's close
+    says nothing, since the adapter is marked offline before it."""
+    with adapter.claims.register_lock:
+        with adapter._lock:
+            old, adapter._daemon = adapter._daemon, None
+            adapter.offline = True
+        if old is not None:
+            old.close()
+        deadline = time.monotonic() + PROC_WAIT_S
+        while True:
+            try:
+                adapter.connect_daemon()
+                return
+            except DaemonError as exc:
+                if "already bound" not in str(exc) or time.monotonic() > deadline:
+                    raise
+                time.sleep(0.05)
+
 
 def own_activity(adapter, **fields) -> None:
     """One `activity` frame on `adapter`'s own daemon connection, with its session

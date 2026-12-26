@@ -11,16 +11,16 @@ from moxi import cli, config, modules
 from moxi.units import switch_problem
 
 import moxi_rounds.api
-from moxi_rounds import ci_times, cloud_send, module, notices, paths, render_step, sweeping, trial
+from moxi_rounds import (ci_times, cloud_send, module, notices, pass_record, paths,
+                         render_step, sweeping, trial)
 
 
 def test_the_module_loads_at_interface_one_with_its_read_api():
-    for iface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12):
+    for iface in range(1, 15):
         found = modules.load("rounds", interface=iface)
         assert found.state == modules.PRESENT, found.reason
         assert found.api is moxi_rounds.api
-    for iface in (10, 13):
-        assert modules.load("rounds", interface=iface).state != modules.PRESENT
+    assert modules.load("rounds", interface=15).state != modules.PRESENT
 
 
 def test_the_announcement_names_the_command_the_settings_and_their_check():
@@ -55,13 +55,17 @@ def test_the_optional_modules_are_the_ones_rounds_links_to():
     assert dict(found.gated) == {}
 
 
-def test_the_announcement_declares_the_queue_run_stamp_and_the_quiet_ticket():
+def test_the_announcement_declares_the_variables_rounds_reads_of_itself():
     found = modules.load("rounds")
     assert dict(found.internal_env) == {
         "MOXI_LAUNCHER_QUEUE_RUN":
             "launcher stamp: the request id of the queued command run this process "
             "belongs to, read by a waiting check to tell the queue when it leaves and "
             "rejoins the command count",
+        "MOXI_ROUNDS_CHECK_BEGAN":
+            "check stamp: the round, the stage and the round's last event as a check "
+            "began, given to the fresh process that takes its place after an update of "
+            "the install, so a result recorded meanwhile still ends it",
         "MOXI_ROUNDS_QUIET_TICKET":
             "quiet gate stamp: the live ticket file of the gated rounds process that "
             "started this one, so a gated verb it runs writes no ticket of its own",
@@ -69,10 +73,14 @@ def test_the_announcement_declares_the_queue_run_stamp_and_the_quiet_ticket():
     assert dict(found.session_env) == {}
 
 
-def test_the_stores_are_the_eight_rounds_keeps():
+def test_the_stores_are_the_nine_rounds_keeps():
     found = modules.load("rounds")
-    assert set(found.stores) == {"ci_times", "cloud_sessions", "index", "shots", "stalls",
-                                 "sweeps", "notices", "trials"}
+    assert set(found.stores) == {"ci_times", "cloud_sessions", "index", "passes", "shots",
+                                 "stalls", "sweeps", "notices", "trials"}
+    passes = found.stores["passes"]
+    assert (passes["root"], passes["path"], passes["kind"]) == (
+        "state", pass_record.RECORDS_DIR, "dir")
+    assert passes["rebuildable"] is True
     sessions = found.stores["cloud_sessions"]
     assert (sessions["root"], sessions["path"], sessions["kind"]) == (
         "state", cloud_send.SESSIONS_DIR, "dir")
@@ -179,3 +187,38 @@ def test_the_questions_row_is_a_home_row_between_the_launchers_and_comms():
     assert refused == []
     [row] = [one for one in placed if one["name"] == "questions"]
     assert (row["element"], row["home_as"], row["order"]) == ("moxi-rounds-questions", "row", 150)
+
+
+def test_the_session_facts_are_a_home_facts_component_about_sessions():
+    snapshot = pytest.importorskip("moxi_ui.snapshot", reason="ui is not installed")
+    facts = module.COMPONENTS["session-facts"]
+    assert {key: facts[key] for key in ("script", "title", "contract", "place", "home", "home_as",
+                                        "about", "order")} == {
+        "script": "session-facts.js", "title": "Rounds", "contract": 1, "place": "block",
+        "home": True, "home_as": "facts", "about": "session", "order": 40}
+    web = importlib.resources.files("moxi_rounds") / "web"
+    assets = sorted(one.name for one in web.iterdir() if one.name.endswith(".js"))
+    assert "session-facts.js" in assets
+    placed, refused = snapshot.check_components("rounds", module.COMPONENTS, has_page=True,
+                                                assets=assets)
+    assert refused == []
+    [found] = [one for one in placed if one["name"] == "session-facts"]
+    assert (found["element"], found["home_as"], found["about"], found["order"]) == (
+        "moxi-rounds-session-facts", "facts", ["session"], 40)
+
+
+def test_the_panel_feed_fills_home_s_right_side():
+    snapshot = pytest.importorskip("moxi_ui.snapshot", reason="ui is not installed")
+    feed = module.COMPONENTS["panel-feed"]
+    assert {key: feed[key] for key in ("script", "title", "contract", "place", "panel",
+                                       "order", "icon")} == {
+        "script": "panel-feed.js", "title": "Rounds", "contract": 1, "place": "block",
+        "panel": "right", "order": 100, "icon": "round"}
+    web = importlib.resources.files("moxi_rounds") / "web"
+    assets = sorted(one.name for one in web.iterdir() if one.name.endswith(".js"))
+    assert "panel-feed.js" in assets
+    placed, refused = snapshot.check_components("rounds", module.COMPONENTS, has_page=True,
+                                                assets=assets)
+    assert refused == []
+    [found] = [one for one in placed if one["name"] == "panel-feed"]
+    assert found["element"] == "moxi-rounds-panel-feed"

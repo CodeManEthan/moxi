@@ -10,8 +10,10 @@ import json
 import shlex
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from moxi import times as moxi_times
@@ -63,11 +65,18 @@ class FakeCi:
     the background (`start_check`, `start_local`) runs the same call in a
     `queue_ci.Background`, its place kept in the call's record as `place`: while
     `check_gate` is set to an event the run waits for it (at most `GATE_S`, and ends at
-    once when it is ended), else it has ended when the start returns. The bound each
+    once when it is ended), else it has ended when the start returns. A local check's
+    start (`start_local`) waits so for `local_gate` alone, as a run waiting for its place
+    or, with `local_begun`, as one whose command has begun (its tip kept in `begun`),
+    which, when ended, gives `local_stopped_code` as its exit; each tip it starts at is
+    kept in `local_starts`. A local run asked for in this thread while `local_gate` is
+    shut fails the test: a pass would wait for it. The bound each
     rerun, failure log and removal is given is kept in `bounds`, by its kind, and a
     failure log raises `queue_ci.RanOut` while `log_ran_out` is set."""
 
-    GATE_S = 30.0
+    #: Far over what a few passes take on a slow, full machine: a gate that runs out
+    #: ends its run as if it had been let go.
+    GATE_S = 180.0
 
     def __init__(self):
         self.word = ci.GREEN
@@ -109,6 +118,11 @@ class FakeCi:
         self.checks: list[dict] = []
         self.local_waits: list[float | None] = []
         self.check_gate = None
+        self.local_gate = None
+        self.local_begun = False
+        self.local_stopped_code = -15
+        self.begun: list[str] = []
+        self.local_starts: list[str] = []
         self.started: list[queue_ci.Background] = []
         self.bounds: list[tuple[str, float | None]] = []
         self.log_ran_out = False
@@ -152,14 +166,14 @@ class FakeCi:
         return queue_ci.HeldRun(tuple(argv), code, self.check_ended, 2.5,
                                 str(place / "carry.log"), {"check_lock": 1})
 
-    def _background(self, place, argv, run, *, on_done=None):
-        gate = self.check_gate
-
+    def _background(self, place, argv, run, *, on_done=None, gate=None, stopped=None):
         def call(running):
             if gate is not None:
                 deadline = time.monotonic() + self.GATE_S
                 while not gate.wait(0.02) and time.monotonic() < deadline:
                     if running.stopped:
+                        if stopped is not None:
+                            return stopped()
                         raise queue_ci.Ended("the run was ended while it waited")
             return run()
 
@@ -178,7 +192,7 @@ class FakeCi:
             place, argv, lambda: self.check(
                 place, argv, values, timeout_s=timeout_s, memory_mib=memory_mib,
                 workers=workers, alone=alone, wait_s=wait_s, record=record),
-            on_done=on_done)
+            on_done=on_done, gate=self.check_gate)
         self.checks[record].update({"argv": list(argv), "values": dict(values),
                                     "timeout_s": timeout_s, "memory_mib": memory_mib,
                                     "workers": workers, "alone": alone, "wait_s": wait_s,
@@ -187,11 +201,24 @@ class FakeCi:
 
     def start_local(self, place, values, *, wait_s=None, command_env=None,
                     on_done=None):
+        tip = values["tip"]
+        self.local_starts.append(tip)
+        stopped = None
+        if self.local_begun:
+            self.begun.append(tip)
+            code = self.local_stopped_code
+
+            def stopped():
+                return queue_ci.Local(("ci-local", tip), code, 0.1,
+                                      str(place / "local.log"), {"check_lock": 1})
         return self._background(
-            place, ("ci-local", values["tip"]),
-            lambda: self.local(place, values, wait_s=wait_s), on_done=on_done)
+            place, ("ci-local", tip), lambda: self.local(place, values, wait_s=wait_s),
+            on_done=on_done, gate=self.local_gate, stopped=stopped)
 
     def local(self, place, values, *, wait_s=None):
+        if (self.local_gate is not None and not self.local_gate.is_set()
+                and threading.current_thread() is threading.main_thread()):
+            raise AssertionError("a lander pass waited for a local check")
         self.local_waits.append(wait_s)
         self.locals.append(values["tip"])
         self.local_values.append(dict(values))
@@ -360,16 +387,19 @@ def ready(repo, configure, capsys, tmp_path):
 @pytest.fixture
 def fake():
     """A `FakeCi`; afterwards every check it started in the background is let go and
-    waited for, and the lander forgets the carry's checks it holds and the tags it
-    knows."""
+    waited for, and the lander forgets the carry's and local checks it holds, the runs it
+    holds in the check line and the tags it knows."""
     made = FakeCi()
     yield made
-    if made.check_gate is not None:
-        made.check_gate.set()
+    for gate in (made.check_gate, made.local_gate):
+        if gate is not None:
+            gate.set()
     for started in made.started:
         started.wait(FakeCi.GATE_S)
     batching._CARRYING.clear()
     batching._KNOWN_TAGS.clear()
+    batching._LOCAL_CHECKS.clear()
+    batching._IN_LINE.clear()
 
 
 @pytest.fixture
@@ -660,19 +690,20 @@ def test_a_lander_killed_during_its_local_run_runs_it_before_landing(
         repo, ready, fake, lander_pass, tmp_path, configure):
     configure('ci = { workflows = ["ci.yml"], local = { command = "ci-local" } }')
     tip = ready().rev()
-    local = fake.local
+    start_local = fake.start_local
 
-    def killed(place, values):
+    def killed(place, values, **_more):
         raise Killed
 
-    fake.local = killed
+    fake.start_local = killed
     with pytest.raises(Killed):
         lander_pass()
-    fake.local = local
+    fake.start_local = start_local
     batch = queue().running()
     assert [one["kind"] for one in batch.runs] == [batching.PUSHED]
     lander_pass()
     assert fake.locals == [batch.candidate]
+    lander_pass()
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
     ran = events(tmp_path, ROUND, checking.RAN)[-1]
     assert (ran["step"], ran["commit"], ran["candidate"]) == (ci.LOCAL, tip,
@@ -685,16 +716,19 @@ def test_a_stalled_local_check_keeps_the_batch_for_the_next_lander_pass(
     ready()
     fake.local_refusal = "the check line made no progress for 21600 s"
 
-    said = lander_pass()
+    said = lander_pass() + lander_pass()
 
     batch = queue().running()
     assert batch is not None
-    assert [one["kind"] for one in batch.runs] == [batching.PUSHED, batching.LOCAL_WAIT]
-    assert batch.runs[-1]["reason"] == fake.local_refusal
+    assert [one["kind"] for one in batch.runs] == [
+        batching.PUSHED, batching.LOCAL_STARTED, batching.LOCAL_WAIT, batching.LOCAL_STARTED,
+        batching.READ]
+    assert batch.runs[2]["reason"] == fake.local_refusal
     assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
     assert any("trying again at the next pass" in line for line in said)
 
     fake.local_refusal = None
+    lander_pass()
     lander_pass()
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
 
@@ -821,6 +855,44 @@ def test_a_push_refusal_naming_no_member_is_tried_again_then_pauses_the_queue(
     assert queue().member(ROUND, "B1").state == queue_file.QUEUED
     lander_pass()
     assert queue().running() is None
+
+
+def test_a_pause_quotes_the_refusal(repo, ready, fake, lander_pass):
+    ready()
+    fake.refusal = ("checking 1,200 commits for origin\nchecked 200 of 1,200 commits\n"
+                    "repo: a made-up gate refused the push")
+    lander_pass()
+    lander_pass()
+    assert queue().paused.endswith("refused twice: repo: a made-up gate refused the push")
+
+
+def test_a_push_past_its_limit_gives_the_command(git_repo, tmp_path, monkeypatch):
+    bare = tmp_path / "remote.git"
+    git_repo.git("init", "-q", "--bare", str(bare))
+    git_repo.git("remote", "add", "origin", str(bare))
+    slow = tmp_path / "slow"
+    slow.touch()
+    hook = Path(git_repo.git("rev-parse", "--path-format=absolute", "--git-common-dir"))
+    (hook / "hooks").mkdir(exist_ok=True)
+    (hook / "hooks" / "pre-push").write_text(
+        f"#!/bin/sh\n[ -f {shlex.quote(slow.as_posix())} ] && sleep 30\nexit 0\n")
+    (hook / "hooks" / "pre-push").chmod(0o755)
+    monkeypatch.setattr(queue_ci, "PUSH_TIMEOUT_S", 2)
+    found = SimpleNamespace(remote="origin")
+    commit = git_repo.rev("main")
+
+    said = queue_ci.QueueCi(found, local_log=tmp_path / "local.log").push(
+        git_repo.root, commit, "ci/main")
+
+    assert said.ran_out and len(said.said.splitlines()) == 1
+    lead, _, command = said.said.partition(
+        "; push it once by hand, which has no time limit: ")
+    assert lead.endswith("gave no answer in 2 seconds")
+    assert command == (f"git -C {checking._pasted(str(git_repo.root))} push origin "
+                       f"+{commit}:refs/heads/ci/main")
+    slow.unlink()
+    assert subprocess.run(command, shell=True, check=False).returncode == 0
+    assert git_repo.git("--git-dir", str(bare), "rev-parse", "refs/heads/ci/main") == commit
 
 
 # -- the landing re-read -----------------------------------------------------------------
@@ -953,6 +1025,7 @@ def test_a_busy_lock_at_the_local_run_of_a_batch_with_no_target_waits_for_that_b
 
     lander_pass()
     assert fake.locals == [str(batch.candidate)]
+    lander_pass()
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
     assert [one.get("state") for one in read_waits()] == ["waiting", "ready"]
 
@@ -3415,11 +3488,12 @@ def test_a_failing_local_run_is_rerun_then_compared_with_local_at_m(
     fake.local_code, fake.local_codes[main_head] = 1, 0
     lander_pass()
     candidate = queue().running().candidate
-    lander_pass()
-    lander_pass()
+    for _ in range(4):
+        lander_pass()
     confirmation = queue().running()
     assert fake.locals == [candidate, candidate, main_head, confirmation.candidate]
-    lander_pass()
+    for _ in range(3):
+        lander_pass()
     lander_pass(batching.ABSENT_S)
     assert events(tmp_path, ROUND, "queue.ejected")[-1]["failures"] == [LOCAL_FAILED]
 
@@ -3433,9 +3507,11 @@ def test_a_stalled_local_comparison_keeps_a_moved_target_batch_for_retry(
     lander_pass()
     batch = queue().running()
     lander_pass()
+    lander_pass()
 
     repo.commit("hand.txt", "a hand commit on main")
     fake.local_refusal = "check line stalled while waiting for its holder"
+    lander_pass()
     lander_pass()
 
     found = queue()
@@ -3443,8 +3519,10 @@ def test_a_stalled_local_comparison_keeps_a_moved_target_batch_for_retry(
     assert found.running().id == batch.id
     assert kept.why is None and len(found.batches) == 1
     assert found.member(ROUND, "B1").state == queue_file.IN_BATCH
-    assert kept.runs[-1]["kind"] == batching.LOCAL_WAIT
-    assert kept.runs[-1]["commit"] == main_head
+    waits = [one for one in kept.runs if one["kind"] == batching.LOCAL_WAIT]
+    assert [one["commit"] for one in waits] == [main_head]
+    assert kept.runs[-1]["kind"] == batching.LOCAL_STARTED
+    assert kept.runs[-1]["head"] == main_head
 
 
 def test_a_local_failure_main_has_too_lands_and_the_gate_accepts_it(
@@ -3452,7 +3530,7 @@ def test_a_local_failure_main_has_too_lands_and_the_gate_accepts_it(
     configure('ci = { workflows = ["ci.yml"], local = { command = "ci-local" } }')
     ready()
     fake.local_code = 1
-    for _ in range(3):
+    for _ in range(5):
         lander_pass()
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
     assert events(tmp_path, ROUND, ci.READ)[-1]["excused"] == [LOCAL_FAILED]
@@ -3879,6 +3957,9 @@ def test_a_released_hold_counts_as_a_hunt_and_lands_without_waiting_for_beside_t
     assert len(released) == holds
     assert {queue().trees().root(one).id for one in released} == {root.id}
     assert [one.id for one in queue().trees().hunts()] == [root.id, beside_id]
+    # A merge made again within a second is the same commit, still red in the fake's words.
+    for one in released:
+        fake.words[str(one.candidate)] = ci.PENDING
 
     fake.words[str(queue().batch(second_beside).candidate)] = ci.RED
     fake.failed_at[str(queue().batch(second_beside).candidate)] = [

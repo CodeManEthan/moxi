@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  CHANGED, Feed, parseAdded, parseKinds, parseListing, parseOne, parseProjects, parseRemoveCheck, parseRemoveStatus, parseWhere,
+  CHANGED, Feed, parseAdded, parseGithub, parseKinds, parseListing, parseOne, parseProjects, parseRemoveCheck, parseRemoveStatus, parseWhere,
   parseQuestions, parseWritten,
   PICKED, RETRIES, saidOf,
 } from "../src/feed.ts";
@@ -179,4 +179,15 @@ test("questions take their fields, an after of two, and nothing else", () => {
   assert.equal(parseQuestions({ questions: [{ ...q, after: ["push"] }] }), null);
   assert.equal(parseQuestions({ questions: [{ ...q, later: null }] }), null);
   assert.equal(parseQuestions({}), null);
+});
+
+test("parseGithub takes an owner/name or null, and nothing else becomes a link", () => {
+  assert.deepEqual(parseGithub({ github: "acme/widget.js" }), { github: "acme/widget.js" });
+  assert.deepEqual(parseGithub({ github: null }), { github: null });
+  for (const bad of ["acme", "acme/a/b", "https://github.com/acme/w", "javascript:alert(1)//x/y", "-a/b", "a/..",
+                     "a/.", "a b/c", `${"o".repeat(40)}/n`, 5]) {
+    assert.equal(parseGithub({ github: bad }), null, String(bad));
+  }
+  assert.equal(parseGithub(null), null);
+  assert.equal(parseGithub({}), null);
 });

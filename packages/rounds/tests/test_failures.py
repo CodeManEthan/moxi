@@ -8,6 +8,7 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
 from moxi_dev.testing import console_script
 from moxi_rounds import ci, failures, queue_ci
 
@@ -312,3 +313,200 @@ def test_the_implicated_members_are_every_failures_candidates_in_first_named_ord
         {"candidates": [["a", "B1"], ["c", "B2"]]}]}
     assert failures.implicated(record) == [["b", "B1"], ["a", "B1"], ["c", "B2"]]
     assert failures.implicated({"rank": "none", "failures": []}) == []
+
+
+# -- each failed job's own log -------------------------------------------------------------
+
+GH_LOGS = """
+import json, sys
+from pathlib import Path
+here = Path(DATA)
+args = sys.argv[1:]
+with open(here / "calls.jsonl", "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(args) + "\\n")
+answers = json.loads((here / "answers.json").read_text(encoding="utf-8"))
+if "--log-failed" in args:
+    key = "run"
+elif args[-1].endswith("/logs"):
+    key = args[-1].split("/")[-2]
+else:
+    key = "page"
+answer = answers.get(key, {"err": "gh: Not Found (HTTP 404)", "code": 1})
+sys.stdout.write(answer.get("out", ""))
+sys.stderr.write(answer.get("err", ""))
+raise SystemExit(answer.get("code", 0))
+"""
+
+
+def a_failed(name: str, job_id: int | None, conclusion: str = "failure") -> dict:
+    found = {"name": name, "status": "completed", "conclusion": conclusion}
+    return found if job_id is None else {**found, "id": job_id}
+
+
+class GhLogs:
+    """A stand-in gh first on PATH: the built-in read of a run's jobs prints `jobs` as one
+    page, the read of a job's log by id prints `logs[<id>]` (a 404 for an id it lacks),
+    and `gh run view --log-failed` prints `run_log`; each argv is recorded."""
+
+    def __init__(self, tmp_path: Path, monkeypatch, jobs, logs=None, run_log=""):
+        self.data = tmp_path / "gh-data"
+        self.data.mkdir()
+        answers = {"page": {"out": json.dumps({"jobs": jobs})}, "run": {"out": run_log}}
+        for key, log in (logs or {}).items():
+            answers[str(key)] = log if isinstance(log, dict) else {"out": log}
+        (self.data / "answers.json").write_text(json.dumps(answers), encoding="utf-8")
+        bin_dir = tmp_path / "gh-bin"
+        bin_dir.mkdir()
+        console_script(bin_dir, "gh", GH_LOGS.replace("DATA", repr(str(self.data))))
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{Path(sys.executable).parent}")
+
+    def calls(self) -> list[list[str]]:
+        path = self.data / "calls.jsonl"
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+    def log_calls(self) -> list[list[str]]:
+        return [call for call in self.calls()
+                if call[-1].endswith("/logs") or "--log-failed" in call]
+
+
+def a_queue(tmp_path: Path, repo: str = "owner/name") -> queue_ci.QueueCi:
+    found = ci.Declared(workflows=(ci.Workflow("ci.yml"),), local=None,
+                        local_timeout_s=None, remote="origin",
+                        status=(*ci.STATUS, "--repo", repo), ids=ci.IDS,
+                        status_timeout_s=10)
+    return queue_ci.QueueCi(found, local_log=tmp_path / "local.log")
+
+
+def failures_of(queue: queue_ci.QueueCi, tmp_path: Path) -> list[dict]:
+    read = queue_ci.Read(ci.RED, ("7",), ({"path": "ci.yml", "reading": ci.RED},))
+    return queue.failures(tmp_path, "a" * 40, read)
+
+
+def job_log(*lines: str) -> str:
+    """A job's raw log: each line after a time stamp, every step's lines in one."""
+    return "".join(f"2026-12-22T10:00:{index:02d}.1234567Z {line}\n"
+                   for index, line in enumerate(lines))
+
+
+def test_two_failed_jobs_and_a_green_one_read_exactly_the_two_logs_by_id(
+        tmp_path, monkeypatch):
+    gh = GhLogs(tmp_path, monkeypatch,
+                [a_failed("linux", 11), a_failed("lint", 13, "success"), a_failed("web", 12)],
+                {11: job_log("##[group]Run uv sync", "Resolved 80 packages",
+                             "\x1b[31mFAILED\x1b[0m tests/test_a.py::test_one - boom",
+                             "FAILED tests/test_a.py::test_one - boom"),
+                 12: job_log("[gw1] FAILED tests/test_b.py::test_two[x]")})
+
+    got = failures_of(a_queue(tmp_path), tmp_path)
+
+    assert got == [{"job": "linux", "test": "tests/test_a.py::test_one"},
+                   {"job": "web", "test": "tests/test_b.py::test_two[x]"}]
+    assert gh.log_calls() == [
+        ["api", "--allow-escape-sequences", f"repos/owner/name/actions/jobs/{job}/logs"]
+        for job in (11, 12)]
+
+
+def test_the_logs_are_read_from_the_settings_host(tmp_path, monkeypatch):
+    gh = GhLogs(tmp_path, monkeypatch, [a_failed("linux", 11)],
+                {11: job_log("FAILED tests/test_a.py::test_one")})
+
+    got = failures_of(a_queue(tmp_path, "git.example/owner/name"), tmp_path)
+
+    assert got == [{"job": "linux", "test": "tests/test_a.py::test_one"}]
+    assert gh.log_calls() == [["api", "--hostname", "git.example", "--allow-escape-sequences",
+                               "repos/owner/name/actions/jobs/11/logs"]]
+
+
+def test_a_run_with_a_failed_job_without_an_id_reads_the_run_s_failed_log(
+        tmp_path, monkeypatch):
+    gh = GhLogs(tmp_path, monkeypatch, [a_failed("linux", 11), a_failed("web", None)],
+                {11: job_log("FAILED tests/test_a.py::test_one")},
+                run_log="web\tTest\t2026-12-22T10:00:00Z FAILED tests/test_b.py::test_two\n")
+
+    got = failures_of(a_queue(tmp_path), tmp_path)
+
+    assert got == [{"job": "linux", "test": None},
+                   {"job": "web", "test": "tests/test_b.py::test_two"}]
+    assert gh.log_calls() == [["run", "view", "7", "--log-failed", "--repo", "owner/name"]]
+
+
+def test_two_failed_jobs_of_one_name_read_as_the_run_s_failed_log_reads_them(
+        tmp_path, monkeypatch):
+    lines = {11: "FAILED tests/test_a.py::test_one", 12: "FAILED tests/test_b.py::test_two"}
+    GhLogs(tmp_path, monkeypatch, [a_failed("linux", 11), a_failed("linux", 12)],
+           {job: job_log(line) for job, line in lines.items()})
+    run_log = "".join(f"linux\tTest\t{job_log(line)}" for line in lines.values())
+
+    got = failures_of(a_queue(tmp_path), tmp_path)
+
+    assert got == failures.of_run(["linux", "linux"], failures.tests_of_log(run_log))
+    assert {one["test"] for one in got} == {"tests/test_a.py::test_one",
+                                            "tests/test_b.py::test_two"}
+
+
+def test_a_log_that_names_no_test_gives_the_job_alone(tmp_path, monkeypatch):
+    GhLogs(tmp_path, monkeypatch, [a_failed("linux", 11)],
+           {11: job_log("error: the lock file is out of date", "##[error]exit code 2")})
+
+    assert failures_of(a_queue(tmp_path), tmp_path) == [{"job": "linux", "test": None}]
+
+
+def test_a_server_error_on_one_log_is_a_failed_read_that_names_it(tmp_path, monkeypatch):
+    GhLogs(tmp_path, monkeypatch, [a_failed("linux", 11), a_failed("web", 12)],
+           {11: job_log("FAILED tests/test_a.py::test_one"),
+            12: {"err": "gh: HTTP 502: Bad Gateway (https://api.github.com/...)", "code": 1}})
+
+    with pytest.raises(ci.ReadFailed) as caught:
+        failures_of(a_queue(tmp_path), tmp_path)
+
+    assert not isinstance(caught.value, queue_ci.RanOut)
+    assert caught.value.is_server_error
+    assert caught.value.command[-1] == "repos/owner/name/actions/jobs/12/logs"
+
+
+@pytest.mark.parametrize(("conclusion", "read"), [("startup_failure", True),
+                                                  ("failure", False)])
+def test_a_log_the_host_lacks_is_no_test_named_only_for_a_startup_failure(
+        tmp_path, monkeypatch, conclusion, read):
+    GhLogs(tmp_path, monkeypatch, [a_failed("linux", 11, conclusion)])
+
+    if read:
+        assert failures_of(a_queue(tmp_path), tmp_path) == [{"job": "linux", "test": None}]
+        return
+    with pytest.raises(ci.ReadFailed) as caught:
+        failures_of(a_queue(tmp_path), tmp_path)
+    assert caught.value.why == "exited 1: gh: Not Found (HTTP 404)"
+    assert not caught.value.is_server_error
+    assert caught.value.command[-1] == "repos/owner/name/actions/jobs/11/logs"
+
+
+def test_a_log_that_gives_no_answer_runs_out(tmp_path, monkeypatch):
+    monkeypatch.setattr(queue_ci, "_said", lambda argv, **_kwargs: queue_ci.Said(
+        1, "gave no answer", ran_out=True))
+
+    with pytest.raises(queue_ci.RanOut) as caught:
+        queue_ci.failed_tests(a_queue(tmp_path).found, "7", [a_failed("linux", None) | {
+            "databaseId": 11}], cwd=tmp_path, timeout_s=60)
+
+    assert isinstance(caught.value, ci.ReadFailed)
+    assert caught.value.command[-1] == "repos/owner/name/actions/jobs/11/logs"
+
+
+def test_a_run_s_logs_share_one_bound(tmp_path, monkeypatch):
+    now = [1000.0]
+    bounds: list[float] = []
+
+    def said(argv, *, cwd, timeout_s):
+        bounds.append(timeout_s)
+        now[0] += 40
+        return queue_ci.Said(0, job_log("FAILED tests/test_a.py::test_one"))
+
+    monkeypatch.setattr(queue_ci, "_said", said)
+    jobs = [{**a_failed(f"job {job}", None), "databaseId": job} for job in range(4)]
+
+    with pytest.raises(queue_ci.RanOut) as caught:
+        queue_ci.failed_tests(a_queue(tmp_path).found, "7", jobs, cwd=tmp_path,
+                              timeout_s=100, clock=lambda: now[0])
+
+    assert bounds == [100, 60, 20]
+    assert caught.value.command[-1] == "repos/owner/name/actions/jobs/3/logs"

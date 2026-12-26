@@ -22,11 +22,14 @@ What is held here:
   on the same connection or a new one, or never), lost;
 - `Lost` that is untied keeps the endpoint; any other `Lost`, or the endpoint's end,
   drops it, tells the daemon, and the adapter looks again;
-- the stop handler's answer at a Stop is the shim's reply check.
+- the stop handler's answer at a Stop is the shim's reply check;
+- a turn's end, heard from its digests' waits and from the watch in any order, is one
+  release point, and each digest of the turn settles once.
 """
 
 from __future__ import annotations
 
+import itertools
 import os
 import subprocess
 import sys
@@ -680,6 +683,161 @@ def test_a_waits_ended_frame_never_reports_a_failed_hand_in(
     ep.end_turn("answer")
     assert wait_until(lambda: mid in turn_frames(frames, "handled_ids"))
     assert "hand_in_failed" not in frame_kinds(frames, "turn")[-1]
+
+
+# --------------------------------------------------------------------------- one turn's end, two reports
+
+class Reports:
+    """Holds each report of a turn's end until the ones named before it in `sequence`
+    have returned: `opening` (the boundary digest's wait, `_on_result`), `steered` (a
+    steered digest's wait) and `watch` (the watch's `TurnEnded`, `_turn_ended`). A
+    report whose name has returned once, or that is not named, goes at once, so later
+    turns run as they come. A new `Reports` over the same adapter orders a later turn."""
+
+    def __init__(self, a, monkeypatch, *sequence):
+        self.sequence = sequence
+        self.returned: list[str] = []
+        self.cond = threading.Condition()
+        real_result, real_ended = a._on_result, a._turn_ended
+
+        def on_result(hand, value, generation):
+            name = "steered" if hand.steer else "opening"
+            self._report(name, lambda: real_result(hand, value, generation))
+
+        def turn_ended(event):
+            self._report("watch", lambda: real_ended(event))
+
+        monkeypatch.setattr(a, "_on_result", on_result)
+        monkeypatch.setattr(a, "_turn_ended", turn_ended)
+
+    def _report(self, name, report) -> None:
+        with self.cond:
+            gated = name in self.sequence and name not in self.returned
+            if gated:
+                before = self.sequence[:self.sequence.index(name)]
+                assert self.cond.wait_for(
+                    lambda: all(b in self.returned for b in before), PROC_WAIT_S), before
+        try:
+            report()
+        finally:
+            if gated:
+                with self.cond:
+                    self.returned.append(name)
+                    self.cond.notify_all()
+
+    def done(self) -> bool:
+        """Every report named has returned."""
+        with self.cond:
+            return self.cond.wait_for(
+                lambda: len(self.returned) == len(self.sequence), PROC_WAIT_S)
+
+
+def release_points(frames) -> list:
+    """The `turn_ended` frames that are release points: every one not marked
+    `hand_in_failed`."""
+    return [f for f in frame_kinds(frames, "turn") if f.get("hand_in_failed") is not True]
+
+
+def wake_backoff(rig) -> None:
+    """Have the daemon's back-off releases read the rig's clock now. They read it at
+    each wake, and moving the clock wakes nothing."""
+    with rig.daemon._backoff_cond:
+        rig.daemon._backoff_cond.notify_all()
+
+
+@pytest.mark.parametrize("first", ["wait", "watch"])
+def test_a_turn_end_heard_from_the_wait_and_the_watch_is_one_release_point(
+        rig, adapter, endpoints, frames, monkeypatch, first):
+    ep = endpoints()
+    a = adapter()
+    reports = Reports(a, monkeypatch, *(("opening", "watch") if first == "wait"
+                                       else ("watch", "opening")))
+    assert found(a, ep)
+    send(rig, "one turn, one end")
+    (mid,) = awaiting(a)
+    ep.end_turn("answer")
+    assert reports.done()
+    assert wait_until(lambda: not store_rows())
+    assert turn_frames(frames, "handled_ids") == [mid]
+    assert len(frame_kinds(frames, "turn")) == 1, "one turn end, one release point"
+
+
+@pytest.mark.parametrize("ran_s", [1, 30])
+@pytest.mark.parametrize("first", ["wait", "watch"])
+def test_the_message_of_a_turn_the_person_stopped_waits_for_the_next_turn_end(
+        rig, adapter, endpoints, frames, monkeypatch, first, ran_s):
+    """The stopped turn's end leaves its message for the next release point: the
+    session's next turn end, neither the same end heard again nor its back-off's end."""
+    ep = endpoints()
+    a = adapter()
+    reports = Reports(a, monkeypatch, *(("opening", "watch") if first == "wait"
+                                       else ("watch", "opening")))
+    assert found(a, ep)
+    send(rig, "stopped by the person")
+    (mid,) = awaiting(a)
+    rig.clock.advance(ran_s)
+    ep.end_turn("aborted")
+    assert reports.done()
+    assert turn_frames(frames, "unhandled_ids") == [mid]
+    assert len(release_points(frames)) == 1, "one turn end, one release point"
+    assert not wait_until(lambda: len(ep.texts) > 1, timeout=1.0), "not again at once"
+    rig.clock.advance(daemon_mod.UNHANDLED_BACKOFF_START_S + 5)
+    wake_backoff(rig)
+    assert not wait_until(lambda: len(ep.texts) > 1, timeout=1.0), \
+        "not again when its back-off ends"
+    assert [st for m, _, st in store_rows(REVIEWER) if m == mid] == ["waiting"]
+    ep.start_turn()                       # the person's next turn
+    ep.end_turn("answer")
+    assert wait_until(lambda: len(ep.texts) == 2), "the next turn end hands it again"
+    assert "stopped by the person" in ep.texts[1]
+
+
+@pytest.mark.parametrize("sequence", list(itertools.permutations(
+    ("opening", "steered", "watch"))), ids="-".join)
+def test_a_turn_with_two_digests_settles_each_once_at_one_release_point(
+        rig, adapter, endpoints, frames, monkeypatch, sequence):
+    ep = endpoints()
+    a = adapter()
+    reports = Reports(a, monkeypatch, *sequence)
+    assert found(a, ep)
+    send(rig, "opens the turn")
+    (opening,) = awaiting(a)
+    assert wait_until(lambda: a.turn_open)
+    interrupt(rig, "steered into it")
+    assert wait_until(lambda: [c[0] for c in ep.calls] == ["deliver", "steer"])
+    assert wait_until(lambda: len(ep.turn["deliveries"]) == 2), "the turn took both"
+    ep.end_turn("answer")
+    assert reports.done()
+    assert wait_until(lambda: not store_rows())
+    handled = turn_frames(frames, "handled_ids")
+    assert len(handled) == 2 and opening in handled and len(set(handled)) == 2, handled
+    assert not turn_frames(frames, "unhandled_ids")
+    assert len(release_points(frames)) == 1, "one turn end, one release point"
+    assert len(ep.texts) == 2, "nothing is handed in again"
+
+
+def test_the_end_of_the_turn_after_one_the_wait_reported_is_reported(
+        rig, adapter, endpoints, frames, monkeypatch):
+    ep = endpoints()
+    a = adapter()
+    first = Reports(a, monkeypatch, "opening", "watch")
+    assert found(a, ep)
+    send(rig, "the first turn")
+    (one,) = awaiting(a)
+    ep.end_turn("answer")
+    assert first.done()
+    assert wait_until(lambda: not store_rows())
+    second = Reports(a, monkeypatch, "opening", "watch")
+    send(rig, "the second turn")
+    assert wait_until(lambda: len(ep.texts) == 2)
+    (two,) = awaiting(a)
+    ep.end_turn("answer")
+    assert second.done()
+    assert turn_frames(frames, "handled_ids") == [one, two]
+    assert len(release_points(frames)) == 2, "each turn's end is reported"
+    ep.start_turn()                       # the person's own turn: its watch alone
+    ep.end_turn("answer")
+    assert wait_until(lambda: len(release_points(frames)) == 3), "and the next one's"
 
 
 def test_stop_boundaries_never_report_a_failed_hand_in(

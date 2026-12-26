@@ -716,9 +716,8 @@ def test_a_lander_that_died_before_the_landed_line_sends_it_when_the_landing_res
 
 
 #: What a notice about an urgent member adds.
-STAYS = ("It stays urgent: its next finish joins the queue urgent, with or without "
-         "--urgent, until it lands or is dropped; queue its fix job with moxi launcher "
-         "queue add --urgent.")
+STAYS = ("It stays urgent: its next finish joins the queue urgent until it lands or is "
+         "dropped; queue its fix job with moxi launcher queue add --urgent.")
 
 
 def urgent(ready, *names: str, **made) -> None:
@@ -866,6 +865,43 @@ def test_a_sender_error_is_retried_under_the_same_key_by_a_fresh_pass(
     results = [one for one in told("landed") if one["to"] == "lead-a"]
     assert [one["delivery"] for one in results] == [telling.ERROR, "live"]
     assert len({tuple(one["teller_key"]) for one in results}) == 1
+
+
+LANDED_KEY = ("landed", ROUND, "B1", "a" * 40)
+BROKEN_KEY = ("broken", ROUND)
+
+
+def kept_unsent(comms) -> None:
+    """A Landed line and a `broken` notice comms took and could not send yet, as a
+    session's own command leaves them: the reserved name refused, one try each."""
+    comms.outcome["lead-a"] = "offline"
+    for key in (LANDED_KEY, BROKEN_KEY):
+        comms.tell(telling.MODULE, telling.SENDER, key, ["lead-a"], f"{key[0]} line")
+    comms.outcome.clear()
+    assert [comms.told[key].state for key in (LANDED_KEY, BROKEN_KEY)] == ["trying"] * 2
+
+
+def test_with_the_timer_off_the_lander_s_pass_sends_the_landed_and_broken_lines_once(
+        repo, configure, lander_pass, comms):
+    kept_unsent(comms)
+    lander_pass()
+    assert [comms.told[key].state for key in (LANDED_KEY, BROKEN_KEY)] == ["told"] * 2
+    lander_pass(now=60.0)
+    assert comms.to("lead-a") == ["landed line", "broken line"] * 2
+
+
+def test_with_the_timer_on_the_lander_s_pass_leaves_them_to_the_timer_which_sends_once(
+        repo, write_config, lander_pass, comms):
+    from moxi_rounds import notice_timer, small_fixes
+
+    write_config(config_text() + "[notices]\ntimer = true\n")
+    kept_unsent(comms)
+    lander_pass()
+    assert [comms.told[key].state for key in (LANDED_KEY, BROKEN_KEY)] == ["trying"] * 2
+    notice_timer._retry_stalls(comms)
+    small_fixes._retry_told(comms)
+    lander_pass(now=60.0)
+    assert comms.to("lead-a") == ["landed line", "broken line"] * 2
 
 
 def test_a_fresh_pass_submits_a_local_source_written_before_the_teller_record(repo,
@@ -1095,7 +1131,7 @@ def told_event(key: str, to: str | None, delivery: str, *, text: str = "B1 lande
             **({"member": list(member)} if member else {})}
 
 
-def test_a_refusal_beside_a_delivery_of_the_same_text_is_not_undelivered():
+def test_the_same_text_for_another_member_is_another_unresolved_notice():
     events = [
         told_event("landed:a:coder", "a-builder", telling.REFUSED,
                    why="never-bound: comms has never seen a-builder bound"),
@@ -1104,20 +1140,11 @@ def test_a_refusal_beside_a_delivery_of_the_same_text_is_not_undelivered():
         told_event("landed:b:coder", "b-builder", telling.REFUSED, why="never-bound: x",
                    member=(ROUND, "B2")),
     ]
-    found = telling.undelivered(queue_file.fold("proj-a", events))
-    assert [one["key"] for one in found] == ["landed:b:coder"]
+    found = telling.unresolved(queue_file.fold("proj-a", events))
+    assert [one["key"] for one in found] == [
+        "landed:a:coder", "landed:a:lead", "landed:b:coder"]
     assert "unresolved notices: 2" in queue_view.told_lines(
         queue_file.fold("proj-a", events))
-
-
-def test_a_refusal_before_the_lander_s_last_successful_send_is_stale():
-    events = [
-        told_event("old:lead", "old-lead", telling.REFUSED,
-                   why="never-bound: comms has never seen old-lead bound"),
-        told_event("new:lead", "new-lead", "live", member=(ROUND, "B2")),
-    ]
-
-    assert telling.undelivered(queue_file.fold("proj-a", events)) == []
 
 
 def test_a_refusal_after_the_lander_s_last_successful_send_stays_visible():
@@ -1128,15 +1155,14 @@ def test_a_refusal_after_the_lander_s_last_successful_send_stays_visible():
     ]
 
     found = queue_file.fold("proj-a", events)
-    assert [one["key"] for one in telling.undelivered(found)] == ["old:lead"]
+    assert [one["key"] for one in telling.unresolved(found)] == ["old:lead"]
     assert any("fix: name a lead who can receive" in line
                for line in queue_view.told_lines(found))
 
 
-def test_a_cold_held_notice_is_not_undelivered():
+def test_a_cold_held_notice_with_no_teller_key_is_unresolved():
     events = [told_event("cold:lead", "old-lead", "held-cold")]
 
-    assert telling.undelivered(queue_file.fold("proj-a", events)) == []
     assert telling.unresolved(queue_file.fold("proj-a", events)) == events
 
 
@@ -1231,7 +1257,7 @@ def test_queue_can_drop_stale_undelivered_records_without_erasing_them(
 
     assert main(["queue", "--repo", "proj-a", "--drop-undelivered", "--as", "tester"]) == 0
 
-    assert telling.undelivered(queue_file.read("proj-a")) == []
+    assert telling.unresolved(queue_file.read("proj-a")) == []
     records = queue_file.read("proj-a").told
     assert [one["delivery"] for one in records if one["key"] == "old:lead"] == [
         telling.REFUSED, telling.DROPPED]
@@ -1450,7 +1476,7 @@ def test_a_refusal_is_not_written_after_a_drop_by_hand(repo, raced):
 
         assert comms.act is None
         assert rows_of("landed:one:lead-a") == [telling.ERROR, telling.DROPPED]
-        assert telling.undelivered(queue()) == [] == telling.unresolved(queue())
+        assert telling.unresolved(queue()) == []
 
 
 def test_a_refusal_told_again_is_not_written_after_a_drop_by_hand(repo, comms):

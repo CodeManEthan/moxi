@@ -10,7 +10,7 @@ from kit import Fake, Running, echo_tool, http, provider
 
 from moxi_connector import checks
 from moxi_connector.origin import Origin
-from moxi_connector.provider import Gate
+from moxi_connector.provider import Gate, Provider
 
 ORIGIN = Origin("door.example.net")
 
@@ -153,3 +153,111 @@ def test_the_control_socket_closes_with_the_daemon(make_host):
         pass
     with pytest.raises(ipc.IpcError):
         checks.ask("status", wait=0.5)
+
+
+# -- the label at the mint, in the process ----------------------------------------------------
+
+def _minting():
+    from types import SimpleNamespace
+
+    from signin_kit import CALLBACKS
+
+    from moxi_connector import codes, grants
+    from moxi_connector.calllog import MemoryLog
+    from moxi_connector.oauth import OAuth
+    from moxi_connector.providers import Registry
+
+    reg = Registry.of({"comms": Provider(
+        identity="caller", gate=Gate(peer=lambda p: None, shell=lambda env: None),
+        on_identities=lambda ids: None, check_identity=lambda name: None)})
+    asyncio.run(reg.start({}))
+    oauth = OAuth(grants.Store(), MemoryLog(), callbacks={"claude": CALLBACKS})
+    mint = codes.mint_method(oauth, reg)
+    key = codes.mint_key_method(oauth, reg, lambda: ORIGIN.resource)
+    peer = SimpleNamespace(pid=4242)
+    return (oauth, reg, lambda p: asyncio.run(mint(peer, p)),
+            lambda p: asyncio.run(key(peer, p)))
+
+
+def _grant(oauth, label, *, app="claude"):
+    from moxi_connector import grants
+
+    cid = "client-" + grants.new_token()[:8]
+    oauth.store.add_client(cid, {"client_name": "Claude"}, None)
+    return oauth.store.add_grant(cid, label=label, resource=ORIGIN.resource,
+                                 access_hash=grants.digest(grants.new_token()),
+                                 refresh_hash=grants.digest(grants.new_token()), app=app)
+
+
+def test_the_process_refuses_a_code_without_a_label_while_a_label_is_on():
+    from moxi import ipc
+    from moxi_connector import codes, facilitate
+
+    oauth, reg, mint, key = _minting()
+    gid = _grant(oauth, "phone")
+    reg.facilitate.switches.turn(gid, on=True, entry=facilitate.entry_of(
+        oauth.store.grant(gid)))
+    with pytest.raises(ipc.RpcError) as got:
+        mint({})
+    assert got.value.code == codes.REFUSED and got.value.data == {"check": "label"}
+    assert got.value.message.startswith("Name this sign-in with --label: phone already")
+    with pytest.raises(ipc.RpcError) as got:
+        mint({"label": "PHONE"})
+    assert got.value.message.startswith("Did you mean phone?")
+    assert oauth.codes.count() == 0
+    rows = [r for r in oauth.calllog.rows if r["kind"] == "code-refused"]
+    assert [r["check"] for r in rows] == ["label", "label"]
+    assert mint({"label": "phone"})["label"] == "phone"
+    assert mint({"label": "tablet"})["label"] == "tablet"
+    # A key needs no label while only sign-ins are on.
+    assert key({"identity": "muse"}).get("label") is None
+
+
+def test_the_process_refuses_a_code_without_a_label_while_a_sign_in_is_on_by_its_id():
+    from moxi import ipc
+
+    oauth, reg, mint, _ = _minting()
+    gid = _grant(oauth, None)
+    reg.facilitate.switches.turn(gid, on=True)
+    with pytest.raises(ipc.RpcError) as got:
+        mint({"label": None})
+    assert f"Facilitate mode is on for sign-in {gid} (no label" in got.value.message
+    oauth.store.revoke(gid, by="test")
+    assert mint({})["label"] is None
+
+
+def test_the_process_refuses_a_key_without_a_label_while_a_keys_label_is_on():
+    from moxi import ipc
+    from moxi_connector import facilitate
+
+    oauth, reg, _, key = _minting()
+    reg.facilitate.switches.turn("0a1b2c3d", on=True,
+                                 entry=facilitate.Entry("muse", "key", None, "muse"))
+    with pytest.raises(ipc.RpcError) as got:
+        key({"identity": "muse"})
+    assert got.value.data == {"check": "label"}
+    assert oauth.store.view()["grants"] == {}
+    [row] = [r for r in oauth.calllog.rows if r["kind"] == "key-refused"]
+    assert row["check"] == "label"
+    assert key({"label": "muse", "identity": "muse"})["label"] == "muse"
+
+
+def test_the_daemon_brings_the_facilitate_file_over_before_it_serves(make_host):
+    import json
+
+    from signin_kit import CALLBACKS
+
+    from moxi_connector import facilitate, grants
+    from moxi_connector.oauth import OAuth
+
+    host = started_host(make_host)
+    host.signin = OAuth(grants.Store(), host.calllog, callbacks={"claude": CALLBACKS})
+    host.registry.facilitate.kept = host.kept_grants
+    gid = _grant(host.signin, "phone")
+    switches = host.registry.facilitate.switches
+    switches.path.parent.mkdir(parents=True, exist_ok=True)
+    switches.path.write_text(json.dumps({"on": [gid]}))
+    with Running(host, ORIGIN):
+        stored = json.loads(switches.path.read_text())
+    assert stored == {"on": [gid], "labels": [
+        facilitate.Entry("phone", "sign-in", "claude", None).as_json()]}

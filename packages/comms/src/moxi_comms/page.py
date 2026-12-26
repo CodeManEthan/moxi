@@ -90,6 +90,11 @@ ROW = lb.Out("table", items={
     "via": lb.Out("string", nullable=True),
     #: The part of `directors` only the box's `[policy] directors` gave.
     "policy_directors": lb.Out("list", items=lb.Out("string")),
+    #: Why a live row's seat name is bound with no launch of that seat; null otherwise.
+    "seat_mark": lb.Out("table", nullable=True, items={
+        "seat": lb.Out("string"),
+        "reason": lb.Out("string"),
+    }),
 })
 
 #: The rows and how they stand: `state` is `up`, `offline` or `error`; `detail` is null
@@ -182,7 +187,9 @@ MESSAGES = {
 #: how many are in its session (`handed` or `in_digest`), and the authors of the waiting
 #: ones, oldest message first, each once, `is_operator` true for the operator (`operator`
 #: or a name the directory gives the operator). `owed`: the verified `[reply-once]` asks
-#: to the operator that no later message from the operator answers, oldest first. `asks`: each open ask
+#: to the operator that no later message from the operator answers, oldest first, each
+#: with `kept_by`, the module that keeps its questions (`kept_asks`), or null while comms
+#: alone counts it. `asks`: each open ask
 #: between two agents, the newest per pair; `read` is false while the books hold the
 #: awaited name's row for it, else null. `last`: each address's newest message, by it or
 #: to it. `operator_names`: the names that are the operator, `operator` and each name the
@@ -207,6 +214,7 @@ MAIL_STATE = {
         "author": lb.Out("string"),
         "at": lb.Out("float"),
         "text": lb.Out("string", mark="redact"),
+        "kept_by": lb.Out("string", nullable=True),
     })),
     "asks": lb.Out("list", items=lb.Out("table", items={
         "asker": lb.Out("string"),

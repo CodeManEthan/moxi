@@ -181,7 +181,7 @@ class Onward:
         self._digest = digest
         self._head = head
         self._given = mark
-        self._last_tail: tuple[int, str] | None = None
+        self._last_line: bytes | None = None
         self.stat = st
         self.end = end
         self.same = self._checks(mark)
@@ -235,7 +235,7 @@ class Onward:
             start = self.position
             self.position += len(raw)
             taken += len(raw)
-            self._last_tail = (len(raw), self._digest(raw).hexdigest())
+            self._last_line = raw
             yield start, raw
 
     def line_at(self, position: int) -> bytes:
@@ -251,12 +251,14 @@ class Onward:
         return raw if raw.endswith(b"\n") else b""
 
     def mark(self, *, position: int | None = None) -> Mark:
-        """A `Mark` for this read, at its position or at the supplied earlier one."""
+        """A `Mark` for this read, at its position or at the supplied earlier one. Its
+        tail is the last line `lines` yielded, hashed here: a read hashes no other line."""
         position = self.position if position is None else position
         tail_bytes, tail = 0, ""
         if position == self.position:
-            if self._last_tail is not None:
-                tail_bytes, tail = self._last_tail
+            if self._last_line is not None:
+                tail_bytes = len(self._last_line)
+                tail = self._digest(self._last_line).hexdigest()
             elif self.same and self._given is not None:
                 tail_bytes, tail = self._given.tail_bytes, self._given.tail
         head_bytes = min(HEAD_BYTES, self.end)

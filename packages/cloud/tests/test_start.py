@@ -90,6 +90,26 @@ def test_it_refuses_an_origin_that_is_not_github(tmp_path):
     assert "has no origin remote" in api.start(root=project(tmp_path / "b", None)).refused
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in ssh is a shell script")
+def test_an_origin_through_an_ssh_alias_names_the_repo_its_host_leads_to(
+        tmp_path, monkeypatch, capsys):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "ssh"
+    fake.write_text('#!/bin/sh\ncase "$2" in work-gh) h=ssh.github.com ;; *) h="$2" ;; esac\n'
+                    'printf "user git\\nhostname %s\\nport 443\\n" "$h"\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    found = api.start(root=project(tmp_path / "a", "work-gh:acme/api.git"))
+    assert found.ok and found.project == "acme/api"
+    assert found.link.startswith("https://claude.ai/code?repositories=acme/api")
+    monkeypatch.chdir(project(tmp_path / "b", "ssh://git@work-gh/acme/web.git") / "src")
+    assert cli.main(["start"]) == 0
+    assert "repositories=acme/web" in capsys.readouterr().out.splitlines()[-1]
+    found = api.start(root=project(tmp_path / "c", "elsewhere:acme/api.git"))
+    assert "names no GitHub repo" in found.refused and "ssh.github.com" in found.refused
+
+
 def test_a_key_needs_projects(monkeypatch):
     monkeypatch.setattr(modules, "available", lambda name: name != "projects")
     found = api.start(key="api")
@@ -223,6 +243,42 @@ def test_a_failed_export_goes_on(tmp_path, monkeypatch):
         lines = start_mod.export_memory(found)
     assert [line.state for line in lines] == ["warning", "warning"]
     assert lines[0].text == "memory export: refused: no folder"
+
+
+def test_an_export_refusal_is_carried_and_the_start_goes_on(tmp_path, loadout,
+                                                             monkeypatch):
+    """The same shape as any other export refusal: the line is in the start, and the
+    start still returns its link."""
+    import json
+
+    root = project(tmp_path)
+    bare = tmp_path / "mem.git"
+    git("init", "-q", "--bare", "-b", "main", str(bare), cwd=tmp_path)
+    clone = tmp_path / "mem"
+    git("clone", "-q", str(bare), str(clone), cwd=tmp_path)
+    git("checkout", "-q", "-b", "main", cwd=clone)
+    git("remote", "set-url", "origin", "https://example.invalid/acme/api-memory.git",
+        cwd=clone)
+    mem = Layout("memory").config_file()
+    mem.parent.mkdir(parents=True, exist_ok=True)
+    key = os.path.realpath(root)
+    mem.write_text("[export.dirs]\n"
+                   f"{json.dumps(key)} = {json.dumps(os.path.realpath(clone))}\n")
+    config.change_table("cloud", "repos.acme/api", "set",
+                        '{ memory_repo = "acme/api-memory" }', by="test")
+    monkeypatch.setattr("moxi_repo.api.reads_anonymously", lambda url: True)
+    found = api.start(root=root / "src")
+    assert found.ok and found.refused is None and found.link
+    memory = by_piece(found, "memory export")
+    if os.name == "nt":
+        assert [line.text for line in memory] == [
+            "memory export: skipped (moxi cloud start leaves this step out on Windows)"]
+        return
+    assert [line.state for line in memory] == ["warning", "warning"]
+    assert "reads with no credentials" in memory[0].text
+    assert "https://example.invalid/acme/api-memory" in memory[0].text
+    assert memory[1].text == ("memory export: the session gets the last pushed export")
+    assert not (clone / "export.json").exists()
 
 
 def test_cli_prints_the_lines_and_the_link(tmp_path, loadout, monkeypatch, capsys):

@@ -20,6 +20,17 @@ read-only.
 #: process holds old Moxi code; interface 11 adds `cloud_guards`, what the guards that are
 #: on need in a Claude Code cloud session, and `cloud_hook`, whether they decide in this
 #: one.
+#: Interface 13 adds `Session.window`, whether a person is at the session's prompt as its
+#: harness said, and `Session.guards`, the ids of the guards the session runs now.
+#: Interface 14 adds `PutIn.sessions`, how many sessions a terminal host's terminal holds
+#: open, said by `Session.put_in` with no text.
+#: Interface 15 adds `START_TEXT_OFF_ENV`, the per-launch list of start-list entries whose
+#: text a session goes without, its reader `start_text_off`, and `start_plan`'s `off`.
+#: Interface 16 adds the start count: `start_parts`, which asks the packages' start
+#: previews (`PreviewRequest`, `StartPart`, `StartParts`), `start_cost`, which counts them
+#: (`StartCost`, `StartCostRow`), and `rounded_tokens`.
+#: Interface 17 adds `StartCost.own_files`, the instruction files of the person's own a
+#: tool reads at each start (`OwnFiles`, an `OwnFile` each), outside the count's total.
 INTERFACES = frozenset({
     2,
     3,
@@ -32,6 +43,11 @@ INTERFACES = frozenset({
     10,
     11,
     12,
+    13,
+    14,
+    15,
+    16,
+    17,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"
@@ -56,6 +72,9 @@ INTERNAL_ENV = {
     "MOXI_TURNS_OLD_CODE_LINE": "a launcher's line for one launch, which turns gives the "
                                 "session's main agent once its process holds old Moxi "
                                 "code",
+    "MOXI_TURNS_START_TEXT_OFF": "a launcher's list of the start-list entries whose text "
+                                 "one launch goes without, which turns drops at each "
+                                 "start of that session",
     "MOXI_TURNS_TOOLS": "a launcher's tool list for one launch, which turns' tool-list "
                         "guard enforces in that session",
     "MOXI_TURNS_RUN_LIMIT": "a launcher's seconds and tool-call limits for each turn, "
@@ -68,6 +87,9 @@ INTERNAL_ENV = {
                              "judges a call",
     "MOXI_TURNS_CODEX_ACP_HOST": "the hook server's name the ACP host sets for a Codex "
                                  "launch, where the same hook asks the same",
+    "MOXI_TURNS_GROK_HOST": "the mark the ACP host sets on a Grok launch, so turns' "
+                            "user-level Grok guards hook lets a call run unless a guard's "
+                            "own judge refuses it",
     "MOXI_TURNS_CLAUDE_HOST": "the pid a headless Claude host sets in each run's "
                               "environment, so the endpoint turns' runner spawns in the "
                               "run serves the guards alone",
@@ -93,11 +115,14 @@ SESSION_ENV = {
                           "launch",
     "MOXI_TURNS_GUARDS_SEEN": "the record of the last guard table one Claude or Pi "
                               "launch names, stamped per launch",
+    "MOXI_TURNS_GROK_HOST": "the mark of one Grok launch over ACP, set per launch",
     "MOXI_TURNS_OLD_CODE_LINE": "the line one launch asks turns to give its main agent "
                                 "once the session holds old Moxi code, stamped per launch",
     "MOXI_TURNS_PI_MCP": "the MCP servers one Pi launch adds, stamped per launch",
     "MOXI_TURNS_REFUSE": "the calls one launch reserves for its children, stamped per "
                          "launch",
+    "MOXI_TURNS_START_TEXT_OFF": "the start-list entries whose text one launch goes "
+                                 "without, stamped per launch",
     "MOXI_TURNS_TOOLS": "the tool list one launch is limited to, stamped per launch",
     "MOXI_TURNS_RUN_LIMIT": "the seconds and tool calls each turn is limited to, stamped "
                             "per launch",
@@ -139,6 +164,11 @@ PAGE = "moxi_turns.page:PAGE"
 #: `session-facts`, which draws nothing either, tells Home whether each session turns can
 #: read is working or idle, by session claim, for the rows that draw sessions.
 COMPONENTS = {
+    "asks": {"script": "asks.js", "title": "Live sessions",
+             "doc": "The sessions that wait on you, each with what it asks and since when, "
+                    "for Home",
+             "contract": 1, "place": "block", "home": True, "home_as": "row",
+             "about": "session", "order": 90},
     "page": {"script": "page.js", "title": "Live sessions", "contract": 1, "place": "page",
              "group": "daily", "order": 25, "band_unless": ["sessions"],
              "doc": "Every running session turns can reach: its turn, its agents and its "
@@ -179,6 +209,8 @@ STORES = {
     "reports": {"root": "state", "path": "reports.jsonl", "kind": "jsonl",
                 "retention": "30d", "rebuildable": False, "lazy": True},
     "guards-seen": {"root": "state", "path": "guards-seen.json", "kind": "file",
+                    "retention": "keep", "rebuildable": True, "lazy": True},
+    "start-sizes": {"root": "state", "path": "start-sizes.json", "kind": "file",
                     "retention": "keep", "rebuildable": True, "lazy": True},
     "codex-terminal-shells": {"root": "state", "path": "codex-terminal-shells.json",
                               "kind": "file", "retention": "keep", "rebuildable": False,

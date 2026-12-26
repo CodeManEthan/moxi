@@ -183,9 +183,15 @@ against the module's budget (three times the start of `python -I -c pass`), and 
 
 With the `ui` extra (`moxi-ui`, the browser UI shell), statusline has a page in the shell
 where you pick the line's items, put them in order and see the line before Claude Code
-does: `moxi install statusline --with ui`.
+does: `moxi install statusline --with ui`. It stands in ui's kit: the title `Status line`,
+under it a summary line of the counts (`5 items on the line · 4 off`) and what the page is
+for, then four sections, each a heading over one box, in this order: Preview, The line,
+Options and Claude Code's status line. What Save, Discard or an act answered stands under
+the header, and a problem (a config that can't be read, a draft that can't be saved, a
+preview that failed, Claude Code's settings) is a failure notice where it applies.
 
-- **The line.** Three lists: Row 1, Row 2 and Off. Each item on the line has a switch
+- **The line.** One box with three lists under their heading rows, Row 1, Row 2 and Off,
+  each with its count; an item is one line. Each item on the line has a switch
   that turns it off and up and down buttons that move it one place. Moving the last item
   of row 1 down puts it at the start of row 2, starting row 2 when there is none, and
   moving the first item of row 2 up puts it at the end of row 1. An item switched on
@@ -203,8 +209,8 @@ does: `moxi install statusline --with ui`.
   the render fails or runs past 2 seconds, the preview says why.
 - **Save and Discard.** Every change goes into a draft, and the preview shows it at
   once. Claude Code's line changes only when you press Save, which writes the draft to
-  the config in one checked write; Discard drops it. Both show while the draft differs
-  from the saved config, with how many settings it changes ("2 settings changed"): all
+  the config in one checked write; Discard drops it. Both stand at the header's right
+  while the draft differs from the saved config, with how many settings it changes ("2 settings changed"): all
   the moves and switches in the line are one setting, `show`. A draft the config's
   check refuses shows why in place of the preview, and Save stays off until you fix it.
   When the config file changed since the page read it, the page reads the new file,
@@ -227,4 +233,4 @@ browser UI shell.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-statusline-v0.1.2/packages/statusline/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-statusline-v0.1.3/packages/statusline/LICENSE).

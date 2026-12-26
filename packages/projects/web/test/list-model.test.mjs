@@ -3,10 +3,12 @@ import test from "node:test";
 
 import { timesFor } from "../../../ui/web/src/times.ts";
 
+import { listState, NOT_ANSWERING } from "../src/address.ts";
 import { claimedBelow, inOrder, partText } from "../src/claims.ts";
 import { readReport } from "../src/facts.ts";
 import {
-  hasActivity, MISSING, MISSING_FIX, MISSING_RANK, newestAt, NOT_USED, projectRow, rowAttributes, saysUnused,
+  COLUMNS, hasActivity, headerOf, listView, MISSING, MISSING_FIX, MISSING_RANK, newestAt, NOT_USED, noticeOf,
+  projectRow, rowAttributes, saysUnused,
 } from "../src/list-model.ts";
 
 const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
@@ -33,12 +35,85 @@ const row = (project, reports = [], over = {}) =>
 const running = (claims) => ({ text: "", count: { one: "running", many: "running" }, claims });
 const recent = (claims) => ({ text: "", count: { one: "active recently", many: "active recently" }, claims });
 
-test("a quiet row is one line: the key, the ~ root and Open", () => {
+test("a quiet row carries its columns, idle mark, no note and Open", () => {
   assert.deepEqual(row(ATLAS), {
-    key: "atlas-api", name: "atlas-api", where: "~/code/atlas-api", fact: null, act: "Open",
+    key: "atlas-api", name: "atlas-api", root: "~/code/atlas-api", kind: "code project",
+    where: "~/code/atlas-api", fact: null, act: "Open", mark: "idle", need: false, note: null,
+    statusLead: null, statusRest: null, statusTail: null,
     lead: null, leadMore: null, rest: null, tail: null, changeFolder: false, missing: false, rank: null,
     at: null,
   });
+});
+
+test("table columns, status marks, problem notes, header counts and notices", () => {
+  assert.deepEqual(COLUMNS.map((c) => [c.key, c.label, Boolean(c.numeric)]), [
+    ["project", "Project", false],
+    ["folder", "Folder", false],
+    ["kind", "Kind", false],
+    ["status", "Status", false],
+    ["active", "Last active", true],
+    ["act", "", false],
+  ]);
+
+  // Missing folder: failed mark, need, problem note with fix.
+  const missing = row(QUILL);
+  assert.equal(missing.mark, "failed");
+  assert.equal(missing.need, true);
+  assert.equal(missing.note, `${MISSING} · ${MISSING_FIX}`);
+  assert.equal(missing.statusLead, null);
+
+  // Heavy ranked failure: failed mark, need, problem note carries the failure (not repeated in statusLead).
+  const failed = report(50, { "atlas-api": { parts: [
+    { text: "queue-worker failed at 18:31", heavy: true, rank: 30 },
+    { text: "$8.49 today" },
+  ] } });
+  const atlasFailed = row(ATLAS, [failed]);
+  assert.equal(atlasFailed.mark, "failed");
+  assert.equal(atlasFailed.need, true);
+  assert.equal(atlasFailed.note, "queue-worker failed at 18:31");
+  assert.equal(atlasFailed.statusLead, null);
+  assert.equal(atlasFailed.statusTail, "$8.49 today");
+
+  // Waiting on the person (non-heavy ranked part): amber diamond (`yours`), need, stays in statusRest.
+  const waiting = report(70, { "atlas-api": { parts: [{ text: "a reply waits", rank: 20 }] } });
+  const atlasWaiting = row(ATLAS, [waiting]);
+  assert.equal(atlasWaiting.mark, "yours");
+  assert.equal(atlasWaiting.need, true);
+  assert.equal(atlasWaiting.note, null);
+  assert.equal(atlasWaiting.statusRest, "a reply waits");
+
+  // Unused project (all-activity source gave no `at`): off mark.
+  const allAct = report(20, { "atlas-api": { at: at("2026-11-15T19:01:00Z") } }, { activity: "all" });
+  assert.equal(row(listed("other"), [allAct]).mark, "off");
+  assert.equal(row(ATLAS, [allAct]).mark, "idle");
+
+  // Unranked heavy part stays in statusLead with no problem note.
+  const odd = report(10, { "atlas-api": { parts: [{ text: "odd", heavy: true }] } });
+  assert.equal(row(ATLAS, [odd]).note, null);
+  assert.equal(row(ATLAS, [odd]).statusLead, "odd");
+
+  // Kind column names code projects, agent homes and contributed kinds.
+  assert.equal(row(ATLAS).kind, "code project");
+  assert.equal(row(listed("rev", { kind: "agent" })).kind, "agent's home");
+  assert.equal(row(listed("top", { kind: "topic" })).kind, "topic");
+
+  // Header summary counts projects, missing folders and rows needing attention.
+  const facts = { home: HOME, reports: [failed], open: null, now: NOW, times: UTC };
+  const view = listView([ATLAS, QUILL], facts, { find: "", kind: null, held: false, previous: [] });
+  assert.deepEqual(headerOf([ATLAS, QUILL], view, facts), {
+    countN: 2, countWord: "projects", count: "2 projects", missing: 1, attention: 1, earlier: 0,
+  });
+
+  // Failure notices by list state.
+  assert.equal(noticeOf(listState({ value: { projects: [ATLAS] }, failure: null, gone: false }, 0)), null);
+  assert.equal(noticeOf(listState({ value: { projects: [] }, failure: null, gone: false }, 0)), null);
+  assert.equal(noticeOf(listState({ value: null, failure: null, gone: false }, 500)), null);
+  assert.deepEqual(noticeOf(listState({ value: { projects: [ATLAS] }, failure: { status: 503, said: null }, gone: false }, 0)),
+                   { state: "down", summary: NOT_ANSWERING, cause: null });
+  assert.deepEqual(noticeOf(listState({ value: null, failure: { status: 422, said: "store broken; fix: run doctor" }, gone: false }, 0)),
+                   { state: "refused", summary: "store broken; fix: run doctor", cause: null });
+  assert.deepEqual(noticeOf(listState({ value: null, failure: null, gone: true }, 0)),
+                   { state: "gone", summary: "Projects is no longer installed.", cause: null });
 });
 
 test("a quiet row sets none of line two's attributes", () => {

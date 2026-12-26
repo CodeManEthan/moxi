@@ -58,6 +58,32 @@ relative path joins `cwd`, the session's folder, as OpenCode resolves it. Every 
 OpenCode tool is refused by its own name, one spelled as a tool above (`Bash`, say: a
 plugin's or a server's) as `OpenCode's <name>`.
 
+**What Antigravity's calls carry** (read from turns' Antigravity profile). `view` reads
+`run_command` as `Bash`, by the `command` turns adds or else Antigravity's own
+`CommandLine`, and `write_file` and `edit_file` as `Write` and `Edit`, by the `file_path`
+turns adds or else Antigravity's own `Path`; a call whose two fields differ is refused. No
+field of `run_command` that names a working folder is known, so its command is judged
+against `cwd` alone. `read_file` is not read as `Read`, so past a mark it is refused.
+Every other Antigravity tool is refused by its own name, one spelled as a tool above
+(`Bash`, `Write`, `Edit`, `Read`, `apply_patch`) as `Antigravity's <name>`.
+
+**What Muse Code's and Grok Build's calls carry** (read from turns' profiles). `view`
+reads Muse's `bash` as `Bash`, by its `command` and `workdir` (held to the directory rule
+as Codex's would be), and `write_file` and `edit_file` as `Write` and `Edit`, by their
+`path`. It reads Grok's `run_terminal_command` and `Shell` as `Bash`, by their `command`,
+judged against `cwd` alone, and `write` and `search_replace` as `Write` and `Edit`, by
+their `file_path`. Neither has a read here: Muse's `read_file` is refused, as
+Antigravity's is. Muse's `powershell` is refused too, since the shell reader reads `sh`.
+Every other tool of theirs is refused by its own name, one spelled as a tool above as
+`Muse's <name>` or `Grok's <name>`.
+
+**What GitHub Copilot CLI's calls carry** (read from turns' Copilot profile). Copilot's
+hooks name its tools as Claude Code's are named, with the file in `path`. `view` reads
+`Bash` by its `command`, judged against `cwd` alone, and `Write`, `Edit` and `Read` by
+their `path` as `file_path`, a `Read` with the `limit` and `offset` it gives; an input
+with no `path` gives no `file_path` and is refused. Every other Copilot tool is refused
+by its own name.
+
 **The patch.** Codex's patch grammar: `*** Begin Patch`, then file sections, then
 `*** End Patch`. A section is `*** Add File: <path>` followed by `+` lines, or
 `*** Update File: <path>` followed by change lines (`@@`, ` `, `+`, `-`, or empty) and an
@@ -197,12 +223,42 @@ def allowed(tool: object, tool_input: object, cwd: object, *,
 OPENCODE_FILE_TOOLS = {"edit": "Edit", "read": "Read", "write": "Write"}
 #: The two names OpenCode's file tools give the file: the older tools' and the newer's.
 OPENCODE_PATH_FIELDS = ("filePath", "path")
+#: Antigravity's shell and file tools, by Antigravity's names, as the allowlist's.
+ANTIGRAVITY_TOOLS = {"edit_file": "Edit", "run_command": "Bash", "write_file": "Write"}
+#: The two names an Antigravity call gives its command, and its file: the one turns adds
+#: and Antigravity's own.
+ANTIGRAVITY_COMMAND_FIELDS = ("command", "CommandLine")
+ANTIGRAVITY_PATH_FIELDS = ("file_path", "Path")
+#: The allowlist's own tool names, which no Antigravity, Muse or Grok tool carries.
+_ALLOWLIST_TOOLS = frozenset({"Bash", "Edit", "Read", "Write", "apply_patch"})
+#: Muse Code's shell and file tools, by Muse's names, as the allowlist's: `bash` by its
+#: `command` and `workdir`, the file tools by their `path`.
+MUSE_TOOLS = {"bash": "Bash", "edit_file": "Edit", "write_file": "Write"}
+#: Grok Build's shell and file tools, by Grok's names, as the allowlist's: the shell tools
+#: by their `command`, the file tools by their `file_path`.
+GROK_TOOLS = {"Shell": "Bash", "run_terminal_command": "Bash", "search_replace": "Edit",
+              "write": "Write"}
+#: How a harness whose tools `view` reads by `_named_view` names itself in a tool spelled
+#: as one of the allowlist's.
+_OWNERS = {"grok": "Grok", "muse": "Muse"}
+#: GitHub Copilot CLI's shell and file tools, which its hooks name as the allowlist does:
+#: `Bash` by its `command`, the file tools by their `path`.
+COPILOT_FILE_TOOLS = frozenset({"Edit", "Read", "Write"})
 
 
 def view(harness: object, tool: object, tool_input: object) -> tuple[object, object]:
-    """`(tool, tool_input)` as `allowed` reads them: an OpenCode call by OpenCode's names
-    as the tools above; every other harness's call as given. An input this can't read
-    passes on as given, for `allowed` to refuse."""
+    """`(tool, tool_input)` as `allowed` reads them: an OpenCode, Antigravity, Muse or
+    Grok call by its harness's names as the tools above, and a Copilot call by its own
+    fields (`_copilot_view`); any other call (Claude's, Codex's) as given. A tool of those
+    four harnesses that the tools above don't name passes on under its own name, one
+    spelled as one of the allowlist's as `<harness>'s <name>`, so both are refused. An
+    input this can't read passes on as given, for `allowed` to refuse."""
+    if harness == "antigravity" and isinstance(tool_input, Mapping):
+        return _antigravity_view(tool, tool_input)
+    if harness == "copilot" and isinstance(tool_input, Mapping):
+        return _copilot_view(tool, tool_input)
+    if harness in _OWNERS and isinstance(tool_input, Mapping):
+        return _named_view(harness, tool, tool_input)
     if harness != "opencode" or not isinstance(tool_input, Mapping):
         return tool, tool_input
     if tool == "bash":
@@ -221,6 +277,64 @@ def view(harness: object, tool: object, tool_input: object) -> tuple[object, obj
         return OPENCODE_FILE_TOOLS[tool], out
     if tool in OPENCODE_FILE_TOOLS.values() or tool == "Bash":
         return f"OpenCode's {tool}", tool_input
+    return tool, tool_input
+
+
+def _antigravity_view(tool: object, tool_input: Mapping) -> tuple[object, object]:
+    """An Antigravity call as `allowed` reads it: `run_command` as `Bash`, `write_file`
+    and `edit_file` as `Write` and `Edit`, each by the field turns adds or, without it, by
+    Antigravity's own; a call whose two differ keeps its name and no input, which
+    `allowed` refuses. A tool spelled as
+    one of the allowlist's is `Antigravity's <name>`; every other tool passes as given."""
+    if tool in ANTIGRAVITY_TOOLS:
+        fields = (ANTIGRAVITY_COMMAND_FIELDS if tool == "run_command"
+                  else ANTIGRAVITY_PATH_FIELDS)
+        named: list = []
+        for value in (tool_input[k] for k in fields if tool_input.get(k) is not None):
+            if value not in named:
+                named.append(value)
+        if len(named) > 1:
+            return tool, None
+        key = "command" if tool == "run_command" else "file_path"
+        return ANTIGRAVITY_TOOLS[tool], {key: named[0] if named else None}
+    if tool in _ALLOWLIST_TOOLS:
+        return f"Antigravity's {tool}", tool_input
+    return tool, tool_input
+
+
+def _copilot_view(tool: object, tool_input: Mapping) -> tuple[object, object]:
+    """A Copilot call as `allowed` reads it: `Bash` by its `command`; `Write`, `Edit` and
+    `Read` by their `path` as `file_path`, a `Read` with the `limit` and `offset` it
+    gives. An input with no `path` gives no `file_path`, so `allowed` refuses it. Copilot's
+    hooks name these tools as the allowlist does, so none is `Copilot's <name>`; every
+    other tool passes on under its own name."""
+    if tool == "Bash":
+        return "Bash", {"command": tool_input.get("command")}
+    if tool in COPILOT_FILE_TOOLS:
+        out = {"file_path": tool_input.get("path")} if "path" in tool_input else {}
+        if tool == "Read":
+            out.update({k: tool_input[k] for k in ("limit", "offset") if k in tool_input})
+        return tool, out
+    return tool, tool_input
+
+
+def _named_view(harness: str, tool: object, tool_input: Mapping) -> tuple[object, object]:
+    """A Muse or Grok call as `allowed` reads it (`MUSE_TOOLS`, `GROK_TOOLS`): its shell
+    tool as `Bash`, by `command`, with Muse's `workdir` when it is given; its write and
+    edit as `Write` and `Edit`, by Muse's `path` or Grok's `file_path`. A tool spelled as
+    one of the allowlist's is `<harness>'s <name>`; every other tool passes as given."""
+    tools = MUSE_TOOLS if harness == "muse" else GROK_TOOLS
+    named = tools.get(tool) if isinstance(tool, str) else None
+    if named == "Bash":
+        out = {"command": tool_input.get("command")}
+        if harness == "muse" and tool_input.get("workdir") is not None:
+            out["workdir"] = tool_input["workdir"]
+        return named, out
+    if named is not None:
+        key = "path" if harness == "muse" else "file_path"
+        return named, {"file_path": tool_input.get(key)}
+    if tool in _ALLOWLIST_TOOLS:
+        return f"{_OWNERS[harness]}'s {tool}", tool_input
     return tool, tool_input
 
 
@@ -707,9 +821,14 @@ def _bash(command: object, cwd: object, work_roots: object, commands: object,
 
 __all__ = [
     "AND",
+    "ANTIGRAVITY_COMMAND_FIELDS",
+    "ANTIGRAVITY_PATH_FIELDS",
+    "ANTIGRAVITY_TOOLS",
     "GIT_FORMS",
+    "GROK_TOOLS",
     "HANDOFF_SUFFIX",
     "HANDOFF_WORD",
+    "MUSE_TOOLS",
     "NAME_WORD",
     "OPENCODE_FILE_TOOLS",
     "OPENCODE_PATH_FIELDS",

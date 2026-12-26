@@ -53,12 +53,11 @@ from __future__ import annotations
 
 import tomllib
 import os
-import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from moxi import files, harnesses as harness_table
+from moxi import files, git, harnesses as harness_table
 from moxi.config import ConfigError
 
 from . import accounts, catalog, presets
@@ -88,8 +87,10 @@ UNREADABLE = "fork-base-unreadable"
 #: The keys of a limit rule the launcher writes; their meaning and checks are usage's.
 LIMIT_KEYS = (
     "marks",
+    "min_usage_points_left",
     "plan",
     "when_unknown",
+    "when_usage_points_unknown",
     "wrap_marks",
 )
 #: The targets a queued run may take.
@@ -159,16 +160,14 @@ class Entry:
 
     @property
     def has_rule(self) -> bool:
-        """Whether the limit is a rule: it has marks or wrap marks. No rule is room."""
-        limit = self.limit or {}
-        return bool(limit.get("marks")) or bool(limit.get("wrap_marks"))
+        """Whether the limit is a rule: it has marks, wrap marks or a usage-point floor.
+        No rule is room."""
+        from . import room
+
+        return room.has_rule(self.limit)
 
     def takes(self, work: str) -> bool:
         return self.accepts is None or work in self.accepts
-
-    def fork_base_for(self, work: str) -> ForkBase | None:
-        """The entry's first fork-base table for `work`, or None."""
-        return next((b for b in self.fork_bases if b.work == work), None)
 
     def fork_bases_for(self, work: str) -> tuple[ForkBase, ...]:
         """The entry's fork-base tables for `work`, in file order."""
@@ -365,7 +364,8 @@ def check_entry(item: Entry, found: presets.Presets, *,
         if not isinstance(limit, Mapping):
             bad("limit", f"limit is {limit!r}, not a table",
                 f"write it as [rotation.{item.name}.limit] with plan, marks, "
-                "wrap_marks and when_unknown")
+                "wrap_marks, when_unknown, min_usage_points_left and "
+                "when_usage_points_unknown")
         else:
             for key in limit:
                 if key not in LIMIT_KEYS:
@@ -557,15 +557,9 @@ def ref_commit(repo: str, ref: str) -> str | None:
     """The commit `ref` names in the repository at `repo`, or None."""
     if ref.startswith("-"):
         return None
-    try:
-        found = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "--quiet",
-                                f"{ref}^{{commit}}"], capture_output=True, text=True,
-                               timeout=REF_WAIT_S, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if found.returncode != 0:
-        return None
-    return found.stdout.strip() or None
+    found = git.run(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}",
+                    timeout_s=REF_WAIT_S)
+    return found.shown.strip() or None if found.ok else None
 
 
 def preset_run_limits(found: presets.Presets | None,
@@ -756,7 +750,8 @@ def parse_value(key: str, text: str) -> object:
         return [word.strip() for word in text.split(",") if word.strip()]
     if key.startswith("limit."):
         inner = key.split(".", 1)[1]
-        if inner in ("plan", "when_unknown") and not text.lstrip().startswith('"'):
+        if (inner in ("plan", "when_unknown", "when_usage_points_unknown")
+                and not text.lstrip().startswith('"')):
             return text.strip()
         return _toml(key, text)
     if key == "fork_base":
@@ -765,7 +760,9 @@ def parse_value(key: str, text: str) -> object:
     if key == "limit":
         raise BadValue(key, "limit is set one key at a time",
                        "give limit.plan=HARNESS, limit.marks='[...]', "
-                       "limit.wrap_marks='[...]' or limit.when_unknown=wait|go")
+                       "limit.wrap_marks='[...]', limit.when_unknown=wait|go, "
+                       "limit.min_usage_points_left=POINTS or "
+                       "limit.when_usage_points_unknown=wait|go")
     return text
 
 

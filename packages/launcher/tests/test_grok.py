@@ -4,13 +4,15 @@ the doctor runs and says of it."""
 
 from __future__ import annotations
 
+import dataclasses
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from moxi_launcher import catalog, compose, doctor, presets, store
-from moxi_launcher.compose import acp
+from moxi_launcher import catalog, compose, doctor, named_terminal, presets, store, targets
+from moxi_launcher.compose import acp, plain
 from moxi_launcher.compose import Context, common
 from moxi_launcher.presets import Request
 
@@ -196,3 +198,371 @@ def test_the_help_runs_without_the_catalogs_env_remove_names(monkeypatch):
     assert "TOY_SECRET" not in seen["env"] and "PATH" in seen["env"]
     catalog._run_help(["grok", "--help"])
     assert seen["env"] is None
+
+
+# -- turns' Grok hook: the launch's warnings -----------------------------------------------
+
+
+NO_HOOK = {"pre": False, "after": False, "reason": "turns' Grok hook is not in /g/hooks"}
+MISSED = {"pre": True, "after": False, "reason": "turns.removal"}
+IN_PLACE = {"pre": True, "after": False, "reason": ""}
+NO_GUARDS_LINE = ("No Moxi guards run in this Grok launch: turns' Grok hook is not in "
+                  "/g/hooks. Run moxi install turns.")
+MISSED_LINE = ("The turns.removal guard doesn't run in this Grok launch: turns' Grok hook "
+               "doesn't name its tools. Run moxi install turns.")
+
+
+def fake_turns(monkeypatch, answer=None, *, asked=None, attr=True):
+    """turns' API as the launcher reads it for Grok: `grok_points` answering `answer`,
+    each environment it is asked with kept in `asked`; no `grok_points` with `attr`
+    false; no turns at all with `answer` None and `attr` true."""
+    from moxi_launcher import first
+
+    def points(env):
+        if asked is not None:
+            asked.append(dict(env))
+        return dict(answer)
+
+    api = None if answer is None and attr else (
+        SimpleNamespace(grok_points=points) if attr else SimpleNamespace())
+    monkeypatch.setattr(first, "turns_api", lambda quiet=False: api)
+
+
+def slots_here(monkeypatch):
+    monkeypatch.setattr("moxi_launcher.slots.links", lambda module: True)
+    monkeypatch.setattr("moxi_launcher.catalog.slots_here", lambda: True)
+
+
+def guard_lines(got) -> tuple[str, ...]:
+    """The launch's warnings but the compaction one, which is last when there is one."""
+    rest = tuple(w for w in got.warnings if not w.startswith("compaction stays on"))
+    assert got.warnings[:len(rest)] == rest
+    return rest
+
+
+def previewed(work, target, *, env=None):
+    from moxi_launcher import api
+
+    request = api.LaunchRequest(typed={"harness": "grok", "target": target, "brief": "hi"},
+                                cwd=str(work), request_id="r1", actor="ann")
+    return api.preview(request, env=env)
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot", "headless"])
+@pytest.mark.parametrize(("answer", "line"), [
+    (NO_HOOK, NO_GUARDS_LINE), (MISSED, MISSED_LINE), (IN_PLACE, None)])
+def test_a_grok_launch_warns_when_its_guards_dont_all_run(monkeypatch, work, target,
+                                                          answer, line):
+    slots_here(monkeypatch)
+    fake_turns(monkeypatch, answer)
+    got = previewed(work, target)
+    assert guard_lines(got) == (() if line is None else (line,))
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot", "headless"])
+def test_without_turns_or_with_an_older_one_the_launch_says_why_and_composes(
+        monkeypatch, work, target):
+    slots_here(monkeypatch)
+    fake_turns(monkeypatch, None)
+    got = previewed(work, target)
+    assert guard_lines(got) == ("No Moxi guards run in this Grok launch: turns is not "
+                            "installed here, or can't be used. Run moxi install turns.",)
+    assert got.argv[0] == "grok"
+    fake_turns(monkeypatch, attr=False)
+    got = previewed(work, target)
+    assert guard_lines(got) == ("No Moxi guards run in this Grok launch: this turns is too old "
+                            "to say whether its Grok hook is in place. Run moxi install "
+                            "turns.",)
+
+
+def test_a_turns_that_fails_to_answer_never_refuses_the_launch(monkeypatch, work):
+    from moxi_launcher import first
+
+    def broken(env):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(first, "turns_api",
+                        lambda quiet=False: SimpleNamespace(grok_points=broken))
+    got = previewed(work, "terminal")
+    assert guard_lines(got) == ("No Moxi guards run in this Grok launch: turns couldn't say "
+                            "whether its Grok hook is in place (no). Run moxi install "
+                            "turns.",)
+
+
+def test_turns_is_asked_with_the_env_the_launch_gives_grok(monkeypatch, work):
+    asked: list = []
+    grok_home = str(work / "other-grok")   # a full path on every system
+    fake_turns(monkeypatch, IN_PLACE, asked=asked)
+    previewed(work, "headless", env={**os.environ, "GROK_HOME": grok_home})
+    assert [env.get("GROK_HOME") for env in asked] == [grok_home]
+
+
+def test_the_preview_prints_the_warning(monkeypatch, work, capsys):
+    from moxi_launcher import cli
+
+    fake_turns(monkeypatch, NO_HOOK)
+    code = cli.main(["preview", "--harness", "grok", "--target", "headless", "--cwd",
+                     str(work), "--brief", "hi"])
+    assert code == 0
+    assert NO_GUARDS_LINE in capsys.readouterr().err
+
+
+def test_an_acp_launch_is_never_asked_and_never_warns(monkeypatch, work):
+    asked: list = []
+    fake_turns(monkeypatch, NO_HOOK, asked=asked)
+    monkeypatch.setattr(presets, "acp_command", lambda harness, env: None)
+    monkeypatch.setattr(presets, "check_posture_files", lambda *args: None)
+    monkeypatch.setattr(presets, "check_acp_guards", lambda *args: ())
+    monkeypatch.setattr(presets, "acp_host", lambda: "/fake/acp-host")
+    values = {"harness": "grok", "target": acp.TARGET, "cwd": str(work)}
+    ctx = compose.context(values, request_id="r1", modules=frozenset())
+    assert ctx.grok_points is None and asked == []
+    got = compose.compose(values, Context(request_id="r1", grok_points=NO_HOOK,
+                                          acp_host="/fake/acp-host"))
+    assert not [w for w in got.warnings if "Moxi guards" in w]
+
+
+def test_the_compaction_warning_stays_last(work):
+    resolved = resolve(typed={"harness": "grok", "target": "terminal"}, cwd=str(work))
+    got = compose.compose(resolved.values, Context(
+        request_id="r1", actor="ann", runs_dir="/state/runs", mode=resolved.mode,
+        chosen=frozenset(resolved.chosen), grok_points=NO_HOOK, compaction_enabled=False))
+    assert got.warnings == (NO_GUARDS_LINE,
+                            "compaction stays on: grok has no per-run control Moxi knows")
+
+
+# -- folder trust in a slot ----------------------------------------------------------------
+
+
+def test_only_a_slot_launch_trusts_its_work_dir_for_that_launch(monkeypatch, work):
+    slots_here(monkeypatch)
+    fake_turns(monkeypatch, IN_PLACE)
+    slot = previewed(work, "slot")
+    assert slot.env["GROK_FOLDER_TRUST"] == "0"
+    trust = slot.values["trust"]
+    assert trust["env"] == {"GROK_FOLDER_TRUST": "0"}
+    assert "for this launch" in trust["line"] and "nothing is written" in trust["line"]
+    assert "inherits it" in trust["line"] and "project hooks and MCP servers" in trust["line"]
+    child = common.child_env({"GROK_FOLDER_TRUST": "1", "PATH": "/bin"}, slot,
+                             is_windows=False)
+    assert child["GROK_FOLDER_TRUST"] == "0"
+    for target in ("terminal", "headless"):
+        got = previewed(work, target)
+        assert "GROK_FOLDER_TRUST" not in got.env and "trust" not in got.values
+        child = common.child_env({"PATH": "/bin"}, got, is_windows=False)
+        assert "GROK_FOLDER_TRUST" not in child
+
+
+def test_the_preview_prints_a_slots_trust_line(monkeypatch, work, capsys):
+    from moxi_launcher import cli
+
+    slots_here(monkeypatch)
+    fake_turns(monkeypatch, IN_PLACE)
+    code = cli.main(["preview", "--harness", "grok", "--target", "slot", "--cwd",
+                     str(work), "--brief", "hi"])
+    assert code == 0
+    out = capsys.readouterr().out
+    line = next(line for line in out.splitlines() if line.startswith("folder trust:"))
+    assert "GROK_FOLDER_TRUST=0 for this launch" in line
+
+
+def test_trust_env_is_a_table_of_names_and_values_for_a_plain_harness():
+    import launcher_plain_kit as kit
+
+    cat = kit.parse(meta='trust_env = { TOY_TRUST = "0" }')
+    assert dict(cat.trust_env) == {"TOY_TRUST": "0"}
+    assert dict(catalog.load("grok").trust_env) == {"GROK_FOLDER_TRUST": "0"}
+    assert dict(catalog.load("claude").trust_env) == {}
+    for meta in ('trust_env = ["TOY_TRUST"]', 'trust_env = { "NOT-A-NAME" = "0" }',
+                 'trust_env = { TOY_TRUST = 0 }'):
+        with pytest.raises(catalog.CatalogError, match="trust_env is not a table"):
+            kit.parse(meta=meta)
+
+
+def test_the_launch_carries_the_warning_its_preview_shows(monkeypatch, work, tmp_path):
+    from moxi_launcher import api
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    if os.name == "nt":
+        (bin_dir / "grok.cmd").write_text("@exit /b 0\r\n", newline="")
+    else:
+        grok = bin_dir / "grok"
+        grok.write_text("#!/bin/sh\nexit 0\n")
+        grok.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    fake_turns(monkeypatch, NO_HOOK)
+    monkeypatch.setattr("moxi_launcher.targets._spawn", lambda argv, **kw: 99)
+    request = api.LaunchRequest(typed={"harness": "grok", "target": "headless",
+                                       "brief": "hi"},
+                                cwd=str(work), request_id="r1", actor="ann")
+    shown = api.preview(request)
+    launched = api.launch(request)
+    assert NO_GUARDS_LINE in shown.warnings
+    assert launched.warnings == shown.warnings
+
+
+# -- a named Grok or Muse launch in its own terminal ------------------------------------
+
+LINKED = frozenset({"comms", "projects", "slots"})
+
+
+def unnamed_as_before(monkeypatch, harness):
+    """The catalog as it was before the interactive mode linked comms: no `links` of its
+    own."""
+    real = catalog.load
+    cat = real(harness)
+    old = dataclasses.replace(cat, modes={
+        **cat.modes, "interactive": dataclasses.replace(cat.modes["interactive"],
+                                                        links=None)})
+    monkeypatch.setattr(catalog, "load", lambda name: old if name == harness else real(name))
+
+
+def through_context(work, harness, target, **typed):
+    values = {"harness": harness, "target": target, "cwd": str(work), **typed}
+    ctx = compose.context(values, request_id="r1", modules=LINKED, env={}, by="ann")
+    ctx = dataclasses.replace(ctx, runs_dir="/state/runs", brief="hi" if target else None)
+    return compose.compose(values, ctx)
+
+
+@pytest.mark.parametrize("harness", ["grok", "muse"])
+@pytest.mark.parametrize("target", ["terminal", "slot", "headless"])
+def test_an_unnamed_launch_has_the_words_and_env_it_had_before(monkeypatch, work,
+                                                               harness, target):
+    monkeypatch.setattr(compose, "grok_points", lambda env: None)
+    now = through_context(work, harness, target)
+    unnamed_as_before(monkeypatch, harness)
+    before = through_context(work, harness, target)
+    assert now.argv == before.argv and now.env == before.env, target
+    assert now.values == before.values and now.unset_env == before.unset_env
+    assert now.instructions_file is None and not targets._wrapped(now)
+
+
+def named_ctx(**given):
+    base = dict(request_id="r1", actor="ann", runs_dir="/state/runs", brief="hi",
+                modules=LINKED, comms_wrapper=True, comms_has_policy=True,
+                moxi="/bin/moxi", project_key="moxi")
+    return Context(**{**base, **given})
+
+
+@pytest.mark.parametrize("harness", ["grok", "muse"])
+@pytest.mark.parametrize("target", ["terminal", "slot"])
+def test_a_named_launch_is_its_command_line_behind_comms_terminal_wrapper(work, harness,
+                                                                         target):
+    values = {"harness": harness, "target": target, "cwd": str(work), "model": "m1"}
+    plain_argv = list(plain.compose(values, named_ctx()).argv)
+    named = {**values, "identity": "ann-grok", "scope": "moxi", "director": ["lead"],
+             "takes_policy_directors": False, "posture": "go"}
+    got = plain.compose(named, named_ctx(instructions="Mind the tests."))
+    seat = common.instructions_path("/state/runs", "r1")
+    assert list(got.argv) == [
+        "/bin/moxi", "comms", "terminal", "--harness", harness, "--name", "ann-grok",
+        "--scope", "moxi", "--director", "lead", "--no-policy-directors",
+        "--cwd", str(work), "--instructions-file", seat, "--", *plain_argv]
+    assert plain_argv[0] == harness and common.first_turn("ann", brief="hi") in plain_argv
+    assert "-m" in plain_argv or "--model" in plain_argv
+    text = got.instructions_file.text
+    assert got.instructions_file.path == seat
+    assert "Mind the tests." in text and text.endswith("start posture: go")
+    assert "project cwd:" in text and "moxi" in text
+    assert targets._wrapped(got)
+
+
+@pytest.mark.parametrize("harness", ["grok", "muse"])
+@pytest.mark.parametrize("row,value", [("scope", "moxi"), ("director", ["lead"]),
+                                       ("posture", "go"), ("instructions", "x")])
+def test_comms_rows_without_a_name_are_refused_as_before(work, harness, row, value):
+    values = {"harness": harness, "target": "terminal", "cwd": str(work), row: value}
+    with pytest.raises(plain.NotCarried) as caught:
+        plain.compose(values, named_ctx())
+    assert (caught.value.problem, caught.value.hint) == plain.not_carried(harness, row)
+
+
+@pytest.mark.parametrize("harness", ["grok", "muse"])
+def test_a_named_headless_launch_is_refused_as_before(work, harness):
+    values = {"harness": harness, "target": "headless", "cwd": str(work),
+              "identity": "x"}
+    with pytest.raises(plain.NotCarried) as caught:
+        plain.compose(values, named_ctx())
+    assert caught.value.problem.startswith(f"{harness} launches take no comms name")
+
+
+def test_a_named_copilot_terminal_launch_is_refused_as_before(work):
+    values = {"harness": "copilot", "target": "terminal", "cwd": str(work),
+              "identity": "x"}
+    with pytest.raises(compose.NotYet) as caught:
+        compose.compose(values, named_ctx())
+    assert "runs over ACP only" in caught.value.problem
+
+
+@pytest.mark.parametrize("harness", ["grok", "muse"])
+def test_a_named_launch_without_the_wrapper_is_refused(work, harness):
+    values = {"harness": harness, "target": "terminal", "cwd": str(work),
+              "identity": "x"}
+    with pytest.raises(compose.NotYet):
+        plain.compose(values, named_ctx(comms_wrapper=False))
+
+
+TERMINAL_COMMS = SimpleNamespace(TERMINAL_WRAPPER=True,
+                                 ENDS_ON_BIND_TIMEOUT=frozenset({"codex"}))
+
+
+def test_both_targets_watch_the_bind_of_the_terminal_wrapper():
+    assert presets.comms_wrapper("grok", TERMINAL_COMMS)
+    assert presets.comms_wrapper("muse", TERMINAL_COMMS)
+    assert not presets.comms_wrapper("grok", SimpleNamespace(WRAPPERS=frozenset({"grok"})))
+    assert targets.ends_on_bind_timeout(TERMINAL_COMMS) == {"codex", "grok", "muse"}
+    older = SimpleNamespace(ENDS_ON_BIND_TIMEOUT=frozenset({"codex"}))
+    assert targets.ends_on_bind_timeout(older) == {"codex"}
+
+
+def refused(harness, values=None, **given):
+    base = dict(comms=TERMINAL_COMMS, has_comms=True, platform="linux",
+                turns=lambda: None, run=lambda argv, env: (0, f"{harness} 9.9.9"))
+    named_terminal.refuse(harness, values or {}, {}, **{**base, **given})
+
+
+def words_of(call):
+    with pytest.raises(catalog.Refused) as caught:
+        call()
+    return caught.value.problem
+
+
+def test_each_grok_refusal_comes_in_its_own_words():
+    assert refused("grok") is None
+    assert words_of(lambda: refused("grok", platform="darwin")) == (
+        "A named Grok session in its own terminal hasn't been tried on macOS, so Moxi "
+        "doesn't start one there. Leave the name out, or start it with --target acp.")
+    assert words_of(lambda: refused("grok", {"sandbox_profile": "strict"})) == (
+        "Grok takes no messages in its terminal with a sandbox profile on. Leave "
+        "sandbox_profile out, or leave the name out, or start it with --target acp.")
+    assert words_of(lambda: refused("grok", run=lambda argv, env: (0, "grok 1.0.91"))) == (
+        "Grok 1.0.91 can't take agents' messages in its terminal: 1.0.92 or newer is "
+        "needed. Update Grok, or leave the name out, or start it with --target acp.")
+    assert "version can't be read" in words_of(
+        lambda: refused("grok", run=lambda argv, env: (1, "")))
+
+
+def test_a_missing_or_older_comms_or_turns_is_refused():
+    assert "needs moxi-comms" in words_of(lambda: refused("grok", comms=None))
+    assert "does not offer" in words_of(lambda: refused("grok", comms=SimpleNamespace()))
+    assert "interface 12" in words_of(lambda: refused("muse", turns=lambda: "too old"))
+    assert "needs moxi-comms" in words_of(lambda: refused("muse", has_comms=False))
+
+
+def test_the_version_is_asked_of_the_command_the_launch_runs():
+    asked = []
+    refused("grok", run=lambda argv, env: asked.append(argv) or (0, "1.0.92"))
+    assert asked == [["grok", "--version"]]
+
+
+def test_the_refusal_comes_from_the_context_before_anything_starts(monkeypatch, work):
+    monkeypatch.setattr(named_terminal, "run_version", lambda argv, env: (0, "grok 1.0.1"))
+    monkeypatch.setattr(named_terminal, "turns_reason", lambda: None)
+    monkeypatch.setattr(named_terminal.sys, "platform", "linux")
+    monkeypatch.setattr(presets, "comms_api", lambda: TERMINAL_COMMS)
+    values = {"harness": "grok", "target": "slot", "cwd": str(work), "identity": "x"}
+    with pytest.raises(named_terminal.TooOld):
+        compose.context(values, request_id="r1", modules=LINKED, env={})
+    values["target"] = "headless"
+    compose.context(values, request_id="r1", modules=LINKED, env={})

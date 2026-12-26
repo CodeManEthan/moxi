@@ -1009,6 +1009,23 @@ test("parseAgentNames reads projects and seats, and rejects non-objects", () => 
   assert.equal(parseAgentNames({ state: "unknown" }), null);
 });
 
+test("nextAgentName names no name for a launch whose target's rows leave the identity row out", () => {
+  const names = parseAgentNames({
+    state: "up", detail: null, comms: true, checked: true,
+    projects: [{ preset: "kestrel", next: "kestrel-helper", then: "kestrel-worker-1", names: [] }],
+    seats: [],
+  });
+  const choice = { kind: "project", name: "kestrel" };
+  const identity = { name: "identity", kind: "text", label: "Comms identity", doc: "", default: "",
+                     needs_absent: true, shown: false,
+                     targets: { acp: { needs_absent: false, shown: true, note: null } } };
+  const catalog = { state: "up", detail: null, harnesses: [{ name: "grok", fields: [identity] }] };
+  assert.equal(nextAgentName(names, choice, "", fieldsFor(catalog, "grok", "acp")), "kestrel-helper");
+  assert.equal(nextAgentName(names, choice, "", fieldsFor(catalog, "grok")), "kestrel-helper");
+  assert.equal(nextAgentName(names, choice, "", fieldsFor(catalog, "grok", "slot")), null);
+  assert.equal(nextAgentName(names, choice, "", fieldsFor(catalog, "grok", "terminal")), null);
+});
+
 test("buttonWords labels a project preset from /api/agent-names and relabels when taken", () => {
   const slot = { target: "slot", slot: 2, named: false };
   const terminal = { target: "terminal" };

@@ -16,7 +16,12 @@ in a named zone they carry it.
 
 When that first reading falls within `margin_s` seconds before midnight, it waits
 midnight out first, so a module that takes less time than that sees the same today as
-its page from start to end.
+its page from start to end. The margin a test names none for fits the bound of the test
+it is read in (pytest-timeout's, which the kit's plugin notes with `note_bound`): the
+wait, `PAST_MIDNIGHT_S` and `TEST_ROOM_S` for the test's own steps all fall within it,
+up to `MARGIN_S` (`margin_for`). A 60 s test then waits at most half a minute, and one
+of four minutes, whose module reads one anchor for all its tests, keeps the full
+`MARGIN_S`.
 
     DAYS = Days()
 
@@ -40,10 +45,32 @@ import time as clock_time
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta, tzinfo
 
-#: Seconds before local midnight within which the anchor waits for the next day.
+#: Seconds before local midnight within which the anchor waits for the next day, at most.
 MARGIN_S = 120.0
 #: Seconds the anchor waits past midnight, so the new day has surely begun.
 PAST_MIDNIGHT_S = 1.0
+#: Seconds of a test's bound kept for its own steps after a wait out of midnight.
+TEST_ROOM_S = 30.0
+
+#: The bound in seconds of the test running now, None when it has none (`note_bound`).
+_bound_s: float | None = None
+
+
+def note_bound(bound_s: float | None) -> float | None:
+    """Note the bound in seconds of the test that runs now (None for none), and give the
+    one noted before. The kit's plugin notes pytest-timeout's bound when it sets the
+    test's timer, before the test's fixtures, and None when the test ends."""
+    global _bound_s
+    before, _bound_s = _bound_s, bound_s
+    return before
+
+
+def margin_for(bound_s: float | None) -> float:
+    """The margin a wait takes in a test of `bound_s` seconds: what the bound leaves after
+    `PAST_MIDNIGHT_S` and `TEST_ROOM_S`, at most `MARGIN_S`, and `MARGIN_S` with no bound."""
+    if bound_s is None:
+        return MARGIN_S
+    return max(0.0, min(MARGIN_S, bound_s - PAST_MIDNIGHT_S - TEST_ROOM_S))
 
 
 def setting_zone() -> tzinfo | None:
@@ -59,13 +86,16 @@ def setting_zone() -> tzinfo | None:
     return None
 
 
-def wait_out_midnight(margin_s: float = MARGIN_S, *,
+def wait_out_midnight(margin_s: float | None = None, *,
                       clock: Callable[[], float] = clock_time.time,
                       sleep: Callable[[float], None] = clock_time.sleep,
                       zone: tzinfo | None = None) -> float:
     """Wait past the next midnight in `zone` (the machine's local one when None) when it
     is at most `margin_s` seconds away, and give the clock's reading after: steps that
-    take less than `margin_s` then fall on one date."""
+    take less than `margin_s` then fall on one date. None takes `margin_for` the running
+    test's bound."""
+    if margin_s is None:
+        margin_s = margin_for(_bound_s)
     at = clock()
     today = datetime.fromtimestamp(at, zone).date()
     midnight = datetime.combine(today + timedelta(days=1), time(), tzinfo=zone).timestamp()
@@ -77,10 +107,11 @@ def wait_out_midnight(margin_s: float = MARGIN_S, *,
 
 class Days:
     """Dates `days_ago` days before one anchored today (see the module doc). `zone` is an
-    IANA name to anchor in; None reads the test's time setting with the anchor. `clock`
+    IANA name to anchor in; None reads the test's time setting with the anchor. A
+    `margin_s` of None takes `margin_for` the bound of the test each wait runs in. `clock`
     and `sleep` stand in for `time.time` and `time.sleep`."""
 
-    def __init__(self, *, zone: str | None = None, margin_s: float = MARGIN_S,
+    def __init__(self, *, zone: str | None = None, margin_s: float | None = None,
                  clock: Callable[[], float] = clock_time.time,
                  sleep: Callable[[float], None] = clock_time.sleep):
         self.margin_s = margin_s

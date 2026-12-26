@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
+import math
 import os
 import re
 import shlex
@@ -23,9 +24,11 @@ from pathlib import Path
 
 import pytest
 from moxi import exit as codes
+from moxi import git as moxi_git
 from moxi import proc
 
-from moxi_dev import check, release, stamp, tags, temp, testing
+from moxi_dev import (check, gitcalls, machine_text, naming, pronouns, reads, refs, release, stamp,
+                      tags, temp, testing)
 from moxi_dev.testing import can_symlink, need_symlinks, wait_for
 from test_release import METADATA, release_files
 
@@ -733,6 +736,9 @@ def test_the_table_has_a_row_for_every_root_reader():
     assert set(check.ROOT_READERS) <= rows
 
 
+@pytest.mark.skipif(not (REPO / ".git").exists(),
+                    reason="it lists the repository's files with git ls-files, and this copy "
+                           "of them has no .git")
 def test_a_ui_change_with_generated_declarations_and_stamps_picks_ui_and_the_check():
     packages = _real_workspace()
     stamps = sorted(
@@ -763,7 +769,7 @@ def run_check(repo, runs, **kw):
 STATIC_STOP = ("moxi-dev check: a static step failed, so the check stops before the "
                "packages' steps\n")
 LINT_STOP = "moxi-dev check: a package's import rules failed, so the check runs no tests\n"
-NOT_REACHED = ("| stamps not run | web not run | sync not run | lint not run | "
+NOT_REACHED = ("| stamps not run | web not run | sync not run | starts pass | lint not run | "
                "no suites run | timed not run |")
 
 
@@ -803,7 +809,7 @@ def test_with_nothing_picked_a_static_failure_reads_as_before(repo, monkeypatch,
     result = run_check(repo, runs, with_dependents=False)
     assert result.code == 1 and result.refs == "fail"
     assert ("packages: none | lock pass | tags pass | refs fail" in result.line()
-            and "| stamps skipped | web skipped | sync skipped | lint not run | "
+            and "| stamps skipped | web skipped | sync skipped | starts pass | lint not run | "
                 "no suites run |" in result.line())
     assert STATIC_STOP not in capsys.readouterr().out
 
@@ -1079,23 +1085,42 @@ def test_z_never_finishes():
 """
 
 
+#: The inner pytest run of the cut-run test, on its one file.
+PARTIAL_RUN = [sys.executable, "-m", "pytest", "-p", "moxi_dev.testing", "-p", "no:cacheprovider",
+               "-n", "0", "-q"]
+
+
+def bound_after_start(start_s: float) -> float:
+    """The shortest suite bound, 4 s at least, that gives a run twice the `start_s` an
+    empty run of the same file took and a second more: the cut run's first test fails at
+    once, and its second sleeps until the bound ends the run."""
+    return max(4.0, math.ceil(2 * start_s) + 1.0)
+
+
 def test_a_cut_pytest_run_keeps_and_prints_its_partial_failure_and_timings(
         repo, capfd):
     package = repo / "packages" / "cache"
     (package / "tests" / "test_partial_report.py").write_text(PARTIAL_REPORT)
+    # A run of the same file that selects no test starts and collects the same: the time
+    # it takes here sets the bound.
+    began = time.monotonic()
+    nothing = check._run([*PARTIAL_RUN, "-k", "no_test_has_this_name",
+                          "tests/test_partial_report.py"], package,
+                         check._base_env(os.environ), timeout_s=60)
+    bound_s = bound_after_start(time.monotonic() - began)
+    assert nothing == pytest.ExitCode.NO_TESTS_COLLECTED
+    capfd.readouterr()
     runs = Runs()
 
     def run(cmd, cwd, env, /, *, timeout_s=None):
         runs(cmd, cwd, env, timeout_s=timeout_s)
         if "pytest" in cmd and Path(cwd).name == "cache":
-            return check._run(
-                [sys.executable, "-m", "pytest", "-p", "moxi_dev.testing",
-                 "-p", "no:cacheprovider", "-n", "0", "-q",
-                 "tests/test_partial_report.py"], cwd, env, timeout_s=timeout_s)
+            return check._run([*PARTIAL_RUN, "tests/test_partial_report.py"], cwd, env,
+                              timeout_s=timeout_s)
         return 0
 
     result = run_check(repo, run, full=True,
-                       env={**os.environ, "MOXI_TEST_SUITE_BOUND_S": "4"})
+                       env={**os.environ, "MOXI_TEST_SUITE_BOUND_S": f"{bound_s:g}"})
     assert result.code == 75 and result.cut == ["cache"]
     [journal] = testing.durations_journals(
         repo / check.RUN_DIR / "cache.durations.json")
@@ -1355,8 +1380,9 @@ def test_a_stale_lock_stops_before_the_sync(repo):
     result = run_check(repo, runs)
     assert result.code == 1 and len(runs.calls) == 1
     assert ("lock fail | tags not run | refs not run | names not run | ruff not run | "
-            "renames not run | release not run | pronouns not run | machine not run | "
-            "times not run | reads not run | stamps not run | web not run | sync not run | lint not run") in result.line()
+            "release not run | pronouns not run | machine not run | "
+            "times not run | reads not run | stamps not run | web not run | sync not run | "
+            "starts not run | lint not run") in result.line()
 
 
 def _no_whole_tree_step(monkeypatch):
@@ -1375,9 +1401,9 @@ def _one_rule(package, work, members):
 
 
 PACKAGE_SKIPS = ("lock not run | tags not run | refs not run | names not run | "
-                 "ruff not run | renames not run | release not run | pronouns not run | "
+                 "ruff not run | release not run | pronouns not run | "
                  "machine not run | times not run | reads not run | stamps not run | "
-                 "web not run | sync pass | lint pass")
+                 "web not run | sync pass | starts not run | lint pass")
 
 
 def test_package_keeps_only_the_named_picked_packages_and_runs_their_steps(
@@ -1477,8 +1503,9 @@ def test_nothing_picked_checks_the_lock_and_passes(repo):
     assert result.code == 0
     assert [cmd for cmd, _, _ in runs.calls] == [["uv", "lock", "--check"]]
     assert ("packages: none | lock pass | tags pass | refs pass | names pass | ruff pass | "
-            "renames none | release pass | pronouns pass | machine pass | times pass "
-            "| reads pass | stamps none | web skipped | sync skipped | lint not run | no suites run") \
+            "release pass | pronouns pass | machine pass | times pass "
+            "| reads pass | stamps none | web skipped | sync skipped | starts pass | lint not run | "
+            "no suites run") \
         in result.line()
 
 
@@ -1504,7 +1531,7 @@ def test_the_release_step_runs_whatever_the_change_picks(repo, capsys):
     result = run_check(repo, runs, base="HEAD")
     assert result.code == 1 and result.release == "fail"
     assert ("| packages: none | lock pass | tags pass | refs pass | names pass | ruff pass | "
-            "renames none | release fail |") in result.line()
+            "release fail |") in result.line()
     assert ("moxi-dev check: packages/turns: CHANGELOG.md: has no ## Unreleased heading; "
             "add ## Unreleased") in capsys.readouterr().out
 
@@ -1531,6 +1558,116 @@ def test_a_scoped_check_lets_a_release_commit_change_the_version(repo):
                 "## 0.1.0 (2026-01-01)\n\n- The first release.\n")
     result = run_check(repo, Runs())
     assert result.code == 0 and result.release == "pass"
+
+
+LOG = "packages/sessions/CHANGELOG.md"
+
+
+@pytest.fixture
+def released_since(repo):
+    """`repo` with a CHANGELOG line on `work` and, on `main`, a release cut since `work`
+    left it; the commit `work` left it at and main's tip."""
+    commit_file(repo, ".gitattributes", "packages/*/CHANGELOG.md merge=union\n")
+    commit_file(repo, LOG, (repo / LOG).read_text().replace(
+        "## Unreleased\n", "## Unreleased\n\n- built\n"))
+    fork = git(repo, "merge-base", "main", "HEAD").strip()
+    git(repo, "switch", "-q", "main")
+    commit_file(repo, LOG, (repo / LOG).read_text().replace(
+        "## Unreleased\n", "## Unreleased\n\n## 0.1.1 (2026-02-01)\n\n- landed\n"))
+    target = git(repo, "rev-parse", "HEAD").strip()
+    git(repo, "switch", "-q", "work")
+    return fork, target
+
+
+def lands(target: str) -> str:
+    return ("moxi-dev check: packages/sessions: CHANGELOG.md: the line '- built' lands under "
+            f"## 0.1.1 (2026-02-01) once merged with the target {target[:12]}, which released "
+            "that version; the line belongs under ## Unreleased of the target")
+
+
+def test_a_scoped_check_refuses_a_changelog_line_a_release_on_the_base_would_take(
+        repo, released_since, capsys):
+    result = run_check(repo, Runs())
+    assert result.code == 1 and result.release == "fail"
+    assert lands(released_since[1]) in capsys.readouterr().out
+
+
+def test_a_wrong_line_the_target_holds_is_not_held_against_a_merge_onto_it(
+        repo, released_since, capsys):
+    """As a merge queue checks a batch it carries onto a target that moved: `--base` the
+    commit the batch was built on, `--target` the one it lands on."""
+    _, base = released_since
+    git(repo, "switch", "-q", "main")
+    commit_file(repo, LOG, (repo / LOG).read_text().replace("- landed\n",
+                                                            "- landed\n- misplaced\n"))
+    git(repo, "switch", "-q", "-c", "carry")
+    commit_file(repo, "packages/sessions/new.txt", "the batch's change\n")
+    run_check(repo, Runs(), base=base)
+    assert "the line '- misplaced' lands under" in capsys.readouterr().out
+    run_check(repo, Runs(), base=base, target="main")
+    out = capsys.readouterr().out
+    assert " lands under " not in out and "--target main" not in out
+
+
+def test_a_check_based_on_the_merge_base_reads_the_release_on_its_target(
+        repo, released_since, capsys):
+    fork, target = released_since
+    assert run_check(repo, Runs(), base=fork).release == "pass"
+    capsys.readouterr()
+    result = run_check(repo, Runs(), base=fork, target="main")
+    assert result.code == 1 and result.release == "fail"
+    assert lands(target) in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("target", ["no-such-branch", "apart"])
+def test_a_target_that_cant_be_read_is_said_and_the_base_is_used(
+        repo, released_since, capsys, target):
+    # `apart` shares no history with HEAD, as a shallow clone's branches may not.
+    made = git(repo, "commit-tree", "-m", "apart", "HEAD^{tree}").strip()
+    git(repo, "branch", "apart", made)
+    fork, _ = released_since
+    assert run_check(repo, Runs(), base=fork, target=target).release == "pass"
+    why = {"no-such-branch": "names no commit here",
+           "apart": "shares no history with HEAD here"}[target]
+    assert (f"moxi-dev check: --target {target} {why}, so CHANGELOG lines are compared with "
+            f"--base {fork} instead") in capsys.readouterr().out
+
+
+def test_a_target_git_fails_to_compare_is_said_with_gits_words_and_the_base_is_used(
+        repo, released_since, monkeypatch, capsys):
+    # As where a commit between the two is missing from the repository.
+    fork, target = released_since
+    ask = gitcalls.ask
+
+    def failing(root, *args, **options):
+        if args == ("merge-base", target, "HEAD"):
+            return moxi_git.Answer(("git", *args), moxi_git.FAILED, 128, b"",
+                                   b"error: Could not read it\nfatal: no such commit\n", 600.0)
+        return ask(root, *args, **options)
+
+    monkeypatch.setattr(gitcalls, "ask", failing)
+    assert run_check(repo, Runs(), base=fork, target="main").release == "pass"
+    out = capsys.readouterr().out
+    assert ("moxi-dev check: --target main can't be compared with HEAD here (error: Could not "
+            "read it fatal: no such commit), so CHANGELOG lines are compared with "
+            f"--base {fork} instead") in out
+    assert "shares no history" not in out
+
+
+def test_a_copy_of_the_target_older_than_the_base_is_said_and_not_used(
+        repo, released_since, capsys):
+    fork, _ = released_since
+    git(repo, "branch", "behind", fork)
+    # A line another change put under a version `behind` dates: the base has it.
+    git(repo, "switch", "-q", "main")
+    commit_file(repo, LOG, (repo / LOG).read_text().replace(
+        "## 0.1.0 (2026-01-01)\n", "## 0.1.0 (2026-01-01)\n\n- theirs\n"))
+    git(repo, "switch", "-q", "work")
+    git(repo, "merge", "-q", "--no-edit", "main")
+    run_check(repo, Runs(), base="main", target="behind")
+    out = capsys.readouterr().out
+    assert "moxi-dev check: --target behind is older here than --base, so" in out
+    assert " lands under " not in out
 
 
 @pytest.mark.parametrize("mode", [{"full": True}, {"static": True}])
@@ -1629,7 +1766,7 @@ def test_a_failed_sync_runs_no_lint(repo):
     runs = Runs({lambda cmd, cwd: cmd[:2] == ["uv", "sync"]: 1})
     calls = []
     result = run_check(repo, runs, full=True, plan=lambda *a: calls.append(a) or [])
-    assert calls == [] and "| sync fail | lint not run |" in result.line()
+    assert calls == [] and "| sync fail | starts pass | lint not run |" in result.line()
 
 
 def test_the_real_plan_runs_over_the_real_layout(repo):
@@ -2086,104 +2223,37 @@ def test_on_windows_every_step_runs_the_environments_programs_from_scripts(
         assert env["PATH"].split(os.pathsep)[0] == str(scripts)
 
 
-# --- the renames step -----------------------------------------------------------------------
+# --- `CHECK_TABLE`: in the tree, read by no step ----------------------------------------
 
 TABLE_HEAD = "# package\tpath\tscope\tkind\told\tnew\n"
+X = "packages/sessions/src/moxi_sessions/x.py"
 
 
-def with_renames(repo, files, *rows):
-    """Commit `files` and the repository's rename table holding `rows`, each (path,
-    scope, kind, old, new); a row's table line is its place here plus one."""
+def with_table_row(repo, files, row):
+    """Commit `files` and `check.CHECK_TABLE` holding one row (path, scope, kind, old,
+    new) that the tree does not follow."""
     for rel, text in files.items():
         path = repo / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
-    table = "".join("\t".join(("p", *row)) + "\n" for row in rows)
-    commit_file(repo, str(check.rename.TABLE), TABLE_HEAD + table)
+    commit_file(repo, check.CHECK_TABLE, TABLE_HEAD + "\t".join(("p", *row)) + "\n")
 
 
-X = "packages/sessions/src/moxi_sessions/x.py"
+def test_a_table_row_the_tree_does_not_follow_fails_no_step(repo, capsys):
+    with_table_row(repo, {X: "old = 1\n"}, (X, "-", "name", "old", "fresh"))
+    result = run_check(repo, Runs(), static=True)
+    assert result.code == 0, result.line()
+    assert "renames" not in result.line() and LINE.match(result.line())
+    assert "renames" not in capsys.readouterr().out
+    assert (repo / X).read_text() == "old = 1\n"
 
 
-def test_a_settled_tree_passes_the_renames_step(repo):
-    with_renames(repo, {X: "fresh = 1\n"}, (X, "-", "name", "old", "fresh"))
-    result = run_check(repo, Runs())
-    assert result.code == 0 and result.renames == "pass"
-    assert "| ruff pass | renames pass | release pass |" in result.line()
-    assert LINE.match(result.line()), result.line()
-
-
-def test_a_row_to_apply_fails_the_renames_step_and_stops_the_check(repo, capsys):
-    with_renames(repo, {X: "old = 1\n"}, (X, "-", "name", "old", "fresh"))
-    runs = Runs()
-    result = run_check(repo, runs)
-    assert result.code == 1 and result.renames == "fail"
-    assert (repo / X).read_text() == "old = 1\n", "the step writes nothing"
-    assert (f"moxi-dev check: renames: to apply: renames.tsv row 2: {X} name old -> fresh"
-            in capsys.readouterr().out)
-    assert "| renames fail |" in result.line() and LINE.match(result.line())
-    assert runs.suites() == []
-
-
-def test_a_leftover_fails_the_renames_step(repo, capsys):
-    with_renames(repo, {X: "def fresh():\n    pass\nthing.old\n"},
-                 (X, "-", "name", "old", "fresh"))
-    result = run_check(repo, Runs())
-    assert result.code == 1 and result.renames == "fail"
-    out = capsys.readouterr().out
-    assert f"moxi-dev check: renames: leftover: {X}:3: unresolved attribute" in out
-    assert "to apply" not in out
-
-
-def test_a_refused_row_fails_the_renames_step(repo, capsys):
-    text = "def run(timeout=1):\n    pick = lambda timeout: timeout * 2\n    return pick(3)\n"
-    with_renames(repo, {X: text}, (X, "run", "name", "timeout", "timeout_s"))
-    result = run_check(repo, Runs())
-    assert result.code == 1 and result.renames == "fail"
-    out = capsys.readouterr().out
-    assert (f"moxi-dev check: renames: refused: renames.tsv row 2 ({X} run timeout -> "
-            f"timeout_s): {X}:2: a scope inside run has its own 'timeout'") in out
-    assert (repo / X).read_text() == text
-
-
-def test_the_renames_step_does_not_compare_with_main(repo, monkeypatch):
-    with_renames(repo, {X: "fresh = 1\n"}, (X, "-", "name", "old", "fresh"))
-    seen = []
-    real = check.rename.read
-    monkeypatch.setattr(check.rename, "read",
-                        lambda root, rows, **kw: seen.append(kw) or real(root, rows, **kw))
-    assert run_check(repo, Runs()).renames == "pass"
-    assert seen == [{}]
-
-
-def test_a_failing_renames_step_prints_its_first_ten_and_how_many_more(repo, monkeypatch,
-                                                                        capsys):
-    with_renames(repo, {X: "fresh = 1\n"})
-    hits = [check.rename.Unsettled("to apply", X, f"renames.tsv row {n}: ...")
-            for n in range(2, 14)]
-    monkeypatch.setattr(check.rename, "scan", lambda root: hits)
-    assert run_check(repo, Runs()).renames == "fail"
-    out = [line for line in capsys.readouterr().out.splitlines() if "renames:" in line]
-    assert out == [f"moxi-dev check: renames: {hit}" for hit in hits[:10]] + [
-        ("moxi-dev check: renames: and 2 more; `uv run moxi-dev rename --dry-run` lists "
-         "every one")]
-
-
-def test_a_tree_with_no_table_has_no_renames_step(repo, monkeypatch):
-    monkeypatch.setattr(check.rename, "scan", lambda root: pytest.fail("scanned"))
-    assert run_check(repo, Runs()).renames == "none"
-
-
-def test_only_renames_reads_the_whole_tree_and_filters_printing(repo, monkeypatch, capsys):
-    other = "packages/turns/src/moxi_turns/y.py"
-    with_renames(repo, {X: "old = 1\n", other: "gone = 1\n"},
-                 (X, "-", "name", "old", "fresh"), (other, "-", "name", "gone", "kept"))
+def test_only_takes_no_renames_step(repo, monkeypatch, capsys):
     monkeypatch.chdir(repo)
-    assert check.main(["--only", "renames", "packages/sessions"]) == 1
-    out = capsys.readouterr().out
-    assert f"to apply: renames.tsv row 2: {X} name old -> fresh" in out
-    assert other not in out
-    assert check.main(["--only", "renames", "packages/cache"]) == 0
+    with pytest.raises(SystemExit) as stop:
+        check.main(["--only", "renames"])
+    assert stop.value.code == 2
+    assert "invalid choice: 'renames'" in capsys.readouterr().err
 
 
 # --- --only lint: the packages' import rules alone ----------------------------------------
@@ -2262,7 +2332,7 @@ def test_only_lint_of_a_path_in_no_package_exits_2_and_syncs_nothing(repo, capsy
 
 # --- --static: the whole-tree static steps alone ------------------------------------------
 
-STATIC_NOT_RUN = ("| stamps not run | web not run | sync not run | lint not run | "
+STATIC_NOT_RUN = ("| stamps not run | web not run | sync not run | starts pass | lint not run | "
                   "no suites run | timed not run | durations none | temp not run |")
 
 
@@ -2276,7 +2346,7 @@ def test_static_runs_the_static_steps_and_nothing_else(repo, monkeypatch):
                              (check.naming, "scan"), (check.ruff_check, "scan"),
                              (release, "audit"), (check.pronouns, "scan"),
                              (check.machine_text, "scan"), (check.times, "scan"),
-                             (check.reads, "scan")):
+                             (check.starts, "scan"), (check.reads, "scan")):
         real = getattr(module, function)
         monkeypatch.setattr(module, function,
                             lambda root, real=real, name=module.__name__, **kw:
@@ -2287,35 +2357,18 @@ def test_static_runs_the_static_steps_and_nothing_else(repo, monkeypatch):
     assert [name for name, _ in scanned] == [
         "moxi_dev.tags", "moxi_dev.refs", "moxi_dev.naming", "moxi_dev.ruff_check",
         "moxi_dev.release", "moxi_dev.pronouns", "moxi_dev.machine_text", "moxi_dev.times",
-        "moxi_dev.reads"]
-    assert ("moxi_dev.release", {"fork": None}) in scanned, "no fork is compared"
-    assert check.STATIC_STEPS == ("tags", "refs", "names", "ruff", "renames",
-                                  "release", "pronouns", "machine", "times", "reads")
+        "moxi_dev.starts", "moxi_dev.reads"]
+    assert ("moxi_dev.release", {"fork": None, "target": None,
+                                  "target_fork": None}) in scanned, \
+        "no fork or target is compared"
+    assert check.STATIC_STEPS == ("tags", "refs", "names", "ruff",
+                                  "release", "pronouns", "machine", "times", "starts",
+                                  "reads")
     line = result.line()
     assert LINE.match(line), line
     assert ("| packages: none | lock not run | tags pass | refs pass | names pass | "
-            "ruff pass | renames none | release pass | pronouns pass | machine pass | times pass "
+            "ruff pass | release pass | pronouns pass | machine pass | times pass "
             "| reads pass " + STATIC_NOT_RUN) in line
-
-
-def test_static_runs_the_renames_step_when_there_is_a_table(repo):
-    with_renames(repo, {X: "fresh = 1\n"}, (X, "-", "name", "old", "fresh"))
-    result = run_check(repo, Runs(), static=True)
-    assert result.code == 0 and "| ruff pass | renames pass | release pass |" in result.line()
-
-
-def test_a_leftover_fails_static_with_the_full_check_s_lines(repo, capsys):
-    with_renames(repo, {X: "def fresh():\n    pass\nthing.old\n"},
-                 (X, "-", "name", "old", "fresh"))
-    runs = Runs()
-    result = run_check(repo, runs, static=True)
-    assert result.code == 1 and result.renames == "fail" and runs.calls == []
-    static_out = [line for line in capsys.readouterr().out.splitlines() if "renames:" in line]
-    assert static_out and static_out[0].startswith(
-        f"moxi-dev check: renames: leftover: {X}:3: unresolved attribute")
-    run_check(repo, Runs())
-    full_out = [line for line in capsys.readouterr().out.splitlines() if "renames:" in line]
-    assert static_out == full_out
 
 
 def test_static_steps_all_run_after_one_fails(repo, monkeypatch, capsys):
@@ -2360,7 +2413,7 @@ def test_a_static_entry_starts_in_its_configured_run_scope(monkeypatch, argv):
                         lambda command, **kwargs: calls.append((command, kwargs)) or Child())
     assert check.main(argv) == 6
     command, kwargs = calls[0]
-    assert command == [sys.executable, "-m", "moxi_dev", "check", *argv]
+    assert command == [sys.executable, "-P", "-m", "moxi_dev", "check", *argv]
     assert (kwargs["cap"].max_mib, kwargs["cap"].group, kwargs["cap"].name) == (
         3584, "tests", "static")
 
@@ -2475,7 +2528,7 @@ def test_the_static_steps_run_whatever_the_selection(repo, monkeypatch, given):
     result = run_check(repo, runs, full=True, **given)
     assert result.code == 0 and runs.calls[0][0] == ["uv", "lock", "--check"]
     assert len(scanned) == 7
-    assert ("| lock pass | tags pass | refs pass | names pass | ruff pass | renames none "
+    assert ("| lock pass | tags pass | refs pass | names pass | ruff pass "
             "| release pass | pronouns pass | machine pass |") in result.line()
 
 
@@ -2498,9 +2551,9 @@ def test_a_name_naming_no_package_stops_the_check_before_any_step(repo, monkeypa
     line = out.splitlines()[-1]
     assert LINE.match(line), line
     assert ("| packages: unknown | lock not run | tags not run | refs not run | names not "
-            "run | ruff not run | renames not run | release not run | pronouns not run | "
+            "run | ruff not run | release not run | pronouns not run | "
             "machine not run | times not run | reads not run | stamps not run | "
-            "web not run | sync not run | lint not run "
+            "web not run | sync not run | starts not run | lint not run "
             "| no suites run |") in line
     assert line.endswith("exit 2") and runs.calls == []
 
@@ -2511,7 +2564,9 @@ def test_a_name_naming_no_package_stops_the_check_before_any_step(repo, monkeypa
                                   ["--package", "cache", "--pick"],
                                   ["--leave-out", "cache", "--static"],
                                   ["--leave-out", "cache", "--only", "refs"],
-                                  ["--leave-out", "cache", "--pick"]])
+                                  ["--leave-out", "cache", "--pick"],
+                                  *(["--target", "main", mode] for mode in
+                                    ("--full", "--static", "--pick", "--only=refs"))])
 def test_a_selection_takes_no_other_selection_or_mode(repo, monkeypatch, capsys, args):
     monkeypatch.setattr(check, "check", lambda *a, **kw: pytest.fail("the check ran"))
     monkeypatch.chdir(repo)
@@ -2535,7 +2590,8 @@ def test_main_reads_each_selection_with_full_base_and_finding(repo, monkeypatch)
     monkeypatch.chdir(repo)
     check.main(["--full", "--base", "HEAD", "--finding", "L1",
                 "--package", "cache", "--package", "moxi-turns"])
-    check.main(["--leave-out", "rounds", "--leave-out", "cache"])
+    check.main(["--leave-out", "rounds", "--leave-out", "cache", "--target", "main"])
+    assert [one["target"] for one in seen] == [None, "main"]
     assert (seen[0]["named"], seen[0]["left_out"]) == (["cache", "moxi-turns"], [])
     assert seen[0]["full"] and seen[0]["base"] == "HEAD" and seen[0]["finding"] == ["L1"]
     assert (seen[1]["named"], seen[1]["left_out"]) == ([], ["rounds", "cache"])
@@ -2653,7 +2709,6 @@ LINE = re.compile(
     r"refs (pass|fail|not run) \| "
     r"names (pass|fail|not run) \| "
     r"ruff (pass|fail|not run) \| "
-    r"renames (pass|fail|none|not run) \| "
     r"release (pass|fail|not run) \| "
     r"pronouns (pass|fail|not run) \| "
     r"machine (pass|fail|not run) \| "
@@ -2662,6 +2717,7 @@ LINE = re.compile(
     r"stamps (pass|fail|none|skipped|not run) \| "
     r"web (pass|fail|none|skipped|not run) \| "
     r"sync (pass|fail|skipped|not run) \| "
+    r"starts (pass|fail|not run) \| "
     r"lint (?P<lint>pass|none|not run|fail \([^)]+\)) \| (?P<suites>[^|]+) \| "
     r"timed (?P<timed>held \d+|none|not run) \| "
     r"(?P<durations>durations none|durations \d+\.\d+s, slowest 5% \d+%, delta "
@@ -2741,6 +2797,118 @@ def test_main_outside_a_checkout_still_prints_a_line(tmp_path, monkeypatch, caps
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
     assert check.main([]) == 2
     assert capsys.readouterr().out.strip().endswith("exit 2")
+
+
+# --- a git that gives no answer, and the caller's own index ---------------------------------
+
+SCANS = {"tags": tags.scan, "refs": refs.scan, "names": naming.scan,
+         "pronouns": pronouns.scan, "machine": machine_text.scan, "reads": reads.scan}
+
+
+@pytest.fixture
+def silent(monkeypatch):
+    """Make each git whose arguments start with the ones given run out of time; gives the
+    list each such call is added to."""
+    ask = gitcalls.ask
+
+    def silence(*start):
+        calls = []
+
+        def asked(root, *args, **options):
+            if args[:len(start)] == start:
+                calls.append(args)
+                return moxi_git.Answer(("git", *args), moxi_git.TIMED_OUT, None, b"", b"",
+                                       600.0)
+            return ask(root, *args, **options)
+
+        monkeypatch.setattr(gitcalls, "ask", asked)
+        return calls
+
+    return silence
+
+
+@pytest.mark.parametrize("step", SCANS)
+def test_each_step_that_lists_files_reads_the_callers_index(repo, tmp_path, monkeypatch, step):
+    """A pre-commit hook's index holds a file the repository's own doesn't."""
+    bad = {
+        "tags": ("x.py", "# see " + "D" + "07\n"),
+        "refs": ("x.py", "# `no_such_name`\n"),
+        "names": ("src/moxi_cache/x.py", "def wait(environ):\n    pass\n"),
+        "pronouns": ("src/moxi_cache/x.py", '"""Tell ' + 'him."""\n'),
+        "machine": ("src/moxi_cache/x.py", 'HOME = "/home/' + 'sam/x"\n'),
+        "reads": ("tests/x.py", 'import importlib\nimportlib.import_module("moxi_comms")\n'),
+    }[step]
+    comms = repo / "packages/comms/src/moxi_comms/__init__.py"
+    comms.parent.mkdir(parents=True, exist_ok=True)
+    comms.write_text("")
+    path = repo / "packages/cache" / bad[0]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(bad[1])
+    (repo / ".git/info/exclude").write_text(path.name + "\n")
+
+    def found() -> list[str]:
+        hits = SCANS[step](repo)
+        return [str(hit) for hit in getattr(hits, "reads", hits)
+                if path.name in str(hit)]
+
+    assert found() == []
+    monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "hook-index"))
+    git(repo, "add", "-f", ".")
+    assert found() != []
+
+
+@pytest.mark.parametrize("step", SCANS)
+def test_a_step_whose_listing_git_never_answers_cannot_run(repo, monkeypatch, capsys, silent,
+                                                           step):
+    silent("ls-files")
+    with pytest.raises(subprocess.TimeoutExpired):
+        SCANS[step](repo)
+    steps = check._Steps(repo, check.load_workspace(repo), (), os.environ, Runs(),
+                         lambda *_args: [], check.Result())
+    method = {"refs": "references"}.get(step, step)
+    with pytest.raises(check.CheckError, match="timed out after 600"):
+        getattr(steps, method)()
+
+
+def test_a_base_git_gives_no_answer_for_is_not_a_missing_one(repo, silent):
+    assert check.target_commit(repo, "no-such-rev") is None
+    with pytest.raises(check.CheckError, match="no merge base of no-such-rev"):
+        check.fork_point(repo, "no-such-rev")
+    silent("rev-parse", "--verify")
+    with pytest.raises(check.GitError, match="git gave no answer in 600 seconds"):
+        check.target_commit(repo)
+    silent("merge-base")
+    with pytest.raises(check.GitError, match="^git merge-base main HEAD: git gave no answer"):
+        check.fork_point(repo)
+
+
+def test_a_target_git_gives_no_answer_for_is_not_said_to_share_no_history(repo, silent):
+    commit_file(repo, "packages/cache/x.py")
+    steps = check._Steps(repo, check.load_workspace(repo), (), os.environ, Runs(),
+                         lambda *_args: [], check.Result(), target="main")
+    fork = check.fork_point(repo)
+    assert steps._landing(fork) == (fork, fork)
+    silent("merge-base")
+    with pytest.raises(check.GitError):
+        steps._landing(fork)
+
+
+def test_main_says_not_in_a_checkout_only_where_git_said_so(repo, tmp_path, monkeypatch,
+                                                            capsys):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    assert check.main(["--pick"]) == 2
+    assert "not in a git checkout" in capsys.readouterr().err
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(gitcalls, "TIMEOUT_S", 0)
+    assert check.main(["--pick"]) == 2
+    err = capsys.readouterr().err
+    assert "git gave no answer in 0 seconds" in err and "not in a git checkout" not in err
+    (tmp_path / "empty").mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    assert check.main(["--pick"]) == 2
+    err = capsys.readouterr().err
+    assert "no git is on PATH" in err and "not in a git checkout" not in err
 
 
 # --- what the suites run: the kit's selection ----------------------------------------------
@@ -2996,6 +3164,43 @@ def test_the_records_are_in_git_s_own_dir_whatever_its_name(tmp_path):
     root.mkdir()
     git(root, "init", "-q", "-b", "main")
     assert durations.records_dir(root) == root / ".git" / "moxi-dev" / "durations"
+
+
+def test_outside_git_there_are_no_records_and_a_silent_git_is_not_outside(
+        repo, tmp_path, monkeypatch, silent):
+    from moxi_dev import durations
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    assert durations.records_dir(tmp_path) is None
+    silent("rev-parse", "--path-format=absolute")
+    with pytest.raises(durations.DurationsError, match="git gave no answer in 600 seconds"):
+        durations.records_dir(repo)
+
+
+def test_a_repository_git_refuses_to_read_is_not_outside_git(tmp_path):
+    from moxi_dev import durations
+    git(tmp_path, "init", "-q", "-b", "main")
+    git(tmp_path, "config", "core.repositoryformatversion", "99")
+    with pytest.raises(durations.DurationsError, match="^git rev-parse --path-format=absolute "):
+        durations.records_dir(tmp_path)
+
+
+def test_a_silent_git_costs_the_record_or_the_delta_and_says_so(ignoring, silent, capsys,
+                                                                 monkeypatch):
+    on_main(ignoring, "packages/moxi/a.py", {"cache": [5.0]})
+    commit_file(ignoring, "packages/cache/x.py")
+    # Under `--full` no step but the delta asks for a merge base.
+    silent("merge-base")
+    result = run_check(ignoring, Timed({"cache": [4.0]}), full=True)
+    assert result.code == 0 and result.kept is not None and result.delta is None
+    assert ("durations: no delta (git merge-base main HEAD: git gave no answer in 600 "
+            "seconds)") in capsys.readouterr().err
+    result.kept.unlink()
+    silent("rev-parse", "--path-format=absolute")
+    result = run_check(ignoring, Timed({"cache": [4.0]}), full=True)
+    assert result.code == 0 and result.kept is None and result.delta is None
+    assert ("durations: keeping no record, and no delta (git rev-parse "
+            "--path-format=absolute --git-common-dir: git gave no answer in 600 seconds)"
+            ) in capsys.readouterr().err
 
 
 def test_another_writer_s_part_file_is_left_alone(tmp_path):
@@ -3434,6 +3639,19 @@ def test_at_the_tip_every_package_the_pass_covered_is_skipped_whole(listed, caps
     assert [name for name, _ in runs.suites()] == ["cache"] and linted == ["cache"]
 
 
+def test_a_pass_git_gives_no_answer_about_skips_nothing_and_is_said(listed, silent, capsys):
+    earlier = line_pass(listed)
+    commit_file(listed, "packages/comms/src/moxi_comms/two.py")
+    silent("merge-base", "--is-ancestor")
+    capsys.readouterr()
+    result, runs, _ = skip_check(listed, earlier)
+    assert result.code == 0 and LINE.match(result.line())["skipped"] == "none"
+    assert [name for name, _ in runs.suites()] == ["sessions", "turns", "comms"]
+    assert (f"moxi-dev check: sessions: git did not say whether it stands on the check "
+            f"rounds recorded at {earlier[:12]} (git merge-base --is-ancestor "
+            ) in capsys.readouterr().out
+
+
 def test_an_empty_list_skips_nothing_and_says_so(listed):
     result, runs, _ = skip_check(listed, "")
     assert [name for name, _ in runs.suites()] == ["sessions", "turns", "comms"]
@@ -3487,3 +3705,18 @@ def test_the_check_takes_no_passed_flag_and_no_suite_inherits_the_list(listed):
         if "pytest" in cmd:
             assert check.PASSED_ENV not in env
     assert check.PASSED_ENV in check.SUITE_DROPPED_ENV
+
+
+def test_git_starts_with_a_copy_of_this_process_s_env(monkeypatch, tmp_path):
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(kwargs)
+        return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(proc, "run", run)
+    monkeypatch.setenv("MADE_UP_SETTING", "one")
+    check._git(tmp_path, "status", "--porcelain", "-z")
+    env = calls[0]["env"]
+    assert env == dict(os.environ) and env is not os.environ
+    assert env["MADE_UP_SETTING"] == "one"

@@ -73,7 +73,7 @@ from pathlib import Path
 
 from moxi import files, proc
 
-from . import check_line, checking, frames, gitreads, serving, write
+from . import check_line, checking, frames, serving, write
 from .errors import RoundsError
 from .gitreads import Git
 
@@ -136,7 +136,13 @@ class NotReady(LaneError):
 
 class Lost(LaneError):
     """The session ended with no result after the far side held a place: the run may
-    have started there."""
+    have started there. `cut` is the reason in the record of a project that names its
+    check places, which keeps such a run."""
+
+    def __init__(self, lane: str, reason: str, fix: str | None = None, *,
+                 cut: str | None = None):
+        super().__init__(lane, reason, fix)
+        self.cut = reason if cut is None else cut
 
 
 @dataclass(frozen=True)
@@ -224,19 +230,20 @@ def bundle_of(worktree: Path, branch: str, into: str | None, held: Iterable[str]
     refs = [f"refs/heads/{branch}"]
     if into is not None and into != branch:
         refs.append(f"refs/heads/{into}")
-    have = Git(worktree).present(list(held))
-    argv = ["git", "-C", str(worktree), "bundle", "create", "--quiet", "-", *refs,
-            *[f"^{one}" for one in have]]
-    try:
-        done = proc.run(argv, timeout_s=BUNDLE_TIMEOUT_S, env=gitreads.git_env())
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise RoundsError(f"the bundle for the lane could not be made: {exc}") from None
-    said = (done.stderr or b"").decode(errors="replace").strip()
-    if done.returncode != 0:
-        if "empty bundle" in said:
+    git = Git(worktree)
+    wanted = [*refs, *[f"^{one}" for one in git.present(list(held))]]
+    answer = git.answer("bundle", "create", "--quiet", "-", *wanted,
+                        timeout_s=BUNDLE_TIMEOUT_S)
+    if answer.ok:
+        return answer.out
+    if answer.answered:
+        # git makes no bundle that holds nothing, and says so only in words.
+        lacks = git.answer("rev-list", "-n", "1", *wanted, "--")
+        if lacks.ok and not lacks.out.strip():
             return b""
-        raise RoundsError(f"the bundle for the lane could not be made: {said}")
-    return done.stdout or b""
+    said = (answer.err.decode("utf-8", "replace").strip() if answer.answered else "") \
+        or answer.said
+    raise RoundsError(f"the bundle for the lane could not be made: {said}")
 
 
 def brought_files(worktree: Path, brought: object) -> list[tuple[dict, bytes]]:
@@ -616,9 +623,9 @@ class _Exchange:
                                        "answer")
 
     def lost(self, why: str) -> Lost:
-        return Lost(self.name, f"lane {self.name} ({self.host}) was lost mid-run, so "
-                    f"nothing is recorded: {why}",
-                    "run the check again; it may have run there")
+        what = f"lane {self.name} ({self.host}) was lost mid-run"
+        return Lost(self.name, f"{what}, so nothing is recorded: {why}",
+                    "run the check again; it may have run there", cut=f"{what}: {why}")
 
     def refs(self, deadline: float | None, placed: dict) -> list[str]:
         """The commits the far side holds; its shared lock's answer comes first."""
@@ -761,6 +768,12 @@ class PollSession:
                                "the session ended before its try was sent", wait_s=0.0)
         self.answer_by = now + float(self.lane["connect_timeout_s"]) + ANSWER_WAIT_S
 
+    @property
+    def no_answer(self) -> str:
+        """What `read` says of a lane that gave no polling answer in its time."""
+        return (f"lane {self.name}: {self.lane['host']} gave no answer from its check lock "
+                f"within {deadline_words(self.lane)}")
+
     def read(self, until: float) -> tuple[str, object] | None:
         """Read one polling answer without waiting past `until`. None means no frame
         was due by then."""
@@ -774,8 +787,7 @@ class PollSession:
                 return None
             self.close()
             raise Unreachable(
-                self.name, f"lane {self.name}: {self.lane['host']} gave no answer from "
-                f"its check lock within {deadline_words(self.lane)}",
+                self.name, self.no_answer,
                 f"check that ssh {self.lane['host']} works here, then run the check "
                 "again") from None
         except frames.FrameError as exc:

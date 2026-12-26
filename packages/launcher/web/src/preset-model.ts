@@ -232,6 +232,16 @@ export function seatOfName(presets: readonly Preset[], name: string): Preset | n
   return named.length === 1 ? named[0] : null;
 }
 
+/**
+ * The seat a name address opens when no seat's comms name is `name` (`seatOfName` is null):
+ * the seat that sets no `identity` and whose preset name is exactly `name`. Its launch takes
+ * the name from the address. A seat that sets another identity is never opened by its
+ * preset name. Null when there is none.
+ */
+export function unnamedSeatOf(presets: readonly Preset[], name: string): Preset | null {
+  return presets.find((preset) => preset.kind === "seat" && preset.name === name && seatIdentity(preset) === null) ?? null;
+}
+
 /** Whether a launch running now holds the comms name `name`: its `identity`, without its
  * scope, is that name. */
 function holdsName(entry: RunningEntry, name: string): boolean {

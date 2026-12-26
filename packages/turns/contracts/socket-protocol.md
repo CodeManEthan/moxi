@@ -25,12 +25,15 @@ Each session turns can reach has one endpoint: one turns process, keyed by its l
   `MOXI_TURNS_RUNTIME_DIR`, `MOXI_TURNS_HOME` or `MOXI_HOME` move).
 - The endpoint keeps a directory, 0700, under version 2's own root:
   `RUNTIME/turns/v2/<harness>-<nonce>/`. It holds `hello.json` and the files of the
-  endpoint's internal legs, which no caller uses. On Linux and macOS the endpoint holds
-  the lock `RUNTIME/turns/v2/<harness>-<nonce>.lock` (`moxi.files.lock`) from before it
-  makes the directory until it has removed it, and then removes the lock file.
+  endpoint's internal legs, which no caller uses. The endpoint holds its life lock
+  `RUNTIME/turns/v2/<harness>-<nonce>.lock` (`moxi.files.lock`) from before it makes the
+  directory until it has removed it, and then removes the lock file; on Windows it lets
+  the lock go first, since Windows removes no file a process holds open. On Windows a
+  clean end also removes its pipe's lock file (`moxi.ipc.sweep`).
 - `hello.json` holds `address` (the caller address), `protocol: 2`, and every field of the
-  `session` method's answer. It is written after the endpoint listens, and rewritten,
-  atomically, when the session id changes.
+  `session` method's answer but `window` and `guards`, which can change at any
+  `session.ready`. It is written after the endpoint listens, and rewritten, atomically,
+  when the session id changes.
 - A directory with no readable `hello.json` is an endpoint starting, and is left alone
   while its lock is held or has no file. When its lock is free, its endpoint ended before
   it opened, and a caller removes the directory's files, the directory and the lock file.
@@ -43,11 +46,17 @@ match.
 **By process id.** Walk up from the pid through its parents; the nearest ancestor that is
 an endpoint's `pid` matches. Never match on `endpoint_pid` (see `session`).
 
-**Sweeping.** A caller removes a version 2 directory only on `moxi.ipc.sweep(address)`'s
-word, never because a connect failed. When a connect to a directory's `address` fails, the
-caller calls `sweep(address)`: on `removed` or `absent` it removes the directory's files,
-then the directory, then the directory's lock file; on `live` it leaves it. On Windows `sweep` only reports, `live` or
-`absent`, since a pipe goes with its server; a caller acts on those two the same way.
+**Sweeping.** A caller removes a version 2 directory only on the word of its life lock or
+of `moxi.ipc.sweep(address)`, never because a connect failed. When a connect to a
+directory's `address` fails, the caller calls `sweep(address)`: on `removed` or `absent` it
+removes the directory's files, then the directory, then the directory's lock file; on
+`live` it leaves it. On Windows `sweep` only reports, `live` or `absent`, since a pipe goes
+with its server; a caller acts on those two the same way. On Windows the life lock decides
+first, wherever its file is there: a free one means the endpoint is gone, and the caller,
+holding it, removes the moved `mod.sock`, the pipe lock files of `address` and of
+`<name>-hooks`, the directory, and then, the lock let go, the lock file. Only a directory
+with no life lock file there (an older endpoint's) goes on `sweep(address)`'s word. A life
+lock file with no directory beside it goes on Windows once it is free and a minute old.
 
 **Version 1 directories.** A directory directly under `RUNTIME/turns/` with a readable
 `hello.json` is a version 1 endpoint whose socket is `<dir>/sock`. A version 2 caller
@@ -105,7 +114,7 @@ The session's capabilities:
 | `fork` | yes | no | no | no | no | no | no | no | no | no | `fork` |
 | `guards` | yes | yes | no | profile | profile | profile | profile | profile | profile | profile | the guard list runs at the session's tool calls |
 | `interaction-guards` | no | no | no | profile | profile | profile | profile | profile | profile | profile | policy guards at ACP interaction points |
-| `interactions` | no | no | no | profile | profile | profile | profile | profile | profile | profile | the `interaction.*` methods and notifications |
+| `interactions` | yes | no | no | profile | profile | profile | profile | profile | profile | profile | the `interaction.*` methods and notifications |
 | `keep` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `keep` on `deliver`, `fork` and `fork.continue`, and `ack` |
 | `mcp-token` | no | yes | no | no | no | no | no | no | no | no | `mcp.reload` |
 | `only-if-idle` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `deliver` with `only_if_idle` |
@@ -164,7 +173,9 @@ ending only through its own end conditions, never through a command's result. Un
 every method answers, `facts` included (its live read may come back `stale` or
 unreadable). On Claude Code the end conditions are the end of the endpoint's process
 (Claude Code ends it, as when its module unloads), the loss of its leg to the runner, and a
-change or death of its parent; never a session-end hook. An `exit` that passes settles
+change or death of its parent; never a session-end hook. On Windows, where its parent
+never changes, the death of the Claude Code process it was named, and a blank line on its
+leg that nobody reads, take the parent's place. An `exit` that passes settles
 `passed` and changes nothing else, so when Claude Code answers `/exit` with its exit dialog
 instead of exiting, the endpoint keeps answering until the harness process exits.
 
@@ -184,7 +195,7 @@ turn, an agent, a shell) is a plain object with no `kind`.
 | `ran` | `new_session_id`, `shells`, `warning` |
 | `failed` | `reason` |
 | `passed` | `warning` (an exit the harness's gate let through; see `command`) |
-| `put-in` | `state`, `code`, `reason` (`code` and `reason` only when `state` is `refused`) |
+| `put-in` | `state`, `code`, `reason`, `sessions` (`code` and `reason` only when `state` is `refused`; `sessions` only from a `put_in` with no text) |
 | `shown` | `state`, `code`, `reason` (`code` and `reason` only when `state` is `refused`) |
 | `stop` | `turn_id`, `session_id`, `stop_hook_active`, `task_types`, `crons` (each null when the harness did not give it) |
 
@@ -240,8 +251,9 @@ is null but for a `fork`'s. turns never acts on a
   answer within the bound, `failed` when its read failed (the line to the harness closed,
   or it answered with an error or with something that could not be read); null when it
   answered.
-- `interactions` is the count of open interactions; null where the session offers no
-  `interactions` capability.
+- `interactions` is the count of open interactions a caller can answer, each with
+  options or a schema; null where the session offers no `interactions` capability, and
+  for Claude Code, whose interactions none can answer here.
 - An endpoint of an older turns sends none of `ended_at`, `box` and `live_error`, and
   `moxi_turns` reads each as null. They are added result fields a caller of this version
   can ignore, so the version stays 2 (see "Versions"). From such an endpoint a null
@@ -462,7 +474,7 @@ Params are an object; a missing optional param takes its default. In short:
 | `report` | `{text}` | `{held, reason, invocation}` |
 | `interactions` | `{}` | `{interactions}` |
 | `interaction.answer` | `{interaction, option?, action?, content?}` | `{taken}` |
-| `chat` | `{since?}` | `{items, cursor}` |
+| `chat` | `{since?}` | `{items, cursor, more}` |
 | `options` | `{}` | `{options}` |
 | `options.set` | `{config_id, value}` | `{taken}` |
 | `cancel` | `{}` | `{result}` |
@@ -491,7 +503,7 @@ own events without blocking the loop.
 
 Result: `{harness, pid, endpoint_pid, session_id, earlier, cwd, nonce, started,
 endpoint_version, mod_version, cache_source?, agent_model?, transport?, trouble?,
-after_tool_dropped?, code}`.
+after_tool_dropped?, window?, guards?, code}`.
 
 - `harness` is one of the names under "Finding an endpoint". A caller with no note for a
   name treats it as a harness it knows nothing about and reads what the session offers
@@ -521,6 +533,17 @@ after_tool_dropped?, code}`.
 - `after_tool_dropped` is absent until an after-tool row that names a tool got a call of
   it without the call's input and result, because they would not fit a message; then it
   maps each such row's id to how many calls came so.
+- `window` says whether a person is at the session's prompt, as the harness itself said.
+  On a Claude Code session's own endpoint it is the `isInteractive` Claude Code gave at the
+  session's start, as the runner passed it on at the last ready (a start, resume, clear or
+  compaction): `true` or `false`, and absent for any other value, for none, and before the
+  first ready. Turns' headless Claude host sends `false`. Every other endpoint leaves it
+  out. Absent means turns can't tell, and a caller counts it as no window.
+- `guards` lists the ids of the guard table the session runs now: on a Claude Code
+  session's own endpoint, the table it last handed the runner, in its first line or at a
+  ready, whichever came later. A guard switched on since is not in it until the next ready;
+  an empty table is `[]`. It is absent before any table went out, and on every other
+  endpoint.
 - `code` is `{state, packages, since, why, asked, asks}`. `state` is `current`, `old` or
   `unknown`; `packages` lists the short names of changed packages when old; `since` is
   the update's Unix time when known, and null unless old; `why` explains an unknown
@@ -1066,24 +1089,54 @@ report` command calls it.
 {interaction, option?, action?, content?}` answers one: `{taken}`, false when it already
 closed. It carries no author: the endpoint records `socket` for this path and `policy`
 for its own answers. A permission takes one of its own `option` ids; a question takes
-`accept` with `content`, `decline` or `cancel`.
+`accept` with `content`, `decline` or `cancel`. A record with neither options nor a
+schema can't be answered here, and `interaction.answer` answers it `{taken: false}`.
+
+Claude Code's interactions are its open permission prompts and questions, as its runner
+reports them (`asks`). Each is answered in Claude Code's own window: its record has `options`
+`[]` and `schema` null, and `interaction.answer` never takes it. Its id is `claude:` and
+the runner's id; `title` is the command's first line, the first question, `a plan to
+approve`, the tool's name, or for a prompt the runner saw no request for, Claude Code's
+own word for the wait (`permission prompt`, `input needed`, `sandbox request`, `worker
+request` or `goal proposal`); `detail` is `{kind, rawInput}`, the tool's name and its
+input, the title and the input's text cut at 8000 characters; `turn_id` is null. It opens
+with an `interaction.opened` notification and closes with `interaction.closed`, `how`
+`closed` and `by` null, since Claude Code doesn't say who answered; no listener hears
+either. Every open one closes when a report from the runner is lost and when the session
+id changes; the runner then sends its whole set again. A Claude Code without the
+`session.state` event (2.1.296, for one) opens none, since the runner hears no wait there.
 
 ### `chat`
 
-`chat {since?}` answers `{items, cursor}`: the chat items that changed after cursor
-`since` (0 when absent), each at its latest state with the `cursor` of that change, and
-the newest cursor. The chat lives in the host's memory and starts empty with each host.
+`chat {since?}` answers `{items, cursor, more}`: the chat items that changed after
+cursor `since` (0 when absent), each once, at its latest state with the `cursor` of that
+change, in cursor order, and the newest cursor, with `more` false. One answer carries at
+most 4 MiB less 64 KiB of items, measured as the line encodes them, so that it fits one
+`moxi.ipc` line. When the items that changed don't fit, it carries those that do, from
+the oldest change on, `cursor` is the cursor of the last one it carries, and `more` is
+true: the reader asks again from that cursor until `more` is false. An item that changes
+between two such reads comes again in a later answer, at its new state. A reader that
+doesn't know `more` loses nothing for good: its next read from the `cursor` it was given
+brings the rest. An item that alone is over the bound comes with `cut: true`: its largest
+text is shortened from its end, and a larger field that still doesn't fit is left out;
+its `id`, `kind`, `at` and `cursor` always stay. A host from before `more` answers
+without it, which reads as false. The chat lives in the host's memory and starts empty
+with each host: a `since` from an earlier host, past this host's newest cursor, finds
+nothing until this host's chat passes it.
 On the first read of a session the host resumed with `session/load`, it asks the agent to
 replay once, so the chat shows what came before; a replay that fails is asked again on
 the next read. An item is `{id, kind, at, cursor, ...}`, `kind` being `message` (with
 `role` `user` or `agent`, and for a delivery its `delivery` and `state`: `queued`,
 `delivered`, `steered`, `held` or `failed`, with `reason`), `thought`, `plan`, `tool`
-(its `status`, `input`, `content` and `locations`; `status` reads `unknown` for a
+(its `status`, `input`, `content` and `locations`, and with `content` a bool
+`content_ran`: whether the call had run or was running when the agent wrote that content,
+since an agent may write a call's input there before it runs; `status` reads `unknown` for a
 subagent's call still open when the prompt's response comes, or when a turn the agent began
 is released, where the harness tells no more of a subagent after its prompt (OpenCode 2):
 it says neither that the call finished nor that it runs, and a later update for the call
 changes it again), `interaction` (the whole interaction
-record) or `moxi` (what Moxi did: `event` `stop-held`, `cancel` or `release`; or `retry`,
+record) or `moxi` (what Moxi did: `event` `stop-held`, `cancel`, `goes-on` or `release`;
+or `retry`,
 one line for a failed model request the harness retries, whose `state` is `retrying`,
 then `retried` once the retry is under way, or `ended` when the prompt's response, or the
 release of a turn the agent began, came
@@ -1103,7 +1156,10 @@ offers it.
 
 `cancel {}` sends ACP's `session/cancel` at once, outside the delivery queue and the
 command slot, then answers open interactions `cancelled`. It answers `{result}`: `sent`,
-or `refused` when no turn is open. The turn ends when the agent's prompt ends.
+or `refused` when no turn is open. The turn ends when the agent's prompt ends. On a turn
+the agent began that the harness's cancel can't stop (OpenCode 2), its work may go on: the
+first `cancel` of that turn adds a `moxi` chat item `goes-on` saying so and that a release
+ends the turn.
 `turn.end {turn_id}` releases a turn the agent began by itself where the agent gives no
 signal when it is idle, and answers `{taken}`, false when that turn is not open.
 
@@ -1118,7 +1174,13 @@ tool's own queue for hours.
 tool's own way in, never by typing, and answers a `put-in` value: `state` `taken`, or
 `refused` with a `code` and a `reason` in plain words. `put_in {}`, with neither `text`
 nor `ref`, puts nothing in and answers `can`, or `refused` with the code and reason a text
-would get now. A `text` needs a `ref`, and a `ref` without a `text` is invalid params, as
+would get now. With either it may also say `sessions`, how many sessions the terminal holds
+open, by what the tool's way in has just read: `one`; `several`, where the tool keeps a
+session the person left loaded beside the one shown (Grok after `/clear`, `/new` or a
+`/resume` back), so a text may run in the session they left; or `unknown`, where the host
+can't tell. An answer to a `put_in` with a text has no `sessions`, nor has one from a host
+older than turns' interface 14; a reader takes a missing value, or one it doesn't know, as
+`unknown`. A `text` needs a `ref`, and a `ref` without a `text` is invalid params, as
 are an empty `text` and a `ref` as `deliver`'s rules forbid it. `sender`, a non-empty
 string or absent or null, is kept with the ref for the log; the text is never changed.
 A ref that went in answers `taken` again and is never written twice. It answers within

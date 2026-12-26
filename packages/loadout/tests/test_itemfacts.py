@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi.git import FAILED, OK, Answer
 
 from moxi_loadout import install, itemfacts, pagejob
 from moxi_loadout import view as view_mod
@@ -16,9 +17,9 @@ class Git:
         self.log = log
         self.calls: list[list[str]] = []
 
-    def run(self, argv, stdin):
-        self.calls.append(argv)
-        return SimpleNamespace(returncode=0, stdout=self.status if "status" in argv else self.log)
+    def run(self, root, *args):
+        self.calls.append([str(root), *args])
+        return Answer((), OK, 0, self.status if "status" in args else self.log, b"", 1.0)
 
 
 def test_git_reads_status_and_history_once_per_work_tree(tmp_path):
@@ -32,7 +33,7 @@ def test_git_reads_status_and_history_once_per_work_tree(tmp_path):
            b"\x1e2026-11-29T12:00:00+00:00\x1fFirst\0a.md\0")
     git = Git(b" M a.md\0?? skills/b/SKILL.md\0", log)
     facts = itemfacts.git_facts([first, second], git)
-    assert [call[4] for call in git.calls] == ["status", "log"]
+    assert [call[2] for call in git.calls] == ["status", "log"]
     first_key, second_key = itemfacts._source_key(first), itemfacts._source_key(second)
     assert set(facts) == {first_key, second_key}
     assert facts[first_key].uncommitted is True
@@ -75,13 +76,13 @@ class FailingGit(Git):
         self.bad = str(bad)
         self.exc = exc
 
-    def run(self, argv, stdin):
-        if self.bad in argv:
-            self.calls.append(argv)
+    def run(self, root, *args):
+        if self.bad == str(root):
+            self.calls.append([str(root), *args])
             if self.exc is not None:
                 raise self.exc
-            return SimpleNamespace(returncode=128, stdout=b"")
-        return super().run(argv, stdin)
+            return Answer((), FAILED, 128, b"", b"", 1.0)
+        return super().run(root, *args)
 
 
 @pytest.mark.parametrize("exc", [GitError("git took longer than 2 s", timed_out=True),
@@ -118,6 +119,27 @@ def test_a_hook_has_no_source_so_no_git_facts_from_the_manifest(tmp_path):
         assert (entries[kind]["uncommitted"], entries[kind]["changed_at"]) == (False, None)
     assert itemfacts._files(itemfacts._source_of(done, "user", "hook", "guard"), "hook") == ([], 0)
     assert all("loadout.toml" not in call for call in git.calls)
+
+
+@pytest.mark.parametrize("turn", [1, -1])
+def test_a_form_speaks_for_every_row_of_its_item(monkeypatch, turn):
+    def form(*rows):
+        rows = [{"scope": "user", "kind": "permissions", "name": "git", "harness": "opencode",
+                 "form": "entry", "state": state, "reason": reason, "target": "/t/opencode.json"}
+                for state, reason in rows][::turn]
+        rows.append({**rows[0], "name": "*", "harness": "codex", "state": "ok", "reason": ""})
+        done = SimpleNamespace(plan=SimpleNamespace(harnesses=["codex", "opencode"], wants=[]),
+                               outcome=SimpleNamespace(as_json=lambda: {"rows": rows}))
+        monkeypatch.setattr(view_mod, "row_facts", lambda done: [
+            {"covers": ["git", "net"] if row["name"] == "*" else None} for row in rows])
+        codex, opencode = itemfacts._forms(done, "user", "permissions", "git", None)
+        assert (codex["form"], codex["state"]) == ("entry", "ok")   # the rules file holds it
+        return opencode["state"], opencode["reason"]
+
+    assert form(("ok", ""), ("partly", "a deny doesn't hold")) == ("partly", "a deny doesn't hold")
+    assert form(("partly", "a deny doesn't hold"), ("blocked", "in the way")) == (
+        "blocked", "in the way. a deny doesn't hold")
+    assert form(("ok", ""), ("off", "none there")) == ("ok", "none there")
 
 
 def test_conversion_losses_are_served_per_harness(monkeypatch, tmp_path):
@@ -160,7 +182,7 @@ def test_the_global_pane_gives_each_harness_its_parts_composed(monkeypatch, tmp_
         ("claude", "global.md"), ("codex", "global.md\n\ncodex.md")]
     assert [Path(file["path"]).name for file in found["files"]] == ["global.md", "codex.md"]
     assert [commit["subject"] for commit in found["commits"]] == ["Both", "Shared"]
-    assert [call[4] for call in git.calls] == ["status", "log"]
+    assert [call[2] for call in git.calls] == ["status", "log"]
 
 
 def test_the_global_pane_orders_commits_by_instant_across_zones(monkeypatch, tmp_path):

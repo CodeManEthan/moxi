@@ -1,8 +1,5 @@
-"""A listening filesystem Unix socket for tests, on every system.
-
-Python gives one on POSIX. On Windows it has no `AF_UNIX`, so the listener is made through
-Winsock, as Codex's own is, and the sockets it accepts are plain Python sockets.
-"""
+"""A listening filesystem Unix socket for tests, on every system: `unix_link.listen`, as
+turns' own servers use it, shaped for websockets on Windows."""
 
 from __future__ import annotations
 
@@ -15,61 +12,30 @@ from moxi_turns import unix_link
 def listen(path, backlog: int = 16):
     """A socket listening at `path`, with `accept`, `fileno` and `close`. Pass it to
     `websockets.sync.server.unix_serve` as `sock` to serve a WebSocket there."""
+    listener = unix_link.listen(path, backlog)
     if os.name == "nt":
-        return _WindowsListener(path, backlog)
-    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    try:
-        listener.bind(str(path))
-        listener.listen(backlog)
-    except BaseException:
-        listener.close()
-        raise
+        return _ForWebsockets(listener)
     return listener
 
 
-class _WindowsListener:
-    #: websockets names a listener by its family, and knows no Unix one on Windows.
+class _ForWebsockets:
+    """`unix_link`'s Windows listener as websockets reads a listener: by its family, which
+    it knows no Unix one of on Windows, and with an address pair from `accept`."""
+
     family = socket.AF_INET
 
-    def __init__(self, path, backlog: int) -> None:
-        import ctypes
-
-        class SockaddrUn(ctypes.Structure):
-            _fields_ = [("sun_family", ctypes.c_ushort), ("sun_path", ctypes.c_char * 108)]
-
-        handle_type = ctypes.c_size_t
-        self._winsock = ctypes.WinDLL("Ws2_32.dll")
-        self._winsock.bind.argtypes = [handle_type, ctypes.c_void_p, ctypes.c_int]
-        self._winsock.listen.argtypes = [handle_type, ctypes.c_int]
-        self._winsock.accept.argtypes = [handle_type, ctypes.c_void_p, ctypes.c_void_p]
-        self._winsock.accept.restype = handle_type
-        self._invalid = handle_type(-1).value
-        self._error = lambda: ctypes.WinError(self._winsock.WSAGetLastError())
-        self._path = str(path)
-        self._api = unix_link._Winsock()
-        self._handle = self._api.open()
-        address = SockaddrUn(1, os.fsencode(path))
-        if (self._winsock.bind(self._handle, ctypes.byref(address), ctypes.sizeof(address))
-                or self._winsock.listen(self._handle, backlog)):
-            error = self._error()
-            self.close()
-            raise error
+    def __init__(self, listener) -> None:
+        self._listener = listener
 
     def accept(self):
-        handle = self._winsock.accept(self.fileno(), None, None)
-        if handle == self._invalid:
-            raise self._error()
-        return socket.socket(1, socket.SOCK_STREAM, 0, fileno=handle), self.getsockname()
+        sock, path = self._listener.accept()
+        return sock, (path, 0)
 
     def getsockname(self):
-        return self._path, 0
+        return self._listener.getsockname(), 0
 
     def fileno(self) -> int:
-        if self._handle is None:
-            raise OSError("the listener is closed")
-        return self._handle
+        return self._listener.fileno()
 
     def close(self) -> None:
-        handle, self._handle = self._handle, None
-        if handle is not None:
-            self._api.close(handle)
+        self._listener.close()

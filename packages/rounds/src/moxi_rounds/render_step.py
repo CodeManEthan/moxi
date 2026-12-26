@@ -649,14 +649,7 @@ def fill(words: Sequence[str], values: Mapping[str, str]) -> list[str]:
     placeholder, or one `values` lacks, is kept."""
     from . import checking
 
-    pattern = re.compile(r"\{(" + "|".join((*checking.PLACEHOLDERS, *RENDER_PLACEHOLDERS))
-                         + r")\}")
-
-    def one(match: re.Match) -> str:
-        value = values.get(match.group(1))
-        return match.group(0) if value is None else str(value)
-
-    return [pattern.sub(one, str(word)) for word in words]
+    return checking.fill(words, values, also=RENDER_PLACEHOLDERS)
 
 
 def _remove(place: Path, store: Path):

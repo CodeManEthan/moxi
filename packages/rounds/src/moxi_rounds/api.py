@@ -1,4 +1,4 @@
-"""The rounds read API, interfaces 1 to 9, 11 and 12: what the rounds on this machine say, read in
+"""The rounds read API, interfaces 1 to 14: what the rounds on this machine say, read in
 process.
 
 A module that takes rounds as optional reaches this through the core, `available()`
@@ -78,8 +78,15 @@ Interface 9 adds one call that lets several calls share their reads:
   one `with reading():` block share those reads, and the launcher's tick runs its whole
   pass in one. A log that changes is read again, and nothing is kept past the block.
 
+Interface 10 adds one call for the launcher's queue:
+
+- `launch_results(launches, since=None, steps=None)`: for each launcher request id,
+  the rounds step its launch claimed (or, through `steps`, the step its job was queued
+  for) when that step records its own result, and the verdict recorded from inside
+  that launch, or None while there is none.
+
 Interface 11 adds two calls for whoever orders work by urgency level, such as the
-launcher's queue (10 is left for other work):
+launcher's queue:
 
 - `levels()`: the configured urgency levels in order, each with its `name`, `order`,
   `runs` (`alone`, `batched` or `never`), `plain`, `asks` and `doc`.
@@ -87,14 +94,34 @@ launcher's queue (10 is left for other work):
   build is at, in the order asked: its newest recorded level (`level`, `as_set`,
   `order`, `rank`, `configured`), or for a build marked urgent before levels the plain
   level at rank 0 with `old_urgent` true, or None for a stage whose open build has
-  neither, or that has no open build.
+  neither, or that has no open build. A stage with no open build that a park mark covers
+  (`mark --park`, its own or its project's) gives the configured level that never runs,
+  at rank 0, unless its build finished: a finished stage gives None whatever mark
+  covers it, as the list leaves it out.
 
 Interface 12 adds to interface 4's call, for a queue that waits for a build's verdict:
 `check_due` may answer `check-waits-verdict`, and every answer carries `early`.
 
-A read never writes: no log, no generated file, and not the index either, the one
-exception being `make_step_scratch`, which makes a step's scratch folder and its
-marker and nothing else. Where the
+Interface 13 adds one call for whoever puts what is next in a line of its own, such as
+a notice:
+
+- `next_line(name, stage=None)`: one line of what is next for a stage of a round, or
+  for the round's own step, made from `moxi rounds next`'s group of it with the
+  launcher's queue read, and who must act (`none`, `operator` or `lead`).
+
+Interface 14 adds one call for the launcher's queue, which hands rounds the jobs that
+ended so its driver can take the next step of a round from the records alone:
+
+- `drive_due(ended=())`: writes a `drive.ended` for each job that ended, with the
+  `launch` of its run, hands in a build or fix job that ran, and drives its round and
+  the other due ones, up to `drive.per_tick` rounds; gives for each job whether its
+  round was `driven` or `put back`, and why. A claim of a build holds the driver off
+  until an end with the claim's `launch` is handed over, so until the launcher hands
+  ends over the driver goes no further than the first job that claimed.
+
+A read never writes: no log, no generated file, and not the index either, the
+exceptions being `make_step_scratch`, which makes a step's scratch folder and its
+marker and nothing else, and `drive_due`, which is no read but the driver's wake. Where the
 index is behind a log, or there is none, the read works the answer out from the log
 itself and leaves the index as it found it.
 
@@ -108,7 +135,7 @@ command exits with.
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 
 from . import export, listing, needs, open_builds, showing, step_scratch, waits
@@ -423,6 +450,58 @@ def check_due(name: str, stage: str) -> dict:
 
 
 @_one_read
+def next_line(name: str, stage: str | None = None) -> dict:
+    """One line of what is next for `stage` of the round `name`, or with `stage` None for
+    the round's own step it is at (interface 13), made from `moxi rounds next`'s group of
+    it, with the launcher's queue read once.
+
+    Returns `{"line", "step", "state", "needs", "driver"}`. `line` is one line, such as
+    `next: B3 verify-build ready: job x-1 running` or `next: B3 check waiting: <why>`,
+    with an unread queue said at its end; `next: the round is closed` for a round that
+    ended, `next: B3 left the plan` for a stage out of the plan, `next: B3 finished` for
+    a finished stage with no switch due. `step` and `state` are the group's, None where
+    the line names no step. `needs` says who must act: `none` only where an open queue
+    job carries the step (one waiting behind another counts) or the stage is finished
+    with nothing due; `operator` for a question or switch that is the operator's;
+    `lead` for everything else, a queue that can't be read included. `driver` is true
+    where the driver queued the step at the build's tip and no job carries it yet, which
+    makes `needs` `none`; where a job's end at that tip spent the driver's key, the line
+    says so and how to free it. Runs no trial merge and writes nothing.
+
+    Raises `BadArgument` or `BadName` for invalid arguments, and `UnknownProject`,
+    `NoFolder`, `NoRound` or `Unreadable` for a round that can't be read.
+    """
+    from . import next_step
+
+    return next_step.next_line(name, stage)
+
+
+def drive_due(ended: Sequence[Mapping] = ()) -> list[dict]:
+    """The driver's wake from the launcher's queue (interface 14). `ended` holds the
+    queue jobs that ended since the last call, each `{"round", "stage", "step", "job",
+    "state", "run", "launch", "handoff", "started"}`, `launch` the launcher's request id
+    of the run that ended: rounds writes each one's `drive.ended` (with `launch`), hands
+    in a build or fix job that ran from its `handoff` file, and drives its round; then
+    it drives the other due rounds (the sweep's of every open round with a switch on
+    included), up to `drive.per_tick` rounds in all.
+
+    A claim of a build since its commission holds the driver off until the queue run
+    that made it ends: a `drive.ended` of its stage written after the claim, with the
+    claim's `launch`, lets it go. A claim or an end with no `launch` matches nothing, so
+    a claim by hand holds. Until the launcher calls this at each job's end, no end is
+    handed over, and the driver goes no further than the first job that claimed.
+
+    Returns, for each job, `{"job", "run", "round", "answer", "reason"}`: `answer` is
+    `driven` where its round's drive ran to its end in this call, else `put back`, with
+    `reason` `lock` (another process drives it), `per-tick`, or the error, and the round
+    stays due. Writes the round logs and the due set; with every switch off it drives
+    nothing."""
+    from . import driving
+
+    return driving.drive_due(ended)
+
+
+@_one_read
 def levels() -> list[dict]:
     """The urgency levels `[levels]` configures, in order (interface 11): each
     `{"name", "order", "runs", "plain", "asks", "doc"}`. Takes no lock and writes
@@ -437,7 +516,9 @@ def build_levels(stages) -> list[dict | None]:
     """For each `(round, stage)` of `stages`, the level its open build is at, in the
     order asked (interface 11). A build is open from its commission until it lands or
     ends, in a round that is open. Each answer is None for a stage with no open build, or
-    whose open build has neither a level on record nor an urgent mark; else
+    whose open build has neither a level on record nor an urgent mark, apart from a
+    stage with no open build that a park mark covers, which is at the level that never
+    runs, rank 0, unless its build finished, which is None whatever mark covers it; else
     `{"level", "as_set", "order", "rank", "configured", "old_urgent"}`. `as_set` is what
     the level declared when it was set (`runs`, `lands_while_paused`, and `side`:
     `before`, `plain` or `after` the plain level), which every reader takes over the
@@ -447,7 +528,8 @@ def build_levels(stages) -> list[dict | None]:
     `old_urgent` true. Takes no lock and writes nothing.
 
     Raises `BadName`, `UnknownProject`, `NoFolder`, `NoRound` or `Unreadable` for a
-    round that can't be read."""
+    round that can't be read, and `Unreadable` for its project's log where a stage with
+    no open build, no finished build and no mark of its own is asked."""
     from . import levels as level_reads
 
     return level_reads.build_levels([(name, stage) for name, stage in stages])
@@ -494,6 +576,22 @@ def make_step_scratch(name: str, step: str) -> dict:
     `NoFolder`, `NoRound` or `Unreadable` for a round that can't be read.
     """
     return step_scratch.make(name, step)
+
+
+def launch_results(launches, since: str | None = None, steps=None) -> dict:
+    """For each launcher request id in `launches`, the step its launch claimed and the
+    result recorded from inside it (interface 10): `{id: {"round", "step", "stage",
+    "claimed": {"n", "at"} | None, "result": {"kind", "pass", "verdict", "report", "n",
+    "at"} | None}}`.
+
+    Only a claim of a step that records its own result is answered: verify-design,
+    verify-build, ratify, retro or a report step of the round's flow. `since` widens the
+    read to rounds that ended at or after it. `steps` maps an id to the `round_step` mark
+    its job was queued with; an id there that no claim names is answered with `claimed`
+    and `result` None when the mark's step records its own result. Rounds that can't be
+    read are skipped; it takes no lock and writes nothing.
+    """
+    return launch_reads.launch_results(launches, since, steps)
 
 
 @_one_read
@@ -562,8 +660,11 @@ __all__ = [
     "check_due",
     "check_requests",
     "check_runs",
+    "drive_due",
+    "launch_results",
     "levels",
     "make_step_scratch",
+    "next_line",
     "operator_items",
     "questions",
     "queue_work",

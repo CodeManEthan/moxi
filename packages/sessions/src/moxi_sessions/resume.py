@@ -12,6 +12,7 @@ without the place it works in.
 * Muse Code: `muse resume <id>`, run in the session's folder.
 * Pi: `pi --session <id>`, run in the session's folder, where Pi finds the id; else
   `pi --session <file>`.
+* Copilot CLI: `copilot --resume <id>`, run in any folder.
 
 The help texts name the option or the subcommand; none says where the command is run.
 That part of each line rests on how the harness files its sessions: Claude Code keeps a
@@ -21,7 +22,9 @@ Claude Code's. Pi files a session under a folder named for the directory it ran 
 its line is taken to be like Claude Code's too. Pi looks for an id in one folder only
 (`source.pi_session_dir`): the session folder set for it, else the one it files that
 directory's sessions in. A session filed anywhere else, such as under sessions' own
-`pi.root`, is handed by its file, as Pi's own resume line hands it. No session was resumed to check a line.
+`pi.root`, is handed by its file, as Pi's own resume line hands it. Copilot keeps every
+session by its id in one folder of its own home, whatever directory it ran in, so its
+line is taken to be like Codex's. No session was resumed to check a line.
 """
 
 from __future__ import annotations
@@ -31,7 +34,7 @@ import shlex
 from dataclasses import dataclass
 from typing import Any
 
-from .shape import ANTIGRAVITY, CLAUDE, CODEX, GROK, MUSE, OPENCODE, PI
+from .shape import ANTIGRAVITY, CLAUDE, CODEX, COPILOT, GROK, MUSE, OPENCODE, PI
 
 
 @dataclass(frozen=True)
@@ -52,6 +55,7 @@ LINES: dict[str, Line | None] = {
     GROK: Line(("grok", "--resume"), in_work_dir=True),
     ANTIGRAVITY: None,
     PI: Line(("pi", "--session"), in_work_dir=True),
+    COPILOT: Line(("copilot", "--resume"), in_work_dir=False),
 }
 
 

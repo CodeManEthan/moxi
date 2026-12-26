@@ -161,7 +161,8 @@ _JOB_FIELDS = ("name", "status", "conclusion")
 RUN = "{run}"
 #: The placeholder of `PICK_LOG` that a job's id fills.
 JOB = "{job}"
-#: The command that prints a job's log, read for the pick job's `picked:` line.
+#: The command that prints a job's log by its id: the pick job's, read for its `picked:`
+#: line, and a failed job's, read for its failed tests (`queue_ci.failed_tests`).
 PICK_LOG = ("gh", "api", "--allow-escape-sequences",
             "repos/{slug}/actions/jobs/{job}/logs")
 #: A line of a pick job's log that names what it picked, as a JSON list: `picked: ` the

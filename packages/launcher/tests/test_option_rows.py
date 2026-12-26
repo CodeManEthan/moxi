@@ -5,6 +5,8 @@ another, each refused with its own words on every path that resolves a launch.""
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from moxi_launcher import catalog, presets
@@ -62,7 +64,9 @@ def test_the_cache_rows_are_offered_for_codex_once_cache_times_it(readable, monk
 def test_the_cache_rows_are_offered_on_every_system(monkeypatch, windows):
     """cache's timer reads no session's environment for the launcher's asks, so the
     `cache-timer` condition holds for a Claude launch on native Windows as elsewhere."""
-    monkeypatch.setattr(catalog, "native_windows", lambda: windows)
+    if windows:
+        catalog.cache_timed()  # cache is loaded before the system's name changes
+        monkeypatch.setattr(sys, "platform", "win32")
     for name in ("keep_warm", "recycle_on_expiry"):
         assert catalog.launcher()[name].unoffered(everything, "claude") is None
     assert catalog.parse(["--recycle-on-expiry", "clear"], "claude",
@@ -144,15 +148,17 @@ def test_the_grant_follows_recycle_on_expiry_alone(values, granted):
 
 def test_the_option_stamps():
     assert common.option_stamps({"keep_warm": "off", "recycle_on_expiry": "off",
-                                 "recycle_at_limit": "off"}) == {}
+                                 "recycle_at_limit": "off"}) == {"MOXI_USAGE_CLI": "off"}
     # A row recorded with the retired compact stamps no crossing.
     assert common.option_stamps({"keep_warm": "on", "recycle_on_expiry": "compact",
                                  "recycle_at_limit": "compact", "warn_at": "1.5x"}) == {
-        "MOXI_LAUNCHER_KEEP_WARM": "on", "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY": "compact"}
+        "MOXI_LAUNCHER_KEEP_WARM": "on", "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY": "compact",
+        "MOXI_USAGE_CLI": "off"}
     # A relaunch launch crosses at warn_at, and only where it can recycle itself
     # (test_compose_env): a terminal launch is not stamped.
     assert common.option_stamps({"harness": "claude", "target": "terminal", "cwd": "/w",
-                                 "recycle_at_limit": "relaunch", "warn_at": "2x"}) == {}
+                                 "recycle_at_limit": "relaunch", "warn_at": "2x"}) == {
+        "MOXI_USAGE_CLI": "off"}
 
 
 def test_the_grant_reaches_the_stamp_and_the_additions_alike(monkeypatch):
@@ -198,3 +204,29 @@ def test_the_subconscious_rows_are_retired_with_a_user_preset_remedy(name, flag,
     assert caught.value.code == "retired" and caught.value.hint == row.retired
     assert catalog.drop_retired("claude", {name: value, "model": "opus"}) == (
         {"model": "opus"}, [])
+
+
+def test_the_box_draws_a_tools_chip_for_exactly_the_harnesses_a_tool_limit_composes(monkeypatch):
+    """The page's list of harnesses with a tools chip, and the rows a limit composes on each,
+    equal what `tool_limit` composes on every catalog harness."""
+    import re
+    from pathlib import Path
+
+    from moxi_launcher import tool_limit
+
+    turns = pytest.importorskip("moxi_turns")
+    monkeypatch.setattr(tool_limit, "_turns", lambda: turns)
+    composable = {}
+    for harness in catalog.HARNESSES:
+        try:
+            tool_limit.composed(harness, {"tool_limit": "read-only"})
+        except tool_limit.ToolListRefused:
+            continue
+        composable[harness] = tuple(tool_limit.COMPOSED[harness])
+    source = (Path(__file__).parents[1] / "web" / "src" / "perm-words-model.ts").read_text(encoding="utf-8")
+    block = re.search(r"LIMIT_COMPOSES[^=]*=\s*\{(.*?)\};", source, re.S)
+    assert block is not None
+    page = {name: tuple(re.findall(r'"([a-z_]+)"', rows))
+            for name, rows in re.findall(r"(\w+):\s*\[(.*?)\]", block.group(1))}
+    assert page == composable
+    assert set(page) == {"claude", "pi"}

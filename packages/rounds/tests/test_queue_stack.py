@@ -337,7 +337,10 @@ def test_a_red_stack_ends_when_the_batch_below_lands_carried(
 
     assert queue().batch(lower.id).why == batching.LANDED_WHY
     assert queue().batch(upper.id).why == batching.MOVED_WHY
-    assert queue().member(OTHER, "B1").state == queue_file.QUEUED
+    # Sure to end, the red stack ended during the lower batch's check, and its member
+    # was built again on the lower batch's merge.
+    again = queue().batch(queue().member(OTHER, "B1").batch)
+    assert again.id != upper.id and again.main == repo.rev("main")
     assert queue().waiting_on is None
     assert not any(one.get("kind") == batching.CARRY for one in queue().batch(upper.id).runs)
     assert not any(ref == "ci/main" for _commit, ref in fake.pushes)
@@ -531,7 +534,8 @@ def test_a_stack_beside_a_hunt_waits_for_the_hunt_and_follows_the_beside_batchs_
     assert not queue().batch(beside.id).ended and not queue().batch(stacked.id).ended
     for name, _stage, _tip in second.members:
         joining.leave(name, "B1", by="coder")
-    run_until(lander_pass, now + 2 * STEP_S, lambda: queue().batch(stacked.id).ended,
+    run_until(lander_pass, now + 2 * STEP_S,
+              lambda: queue().batch(stacked.id).ended and queue().batch(beside.id).ended,
               most=8)
     landed = queue().batch(beside.id)
     assert landed.why == batching.LANDED_WHY and state_of(fifth) == queue_file.LANDED
@@ -547,7 +551,8 @@ def test_a_stack_beside_a_hunt_waits_for_the_hunt_and_follows_the_beside_batchs_
                     if one.get("event") == queue_file.LANDED]
         assert landings.index(fifth) < landings.index(urgent)
     else:
-        assert ended.why == batching.MOVED_WHY and state_of(urgent) == queue_file.QUEUED
+        # Sure to end, the red stack ended during the beside batch's check.
+        assert ended.why == batching.MOVED_WHY and state_of(urgent) != queue_file.LANDED
         assert not any(run.get("kind") == batching.CARRY for run in ended.runs)
         assert repo.rev("main") == carry["commit"]
         assert not any(ref == "ci/main" for _commit, ref in fake.pushes)

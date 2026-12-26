@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import tomllib
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -38,7 +39,9 @@ CODEX_ROWS = {"model", "sandbox", "approval", "access_mode", "profile", "search"
 PI_ROWS = {"model", "thinking", "tools", "exclude_tools", "context_files", "skill_discovery",
            "prompt_templates", "mcp", "session_dir", "session_id", "trust_cwd"}
 LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "account", "profile_dir",
-                 "usage_state_home", "memory_snapshot", "identity", "scope",
+                 "usage_state_home", "memory_snapshot", "memory_snapshot_sandboxed",
+                 "memory_snapshot_session",
+                 "identity", "scope",
                  "director", "takes_policy_directors",
                  "instructions", "instructions_file", "brief", "brief_file", "handoff",
                  "handoff_to",
@@ -47,7 +50,7 @@ LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "account", "pr
                  "stop_at", "headless_exit", "subconscious", "subconscious_route",
                  "lead_fleet", "tool_limit", "tool_limit_list", "usage_cli",
                  "run_limit_s", "run_limit_calls", "skills", "hand_in_root",
-                 "stop_at_commit"}
+                 "start_text_off", "stop_at_commit"}
 
 
 def test_each_shipped_catalog_holds_exactly_its_rows():
@@ -74,7 +77,7 @@ FORK_DROPPED = {"identity", "scope", "director", "takes_policy_directors", "post
                 "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at", "warn_at",
                 "headless_exit", "name", "native_name", "remote_control", "notes_dir",
                 "subconscious", "stop_at", "subconscious_route", "lead_fleet", "title",
-                "hand_in_root", "stop_at_commit"}
+                "hand_in_root", "stop_at_commit", "memory_snapshot_session"}
 FORK_OWN = {("launcher", "target"), ("launcher", "slot"), ("claude", "session_id"),
             ("claude", "resume"), ("claude", "plugin_dir"),
             ("claude", "append_system_prompt_file"), ("pi", "session_id")}
@@ -181,7 +184,10 @@ def test_the_appended_prompt_file_is_hidden():
                                                 ("notes_dir", "notes"),
                                                 ("warn_at", "usage"),
                                                 ("usage_state_home", "usage"),
-                                                ("memory_snapshot", "memory")])
+                                                ("memory_snapshot", "memory"),
+                                                ("memory_snapshot_sandboxed", "memory"),
+
+                                                ("memory_snapshot_session", "memory")])
 def test_the_launcher_rows_that_need_a_module(name, requires):
     assert catalog.launcher()[name].requires == requires
 
@@ -288,6 +294,35 @@ def test_the_memory_snapshot_row_is_offered_by_a_memory_with_the_seat(monkeypatc
     assert catalog.forked("claude", {"harness": "claude", "cwd": "/work",
                                      "memory_snapshot": "p5"})["memory_snapshot"] == "p5"
     assert not row.offered(everything, "grok")
+
+
+def test_the_memory_snapshot_session_row_is_an_empty_string_dropped_by_a_fork():
+    row = catalog.launcher()["memory_snapshot_session"]
+    assert (row.type, row.default, row.fork) == ("string", "", "drop")
+    assert (row.group, row.sub, row.label) == ("config", "Roots", "Memory snapshot session")
+    assert (row.requires, row.condition, row.offered_with) == (
+        "memory", "memory-snapshot", "memory_snapshot")
+    assert row.option == "--memory-snapshot-session"
+    assert catalog.forked("claude", {"harness": "claude", "cwd": "/work",
+                                     "memory_snapshot": "p5",
+                                     "memory_snapshot_session": "s1"}
+                          )["memory_snapshot_session"] == ""
+
+
+def test_the_memory_snapshot_session_row_needs_memory_snapshot(monkeypatch):
+    from types import SimpleNamespace
+
+    _memory(monkeypatch, SimpleNamespace(snapshot_plan=lambda *a, **k: None,
+                                         SNAPSHOT_ENV="MOXI_MEMORY_SNAPSHOT"))
+    with pytest.raises(NeedsModule) as caught:
+        catalog.refuse_values("claude", {"memory_snapshot": "",
+                                         "memory_snapshot_session": "s1"},
+                              chosen=["memory_snapshot_session"], available=everything)
+    assert caught.value.problem == "memory_snapshot_session needs memory_snapshot"
+    assert "set memory_snapshot too" in caught.value.hint
+    catalog.refuse_values("claude", {"memory_snapshot": "p5", "memory_snapshot_session": "s1"},
+                          chosen=["memory_snapshot", "memory_snapshot_session"],
+                          available=everything)
 
 
 # -- spellings per mode ---------------------------------------------------------------
@@ -503,6 +538,15 @@ def test_the_parser_reads_typed_rows_and_leaves_the_rest_none():
     assert parsed.unknown == () and parsed.extra == () and parsed.warning is None
 
 
+@pytest.mark.parametrize("harness", catalog.HARNESSES)
+def test_a_percent_sign_in_a_rows_text_reaches_the_flags_help_as_written(harness):
+    parser = catalog.build_parser(harness, available=everything)
+    shown = " ".join(parser.format_help().split())
+    offered = harness not in ("antigravity", "grok", "muse")
+    assert ("--warn-at" in shown) is offered
+    assert ("such as 30%, or off" in shown) is offered
+
+
 def test_a_bool_row_can_be_turned_off_over_a_preset():
     parsed = catalog.parse(["--no-trust-cwd"], "codex", available=everything)
     assert dict(parsed.values) == {"trust_cwd": False}
@@ -606,7 +650,7 @@ def test_each_pass_through_catalog_has_an_evidence_table():
     assert catalog.PASSTHROUGH_FLAG_CLASSES["pi"] == {}
     for table in catalog.PASSTHROUGH_FLAG_CLASSES.values():
         assert list(table) == sorted(table)
-        assert set(table.values()) <= catalog.PASSTHROUGH_CLASSES
+        assert set(table.values()) <= {"none", "one", "optional", "prompt", "several"}
 
 
 @pytest.mark.parametrize(("harness", "tokens", "mode", "issues"), [
@@ -1420,6 +1464,85 @@ def test_a_usage_without_the_stop_refuses_any_stop_mark(monkeypatch):
     assert caught.value.hint == "upgrade moxi-usage, or leave stop_at out"
 
 
+
+# -- the warn-at mark ---------------------------------------------------------------------
+
+#: Texts that name no warning mark.
+BAD_MARKS = ("0%", "91%", "30", "3x", "95%")
+#: The hint of a `warn_at` that names no mark.
+WARN_MARK_HINT = ("set it to 1x, 1.5x or 2x, to a whole percent of the context window "
+                  "from 1% to 90% such as 30%, or to off")
+
+
+@pytest.mark.parametrize("values", [{}, {"warn_at": None}, {"warn_at": ""},
+                                    {"warn_at": "off"}, {"warn_at": "1x"},
+                                    {"warn_at": "1.5x"}, {"warn_at": "2x"},
+                                    {"warn_at": "30%"}])
+def test_a_warn_at_mark_off_or_unset_is_taken(values):
+    catalog.refuse_warn_mark(values)
+    catalog.refuse_values("claude", values, chosen=values)
+
+
+@pytest.mark.parametrize("mark", BAD_MARKS)
+def test_a_warn_at_that_names_no_mark_is_refused(mark):
+    for refuse in (catalog.refuse_warn_mark,
+                   lambda values: catalog.refuse_values("claude", values, chosen=values)):
+        with pytest.raises(catalog.WarnMark) as caught:
+            refuse({"warn_at": mark})
+        assert caught.value.code == "warn-mark" and caught.value.exit_code == 3
+        assert caught.value.row == "warn_at"
+        assert caught.value.problem == f"warn_at cannot be {mark!r}"
+        assert caught.value.hint == WARN_MARK_HINT
+
+
+def test_a_usage_without_percent_marks_refuses_a_percent_with_its_own_hint(monkeypatch):
+    from types import SimpleNamespace
+
+    from moxi import modules
+
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        SimpleNamespace(ok=False, api=None) if name == "usage" and kw.get("interface") == 20
+        else real(name, **kw)))
+    catalog.refuse_warn_mark({"warn_at": "2x"})
+    with pytest.raises(catalog.WarnMark) as caught:
+        catalog.refuse_warn_mark({"warn_at": "30%"})
+    assert caught.value.problem == "warn_at cannot be '30%'"
+    assert caught.value.hint == ("set it to 1x, 1.5x, 2x or off; a percent of the context "
+                                 "window needs a newer usage: upgrade moxi-usage")
+
+
+def test_a_stop_after_a_percent_warn_at_is_refused_in_its_own_words():
+    values = {"warn_at": "30%", "stop_at": "2.5x"}
+    for refuse in (catalog.refuse_stop_mark,
+                   lambda values: catalog.refuse_values("claude", values, chosen=values)):
+        with pytest.raises(catalog.StopMark) as caught:
+            refuse(values)
+        assert caught.value.code == "stop-mark" and caught.value.row == "stop_at"
+        assert caught.value.problem == (
+            "stop_at needs a warn_at multiple before it, and warn_at 30% is a percent of the "
+            "context window: which comes first isn't known before the session runs")
+        assert caught.value.hint == catalog.STOP_WARN_HINT
+
+
+def test_a_stop_after_a_warn_at_that_names_no_mark_meets_the_warn_marks_refusal():
+    values = {"warn_at": "95%", "stop_at": "2.5x"}
+    for refuse in (catalog.refuse_stop_mark,
+                   lambda values: catalog.refuse_values("claude", values, chosen=values)):
+        with pytest.raises(catalog.WarnMark) as caught:
+            refuse(values)
+        assert caught.value.code == "warn-mark" and caught.value.row == "warn_at"
+    # A stop of a wrong form is still named first.
+    with pytest.raises(catalog.StopMark, match="stop_at cannot be 'soon'"):
+        catalog.refuse_stop_mark({"warn_at": "95%", "stop_at": "soon"})
+
+
+def test_the_warn_at_row_is_still_a_string_at_2x():
+    found = catalog.launcher()["warn_at"]
+    assert found.type == "string" and found.default == "2x"
+    found.check("30%")
+
+
 WRAPPER_HARNESSES = tuple(h for h in catalog.HARNESSES
                           if catalog.traits(h).identity == "wrapper")
 
@@ -1509,6 +1632,27 @@ def test_the_walk_visits_each_start_once(monkeypatch):
     tokens = ["--system-prompt"] * 40 + ["--model", "x"]
     assert catalog.passthrough_issues("claude", tokens)
     assert calls <= len(tokens) * 2
+
+
+def test_the_walk_keeps_each_issue_once():
+    # Every flag here has two readings, and the answers of both readings share their
+    # issues. Kept with every repeat, they would grow by about 60% with every flag: about
+    # 23 MiB for these 30 flags and over 2 GiB for 40. Each kept once, a few kilobytes.
+    tokens = ["--system-prompt"] * 30 + ["--model", "x"]
+    catalog.passthrough_issues("claude", tokens[-3:])  # read the catalog first
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        held = tracemalloc.get_traced_memory()[0]
+        issues = catalog.passthrough_issues("claude", tokens)
+        peak = tracemalloc.get_traced_memory()[1] - held
+    finally:
+        if not tracing:
+            tracemalloc.stop()
+    assert issues == (catalog.PassthroughIssue(31, 32, "prompt", "x"),)
+    assert peak < 1024 * 1024
 
 
 @pytest.mark.parametrize("source", ["the command line", "the page"])

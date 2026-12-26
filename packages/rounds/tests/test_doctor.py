@@ -923,6 +923,62 @@ def test_the_doctor_names_a_queue_file_whose_fields_dont_fold(monkeypatch):
     assert str(path) in row.fix
 
 
+
+def test_with_the_timer_off_a_queue_with_no_lander_says_nobody_is_told(
+        monkeypatch, write_config):
+    from moxi_rounds import lander, queue_file
+
+    monkeypatch.setattr(lander, "queue_repos", lambda: ["proj-a"])
+    monkeypatch.setattr(lander, "seen_running", lambda repo, env=None: False)
+    queue_file.append("proj-a", {"event": queue_file.JOIN, "round": "proj-a/r",
+                                 "stage": "B1", "tip": "a" * 40, "main": "b" * 40,
+                                 "urgent": False, "by": "coder"})
+    (row,) = doctor._queues()
+    assert row.state == "warn" and "notices.timer is off, so nobody is told" in row.detail
+    write_config("[notices]\ntimer = true\n")
+    (row,) = doctor._queues()
+    assert row.detail == "1 member(s) wait and no lander runs"
+
+
+def timer_failed(count: int) -> None:
+    from moxi_rounds import pass_record
+
+    for _ in range(count):
+        pass_record.begin("notices")
+        pass_record.end("notices", failed=("small fixes", "KeyError: x"))
+
+
+def test_the_notice_timer_row_shows_its_failed_passes_and_with_the_timer_off_no_warning(
+        write_config):
+    timer_failed(2)
+    (row,) = doctor._notice_timer()
+    assert row.state == "ok" and "notices.timer is off, so no pass runs" in row.detail
+    assert "2 failed pass(es) in a row (the newest at the step small fixes)" in row.detail
+    write_config("[notices]\ntimer = true\n")
+    (row,) = doctor._notice_timer()
+    assert row.state == "warn" and row.detail.startswith("the timer's 2 pass(es) in a row")
+    assert "KeyError: x" in row.detail and "every 15 minutes" in row.fix
+    assert "notice timer" in by_name()
+
+
+def test_the_notice_timer_row_names_the_rounds_due_with_an_error():
+    from moxi_rounds import driving
+
+    def seed(found):
+        found["rounds"]["proj-a/one"] = 1.0
+        found.setdefault("failed", {})["proj-a/one"] = {
+            "count": 4, "since": "2026-12-01T10:00:00Z", "id": "a1", "told": [],
+            "words": "OSError: the log can't be written"}
+        return found
+
+    driving._update_due(seed)
+    (row,) = doctor._notice_timer()
+    assert row.state == "warn"
+    assert ("1 round(s) stay due for the driver with an error: proj-a/one, 4 in a row: "
+            "OSError: the log can't be written, and nobody is named to hear of it") in (
+        row.detail)
+    assert "moxi rounds drive ROUND" in row.fix
+
 # -- the first in line, read as the line reads it ------------------------------------------
 
 def stale_ticket(path: Path) -> None:

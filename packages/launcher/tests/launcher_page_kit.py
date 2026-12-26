@@ -44,6 +44,10 @@ HARNESSES = ("claude", "codex")
 
 FAKE = """
 import json, os, sys, time
+if sys.argv[1:2] == ["plugin"]:
+    if sys.argv[2:] == ["list", "--json"]:
+        print("[]", flush=True)
+    sys.exit(0)
 record = {{"argv": sys.argv, "cwd": os.getcwd()}}
 pid = os.getpid()
 with open(os.path.join({seen!r}, "%d.json" % pid), "w") as fh:
@@ -65,7 +69,12 @@ class Harness:
     an empty `<pid>.done` mark beside it (never renaming the record), prints one line and
     exits 0: at once, or with `stay` after `STAY_S` or when killed, as a session in a real
     slot must keep running past the launcher's startup watch. `runs` lists `*.done` and
-    reads only the record beside each mark."""
+    reads only the record beside each mark.
+
+    A `plugin` command is no session: it exits 0 at once, `stay` or not, and records
+    nothing, so `runs` holds sessions alone. `plugin list --json`, which turns' setup reads
+    before a session starts, prints an empty list. turns runs it in a session of its own,
+    so one that stayed would outlive the test's shell."""
 
     def __init__(self, root: Path, *, stay: bool = False):
         self.bin = root / "bin"
@@ -134,7 +143,9 @@ def seed(shell: Any, request_id: str, *, target: str = "slot", live: bool = Fals
     id as `endpoint_pid`. `values` are added to the row's values (`keep_warm`, ...). The
     row records `project_key` and `identity` when given, `resume_of`, the launch it
     resumes, which may hold the same `session_id`, and the preset it was made from
-    (`preset_kind`, `preset_name`). Returns its session id."""
+    (`preset_kind`, `preset_name`). The next launch seeded gets a later millisecond, the
+    finest time a page reads: two in one would be drawn by their ids. Returns its session
+    id."""
     sid = session_id or str(uuid.uuid4())
     base_env = None if config_dir is None else {"CLAUDE_CONFIG_DIR": str(config_dir)}
     me = proc.identity(os.getpid())
@@ -154,6 +165,7 @@ def seed(shell: Any, request_id: str, *, target: str = "slot", live: bool = Fals
         if claimed:
             conn.execute("UPDATE launches SET endpoint = ? WHERE request_id = ?",
                          (f"{me.pid}@{me.started:.6f}", request_id))
+    time.sleep(0.002)
     return sid
 
 
@@ -231,6 +243,52 @@ def published(shell: Any, topic: str, check: Callable[[dict], bool]) -> dict:
         assert events.status == 200, f"the push channel answered {events.status}"
         name = f"launcher.{topic}"
         return events.until(lambda got, data: got == name and check(data))[1]
+
+
+SPLIT_CLAIM = "claude/split-session"
+
+
+def split_running(context: Any, row_script: str) -> None:
+    """Give each Home reader its own running snapshot for a single resumed session."""
+    context.add_init_script(script="""(() => {
+      const rowScript = ROW_SCRIPT;
+      const claim = CLAIM;
+      const read = window.fetch;
+      window.runningSnapshots = { row: "planner", facts: "planner" };
+      window.fetch = (target, init) => {
+        const url = new URL(target, location.href);
+        if (url.pathname === "/m/ui/api/push" && rowScript === "tools") {
+          const topics = url.searchParams.get("topics").split(",");
+          // The snapshots come from separate route reads in this test.
+          const others = topics.filter((topic) => topic !== "launcher.running");
+          if (others.length !== topics.length) {
+            if (others.length === 0) return Promise.resolve(new Response("", {
+              headers: {"Content-Type": "text/event-stream"},
+            }));
+            url.search = `?topics=${others.join(",")}`;
+            return read(url, init);
+          }
+        }
+        if (url.pathname !== "/m/launcher/api/running") return read(target, init);
+        const stack = new Error().stack;
+        const from = stack.includes("/m/launcher/launch-names.js:") ? "facts"
+          : stack.includes(`/m/launcher/${rowScript}.js:`) ? "row" : null;
+        if (from === null) return read(target, init);
+        const name = window.runningSnapshots[from];
+        return Promise.resolve(Response.json({state: "up", sessions: [{
+          name, has_recorded_name: true, request_id: name,
+          harness: "claude", harness_name: "Claude Code", session_id: claim.split("/")[1],
+          started_at: "2026-03-01T10:00:00Z", where: {folder: "kestrel"},
+        }]}));
+      };
+    })()""".replace("ROW_SCRIPT", json.dumps(row_script)).replace("CLAIM", json.dumps(SPLIT_CLAIM)))
+
+
+def expect_handed_name(component: Any, name: str) -> None:
+    """Wait for Home to hand this name to the component and for its render to finish."""
+    component.page.wait_for_function("([el, claim, name]) => el.facts?.[claim]?.name === name",
+                                     arg=[component.element_handle(), SPLIT_CLAIM, name], timeout=5_000)
+    component.evaluate("el => el.updateComplete")
 
 
 def holding_launch(request_id: str) -> Callable[[dict], bool]:
@@ -540,9 +598,13 @@ def without_cloud(where: Any) -> None:
     `cloud_offered` and `cloud_notes_offered` false, so the button's menu lists the same
     places whether cloud is installed and loads on this machine or not. The launcher's
     `ui_contexts` does this to every context it opens; a test that wants the Cloud row
-    answers the read on its page, and a page's route is taken before its context's."""
+    answers the read on its page, and a page's route is taken before its context's. The
+    read goes on through ui's `fetch_read`, so a kept connection the shell closes as idle
+    just as the read goes out on it does not fail the test."""
+    fetch_read = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").fetch_read
+
     def targets(route: Any) -> None:
-        answer = route.fetch()
+        answer = fetch_read(route)
         route.fulfill(response=answer, json={**answer.json(), "cloud_offered": False,
                                              "cloud_notes_offered": False})
     where.route("**/m/launcher/api/targets", targets)

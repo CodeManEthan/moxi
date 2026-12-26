@@ -23,11 +23,15 @@ read at (sessions' `SKILL_LOAD_VERSION`), 0 before any. `meta` holds `index_vers
 last pass, when the last pass started and the lanes.
 
 **The claim.** One request can sit in several files: an archive copy of a transcript, a
-resumed session that repeats its parent's requests. Each key is counted once, by the copy
-the `claimed` view picks: among the copies in files that are not excluded, the one whose
-file has the earliest `first_ts`, then the largest `size`, then the lowest `rank`, then
-the first `path` (OpenCode's session id and the row id after that, so a tie still has one
-answer). Reports read `requests.won` instead of the view, because the view partitions
+resumed session that repeats its parent's requests, a cloud session's stored copy beside
+the transcript a person brought to this machine by hand. Each key is counted once, by the
+copy the `claimed` view picks (`CLAIM_ORDER`): among the copies in files that are not
+excluded, one in a file of any lane but `CLOUD_LANE` before one in a file of it, then the
+one whose file has the earliest `first_ts`, then the largest `size`, then the lowest
+`rank`, then the first `path` (OpenCode's session id and the row id after that, so a tie
+still has one answer). So a stored cloud copy counts a request only where no file of
+another lane holds it, whatever their sizes, starts and ranks. Reports read
+`requests.won` instead of the view, because the view partitions
 every request in the index on every read; `claimed_within` gives the view's rows under a
 filter by numbering only the copies of the keys the filter meets. The rule that keeps the two the same: a key's
 claim is worked out again in the same transaction as any change to a copy of it, or to the
@@ -39,7 +43,8 @@ commits. `check(conn)` compares `won` with the view over the whole index.
 a resumed session, an archive copy), and the same rule counts it once through
 `loads.won` and the `claimed_loads` view. Their order puts a row the harness marks a copy
 (`copy`) after every row it does not, then a row whose outcome or folder may still come
-(`final` 0) after every settled one, then follows `CLAIM_ORDER`. One `touched` set holds
+(`final` 0) after every settled one, then follows `CLAIM_ORDER`
+(`LOAD_CLAIM_ORDER`). One `touched` set holds
 both kinds of key: `claim` works out both tables' claims for every key in it.
 
 Every write must run inside the caller's `moxi.store.transaction(conn)`; a write outside
@@ -88,8 +93,15 @@ def cursor_meta_key(lane: str, path: str) -> str:
 
 # --- the schema -------------------------------------------------------------------------
 
-#: The claim's order, the same in the view and in `claim`.
-CLAIM_ORDER = "f.first_ts, f.size DESC, f.rank, f.path, f.part, f.id"
+#: The lane of the stored copies of cloud Claude Code sessions (sessions' cloud store).
+#: A copy's request yields to every copy of it in a file of another lane.
+CLOUD_LANE = "cloud"
+
+#: The claim's order, the same in the views, in `claim` and in the loads' order: a file
+#: of every other lane before a file of `CLOUD_LANE`, then the earliest `first_ts`, the
+#: largest `size`, the lowest `rank` and the first `path`, `part` and row id.
+CLAIM_ORDER = (f"f.lane = '{CLOUD_LANE}', "
+               "f.first_ts, f.size DESC, f.rank, f.path, f.part, f.id")
 #: The loads' claim order: rows not marked a copy first, settled rows next, then the
 #: files' order.
 LOAD_CLAIM_ORDER = "l.copy, l.final DESC, " + CLAIM_ORDER
@@ -325,6 +337,44 @@ def schema_7(conn: sqlite3.Connection) -> None:
     claim(conn, touched)
 
 
+def _claimed_view() -> str:
+    """The `claimed` view in `CLAIM_ORDER`, with each file's source root and account."""
+    return f"""
+CREATE VIEW claimed AS
+SELECT * FROM (
+  SELECT r.*, f.harness, f.lane, f.kind, f.session_id, f.cwd, f.origin, f.project,
+         f.source_root, f.usage_account_id,
+         ROW_NUMBER() OVER (PARTITION BY r.key ORDER BY {CLAIM_ORDER}) AS claim_n
+  FROM requests r JOIN files f ON f.id = r.file_id
+  WHERE f.excluded IS NULL)
+WHERE claim_n = 1
+"""
+
+
+def _claimed_loads_view() -> str:
+    """The `claimed_loads` view in `LOAD_CLAIM_ORDER`."""
+    return f"""
+CREATE VIEW claimed_loads AS
+SELECT * FROM (
+  SELECT l.*, ROW_NUMBER() OVER (PARTITION BY l.key ORDER BY {LOAD_CLAIM_ORDER}) AS claim_n
+  FROM loads l JOIN files f ON f.id = l.file_id
+  WHERE f.excluded IS NULL)
+WHERE claim_n = 1
+"""
+
+
+def schema_8(conn: sqlite3.Connection) -> None:
+    """Version 8: a stored cloud copy yields. The `claimed` and `claimed_loads` views are
+    made again in `CLAIM_ORDER` and `LOAD_CLAIM_ORDER`, which put a file of `CLOUD_LANE`
+    after every file of another lane, and every key's claim, requests' and loads', is
+    worked out again in this step's transaction. No row is added or dropped."""
+    conn.execute("DROP VIEW IF EXISTS claimed")
+    conn.execute(_claimed_view())
+    conn.execute("DROP VIEW IF EXISTS claimed_loads")
+    conn.execute(_claimed_loads_view())
+    claim_all(conn)
+
+
 @dataclass(frozen=True)
 class Step:
     """One schema step: SQL text, or a callable given the connection inside the step's
@@ -344,6 +394,7 @@ STEPS: tuple[Step, ...] = (
     Step(SCHEMA_5),
     Step(schema_6),
     Step(schema_7),
+    Step(schema_8),
 )
 #: The step whose number gives `requests.carried` and `files.carried_read`.
 CARRIED_STEP = 4
@@ -1189,7 +1240,7 @@ def _require_transaction(conn: sqlite3.Connection) -> None:
 __all__ = [
     "INDEX_FILE", "LOCK_FILE", "META_INDEX_VERSION", "META_LAST_PASS", "META_LANES",
     "META_PASS_STARTED",
-    "CLAIM_ORDER", "STEPS", "INDEX_VERSION", "Step", "Migration", "MigrationRefused",
+    "CLAIM_ORDER", "CLOUD_LANE", "STEPS", "INDEX_VERSION", "Step", "Migration", "MigrationRefused",
     "CARRIED_STEP", "repair_carried",
     "FILE_COLUMNS", "ORDER_COLUMNS", "TOKEN_COLUMNS", "RequestRow",
     "index_path", "lock_path", "connect", "migrate", "open_index", "lanes_with_rows",

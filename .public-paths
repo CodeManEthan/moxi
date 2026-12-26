@@ -9,6 +9,7 @@ public .gitattributes
 public .github
 public .gitignore
 public .nvmrc
+public .python-version
 public .refs-allow
 public CONTRIBUTING.md
 public LICENSE

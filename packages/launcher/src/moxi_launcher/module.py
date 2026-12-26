@@ -42,7 +42,29 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: `no-door`; `read_approval`, its state and answer; `use_approval`, a yes used once, for
 #: that module and digest and in time; and `free_approval`, a use given back. Each
 #: returns an `Approval`, and none reads `allow.enabled`.
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11})
+#: Interface 12 holds a module's request to who may answer it (the person test at the
+#: terminal, comms' person mark on the user's own lane, the person's quoted words from any
+#: other door, a typed yes found sent after the request), and adds `typed_yes`,
+#: `Approval.replies` and `Approval.door`, `end_approval`, and `words_limit`.
+#: Interface 13 adds `queue_notices`: every queue notice written after a time, with its
+#: job's round step, who it needs (a lead, the queue's tender or nothing) and its told
+#: state, filtered by `needs` when asked.
+#: Interface 14 adds a request no agent asks (`ask_approval(no_agent=True)`): it goes with
+#: the module's words alone under the launcher's send-only name, marked as taking replies,
+#: to the chat or the operator's lane, and nobody is told of its answer; an open request is
+#: found by module and digest whoever asks, and the agent that asks later becomes its
+#: asker; `Approval.asker` and `Approval.later`.
+#: Interface 15 adds `seat_handoff`, a seat's newest handoff file and when it was
+#: written, and `start_skipped`, whether a session's start shows its seat no lines of its
+#: own (a headless launch, a fork, a session started inside a launch).
+#: Interface 16 adds two fields to each `stage_jobs` row: the job's `reason`, and
+#: `requeues`, how many times the queue re-queued it for a reason not its work's fault.
+#: Interface 17 adds two more: `requeued`, whether the job waits because the queue
+#: re-queued it, for any cause, and `requeue_at`, the earliest time it may run again.
+#: Interface 18 adds `saved_asking`: what a harness's own settings files hold about asking
+#: (its values, its permission rules, and each file read or not), a project's files too,
+#: as a `SavedReading` of `SavedValue` and `SavedRule`.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"
@@ -53,7 +75,8 @@ OPTIONAL = {
     "turns": "Readiness and the first turn: the brief or handoff is delivered as the "
              "session's first turn once it is ready, Codex session ids are learned, a Codex "
              "seat gets its instructions in start context and a seat's waiting handoff is "
-             "pointed to at its start. Without it the brief is the harness's opening prompt.",
+             "pointed to at its start, and the line a handoff holds about its session is "
+             "kept at a turn's end. Without it the brief is the harness's opening prompt.",
     "comms": "Identities and notices: a launch may take a comms name, a scope, directors and the "
              "with: posture, a headless one too where comms' wrapper takes it, with its "
              "headless_exit rule, and the launcher's console name is reserved; stuck-session "
@@ -67,8 +90,9 @@ OPTIONAL = {
                 "instead of a path, a launch records the key of the project its directory "
                 "is in, and presets --project lists a project's agents beside their seats. "
                 "The run queue shares each lane's places between the projects of its "
-                "jobs' folders. Without it a launch's place is a path or scratch, and "
-                "every queued job outside a round counts in one group.",
+                "jobs' folders, and New agent can make an agent its own folder. Without "
+                "it a launch's place is a path or scratch, and every queued job outside a "
+                "round counts in one group.",
     "ui": "Home in the browser UI shell: launch from presets over the catalog, follow "
           "the launch log and resume past sessions there, and watch each launched "
           "session's state. Without it the launcher is its command only.",
@@ -90,11 +114,15 @@ OPTIONAL = {
              "warns the session and stop_at holds a self-relaunching session to wrap up; "
              "a queued Claude or build run gets a 1x notice and its harness's queue stop; "
              "a queue rotation entry may select a usage account and bracket its runs in "
-             "usage's passive job log. Without usage those context rows aren't offered, "
-             "queued runs run unmarked with the gap shown, and accountless queue entries "
-             "still launch without observations.",
-    "sessions": "The latest thing said in each running session, on Home's Sessions row. "
-                "Without it a row shows when it was launched.",
+             "usage's passive job log; the watch tells a launch's directors, with "
+             "watch.enabled on or off, when its session runs on a model usage can't "
+             "price. Without usage those context rows aren't offered, queued runs run "
+             "unmarked with the gap shown, accountless queue entries still launch without "
+             "observations, and nobody is told of an unknown model.",
+    "sessions": "The latest thing said in each running session, on Home's Sessions row, and "
+                "the line a handoff holds about its session, kept as that session's "
+                "description. Without it a row shows when it was launched, and no line is "
+                "kept.",
     "cloud": "The Cloud choice on Home's launch box: a Claude Code session started on "
              "claude.ai from a link, through cloud's start. Without it the box offers no "
              "Cloud choice.",
@@ -186,29 +214,39 @@ SEGMENT = None
 #: export import it.
 PAGE = "moxi_launcher.page:PAGE"
 #: What the launcher offers the browser UI shell, with no panel of its own: the piece for
-#: Home's main spot that starts a session, Home's Sessions row with the launches running
-#: now, Home's Launches row, last of Home's rows, with the launch log, the run queue, a
-#: block for the Modules page, under the launcher's Components, with each launched
-#: session's state, one session's state that any host may place, and its facts for the
-#: Projects page. Each script is a file the web build writes into the page server's assets.
+#: Home's main spot that starts a session, the desk's Agents section, the desk's tool boxes
+#: with the sessions running now and the queued jobs (whose `tools` section puts Home in its
+#: desk layout), the phone's Sessions row, the launch log in the desk's last section, the
+#: run queue, the Queue row, a block for the Modules page, under the launcher's Components,
+#: with each launched session's state, one session's state that any host may place, its
+#: facts for the Projects page, and two components that give Home facts by session.
+#: Home ranks the facts by `order`, with `session-titles` (25), then the name typed
+#: in the harness from sessions (30), then `launch-names` (50). Each script is a file
+#: the web build writes into the page server's assets.
 COMPONENTS = {
     "prompt": {"script": "prompt.js", "title": "Launch", "contract": 1, "place": "block",
                "home": True, "home_as": "main", "order": 10,
                "doc": "Start a session: what it should do, where and with which model"},
+    "agents": {"script": "agents.js", "title": "Agents", "contract": 1, "place": "block",
+               "home": True, "home_as": "agents", "about": "session", "order": 10,
+               "doc": "Every agent started by name, running first, with All agents and New agent"},
     "running": {"script": "running.js", "title": "Sessions", "contract": 1, "place": "block",
                 "home": True, "home_as": "row", "about": "session", "order": 100,
-                "doc": "The sessions running now: how many, and opened, the first four",
+                "doc": "The phone's sessions running now: how many, and opened, the first four",
                 "attributes": {"open": {"type": "bool",
-                                        "doc": "set by Home while the row is shown opened"},
-                               "needs-drawn": {"type": "bool",
-                                               "doc": "set by Home while it draws the "
-                                                      "uncovered sessions itself"}}},
+                                        "doc": "set by Home while the row is shown opened"}}},
+    "launch-names": {"script": "launch-names.js", "title": "Launcher",
+                     "doc": "The name of each running launch, by session, for Home",
+                     "contract": 1, "place": "block", "home": True, "home_as": "facts",
+                     "about": "session", "order": 50},
+    "session-titles": {"script": "launch-names.js", "title": "Launcher",
+                       "doc": "Saved titles of running sessions, for Home",
+                       "contract": 1, "place": "block", "home": True, "home_as": "facts",
+                       "about": "session", "order": 25},
     "launches": {"script": "launches.js", "title": "Launches", "contract": 1,
-                 "place": "block", "home": True, "home_as": "row", "order": 999,
-                 "doc": "The launch log: each launch's state, why one failed, its folder "
-                        "and its live state, newest first, older pages in place",
-                 "attributes": {"open": {"type": "bool",
-                                         "doc": "set by Home while the row is shown opened"}}},
+                 "place": "block", "home": True, "home_as": "log", "order": 999,
+                 "doc": "The launch log: the newest launches that ended, each with its state, "
+                        "why one failed and its folder, and every launch read in place"},
     "queue": {"script": "queue.js", "title": "Queue", "contract": 1,
               "place": "block", "home": True,
               "doc": "The run queue: rotation entries, queued agent and command jobs, "
@@ -222,6 +260,10 @@ COMPONENTS = {
     "sessions": {"script": "sessions.js", "title": "Sessions", "contract": 1,
                  "place": "block", "home": True,
                  "doc": "Each launched session's recycle and keep-warm state"},
+    "tools": {"script": "tools.js", "title": "Sessions", "contract": 1, "place": "block",
+              "home": True, "home_as": "tools", "about": ["session", "harness"], "order": 10,
+              "doc": "A box per tool: its plan meters, its running sessions and the queued "
+                     "jobs for it alone"},
     "state": {"script": "state.js", "title": "Session state", "contract": 1,
               "place": "inline", "doc": "One session's state",
               "attributes": {"session": {"type": "string", "required": True,
@@ -303,6 +345,9 @@ SESSION_ENV = {
                               "limit; scrubbed even without usage installed",
     "MOXI_USAGE_WARN_AT": "usage's warning mark, set from warn_at; scrubbed even without "
                           "usage installed",
+    "MOXI_USAGE_SAFETY_AT": "this machine's safety limit on context, a percent mark set "
+                            "on every launch while the limit is on; scrubbed even without "
+                            "usage installed",
     "MOXI_USAGE_STOP_AT": "usage's stop mark, set from stop_at; scrubbed even without usage "
                           "installed",
     "MOXI_USAGE_STOP_AT_COMMIT": "usage's commit switch, set from stop_at_commit; scrubbed "

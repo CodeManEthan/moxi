@@ -179,6 +179,14 @@ def test_no_instructions_lays_the_options_alone(host):
 
 # -- the session ---------------------------------------------------------------------------
 
+def test_the_session_answer_says_neither_window_nor_guards(host):
+    s, h, world = host()
+    answer = h.endpoint.session()
+    assert "window" not in answer and "guards" not in answer
+    s.refresh()
+    assert (s.window, s.guards) == (None, None)
+
+
 def test_the_host_is_an_endpoint_that_can_start_and_compact(host):
     s, h, world = host()
     assert s.harness == "opencode"
@@ -1644,7 +1652,7 @@ def test_a_ping_from_a_session_outside_the_tree_gets_the_guards_only_answer(host
         config_ok = False
         judged = []
 
-        def reload(self):
+        def reload(self, call=None):
             Guards.judged.append("reload")
             return []
 

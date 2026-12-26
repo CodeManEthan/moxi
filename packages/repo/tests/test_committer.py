@@ -103,7 +103,6 @@ def calls(demo, tmp_path, monkeypatch):
     log = tmp_path / "git-calls.log"
     monkeypatch.setenv("GITWRAP_LOG", str(log))
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setattr(gitrun, "_local_vars", None)
 
     def read() -> list[dict]:
         if not log.exists():

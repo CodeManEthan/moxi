@@ -217,6 +217,19 @@ def _never(cmd, *, env=None, timeout=None):
     raise AssertionError(f"no supervisor call: {cmd}")
 
 
+#: The domain as `launchctl print gui/501` prints it, with the login's audit session.
+DOMAIN_PRINT = "gui/501 = {\n\tsecurity context = {\n\t\tasid = 100008\n\t}\n}\n"
+
+
+def _login_reads(cmd, *, env=None, timeout=None):
+    """The reads of the login a launchd put-back's mark names, and no other call."""
+    if cmd == ["sysctl", "-n", "kern.bootsessionuuid"]:
+        return _ran(cmd, "6F1A2B3C-0000-4000-8000-000000000001\n")
+    if cmd == ["launchctl", "print", "gui/501"]:
+        return _ran(cmd, DOMAIN_PRINT)
+    raise AssertionError(f"no supervisor call but the login's reads: {cmd}")
+
+
 def test_a_launchd_label_reads_its_plist_key_by_key(tmp_path):
     body = {"Label": "com.you.backup", "ProgramArguments": ["/opt/backup", "--all"],
             "StartCalendarInterval": {"Hour": 3, "Minute": 0},
@@ -386,21 +399,27 @@ def test_launchd_program_reads_past_the_recorded_gate(tmp_path):
     assert read.ok and read.argv == ("/opt/backup", "a b", "--")
 
 
+#: The gate as a Windows task holds it: as written now, and as an earlier version wrote it.
+GATES = [("-P", "-m", "moxi", "run"), ("-m", "moxi", "run")]
+
+
+@pytest.mark.parametrize("gate", GATES)
 @pytest.mark.parametrize("kind", ["timer", "daemon"])
 def test_task_program_splits_windows_arguments_and_reads_past_the_recorded_gate(
-        tmp_path, kind):
+        tmp_path, kind, gate):
     import xml.etree.ElementTree as ET
 
     from moxi.units._schtasks import NS, task_xml
 
     ref = r"\Moxi\demo-backup"
-    argv = (r"C:\Python\pythonw.exe", "-m", "moxi", "run", "--record", "demo/backup",
+    argv = (r"C:\Python\pythonw.exe", *gate, "--record", "demo/backup",
             "--", r"C:\Program Files\backup.exe", "a b", "--")
+    program = argv[argv.index("--") + 1:]
     text = task_xml(source="moxi unit: demo/backup", description=None, user=r"PC\ana",
                     triggers=("    <CalendarTrigger />",), settings=(), command=argv,
                     cwd=None)
     path = tmp_path / "demo-backup.xml"
-    _record("demo", "backup", kind, ((path, text),), argv[7:])
+    _record("demo", "backup", kind, ((path, text),), program)
     current = ET.fromstring(text).find(f"{{{NS}}}Actions/{{{NS}}}Exec")
     assert current is not None
 
@@ -409,7 +428,20 @@ def test_task_program_splits_windows_arguments_and_reads_past_the_recorded_gate(
 
     with _backend.use(SchtasksBackend(user=r"PC\ana")):
         read = units.program(ref, runner=run)
-    assert read.ok and read.argv == argv[7:]
+    assert read.ok and read.argv == program
+
+
+@pytest.mark.parametrize("gate", GATES)
+def test_past_gate_takes_either_form_of_the_gate_exactly(gate):
+    from moxi.units._written import past_gate
+
+    recorded = (r"C:\Python\pythonw.exe", *gate, "--record", "demo/backup", "--",
+                r"C:\backup.exe")
+    other = GATES[1] if gate == GATES[0] else GATES[0]
+    assert past_gate(recorded, recorded) == (r"C:\backup.exe",)
+    changed = (r"C:\Python\pythonw.exe", *other, "--record", "demo/backup", "--",
+               r"C:\backup.exe")
+    assert past_gate(changed, recorded) == changed
 
 
 # -- putting the recorded program back ------------------------------------------------------
@@ -490,7 +522,8 @@ def test_launchd_put_back_copies_and_restores_the_whole_plist(tmp_path):
                               "EnvironmentVariables": {"LEVEL": "9"}})
     path.write_bytes(current)
     with _backend.use(LaunchdBackend(agents=tmp_path, uid=501)):
-        result = units.put_back("demo", "backup", keep=tmp_path / "keep", runner=_never)
+        result = units.put_back("demo", "backup", keep=tmp_path / "keep",
+                                runner=_login_reads)
     assert result.ok and result.restored == (path,)
     assert plistlib.loads(path.read_bytes())["ProgramArguments"] == old_argv
     assert plistlib.loads(result.copies[0].read_bytes())["EnvironmentVariables"] == {
@@ -676,7 +709,8 @@ def test_launchd_put_back_returns_a_failed_restore_write(tmp_path, monkeypatch):
         (_ for _ in ()).throw(OSError("read-only")) if target == path
         else real(target, data, **kw)))
     with _backend.use(LaunchdBackend(agents=tmp_path, uid=501)):
-        result = units.put_back("demo", "backup", keep=tmp_path / "keep", runner=_never)
+        result = units.put_back("demo", "backup", keep=tmp_path / "keep",
+                                runner=_login_reads)
     assert not result.ok and "read-only" in result.problem
     assert len(result.copies) == 1 and result.restored == () and result.left == (path,)
 
@@ -799,3 +833,29 @@ def test_a_systemd_socket_daemon_is_recorded_whole_and_put_back_whole(tmp_path):
 
     io.delete(sockets)  # the daemon no longer listens: its socket files leave the record
     assert units.written("demo", "relay").files == ((service, service_text),)
+
+
+# -- moxi.units.schedule ---------------------------------------------------------------------
+
+def test_schedule_reads_the_timer_once_through_the_backend_here(tmp_path):
+    manager = Manager(schedule="OnCalendar=Mon,Tue *-*-* 03:15:00")
+    with _backend.use(SystemdBackend(tmp_path)):
+        read = units.schedule("backup.timer", runner=manager)
+    assert (read.ref, read.backend, read.at, read.days, read.every, read.text) == (
+        "backup.timer", "systemd", (), (), None,
+        "Mon,Tue *-*-* 03:15:00, AccuracyUSec=1min, Persistent=yes")
+    assert len(manager.calls) == 1 and manager.calls[0][-1] == "backup.timer"
+
+
+def test_schedule_gives_the_failed_read_and_the_fences_refusal_as_a_problem(tmp_path):
+    with _backend.use(SystemdBackend(tmp_path)):
+        failed = units.schedule("backup.timer", runner=Manager(fail="Access denied"))
+        refused = units.schedule("-x.timer", runner=Manager())
+    assert "Access denied" in failed.problem and failed.at == ()
+    assert refused.problem.startswith("-x.timer: ") and refused.problem.endswith("; not read")
+
+
+@pytest.mark.parametrize("ref", ["", " a.timer", 3])
+def test_schedule_refuses_a_ref_that_is_no_name(ref):
+    with pytest.raises(ValueError):
+        units.schedule(ref)

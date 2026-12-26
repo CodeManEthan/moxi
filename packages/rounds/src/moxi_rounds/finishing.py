@@ -133,15 +133,16 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from moxi import exit as exits
+from moxi import git as core_git
 from moxi import proc
 
-from . import (builds, checking, ci_refs, finish_actions, finish_gates, finish_lock,
-               folders, gitreads, landed, log, open_builds, places, questions,
+from . import (builds, checking, ci_refs, cut_notices, finish_actions, finish_gates,
+               finish_lock, folders, gitreads, landed, log, open_builds, places, questions,
                quiet, rebuilding, removal, render_step, sweeping, write)
 from . import settings as own
 from . import state as states
-from .errors import RoundsError, Refused, UnfencedTest, Unmet
-from .gitreads import Git, GitError, git_env
+from .errors import Locked, RoundsError, Refused, UnfencedTest, Unmet
+from .gitreads import Git, GitError
 
 #: The event of one finish action's result, of a whole finish done, and of one thing a
 #: finish left behind.
@@ -204,7 +205,8 @@ class Action:
     `state` is then `SKIPPED`); a merge's `landing` and `target_before`; what it
     printed, or for a merge found made by hand (`hand_merge`), what that merge put on
     the target; for a merge, the checkout of the target it added and could not remove
-    (`kept`). A command's `started` record that runs it again after an earlier start
+    (`kept`), and the files of `settled_files` both sides changed, which finish's own merge
+    leaves as git merged them (`not_settled`). A command's `started` record that runs it again after an earlier start
     with no result says why in `again` (`REPEAT`, `AGAIN`) and when that one started in
     `started_at`."""
 
@@ -216,6 +218,7 @@ class Action:
     target_before: str | None = None
     output: str = ""
     kept: removal.Kept | None = None
+    not_settled: tuple[str, ...] = ()
     hand_merge: bool = False
     again: str | None = None
     started_at: str | None = None
@@ -236,7 +239,7 @@ class Finished:
     names comms' record says the Landed line reached, empty when it went to none;
     `landed_unsent`, why a Landed line owed was not sent, None when it was or none was
     owed; `started`, what the self-start did after this finish's `finish.done`
-    (`starting.after_finish`), one `starting.Start` per stage, empty where it is off or
+    (`driving.after_finish`), one `starting.Start` per stage, empty where it is off or
     did nothing; `owed`, what the finish says of the render step's owed item
     (`render_step.owed_said`): the question it opened, the one already asking for the
     repo key, why its web files could not be read, or None; and `install`, the line
@@ -266,20 +269,35 @@ class Finished:
 
 def _start_next(name: str, stage: str, written: write.Written, *, by: str, settings,
                 env) -> tuple:
-    """Run the self-start after a finish that appended `finish.done`. The finish
-    stands whatever happens here: a self-start that fails is left to the next pass of
-    the round notice timer."""
+    """Run the driver after a finish that appended `finish.done`: the self-start, then
+    the driver's rows for each round it read (`driving.after_finish`). The finish stands
+    whatever happens here: what fails is said on stderr, as the driver, and left to the
+    next pass of the round notice timer and the driver's sweep."""
     if not written.events:
         return ()
-    from . import starting
+    from . import driving
 
     try:
-        return tuple(starting.after_finish(name, stage, by=by, settings=settings,
-                                           env=env))
+        return tuple(driving.after_finish(name, stage, by=by, settings=settings,
+                                          env=env))
     except UnfencedTest:
         raise
-    except Exception:  # the notice timer's next pass starts what this one did not
+    except Exception as exc:  # the notice timer's next pass starts what this one did not
+        driving._say(f"{name} {stage}: the driver did not run after the finish "
+                     f"({type(exc).__name__}: {driving._words(exc)}); the notice "
+                     "timer's next pass takes it up")
         return ()
+
+
+class Held(Locked):
+    """A lock that held `finish` out before it recorded anything or ran an action:
+    nothing was done, so trying again later may work (exit 75)."""
+
+    exit_code = exits.TEMPFAIL
+
+    @classmethod
+    def of(cls, exc: Locked) -> Held:
+        return cls(exc.file, exc.holder, exc.waited_s)
 
 
 def finish(name: str, stage: str, *, by: str, settings=None,
@@ -293,7 +311,8 @@ def finish(name: str, stage: str, *, by: str, settings=None,
     clear and starts again fresh (`quiet.restart`: `exec` on POSIX, a child on
     Windows, whose code this raises as `quiet.Restarted`). A finish started
     nested under a live ticket (`quiet.TICKET_ENV`) writes no ticket and does
-    not wait."""
+    not wait. Once it is through, with its ticket gone, the lead is told of a check
+    that passed only after a cut run, where nobody was yet (`cut_notices`)."""
     start_stamp = quiet.record_stamp()
     project, slug = folders.split(name)
     settings = own.load() if settings is None else settings
@@ -307,13 +326,15 @@ def finish(name: str, stage: str, *, by: str, settings=None,
         raise quiet.Restarted(quiet.restart()) from None
     try:
         with quiet.passing(ticket):
-            return _finish_gated(name, stage, by=by, settings=settings,
-                                 wait_s=wait_s, at=at, env=env,
-                                 on_action=on_action, again=again,
-                                 source_prefix=source_prefix)
+            found = _finish_gated(name, stage, by=by, settings=settings,
+                                  wait_s=wait_s, at=at, env=env,
+                                  on_action=on_action, again=again,
+                                  source_prefix=source_prefix)
     finally:
         if ticket is not None:
             quiet.remove(ticket.path)
+    cut_notices.Notices(full_name, stage, settings=settings, wait_s=wait_s, env=env).send()
+    return found
 
 
 def _finish_gated(name: str, stage: str, *, by: str, settings=None,
@@ -332,8 +353,11 @@ def _finish_gated(name: str, stage: str, *, by: str, settings=None,
     every unmet gate, a held finish lock, a branch that moved, a checkout of the target
     that can't take the merge, a conflict, or gates the log no longer meets after the
     actions, its `done` naming what this finish recorded before it (empty when it
-    recorded nothing); `ActionFailed` when an action failed, its `done` the same; and
-    `GitError` when git can't be read."""
+    recorded nothing); `ActionFailed` when an action failed, its `done` the same;
+    `finish_lock.Busy` (a `Refused`, exit 75) for the finish lock of another finish
+    running on this machine, met before this one recorded or ran anything; `Held` (exit
+    75) for a round's lock held before this finish recorded anything or ran an action,
+    and `Locked` (exit 3) for one held after; and `GitError` when git can't be read."""
     project, slug = folders.split(name)
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
@@ -341,8 +365,11 @@ def _finish_gated(name: str, stage: str, *, by: str, settings=None,
     where = write.Where(home.project, home.rounds_dir, slug)
     rerun = f"moxi rounds finish {name} {stage}"
 
-    view = write.look(where, wait_s=wait_s, env=env)
-    build = open_build(view.state, name, stage)
+    try:
+        view = write.look(where, wait_s=wait_s, env=env)
+    except Locked as exc:
+        raise Held.of(exc) from None
+    build = open_build(view.state, name, stage, settings=settings, env=env)
     if checking.queued(settings, build.repo):
         raise Refused([Unmet(f"land is queue: finish enqueues, and {build.repo}'s "
                              "lander makes every merge",
@@ -371,11 +398,15 @@ def _finish_gated(name: str, stage: str, *, by: str, settings=None,
     released = None
     done: list[Action] = []
     recorded: list[str] = []
+    # Whether this finish wrote a record or ran an action: a lock held after that is
+    # no longer a finish that did nothing.
+    touched = False
     try:
         cleared = finish_lock.cleared_entry(taken)
         if cleared is not None:
             write.record(where, by=by, event=lambda _view, _result: cleared,
                          wait_s=wait_s, at=at, env=env)
+            touched = True
             recorded.append("the finish lock of a holder that had ended was cleared")
         view = write.look(where, wait_s=wait_s, env=env)
         read = open_builds.of_round(name, [build.repo], settings=settings)
@@ -412,6 +443,7 @@ def _finish_gated(name: str, stage: str, *, by: str, settings=None,
                 if result.state != STARTED:
                     recorded.append(_said(result))
 
+            touched = True
             if action["do"] == own.MERGE:
                 result = _found(status, root, tip, action_id=action["id"], name=name,
                                 stage=stage)
@@ -450,6 +482,10 @@ def _finish_gated(name: str, stage: str, *, by: str, settings=None,
         if not said or exc.done:
             raise
         raise Refused(exc.unmet, done=said) from None
+    except Locked as exc:
+        if touched:
+            raise
+        raise Held.of(exc) from None
     finally:
         released = finish_lock.release(taken)
     told, unsent = _tell_landed(name, build, tip, done, settings,
@@ -840,14 +876,21 @@ class _Cleaned:
 
 # -- reading the build -------------------------------------------------------------------
 
-def open_build(state: states.State, name: str, stage: str) -> builds.Build:
+def open_build(state: states.State, name: str, stage: str, *, settings=None,
+               env=None) -> builds.Build:
     build = builds.current(state, stage)
     if state.status != states.OPEN:
         raise Refused([Unmet(f"the round {name} is {state.status}: it finishes no build",
                              f"moxi rounds show {name}")])
     if build is None:
-        raise Refused([Unmet(f"{stage} has no build in {name}, so nothing is finished",
-                             f"moxi rounds commission {name} {stage} --builder NAME")])
+        from . import commissioning
+
+        settings = own.load() if settings is None else settings
+        raise Refused([Unmet(
+            f"{stage} has no build in {name}, so nothing is finished",
+            commissioning.with_kind(
+                f"moxi rounds commission {name} {stage} --builder NAME",
+                state, settings=settings, stage=stage, env=env))])
     if build.ended is not None:
         raise Refused([Unmet(f"{stage}'s build is {build.ended}: nothing is left to do, "
                              "and no second finish is recorded",
@@ -937,43 +980,24 @@ def _push(root: Path, build: builds.Build, tip: str, action: Mapping, *,
     """Push the target at `landing` when a merge action came before, else the build's
     branch at `tip`. A push of the target git refuses passes when the remote's target
     already holds the landing: it is there or moved on past it, and the push would have
-    changed nothing. git never moves the remote's target back, since nothing is forced."""
+    changed nothing. git never moves the remote's target back, since nothing is forced.
+    A push that ran past `PUSH_TIMEOUT_S` says how to push it once by hand."""
     remote = str(action["remote"])
     ref = (f"{landing}:refs/heads/{build.target}" if landing is not None
            else f"{tip}:refs/heads/{build.branch}")
-    done = _remote_git(root, "push", remote, ref)
-    if done.code == 0 or landing is None:
-        return Action(action["id"], own.PUSH, OK if done.code == 0 else FAILED,
-                      output=done.said)
+    answer = gitreads.remote(root, "push", remote, ref, timeout_s=PUSH_TIMEOUT_S)
+    said = gitreads.told(answer, "push")
+    if answer.state == core_git.TIMED_OUT:
+        said = f"{said}; {checking.by_hand(root, ['git', 'push', remote, ref])}"
+    if answer.ok or landing is None:
+        return Action(action["id"], own.PUSH, OK if answer.ok else FAILED,
+                      output=said)
     there = _remote_holds(root, remote, build.target, landing)
     if there is None:
-        return Action(action["id"], own.PUSH, FAILED, output=done.said)
+        return Action(action["id"], own.PUSH, FAILED, output=said)
     return Action(action["id"], own.PUSH, OK,
                   output=f"{remote}'s {build.target} is at {there[:12]}, which holds "
                          f"{landing[:12]} already: nothing was pushed")
-
-
-@dataclass(frozen=True)
-class _Said:
-    code: int
-    said: str
-
-
-def _remote_git(root: Path, *args: str) -> _Said:
-    """Run a git command that reaches a remote, in the repo's root, for at most
-    `PUSH_TIMEOUT_S`: its exit code, 1 for a git that gave no answer or could not run,
-    and what it printed."""
-    argv = ["git", "-C", str(root), *args]
-    try:
-        done = proc.run(argv, timeout_s=PUSH_TIMEOUT_S, env=gitreads.git_env(),
-                        stdin_data="")
-    except subprocess.TimeoutExpired:
-        return _Said(1, f"git {args[0]} gave no answer in {PUSH_TIMEOUT_S:g} seconds")
-    except OSError as exc:
-        return _Said(1, f"git could not run: {exc}")
-    said = "\n".join(part.strip() for part in (done.stdout or "", done.stderr or "")
-                     if part.strip())
-    return _Said(done.returncode, said)
 
 
 def _remote_holds(root: Path, remote: str, target: str, landing: str) -> str | None:
@@ -984,17 +1008,17 @@ def _remote_holds(root: Path, remote: str, target: str, landing: str) -> str | N
     `refs/remotes/<remote>/<target>` from it, as a push that succeeds does; it changes
     no other ref."""
     ref = f"refs/heads/{target}"
-    listed = _remote_git(root, "ls-remote", remote, ref)
-    heads = [line.split()[0] for line in listed.said.splitlines()
-             if listed.code == 0 and line.split()[1:] == [ref]]
+    listed = gitreads.remote(root, "ls-remote", remote, ref, timeout_s=PUSH_TIMEOUT_S)
+    heads = [line.split()[0] for line in listed.shown.splitlines()
+             if listed.ok and line.split()[1:] == [ref]]
     if len(heads) != 1 or not gitreads.is_id(heads[0]):
         return None
     head = heads[0]
     git = Git(root)
     try:
         if not git.present([head]):
-            _remote_git(root, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
-                        remote, ref)
+            gitreads.remote(root, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
+                            remote, ref, timeout_s=PUSH_TIMEOUT_S)
             if not git.present([head]):
                 return None
         return head if git.is_ancestor(landing, head) else None
@@ -1042,16 +1066,19 @@ def _merge(root: Path, build: builds.Build, tip: str, target_head: str, *, setti
     place = git.checkout_of(build.target)
     # A checkout of the target at finish's own place is finish's own, though a stopped
     # finish left it: it is merged in and removed after, as one added now would be.
-    has_generated_files = own.generated_files(settings, build.repo) is not None
+    has_merge_target = own.has_merge_target(settings, build.repo)
+    settled_files = own.settled_files(settings, build.repo)
     if place is not None and not _is_own(place, build, settings):
         return _merge_at(place, build, tip, target_head, action_id=action_id,
-                         rerun=rerun, has_generated_files=has_generated_files)
+                         rerun=rerun, has_merge_target=has_merge_target,
+                         settled_files=settled_files)
     if place is None:
         place = _own_checkout(build, settings)
         git.add_checkout(place, build.target)
     try:
         made = _merge_at(place, build, tip, target_head, action_id=action_id,
-                         rerun=rerun, has_generated_files=has_generated_files)
+                         rerun=rerun, has_merge_target=has_merge_target,
+                         settled_files=settled_files)
     finally:
         # The checkout made for the merge goes only when it holds nothing a removal
         # would lose; the merge it made stands either way.
@@ -1060,7 +1087,8 @@ def _merge(root: Path, build: builds.Build, tip: str, target_head: str, *, setti
 
 
 def _merge_at(place: Path, build: builds.Build, tip: str, target_head: str, *,
-              action_id: str, rerun: str, has_generated_files: bool) -> Action:
+              action_id: str, rerun: str, has_merge_target: bool,
+              settled_files: dict | None) -> Action:
     there = MergeGit(place)
     unmet = []
     if there.has_changes():
@@ -1082,7 +1110,7 @@ def _merge_at(place: Path, build: builds.Build, tip: str, target_head: str, *,
         # target's checkout is as it was.
         there.abort()
     if conflicts:
-        way = rebuilding.merge_way(build.target, has_generated_files=has_generated_files)
+        way = rebuilding.merge_way(build.target, has_merge_target=has_merge_target)
         raise Refused([Unmet(
             f"merging {build.branch} at {tip[:12]} into {build.target} conflicts; "
             "the merge was aborted",
@@ -1091,7 +1119,9 @@ def _merge_at(place: Path, build: builds.Build, tip: str, target_head: str, *,
         return Action(action_id, own.MERGE, FAILED, output=output)
     landing = there.head()
     return Action(action_id, own.MERGE, OK, landing=landing,
-                  target_before=target_head, output=output)
+                  target_before=target_head, output=output,
+                  not_settled=tuple(rebuilding.paths_to_settle(
+                      there, settled_files, target=target_head, tip=tip)))
 
 
 def _left_checkout_removed(found: Action, root: Path, build: builds.Build,
@@ -1145,23 +1175,20 @@ class MergeGit(Git):
 
     def merge(self, tip: str, message: str) -> tuple[int, str]:
         """Merge the commit `tip` with a merge commit whose message is `message`: the
-        exit code and what git printed."""
-        argv = ["git", "-C", str(self.root), "merge", "--no-ff", "--no-edit", "-m",
-                message, tip]
-        try:
-            done = proc.run(argv, timeout_s=MERGE_TIMEOUT_S, env=git_env(),
-                            stdin_data="")
-        except subprocess.TimeoutExpired:
-            return 124, f"the merge gave no answer in {MERGE_TIMEOUT_S:g} seconds"
-        except OSError as exc:
-            raise GitError(argv, f"could not run: {exc}") from None
-        said = "\n".join(part.strip() for part in (done.stdout or "", done.stderr or "")
-                         if part.strip())
-        return done.returncode, said
+        exit code and what git printed, or 124 for one that ran past its time limit."""
+        return gitreads.make_commit(self.root, "the merge", "merge", "--no-ff", "--no-edit",
+                                    "-m", message, tip, timeout_s=MERGE_TIMEOUT_S)
+
+    def start_merge(self, tip: str) -> tuple[int, str]:
+        """Merge the commit `tip` into the index and the work tree and stop before the
+        commit, the merge left under way: the exit code and what git printed, or 124 for
+        one that ran past its time limit."""
+        return gitreads.make_commit(self.root, "the merge", "merge", "--no-ff",
+                                    "--no-commit", tip, timeout_s=MERGE_TIMEOUT_S)
 
 
 __all__ = ["ACTION", "DONE", "QUESTION", "KEPT", "KEEP_BRANCH", "OK", "FAILED", "FOUND", "STARTED",
            "SETTLED", "REPEAT", "AGAIN", "SKIPPED", "UNDER_LOCK",
            "AFTER", "CHECKOUT_PREFIX", "MERGE_TIMEOUT_S", "PUSH_TIMEOUT_S", "ActionFailed",
-           "Action", "Finished", "finish", "finish_member", "open_build", "seen_now",
+           "Action", "Finished", "Held", "finish", "finish_member", "open_build", "seen_now",
            "gates_now", "MergeGit"]

@@ -8,7 +8,8 @@
 //     p[data-part=fill]          `Fill with m-y's prices`, and a select of the range's other
 //                                priced models; each fills the boxes and saves nothing
 //     moxi-ui-form               a box per price, and `Save the price`
-//     p[data-part=price-line]    a refusal that names no box, or why the save or a fill failed
+//     div[data-part=price-line]  an alert holding a failure notice: a refusal that names no
+//                                box, or why the save or a fill failed, as its summary
 //     p                          `Cancel`
 //
 // A save that is refused leaves the form open with what was typed and the server's words
@@ -131,7 +132,7 @@ export class PriceForm {
       <h3>${formHeading(model)}</h3>
       <p class="dim">${PRICE_NOTE}</p>
       ${fills ? html`<p class="fill" data-part="fill">
-        ${fill.first === null ? nothing : html`<button type="button" class="act" data-act="fill"
+        ${fill.first === null ? nothing : html`<button type="button" class="moxi-button moxi-small" data-act="fill"
           @click=${() => void this.fill(fill.first as string)}>${fillLabel(fill.first)}</button>`}
         ${fill.others.length === 0 ? nothing : html`<select aria-label=${FILL_OTHER} data-part="fill-other" @change=${pick}>
           <option value="">${ANOTHER_MODEL}</option>
@@ -141,8 +142,10 @@ export class PriceForm {
       ${keyed(this.#fills, html`<moxi-ui-form mode="submit" submit-label=${SAVE_PRICE} ?disabled=${this.#saving}
         .fields=${priceFields(this.#values)} ${ref(held)}
         @moxi-submit=${(event: CustomEvent<FormSubmit>) => void this.#save(event)}></moxi-ui-form>`)}
-      ${this.#line === null ? nothing : html`<p class="problem" role="alert" data-part="price-line">${this.#line}</p>`}
-      <p class="end"><button type="button" class="btn" data-act="cancel" @click=${cancel}>${CANCEL}</button></p>
+      ${this.#line === null ? nothing : html`<div class="problem" role="alert" data-part="price-line"><moxi-ui-notice
+        kind="failure" summary=${this.#line}></moxi-ui-notice></div>`}
+      <p class="end"><button type="button" class="moxi-button moxi-small" data-act="cancel" @click=${cancel}>${
+        CANCEL}</button></p>
     </moxi-ui-popover>`;
   }
 }
@@ -152,8 +155,7 @@ export const PRICE_FORM_STYLES = css`
   .price { --moxi-popover-height: min(92vh, 680px); display: block; padding: 12px 14px; font-size: 14px; line-height: 20px; }
   .price h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
   .price > p { margin: 0 0 10px; }
-  .price .fill { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
-  .price .fill .act { color: var(--moxi-accent); }
-  .price .problem { color: var(--moxi-error); }
+  .price .fill { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+  .price .problem { margin: 10px 0 0; }
   .price .end { display: flex; justify-content: flex-end; margin: 10px 0 0; }
 `;

@@ -36,10 +36,10 @@ if not _host.ok:
     pytest.skip(f"the connector module is not installed: {_host.reason}",
                 allow_module_level=True)
 Result = _host.api.Result
-_host3 = modules.load("connector", interface=3)
-needs_3 = pytest.mark.skipif(
-    not _host3.ok, reason=f"the connector module with interface 3 is not installed: "
-                          f"{_host3.reason}")
+_host8 = modules.load("connector", interface=8)
+needs_8 = pytest.mark.skipif(
+    not _host8.ok, reason=f"the connector module with interface 8 is not installed: "
+                          f"{_host8.reason}")
 
 ME = "claude-app"
 OTHER = "claude-call"
@@ -448,7 +448,7 @@ def test_a_reply_read_from_overflow_is_settled_and_never_rung(rig, link):
 
 # --------------------------------------------------------------------------- startup during a ring
 
-@needs_3
+@needs_8
 def test_an_id_is_recorded_within_1_s_while_claude_sleeps_in_a_ring(rig, link, tmp_path,
                                                                     monkeypatch):
     """startup waits at most 1 s for comms to take the chat's id; a ring in flight, with
@@ -481,10 +481,15 @@ def test_an_id_is_recorded_within_1_s_while_claude_sleeps_in_a_ring(rig, link, t
 
 # --------------------------------------------------------------------------- ring_chat
 
-RING_CHAT = """import json, sys
+#: The gap `ring_chat_elsewhere`'s process rings by, in seconds: a minute, so that a slow
+#: start of that process never uses up the real gap of ten seconds.
+ELSEWHERE_GAP_S = 60
+RING_CHAT = f"""import json, sys
+from moxi_comms import ring
 from moxi_comms.api import ring_chat
+ring.RING_GAP_S = {ELSEWHERE_GAP_S}
 got = ring_chat(by="memory", what="recall found new pieces")
-print(json.dumps({"state": got.state, "wait_s": got.wait_s, "why": got.why}))
+print(json.dumps({{"state": got.state, "wait_s": got.wait_s, "why": got.why}}))
 """
 
 
@@ -511,8 +516,8 @@ def test_ring_chat_from_a_second_process_shares_the_open_attempt_and_the_gap(tmp
     assert not (bin_dir / "call.json").exists()
     update(lambda old: {**old, "attempt": None,
                                 "last_at": address.stamp(time.time() - 10)})
-    got = ring_chat_elsewhere(bin_dir)
-    assert got["state"] == "too-soon" and 0 < got["wait_s"] <= ring.RING_GAP_S - 9
+    got = ring_chat_elsewhere(bin_dir)           # the gap counts from last_at, not now
+    assert got["state"] == "too-soon" and 0 < got["wait_s"] <= ELSEWHERE_GAP_S - 9
     update(lambda old: {**old, "last_at": address.stamp(time.time() - 120)})
     got = ring_chat_elsewhere(bin_dir)
     assert got["state"] == "rung", got
@@ -582,20 +587,20 @@ def fake_link(identity, operator):
                            pending=lambda: [])
 
 
-@needs_3
+@needs_8
 def test_with_ringing_off_the_provider_gives_no_note_and_says_so():
     write_config(None, "[connector]\nring_chat = false\n")
-    comms, provider = connector.build(_host3.api, make_link=fake_link)
-    assert provider.note is None and provider.on_chat_session is not None
+    comms, provider = connector.build(_host8.api, make_link=fake_link)
+    assert provider.note is None and provider.on_identified_session is not None
     run(provider.start(dict(os.environ)))
     assert comms.tools.ringer is None
     rows = {r.name: r for r in provider.status()}
     assert rows["ring"].level == "ok" and rows["ring"].text.startswith("ringing is off")
 
 
-@needs_3
+@needs_8
 def test_the_providers_ring_rows():
-    comms, provider = connector.build(_host3.api, make_link=fake_link)
+    comms, provider = connector.build(_host8.api, make_link=fake_link)
     assert provider.note == connector.NOTE
 
     async def started():
@@ -628,14 +633,14 @@ def test_the_providers_ring_rows():
     assert row().level == "warn" and "isn't on this machine's PATH" in row().text
 
 
-@needs_3
+@needs_8
 def test_startups_hand_off_wakes_the_ringer_for_mail_already_waiting():
     from test_ring import FakeLink, msg
 
     link = FakeLink()
     link.start = link.stop = lambda: None
     link.push(msg(1))
-    comms, provider = connector.build(_host3.api, make_link=lambda identity, operator: link)
+    comms, provider = connector.build(_host8.api, make_link=lambda identity, operator: link)
     runner = Runner()
 
     async def go():
@@ -646,7 +651,7 @@ def test_startups_hand_off_wakes_the_ringer_for_mail_already_waiting():
         await asyncio.sleep(0.1)
         assert runner.calls == []
         try:
-            await asyncio.to_thread(provider.on_chat_session, A)
+            await asyncio.to_thread(provider.on_identified_session, ME, A)
             for _ in range(100):
                 if runner.calls:
                     break

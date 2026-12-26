@@ -11,15 +11,18 @@ in its manifest. The folder holds:
   commits, the memory schema it was cut under and the versions of the packages that cut
   it. It holds names, ids, paths, hashes, counts and times, never a record's text;
 - `excluded.jsonl`, one line per session or notes file left out, with why;
-- `cut-list.jsonl`, sessions' list of the transcript files as they stood at the moment,
-  each with the byte it is read to (`moxi_sessions.api.make_cut_list`);
+- `sessions.jsonl`, the cut list: sessions' list of the transcript files as they stood
+  at the moment, each with the byte it is read to (`moxi_sessions.api.make_cut_list`).
+  A snapshot of format 1 holds it as `cut-list.jsonl` (`OLD_CUT_LIST`), and
+  `cut_list_file` finds it under either name;
 - `cache/memory/index/`, the trimmed copy of the index, laid out as memory's cache
   directory lays out the live one (`moxi_memory.snapshot_index`);
 - `state-template/`, memory's state as it stood at the moment: the session table with
   only the sessions the trimmed index holds, the queues emptied, and the lines of the
   earlier recalls' log dated before the moment; each run of a seat copies it;
 - `config/`, copies of memory's, sessions' and notes' config files with the keys a
-  snapshot sets (`CONFIG_KEYS`) replaced;
+  snapshot sets (`CONFIG_KEYS`) replaced, the lists that name the hand tests
+  (`CONFIG_LEFT_OUT`) taken out and no comments;
 - `notes/`, each notes folder as it stood at the moment, the notes root in `notes/root/`
   and each other folder named in `notes/<n>/` (`moxi_notes.api.tree_at`);
 - `repos/`, each repo named at the cut, cloned through git and cut to its last commit
@@ -103,7 +106,11 @@ SNAPSHOTS_LOCK = "snapshots.lock"
 #: A snapshot's own files and folders.
 MANIFEST = "snapshot.toml"
 EXCLUDED = "excluded.jsonl"
-CUT_LIST = "cut-list.jsonl"
+#: The cut list's file. Its name says only what it lists, since a sandboxed seat's agent
+#: is shown it.
+CUT_LIST = "sessions.jsonl"
+#: The cut list's file in a snapshot of format 1.
+OLD_CUT_LIST = "cut-list.jsonl"
 CACHE_DIR = "cache"
 STATE_TEMPLATE_DIR = "state-template"
 CONFIG_DIR = "config"
@@ -111,8 +118,8 @@ NOTES_DIR = "notes"
 RUNS_DIR = "runs"
 #: The folder of the notes root's frozen copy, under `NOTES_DIR`.
 NOTES_ROOT_DIR = "root"
-#: The manifest's format version.
-FORMAT = 1
+#: The manifest's format version: 2 names the cut list `CUT_LIST`, 1 `OLD_CUT_LIST`.
+FORMAT = 2
 #: The longest name a snapshot may take.
 NAME_MAX_CHARS = 40
 #: The sessions interface the cut speaks: the cut list and the marker sweep.
@@ -246,6 +253,18 @@ def snapshots_dir(env: Mapping[str, str] | None = None) -> Path:
 def ledger_path(env: Mapping[str, str] | None = None) -> Path:
     """The runs ledger."""
     return snapshots_dir(env) / RUNS_LEDGER
+
+
+def cut_list_file(snapshot_dir: Path) -> Path:
+    """The snapshot's cut list: `CUT_LIST` when that file is there, else `OLD_CUT_LIST`
+    (format 1) when that one is, else `CUT_LIST`, so an error about a missing list names
+    the file a snapshot holds now."""
+    snapshot_dir = Path(snapshot_dir)
+    new = snapshot_dir / CUT_LIST
+    if os.path.lexists(new):
+        return new
+    old = snapshot_dir / OLD_CUT_LIST
+    return old if os.path.lexists(old) else new
 
 
 # -- names -----------------------------------------------------------------------------
@@ -807,15 +826,30 @@ CONFIG_KEYS = {
                  "guard.transcript_read": True},
 }
 
+#: The keys each config copy leaves out, by module, so that each reads its default (empty)
+#: in a seat: the lists that name the operator's hand-test notes, marker files, notes
+#: folders and repos. Only a cut reads them, and a cut reads the live config.
+CONFIG_LEFT_OUT = {
+    "memory": ("snapshot.exclude_notes", "snapshot.marker_files", "snapshot.notes_dirs",
+               "snapshot.repo_dirs"),
+}
+
 
 def write_config_copies(config_dir: Path, *, final: Path,
                         env: Mapping[str, str] | None = None,
                         notes_root: Path | None) -> None:
     """Copy memory's, sessions' and notes' config files into `config_dir/<module>/`,
-    each with the keys of `CONFIG_KEYS` set, sessions' `cut_list` set to the snapshot's
-    cut list at its final place `final`, and notes' `root` set to `notes_root`, the
-    frozen notes root (left as the operator had it when the snapshot holds none). A
-    module with no config file gets one holding only these keys."""
+    each with the keys of `CONFIG_KEYS` set and those of `CONFIG_LEFT_OUT` taken out (a
+    table they leave empty with them), sessions' `cut_list` set to the snapshot's cut list
+    at its final place `final`, and notes' `root` set to `notes_root`, the frozen notes
+    root (left as the operator had it when the snapshot holds none). A module with no
+    config file gets one holding only these keys.
+
+    Each copy is written from the live file's parsed values, so it holds every other key
+    with the value it had and none of the file's comments: a comment can name a hand test,
+    and a seat can read the copy."""
+    import tomllib
+
     from moxi import files
     from moxi.paths import Layout
 
@@ -832,8 +866,13 @@ def write_config_copies(config_dir: Path, *, final: Path,
             text = Layout(module).config_file(env).read_bytes()
         except (FileNotFoundError, NotADirectoryError):
             text = b""
-        files.atomic_write(dest, text, mode=0o600)
+        values = tomllib.loads(text.decode("utf-8"))
+        files.atomic_write(dest, b"", mode=0o600)
         with files.edit_toml(dest, lock=lock) as document:
+            for key, value in values.items():
+                document[key] = files.toml_item(value)
+            for key in CONFIG_LEFT_OUT.get(module, ()):
+                _take_out(document, key)
             for key, value in keys.items():
                 _set(document, key, value)
     lock.unlink(missing_ok=True)
@@ -850,6 +889,22 @@ def _set(document, key: str, value: Any) -> None:
             here[name] = {}
         here = here[name]
     here[last] = files.toml_item(value)
+
+
+def _take_out(document, key: str) -> None:
+    """Remove `key` from `document`, and each table above it that it leaves empty."""
+    *tables, last = key.split(".")
+    path = [document]
+    for name in tables:
+        here = path[-1].get(name)
+        if not isinstance(here, Mapping):
+            return
+        path.append(here)
+    path[-1].pop(last, None)
+    for parent, name in zip(reversed(path[:-1]), reversed(tables), strict=True):
+        if parent[name]:
+            break
+        del parent[name]
 
 
 def _write_own_files(cut: _Cut, *, exclude_notes: Sequence[str]) -> None:
@@ -1161,7 +1216,7 @@ def _decay(snapshot_dir: Path) -> tuple[Any, str | None]:
         return None, (f"needs moxi-sessions with interface {DECAY_SESSIONS_INTERFACE}: "
                       f"{loaded.reason or loaded.state}")
     try:
-        return loaded.api.check_cut_list(snapshot_dir / CUT_LIST), None
+        return loaded.api.check_cut_list(cut_list_file(snapshot_dir)), None
     except (OSError, ValueError, ConfigError) as exc:
         return None, f"the cut list can't be checked ({exc})"
 
@@ -1233,6 +1288,7 @@ __all__ = [
     "CACHE_DIR",
     "CONFIG_DIR",
     "CONFIG_KEYS",
+    "CONFIG_LEFT_OUT",
     "CUT_LIST",
     "DECAY_SESSIONS_INTERFACE",
     "EMPTIED_TABLES",
@@ -1245,6 +1301,7 @@ __all__ = [
     "NOTES_DIR",
     "NOTES_INTERFACE",
     "NOTES_ROOT_DIR",
+    "OLD_CUT_LIST",
     "OLD_SCHEMA",
     "PACKAGES",
     "RUNS_DIR",
@@ -1259,6 +1316,7 @@ __all__ = [
     "ask_like",
     "check_name",
     "copy_state",
+    "cut_list_file",
     "find",
     "freeze",
     "ledger_path",

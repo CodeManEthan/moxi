@@ -238,6 +238,29 @@ def test_one_unreadable_repo_does_not_hide_another_repos_notice(
     assert len(comms.to("lead-a")) == 1
 
 
+def test_a_repo_a_pass_skips_is_named_with_its_error_once_a_pass_and_sent_once_it_works(
+        comms, monkeypatch, capsys):
+    repos = ("proj-a", "proj-b")
+    for repo in repos:
+        keep(comms, send("trying"), state="trying", repo=repo)
+    real = telling.Teller.retry
+
+    def broken(self, **_given):
+        raise RuntimeError("the teller broke")
+
+    monkeypatch.setattr(telling.Teller, "retry", broken)
+    notice_timer._lander_retries(comms=comms)
+    notice_timer._lander_retries(comms=comms)
+    assert capsys.readouterr().err.splitlines() == [
+        f"round notices: {repo}: its lander notices wait for a later pass, as this one "
+        "failed (RuntimeError: the teller broke)" for repo in repos] * 2
+    assert comms.to("lead-a") == []
+    monkeypatch.setattr(telling.Teller, "retry", real)
+    notice_timer._lander_retries(comms=comms)
+    assert capsys.readouterr().err == ""
+    assert len(comms.to("lead-a")) == 2
+
+
 def test_an_ends_partly_repo_does_not_stop_landed_lines_or_the_self_start(
         comms, monkeypatch):
     keep(comms, send("trying"), state="trying")

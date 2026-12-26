@@ -23,6 +23,9 @@ index. It holds these tables:
 - `prompt_notes`, one row per prompt covered by the prompt-note switches: what the
   listener returned and why, its timing and counts, but no prompt or note text. A write
   removes rows older than 90 days.
+- `first_setup`, one row: when memory was set up here (`moment`, empty until
+  `moxi_memory.old_sessions.settle` writes it, once), and whether the store already held a
+  session when it gained this table (`earlier`), which shows an older memory was in use.
 
 **Requests.** A walk, a full read, a rebuild or a relabel someone asked for is never lost
 to a held writer lock. The child started for it records it here before it tries the
@@ -37,6 +40,9 @@ A call that must not wait long (a listener's write or query) opens the store wit
 which also stops a statement that runs past the same deadline with a progress handler.
 Either way the call raises `Late`, and the caller skips that step.
 
+`read_quietly` reads the store for turns' start count without changing it: opened by
+`moxi.store.connect_read_only`, in one transaction, never brought up to date.
+
 `sqlite3` is imported inside the calls, so importing this module is cheap.
 """
 
@@ -44,14 +50,16 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, TypeVar
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     import sqlite3
+
+T = TypeVar("T")
 
 #: The store's file name in memory's state directory.
 STATE_DB = "state.db"
@@ -76,7 +84,8 @@ PROMPT_NOTE_KEEP_S = 90 * 86400
 #: worktree; a row written before the step has neither until a child reads the session
 #: again. The sixth step adds `prompt_notes`. The seventh adds `sessions.is_cloud`, 1 for
 #: a session read from sessions' store of pulled cloud copies; a row written before the
-#: step holds 0 until a child reads the session again.
+#: step holds 0 until a child reads the session again. The eighth adds `first_setup` with
+#: its one row, whose `earlier` says whether the store held a session at that step.
 SCHEMA = (
     """
     CREATE TABLE sessions (
@@ -160,6 +169,15 @@ SCHEMA = (
     """,
     """
     ALTER TABLE sessions ADD COLUMN is_cloud INTEGER NOT NULL DEFAULT 0;
+    """,
+    """
+    CREATE TABLE first_setup (
+        one INTEGER PRIMARY KEY CHECK (one = 1),
+        moment REAL,
+        earlier INTEGER NOT NULL
+    );
+    INSERT INTO first_setup (one, moment, earlier)
+        SELECT 1, NULL, EXISTS (SELECT 1 FROM sessions);
     """,
 )
 
@@ -289,6 +307,29 @@ def write_prompt_note(conn: sqlite3.Connection, record: PromptNote, *,
              int(record.own), int(record.delivered), record.shown, record.why,
              record.elapsed_ms, record.parts_count, record.new_count, record.common,
              record.uncounted, record.closest))
+
+
+# -- the first setup -------------------------------------------------------------------
+
+class FirstSetup(NamedTuple):
+    """When memory was set up here (`moment`, seconds since the epoch, None until it is
+    settled), and whether the store held a session before it kept this (`earlier`)."""
+
+    moment: float | None
+    earlier: bool
+
+
+def read_first_setup(conn: sqlite3.Connection) -> FirstSetup:
+    """The store's one `first_setup` row. Reads only."""
+    moment, earlier = conn.execute(
+        "SELECT moment, earlier FROM first_setup WHERE one = 1").fetchone()
+    return FirstSetup(None if moment is None else float(moment), bool(earlier))
+
+
+def write_moment(conn: sqlite3.Connection, moment: float) -> None:
+    """Record when memory was set up here; a moment already there stays."""
+    conn.execute("UPDATE first_setup SET moment = ? WHERE one = 1 AND moment IS NULL",
+                 (moment,))
 
 
 # -- the rebuild entry ----------------------------------------------------------------
@@ -486,6 +527,48 @@ def peek(env: Mapping[str, str] | None = None) -> tuple[Request | None, float | 
         conn.close()
 
 
+# -- a read that leaves the store as it is --------------------------------------------
+
+def read_quietly(read: Callable[[sqlite3.Connection], T],
+                 env: Mapping[str, str] | None = None, *, timeout_s: float) -> T | None:
+    """`read(conn)` on the store, opened read-only (`moxi.store.connect_read_only`); None,
+    with `read` not called, when there is no store, no session table yet, or a store of
+    a newer memory. An older store is read as it is and never brought up to date.
+
+    The store and a `-wal` file with changes not folded into it yet keep their bytes.
+    SQLite may make a `-shm` file and an empty `-wal` file beside a store in
+    write-ahead-log mode, or change the `-shm`, and leave them there. Everything is read
+    in one transaction, so a writer that commits meanwhile changes nothing in the answer.
+
+    A lock is waited for `timeout_s`. A store that is locked past it, or is there and
+    can't be read, raises (`sqlite3.Error`, `OSError`, `moxi.store.StoreError`, or `Late`
+    from a `bounded` block in `read`)."""
+    from moxi import store
+
+    where = path(env)
+    try:
+        os.stat(where)
+    except FileNotFoundError:
+        return None
+    conn = store.connect_read_only(where, timeout_s=timeout_s)
+    try:
+        conn.execute("BEGIN")
+        return _read_current(conn, read)
+    finally:
+        conn.close()
+
+
+def _read_current(conn: sqlite3.Connection,
+                  read: Callable[[sqlite3.Connection], T]) -> T | None:
+    """`read(conn)`, or None for a store with no session table or of a newer memory."""
+    if int(conn.execute("PRAGMA user_version").fetchone()[0]) > len(SCHEMA):
+        return None
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                    "AND name = 'sessions'").fetchone() is None:
+        return None
+    return read(conn)
+
+
 def attach(conn: sqlite3.Connection, alias: str = "state",
            env: Mapping[str, str] | None = None) -> bool:
     """Attach the state store to `conn` (an index reader) as `alias`, so a query can read
@@ -505,5 +588,6 @@ __all__ = ["STATE_DB", "SCHEMA", "KINDS", "PROMPT_NOTE_KEEP_S", "Late", "PromptN
            "Entry", "Request", "path", "connect", "bounded", "write_prompt_note",
            "write_entry", "clear_entry", "read_entry", "ask", "read_request",
            "take_request", "peek", "write_unfinished", "clear_unfinished",
-           "read_unfinished", "attach", "Waiting", "read_waiting", "write_waiting",
-           "has_waiting", "waiting_sessions"]
+           "read_unfinished", "read_quietly", "attach", "Waiting", "read_waiting",
+           "write_waiting", "has_waiting", "waiting_sessions", "FirstSetup",
+           "read_first_setup", "write_moment"]

@@ -21,7 +21,8 @@ from moxi_launcher.compose import common
 from test_forkbase import World, base_job, builds, finish, reads
 from test_forkbase import run as run_bases
 from test_tick import (HARNESS_A, Comms, Launcher, Usage, add, end_at_wall_clock, end_row,
-                       end_row_dead, find, write_brief_result, write_rotation)
+                       end_row_dead, find, notice_texts, write_brief_result,
+                       write_rotation)
 
 #: The marks a marked run carries, as typed and as recorded on its run.
 MARKS = {"warn_at": "1x", "stop_at": "1.5x"}
@@ -94,7 +95,9 @@ def fire(monkeypatch, *, notice: float | None = None, stop: float | None = None)
 
 
 def commit_notices(comms: Comms) -> list[str]:
-    return [text for _, _, text in comms.sent if "commits, where one is expected" in text]
+    return [text for _, _, text in comms.sent
+            if "commits, where one is expected" in text
+            or "commits, where none is expected" in text]
 
 
 # -- which runs are marked -----------------------------------------------------------------
@@ -431,9 +434,9 @@ def test_the_queue_stop_stamps_its_mark_way_out_and_hand_off_file():
     handoff = str(Path("/state/queue/j/1.md"))
     assert common.option_stamps(QUEUED, queue_stop=handoff) == {
         "MOXI_USAGE_STOP_AT": "1.5x", "MOXI_USAGE_STOP_WAY_OUT": "queue",
-        "MOXI_USAGE_STOP_HANDOFF": handoff}
+        "MOXI_USAGE_STOP_HANDOFF": handoff, "MOXI_USAGE_CLI": "off"}
     # Without the queue's file the same values stamp no stop: they relaunch nothing.
-    assert common.option_stamps(QUEUED) == {}
+    assert common.option_stamps(QUEUED) == {"MOXI_USAGE_CLI": "off"}
 
 
 def test_a_usage_without_the_queue_stop_gets_no_queue_stamps(monkeypatch):
@@ -772,7 +775,7 @@ def test_a_context_stop_names_the_run_stop(
     end_row(job.request_id, 0)
     comms = Comms()
     run_tick(usage, comms=comms)
-    assert any(words in text for _, _, text in comms.sent)
+    assert any(words in text for text in notice_texts(job.seq))
 
 
 @pytest.mark.parametrize(("first_line", "expected"), [
@@ -884,7 +887,7 @@ def test_a_fix_or_build_job_that_commits_hands_off_without_spending(
         if n == 0:
             assert any("handed off after its context notice with 1 commit; "
                        "context_handoffs not spent, 0 used, 3 left." in text
-                       for _, _, text in comms.sent)
+                       for text in notice_texts(job.seq))
     shown = "\n".join(queue.show("j").lines)
     assert "spent False" in shown
 
@@ -949,7 +952,7 @@ def test_a_fix_job_spends_when_its_commits_cannot_be_read(
         usage, tmp_path, monkeypatch):
     brief = fix_brief(tmp_path)
     job = started(usage, brief, tmp_path, git_dir=True)
-    monkeypatch.setattr(tick, "run_commits", lambda run, began=None: {"end_head": "abc"})
+    monkeypatch.setattr(tick, "run_commits", lambda run, began=None, **kwargs: {"end_head": "abc"})
     write_handoff(job, "state: left")
     fire(monkeypatch, notice=1.0)
     end_row(job.request_id, 0)
@@ -974,7 +977,7 @@ def test_a_fix_context_stop_spends_only_without_commits(usage, tmp_path, monkeyp
     assert job.runs[0]["context_handoff"]["spent"] is False
     assert tick._context_handoffs(job.runs) == 0
     assert any("with 1 commit; context_handoffs not spent" in text
-               for _, _, text in comms.sent)
+               for text in notice_texts(job.seq))
     fire(monkeypatch, stop=3.0)
     end_row(job.request_id, 0)
     run_tick(usage)
@@ -1003,7 +1006,7 @@ def test_a_job_that_is_neither_a_fix_nor_a_build_spends_even_when_it_committed(
     assert job.state == "running"
     assert job.runs[0]["context_handoff"] == {"notice_at": 1.0}
     assert tick._context_handoffs(job.runs) == 1
-    assert any("context_handoffs 1 used" in text for _, _, text in comms.sent)
+    assert any("context_handoffs 1 used" in text for text in notice_texts(job.seq))
 
 
 def on_run(usage, tmp_path, role: str, n: int) -> queue_store.Job:
@@ -1183,6 +1186,85 @@ def test_a_build_or_fix_job_is_told_its_commit_count_only_when_it_made_none(
     run_tick(usage, comms=comms)
     assert find("j").state == "done"
     assert len(commit_notices(comms)) == told
+
+
+#: rounds' `BRIEF_ROLES`, each a role of the fixed line a brief may carry.
+BRIEF_ROLES = ("build", "fix", "merge", "check")
+
+
+def test_the_roles_are_rounds_brief_roles():
+    rounds_settings = pytest.importorskip("moxi_rounds.settings")
+    assert rounds_settings.BRIEF_ROLES == BRIEF_ROLES
+
+
+@pytest.mark.parametrize("role", [*BRIEF_ROLES, None])
+@pytest.mark.parametrize("made", [0, 1, 2])
+def test_each_role_is_told_the_commits_it_was_not_to_make(usage, tmp_path, role, made):
+    """A check never commits; a build or fix commits once for each slice; a merge and a
+    job with no role commit once."""
+    if role is None:
+        plain = tmp_path / "plain.md"
+        plain.write_text("Do the work.\n", encoding="utf-8")
+    job = started(usage, plain if role is None else fix_brief(tmp_path, role), tmp_path,
+                  git_dir=True)
+    oids = [commit(Path(job.cwd), f"change {n}") for n in range(made)]
+    end_row(job.request_id, 0)
+    comms = Comms()
+    run_tick(usage, comms=comms)
+    assert find("j").state == "done"
+    told = {"check": made > 0, "build": made == 0, "fix": made == 0}.get(role, made != 1)
+    notices = commit_notices(comms)
+    assert len(notices) == int(told)
+    if told:
+        expected = "none" if role == "check" else "one"
+        assert f"ended done with {made} commits, where {expected} is expected" in notices[0]
+        assert all(oid[:12] in notices[0] for oid in oids)
+
+
+@pytest.mark.parametrize(("step_role", "checks"), [
+    ("checker", True), ("check", True), ("judge", True), ("builder", False), ("lead", False),
+    (None, False)])
+def test_a_brief_with_no_fixed_line_is_read_by_its_round_steps_role(
+        usage, brief, tmp_path, step_role, checks):
+    job = started(usage, brief, tmp_path, git_dir=True)
+    step = {"round": "proj/r", "stage": "B1", "step": "verify-build", "role": step_role}
+    assert tick._checks(dataclasses.replace(
+        job, settings={**job.settings, round_step.ROUND_STEP: step})) is checks
+    fixed = fix_brief(tmp_path, "build").read_text(encoding="utf-8")
+    assert tick._checks(dataclasses.replace(
+        job, brief=fixed, settings={**job.settings, round_step.ROUND_STEP: step})) is False
+
+
+@pytest.mark.parametrize("by", ["brief", "round step"])
+@pytest.mark.parametrize(("made", "told"), [(0, False), (1, True)])
+def test_a_judge_is_told_only_a_commit_it_was_not_to_make(usage, brief, tmp_path, by, made,
+                                                          told):
+    """A judge writes a report and commits nothing, whether its brief's rounds line or its
+    round step's role names it: none is as expected, and any commit is told."""
+    job = started(usage, fix_brief(tmp_path, "judge") if by == "brief" else brief, tmp_path,
+                  git_dir=True)
+    if by == "round step":
+        step = {"round": "proj/r", "stage": "B1", "step": "judge-pictures", "role": "judge"}
+        conn = store.connect()
+        try:
+            queue_store.update(conn, job.seq,
+                               settings={**job.settings, round_step.ROUND_STEP: step})
+        finally:
+            conn.close()
+    oids = [commit(Path(job.cwd), f"change {n}") for n in range(made)]
+    end_row(job.request_id, 0)
+    run_tick(usage, comms=Comms())
+    assert find("j").state == "done"
+    conn = store.connect()
+    try:
+        notices = [event.detail["text"] for event in queue_store.events(conn, job.seq)
+                   if event.kind == "notice" and "commits, where" in event.detail["text"]]
+    finally:
+        conn.close()
+    assert len(notices) == int(told)
+    if told:
+        assert "ended done with 1 commits, where none is expected" in notices[0]
+        assert oids[0][:12] in notices[0]
 
 
 def test_commits_across_continuations_are_counted_once(usage, brief, tmp_path):

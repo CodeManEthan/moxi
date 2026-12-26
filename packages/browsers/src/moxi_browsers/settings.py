@@ -2,25 +2,38 @@
 
 `check_text(text)` is the announcement's `CONFIG_CHECK`: the schema's reader over the
 text, then the checks of the engines' and the profiles' tables, so `moxi config set`
-never leaves a file that `read` refuses. `read(path=, env=)` reads the whole config from
+never leaves a file that `read` refuses. `check_profile(policy, name, table)` holds one
+profile's table to the same checks beside the others, before a command writes it.
+`read(path=, env=)` reads the whole config from
 the file and the environment its caller names, and returns a `Policy`; nothing here
-works out where that file is.
+works out where that file is. `read_at(places)` is that read at the account's places
+(`moxi_browsers.places.Places`): its config file with the environment made from the
+account alone. Each call reads the file afresh, and a file that breaks the schema or a
+check raises: no earlier read stands in for it.
 
 The profile checks refuse a profile with no site, an unknown engine, a store folder
 inside another profile's or shared with one, and an `extra_args` entry browsers never
-passes (`extra_arg_problem`). Every refusal is a `moxi.config.ConfigError` naming
+passes (`extra_arg_problem`); a `deny.urls` or `challenge.urls` entry must be a
+pattern `moxi_browsers.urls.parse` reads. `password_store_problem` is the one check
+of `extra_args` that needs the store's state, so `open` makes it. Every refusal is a `moxi.config.ConfigError` naming
 the key, the problem and the fix.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from types import MappingProxyType
+from typing import TYPE_CHECKING
 
 from moxi import config
+
+from . import urls
+
+if TYPE_CHECKING:
+    from .places import Places
 
 MODULE = "browsers"
 SCHEMA_FILE = os.path.join(os.path.dirname(__file__), "settings.toml")
@@ -67,9 +80,14 @@ PROFILE_KEYS = frozenset({
 ENGINE_KEYS = frozenset({"path"})
 #: The keys of one of a profile's `machines`.
 MACHINE_KEYS = frozenset({"id", "name"})
+#: The keys of one of a profile's `networks`; `label` and `link` are needed.
+NETWORK_KEYS = frozenset({"at", "label", "link", "routers"})
+#: The longest network label.
+LABEL_MAX_CHARS = 64
 #: The longest profile name; a name also names the profile's files in browsers' state.
 NAME_MAX_CHARS = 64
 
+_LINK = re.compile(r"[0-9a-f]{2}(?::[0-9a-f]{2}){3,19}")
 _HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*")
 _WINDOWS_VARIABLE = re.compile(r"%[^%]+%")
 _SWITCH_PREFIXES = ("--", "-", "/")
@@ -87,12 +105,25 @@ class Machine:
 
 
 @dataclass(frozen=True)
+class Network:
+    """A network agents may open a profile on: the router `record-network` read, by its
+    link address, with the label the person gave it, the router's addresses and when it
+    was recorded."""
+
+    label: str
+    #: The router's link address, lower case and colon-separated.
+    link: str
+    routers: tuple[str, ...] = ()
+    at: str = ""
+
+
+@dataclass(frozen=True)
 class Profile:
     """One registered profile, as its `[profiles.<name>]` table gives it.
 
     `min_gap_s` and `navigations_max` are the table's own values; 0 takes the pace
     settings, which `Policy.min_gap_s` and `Policy.navigations_max` apply. `networks` holds
-    the table's router records as written."""
+    the routers `record-network` recorded."""
 
     name: str
     engine: str
@@ -101,7 +132,7 @@ class Profile:
     sites: tuple[str, ...]
     agents: tuple[str, ...]
     machines: tuple[Machine, ...]
-    networks: tuple[Mapping[str, object], ...]
+    networks: tuple[Network, ...]
     password_store: str
     extra_args: tuple[str, ...]
     note: str
@@ -162,6 +193,24 @@ def read(*, path: str | os.PathLike, env: Mapping[str, str]) -> Policy:
     return _policy(settings, settings.file)
 
 
+def read_at(places: Places) -> Policy:
+    """The config at the account's places: `read` of `places.config_file` with
+    `places.env`, afresh at each call. Raises `moxi.config.ConfigError` for a file that
+    can't be read or breaks a check; no earlier read stands in for it."""
+    return read(path=places.config_file, env=places.env)
+
+
+def check_profile(policy: Policy, name: str, table: Mapping[str, object]) -> Profile:
+    """The profile `table` gives as `[profiles.<name>]` beside `policy`'s others, held to
+    every check the file's own read makes of it. Raises `moxi.config.ConfigError`."""
+    def refuse(key, problem, fix):
+        return config.ConfigError(None, key, problem, fix)
+
+    found = _profile(name, table, refuse)
+    _shared_dirs((*(one for one in policy.profiles if one.name != name), found), refuse)
+    return found
+
+
 def extra_arg_problem(arg: str) -> str | None:
     """Why browsers never passes `arg` to the browser, or None when it may. A switch of
     `REFUSED_SWITCHES` counts in every spelling the browser reads: after `--`, `-` or `/`
@@ -173,6 +222,42 @@ def extra_arg_problem(arg: str) -> str | None:
         return f"--{name} is a switch browsers never passes"
     if prefix not in ("--", "-") or not name:
         return "it is not a switch, so the browser would open it as a page"
+    return None
+
+
+def agent_listed(profile: Profile, comms: str) -> bool:
+    """Whether `profile`'s `agents` list lets the agent whose session holds the comms
+    name `comms` open it. An empty list lets any agent. Otherwise one entry must name
+    `comms` as comms writes a name: `name` for a global one (`name@global` names it
+    too), `name@scope` for a project's. `comms` "" (no name proven) matches nothing."""
+    if not profile.agents:
+        return True
+    return bool(comms) and any(_comms_identity(one) == comms for one in profile.agents)
+
+
+def _comms_identity(entry: str) -> str:
+    """An `agents` entry as comms writes the name it names: a global one bare."""
+    name, sep, scope = entry.strip().partition("@")
+    return name if not sep or scope == "global" else f"{name}@{scope}"
+
+
+def password_store_problem(profile: Profile, *, signed_in: bool) -> str | None:
+    """Why `profile`'s `extra_args` can't open its store, or None: a `--password-store`
+    other than the profile's own `password_store`, or `basic` for a store an account is
+    signed in to under another store, whose cookies that key can't read. It needs the
+    store's state, so `open` runs it, not the file's check."""
+    for arg in profile.extra_args:
+        prefix = next((p for p in _SWITCH_PREFIXES if arg.startswith(p)), "")
+        name, _, value = arg[len(prefix):].partition("=")
+        if not prefix or name.strip().lower() != "password-store":
+            continue
+        value = value.strip().lower()
+        if profile.password_store and value != profile.password_store:
+            return (f"extra_args gives --password-store={value}, but the store was signed "
+                    f"in under {profile.password_store}")
+        if value == "basic" and signed_in and profile.password_store != "basic":
+            return ("extra_args gives --password-store=basic, but the store was signed in "
+                    "under the system's own password store")
     return None
 
 
@@ -190,9 +275,12 @@ def _policy(settings, file) -> Policy:
         raise refuse("pace.navigations_max", f"is {navigations_max}", "give 1 or more")
     for key in ("deny.urls", "challenge.urls"):
         for pattern in settings[key]:
-            if not pattern or pattern != pattern.strip() or any(c.isspace() for c in pattern):
-                raise refuse(key, f"holds {pattern!r}, which is empty or has spaces",
-                             "write each pattern with no spaces")
+            try:
+                urls.parse(pattern)
+            except urls.PatternError as exc:
+                raise refuse(key, f"holds {pattern!r}: {exc}",
+                             "write each as [host][/path][?key], such as "
+                             "example.com/settings/security") from None
     for scan_dir in settings["doctor.scan_dirs"]:
         problem = _path_problem(scan_dir)
         if problem:
@@ -303,12 +391,8 @@ def _profile(name, table, refuse) -> Profile:
                          "give each machine as { name = \"...\", id = \"...\" }; moxi "
                          "browsers show NAME --machine-id prints this computer's id")
         machines.append(Machine(name=entry["name"], machine_id=entry["id"]))
-    networks = []
-    for entry in value("networks", list, []):
-        if not isinstance(entry, Mapping):
-            raise refuse(f"{key}.networks", f"holds {entry!r}, which is not a table",
-                         "record each network with moxi browsers record-network")
-        networks.append(MappingProxyType(dict(entry)))
+    networks = [_network(entry, f"{key}.networks", refuse)
+                for entry in value("networks", list, [])]
     counts = {}
     for field in ("min_gap_s", "navigations_max"):
         counts[field] = value(field, int, 0)
@@ -323,6 +407,34 @@ def _profile(name, table, refuse) -> Profile:
         navigations_max=counts["navigations_max"],
         retired=value("retired", bool, default=False),
     )
+
+
+def _network(entry, key, refuse) -> Network:
+    fix = ("record each network with moxi browsers record-network; a record is "
+           "{ label = \"...\", link = \"aa:bb:cc:dd:ee:ff\", routers = [...], at = \"...\" }")
+    if not isinstance(entry, Mapping) or not set(entry) <= NETWORK_KEYS or not {
+            "label", "link"} <= set(entry):
+        raise refuse(key, f"holds {entry!r}", fix)
+    label, link = entry["label"], entry["link"]
+    routers, at = entry.get("routers", []), entry.get("at", "")
+    if not isinstance(label, str) or not label.strip() or len(label) > LABEL_MAX_CHARS:
+        raise refuse(key, f"holds the label {label!r}",
+                     f"give a label of 1 to {LABEL_MAX_CHARS} characters")
+    if not isinstance(link, str) or not _LINK.fullmatch(link):
+        raise refuse(key, f"holds the link address {link!r}", fix)
+    if not isinstance(routers, list) or not all(_is_ip(one) for one in routers):
+        raise refuse(key, f"holds the routers {routers!r}", fix)
+    if not isinstance(at, str):
+        raise refuse(key, f"holds the time {at!r}", fix)
+    return Network(label=label, link=link, routers=tuple(routers), at=at)
+
+
+def _is_ip(value) -> bool:
+    try:
+        ipaddress.ip_address(value)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(value, str)
 
 
 def _shared_dirs(profiles, refuse) -> None:
@@ -388,18 +500,25 @@ def _dir_problem(path: str) -> str:
 __all__ = [
     "ENGINES",
     "ENGINE_KEYS",
+    "LABEL_MAX_CHARS",
     "MACHINE_KEYS",
     "MODULE",
     "Machine",
     "NAME_MAX_CHARS",
+    "NETWORK_KEYS",
+    "Network",
     "PASSWORD_STORES",
     "PROFILE_KEYS",
     "Policy",
     "Profile",
     "REFUSED_SWITCHES",
     "SCHEMA_FILE",
+    "agent_listed",
+    "check_profile",
     "check_text",
     "extra_arg_problem",
+    "password_store_problem",
     "read",
+    "read_at",
     "schema",
 ]

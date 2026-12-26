@@ -2,6 +2,196 @@
 
 ## Unreleased
 
+- Waiting on you cards omit the session link and show the subagent ID when two live
+  sessions share an ID. Live chat also uses the subagent ID in that case.
+- Sessions keeps the Waiting on you cards and row summaries in sync after an ACP request
+  opens or closes. Waiting sessions carry their diamond and heavier text in the open picker.
+- At the desk, a session with an open ACP request rises to the top of its group and
+  shows what it asks and since when in the Sessions list, running column and picker.
+- The page server's `/api/list`, `/api/more` and `/api/folders` take `typed=1`: with
+  `find`, the sessions in which a person typed the words looked for come in a second group,
+  `typed`, each row carries its newest matching prompt's time and line, and the folders
+  count them in; `finds_typed` and `typed_late` say whether prompts can be searched and
+  whether the answer was late. memory's entry point `moxi.sessions.typed` answers it when
+  memory is installed. The page doesn't draw it yet.
+- The live chat's note that the agent started work on its own stands in from the box's edge,
+  as everything around it does.
+- On the phone, a chat tool row no longer shows what the tool printed, which could hold a
+  secret. A call that has run, or may have, says that any output is hidden there and can be
+  read at the desk.
+- On the phone, a permission request and a chat tool row show the kind of call in place of
+  the agent's title, which could hold the command and any secret in it. The request says that
+  what it would run is hidden and can be read at the desk, its buttons read by their kind
+  alone, and an option that allows for good, or options that would read the same, are left
+  to the desk.
+- Interface 22: one short line for a session. `save_description(harness, session_id,
+  text)` keeps it, made one line, without control or format characters, redacted when
+  secrets is installed and cut at 120 characters between two words; `descriptions(keys, *,
+  timeout_s)` gives the lines of the sessions asked for, redacted again, and `{}` when
+  they aren't there within `timeout_s`, when the store is missing, newer or broken, or
+  while a cut list is configured. A line that an installed secrets can't redact or scan is
+  neither kept nor given. The lines are in a new private store, `descriptions.db` in
+  sessions' state folder, made by the first one kept.
+- The Sessions list's columns are retuned so a stored row's `not running in Moxi · 2
+  subagents` and a running launch's state, cache and launcher state stay on one line from
+  1280 px up, in DejaVu Sans too; the Running table has column widths of its own, with room
+  for its place and cache time. Its Harness cell leaves a running launch's model out while
+  the table is narrower than 1200 px, and the opened row names it on its `Session` line,
+  from the launch where the session's read gives none or fails.
+- The Sessions list is drawn in the ui kit: the 1200 px page column, a header with
+  `Sessions`, the counts (`3 running · 1 working · 62 sessions`) and the `Live sessions`
+  and `Upload` acts, a toolbar of the find field and the filter buttons, and a section per
+  group (`Running`, `Active recently`, each day, `Earlier`) with an icon, a count chip and
+  a note over one boxed table. Each row is a line of six columns (Session, Project, State
+  with a plain mark, Last message, Cache, Harness with a running launch's model) and the
+  chevron, named `Open <name>`, in place of `Open`; comms' held mail moves to the row's
+  problem line beside turns' trouble, and launcher's state chip into the Harness cell. An
+  opened row shows the row's own message from the start, before the session's read answers
+  and when it fails. The empty list is the kit's empty state.
+
+## 0.2.13 (2026-12-24)
+
+- A cloud session id a chat's `startup` gives is kept with the identifier the call named
+  (the agent's name): the entry's `identity`, which the entries `cloud_sessions()` gives
+  hold. The provider takes the id through `on_identified_session(identifier, session)` for
+  every grant, and the child takes `--identity NAME`. The previous session a hand-over
+  pulls is the one the same identifier gave before; an entry without a name (added by
+  hand, or given without one) is nobody's previous session and pulls none. A session
+  handed over under another identifier takes the newer one, and when its copy is stored
+  the child tells the hearers of `moxi.sessions.stored` its store id at once.
+- A stored copy of a cloud session is placed in the folder its repository is checked out
+  in on this machine: every stored line's `cwd` names it, and no line keeps the pull's
+  `entrypoint`, so the copy lists in the recent group and under its project, and memory
+  labels and exports it as a local session. Only a GitHub `owner/name` that Claude Code
+  asked a checkout of is looked for, through git alone (`rev-parse` and the `origin`
+  remote, an SSH alias's included), in the folder the copy has, then projects' roots, then
+  the local sessions' folders, newest first, within 3 seconds a call and 20 a repository,
+  after the pulls and outside their locks, once a day for each repository and at once for
+  a copy never placed. The entries `cloud_sessions()` gives hold `folder` (`""` when none
+  was found) and `folder_looked_at`. A copy reads as a person's session, also one a
+  program started. Needs the core version that has `moxi.github`.
+- Inside sessions, `claude.find_for_session`, `claude.search_roots`' `archives` option,
+  `catalog.GATHERERS` and `SUBAGENT_ENDS`, `antigravity.tracking_files` and
+  `strictread.simple_commands`, which nothing used, are gone. None was in the API's
+  list of names; `claude.probe_root` finds a session's transcript.
+- GitHub Copilot CLI is one of sessions' harnesses (`copilot`, in interface 21): its
+  sessions, `<session>/events.jsonl` under `${COPILOT_HOME:-~/.copilot}/session-state`
+  or sessions' new `copilot.sessions` setting, are found, listed and read by `find`,
+  `list`, `read`, `root`, the doctor, the page and the connector, with the title from
+  `workspace.yaml`. A source names its agent as well as its file, so the session's read
+  gives the main agent's lines only and a helper, listed by `subagents()` from the
+  file's `subagent.started` lines, reads as the session's file with its `agent_id`.
+  `records` and `records_since` take `helpers=True` to read every agent's lines of a
+  Copilot file; for another harness it changes nothing. `records_since` carries each
+  agent's turn in its cursor. A helper whose parent can't be told is named among the
+  listing's unreadable parts. The resume line is `copilot --resume <session>`. The
+  transcript-read guard refuses a session folder's `events.jsonl` and `workspace.yaml`
+  under `session-state` for every harness, and a search of that folder or of
+  `session-state`, and leaves the rest of the session folder and Copilot's other files
+  alone. A cut list leaves Copilot out, and archive
+  folders, cloud pulls and subagent ends don't take it.
+- Interface 21: Grok Build's and Muse Code's helpers. `subagents()` lists a Grok
+  session's from its `subagents/<id>/meta.json` files and a Muse session's from the
+  `child_session_bound` lines of its file; both were `unsupported`. `sources()` gives a
+  Grok helper as a `subagent` with its parent when the tying session has a transcript of
+  its own in the walk, and leaves it a main session when that transcript is missing or
+  unreadable. A helper was a main session of its own before. `sources()` gives each
+  Muse helper's file as a `subagent` too, so the list counts them under their session
+  and usage, which counts the files `sources()` gives, now counts Muse helpers' tokens,
+  which it left out. `ToolCall.context_tokens` holds the size Grok
+  writes on each tool call's line (`totalTokens`), never a request, so no token count
+  or cost changes. `last_context` and `first_context` give the newest and the first
+  size a source gives, a `ContextSize`. The page opens a Muse helper under its parent's
+  session, at `muse/<session>/<agent>`, and a Grok helper at its own id.
+- A mapper for GitHub Copilot CLI's `events.jsonl` (`moxi_sessions.copilot`, checked on
+  1.0.129). Every agent's lines are in the one file, so a mapper gives the lines of the agent it was made for
+  only, the main agent's when it names none, and all of them with `helpers=True`, each
+  record naming its agent. Each `session.usage_record` is one request, its id
+  `accounting.usageId`; the sums in `session.shutdown` and `subagent.completed` are not
+  requests. A type Copilot's shipped schema names maps as its table says or is `other`;
+  one it doesn't name is `unmapped`. `source.copilot_header` reads `session.start` and
+  takes the title from `workspace.yaml`'s `name` when it is one plain line.
+  `testing.CopilotSession` writes such files for tests, and `testing.helper_run` one
+  with a helper and a helper's helper.
+- The cleanup warning (`retention()`, the doctor's `retention` row and the setup's lines)
+  answers for each Claude Code and Codex config folder sessions reads: the
+  environment's first, then each configured account of the core `accounts` list, each
+  naming its folder, and an account folder that doesn't exist or can't be read says so.
+  With one account the words are as before. Pi has a line of its own: no setting deletes
+  its sessions by age.
+- The git repository a cloud pull runs in is made through the core's `moxi.git`. When git
+  can't make it, the pull's line says what happened: git's own words, no answer in 30
+  seconds, or why git couldn't be started.
+- A session page's live chat that turns can't read says "Moxi can't read this chat right
+  now." under "No live chat yet.", where it said nothing more before, until a later read
+  brings the chat.
+- An entry of a list of sessions (`cut_list`) whose file changed or is gone is refused as
+  "changed since it was listed" (a copy's refusal: "gone since it was listed"), in place
+  of "since the snapshot", so a read in a seat no longer speaks of a snapshot.
+- While sessions' config names a list of sessions (`cut_list`), `moxi sessions root`,
+  `read`, `find` and `list` say so in plain words: "only the sessions listed in PATH are
+  read here", and a session the list doesn't hold "is not among the sessions shown
+  here". They no longer say "cut list" or name the key `cut_list`, which stays as it is.
+- The transcript-read guard judges the Grok tools of the other tool sets Grok's agent type
+  can pick: `Read` (its `path`), `hashline_read` (its `target_file`), `Grep`,
+  `hashline_grep` and `grep_files` (their `path`) and `Glob` (its `target_directory`, its
+  `glob_pattern` joined up to its first wildcard), each search by the working directory
+  when it names none, and `Shell` by its command, in the folder its `working_directory`
+  names, read as sh and as PowerShell too on Windows. The codex set's `read_file` is
+  judged by its `file_path` and its `list_dir` by its `dir_path` as well as by their own
+  fields, a call that names both by both. `named_under` reads them the same way; its
+  strict reading takes `Shell` as a shell tool, the other sets' new names by their input,
+  and `read_file` and `list_dir` by their own fields only. A tool set that brings other
+  names is not judged by them.
+- `memory_mode`, which Codex writes on line 1 when memories are off, is on `META_KEYS`:
+  a Codex rollout's `session_meta` marker no longer names it in `unlisted_keys`.
+- A press on a level in a session page's `Levels` row, such as Background's `Shown`,
+  still counts when the dock grows over it before the press comes up, as a button's or a
+  link's press already did: the page picks the level if the pointer came up inside the
+  box it went down on. The level stayed as it was before.
+- The transcript-read guard judges Grok's `read_file` (its `target_file`), `grep` (its
+  `path`) and `list_dir` (its `target_directory`), each of the two by the working
+  directory when it names none, and its `run_terminal_command` and `monitor`, and
+  Antigravity's `read_file` (its `Path`) and `run_command`; their shell tools are read as
+  sh, and as PowerShell too on Windows. An Antigravity `read_file` with no `Path` it can
+  read makes the judge raise, so the call runs with turns' line that it was not checked.
+  `named_under` reads the same tools, and with `strict` raises ValueError for that
+  `read_file`.
+- A press on one of a session page's buttons or links, a subagent in the Subagents list
+  or a chip in the dock, still counts when the dock grows over it before the press comes
+  up, as when comms' message box or rounds' answers arrive in it: the page clicks it if
+  the pointer came up inside the box it went down on. It did nothing before, since the
+  browser's click went to whatever held both points. A press dragged off the box still
+  counts for nothing.
+- A question listed under two running sessions' names, who asked it and its round's
+  lead, raises its toast in the other session when it first shows there, also when the
+  read that found it in the session shown read the other one just before it arrived.
+  Before, that question raised no toast at all; the count still went up.
+- Interface 20: a prompt the person typed while the agent worked reads as their message
+  in every read. Claude Code's `queued_command` attachment whose own `origin` says
+  `human` is a user message whose writer is `person`, its text the attachment's prompt;
+  one of another origin, a task's notification among them, or of none, reads as before.
+  `Message.sent` says when a user message was sent: the line's time for a prompt sent as
+  typed, `sentAtMs` for one that waited for the turn's end, the attachment's own time for
+  one that joined mid-turn, and None where the record doesn't say.
+- Interface 19 adds `copy_cut_session(cut_list, session, *, work_dir, env=None)`: a
+  session's entries of a cut list, each up to its byte and checked against its hash,
+  copied under a new id into the live home the harness has in `env`, where Claude Code,
+  Codex or Pi looks for the sessions of `work_dir`, its ids and working folder made the copy's; the new id is
+  returned. It is written whole or not at all, never over a file that is there, on Windows
+  also where its path passes 260 characters, and a session with no entry or an entry
+  changed or gone since the cut is refused with nothing written. `cut_list_holds(cut_list, session, *, harness)` says whether a list
+  holds a session.
+- A chat's cloud session id given to the connector's `startup` joins the list of cloud
+  sessions while `cloud.enabled` is on: the provider's `on_identified_session` (where the
+  host offers its interface 11; it answers False, not taken, for every grant) starts one
+  detached child, `moxi-sessions-cloud --took SESSION --at TIME [--identity NAME]`, and
+  waits on nothing.
+  The child records the id and its hand-over (the entry's `handover_at` and
+  `next_handover_at`) and pulls at once the session `startup` was given before. A child
+  that can't start logs a line and gives the provider a `warn` status row. `cloud_add`
+  records nothing for the sources `startup` and `cloud-cli` while `cloud.enabled` is off,
+  and returns None.
 - Cloud sessions: with `cloud.enabled` on (off by default; `moxi install sessions` asks),
   sessions keeps a list of cloud Claude Code sessions and pulls each one's transcript on
   the `cloud` timer (every 5 minutes, backing off to 2 hours while nothing changes, and
@@ -42,6 +232,12 @@
   with the counts by state, the newest pull's time and the sessions with gaps. It checks
   the environment a timed pull uses, never the doctor's own shell's.
 - The announcement declares the stores `cloud`, `cloud-list` and `cloud-stop` and the timer `cloud`.
+- The transcript-read guard raises when it can't check a call, where it let it run with
+  nothing said: turns still runs it, with one line telling the model the guard could not
+  check it and why. It raises when sessions' config or the core's list of accounts can't
+  be read and when it can't reach turns for its path reader or its refusal; the log says
+  so once per kind and process. A call that isn't the guard's still passes with no line.
+  The guards file names the settings the guard reads, `SETTING_KEYS`.
 - The live chat and `Waiting on you` name the subagent a chat item or request came from:
   its title from the session's list of agents, or its id where there is none, after the
   item's label, in a request's heading and beside a waiting row's session link. The main
@@ -55,25 +251,21 @@
 - Interface 19 is interface 18 plus `ended_tasks(text)`, the task ids whose end the
   Claude Code task notifications a prompt opens with tell, `ended_subagent(tool_response)`,
   the agent id of an `Agent` call's result that is a subagent's end, and
-  `Subagent.plugin_steered`, read from a sidecar's `pluginSteered`. Interface 18 is not
-  offered. The transcript's subagent ends are read by the same decoding.
-- `Upload`, drawn above the list before the list is read, stays the same button when
-  an empty list's first answer arrives, so a press that went down on it before the answer
-  and comes up after it opens the panel. It did nothing before, since the answer drew a
-  new button in its place.
   `Subagent.plugin_steered`, read from a sidecar's `pluginSteered`. The transcript's
   subagent ends are read by the same decoding.
 - The strict reading of a call reads Copilot's `Read`, `Grep` and `Glob` and Muse's
-  `read_file` and `search` by their own fields, and both harnesses' writes through
-  `touched_files`. Copilot's `Read` takes `path`. Muse's `search` takes each of its
-  `paths`, or the working folder when it names none. A Copilot `Bash` on Windows is read
-  as `sh` and as PowerShell. The transcript-read guard is unchanged.
+  `read_file` and `search` by their own fields, and both harnesses' writes, and
+  Antigravity's `write_file` and `edit_file`, by the file they write alone. Copilot's
+  `Read` takes `path`. Muse's `search` takes its `path` and each of its `paths`, or the
+  working folder when it names none. A Copilot `Bash` on Windows is read as `sh` and as
+  PowerShell. A write that names no file raises ValueError.
 - Reads, listings, memory's corpus walk and the transcript-read guard use the reading
   process's root first, then every configured account root from the core `accounts` list
   in order, for Claude Code and Codex alike, before Cowork and archive folders. Roots that
   resolve to the same place are read once, and an earlier root wins when two hold the same
   session. With no configured account rows the prior one-root behaviour stays.
-  `claude.account_dirs` is retired with the fix to move its folders to the core list.
+  `claude.account_dirs` is retired: a config that still sets it is read as if it didn't,
+  so those folders' sessions are missing until you move them to the core `accounts` list.
 - Codex 0.172.0's rollouts read as 0.153.0's do: its new line kinds and line-1 keys are
   recognised, so cache reads its sessions' clocks. `moxi doctor sessions` warns on the
   `codex` row when the newest rollout comes from a later Codex that writes a line kind or
@@ -140,7 +332,7 @@
   lookups, 8 Mi characters of paths, 1 Mi of command, 64 Ki of shell text inside it,
   20,000 words, and 64 words such as `{`, `!` and `time` opening one command). Each path
   is resolved once however many roots are asked about. A call that gives neither is read
-  as before, and the transcript-read guard is unchanged.
+  as before.
 - `changed_env(call, names)`, also in interface 14, gives the first of some environment
   variables a command in a tool call may set or unset, or None: one whose whole name a word
   holds, as written or as its brace lists make it, other than to read it (`$NAME`).

@@ -10,6 +10,13 @@ which settles which agent of the session ran it. A claim never refuses for want 
 session: where none is found the claim is recorded with none, and the build shows no
 session for it.
 
+`claim(..., no_session=True)` records the claim for a builder working where this
+machine can't see it (a cloud session), run once by whoever starts that builder: it
+records that the building began, in the role of the flow's `build` step
+(`usual_time.builder_role`), with `harness` and `session` None, `sole` false and no
+`launch`, looks for no session and starts no settler. A `role` other than the build
+step's is refused, naming that role. Its line says it was made with no session.
+
 `claim_step(name, step, role=...)` claims a round's own step (`design`, `verify-design`,
 `retro`, and so on) with no stage, writing `step.claimed` with the step, its role from
 the flow (or `--role`), the session, `act`, `sole`, and `launch` when stamped, and
@@ -33,6 +40,7 @@ from dataclasses import dataclass
 
 from . import (acts, board, builds, ending, flows, folders, step_scratch, step_workers,
                steps, write)
+from . import usual_time
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, NoLog, NoRound, Unmet
@@ -74,11 +82,14 @@ class Claimed:
     event: dict
     launch: str | None = None
     failed: tuple = ()
+    #: Whether it was made for a builder elsewhere, with no session looked for.
+    no_session: bool = False
 
     @property
     def line(self) -> str:
         """The act's line, the last the verb prints."""
-        return acts.act_line(f"claimed {self.stage} of {self.name} as {self.role}",
+        said = f"claimed {self.stage} of {self.name} as {self.role}"
+        return acts.act_line(f"{said}, with no session" if self.no_session else said,
                              self.act)
 
 
@@ -118,17 +129,36 @@ def open_build_id(round_state: states.State, stage: str) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _open_build(name: str, stage: str):
+    """The gate that refuses a claim of a stage with no open build."""
+    def open_build(view):
+        if open_build_id(view.state, stage) is not None:
+            return None
+        return Unmet(f"{stage} of {name} has no open build to claim",
+                     f"moxi rounds next {name}: commission it first, or claim the stage "
+                     "whose build you work on")
+    return open_build
+
+
 def claim(name: str, stage: str, *, by: str, role: str | None = None,
           caller_: acts.Caller | None = None, act: str | None = None,
           launch: object = _READ_LAUNCH, settings=None,
-          wait_s: float = write.WAIT_S, at: str | None = None) -> Claimed:
+          wait_s: float = write.WAIT_S, at: str | None = None,
+          no_session: bool = False) -> Claimed:
     """Record that the agent running this command works on the open build of `stage`
     in the round `name`, as `role` (`builder` when None). `by` is the event's actor;
     `caller_` stands in for the session turns finds (`acts.caller`), `act` for a new
     act id, and `launch` for the launcher request id (`acts.launch_id`). Raises
     `BadArgument` for a role with no name, `Refused` for a stage with no open build or
     a role the flow gives no step from `build` on, and what `folders.home` raises for a
-    round that can't be found."""
+    round that can't be found.
+
+    With `no_session` it records the claim for a builder elsewhere: in the role of the
+    flow's `build` step (refused for another `role`), with no session, no `launch`,
+    `caller_` and `launch` unread and no settler started."""
+    if no_session:
+        return _claim_for_elsewhere(name, stage, by=by, role=role, act=act,
+                                    settings=settings, wait_s=wait_s, at=at)
     role = BUILDER if role is None else role
     if not isinstance(role, str) or not role.strip():
         raise BadArgument("--role names no role", "give one: --role builder")
@@ -137,13 +167,7 @@ def claim(name: str, stage: str, *, by: str, role: str | None = None,
     home = folders.home(project, settings)
     name = f"{home.project}/{slug}"
     again = f"moxi rounds claim {name} {stage}"
-
-    def open_build(view):
-        if open_build_id(view.state, stage) is not None:
-            return None
-        return Unmet(f"{stage} of {name} has no open build to claim",
-                     f"moxi rounds next {name}: commission it first, or claim the stage "
-                     "whose build you work on")
+    open_build = _open_build(name, stage)
 
     def given_role(view):
         known = roles(view.state.steps)
@@ -177,6 +201,47 @@ def claim(name: str, stage: str, *, by: str, role: str | None = None,
     return Claimed(name=name, stage=stage, build=one["build"], role=role,
                    caller=caller_, act=act, event=one, launch=launch_val,
                    failed=written.failed)
+
+
+def _claim_for_elsewhere(name: str, stage: str, *, by: str, role: str | None,
+                         act: str | None, settings, wait_s: float,
+                         at: str | None) -> Claimed:
+    """`claim` with `no_session`: the build step's role, no session, no settler."""
+    if role is not None and (not isinstance(role, str) or not role.strip()):
+        raise BadArgument("--role names no role", "give the build step's role, or leave "
+                          "--role out")
+    project, slug = folders.split(name)
+    settings = own.load() if settings is None else settings
+    home = folders.home(project, settings)
+    name = f"{home.project}/{slug}"
+    resolved: dict[str, str] = {}
+    open_build = _open_build(name, stage)
+
+    def build_role(view):
+        builder = usual_time.builder_role(view.state.steps)
+        if role is None or role == builder:
+            resolved["role"] = builder
+            return None
+        return Unmet(f"a claim with no session is the builder's, and {name}'s flow gives "
+                     f"its build step to {builder!r}, not {role!r}",
+                     f"moxi rounds claim {name} {stage} --no-session --role {builder}")
+
+    act = acts.new_act() if act is None else act
+
+    def event(view, _result):
+        fields = {
+            "stage": stage, "build": open_build_id(view.state, stage),
+            "role": resolved["role"], "harness": None, "session": None, "act": act,
+            "sole": False}
+        return write.Entry("build.claimed", fields)
+
+    written = write.record(
+        write.Where(home.project, home.rounds_dir, slug), by=by,
+        gates=[open_build, build_role], event=event, wait_s=wait_s, at=at)
+    one = written.events[-1]
+    return Claimed(name=name, stage=stage, build=one["build"], role=one["role"],
+                   caller=acts.NO_SESSION, act=act, event=one, launch=None,
+                   failed=written.failed, no_session=True)
 
 
 def claim_step(name: str, step: str, *, by: str, role: str | None = None,

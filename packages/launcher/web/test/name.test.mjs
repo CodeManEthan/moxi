@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  addList, dateFormat, dateSample, draftOf, keepShown, nameNote, nameQuery, parseName, PIECES, saveBody, saveSaid, tokens,
-  withDate, withoutPiece, withPiece,
+  addList, dateFormat, dateSample, draftOf, followsClock, keepShown, nameNote, nameQuery, parseName, PIECES, saveBody,
+  saveSaid, titleFace, tokens, typedName, withDate, withoutPiece, withPiece,
 } from "../src/name-model.ts";
 import { timesFor } from "../../../ui/web/src/times.ts";
 const TIMES = timesFor({ zone: "UTC", clock: "24-hour" });
@@ -146,4 +146,34 @@ test("the save is sent to the shell's settings route for the launcher, and a ref
   assert.equal(saveSaid({ status: 409, data: { conflict: "settings file busy" } }), "Not saved: settings file busy");
   assert.equal(saveSaid({ status: 0, data: null }), "Not saved: no answer from the shell");
   assert.equal(saveSaid({ status: 500, data: null }), "Not saved: the shell answered 500");
+});
+
+test("the title says the typed name, else the rendered one, reading before the first answer and why none", () => {
+  const named = parseName({ state: "up", name: "proj-a-opus", template: "<project>-<model>", from: "global",
+                            refused: null, save: null }, "");
+  assert.deepEqual(titleFace("", false, named), { text: "proj-a-opus", typed: false, dim: false });
+  assert.deepEqual(titleFace("orders", true, named), { text: "orders", typed: true, dim: false });
+  // A name a preset or the user's defaults set is the launch's, but not typed for this one.
+  assert.deepEqual(titleFace("seat-name", false, named), { text: "seat-name", typed: false, dim: false });
+  assert.deepEqual(titleFace("", false, null), { text: "reading…", typed: false, dim: true });
+  assert.deepEqual(titleFace("", false, parseName(null, "no answer from the shell")),
+                   { text: "can't be read", typed: false, dim: true });
+  const refused = parseName({ state: "up", name: null, template: "<n>", from: "global", save: null,
+                              refused: { problem: "P", hint: "H" } }, "");
+  assert.deepEqual(titleFace("", false, refused), { text: "can't be read", typed: false, dim: true });
+});
+
+test("a typed name is what a press sends for one launch, and an emptied one is none", () => {
+  assert.deepEqual(typedName({ name: "orders", model: "opus" }), { name: "orders" });
+  assert.deepEqual(typedName({ name: "" }), {});
+  assert.deepEqual(typedName({ name: null }), {});
+  assert.deepEqual(typedName({ model: "opus" }), {});
+});
+
+test("a name follows the clock only when its template holds a date or a time", () => {
+  assert.equal(followsClock("<date>-<time>-<project>-<agent>"), true);
+  assert.equal(followsClock("<project>-<date:mmm-dd>"), true);
+  assert.equal(followsClock("<project>-<time:hh>"), true);
+  assert.equal(followsClock("<project>-<model>"), false);
+  assert.equal(followsClock(""), false);
 });

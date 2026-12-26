@@ -199,6 +199,105 @@ def test_a_leftover_that_ignores_the_first_signal_is_killed_after_the_grace(tmp_
 
 
 @POSIX
+def test_a_leftover_whose_env_stops_reading_is_still_ended(tmp_path, monkeypatch):
+    """A process found by its tag stays in the set until it has ended. One being killed
+    reads an empty environment once it has let go of its memory, while it still runs;
+    here every read after the first reads so."""
+    marker = tmp_path / "left.pid"
+    reads: dict[int, int] = {}
+    real = proc.process_env
+
+    def env_once(pid):
+        reads[pid] = reads.get(pid, 0) + 1
+        return real(pid) if reads[pid] == 1 else {}
+
+    monkeypatch.setattr(proc, "process_env", env_once)
+    proc.run([PY, script(tmp_path, "leaves.py", LEAVES_ONE),
+              script(tmp_path, "sleeper.py", SLEEPER), str(marker), "setsid", "ignore"],
+             timeout_s=60, tag=a_tag(), end_leftovers=True, grace_s=0.2)
+    left = read_pid(marker)
+    try:
+        assert reads.get(left), "the leftover's environment was never read"
+        assert ended(left), "the run returned while the leftover still ran"
+    finally:
+        kill(left)
+
+
+def group_unread(monkeypatch, *pids: int) -> None:
+    """From here on `os.getpgid` fails for `pids`, as macOS has it for a killed process
+    that the process list still shows."""
+    real = os.getpgid
+
+    def getpgid(pid):
+        if pid in pids:
+            raise ProcessLookupError(pid)
+        return real(pid)
+
+    monkeypatch.setattr(os, "getpgid", getpgid)
+
+
+@POSIX
+@pytest.mark.parametrize("how", ["group", "tag"])
+def test_a_process_found_stays_in_the_set_while_its_group_cannot_be_read(monkeypatch, how):
+    """A leftover that still runs is not taken as gone because its group stops reading;
+    its end, which the process list shows, takes it out."""
+    tag = a_tag() if how == "tag" else None
+    left = subprocess.Popen([PY, "-c", "import time; time.sleep(120)"],
+                            env={**os.environ, **({proc.RUN_TAG_ENV: tag} if tag else {})},
+                            start_new_session=True)
+    try:
+        # A tagged one is looked for under another group than its own.
+        members = proc._run_members(os.getpgid(0) if tag else left.pid, tag)
+
+        def found():
+            return left.pid in [process.pid for process in members()]
+
+        assert wait_for(found), "the leftover was never found"
+        group_unread(monkeypatch, left.pid)
+        monkeypatch.setattr(proc, "process_env", lambda pid: None)
+        assert found(), "a process that still runs was taken as gone"
+        left.kill()
+        assert wait_for(lambda: not found()), "a process that ended stayed in the set"
+    finally:
+        left.kill()
+        left.wait()
+
+
+@POSIX
+def test_a_process_whose_group_never_read_is_not_taken_into_the_set(monkeypatch):
+    other = subprocess.Popen([PY, "-c", "import time; time.sleep(120)"],
+                             start_new_session=True)
+    try:
+        group_unread(monkeypatch, other.pid)
+        members = proc._run_members(other.pid, a_tag())
+        assert other.pid not in [process.pid for process in members()]
+    finally:
+        other.kill()
+        other.wait()
+
+
+@POSIX
+def test_a_process_whose_status_cannot_be_read_leaves_the_set(monkeypatch):
+    import psutil
+
+    left = subprocess.Popen([PY, "-c", "import time; time.sleep(120)"],
+                            start_new_session=True)
+    try:
+        members = proc._run_members(left.pid, None)
+        assert left.pid in [process.pid for process in members()]
+        group_unread(monkeypatch, left.pid)
+
+        def unread(process):
+            raise psutil.AccessDenied(process.pid)
+
+        monkeypatch.setattr(psutil.Process, "status", unread)
+        assert members() == []
+    finally:
+        left.kill()
+        left.wait()
+
+
+@POSIX
 def test_without_end_leftovers_a_normal_end_leaves_the_group_as_today(tmp_path):
     marker = tmp_path / "left.pid"
     proc.run([PY, script(tmp_path, "leaves.py", LEAVES_ONE),
@@ -476,7 +575,8 @@ def test_proc_public_names_are_these():
                             "lifeline_kind", "last_interrupt", "identity", "alive", "children",
                             "end_tree",
                             "process_env",
-                             "cmdline", "status", "parent", "Cap", "CapError", "CapPlan",
+                             "cmdline", "lower_priority",
+                             "status", "parent", "Cap", "CapError", "CapPlan",
                              "HeldCap", "Policy", "Reaped", "cap_plan", "cap_policy",
                              "capped_argv", "capped_here", "reap"]
     assert proc.RUN_TAG_ENV == "MOXI_RUN_TAG"

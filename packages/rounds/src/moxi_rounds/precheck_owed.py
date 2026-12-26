@@ -144,7 +144,9 @@ def one_part(name: str, stage: str, *, by: str, part: str | None = None, setting
     """`prechecking.precheck` for one part, under one place of the machine's check line
     taken for it and let go when the call returns: a part it leaves running detached
     holds none. What would be refused, and a build checked elsewhere, waits for no
-    place; inside a place this process's caller already holds it takes no second.
+    place; inside a place this process's caller already holds it takes no second. A
+    parked build's part is refused as its check is, inside such a place too
+    (`checking._LevelWatch.refuse`); the ticket carries the build's level.
 
     Where an update of the install is pending or was made, before the place is asked for,
     at a poll of its wait or as it is given, it lets go of all it holds, waits until the
@@ -168,11 +170,15 @@ def one_part(name: str, stage: str, *, by: str, part: str | None = None, setting
     found = prechecking._look(view, name=full, stage=stage, settings=settings, again=again)
     if found.unmet:
         return _with_line(run(), found.scratch_line)
+    watch = checking._LevelWatch(write.Where(home.project, home.rounds_dir, slug), full,
+                                 stage, settings, wait_s=wait_s, env=env, say=say)
+    watch.refuse(view.state)
     if check_line.inside(checking.lock_file(env), env=env):
         with gate.at_work():
             return _with_line(run(), found.scratch_line)
     held = checking._Held(say=say, again=again, env=env, name=full,
-                          limits=checking.LockLimits(settings), quiet_gate=gate)
+                          limits=checking.LockLimits(settings), quiet_gate=gate,
+                          level=watch)
     with part_place(held, build=build, worktree=found.worktree, part=part,
                     settings=settings, standing={check_line.LAST_TICKET: True}) as place:
         return _with_line(run(place), found.scratch_line)

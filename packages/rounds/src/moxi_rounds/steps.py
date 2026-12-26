@@ -78,7 +78,9 @@ other, so its row says when the stage reads as skipped.
   (`system_check.owed`), whatever `Seen.check_by` is; until then `Step.owes` names
   each system's problem and the read that meets it. A report that leaves a finding
   open after a run makes the check wait for its settlement. Where neither check form is
-  met in a repo with `ci`, `Step.owes` says what each still owes. Until then it waits for
+  met in a repo with `ci`, `Step.owes` says what each still owes. In a project that names
+  its check places, `Step.owes` names instead each place that cut the check at the tip and
+  why, and what goes on, or that every place that fits is used up. Until then it waits for
   the build to have work and for its worktree to be clean. It is read from what
   `Asked.seen` says of the stage's build; where that is not given the step waits on a
   read of git. A stage whose repo declares no check has no `check` step, where
@@ -178,16 +180,16 @@ from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from . import (brake, builds, checking, decisions, done_when, findings, finish_actions,
-               finish_gates, fix_step, flows, holds, needs, queue_log, questions,
-               render_step, skips, stages, tracing, versions)
+from . import (brake, builds, checking, corrections, decisions, done_when, findings,
+               finish_actions, finish_gates, fix_step, flows, holds, needs, queue_log,
+               questions, render_step, skips, stages, tracing, versions)
 from . import ci as ci_reads
 from . import settings as own
 from . import state as states
 from .errors import Unmet
 
 if TYPE_CHECKING:
-    from . import system_check
+    from . import check_places, system_check
 
 NOT_DUE = "not-due"
 WAITING = "waiting"
@@ -244,7 +246,8 @@ class Seen:
     when that could not be read; `tree`, the worktree as `finish` reads it: None where
     it no longer exists, else `clean`, `changed` (a tracked change or an untracked path)
     or `elsewhere` (made on another machine); `check_on` and `land`, the repo's settings
-    of those names; `has_generated_files`, whether the repo names `generated_files`;
+    of those names; `has_merge_target`, whether the repo has `moxi rounds merge-target`
+    (`settings.has_merge_target`);
     `actions`, the repo's finish actions, each with its `id`; `shares`, a `builds.Share`
     for each build it shares commits with; `ratify`, the project's
     setting of that name; `design`, what `commission` refuses on while `design.md`
@@ -259,7 +262,12 @@ class Seen:
     render step's owed rule reads of the build at `head` (`render_step.Owed`), None where
     the round's flow has no such step or it was not read; `systems`, what the gate of a
     stage's target systems reads of the repo's settings now (`system_check.Now`), None
-    where it was not read. What was read for
+    where it was not read; `places_left`, what the check has left at `head` of the places
+    its project names, once one of them cut it there and no whole check there counts
+    (`check_places.places_left`), else None; `answered`, the commits since the lead's
+    done-when answer and the ones a merge of the target covered, `(since, covered)`,
+    None where the build has no such answer, and `since` None where git could not give
+    the commits. What was read for
     the round's own steps is kept under no stage (`None`),
     with `ratify` and `design` alone filled, so it is there with no build open."""
 
@@ -282,7 +290,7 @@ class Seen:
     tree: str | None = None
     check_on: str = "merged"
     land: str = "finish"
-    has_generated_files: bool = False
+    has_merge_target: bool = False
     actions: tuple[Mapping, ...] = ()
     shares: tuple[builds.Share, ...] = ()
     ratify: str = "majors"
@@ -294,6 +302,8 @@ class Seen:
     problem: Unmet | None = None
     render: render_step.Owed | None = None
     systems: system_check.Now | None = None
+    places_left: check_places.PlacesLeft | None = None
+    answered: tuple[tuple[str, ...] | None, tuple[str, ...]] | None = None
 
 
 @dataclass(frozen=True)
@@ -579,6 +589,9 @@ def _check(state: states.State, about: Asked) -> Step:
         full = checking.why_not(state, stage, CHECK, tip=seen.head, argv=seen.check,
                                 declared=seen.declared)
         owes = (f"by the full check: {full}", f"by CI: {by_ci}")
+    if seen.places_left is not None:
+        owes = (f"{seen.places_left.why}; "
+                f"{seen.places_left.way_on('moxi rounds check')}",)
     waits = _before_a_run(stage, seen, "check")
     return Step(CHECK, WAITING if waits else READY, stage=stage, waits=waits, owes=owes)
 
@@ -966,7 +979,7 @@ def answer(name: str, question: states.Question) -> str:
     `name`: the operator chooses a key where the question offers options, and says a
     sentence where it offers none. Everything that prints the command for a question asks
     here, so the line is one that runs once its placeholders are filled."""
-    how = "--chose K" if question.options else "--text TEXT --said SAID"
+    how = "--chose K" if question.options else corrections.TEXT_AND_SAID.lstrip()
     return f"moxi rounds rule {name} {question.id} {how} --record PTR"
 
 
@@ -1039,12 +1052,16 @@ def _is_of_a_stage(step: str) -> bool:
     return flows.STEPS.get(step, flows.STAGE) == flows.STAGE
 
 
-def _read(state: states.State, step: str, entry: Mapping | None, about: Asked) -> Step:
+def _read(state: states.State, step: str, entry: Mapping | None, about: Asked, *,
+          ignore_skip: bool = False) -> Step:
     if step == done_when.STEP and about.stage is not None:
         entry = checking.stage_entry(state, step, about.stage) or entry
     # The questions step's own row reads its skip: such a skip lets a stage past the
     # questions it lists, and the stage is held again by one asked afterwards.
-    if step != QUESTIONS and skips.is_skipped(state, step, about.stage):
+    # `ignore_skip` reads the row as if the skip were not there, so a done-when line
+    # can see an answer given before the skip.
+    if (not ignore_skip and step != QUESTIONS
+            and skips.is_skipped(state, step, about.stage)):
         return Step(step, SKIPPED, stage=about.stage, entry=entry)
     row = row_of(step, entry)
     if row is not None:
@@ -1097,15 +1114,19 @@ def of(state: states.State, *, name: str = "ROUND",
 def one(state: states.State, step: str, stage: str | None = None, *,
         name: str = "ROUND", on_closed: Callable[[str], bool] | None = None,
         register: states.State | None = None,
-        seen: Mapping[str, Seen] | None = None) -> Step | None:
+        seen: Mapping[str, Seen] | None = None,
+        ignore_skip: bool = False) -> Step | None:
     """The step `step` of the round, for the stage `stage` when it is a step of one
     stage; None when the round's flow has no such step, or the stage has none. The
-    questions step asked of a stage reads the questions that hold that stage."""
+    questions step asked of a stage reads the questions that hold that stage. With
+    `ignore_skip`, a skip of the step is left out and the row is read."""
     if not _has(step, stage, seen, state):
         return None
     for found, entry in _ordered(state):
         if found == step:
-            return _read(state, step, entry, Asked(name, stage, on_closed, register, seen))
+            return _read(state, step, entry,
+                         Asked(name, stage, on_closed, register, seen),
+                         ignore_skip=ignore_skip)
     return None
 
 

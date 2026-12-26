@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+## 0.1.3 (2026-12-24)
+
+- The README's table of `startup` sections names memory's `Recent sessions`.
+- The security doc says Cowork sessions and sessions uploaded with `moxi sessions upload`
+  are served like every session.
+- A registered app's client keeps only the fields the connector or the MCP library reads
+  again: its name, callbacks, sign-in method, grant and response types, scope, and when
+  its secret expires. Each text is at most 2,048 characters, a client names at most 8
+  callbacks, and its record is at most 8 KiB; past that the registration is refused with
+  `invalid_redirect_uri` or `invalid_client_metadata`. The answer to the app is unchanged.
+  The grants file is written as one line without indentation, and at its next write a
+  client that never held a grant is trimmed the same way, or dropped when it doesn't fit.
+  A client that has held a grant is left as it is, so no app has to sign in again.
+- A stop of the connector whose config file can't be read (a missing quote, an unknown
+  key, a wrong type, a file it may not open) keeps every sign-in and key, and logs why in
+  one line. Before, it took the switch as off and revoked them all. A stop with the switch
+  read as off still revokes, and `moxi connector disable` still revokes first.
+- `startup`'s `session` description, the README and `docs/security.md` say that where
+  sessions' copying of cloud sessions is on, Moxi also copies the chat's session
+  transcript to the user's machine, and the transcript of the chat before it, and that a
+  steered chat that passes another session's id gets that session copied too.
+- The setting `facilitate.reminder` puts words of your own in place of the facilitate
+  reminder, one text for every sign-in: at most 800 characters after the scrub, read at
+  each reply, so a change needs no restart. Each reply carries it twice, so 800
+  characters cost 1,600. Empty gives the shipped words, which are unchanged; a longer
+  value is refused by `moxi config set`, and one written by hand gives the shipped words
+  and a `warn` on the `facilitate` row of `moxi connector status`. The row shows a
+  reminder of your own as a second part, and the `facilitate` tool's description no
+  longer says what the reminder's words are.
+- Facilitate mode belongs to a sign-in's label: a new sign-in with the label, app,
+  identity and kind of one that was on starts on, also after a revoke. The switch file
+  keeps the labels that are on, and a file from before is brought over at the first
+  start. `moxi connector code` refuses a code with no label while a switch could be lost
+  that way, and a label that differs only in case from one that is on (exit 3), and says
+  after the code what its label brings; `key` does the same for keys.
 - The README and `docs/security.md` say that where comms lists several names, the Moxi
   identifier also picks the comms name a chat reads and sends as, and that this is a
   selector, not an authorization boundary.
@@ -119,8 +154,6 @@
   junction, and checks the walk's deadline at every entry. The security doc names the
   three new tools, what they reach and what they don't.
 
-- The security doc says Cowork sessions and sessions uploaded with `moxi sessions upload`
-  are served like every session.
 - Interface 4 adds the shared Moxi identifier contract and keyed startup sections.
   Identifiers are strict lowercase selectors; a keyed `last-handoff` read receives only
   the validated identifier from the current call.

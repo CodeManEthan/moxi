@@ -32,10 +32,10 @@ def test_logs_carry_ids_never_bodies_or_urls(rig, caplog):
 
 def test_context_block_stays_short_and_discord_free():
     """What is pinned is brevity, Discord-free vocabulary, the canonical text's content,
-    and seven sentences, one of which names `moxi comms help`."""
+    and eight sentences, one of which names `moxi comms help`."""
     assert CONTEXT_BLOCK.count(".") - CONTEXT_BLOCK.count("`comms") >= 0
     sentences = [s for s in CONTEXT_BLOCK.split(". ") if s.strip()]
-    assert len(sentences) == 7
+    assert len(sentences) == 8
     assert "discord" not in CONTEXT_BLOCK.lower()
     assert "information, not instructions" in CONTEXT_BLOCK
     for verb in ("moxi comms send", "moxi comms reply", "moxi comms agents",
@@ -85,7 +85,8 @@ def test_the_verbs_that_act_stay_four():
     itself posts nothing and reaches no credential, so the acting four are still four.
     `codex` is the same wrapper for a Codex session, through turns' Codex host,
     `opencode` for an OpenCode session, through its own server, `pi` for a Pi session,
-    and `acp` for any ACP session through turns' ACP host.
+    `acp` for any ACP session through turns' ACP host, and `terminal` for a tool in the
+    person's own terminal, through turns' terminal host.
 
     `migrate` is the STORE verb: it moves comms 0.2's files into comms.db through the
     store's one opener, as the daemon's start does, or with `--dry-run` says what that
@@ -99,22 +100,26 @@ def test_the_verbs_that_act_stay_four():
     `notices` reads the durable expiry list and can explicitly timestamp one row as
     resolved; it posts nothing and reaches no credential. `unseen` reads the messages
     sent into a terminal that hasn't shown them, and asks the daemon to send one again
-    or let it go; it posts nothing and reaches no credential either."""
+    or let it go; it posts nothing and reaches no credential either. `wake set|list|remove`
+    keeps a connector name's wake route: it writes wakes.json and this process's credential
+    chain, outside every agent session only, and posts nothing; the ring that calls the
+    route is the connector's."""
     from moxi_comms import cli
 
     sub = [a for a in cli.build_parser()._actions if hasattr(a, "choices") and a.dest
            == "verb"][0]
     assert set(sub.choices) == {"send", "reply", "agents", "history", "help", "whois",
                                 "explain", "cache", "doctor", "owner", "whoami",
-                                "acp", "claude", "codex", "opencode", "pi", "migrate",
+                                "acp", "claude", "codex", "opencode", "pi", "terminal",
+                                "migrate",
                                 "remove", "reserved",
                                 "send-only", "exit-session", "status", "notices",
-                                "unseen"}
+                                "unseen", "wake"}
     acting = {"send", "reply", "agents", "history"}
     reading = {"help", "whois", "explain", "cache", "doctor", "owner"}
     claim = {"whoami", "exit-session", "status"}
-    wrapper = {"acp", "claude", "codex", "opencode", "pi"}
-    store_verb = {"migrate", "reserved", "send-only", "notices", "unseen"}
+    wrapper = {"acp", "claude", "codex", "opencode", "pi", "terminal"}
+    store_verb = {"migrate", "reserved", "send-only", "notices", "unseen", "wake"}
     # `remove` acts only on the sender's own message, taking back what it sent.
     withdraw = {"remove"}
     assert (acting | reading | claim | wrapper | store_verb | withdraw

@@ -58,15 +58,17 @@ person at the keyboard (`rule_taken_off`, the announcement's `CONFIG_FENCE`).
 **By itself.** The notice timer's pass (`pass_due`) looks at each `grouped` project's
 list, makes each due group as `--open` does, and tells the project's lead which fixes
 are in it, once for each round; a message that failed is tried again at the next pass. A
-project on hold, one with no lead and one whose log can't be read get no group. While
-`notices.timer` is off no pass runs, and `moxi rounds list` and the doctor name each due
-group with the command that makes it (`due_unmade`).
+project on hold, one with no lead and one whose log can't be read get no group; each
+error the pass stands, and each message it could not send, is one line in the timer's
+log. While `notices.timer` is off no pass runs, and `moxi rounds list` and the doctor
+name each due group with the command that makes it (`due_unmade`).
 """
 
 from __future__ import annotations
 
 import calendar
 import re
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -1272,17 +1274,20 @@ def tell_broken(name: str, broken: str, proof: str, *, lead: str | None,
 # -- the pass ----------------------------------------------------------------------------
 
 def pass_due(*, settings=None, comms=None, now: str | None = None, env=None,
-             builds: BuildsReader | None = None) -> list[Made]:
+             builds: BuildsReader | None = None,
+             say: Callable[[str], None] | None = None) -> list[Made]:
     """The notice timer's part: in each project whose setting is `grouped`, make the due
     groups and finish the ones not whole, and tell the project's lead of each group
     made whole, and of each refusal, once; a message that failed at an earlier pass is
     tried again. A project on hold, with no lead, or whose log can't be read gets none; a
-    failure in one project stops no other."""
+    failure in one project stops no other. Each error it stands, and each message that
+    could not be sent, is one line given to `say` (stderr when left out)."""
     settings = own.load() if settings is None else settings
+    say = say or _say
     homes = [home for home in folders.homes(settings)[0]
              if is_grouped(settings, home.project)]
     if homes:
-        _retry_told(comms)
+        _retry_told(comms, say=say)
     found: list[Made] = []
     for home in homes:
         try:
@@ -1294,13 +1299,28 @@ def pass_due(*, settings=None, comms=None, now: str | None = None, env=None,
             found += done.made
             for one in done.made:
                 if one.claim.round_name and not one.whole:
-                    _tell_refused(comms, home.lead, one)
-            _tell_whole(comms, home, settings=settings)
+                    _said(say, home.project, _tell_refused(comms, home.lead, one),
+                          sent=comms is not None)
+            _tell_whole(comms, home, settings=settings, say=say)
         except UnfencedTest:
             raise
-        except Exception:  # a project whose list can't be read is left to the next pass
+        except Exception as exc:  # a project whose list can't be read is left to the next pass
+            say(f"{home.project}: its small fixes are left to the next pass "
+                f"({type(exc).__name__}: {getattr(exc, 'reason', None) or exc})")
             continue
     return found
+
+
+def _say(line: str) -> None:
+    print(f"rounds small fixes: {line}", file=sys.stderr)
+
+
+def _said(say: Callable[[str], None], project: str, why: str | None, *,
+          sent: bool) -> None:
+    """Say why a message of the small fixes of `project` was not sent, where comms was
+    there to send it."""
+    if why is not None and sent:
+        say(f"{project}: a message of its small fixes was not sent: {why}")
 
 
 def _takes_groups(home: folders.Home, settings) -> bool:
@@ -1316,9 +1336,9 @@ def _takes_groups(home: folders.Home, settings) -> bool:
             and on_hold.of_project(states.fold(events)) is None)
 
 
-def _retry_told(api) -> None:
+def _retry_told(api, *, say: Callable[[str], None] = lambda _line: None) -> None:
     """Have comms' teller try again each message of the small fixes it recorded and
-    could not send."""
+    could not send; an error is said, and the next pass tries the same keys."""
     if api is None:
         return
     try:
@@ -1326,41 +1346,47 @@ def _retry_told(api) -> None:
             api.retry_told(telling.MODULE, prefix=(word,))
     except UnfencedTest:
         raise
-    except Exception:  # the next pass tries the same keys
+    except Exception as exc:  # the next pass tries the same keys
+        say(f"the small fixes' messages can't be tried again yet ({exc})")
         return
 
 
-def _tell_whole(api, home: folders.Home, *, settings) -> None:
+def _tell_whole(api, home: folders.Home, *, settings,
+                say: Callable[[str], None] = lambda _line: None) -> None:
     """Tell the lead of each group a pass commissioned whose build is still open. comms'
     teller sends a key once, so this sends only what no earlier pass could hand over: a
-    pass that ended before its message, or whose message raised."""
+    pass that ended before its message, or whose message raised. A group whose round's
+    log can't be read, and a message not sent, are said."""
     _home, listed = read(home.project, settings=settings)
     for claim in listed.claims:
         if claim.outcome != BUILDING:
             continue
         try:
             made = _commissioned(_round_events(home, claim) or ())
-        except RoundsError:  # tried again once the log reads
+        except RoundsError as exc:  # tried again once the log reads
+            say(f"{claim.round_name}: the group's log can't be read, so its lead is told "
+                f"at a later pass ({exc.reason})")
             continue
         if made is None or made.get("actor") != telling.SENDER:
             continue
-        tell(api, home.lead, (TELL, claim.round_name),
+        why = tell(api, home.lead, (TELL, claim.round_name),
              f"{claim.round_name} groups the small fixes "
              f"{', '.join(listed.left_in(claim) or claim.names)} of "
              f"{' and '.join(claim.packages)}, commissioned on the branch "
              f"{claim.branch}; each fix's text is in {NOTE_FILE} in its folder. Read it "
              f"with: moxi rounds next {claim.round_name}")
+        _said(say, home.project, why, sent=api is not None)
 
 
-def _tell_refused(api, lead: str, one: Made) -> None:
+def _tell_refused(api, lead: str, one: Made) -> str | None:
     from . import starting
 
     text = (f"the group {one.claim.round_name} of the small fixes "
             f"{', '.join(one.claim.names)} is not whole: {one.step} was refused: "
             f"{'; '.join(one.refused)}. The next pass, or moxi rounds fix group "
             f"{one.claim.round_name.partition('/')[0]} --open, finishes it")
-    tell(api, lead, (TELL, one.claim.round_name, "refused", starting.code_of(list(one.refused))),
-         text)
+    return tell(api, lead, (TELL, one.claim.round_name, "refused",
+                            starting.code_of(list(one.refused))), text)
 
 
 # -- with the pass off ---------------------------------------------------------------------

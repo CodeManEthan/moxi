@@ -11,7 +11,7 @@ from moxi import source
 from test_finish import ROUND, build_of, configure, of_type, ready, repo  # noqa: F401
 from test_landed import FakeComms
 
-from moxi_rounds import (builds, finishing, folders, index, install_steps, listing, log,
+from moxi_rounds import (builds, finishing, folders, gitreads, index, install_steps, listing, log,
                          opening, paths, places, state, switches, write)
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
@@ -219,6 +219,20 @@ def test_a_record_that_cannot_be_read_owes_a_step_naming_the_fault(git_repo, tmp
     assert outcome.what.startswith(f"couldn't check the install at {prefix}:")
     assert outcome.how == UNREAD
     assert outcome.landing == landing
+
+
+def test_a_diff_git_gives_no_answer_for_owes_a_step_that_says_so(
+        git_repo, tmp_path, monkeypatch):
+    before, landing = changed(git_repo)
+    prefix = tmp_path / "py"
+    write_record(prefix, repo=str(git_repo.root), branch="main", paths=["work.txt"])
+    monkeypatch.setattr(gitreads, "GIT_TIMEOUT_S", 0)
+
+    owed = install_steps.check("proj-a", "main", landing, before, git_repo.root,
+                               prefix=str(prefix))
+
+    assert owed.record is True
+    assert owed.what.endswith("git diff gave no answer in 0 seconds")
 
 
 def test_a_diff_that_fails_owes_a_step_and_keeps_the_update_line(git_repo, tmp_path):

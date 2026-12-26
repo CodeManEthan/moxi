@@ -39,6 +39,13 @@ LEGACY_MODES = {"currentModeId": "ask",
 if modes := os.environ.get("FAKE_ACP_AGENT_MODE"):
     CONFIG_OPTIONS = [{"id": "mode", "name": "Mode", "category": "mode", "type": "select",
                        "currentValue": modes, "options": []}]
+if os.environ.get("FAKE_ACP_EFFORT"):
+    # An effort option whose set puts the model back to FAKE_ACP_EFFORT's value.
+    CONFIG_OPTIONS = [*CONFIG_OPTIONS,
+                      {"id": "effort", "name": "Effort", "category": "thought_level",
+                       "type": "select", "currentValue": "low",
+                       "options": [{"value": "low", "name": "Low"},
+                                   {"value": "high", "name": "High"}]}]
 
 
 def opened(value: dict, kind: str | None = None) -> dict:
@@ -188,6 +195,15 @@ for line in sys.stdin:
                         "type": "text", "text": text}},
                 }})
         result(request_id, opened({}))
+    elif method == "session/set_config_option" and (
+            reads := os.environ.get("FAKE_ACP_SET_READS")):
+        # The answer gives the options: at the value set, or as they were with `keep`.
+        for row in CONFIG_OPTIONS if reads != "keep" else ():
+            if row["id"] == params.get("configId"):
+                row["currentValue"] = params.get("value")
+            if row["id"] == "model" and params.get("configId") == "effort":
+                row["currentValue"] = os.environ.get("FAKE_ACP_EFFORT", row["currentValue"])
+        result(request_id, {"configOptions": CONFIG_OPTIONS})
     elif method in ("session/set_config_option", "session/set_mode"):
         result(request_id, {})
     elif method == "session/prompt":
@@ -252,6 +268,18 @@ for line in sys.stdin:
                 result(request_id, {"stopReason": "end_turn"})
                 pending_prompt = None
                 pending_interaction = None
+            continue
+        if text == "ask-given":
+            # `FAKE_ACP_ASK` gives the updates sent first, then the request's params.
+            given = json.loads(os.environ["FAKE_ACP_ASK"])
+            pending_prompt = request_id
+            pending_session = params["sessionId"]
+            pending_interaction = "perm-1"
+            for update in given["updates"]:
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": params["sessionId"], "update": update}})
+            send({"jsonrpc": "2.0", "id": "perm-1", "method": "session/request_permission",
+                  "params": {"sessionId": params["sessionId"], **given["request"]}})
             continue
         if text == "ask-question":
             pending_prompt = request_id

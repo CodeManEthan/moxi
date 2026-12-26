@@ -46,7 +46,7 @@ place to start. In short, install the core, then each module you want by its nam
 
 ```sh
 uv tool install moxi
-moxi install comms
+moxi install memory
 ```
 
 ## Working on Moxi

@@ -1,17 +1,18 @@
 """A small git helper: `git()` with a timeout and no prompts, `changes()` and
 `literal_pathspec()`.
 
-`git(root, *args)` runs `git -C <root> <args>` through `moxi.proc.run`, so a git that
+`git(root, *args)` runs `git -C <root> <args>` through `moxi.git.run`, so a git that
 hangs is killed with everything it started. It never waits on a person: the terminal
-prompt is off (`GIT_TERMINAL_PROMPT=0`) and ssh runs in batch mode
+prompt is off (`GIT_TERMINAL_PROMPT=0`) and ssh runs in batch mode for every command
 (`GIT_SSH_COMMAND="ssh -o BatchMode=yes"`), unless the user set their own ssh: the
 environment's `GIT_SSH_COMMAND` or `GIT_SSH`, or, for a command that reaches a remote
 (`push`, `fetch`, `ls-remote` and the like), the repo's `core.sshCommand`, read with one
-`git config` call before it. With `clean_env` (the default) it first drops
-git's local variables (`GIT_DIR`, `GIT_INDEX_FILE` and the rest that
-`git rev-parse --local-env-vars` lists) and the four global pathspec variables, so a call
-made from inside a git hook acts on the repo it names, and pathspecs read as git's
-defaults. It never sets a pathspec variable.
+`git config` call before it, inside the same time limit; when git doesn't answer that
+read, the command isn't started. With `clean_env` (the default) it first drops git's
+local variables (`GIT_DIR`, `GIT_INDEX_FILE` and the rest of `moxi.git.LOCAL_VARS`, the
+two that carry settings included) and the four global pathspec variables, so a call made
+from inside a git hook acts on the repo it names, and pathspecs read as git's defaults.
+It never sets a pathspec variable.
 
 `changes(root, staged=True | rev_range=(a, b), paths=(), index=None, base=None)` lists
 what changed, from git's `-z` output, with each path exactly as git gave it. Every path
@@ -30,6 +31,7 @@ of it starts, runs automatic maintenance or splits the index.
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import queue
 import subprocess
@@ -38,9 +40,6 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-#: git's global pathspec variables, which `--local-env-vars` does not list.
-PATHSPEC_VARS = ("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
-                 "GIT_ICASE_PATHSPECS")
 DEFAULT_TIMEOUT = 30.0
 #: The most paths, and the most bytes of path text, a list given to git in argv may hold.
 #: A longer list goes on stdin, on the commands that take one there.
@@ -52,59 +51,38 @@ MAX_PATH_BYTES = 8 * 1024
 OWN_INDEX_CONFIG = (("gc.auto", "0"), ("maintenance.auto", "false"),
                     ("core.splitIndex", "false"))
 
-_local_vars: tuple[str, ...] | None = None
-
 
 def local_env_vars() -> tuple[str, ...]:
-    """The variables `git rev-parse --local-env-vars` names, asked once per process."""
-    global _local_vars
-    if _local_vars is None:
-        from moxi import proc
+    """The variables that tie a git to one repository or one call: the core's list."""
+    from moxi import git as core
 
-        try:
-            done = proc.run(["git", "rev-parse", "--local-env-vars"], timeout_s=DEFAULT_TIMEOUT)
-            names = done.stdout.decode("utf-8", "replace").split()
-        except (OSError, subprocess.TimeoutExpired):
-            names = []
-        _local_vars = tuple(names) or (
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS",
-            "GIT_CONFIG_COUNT", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE",
-            "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE",
-            "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX",
-            "GIT_INTERNAL_SUPER_PREFIX", "GIT_SHALLOW_FILE", "GIT_COMMON_DIR")
-    return _local_vars
+    return core.LOCAL_VARS
 
 
-#: The ssh command git runs when the user set none of their own.
-BATCH_SSH = "ssh -o BatchMode=yes"
-#: git commands that can reach a remote, so ssh; before one, `git()` reads
-#: `core.sshCommand`. (`remote` only with one of `_REMOTE_VERBS`.)
-_REMOTE_COMMANDS = frozenset({"push", "fetch", "pull", "ls-remote", "clone", "archive",
-                              "submodule", "remote"})
-_REMOTE_VERBS = frozenset({"update", "prune", "show", "set-head"})
-#: git's own options that take their value as the next argument.
-_VALUED = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"})
+def _added(author: tuple[str, str] | None, extra: dict[str, str] | None, *,
+           batch_ssh: bool) -> dict[str, str]:
+    """What repo adds to the environment the core builds; `extra` wins over the rest."""
+    from moxi import git as core
+
+    added = {}
+    if batch_ssh and not os.environ.get("GIT_SSH_COMMAND") and not os.environ.get("GIT_SSH"):
+        added["GIT_SSH_COMMAND"] = core.BATCH_SSH
+    if author is not None:
+        name, email = author
+        added.update(GIT_AUTHOR_NAME=name, GIT_AUTHOR_EMAIL=email,
+                     GIT_COMMITTER_NAME=name, GIT_COMMITTER_EMAIL=email)
+    return {**added, **(extra or {})}
 
 
 def git_env(*, clean_env: bool = True, author: tuple[str, str] | None = None,
-                extra: dict[str, str] | None = None,
-                batch_ssh: bool = True) -> dict[str, str]:
-    """The environment `git()` gives git. `GIT_SSH_COMMAND` is set to `BATCH_SSH` only
-    with `batch_ssh` and when the environment sets neither it nor `GIT_SSH`."""
-    env = dict(os.environ)
-    if clean_env:
-        for name in (*local_env_vars(), *PATHSPEC_VARS):
-            env.pop(name, None)
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    if batch_ssh and not env.get("GIT_SSH_COMMAND") and not env.get("GIT_SSH"):
-        env["GIT_SSH_COMMAND"] = BATCH_SSH
-    if author is not None:
-        name, email = author
-        env.update(GIT_AUTHOR_NAME=name, GIT_AUTHOR_EMAIL=email,
-                   GIT_COMMITTER_NAME=name, GIT_COMMITTER_EMAIL=email)
-    if extra:
-        env.update(extra)
-    return env
+            extra: dict[str, str] | None = None, batch_ssh: bool = True) -> dict[str, str]:
+    """The environment `git()` gives git. `GIT_SSH_COMMAND` is set to `ssh -o
+    BatchMode=yes` only with `batch_ssh` and when the environment sets neither it nor
+    `GIT_SSH`."""
+    from moxi import git as core
+
+    return core.env(extra_env=_added(author, extra, batch_ssh=batch_ssh),
+                    clean_env=clean_env, keep_config=False)
 
 
 def own_index_env(index: str | os.PathLike, *,
@@ -141,55 +119,11 @@ def git(root: str | os.PathLike, *args: str, timeout_s: float = DEFAULT_TIMEOUT,
     email) is set as author and committer. `extra_env` adds variables to git's
     environment.
     """
-    from moxi import proc
+    from moxi import git as core
 
-    data = stdin_data.encode("utf-8") if isinstance(stdin_data, str) else stdin_data
-    batch = not _users_ssh(root, args, clean_env=clean_env, timeout=timeout_s)
-    done = proc.run(["git", "-C", os.fspath(Path(root)), *args], timeout_s=timeout_s,
-                    stdin_data=data, env=git_env(clean_env=clean_env, author=author,
-                                                extra=extra_env, batch_ssh=batch))
-    out = done.stdout or b""
-    return subprocess.CompletedProcess(
-        done.args, done.returncode, out if binary else out.decode("utf-8", "surrogateescape"),
-        (done.stderr or b"").decode("utf-8", "surrogateescape"))
-
-
-def _split(args) -> tuple[list[str], str | None, list[str]]:
-    """git's own options, the command, and the command's arguments."""
-    args = list(args)
-    i = 0
-    while i < len(args) and args[i].startswith("-"):
-        i += 2 if args[i] in _VALUED else 1
-    if i >= len(args):
-        return args, None, []
-    return args[:i], args[i], args[i + 1:]
-
-
-def _users_ssh(root, args, *, clean_env: bool, timeout: float) -> bool:
-    """True when the command can reach a remote and the user set their own ssh in git's
-    config: a `-c core.sshCommand=...` in `args`, or the repo's `core.sshCommand`. The
-    environment's own variables are `environment()`'s to see."""
-    lead, command, rest = _split(args)
-    if command not in _REMOTE_COMMANDS:
-        return False
-    if command == "remote" and not (_REMOTE_VERBS & set(rest[:1])):
-        return False
-    env = os.environ
-    if env.get("GIT_SSH_COMMAND") or env.get("GIT_SSH"):
-        return False
-    for i, arg in enumerate(lead):
-        if arg == "-c" and i + 1 < len(lead):
-            if lead[i + 1].partition("=")[0].lower() == "core.sshcommand":
-                return True
-    from moxi import proc
-
-    try:
-        done = proc.run(["git", "-C", os.fspath(Path(root)), *lead, "config", "--get",
-                         "core.sshCommand"], timeout_s=timeout,
-                        env=git_env(clean_env=clean_env))
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return done.returncode == 0 and bool((done.stdout or b"").strip())
+    return core.run(Path(root), *args, timeout_s=timeout_s, stdin_data=stdin_data,
+                    extra_env=_added(author, extra_env, batch_ssh=True),
+                    clean_env=clean_env, keep_config=False).completed(binary=binary)
 
 
 def literal_pathspec(path: str | os.PathLike) -> str:
@@ -354,6 +288,7 @@ class RefTransaction:
         self.error: str | None = None
         #: "new", "open", "prepared", "committed", "aborted" or "failed".
         self.state = "new"
+        self._program = "git"
         self._proc: subprocess.Popen | None = None
         self._lines: queue.Queue = queue.Queue()
         self._err: list[bytes] = []
@@ -368,7 +303,7 @@ class RefTransaction:
 
     @property
     def argv(self) -> list[str]:
-        out = ["git", "-C", os.fspath(self.root)]
+        out = [self._program, "-C", os.fspath(self.root)]
         for key, value in self.config:
             out += ["-c", f"{key}={value}"]
         out.append("update-ref")
@@ -379,9 +314,16 @@ class RefTransaction:
     def start(self) -> bool:
         if self.state != "new":
             raise RuntimeError(f"the transaction is {self.state}, not new")
+        from moxi import git as core
+
+        env = git_env(extra=self.extra_env, batch_ssh=False)
+        program = core.find(env)
+        if program is None:
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), "git")
+        self._program = program
         self._proc = subprocess.Popen(
             self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env=git_env(extra=self.extra_env, batch_ssh=False))
+            env=env)
         for stream, take, mark_end in ((self._proc.stdout, self._lines.put, True),
                                        (self._proc.stderr, self._err.append, False)):
             thread = threading.Thread(target=_pump, args=(stream, take),
@@ -492,7 +434,6 @@ __all__ = [
     "MAX_PATHS",
     "MAX_PATH_BYTES",
     "OWN_INDEX_CONFIG",
-    "PATHSPEC_VARS",
     "RefTransaction",
     "changes",
     "empty_tree",

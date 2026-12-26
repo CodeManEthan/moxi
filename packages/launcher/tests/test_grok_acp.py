@@ -52,12 +52,11 @@ def test_a_row_the_mode_does_not_take_is_refused_or_shown_as_not_applied(row, va
     assert row in got.not_applied and row in got.values["not_applied"]
 
 
-@pytest.mark.parametrize("row, value", [
-    ("identity", "ada"), ("scope", "team"), ("director", ["bob"])])
-def test_a_row_grok_carries_nowhere_is_refused_and_never_dropped(row, value):
-    with pytest.raises(acp.NotCarried) as caught:
-        over_acp(**{row: value})
-    assert caught.value.row == row
+def test_a_name_with_no_comms_wrapper_is_refused_and_never_dropped():
+    # Grok's comms rows go to comms' ACP wrapper; without it the name is refused.
+    with pytest.raises(acp.NotYet) as caught:
+        over_acp(identity="ada")
+    assert caught.value.row == "identity"
 
 
 def test_no_other_target_picks_the_acp_mode():
@@ -341,7 +340,7 @@ def test_a_mode_from_defaults_alone_is_left_out_and_recorded(grok_turns, value):
     assert mode_of(composed.argv) is None
     assert "permission_mode" in composed.values["not_applied"]
     warned = resolve(preset_text(defaults=value), off_posture=True)
-    assert any(f"permission_mode {value} from [defaults] is not applied" in line
+    assert any(f"permission_mode {value} from your saved defaults is not applied" in line
                for line in warned.warnings)
     assert warned.values["permission_mode"] == "default"
     assert mode_of(built(warned).argv) is None

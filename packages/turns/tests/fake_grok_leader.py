@@ -70,6 +70,9 @@ DEFAULT_CASE = {
     "client_dies": None,
     # Who starts a leader when one goes: client, window, both or none.
     "restart_leader_by": "both",
+    # A leader keeps a window that joins it waiting until `let_window_in`, so it holds
+    # no session of the window's until then.
+    "window_waits": False,
     # The leader leaves its starter's tree (POSIX: a second fork).
     "leader_detach": False,
     # Sessions of another Grok window: listed, never resident here.
@@ -256,6 +259,8 @@ class Leader:
         #: `release_list`.
         self.hold_next_list = False
         self.list_released = threading.Event()
+        #: Set by `let_window_in`, which a window waits for with `window_waits`.
+        self.window_let_in = threading.Event()
         self.server = listen(sock)
         with open(lock_of(sock), "w", encoding="utf-8") as fh:
             fh.write(str(os.getpid()))
@@ -300,6 +305,8 @@ class Leader:
 
     def window_hello(self, peer, hello):
         sid = hello.get("session")
+        if case()["window_waits"]:
+            self.window_let_in.wait()
         with self.lock:
             if sid and not (case()["signin"] and sid not in self.sessions):
                 self.open_session(sid, hello.get("cwd") or os.getcwd(), hello.get("rules"))
@@ -360,6 +367,9 @@ class Leader:
         if what == "hold_list":
             self.list_released.clear()
             self.hold_next_list = True
+            return True
+        if what == "let_window_in":
+            self.window_let_in.set()
             return True
         if what == "release_list":
             self.list_released.set()

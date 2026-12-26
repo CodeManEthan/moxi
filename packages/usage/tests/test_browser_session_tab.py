@@ -3,7 +3,8 @@ starts usage's real page server: the tab's head (name, cost, project, models, sp
 requests), its acts, the chart of its requests and the restart line, what its cost went to,
 its subagents' map with a cell opening that subagent's requests and its rows, and the
 table; then Compare, both sessions side by side with their charts and `On one scale`, the
-larger figure of each row in bold, a side's name opening its own tab.
+larger figure of each row in bold, a side's name opening its own tab; and the render tests
+of the tab, the tab with a subagent opened, and Compare.
 
 The shell is `tab_shells`' (see there for what it holds): `fix the tests` has two
 subagents, `tidy the notes` none. No test changes what it holds, so the tests hold under
@@ -18,13 +19,14 @@ import sys
 import pytest
 from playwright.sync_api import expect
 
-from tab_shells import DEAREST, SECOND, SESSIONS, open_tab, seed_shell, view_of
+from tab_shells import DEAREST, SECOND, SESSIONS, cut_text, open_tab, seed_shell, view_of
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
                                  reason="usage's page is checked in a browser on Linux; the "
                                         "Windows and macOS runs are owed")]
 
+_browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
 ZONE = pytest.importorskip("moxi_ui.testing.times", reason="ui is not installed").ZONE
 
 TIME = r"\d{1,2}:\d\d(?: [AP]M)?"
@@ -76,7 +78,10 @@ def test_the_head_names_the_session_its_cost_and_its_span(times_page, ui_times):
     panel, tab = session_tab(page)
     expect(panel.get_by_role("tab", name="fix the tests")).to_have_attribute("aria-selected", "true")
     expect(tab).to_have_attribute("data-session", f"claude/{DEAREST}")
-    expect(tab.get_by_role("heading", name="fix the tests")).to_be_visible()
+    expect(tab.get_by_role("heading", name="fix the tests", level=2)).to_be_visible()
+    # The page's title stays its one first-level heading.
+    expect(panel.get_by_role("heading", level=1)).to_have_count(1)
+    expect(panel.get_by_role("heading", level=1)).to_have_text("Usage")
     expect(tab.locator("[data-part=session-meta]")).to_have_text(re.compile(
         rf"^proj-a · claude-sonnet-4-5, claude-haiku-4-5 · "
         rf"(?:today|yesterday) {TIME} to {TIME} \(\d+ m\) · "
@@ -90,7 +95,8 @@ def test_the_head_names_the_session_its_cost_and_its_span(times_page, ui_times):
 
 def test_the_chart_of_its_requests_and_the_restart_line(page):
     _panel, tab = session_tab(page)
-    expect(tab.locator(".sh b").first).to_have_text("Each request, and the context it carried")
+    requests = tab.locator("[data-part=requests]")
+    expect(requests.get_by_role("heading", level=2)).to_have_text("Each request, and the context it carried")
     expect(tab.locator("[data-part=restart]")).to_have_text(
         re.compile(r"^Restart point \d+k · 1\.5x \d+k · 2x \d+k for this session$"))
 
@@ -98,7 +104,7 @@ def test_the_chart_of_its_requests_and_the_restart_line(page):
 def test_what_the_cost_went_to_by_class(page):
     _panel, tab = session_tab(page)
     went = tab.locator("[data-part=went]")
-    expect(went.locator(".sh")).to_have_text("Went to")
+    expect(went.get_by_role("heading", level=2)).to_have_text("Went to")
     expect(went.locator("li span:not(.n)")).to_contain_text(["Output", "Cache reads", "Input"])
     expect(went.locator("li[data-class] .n").first).to_have_text(re.compile(r"^(\$\d+\.\d\d|<\$0\.01)$"))
 
@@ -106,7 +112,7 @@ def test_what_the_cost_went_to_by_class(page):
 def test_the_subagents_map_opens_a_subagents_requests_and_shows_their_rows(times_page, ui_times):
     page = times_page
     _panel, tab = session_tab(page)
-    expect(tab.locator("[data-part=agents-head] b")).to_have_text(re.compile(rf"^2 subagents, {MONEY} of {MONEY}$"))
+    expect(tab.locator("[data-part=agents-head] h2")).to_have_text(re.compile(rf"^2 subagents, {MONEY} of {MONEY}$"))
     cells = tab.locator("[data-part=agent-map]").get_by_role("button")
     expect(cells).to_have_count(2)
     # A cell is named by its model and its start, never by its id.
@@ -161,22 +167,23 @@ def test_compare_puts_both_sessions_side_by_side_with_their_charts(times_page, u
     # Only the side with subagents has a map, and its cells open nothing here.
     expect(sides.nth(0).locator("[data-part=agent-map]")).to_be_visible()
     expect(sides.nth(0).locator("[data-part=agent-map]").get_by_role("button")).to_have_count(0)
-    expect(sides.nth(1).locator(".sh")).to_have_count(0)
+    expect(sides.nth(0).locator("[data-part=side-agents]")).to_be_visible()
+    expect(sides.nth(1).locator("[data-part=side-agents]")).to_have_count(0)
     ui_times.check(page.locator("#moxi-panel"))
 
 
 def test_on_one_scale_gives_each_figure_side_by_side_the_larger_in_bold(page):
     _panel, cmp = compare(page)
     scale = cmp.locator("[data-part=one-scale]")
-    expect(scale.locator(".sh b")).to_have_text("On one scale")
+    expect(scale.get_by_role("heading", level=2)).to_have_text("On one scale")
     expect(scale.locator("thead th")).to_have_text(["", "fix the tests", "tidy the notes"])
     labels = scale.locator("tbody th")
     expect(labels).to_contain_text(["Cost", "Cost an hour", "Active", "Requests", "Output", "Context at the end",
                                     "Subagents"])
     requests = scale.locator('tr[data-row="requests"] td')
     expect(requests).to_have_text(["10", "3"])
-    expect(requests.nth(0)).to_have_class("larger")
-    expect(requests.nth(1)).not_to_have_class("larger")
+    expect(requests.nth(0)).to_have_class(re.compile(r"\blarger\b"))
+    expect(requests.nth(1)).not_to_have_class(re.compile(r"\blarger\b"))
     expect(scale.locator('tr[data-row="subagents"] td')).to_have_text([re.compile(rf"^2, {MONEY}$"), "none"])
     style = ("el => { const s = getComputedStyle(el); return {weight: Number(s.fontWeight), color: s.color, "
              "display: s.display, align: s.textAlign, top: el.getBoundingClientRect().top}; }")
@@ -192,3 +199,45 @@ def test_a_sides_name_opens_its_own_tab(page):
     cmp.locator('[data-side="b"]').get_by_role("button", name="tidy the notes").click()
     expect(page).to_have_url(re.compile(rf"/m/usage/sessions/claude/{SECOND}$"))
     expect(view_of(panel).locator("[data-part=session-name]")).to_have_text("tidy the notes")
+
+
+# --- the render tests ------------------------------------------------------------------------
+
+def look(page, ui_render, pytestconfig, route: str) -> None:
+    """With `--ui-shots` the shots of `route`; else the clipped-text check at each width with
+    the band of pages shown and hidden, which finds nothing cut but what lies past the shown
+    edge of a box that scrolls by design."""
+    if pytestconfig.getoption("--ui-shots"):
+        ui_render(page, module="usage", route=route)
+        return
+    read = _browser.read_clipped(page, module="usage", route=route)
+    assert len(read) == 16
+    assert cut_text(read) == []
+
+
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+def test_a_sessions_tab_cuts_off_no_text_at_any_width(shell, ui_contexts, ui_render, pytestconfig):
+    page = ui_contexts(shell, viewport={"width": 1280, "height": 900}).pages[0]
+    session_tab(page)
+    look(page, ui_render, pytestconfig, SESSION_ROUTE)
+
+
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+def test_a_sessions_tab_with_a_subagent_opened_cuts_off_no_text_at_any_width(shell, ui_contexts, ui_render,
+                                                                             pytestconfig):
+    page = ui_contexts(shell, viewport={"width": 1280, "height": 900}).pages[0]
+    _panel, tab = session_tab(page)
+    tab.locator("[data-part=agent-map]").get_by_role("button").first.click()
+    expect(tab.locator("[data-part=opened-agent]")).to_be_visible()
+    route = re.search(r"/m/usage/(sessions/claude/[^?#]+)$", page.url).group(1)
+    look(page, ui_render, pytestconfig, route)
+
+
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+def test_compare_cuts_off_no_text_at_any_width(shell, ui_contexts, ui_render, pytestconfig):
+    page = ui_contexts(shell, viewport={"width": 1280, "height": 900}).pages[0]
+    compare(page)
+    look(page, ui_render, pytestconfig, COMPARE_ROUTE)

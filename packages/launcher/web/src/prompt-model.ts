@@ -642,12 +642,15 @@ export function parseAgentNames(data: unknown): AgentNames | null {
 }
 
 /** The next free comms name for the applied preset, or null when no project preset is
- * applied, the form already holds an identity, or `/api/agent-names` gave none (including
- * when comms is not installed). */
-export function nextAgentName(names: AgentNames | null, choice: Choice, identity: string): string | null {
+ * applied, the form already holds an identity, `/api/agent-names` gave none (including
+ * when comms is not installed), or the rows drawn for the launch's target (`fields`, from
+ * `fieldsFor`) leave the identity row out, as a Grok launch's in a terminal or a slot. */
+export function nextAgentName(names: AgentNames | null, choice: Choice, identity: string,
+                              fields: readonly FieldDescriptor[] = []): string | null {
   if (choice.kind !== "project" || identity !== "" || names === null || names.state !== "up" || !names.comms) {
     return null;
   }
+  if (fields.some((field) => field.name === "identity" && field.needs_absent === true)) return null;
   return names.projects.find((item) => item.preset === choice.name)?.next ?? null;
 }
 

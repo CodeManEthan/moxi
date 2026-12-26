@@ -42,16 +42,16 @@ def test_the_flag_sets_the_row_and_is_refused_without_fleet():
 
 
 def test_on_it_stamps_fleets_variable_and_off_it_stamps_nothing():
-    assert common.option_stamps({"lead_fleet": True}) == LEAD
-    assert common.option_stamps({"lead_fleet": False}) == {}
-    assert common.option_stamps({}) == {}
+    assert common.option_stamps({"lead_fleet": True}) == {**LEAD, "MOXI_USAGE_CLI": "off"}
+    assert common.option_stamps({"lead_fleet": False}) == {"MOXI_USAGE_CLI": "off"}
+    assert common.option_stamps({}) == {"MOXI_USAGE_CLI": "off"}
 
 
 def test_a_replayed_row_for_a_fleet_removed_since_stamps_nothing(monkeypatch):
     real = modules.load
     monkeypatch.setattr(modules, "load", lambda name, **kw: (
         SimpleNamespace(ok=False, api=None) if name == "fleet" else real(name, **kw)))
-    assert common.option_stamps({"lead_fleet": True}) == {}
+    assert common.option_stamps({"lead_fleet": True}) == {"MOXI_USAGE_CLI": "off"}
 
 
 @pytest.mark.parametrize("fields", [{}, {"resume": True}, {"relaunched": True}],

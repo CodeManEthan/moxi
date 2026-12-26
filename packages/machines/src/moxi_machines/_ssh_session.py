@@ -70,7 +70,7 @@ def _start_guard(grace_s: float) -> tuple[subprocess.Popen, int, int]:
     told, tell = os.pipe()
     try:
         guard = subprocess.Popen(
-            [sys.executable, "-m", "moxi_machines._ssh_session", _GUARD, str(grace_s),
+            [sys.executable, "-P", "-m", "moxi_machines._ssh_session", _GUARD, str(grace_s),
              str(told)],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             env=proc.exec_env(held), pass_fds=(held, told), start_new_session=True)

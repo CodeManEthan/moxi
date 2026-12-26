@@ -30,6 +30,7 @@ def lo(loadout_dir, tmp_path, monkeypatch):
     kit.skill(loadout_dir / "skills", "review")
     kit.agent(loadout_dir / "agents" / "helper.md", "helper")
     (loadout_dir / "global.md").write_text("Be brief.\n")
+    # These tests mean loadout to run these two, so fakes come before the stand-ins.
     bin_dir = tmp_path / "fake-mcp-bin"
     bin_dir.mkdir()
     for name, body in (("claude", FAKE_CLAUDE), ("codex", FAKE_CODEX)):
@@ -245,7 +246,7 @@ def _edit_block():
 def _edit_opencode_permission():
     path = harness.settings_file("opencode")
     data = json.loads(path.read_text())
-    data["permission"]["bash"]["git status*"] = "ask"
+    data["permission"]["bash"]["git status *"] = "ask"
     path.write_text(json.dumps(data))
     return path, "permissions:git-reads@opencode"
 
@@ -329,7 +330,7 @@ def test_an_update_of_an_entry_the_user_had_first_keeps_its_file(lo, kind):
     elif kind == "permission":
         path = harness.settings_file("opencode")
         path.parent.mkdir(parents=True)
-        path.write_text('{"permission": {"bash": {"git status*": "allow"}}}')
+        path.write_text('{"permission": {"bash": {"git status *": "allow"}}}')
         write(lo, '[user]\npermissions = ["git-reads"]\n[permissions.git-reads]\n'
                   'allow = [{ shell = ["git", "status"] }]\n'
                   '[permissions.git-reads.opencode]\n')
@@ -348,6 +349,9 @@ def test_an_update_of_an_entry_the_user_had_first_keeps_its_file(lo, kind):
     before = path.read_bytes()
     write(lo, text)
     out = install.install()
+    if kind == "permission":   # a rule of the person's is left until they say otherwise
+        assert out.code == 3 and path.read_bytes() == before and out.kept == []
+        out = install.install(replace=["permissions:git-reads@opencode"])
     assert out.code == 0, out.text()
     assert path.read_bytes() != before
     assert_kept(out, path, before)

@@ -564,6 +564,44 @@ def test_an_input_stamped_after_the_request_is_none(tmp_path):
     assert response(tmp_path, build).response_s is None
 
 
+def typed_mid_turn(t, age: float) -> int:
+    """A prompt the person typed while the agent worked, as Claude Code writes it: an
+    attachment stamped with the typing time, standing where the prompt joined."""
+    return t.attachment({"type": "queued_command", "prompt": "a word typed mid-turn",
+                         "origin": {"kind": "human"}, "timestamp": stamp(NOW - age)},
+                        **at(age))
+
+
+@pytest.mark.parametrize("case", ["after the tool result", "before the tool result",
+                                  "two after the tool result", "after the request",
+                                  "among the request's lines", "none"])
+def test_a_prompt_typed_mid_turn_does_not_stretch_the_response(tmp_path, case):
+    """A ten-minute tool call, a prompt typed 30 s into it, the tool result, and the clock
+    request 4 s after the result. The prompt's line carries its typing time wherever it
+    stands, so the input is the newest stamp, not the first input met."""
+    def build(t):
+        t.user("hello", **at(700))
+        call = t.request().tool_use("Bash", **at(690))
+        if case == "before the tool result":
+            typed_mid_turn(t, 660)
+        t.tool_result(call, **at(90))
+        if case in ("after the tool result", "two after the tool result"):
+            typed_mid_turn(t, 660)
+        if case == "two after the tool result":
+            typed_mid_turn(t, 400)
+        last = t.request()
+        if case == "among the request's lines":
+            last.thinking(**at(88))
+            typed_mid_turn(t, 87)
+        last.text(**at(86))
+        if case == "after the request":
+            typed_mid_turn(t, 80)
+
+    got = response(tmp_path, build)
+    assert (got.kind, got.age_s) == ("warm", 86)
+    assert got.response_s == 4
+
+
 def test_tier_of_reads_counts_above_zero():
     def request(**counts):
         return Request(harness="claude", **counts)

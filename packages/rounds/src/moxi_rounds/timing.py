@@ -56,7 +56,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 from . import (builds, checking, ci, decisions, drift, findings, flows, questions,
-               report_block, skips, stages, steps, versions)
+               report_block, skips, stages, steps, versions, walks)
 from . import state as states
 
 
@@ -101,6 +101,18 @@ def _last_span(spans: Iterable[tuple[str, str]]) -> tuple[str, str] | None:
     return None if not joined else (joined[-1][0], joined[-1][1])
 
 
+def _of_type(state: states.State) -> dict[object, list[dict]]:
+    """The events of the history by type, each type's oldest first, in one pass."""
+    found: dict[object, list[dict]] = {}
+    for event in state.history:
+        kind = event.get("type")
+        try:
+            found.setdefault(kind, []).append(event)
+        except TypeError:  # equal to no type a reader asks after
+            continue
+    return found
+
+
 class _Reading:
     """One round read for its steps' times, each step's worked out once."""
 
@@ -118,13 +130,20 @@ class _Reading:
 
     def _events(self, kind: str, stage: str | None = None, *,
                 after: int = 0) -> list[dict]:
-        return [event for event in self.history
-                if event.get("type") == kind and event.get("n", 0) > after
+        """The events of the type `kind` after the line `after`, of `stage` where one
+        is given, oldest first, from the events of each type, found in one pass over
+        the history and kept beside the state while it holds that history."""
+        return [event for event in self._of_type(kind) if event.get("n", 0) > after
                 and (stage is None or event.get("stage") == stage)]
 
     def _first(self, kind: str) -> str | None:
-        return next((event.get("at") for event in self.history
-                     if event.get("type") == kind), None)
+        return next((event.get("at") for event in self._of_type(kind)), None)
+
+    def _of_type(self, kind: str) -> list[dict]:
+        try:
+            return walks.kept(self.state, "of_type", _of_type).get(kind, [])
+        except TypeError:  # a kind no event's type can equal as a key
+            return [event for event in self.history if event.get("type") == kind]
 
     def _of_build(self, build: builds.Build, kind: str) -> list[dict]:
         return [event for event in self._events(kind, build.stage)

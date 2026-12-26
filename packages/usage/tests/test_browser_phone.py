@@ -235,12 +235,13 @@ def test_sessions_keeps_every_column_on_a_wide_page(wide):
 
 def test_overview_stacks_its_parts_in_order_on_a_phone(phone):
     panel = open_tab(phone, "", "overview")
-    # The head's figure, the curve and its pace, the other windows' lines, the cost, the
-    # history: each under the one before it, none beside another.
-    parts = ["left", "curve", "pace", "others", "cost-figure", "history-top"]
+    # The leading window's tile, the other windows' tiles, the curve and its pace, the
+    # cost, the history: each under the one before it, none beside another.
+    parts = ["[data-part=lead]", "[data-tile] >> nth=0", "[data-tile] >> nth=-1", "[data-part=curve]",
+             "[data-part=pace]", "[data-part=cost-figure]", "[data-part=history-top]"]
     for part in parts:
-        expect(panel.locator(f"[data-part={part}]")).to_be_visible()
-    boxes = [box(panel.locator(f"[data-part={part}]")) for part in parts]
+        expect(panel.locator(part)).to_be_visible()
+    boxes = [box(panel.locator(part)) for part in parts]
     for (above, upper), (below, lower) in zip(zip(parts, boxes), zip(parts[1:], boxes[1:])):
         assert lower["y"] >= upper["y"] + upper["height"] - 0.5, (above, upper, below, lower)
 

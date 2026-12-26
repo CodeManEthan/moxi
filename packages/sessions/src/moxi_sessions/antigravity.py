@@ -280,12 +280,6 @@ def tracking_links(session_dir: Path) -> Tracking:
     return Tracking(entries)
 
 
-def tracking_files(session_dir: Path) -> Tracking:
-    """A conversation's tracking links; the name the reader's first rule gave this
-    listing, kept for its callers."""
-    return tracking_links(session_dir)
-
-
 def request_text(content: str) -> str:
     """What the person asked, from a user record's content: what its `USER_REQUEST` block
     holds, without the line breaks at its two ends. A block with no closing tag runs to
@@ -402,4 +396,4 @@ def _count(value: Any) -> bool:
 
 __all__ = ["KEYS_MAX", "TOP_KEYS_MAX", "TRACKING_FILES_MAX",
            "TRACKING_NONE", "TRACKING_SKIPPED", "WORD_MAX_CHARS", "Mapper", "Tracking", "TrackingLink", "conversation_dir",
-           "metadata", "names", "request_text", "step_id", "tracking_files", "tracking_links"]
+           "metadata", "names", "request_text", "step_id", "tracking_links"]

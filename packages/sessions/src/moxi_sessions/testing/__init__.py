@@ -16,6 +16,9 @@ files' figures in lines of its own.
 * `PiSession`: a Pi session file, with `fork` for a fork's file and `research_pair`, a
   parent and its fork rebuilt with the figures of two real Pi files (their ids, times and
   usage; the prompt shortened and the folder a made-up one).
+* `CopilotSession`: a GitHub Copilot CLI session's `events.jsonl`, every agent's lines in
+  the one file, and its `workspace.yaml`; `helper_run` writes one with a helper and a
+  helper's helper.
 * `MuseSession`: a Muse Code session folder (`YYYY/MM/DD/<id>/session.jsonl`) of
   envelopes.
 * `CoworkAudit`: a Cowork `audit.jsonl` stream-json log written under a `local_*` session
@@ -29,6 +32,7 @@ files' figures in lines of its own.
 
 from .claude import ClaudeRequest, ClaudeTranscript, usage
 from .codex import CodexRollout, rate_limits, spawn_meta, token_usage, write_imports
+from .copilot import CopilotSession, helper_run
 from .cowork import CoworkAudit
 from .grok import GrokSession, grok_usage
 from .muse import MuseSession, muse_usage
@@ -39,6 +43,7 @@ from .today import today_at
 
 __all__ = ["ClaudeTranscript", "ClaudeRequest", "usage"]
 __all__ += ["CodexRollout", "token_usage", "rate_limits", "write_imports", "spawn_meta"]
+__all__ += ["CopilotSession", "helper_run"]
 __all__ += ["GrokSession", "grok_usage"]
 __all__ += ["MuseSession", "muse_usage"]
 __all__ += ["CoworkAudit", "OpenCodeDb", "today_at"]

@@ -23,7 +23,7 @@ from moxi_dev.testing import console_script, short_dir, wait_for
 from moxi_ui import testing as kit
 from moxi_ui.session import LIMIT, MAX_AGE
 from moxi_ui.testing import LANDING_PATH, WAIT_S
-from moxi_ui.testing.shell import Session
+from moxi_ui.testing.shell import Session, ShellError
 from moxi_ui.testing.times import ARRANGEMENTS, TimeArrangement, no_raw_times
 from playwright.sync_api import expect
 
@@ -609,6 +609,23 @@ NOT_CLIPPED = {
       const lines = box("wrapper", "height: 40px; overflow-y: auto");
       for (let i = 0; i < 10; i += 1) lines.append(box("row" + i, "", "a row of the list " + i));
       panel.append(lines);""",
+    "below-the-fold-inside-a-clipping-box": """
+      const row = box("last", "margin-top: 80px", "Last row");
+      const scroll = box("scroll", "height: 40px; overflow-y: auto; display: flow-root", row);
+      panel.append(box("outer", "height: 40px; overflow: hidden", scroll));""",
+    "at-a-fractional-scroll-edge": """
+      const button = document.createElement("button");
+      button.setAttribute("aria-label", "Last row");
+      button.style.cssText = "display: block; height: 21px; margin-top: 19.75px";
+      const scroll = box("scroll", "position: relative; top: .5px; height: 40px; overflow-y: auto",
+                         button, box("spacer", "height: 80px"));
+      panel.append(box("outer", "height: 40px; overflow: hidden", scroll));""",
+    "above-the-fold-in-a-reversed-scroll-box": """
+      const row = box("first", "flex: none", "First row");
+      const scroll = box("scroll", "height: 40px; overflow-y: auto; display: flex; "
+                                  + "flex-direction: column-reverse",
+                         box("spacer", "height: 80px; flex: none"), row);
+      panel.append(box("outer", "height: 40px; overflow: hidden", scroll));""",
     "visually-hidden": """panel.append(box("wrapper", "position: absolute; width: 1px; height: 1px; "
                                             + "overflow: hidden", "Only for a screen reader"));""",
     "under-a-fixed-overlay": """panel.append(box("wrapper", "", line("text")));
@@ -630,6 +647,35 @@ CLIPPED = {
     "past-a-scroll-boxs-edge": (
         'panel.append(box("wrapper", "width: 200px; overflow-x: auto", line("text")));',
         r"span#text .* past the shown edge of the scroll box div#wrapper"),
+    "sideways-cut-below-the-fold": (
+        """const text = line("text");
+        text.style.marginTop = "80px";
+        const scroll = box("scroll", "width: 200px; height: 40px; overflow: auto", text);
+        panel.append(box("outer", "height: 40px; overflow: hidden", scroll));""",
+        r"span#text .* past the shown edge of the scroll box div#scroll"),
+    "below-a-clipping-box-without-scrolling": (
+        """const row = box("last", "margin-top: 80px", "Last row");
+        panel.append(box("outer", "height: 40px; overflow: hidden",
+                         box("inner", "height: 40px; display: flow-root", row)));""",
+        r"div#last .* cut off by the overflow of div#outer"),
+    "below-the-fold-in-a-scroll-box-that-is-cut": (
+        """const row = box("last", "margin-top: 80px", "Last row");
+        const scroll = box("scroll", "height: 60px; overflow-y: auto; display: flow-root", row);
+        panel.append(box("outer", "height: 40px; overflow: hidden", scroll));""",
+        r"div#last .* cut off by the overflow of div#outer \(0 px across, 20 px down\)"),
+    "above-the-start-of-a-scroll-box": (
+        """const row = box("last", "position: relative; top: -25px", "Outside the scroll range");
+        panel.append(box("scroll", "height: 40px; overflow-y: auto", row,
+                         box("spacer", "height: 80px")));""",
+        r"div#last .* past the shown edge of the scroll box div#scroll"),
+    "above-the-start-at-a-fractional-scroll-edge": (
+        """const button = document.createElement("button");
+        button.setAttribute("aria-label", "First row");
+        button.style.cssText = "display: block; position: relative; top: -.75px";
+        const scroll = box("scroll", "position: relative; top: -.5px; height: 40px; overflow-y: auto",
+                           button, box("spacer", "height: 80px"));
+        panel.append(box("outer", "height: 40px; overflow: hidden", scroll));""",
+        r'button "First row" is cut off by the overflow of div#outer'),
     "inside-a-shadow-root": (
         'panel.append(shadow(box("wrapper", "width: 200px; overflow: clip", line("text"))));',
         r"div > span#text .* cut off by the overflow of div > div#wrapper"),
@@ -1835,3 +1881,49 @@ def test_an_overrun_whose_hand_over_fails_ends_the_worker_itself(monkeypatch, ca
     with pytest.raises(Ended, match="1"):
         kit._overran(_overrun_item(), settings, lambda: False, broken)
     assert "changed internals" in capsys.readouterr().err
+
+
+class _Listing:
+    """A test shell's session whose Modules page value carries each of `errors` in turn,
+    then the last one for good."""
+
+    def __init__(self, errors):
+        self.errors = list(errors)
+        self.reads = 0
+
+    def get(self, path):
+        assert path == "/m/ui/api/modules"
+        self.reads += 1
+        error = self.errors.pop(0) if len(self.errors) > 1 else self.errors[0]
+        return 200, {"modules": [], "error": error}
+
+
+def _listing_shell(tmp_path, monkeypatch, errors, *, start_timeout):
+    from moxi_ui.testing import shell as shell_mod
+
+    shell = shell_mod.TestShell(tmp_path / "home", start_timeout=start_timeout)
+    listing = _Listing(errors)
+    monkeypatch.setattr(shell, "session", lambda timeout: listing)
+    monkeypatch.setattr(shell_mod, "LISTED_EVERY_S", 0.01)
+    monkeypatch.setattr(shell_mod.TestShell, "running", property(lambda self: True))
+    return shell, listing
+
+
+def test_a_starting_test_shell_waits_for_a_listing_without_an_error(tmp_path, monkeypatch):
+    shell, listing = _listing_shell(
+        tmp_path, monkeypatch, ["the module snapshot is not ready yet",
+                                "moxi modules ran past 30 s", None], start_timeout=5.0)
+    shell._wait_listed()
+    assert listing.reads == 3
+
+
+def test_a_test_shell_that_lists_no_modules_in_its_time_raises_with_the_error(
+        tmp_path, monkeypatch):
+    shell, listing = _listing_shell(tmp_path, monkeypatch, ["moxi modules ran past 30 s"],
+                                    start_timeout=0.2)
+    monkeypatch.setattr(shell, "_stderr_text", lambda: "")
+    began = time.monotonic()
+    with pytest.raises(ShellError, match=r"listed no modules in 0\.2s: moxi modules ran "
+                                             r"past 30 s"):
+        shell._wait_listed()
+    assert time.monotonic() - began < 2.0 and listing.reads > 1

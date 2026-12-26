@@ -3,9 +3,9 @@ import test from "node:test";
 
 import { healthEntries, healthLine, healthRest } from "../src/health-model.ts";
 import {
-  BlockHold, HOLD_CAP_MS, catalogueFailure, checksView, componentsView, couldAdd, doctorFailure, footItems, healthView,
-  installedCount, installedRows, joinAnd, missingLine, moduleWords, openedBy, ownHolds, phoneCounts, pressFailure,
-  requiresLine, routeOf, serversView, usedByLine, verdictOf,
+  BlockHold, HOLD_CAP_MS, catalogueFailure, checksView, componentsView, couldAdd, doctorFailure, footItems, healthMark,
+  healthView, installedCount, installedRows, joinAnd, missingLine, modulesSummary, moduleWords, openedBy, ownHolds,
+  phoneCounts, pressFailure, problemKind, requiresLine, routeOf, serversView, usedByLine, verdictMark, verdictOf,
 } from "../src/modules-model.ts";
 import { timesFor } from "../src/times.ts";
 
@@ -434,4 +434,50 @@ test("the route the page writes for what it has open", () => {
   assert.equal(routeOf("cache", null, false), "modules/cache");
   assert.equal(routeOf("cache", "components", false), "modules/cache/components");
   assert.equal(routeOf("ui", "servers", false), "modules/ui/servers");
+});
+
+// --- The header and the marks ----------------------------------------------------------------
+
+
+test("the header's summary counts what is installed, then failing and warning checks only where there are some", () => {
+  assert.deepEqual(modulesSummary(null, null), []);
+  const value = { error: null, core: { version: "2.0.0" }, modules: [mod("ui"), mod("cache")] };
+  assert.deepEqual(modulesSummary(value, null), [{ figure: 3, text: " installed" }]);
+  assert.deepEqual(modulesSummary({ ...value, core: null }, run([row("ui", "a", "ok")])), [{ figure: 2, text: " installed" }]);
+  assert.deepEqual(modulesSummary(value, run([row("ui", "a", "fail"), row("cache", "b", "warn")])),
+                   [{ figure: 3, text: " installed" }, { figure: 1, text: " failing" }, { figure: 1, text: " warning" }]);
+  assert.deepEqual(modulesSummary(value, run([row("ui", "a", "warn"), row("cache", "b", "warn")])),
+                   [{ figure: 3, text: " installed" }, { figure: 2, text: " warnings" }]);
+  // A check about a part not installed at the run counts for nothing.
+  assert.deepEqual(modulesSummary(value, run([row("ui", "a", "fail", { needs: "x" })])), [{ figure: 3, text: " installed" }]);
+});
+
+test("Health's mark: failed for a failing check or a run that could not run, the diamond for warnings alone", () => {
+  assert.equal(healthMark(null), null);
+  assert.equal(healthMark({ at: null, running: true, rows: [], error: null }), null);
+  assert.equal(healthMark(run([], { error: "boom" })), "failed");
+  assert.equal(healthMark(run([row("ui", "a", "fail"), row("ui", "b", "warn")])), "failed");
+  assert.equal(healthMark(run([row("ui", "a", "warn"), row("ui", "b", "ok")])), "yours");
+  assert.equal(healthMark(run([row("ui", "a", "ok"), row("ui", "b", "off")])), "done");
+});
+
+test("a failing check is a failure notice and a warning a waiting one", () => {
+  assert.equal(problemKind({ module: "ui", name: "a", failing: true, detail: null, fix: null }), "failure");
+  assert.equal(problemKind({ module: "ui", name: "a", failing: false, detail: null, fix: null }), "waiting");
+});
+
+test("a row's mark follows its verdict: failed, the diamond, done, idle, or none with no verdict", () => {
+  assert.equal(verdictMark("ui", null), null);
+  assert.equal(verdictMark("ui", run([])), null);
+  const value = run([row("ui", "a", "fail"), row("ui", "b", "warn"), row("cache", "c", "warn"), row("cache", "d", "ok"),
+                     row("comms", "e", "ok"), row("turns", "f", "off"), row("usage", "g", "fail", { needs: "x" })]);
+  assert.equal(verdictMark("ui", value), "failed");
+  assert.equal(verdictMark("cache", value), "yours");
+  assert.equal(verdictMark("comms", value), "done");
+  assert.equal(verdictMark("turns", value), "idle");
+  // Not checked yet: no row of the module at all.
+  assert.equal(verdictOf("notes", value)?.text, "not checked yet");
+  assert.equal(verdictMark("notes", value), "idle");
+  // Only rows about parts not installed: no verdict, and no mark.
+  assert.equal(verdictMark("usage", value), null);
 });

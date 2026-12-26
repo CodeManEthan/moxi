@@ -7,6 +7,7 @@ import moxi.store
 import pytest
 
 from moxi.config import ConfigError, check_text
+from moxi_dev.testing import time_settings
 from moxi_usage import accounts, cli, limits, notices, pagehandlers, readings, settings
 from moxi_usage.readings import Reading
 
@@ -382,6 +383,44 @@ def test_limits_text_json_and_page_show_the_reset_of_the_current_period(tmp_path
     assert any("reset early at" in line and "88% used before" in line for line in lines)
     page = pagehandlers._limits_value(result.as_dict())
     assert [r["unscheduled_reset"] for r in page["rows"]] == [None, shown]
+
+
+def early_words(seen, scheduled, *, now):
+    """The text line's words for a weekly reset seen at `seen` ahead of `scheduled`, in
+    Chicago on a 12-hour clock."""
+    time_settings("America/Chicago", "12-hour")
+    reset = readings.UnscheduledReset("main", "claude", "plan", WEEK, seen - 600, 88.0,
+                                      seen, 0.0, scheduled)
+    row = limits.Row(harness="claude", limit_id="plan", window_minutes=WEEK,
+                     label="Weekly", state="fresh", unscheduled_reset=reset)
+    return limits.unscheduled_reset_words(row, now=now)
+
+
+def test_an_early_reset_on_the_day_it_was_due_names_both_days():
+    # Dec 19 4:01 PM and Dec 20 6:52 PM in Chicago, read on Dec 20.
+    words = early_words(utc("2026-12-19T22:01:00"), utc("2026-12-21T00:52:00"),
+                        now=utc("2026-12-21T02:00:00"))
+    assert words == ("Weekly reset early at Dec 19 4:01 PM, 88% used before, "
+                     "ahead of today 6:52 PM")
+
+
+def test_an_early_reset_on_one_day_names_no_day_today_and_one_day_before():
+    seen, scheduled = utc("2026-12-19T22:01:00"), utc("2026-12-20T00:52:00")
+    assert early_words(seen, scheduled, now=utc("2026-12-20T02:00:00")) == (
+        "Weekly reset early at 4:01 PM, 88% used before, ahead of 6:52 PM")
+    assert early_words(seen, scheduled, now=utc("2026-12-23T02:00:00")) == (
+        "Weekly reset early at Dec 19 4:01 PM, 88% used before, ahead of Dec 19 6:52 PM")
+
+
+def test_the_days_of_an_early_reset_are_the_shown_zones():
+    # 11:00 PM Dec 19 and 1:00 AM Dec 20 in Chicago, both on Dec 20 in UTC.
+    assert early_words(utc("2026-12-20T05:00:00"), utc("2026-12-20T07:00:00"),
+                       now=utc("2026-12-20T18:00:00")) == (
+        "Weekly reset early at Dec 19 11:00 PM, 88% used before, ahead of today 1:00 AM")
+    # 5:00 PM and 7:00 PM Dec 19 in Chicago, a UTC midnight between them.
+    assert early_words(utc("2026-12-19T23:00:00"), utc("2026-12-20T01:00:00"),
+                       now=utc("2026-12-20T02:00:00")) == (
+        "Weekly reset early at 5:00 PM, 88% used before, ahead of 7:00 PM")
 
 
 def codex_week():

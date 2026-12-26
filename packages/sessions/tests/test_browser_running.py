@@ -3,10 +3,12 @@ starts sessions' real page server: the running group first, its rows named and p
 Home words them, the session it holds drawn nowhere else, a row opened in place; no group
 when nothing runs, and a failed read's line; a filter keeping the launches its list holds,
 and no group under the find field; a waiting session nothing keeps warm drawn as a plain
-warning with `Open` alone; the line at a transcript's start that says a Claude Code session
+warning with its chevron alone; the line at a transcript's start that says a Claude Code session
 was started by hand, from its head and launcher's one answer, and a Codex session's plain
-start line; and a small install, with ui and sessions only, which draws none of it and
-leaves no gap.
+start line; a small install, with ui and sessions only, which draws none of it and
+leaves no gap; and the clipped-text check over the Running table, with launcher's state
+in a launch's Harness cell, opened rows that name the model the cell leaves out, and a
+launch with no session id, each running row's cells on one line from 1280 px up.
 
 Launcher's `running` route is answered in the browser (`LauncherStub`), so each test sets
 the launches it needs, and the shell's push stream is kept from bringing the real
@@ -31,8 +33,8 @@ from moxi import modules
 from playwright.sync_api import expect
 
 from moxi_sessions.testing import CodexRollout
-from test_browser_list import (changed_at, claude, clock_pattern, count_line, env_of, filter_button, group, in_zone,
-                               keys, open_list, sid, tid)
+from test_browser_list import (WRAPPED_ROWS, changed_at, claude, clock_pattern, count_line, env_of,
+                               filter_button, group, in_zone, keys, open_list, sid, tid)
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -57,9 +59,10 @@ def iso_in(seconds: float) -> str:
 
 def launch(request_id: str, session_id: str | None, name: str, *, harness: str = "claude", slot: str = "3",
            project: str = "atlas-api", waits: int = 0, covered: bool = False,
-           said: str | None = "Done. I changed three files.") -> dict:
+           said: str | None = "Done. I changed three files.", model: str | None = None) -> dict:
     """One running launch in launcher's declared shape, warm for 20 minutes, waiting on
-    `waits` agents, its latest message `said` by the agent a minute ago."""
+    `waits` agents, its latest message `said` by the agent a minute ago, run on `model`
+    where one is given."""
     return {
         "request_id": request_id, "harness": harness, "session_id": session_id, "name": name, "identity": None,
         "where": {"target": "slot", "slot": slot, "project_key": project, "folder": project},
@@ -68,6 +71,7 @@ def launch(request_id: str, session_id: str | None, name: str, *, harness: str =
         "waits": {"kind": "agents", "count": waits} if waits else None,
         "covered": covered,
         "activity": {"at": iso_in(-60), "by": "agent", "text": said} if said is not None else None,
+        **({"model": model} if model is not None else {}),
     }
 
 
@@ -178,9 +182,14 @@ def test_a_loud_row_is_a_plain_warning_with_open_alone(full_shell, ui_contexts, 
     expect(row).to_have_attribute("fact-heavy", "")
     expect(row).to_have_attribute("lead", "waiting on 2 agents")
     expect(row).not_to_have_attribute("note", re.compile(""))
-    # Its one act is `Open`, beside launcher's state; nothing on it keeps the session warm.
-    expect(row.locator('[slot="acts"]:not([data-part="state"])')).to_have_count(1)
-    expect(row.locator('[slot="acts"][data-part="state"] moxi-launcher-state')).to_have_count(1)
+    # Its one control is its chevron; launcher's state sits in its Harness cell; nothing on
+    # it keeps the session warm.
+    expect(row.get_by_role("button")).to_have_count(1)
+    expect(row.locator('.c-harness > [data-part="state"] moxi-launcher-state')).to_have_count(1)
+    expect(row.locator('.c-state moxi-ui-mark')).to_have_attribute("state", "running")
+    expect(row.locator('.c-state .words')).to_have_text("waiting on 2 agents")
+    expect(row.locator('.c-state .words')).to_have_class(re.compile(r"(?:^|\s)moxi-need(?:\s|$)"))
+    expect(row.locator('.c-cache .moxi-need')).to_have_text(re.compile(rf"^goes cold at {T}$"))
     expect(row.get_by_role("button", name="Keep warm")).to_have_count(0)
     expect(row.locator('[data-action="keep-warm"]')).to_have_count(0)
     row.get_by_role("button", name="Open").click()
@@ -264,7 +273,7 @@ def test_the_running_group_comes_first_and_holds_its_sessions_alone(full_shell, 
     _, view, _ = open_with(full_shell, ui_contexts, [
         launch("r-1", sid(1), "builder-1", waits=2),
         launch("r-9", None, "planner", slot="4", project="kestrel-web", said=None)], times=ui_times)
-    expect(labels(view)).to_have_text(["2 running", "Active recently"])
+    expect(labels(view)).to_have_text(["Running", "Active recently"])
     rows = running(view).locator("moxi-ui-row")
     expect(rows).to_have_count(2)
     # The uncovered waiting launch leads, named and placed as Home words it.
@@ -281,13 +290,100 @@ def test_the_running_group_comes_first_and_holds_its_sessions_alone(full_shell, 
     second = rows.nth(1)
     expect(second).to_have_attribute("where", "slot 4 · kestrel-web")
     expect(second).to_have_attribute("rest", "launched")
-    expect(second.locator('[slot="acts"]')).to_have_count(0)
+    expect(second.locator(".c-state .words")).to_have_text("launched")
+    expect(second.get_by_role("button")).to_have_count(0)
+    expect(second).not_to_have_attribute("toggles", re.compile(""))
+    # The group's head: its count and what it holds.
+    head = running(view).locator(".moxi-section-head")
+    expect(head.locator('[data-line="group-count"]')).to_have_text("2")
+    expect(head.locator('[data-line="group-note"]')).to_have_text("launched by Moxi")
+    expect(view.locator('[data-part="summary"] [data-line="running"]')).to_have_text("2 running")
     # The running session is not drawn again under Active recently.
     assert keys(group(view, "recent").locator("moxi-ui-row"), 2) == [f"claude/{sid(2)}", f"codex/{tid(1)}"]
     # A running row opens in place, as the list's rows do.
     first.get_by_role("button", name="Open").click()
     expect(first).to_have_attribute("open", "")
     expect(first.get_by_role("button", name="Close")).to_be_visible()
+    ui_times.check(view)
+
+
+#: Those of a row's cells, or its labels, whose words take more than one line, by their classes.
+WRAPPED_CELLS = """(cells) => cells.filter((cell) => {
+  const words = document.createRange();
+  words.selectNodeContents(cell);
+  const style = getComputedStyle(cell);
+  const line = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
+  return words.getBoundingClientRect().height >= line * 1.5;
+}).map((cell) => cell.className)"""
+
+
+def kept_warm(request_id: str, session_id: str) -> dict:
+    """Launcher's state of the live launch `request_id`, as its `/api/state` sends it: kept
+    warm, and nothing wrong."""
+    return {"session_id": session_id, "request_id": request_id, "relaunch": None, "recycle": None,
+            "keep_warm": {"on": True, "holds": [], "nudges": 0, "last": None, "window": None},
+            "red": False, "since": None, "why": None, "word": None, "run_id": None, "unreadable": None}
+
+
+def test_the_running_table_and_an_opened_row_cut_off_no_text_at_any_width(full_shell, ui_contexts, ui_times,
+                                                                           ui_clip_check):
+    """The clipped-text check over the Running table: a launch whose Harness cell holds
+    launcher's state and, in a box 1200 px wide, its model, opened; a launch whose session
+    can't be read, opened; and a launch with no session id, which can't open. From 1280 px
+    up the launches keep their facts, and the table its labels, on one line, the message
+    aside, and the model stands in the opened rows instead."""
+    page, view, _ = open_with(full_shell, ui_contexts, [
+        launch("r-1", sid(1), "builder-1", waits=2, model="claude-opus-5-5"),
+        launch("r-3", sid(9), "reviewer", slot="2", model="claude-sonnet-5-6"),
+        launch("r-9", None, "planner", slot="4", project="kestrel-web",
+               said="Read the brief and planned the slices before the build starts.")], times=ui_times)
+    # Launcher's state as it is for a live launch: the shell's own launcher holds none.
+    state = {"state": "up", "detail": None, "sessions": [kept_warm("r-1", sid(1)), kept_warm("r-3", sid(9))],
+             "refused": None}
+    page.route("**/m/launcher/api/state*", lambda route: route.fulfill(
+        status=200, content_type="application/json", body=json.dumps(state)))
+    view = open_list(page)
+    first, unread = launched_row(view, "r-1"), launched_row(view, "r-3")
+    expect(first.locator(".c-harness")).to_have_text(re.compile(r"^\s*Claude Code · claude-opus-5-5\s*warm\s*$"))
+    expect(launched_row(view, "r-9").locator(".c-state .more")).to_have_text(
+        "Read the brief and planned the slices before the build starts.")
+    # The model the session's own read gives, and where the read fails, the launch's.
+    for row, model in ((first, "claude-model-x"), (unread, "claude-sonnet-5-6")):
+        row.get_by_role("button", name="Open").click()
+        expect(row).to_have_attribute("open", "")
+        expect(row.locator('[data-part="opened"] [data-line="session"]')).to_contain_text(f"claude · {model}")
+    # No session of that id is on disk, so its read finds none.
+    expect(unread.locator('[data-part="opened"] [role="status"]')).to_contain_text("Moxi couldn't read the session")
+
+    def one_line(width: int) -> None:
+        # Each row but the launch with no session id, whose own message follows its state.
+        wrapped = view.locator('moxi-ui-row:not([data-request="r-9"])').evaluate_all(WRAPPED_ROWS)
+        assert wrapped == [], f"at {width} px these rows take more than one line: {wrapped}"
+        # That launch's row too, but for the State cell its message stands in.
+        cells = launched_row(view, "r-9").locator('[slot="cell"]:not(.c-state)')
+        expect(cells).to_have_count(5)
+        assert cells.evaluate_all(WRAPPED_CELLS) == [], f"at {width} px"
+        labels = view.locator(".s-running .moxi-labels").get_by_role("columnheader")
+        expect(labels.filter(has_text="Last message")).to_have_count(1)
+        assert labels.evaluate_all(WRAPPED_CELLS) == [], f"labels at {width} px"
+
+    for width in (1280, 1440, 1920):
+        page.set_viewport_size({"width": width, "height": 900})
+        expect(first.locator(".c-harness")).to_be_visible()
+        expect(first.locator(".c-harness .model")).to_be_hidden()
+        expect(first.locator('[data-part="opened"] [data-line="session"]')).to_be_visible()
+        one_line(width)
+    # A box 1200 px wide and more has the room: the model is back in the Harness cell.
+    # The page keeps the box under that, so the test widens the box alone.
+    box = running(view).locator(".moxi-box")
+    box.evaluate("(box) => { box.style.width = '1240px'; }")
+    assert box.evaluate("(box) => box.clientWidth") >= 1200
+    expect(first.locator(".c-harness .model")).to_be_visible()
+    one_line(1920)
+    box.evaluate("(box) => { box.style.width = ''; }")
+    expect(first.locator(".c-harness .model")).to_be_hidden()
+    ui_clip_check(page)
+    expect(first).to_have_attribute("open", "")
     ui_times.check(view)
 
 
@@ -302,7 +398,7 @@ def test_a_value_of_launchers_topic_alone_draws_the_group(full_shell, ui_context
     view = open_list(page)
     row = launched_row(view, "r-t")
     expect(row).to_have_attribute("name", "from-topic", timeout=30_000)
-    expect(labels(view).first).to_have_text("1 running")
+    expect(labels(view).first).to_have_text("Running")
     expect(row.get_by_role("button", name="Open")).to_be_enabled()
     expect(row.get_by_role("button", name="Keep warm")).to_have_count(0)
     assert page.evaluate("() => window.runningEvents") >= 1
@@ -330,15 +426,15 @@ def test_nothing_running_draws_no_group_and_a_failed_read_says_why(full_shell, u
 def test_a_filter_keeps_the_launches_its_list_holds_and_find_draws_no_group(full_shell, ui_contexts, ui_times):
     _, view, _ = open_with(full_shell, ui_contexts, [
         launch("r-1", sid(1), "builder-1"), launch("r-c", tid(1), "codex-run", harness="codex", slot="5")], times=ui_times)
-    expect(labels(view)).to_have_text(["2 running", "Active recently"])
+    expect(labels(view)).to_have_text(["Running", "Active recently"])
     button = filter_button(view, "harness")
     button.click()
     view.locator('[data-menu="harness"]').get_by_role("menuitemradio", name="Claude Code").click()
-    expect(button).to_have_class("set")
-    expect(labels(view)).to_have_text(["1 running", "Active recently"])
+    expect(button).to_have_class(re.compile(r"(?:^|\s)set(?:\s|$)"))
+    expect(labels(view)).to_have_text(["Running", "Active recently"])
     expect(running(view).locator("moxi-ui-row")).to_have_attribute("data-request", "r-1")
     view.get_by_role("button", name="Clear").click()
-    expect(labels(view)).to_have_text(["2 running", "Active recently"])
+    expect(labels(view)).to_have_text(["Running", "Active recently"])
 
     # The find field's results replace every group, the running one too, and keep its session.
     view.get_by_label("Find a session").fill(sid(1))
@@ -354,7 +450,8 @@ def test_a_small_install_draws_no_running_group_and_no_gap(small_shell, ui_conte
     view = open_list(page)
     expect(labels(view)).to_have_text(["Active recently"])
     expect(running(view)).to_have_count(0)
-    expect(view.get_by_text("running", exact=False)).to_have_count(0)
+    expect(view.get_by_role("heading", name="Running")).to_have_count(0)
+    expect(view.locator('[data-part="summary"] [data-line="running"]')).to_have_count(0)
     assert keys(group(view, "recent").locator("moxi-ui-row"), 3) == [
         f"claude/{sid(1)}", f"claude/{sid(2)}", f"codex/{tid(1)}"]
     # Active recently is the groups' first element: nothing stands above it.

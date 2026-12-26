@@ -18,6 +18,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from ..view import UNSCANNED
+
 #: The secrets interface the provider asks for.
 SECRETS_INTERFACE = 1
 #: What a tool answers, refused `redaction-off`, when secrets can't redact.
@@ -25,8 +27,6 @@ OFF_TEXT = ("Secrets can't be checked right now, so nothing was read. "
             "moxi doctor connector says why.")
 #: The start of every placeholder secrets writes.
 PLACEHOLDER = "[REDACTED:"
-#: The placeholder secrets gives a text it could not scan.
-UNSCANNED = "[REDACTED:unscanned]"
 
 
 class Off(Exception):

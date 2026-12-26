@@ -139,10 +139,10 @@ def test_a_lineno_the_line_carries_is_kept():
 SID = "aaaaaaaa-1111-4111-8111-111111111111"
 
 
-def test_find_for_session_searches_never_derives(projects):
+def test_a_probe_searches_never_derives(projects):
     write_transcript(projects, "-work-weird.dir", SID, [assistant_line()])
-    assert claude.find_for_session(projects, SID).name == f"{SID}.jsonl"
-    assert claude.find_for_session(projects, "bbbbbbbb-2222") is None
+    assert Path(claude.probe_root(projects, SID).path).name == f"{SID}.jsonl"
+    assert claude.probe_root(projects, "bbbbbbbb-2222").path is None
 
 
 def test_a_probe_records_a_hit_and_a_miss(projects):
@@ -157,7 +157,7 @@ def test_a_probe_records_a_hit_and_a_miss(projects):
 def test_an_absent_root_is_unreadable_never_a_miss(tmp_path):
     probe = claude.probe_root(tmp_path / "unmounted", SID)
     assert probe.outcome.startswith("unreadable:")
-    assert claude.find_for_session(tmp_path / "unmounted", SID) is None
+    assert probe.path is None
 
 
 def test_a_file_in_place_of_a_root_is_unreadable(tmp_path):
@@ -181,7 +181,6 @@ def test_a_root_without_permission_is_unreadable(tmp_path):
 def test_an_id_the_search_refuses_looks_at_nothing(projects, bad):
     probe = claude.probe_root(projects, bad)
     assert probe.outcome.startswith("refused:") and probe.path is None
-    assert claude.find_for_session(projects, bad) is None
 
 
 def test_a_non_string_id_is_refused(projects):
@@ -193,17 +192,17 @@ def test_the_newest_file_wins_when_two_projects_hold_the_id(projects):
     newer = write_transcript(projects, "new-project", SID, [assistant_line()])
     os.utime(older, (1_000_000, 1_000_000))
     os.utime(newer, (2_000_000, 2_000_000))
-    assert claude.find_for_session(projects, SID) == newer
+    assert claude.probe_root(projects, SID).path == str(newer)
 
 
 def test_a_found_path_is_kept_and_searched_again_once_gone(projects):
     first = write_transcript(projects, "a-project", SID, [assistant_line()])
-    assert claude.find_for_session(projects, SID) == first
+    assert claude.probe_root(projects, SID).path == str(first)
     second = write_transcript(projects, "b-project", SID, [assistant_line()])
     os.utime(second, (first.stat().st_mtime + 100,) * 2)
-    assert claude.find_for_session(projects, SID) == first, "the kept path stands"
+    assert claude.probe_root(projects, SID).path == str(first), "the kept path stands"
     first.unlink()
-    assert claude.find_for_session(projects, SID) == second
+    assert claude.probe_root(projects, SID).path == str(second)
     second.unlink()
     assert claude.probe_root(projects, SID).outcome == "miss"
 
@@ -220,10 +219,10 @@ def test_search_roots_has_no_default_live_root():
         claude.search_roots()  # type: ignore[call-arg]
 
 
-def test_search_roots_orders_live_archives_extra_and_drops_repeats(tmp_path):
+def test_search_roots_puts_live_before_extra_and_drops_repeats(tmp_path):
     home = Path("~").expanduser()
-    roots = claude.search_roots(live=tmp_path / "live", archives=["~/archive", tmp_path / "live"],
-                                extra=["/mnt/x", "~/archive"])
+    roots = claude.search_roots(live=tmp_path / "live",
+                                extra=["~/archive", tmp_path / "live", "/mnt/x", "~/archive"])
     assert roots == [tmp_path / "live", home / "archive", Path("/mnt/x")]
 
 

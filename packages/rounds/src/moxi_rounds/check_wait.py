@@ -127,13 +127,15 @@ def _running(lock_path: Path, at_once: int, now_s: float) -> list[str]:
 
 
 def _ahead(lock_path: Path, ticket: Path) -> int:
-    """How many live tickets stand ahead of `ticket` in the line."""
+    """How many live tickets stand ahead of `ticket` in a line it stands in too
+    (`check_line.share_a_place`)."""
     line = sorted((one for one in check_line.tickets(lock_path) if not one.dead),
                   key=check_line.order)
     own_one = next((one for one in line if one.path == ticket), None)
     if own_one is None:
         return len(line)
-    return sum(1 for one in line if check_line.order(one) < check_line.order(own_one))
+    return sum(1 for one in line if check_line.order(one) < check_line.order(own_one)
+               and check_line.share_a_place(one, own_one))
 
 
 def words(fields: Mapping, waited_s: float, *, ahead: int, running: list[str],

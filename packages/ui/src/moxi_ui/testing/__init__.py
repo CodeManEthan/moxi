@@ -61,11 +61,12 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
     `LANDING_PATH`.
 `ui_days` (module scope)
     A `moxi_ui.testing.days.Days`: dates `days_ago` days before one today, the module's
-    anchor, read the first time it is asked and past midnight when that was less than two
-    minutes away. `ui_days.noon(2)` seeds a fixture's data and `ui_days.key(2)` names the
-    day the page groups it under, and the two agree even when the run crosses midnight.
-    `ui_days.wait_out_midnight()` waits out a midnight less than two minutes away, for
-    steps of a test that must fall on one date.
+    anchor, read the first time it is asked and past midnight when that was close: within
+    what the test's pytest-timeout bound leaves after half a minute for the test, and
+    within two minutes at most (`days.margin_for`). `ui_days.noon(2)` seeds a fixture's
+    data and `ui_days.key(2)` names the day the page groups it under, and the two agree
+    even when the run crosses midnight. `ui_days.wait_out_midnight()` waits out a midnight
+    as close, for steps of a test that must fall on one date.
 `ui_times`
     A `moxi_ui.testing.times.TimeArrangement`, given in turn as each of the two
     arrangements a page's times are tested in, so a test that takes it runs twice: the
@@ -424,7 +425,11 @@ def pytest_timeout_set_timer(item: pytest.Item, settings: Any) -> bool | None:
     """In a pytest-xdist worker, a `method="thread"` bound writes the overrunning test's
     stacks to standard error before pytest-timeout's own ending (see the module doc). Any
     other bound is pytest-timeout's alone, and so is this one when pytest-timeout has no
-    ending this can hand over to."""
+    ending this can hand over to. Every bound is noted first, for the margin a wait out of
+    midnight takes in this test (`moxi_ui.testing.days.margin_for`)."""
+    from .days import note_bound
+
+    note_bound(settings.timeout)
     if settings.method != "thread" or not hasattr(item.config, "workerinput"):
         return None
     ending = _pytest_timeouts_ending()
@@ -441,6 +446,13 @@ def pytest_timeout_set_timer(item: pytest.Item, settings: Any) -> bool | None:
     item.cancel_timeout = cancel  # pytest-timeout's own cancel hook calls it
     timer.start()
     return True
+
+
+def pytest_runtest_logfinish(nodeid: str, location: tuple[str, int | None, str]) -> None:
+    """The test has ended: the next one's bound is its own, or none."""
+    from .days import note_bound
+
+    note_bound(None)
 
 
 #: Whether this process has said that pytest-timeout has no ending to hand over to.

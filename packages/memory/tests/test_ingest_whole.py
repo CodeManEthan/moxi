@@ -1,6 +1,6 @@
-"""Grok, Muse and Antigravity sessions in the index: found (Grok's and Muse's with their
-project), read whole and put there in one transaction, and left out with a sessions too old
-to read them right; and which of Antigravity's tool outputs give a tail."""
+"""Grok, Muse, Antigravity and Copilot sessions in the index: found (Grok's and Muse's with
+their project), read whole and put there in one transaction, and left out with a sessions
+too old to read them right; and which of Antigravity's tool outputs give a tail."""
 
 import json
 import os
@@ -17,12 +17,12 @@ from moxi_memory import index, ingest, links, rows, state, table
 
 T = api.testing
 both = pytest.mark.parametrize("harness", ["grok", "muse"])
-every = pytest.mark.parametrize("harness", ["grok", "muse", "antigravity"])
+every = pytest.mark.parametrize("harness", ["grok", "muse", "antigravity", "copilot"])
 
 
 def config(**over):
     return {"harnesses": ["claude", "codex", "opencode", "pi", "grok", "muse",
-                          "antigravity"],
+                          "antigravity", "copilot"],
             "index.include_subagents": False, "index.tail_chars": 1000,
             "redact.sets": ["credentials", "broad"], **over}
 
@@ -80,6 +80,8 @@ def session(harness, **kw):
     call with its result, and an answer."""
     if harness == "antigravity":
         return AntigravitySession(api.root(harness), **kw)
+    if harness == "copilot":
+        return copilot_session(**kw)
     made = (T.GrokSession if harness == "grok" else T.MuseSession)(api.root(harness), **kw)
     named = "turn_id" if harness == "grok" else "run_id"
     if harness == "muse":
@@ -93,6 +95,21 @@ def session(harness, **kw):
         call = made.tool_call("Bash", {"command": f"{command} {name}"}, **turn_id)
         made.tool_result(call, f"{name} output", **turn_id)
         made.assistant(f"{name} answer", **turn_id)
+
+    made.turn = turn
+    return made
+
+
+def copilot_session(**kw):
+    """A Copilot session with `turn` as `session` gives it: each turn the main agent's."""
+    made = T.CopilotSession(api.root("copilot"), **kw)
+
+    def turn(name, *, command="make"):
+        made.user(f"{name} question")
+        call = made.tool_call("bash", {"command": f"{command} {name}"})
+        made.tool_result(call, f"{name} output")
+        made.assistant(f"{name} answer")
+        made.turn_end()
 
     made.turn = turn
     return made
@@ -296,7 +313,7 @@ def test_the_kinds_read_to_place_outputs_give_no_row_and_move_no_key():
     made.turn("zebra")
     made.write()
     [entry] = list(api.sources("antigravity"))
-    policy = rows.Policy(("credentials",), 1000)
+    policy = rows.Policy(("credentials",), 1000, None)
 
     def converted(kinds):
         read = api.records_since(entry.source, None, kinds=kinds).records
@@ -415,10 +432,10 @@ def test_a_read_that_does_not_finish_changes_nothing_and_is_done_again(harness, 
         if how == "is killed as it writes":
             put = ingest._put_exactly
 
-            def killed(conn, name, *rest):
+            def killed(conn, name, *rest, **how_put):
                 if name == "tails":
                     raise KeyboardInterrupt
-                return put(conn, name, *rest)
+                return put(conn, name, *rest, **how_put)
 
             patch.setattr(ingest, "_put_exactly", killed)
         else:

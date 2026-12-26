@@ -1,0 +1,780 @@
+"""Home's Projects row and the Projects page's picture test, in a real shell.
+
+A seeded module declares a `tools` stand-in so the shell's desk layout switches on; the
+tests verify:
+- the Projects row shows projects ordered by last activity, as many as fit one row, with
+  `All N projects` and `Add project`, and no heading promising pins;
+- clicking a tile opens `/m/projects/open/<key>`, including an odd key and a project that
+  was removed after Home loaded;
+- `Add project` opens the add dialog, fills the name from the folder (POSIX or Windows)
+  until typed in then never again, and adds a project that then appears first in the row;
+- `Browse` in the dialog lists the folders under the home folder, folders alone with hidden
+  ones left out and names that differ by case alone kept apart, opens a folder and goes
+  back up its path, and `Use this folder` fills the folder and the name; it works by
+  keyboard inside the one dialog, Escape shutting the panel alone, and its roots line, a
+  gone root, a long list's count and long names clip no text at any width;
+- an install with no projects shows `No projects yet` and `Add project`;
+- a failed `/api/projects` read adds `couldn't read Projects` to Home's count line until
+  a good read arrives;
+- without a `tools` component, Home keeps its rows frame unchanged;
+- no text is clipped at 390, 1280, 1440 or 1920 px;
+- a `@pytest.mark.render` test shoots the Projects page with data.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+import textwrap
+import time
+from pathlib import Path
+
+import pytest
+from playwright.sync_api import expect
+
+import projects_page_kit as kit
+from moxi_projects import store
+
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
+              pytest.mark.skipif(not sys.platform.startswith("linux"),
+                                 reason="projects' Home row is checked in a browser on "
+                                        "Linux; the Windows and macOS runs are owed")]
+
+#: A minimal module whose `tools` component turns on ui's desk layout on Home.
+DESK_MODULE = textwrap.dedent('''\
+    INTERFACES = frozenset()
+    SUMMARY = "A stand-in tools section that switches on Home's desk layout."
+    OPTIONAL = {}
+    GATED = {}
+    INTERNAL_ENV = {}
+    PAGE = "moxi_desk.page:PAGE"
+    COMPONENTS = {
+        "tools": {"script": "tools.js", "title": "Tools", "doc": "Desk stand-in",
+                  "contract": 1, "place": "block", "home": True, "home_as": "tools",
+                  "order": 10},
+    }
+''')
+
+DESK_PAGE = textwrap.dedent('''\
+    from moxi import modules
+
+    _ui = modules.load("ui", interface=3)
+    lb = _ui.api.loopback
+    PAGE = lb.Page(assets="web", routes=())
+''')
+
+DESK_JS = textwrap.dedent('''\
+    class DeskTools extends HTMLElement {
+      connectedCallback() {
+        if (this.shadowRoot) return;
+        const root = this.attachShadow({ mode: "open" });
+        const box = document.createElement("div");
+        box.textContent = "Nothing running";
+        root.append(box);
+      }
+    }
+    if (!customElements.get("moxi-desk-tools")) customElements.define("moxi-desk-tools", DeskTools);
+''')
+
+#: Five projects with distinct `created` times out of key order, plus an odd key.
+SEED_ROWS = (
+    ("alpha-old", "code/alpha-old", "2025-11-03T12:00:00Z"),
+    ("delta.web", "code/delta.web", "2026-12-23T12:00:00Z"),
+    ("zebra-mid", "code/zebra-mid", "2026-12-19T12:00:00Z"),
+    ("Beta_1.2", "code/beta-1-2", "2026-12-21T12:00:00Z"),
+    ("long-project-name-that-wraps-cleanly-across-narrow-widths", "code/long-name",
+     "2026-12-15T12:00:00Z"),
+)
+
+
+def _install_desk(site: Path) -> Path:
+    """Install the stand-in `desk` module into `site` alongside projects' hiding kit."""
+    pkg = site / "moxi_desk"
+    (pkg / "web").mkdir(parents=True, exist_ok=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "module.py").write_text(DESK_MODULE, encoding="utf-8")
+    (pkg / "page.py").write_text(DESK_PAGE, encoding="utf-8")
+    (pkg / "web" / "tools.js").write_text(DESK_JS, encoding="utf-8")
+    info = site / "moxi_desk-0.1.0.dist-info"
+    info.mkdir(exist_ok=True)
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: moxi-desk\nVersion: 0.1.0\n",
+                                   encoding="utf-8")
+    (info / "entry_points.txt").write_text("[moxi.modules]\ndesk = moxi_desk.module\n",
+                                           encoding="utf-8")
+    return site
+
+
+#: A stand-in launcher module serving `/api/running` and `/api/launches` from a JSON file
+#: written by the test in its state directory (`feed.json`).
+FAKE_LAUNCHER_MODULE = textwrap.dedent('''\
+    INTERFACES = frozenset()
+    SUMMARY = "A stand-in launcher for Home Projects row tests."
+    OPTIONAL = {}
+    GATED = {}
+    INTERNAL_ENV = {}
+    PAGE = "fake_launcher.page:PAGE"
+    COMPONENTS = {}
+''')
+
+FAKE_LAUNCHER_PAGE = textwrap.dedent('''\
+    import json
+    import os
+    from pathlib import Path
+    from moxi import modules
+
+    _ui = modules.load("ui", interface=3)
+    lb = _ui.api.loopback
+    Out, Field = lb.Out, lb.Field
+
+    WHERE = Out("table", items={"target": Out("string"),
+                                "slot": Out("string", nullable=True),
+                                "project_key": Out("string", nullable=True),
+                                "folder": Out("string")})
+    ACTIVITY = Out("table", nullable=True, items={"at": Out("string"),
+                                                  "by": Out("string", nullable=True),
+                                                  "text": Out("string", nullable=True)})
+    SESSION = Out("table", items={"request_id": Out("string"), "where": WHERE,
+                                  "started_at": Out("string"), "activity": ACTIVITY})
+    RUNNING = {"state": Out("string"), "detail": Out("string", nullable=True),
+               "count": Out("int"), "sessions": Out("list", items=SESSION)}
+    LAUNCH = Out("table", items={"request_id": Out("string"), "created_at": Out("string"),
+                                 "project_key": Out("string", nullable=True),
+                                 "state": Out("string")})
+    LAUNCHES = {"state": Out("string"), "detail": Out("string", nullable=True),
+                "launches": Out("list", items=LAUNCH)}
+
+    def _feed():
+        path = Path(os.environ["XDG_STATE_HOME"]) / "fake-launcher.json"
+        if not path.exists():
+            return {"running": {"state": "up", "detail": None, "count": 0, "sessions": []},
+                    "launches": {"state": "up", "detail": None, "launches": []}}
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def read_running(call):
+        return _feed()["running"]
+
+    def read_launches(call):
+        return _feed()["launches"]
+
+    PAGE = lb.Page(
+        assets="web",
+        routes=(
+            lb.Route("/api/running", "read", "fake_launcher.page:read_running",
+                     returns=RUNNING, gateway=True),
+            lb.Route("/api/launches", "read", "fake_launcher.page:read_launches",
+                     query={"limit": Field("int", required=False, max=200)},
+                     returns=LAUNCHES),
+        ),
+    )
+''')
+
+
+def _install_fake_launcher(site: Path) -> Path:
+    """Install the stand-in `launcher` module into `site`."""
+    pkg = site / "fake_launcher"
+    (pkg / "web").mkdir(parents=True, exist_ok=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "module.py").write_text(FAKE_LAUNCHER_MODULE, encoding="utf-8")
+    (pkg / "page.py").write_text(FAKE_LAUNCHER_PAGE, encoding="utf-8")
+    # Moxi takes the module `launcher` only from a distribution named moxi-launcher.
+    info = site / "moxi_launcher-0.1.0.dist-info"
+    info.mkdir(exist_ok=True)
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: moxi-launcher\nVersion: 0.1.0\n",
+                                   encoding="utf-8")
+    (info / "entry_points.txt").write_text("[moxi.modules]\nlauncher = fake_launcher.module\n",
+                                           encoding="utf-8")
+    return site
+
+
+def _desk_options(site: Path, *, with_launcher: bool = False) -> dict:
+    opts = kit.options(site, with_fixture=False)
+    _install_desk(site)
+    if with_launcher:
+        _install_fake_launcher(site)
+        opts["leave_out"] = [name for name in opts["leave_out"] if name != "launcher"]
+        _keep_site_launcher(site)
+    return opts
+
+
+#: Appended to the kit's `sitecustomize.py` when the stand-in launcher is installed: the
+#: environment's own moxi-launcher stays hidden, and the stand-in in this directory, of
+#: the same name, is found.
+_KEEP_SITE_LAUNCHER = '''
+
+from pathlib import Path as _Path
+
+_SITE = _Path(__file__).resolve().parent
+
+
+def _found_here(cls, **kwargs):
+    for dist in _discover(**kwargs):
+        name = (dist.name or "").lower().replace("_", "-")
+        where = getattr(dist, "_path", None)
+        if name == "moxi-launcher":
+            if where is not None and _Path(str(where)).resolve().parent == _SITE:
+                yield dist
+        elif name not in HIDDEN:
+            yield dist
+
+
+Distribution.discover = classmethod(_found_here)
+'''
+
+
+def _keep_site_launcher(site: Path) -> None:
+    hide = site / "sitecustomize.py"
+    hide.write_text(hide.read_text(encoding="utf-8") + _KEEP_SITE_LAUNCHER, encoding="utf-8")
+
+
+def _write_launcher_feed(shell, *, sessions: list[dict], launches: list[dict]) -> None:
+    path = Path(shell.env["XDG_STATE_HOME"]) / "fake-launcher.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = {
+        "running": {"state": "up", "detail": None, "count": len(sessions), "sessions": sessions},
+        "launches": {"state": "up", "detail": None, "launches": launches},
+    }
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _seed_timed(shell, rows=SEED_ROWS) -> None:
+    """Seed `rows` with explicit `created` timestamps so activity order is deterministic."""
+    for key, rel, _created in rows:
+        (kit.home(shell) / rel).mkdir(parents=True, exist_ok=True)
+
+    def fill(conn) -> None:
+        conn.execute("DELETE FROM project_agents")
+        conn.execute("DELETE FROM projects")
+        for key, rel, created in rows:
+            root = str(kit.home(shell) / rel)
+            store.insert(conn, key=key, root=root)
+            conn.execute("UPDATE projects SET created = ? WHERE key = ?", (created, key))
+
+    store.write(fill, where=store.path(shell.env))
+
+
+def _home(page):
+    return page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")
+
+
+def _row_section(page):
+    return _home(page).locator('[data-section="projects"] moxi-projects-home-projects')
+
+
+@pytest.fixture(scope="module")
+def desk_shell(ui_shells, tmp_path_factory):
+    shell = ui_shells(**_desk_options(tmp_path_factory.mktemp("desk-projects")))
+    kit.record_terminal(shell)
+    _seed_timed(shell)
+    return shell
+
+
+@pytest.fixture(scope="module")
+def launcher_desk_shell(ui_shells, tmp_path_factory):
+    shell = ui_shells(**_desk_options(tmp_path_factory.mktemp("desk-launcher"),
+                                      with_launcher=True))
+    kit.record_terminal(shell)
+    _seed_timed(shell)
+    return shell
+
+
+@pytest.fixture
+def desk_page(desk_shell, ui_contexts):
+    _seed_timed(desk_shell)
+    page = ui_contexts(desk_shell, viewport={"width": 1440, "height": 900}).pages[0]
+    page.goto("/m/ui/")
+    expect(_row_section(page).locator('[data-part="tiles"]')).to_be_visible()
+    return page
+
+
+# --- the Projects row on desk Home --------------------------------------------------------
+
+def test_the_projects_row_orders_by_last_activity_and_fits_one_row(desk_shell, ui_contexts,
+                                                                   ui_times):
+    ui_times.apply(desk_shell)
+    _seed_timed(desk_shell)
+    page = ui_contexts(desk_shell, viewport={"width": 1440, "height": 900},
+                       **ui_times.context_args).pages[0]
+    page.clock.set_fixed_time(kit.noon(ui_times.zone))
+    launcher_reqs: list[str] = []
+    page.on("request", lambda req: launcher_reqs.append(req.url) if "/m/launcher/" in req.url else None)
+    page.goto("/m/ui/")
+    section = _row_section(page)
+    expect(section.locator("h2")).to_have_text("Projects")
+    expect(section).not_to_contain_text("Pinned")
+    expect(section.locator('[data-action="all"]')).to_have_text("All 5 projects")
+    expect(section.get_by_role("button", name="Add project")).to_be_visible()
+
+    # At 1440 px (column 1120 px), four tiles fit on one row, newest activity first.
+    tiles = section.locator("a.pj")
+    expect(tiles).to_have_count(4)
+    assert tiles.evaluate_all("els => els.map((el) => el.dataset.project)") == [
+        "delta.web", "Beta_1.2", "zebra-mid",
+        "long-project-name-that-wraps-cleanly-across-narrow-widths"]
+    expect(section.locator('a.pj[data-project="delta.web"] .meta')).to_have_text(
+        re.compile(r"^added Dec 2[234]$"))
+    assert launcher_reqs == []
+    ui_times.check(section)
+
+    # Narrowing to 600 px fits fewer tiles on one row; narrowing to 390 px fits one.
+    page.set_viewport_size({"width": 600, "height": 900})
+    expect(tiles).to_have_count(2)
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(tiles).to_have_count(1)
+    assert tiles.first.get_attribute("data-project") == "delta.web"
+
+
+def test_all_projects_link_opens_the_projects_page(desk_page):
+    _row_section(desk_page).locator('[data-action="all"]').click()
+    expect(desk_page.locator("#moxi-panel > moxi-projects-page")).to_be_visible()
+    assert desk_page.url.endswith("/m/projects/")
+
+
+def test_clicking_an_odd_key_tile_opens_that_project_on_the_projects_page(desk_page):
+    section = _row_section(desk_page)
+    tile = section.locator('a.pj[data-project="delta.web"]')
+    expect(tile).to_have_attribute("href", "/m/projects/open/delta.web")
+    tile.click()
+    panel = desk_page.locator("#moxi-panel > moxi-projects-page")
+    expect(panel.locator('moxi-ui-row[data-key="delta.web"]')).to_have_attribute("open", "")
+    assert desk_page.url.endswith("/m/projects/open/delta.web")
+
+    # Mixed-case key with punctuation too.
+    desk_page.goto("/m/ui/")
+    expect(_row_section(desk_page).locator('a.pj[data-project="Beta_1.2"]')).to_be_visible()
+    _row_section(desk_page).locator('a.pj[data-project="Beta_1.2"]').click()
+    expect(panel.locator('moxi-ui-row[data-key="Beta_1.2"]')).to_have_attribute("open", "")
+    assert desk_page.url.endswith("/m/projects/open/Beta_1.2")
+
+
+def test_clicking_a_tile_whose_project_has_gone_since_opens_the_list_with_a_note(
+        desk_shell, desk_page):
+    tile = _row_section(desk_page).locator('a.pj[data-project="zebra-mid"]')
+    expect(tile).to_be_visible()
+    # Remove the project after Home already drew its tile.
+    store.write(lambda conn: store.delete(conn, "zebra-mid"), where=store.path(desk_shell.env))
+    tile.click()
+    panel = desk_page.locator("#moxi-panel > moxi-projects-page")
+    expect(panel.locator('section[data-part="list"]')).to_have_attribute("data-state", "up")
+    expect(panel.locator('[data-line="unknown"]')).to_have_text("No project is named zebra-mid.")
+    assert desk_page.url.endswith("/m/projects/")
+
+
+def test_add_project_from_home_fills_name_from_dir_and_updates_the_row(desk_shell, desk_page):
+    section = _row_section(desk_page)
+    section.get_by_role("button", name="Add project").click()
+    dialog = section.locator('[data-part="add-dialog"]')
+    expect(dialog).to_be_visible()
+
+    add = dialog.locator("moxi-projects-add")
+    dir_field = add.get_by_label("Its folder", exact=True)
+    name = add.get_by_label("Name", exact=True)
+    expect(dir_field).to_be_focused()
+
+    # Switching to a real folder fills the name from /api/folder while untouched.
+    where = kit.home(desk_shell) / "code" / "fresh-home"
+    where.mkdir(parents=True, exist_ok=True)
+    dir_field.fill(str(where))
+    expect(name).to_have_value("fresh-home")
+
+    # Typing a custom name locks it permanently for this form.
+    name.fill("home-added")
+    dir_field.fill(str(kit.home(desk_shell) / "code" / "other-place"))
+    expect(name).to_have_value("home-added")
+    dir_field.fill(str(where))
+    expect(name).to_have_value("home-added")
+
+    add.get_by_role("button", name="Add project").click()
+    expect(dialog).to_have_count(0)
+    expect(section.locator('[data-action="all"]')).to_have_text("All 6 projects")
+    # Newly added project has the newest created time, so it stands first in the row.
+    expect(section.locator("a.pj").first).to_have_attribute("data-project", "home-added")
+
+
+def test_empty_install_shows_no_projects_yet_and_add_project(ui_shells, ui_contexts,
+                                                             tmp_path_factory):
+    shell = ui_shells(**_desk_options(tmp_path_factory.mktemp("desk-empty")))
+    kit.record_terminal(shell)
+    page = ui_contexts(shell, viewport={"width": 1440, "height": 900}).pages[0]
+    page.goto("/m/ui/")
+    section = _row_section(page)
+    expect(section.locator("h2")).to_have_text("Projects")
+    expect(section.locator('[data-action="all"]')).to_have_count(0)
+    expect(section.locator('[data-part="empty"]')).to_contain_text("No projects yet")
+    expect(section.get_by_role("button", name="Add project")).to_be_visible()
+
+    # Adding the first project replaces the empty state with a tile.
+    where = kit.home(shell) / "code" / "first-one"
+    where.mkdir(parents=True, exist_ok=True)
+    section.get_by_role("button", name="Add project").click()
+    add = section.locator("moxi-projects-add")
+    add.get_by_label("Its folder", exact=True).fill(str(where))
+    expect(add.get_by_label("Name", exact=True)).to_have_value("first-one")
+    add.get_by_role("button", name="Add project").click()
+    expect(section.locator('[data-part="empty"]')).to_have_count(0)
+    expect(section.locator('[data-action="all"]')).to_have_text("All 1 project")
+    expect(section.locator('a.pj[data-project="first-one"]')).to_be_visible()
+
+
+def test_failed_projects_read_marks_home_unread_until_it_recovers(desk_shell, ui_contexts):
+    page = ui_contexts(desk_shell, viewport={"width": 1440, "height": 900}).pages[0]
+    page.route("**/m/projects/api/projects", lambda route: route.fulfill(status=500, body="{}"))
+    page.goto("/m/ui/")
+    count = _home(page).locator("moxi-ui-home-count").get_by_test_id("count")
+    expect(count).to_contain_text("couldn't read Projects")
+    page.unroute("**/m/projects/api/projects")
+    page.evaluate("document.dispatchEvent(new Event('moxi-projects-changed'))")
+    expect(count).not_to_contain_text("couldn't read Projects")
+    expect(_row_section(page).locator("a.pj")).to_have_count(4)
+
+
+def test_without_a_tools_component_home_keeps_its_rows_frame(small_shell, ui_contexts):
+    page = ui_contexts(small_shell, viewport={"width": 1440, "height": 900}).pages[0]
+    page.goto("/m/ui/")
+    home = _home(page)
+    expect(home.get_by_text("Nothing needs you.")).to_be_visible()
+    expect(home.locator('[data-section="projects"]')).to_have_count(0)
+
+
+def test_with_launcher_orders_by_running_then_launches_then_added_in_at_most_two_reads(
+        launcher_desk_shell, ui_contexts, ui_times):
+    ui_times.apply(launcher_desk_shell)
+    _seed_timed(launcher_desk_shell, rows=(
+        ("alpha-old", "code/alpha-old", "2025-11-03T12:00:00Z"),
+        ("zeta-run", "code/zeta-run", "2025-10-01T12:00:00Z"),
+        ("zebra-mid", "code/zebra-mid", "2026-12-10T12:00:00Z"),
+        ("delta.web", "code/delta.web", "2026-12-21T12:00:00Z"),
+        ("Beta_1.2", "code/beta-1-2", "2026-12-15T12:00:00Z"),
+    ))
+    _write_launcher_feed(
+        launcher_desk_shell,
+        sessions=[
+            {"request_id": "r1", "where": {"target": "slot", "slot": "1",
+                                           "project_key": "alpha-old", "folder": "alpha-old"},
+             "started_at": "2026-12-24T10:00:00Z",
+             "activity": {"at": "2026-12-24T11:30:00Z", "by": "agent", "text": "working"}},
+            {"request_id": "r2", "where": {"target": "slot", "slot": "2",
+                                           "project_key": "alpha-old", "folder": "alpha-old"},
+             "started_at": "2026-12-24T11:00:00Z", "activity": None},
+            {"request_id": "r3", "where": {"target": "slot", "slot": "3",
+                                           "project_key": "zeta-run", "folder": "zeta-run"},
+             "started_at": "2026-12-24T11:45:00Z", "activity": None},
+        ],
+        launches=[
+            {"request_id": "l1", "created_at": "2026-12-23T09:00:00Z",
+             "project_key": "zebra-mid", "state": "started"},
+            {"request_id": "l2", "created_at": "2026-12-24T08:00:00Z",
+             "project_key": "Beta_1.2", "state": "failed"},
+        ],
+    )
+    page = ui_contexts(launcher_desk_shell, viewport={"width": 1440, "height": 900},
+                       **ui_times.context_args).pages[0]
+    page.clock.set_fixed_time(kit.noon(ui_times.zone))
+    launcher_reqs: list[str] = []
+    page.on("request", lambda req: launcher_reqs.append(req.url) if "/m/launcher/" in req.url else None)
+    page.goto("/m/ui/")
+    section = _row_section(page)
+    tiles = section.locator("a.pj")
+    expect(tiles).to_have_count(4)
+    expect(section.locator('a.pj[data-project="alpha-old"] .meta')).to_have_text("2 running")
+    assert tiles.evaluate_all("els => els.map((el) => el.dataset.project)") == [
+        "alpha-old", "zeta-run", "zebra-mid", "delta.web"]
+    expect(section.locator('a.pj[data-project="zeta-run"] .meta')).to_have_text("1 running")
+    expect(section.locator('a.pj[data-project="zebra-mid"] .meta')).to_have_text(
+        re.compile(r"^last used Dec 2[234]$"))
+    expect(section.locator('a.pj[data-project="delta.web"] .meta')).to_have_text(
+        re.compile(r"^added Dec 2[012]$"))
+    # At most two launcher reads for all five projects (never one per project).
+    assert len(launcher_reqs) <= 2, launcher_reqs
+
+
+def test_failed_or_old_launcher_reads_fall_back_with_no_home_error(launcher_desk_shell, ui_contexts):
+    _seed_timed(launcher_desk_shell)
+    page = ui_contexts(launcher_desk_shell, viewport={"width": 1440, "height": 900}).pages[0]
+    page.route("**/m/launcher/api/running", lambda route: route.fulfill(status=404, body="{}"))
+    page.route("**/m/launcher/api/launches*", lambda route: route.fulfill(status=500, body="{}"))
+    page.goto("/m/ui/")
+    section = _row_section(page)
+    expect(section.locator("a.pj")).to_have_count(4)
+    expect(section.locator('a.pj[data-project="delta.web"] .meta')).to_have_text(
+        re.compile(r"^added Dec 2[234]$"))
+    expect(section).not_to_contain_text("running")
+    count = _home(page).locator("moxi-ui-home-count").get_by_test_id("count")
+    expect(count).not_to_contain_text("couldn't read")
+
+
+def test_add_dialog_uses_the_dir_answer_for_invalid_names_taken_key_and_late_answer(
+        desk_shell, desk_page):
+    section = _row_section(desk_page)
+    section.get_by_role("button", name="Add project").click()
+    add = section.locator("moxi-projects-add")
+    dir_field = add.get_by_label("Its folder", exact=True)
+    name = add.get_by_label("Name", exact=True)
+
+    # First fill a valid folder so we also prove an invalid folder clears the auto-filled name.
+    good = kit.home(desk_shell) / "code" / "valid-one"
+    dir_field.fill(str(good))
+    expect(name).to_have_value("valid-one")
+
+    # Folders whose last segment fails rules.check_key leave Name blank.
+    dir_field.fill(str(kit.home(desk_shell) / "code" / "My Project"))
+    expect(name).to_have_value("")
+    dir_field.fill(str(kit.home(desk_shell) / ".config"))
+    expect(name).to_have_value("")
+
+    # A folder whose key is already taken says so.
+    dir_field.fill(str(kit.home(desk_shell) / "code" / "delta.web"))
+    expect(name).to_have_value("delta.web")
+    expect(add.locator('[data-line="name"]')).to_have_text("That name is taken.")
+
+    # A late /api/folder answer must never overwrite a name the user typed meanwhile.
+    held: list = []
+
+    def hold(route) -> None:
+        if "slow-folder" in route.request.url:
+            held.append(route)
+        else:
+            route.continue_()
+
+    desk_page.route("**/m/projects/api/folder?*", hold)
+    try:
+        # Reset by closing and reopening so `named` starts false.
+        desk_page.keyboard.press("Escape")
+        expect(section.locator('[data-part="add-dialog"]')).to_have_count(0)
+        section.get_by_role("button", name="Add project").click()
+        add = section.locator("moxi-projects-add")
+        dir_field = add.get_by_label("Its folder", exact=True)
+        name = add.get_by_label("Name", exact=True)
+
+        dir_field.fill(str(kit.home(desk_shell) / "code" / "slow-folder"))
+        deadline = time.monotonic() + 10
+        while not held and time.monotonic() < deadline:
+            desk_page.wait_for_timeout(50)
+        assert held, "expected /api/folder request for slow-folder"
+        name.fill("typed-by-user")
+        held[0].continue_()
+        desk_page.wait_for_timeout(300)
+        expect(name).to_have_value("typed-by-user")
+    finally:
+        desk_page.unroute("**/m/projects/api/folder?*")
+
+
+def test_add_dialog_holds_focus_on_tab_and_shift_tab_and_returns_it_on_close(desk_page):
+    section = _row_section(desk_page)
+    add_btn = section.get_by_role("button", name="Add project")
+    add_btn.click()
+    dialog = section.locator('[data-part="add-dialog"]')
+    expect(dialog).to_be_visible()
+
+    inside_dialog = """() => {
+      let el = document.activeElement;
+      while (el && el.shadowRoot && el.shadowRoot.activeElement) {
+        el = el.shadowRoot.activeElement;
+      }
+      if (!el) return null;
+      let node = el;
+      while (node) {
+        if (node.dataset && node.dataset.part === "add-dialog") {
+          return el.localName + ":" + (el.getAttribute("name") || el.getAttribute("data-action") || el.textContent.trim());
+        }
+        node = node.parentNode || (node.getRootNode && node.getRootNode().host) || null;
+      }
+      return null;
+    }"""
+
+    # Tab forward past every control in the dialog; focus must never leave it.
+    forward = []
+    for _ in range(10):
+        desk_page.keyboard.press("Tab")
+        where = desk_page.evaluate(inside_dialog)
+        assert where is not None, "Tab escaped the Add project dialog"
+        forward.append(where)
+    assert len(set(forward)) >= 4, forward
+
+    # Shift+Tab backward past every control in the dialog; focus must never leave it.
+    backward = []
+    for _ in range(10):
+        desk_page.keyboard.press("Shift+Tab")
+        where = desk_page.evaluate(inside_dialog)
+        assert where is not None, "Shift+Tab escaped the Add project dialog"
+        backward.append(where)
+    assert len(set(backward)) >= 4, backward
+
+    # Escape closes and returns focus to Add project.
+    desk_page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    expect(add_btn).to_be_focused()
+
+    # Clicking the scrim closes and returns focus to Add project.
+    add_btn.click()
+    expect(dialog).to_be_visible()
+    box = dialog.bounding_box()
+    assert box is not None
+    desk_page.mouse.click(5, 5)
+    expect(dialog).to_have_count(0)
+    expect(add_btn).to_be_focused()
+
+
+def _deep_active(page) -> dict | None:
+    """The focused element inside shadow roots: its tag, `data-*` set and whether it sits in
+    the Add dialog."""
+    return page.evaluate("""() => {
+      let el = document.activeElement;
+      while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+      if (!el) return null;
+      let node = el, inside = false;
+      while (node) {
+        if (node.dataset && node.dataset.part === "add-dialog") inside = true;
+        node = node.parentNode || (node.getRootNode && node.getRootNode().host) || null;
+      }
+      return { tag: el.localName, data: { ...el.dataset }, text: el.textContent.trim(), inside };
+    }""")
+
+
+def _open_browse(page):
+    section = _row_section(page)
+    section.get_by_role("button", name="Add project").click()
+    dialog = section.locator('[data-part="add-dialog"]')
+    add = dialog.locator("moxi-projects-add")
+    add.get_by_role("button", name="Browse", exact=True).click()
+    panel = add.locator('[data-part="browse"]')
+    expect(panel).to_have_attribute("data-state", "up")
+    return dialog, add, panel
+
+
+def _shown_dirs(panel) -> list[str]:
+    return panel.locator('[data-part="folders"] button').all_text_contents()
+
+
+def test_browse_lists_dirs_and_use_fills_the_dir_and_name(desk_shell, desk_page):
+    code = kit.home(desk_shell) / "code"
+    for name in ("wren", ".wren-hidden"):
+        (code / name).mkdir(parents=True, exist_ok=True)
+    # Wren beside wren only where the disk keeps names that differ by case alone apart.
+    apart = not (code / "Wren").exists()
+    if apart:
+        (code / "Wren").mkdir()
+    (code / "wren.txt").write_text("not a folder", encoding="utf-8")
+    dialog, add, panel = _open_browse(desk_page)
+    crumbs = panel.locator('[data-part="crumbs"]')
+    expect(crumbs).to_have_text(str(kit.home(desk_shell)))
+    panel.locator(f'[data-folder="{code}"]').click()
+    expect(crumbs).to_contain_text("code")
+    shown = _shown_dirs(panel)
+    if apart:
+        assert shown.index("Wren") + 1 == shown.index("wren"), shown
+    assert ".wren-hidden" not in shown and "wren.txt" not in shown
+    assert shown == sorted(shown, key=lambda name: (name.casefold(), name))
+
+    # Opening a folder, then going back up its path.
+    panel.locator(f'[data-folder="{code / "wren"}"]').click()
+    expect(panel.locator('[data-line="list"]')).to_have_text("No folders here.")
+    panel.locator(f'[data-part="crumbs"] button[data-path="{code}"]').click()
+    expect(panel.locator(f'[data-folder="{code / "wren"}"]')).to_be_visible()
+
+    panel.locator(f'[data-folder="{code / "wren"}"]').click()
+    expect(panel.locator('[data-line="list"]')).to_have_text("No folders here.")
+    panel.get_by_role("button", name="Use this folder").click()
+    expect(panel).to_have_count(0)
+    expect(add.get_by_label("Its folder", exact=True)).to_have_value(str(code / "wren"))
+    expect(add.get_by_label("Name", exact=True)).to_have_value("wren")
+    expect(add.get_by_role("button", name="Browse", exact=True)).to_be_focused()
+    expect(desk_page.locator("dialog[open]")).to_have_count(1)
+
+
+def test_browse_works_by_keyboard_inside_the_one_dialog(desk_shell, desk_page):
+    code = kit.home(desk_shell) / "code"
+    (code / "kbd-only").mkdir(parents=True, exist_ok=True)
+    section = _row_section(desk_page)
+    section.get_by_role("button", name="Add project").click()
+    dialog = section.locator('[data-part="add-dialog"]')
+    add = dialog.locator("moxi-projects-add")
+    expect(add.get_by_label("Its folder", exact=True)).to_be_focused()
+    desk_page.keyboard.press("Tab")
+    assert _deep_active(desk_page)["data"].get("action") == "browse"
+    desk_page.keyboard.press("Enter")
+    panel = add.locator('[data-part="browse"]')
+    expect(panel).to_have_attribute("data-state", "up")
+    expect(panel.locator('[data-part="folders"] button').first).to_be_focused()
+
+    # Down to code by Tab and Enter, never leaving the dialog.
+    for _ in range(60):
+        if _deep_active(desk_page)["data"].get("folder") == str(code):
+            break
+        desk_page.keyboard.press("Tab")
+        assert _deep_active(desk_page)["inside"], "Tab left the Add project dialog"
+    desk_page.keyboard.press("Enter")
+    expect(panel.locator('[data-part="crumbs"] [aria-current]')).to_have_text("code")
+    expect(panel.locator('[data-part="folders"] button').first).to_be_focused()
+    for _ in range(12):
+        desk_page.keyboard.press("Shift+Tab")
+        assert _deep_active(desk_page)["inside"], "Shift+Tab left the Add project dialog"
+
+    # Escape shuts the panel alone and gives the focus back to Browse; a second closes the dialog.
+    desk_page.keyboard.press("Escape")
+    expect(panel).to_have_count(0)
+    expect(dialog).to_be_visible()
+    expect(add.get_by_role("button", name="Browse", exact=True)).to_be_focused()
+    desk_page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+
+
+#: A Browse answer with two roots, one gone, a long list past 200 and long names, for the
+#: clip check: the page server's own answer for a real folder is in test_browse.py.
+LONG = "a-folder-name-long-enough-to-wrap-at-the-narrowest-width-there-is-" * 2
+
+
+def _long_answer(home: str) -> dict:
+    rows = [{"name": f"{i:03d}-{LONG}", "path": f"{home}/{i:03d}-{LONG}"} for i in range(200)]
+    return {"roots": [{"path": home, "state": "up"}, {"path": f"/srv/{LONG}", "state": "gone"}],
+            "note": None, "path": home, "root": home, "crumbs": [{"name": home, "path": home}],
+            "folders": rows, "more": 41, "problem": None}
+
+
+def test_browse_with_two_roots_and_a_long_list_clips_no_text(desk_shell, desk_page, ui_clip_check):
+    home = str(kit.home(desk_shell))
+    desk_page.route("**/m/projects/api/browse*", lambda route: route.fulfill(
+        status=200, content_type="application/json", body=json.dumps(_long_answer(home))))
+    try:
+        _dialog, _add, panel = _open_browse(desk_page)
+        roots = panel.locator('[data-part="roots"] button')
+        expect(roots).to_have_count(2)
+        expect(roots.nth(0)).to_have_attribute("aria-pressed", "true")
+        expect(roots.nth(1)).to_contain_text("isn't there")
+        expect(panel.locator('[data-part="folders"] button')).to_have_count(200)
+        expect(panel.locator('[data-line="list"]')).to_have_text(
+            "41 more folders aren't shown. Type the path to reach one.")
+        # The open dialog covers the top line, so the band is left as it is.
+        ui_clip_check(desk_page, toggle_band=False)
+    finally:
+        desk_page.unroute("**/m/projects/api/browse*")
+
+
+def test_home_projects_row_clips_no_text_at_any_width(desk_page, ui_clip_check):
+    ui_clip_check(desk_page)
+
+
+# --- render test of the Projects page with data -------------------------------------------
+
+RENDER_ROWS = (
+    kit.Row("atlas", "code/atlas", "project", "builder-1", ("planner", "reviewer"),
+            "notes/atlas"),
+    kit.Row("kestrel", "code/kestrel", "project", "builder-2", ("reviewer",), "notes/kestrel"),
+    kit.Row("orbit", "code/orbit", "project", "planner", (), "notes/orbit"),
+    kit.Row("quill", "code/quill", "project", "builder-2", (), "notes/quill"),
+)
+
+
+@pytest.mark.render
+def test_the_projects_page_with_data_cuts_off_no_text(ui_shells, ui_contexts, ui_render,
+                                                     tmp_path_factory):
+    shell = ui_shells(**kit.options(tmp_path_factory.mktemp("render-projects"),
+                                    with_fixture=False))
+    kit.record_terminal(shell)
+    kit.seed(shell, rows=RENDER_ROWS, with_notes=False, missing=("quill",))
+    page = ui_contexts(shell, viewport={"width": 1280, "height": 900}).pages[0]
+    page.goto("/m/projects/")
+    panel = page.locator("#moxi-panel > moxi-projects-page")
+    expect(panel.locator('section[data-part="list"]')).to_have_attribute("data-state", "up")
+    expect(panel.locator("moxi-ui-row")).to_have_count(len(RENDER_ROWS))
+    ui_render(page, module="projects")

@@ -30,8 +30,13 @@
     end_count_wait(request_id, ...) -> CountAnswer  # interface 8: its wait ended
     own_sessions(env) -> frozenset          # interface 9: the caller's launch's session ids
     seat_name(name, scope, request_id) -> SeatName | None  # interface 10: a seat's name
+    seat_handoff(key) -> dict | None        # interface 15: a seat's newest handoff file
+    start_skipped(env) -> bool              # interface 15: a start that shows a seat nothing
+    saved_asking(harness, cwd, env) -> SavedReading  # interface 18: what a harness has
+                                            # saved about asking, a project's files too
     ask_approval, read_approval, use_approval, free_approval  # interface 11: a module's
                                             # request for one act of the user's (`approvals`)
+    ask_approval(..., no_agent=True)        # interface 14: a request no agent asks
     stuck(session_id) -> bool               # whether the session's stuck mark still holds
     launch_on(machine, words) -> LaunchedOn # a launch on another machine (`remote`)
     machine_launches() -> list[dict]        # every recorded machine's launches, here too
@@ -54,12 +59,15 @@ row's).
 `launch` runs one launch in this order: resolve its values (`presets.resolve`), for a slot
 launch run crash discovery (`parks.discover_before_launch`, which may reserve crashed
 slots and settle others, or refuse `park or restore is running`), check the
-live state (`check`), compose it (`compose.build`, the call `preview` makes), find the
-command its target runs, write its row to the launch log (state `spawning`), make a memory
-snapshot seat's run (`memory_seat.start_run`) for a launch on one, then start it in its
-target (`targets`), which records the process and moves the row on. The session's
-readiness and its first turn come after, from the ready recorder and the first-turn
-sender.
+live state (`check`), compose it (`compose.build`, the call `preview` makes), run a
+Claude or Codex command found as npm's Windows cmd-shim as the program the shim runs
+(`targets.runnable`, as `preview` shows it), find the command its target runs, copy
+the cut session a seat's `memory_snapshot_session` names into the home its harness
+starts with and compose the resume of the copy, write its row to
+the launch log (state `spawning`), make a memory snapshot seat's run
+(`memory_seat.start_run`) for a launch on one, then start it in its target (`targets`),
+which records the process and moves the row on. The session's readiness and its first
+turn come after, from the ready recorder and the first-turn sender.
 
 **A launch's scratch folder** (`scratch.make`) is made last, after every step that can
 refuse or fail the launch and just before its target starts: its queue job's
@@ -132,7 +140,10 @@ default with a warning, as a comms name does without comms; so does a scratch ro
 `recycle_at_limit = relaunch`, recorded before a scratch launch was refused it. A replay
 or a fork drops a stored value of a retired catalog row (`limit_at`), and replays a value
 a live row has retired (`recycle_at_limit = compact`) as the row's unset value, with one
-warning (`catalog.drop_retired`). A
+warning (`catalog.drop_retired`). A replay of a launch recorded with a `warn_at` that
+names no mark the usage here warns at (`catalog.refuse_warn_mark`) comes back with it
+unset, with one warning, so the session still comes back and warns at nothing, as
+before. A
 relaunch's model pin (`pin.choose`) is its model only when the stored values name none;
 the new row records the stored model and a `model-pin` event, never the pin as a value.
 It never sends the row's
@@ -169,7 +180,8 @@ then gets the request's `stamps`.
 
 **A launch's stamps** (interface 4): a `LaunchRequest`'s `stamps` are variables set on
 its environment after the scrub, under a fork's rule: each one a present module lists in
-its `SESSION_ENV` under its own prefix, never the launcher's or turns'. Its values keep
+its `SESSION_ENV` under its own prefix, never the launcher's or turns' and never the
+operator's own stamp (`MOXI_COMMS_OPERATOR`). Its values keep
 them (`STAMPS`), and a replay given stamps keeps its own the same way.
 
 **Fresh headless reuse** (interface 5): `LaunchRequest.reuse` takes only a recorded
@@ -231,6 +243,26 @@ the row took. Names are compared qualified, the global scope bare. It raises `Bu
 (the presets file) when it can't read, and writes nothing but an older log's schema
 update.
 
+**A seat's newest handoff** (interface 15): `seat_handoff(key)` gives the newest handoff
+file of the seat `key`, picked or not, in the seat's own handoff folder (the folder of its
+newest launch, else that of `cwd`), as `{"path", "written_at"}`, `written_at` the file's
+last write as the launch log stamps times; None with no such folder or file
+(`handoffs.seat_written`). `start_skipped(env)` says whether a session's start shows its
+seat no lines of its own: a headless launch, a fork, or a session started from inside a
+launch another endpoint holds (`listen_handoff.start_skipped`). Both read only: neither
+marks a handoff picked nor claims a launch, and each writes nothing but an older log's
+schema update.
+
+**What a harness has saved about asking** (interface 18): `saved_asking(harness, cwd,
+env)` reads the settings files of Claude Code, Codex, Grok, Muse or OpenCode that decide
+whether the harness asks before a shell command or a file write and whether its sandbox
+lets a command reach out: the administrator's and the person's files `env` places, and
+with a `cwd` that project's files too. A `SavedReading` holds each value found
+(`SavedValue`), the weightiest first, each permission rule (`SavedRule`), each file that
+couldn't be read with its reason, and every file looked for. It says what the files hold
+and judges nothing; a launch's own flags are not part of it. It never raises for anything
+on disk or in `env`, and writes nothing (`saved_asking`).
+
 **A seat's name typed by an agent**: a launch an agent makes itself that types a seat's
 name, without going through that seat, is refused (`seat-name`, exit 3) before comms is
 asked about the name and before anything is written; the hint gives the seat's command.
@@ -242,7 +274,9 @@ launch a person makes (`seat_names`).
 that records a process or an endpoint, newest first, with whether its process runs now
 (`live.alive`); by default only those whose process runs. It reads the launch log and the
 process table and nothing else: it asks no other module, starts no process and writes
-nothing but an older log's schema update. So a caller with a short bound can call it.
+nothing but an older log's schema update. It reads whole only the rows of the launches it
+gives, and looks at a process only for a pid the system lists, so its cost follows what
+runs, not how many launches the log holds. So a caller with a short bound can call it.
 
 A launch in this terminal does not return on Linux and macOS: the process becomes the
 harness. On Windows it returns when the harness exits, with the harness's exit code; if
@@ -301,10 +335,14 @@ from . import targets
 from . import usage_client
 from . import waiter
 from .approvals import Approval
+from .approvals import TypedYes
 from .approvals import ask_approval
+from .approvals import end_approval
 from .approvals import free_approval
 from .approvals import read_approval
+from .approvals import typed_yes
 from .approvals import use_approval
+from .approvals import words_limit
 from .compose import Composition
 from .compose import common
 from .compose.common import KEEP_WARM_ENV
@@ -323,6 +361,9 @@ from .slots import SLOTS_ENV
 if TYPE_CHECKING:
     # keep-sorted start
     from . import keepwarm
+    from .saved_asking import SavedReading
+    from .saved_asking import SavedRule
+    from .saved_asking import SavedValue
     # keep-sorted end
 
 log = logging.getLogger("moxi.launcher.api")
@@ -611,8 +652,13 @@ class LaunchRequest:
     #: launch never runs with prompts off by the grant (`presets.prompts_off_refusal`); its
     #: checkbox, `off_posture`, stays the consent. A launch asked on Home (its preview and a
     #: recent launch included) is a person's, so it is never refused for its name
-    #: (`seat_names`).
+    #: (`seat_names`), and over ACP it takes a saved `[defaults]` mode where nothing asks
+    #: (`seat_names.is_persons_launch`).
     from_page: bool = False
+    #: Whether `moxi launcher`'s own command line asks for it (`run` and `preview`): set
+    #: only there. Such a launch is a person's where the core's person test holds and no
+    #: queue stamps its environment (`seat_names.is_persons_launch`).
+    from_cli: bool = False
     cwd: str | None = None
     request_id: str | None = None
     session_id: str | None = None
@@ -635,6 +681,11 @@ class LaunchRequest:
     stable_prefix: bool | None = None
     #: Extra queue-owned words after the hand-off destination instruction.
     context_handoff: str | None = None
+    #: Whether the first turn gives the `handoff` row's file by its path alone
+    #: (`first.HANDOFF_BY_PATH`) in place of its text, set only by the queue on a run
+    #: whose launch with the text is past a size limit (`common.check_sizes`). False for
+    #: every other launch.
+    handoff_by_path: bool = False
     #: A queued run's exact hand-off file, set only by the queue: the run's `stop_at` is
     #: then the queue's stop, whose way out is the queue's next run, so it needs no slot
     #: and no `recycle_at_limit = relaunch`. None for every other launch.
@@ -748,7 +799,13 @@ class ReplayRequest:
     `replacing` is the session id of the session the replay takes over, for `check`
     before a relaunch exits it: comms' name held by that session, and the slot whose run
     pane is the row's own, are not refused. A holder that has reported no session id
-    can't be told apart from another session, so its name is still refused."""
+    can't be told apart from another session, so its name is still refused.
+
+    `from_page` and `from_cli` mark a replay the launcher page or `moxi launcher`'s own
+    command line asks for, as `LaunchRequest`'s do (`resume.resume` sets them); a replay
+    the launcher makes itself carries neither. They decide whether a row's
+    `mode_from_defaults` mark gives the host its mode again
+    (`seat_names.is_persons_launch`)."""
 
     row: store.LaunchRow
     relaunch_of: str | None = None
@@ -775,6 +832,8 @@ class ReplayRequest:
     wall_clock_s: int | None = None
     handoff_to: str | None = None
     warn_at: str | None = None
+    from_page: bool = False
+    from_cli: bool = False
 
     #: Marks a request whose values are a stored row's, not resolved from presets.
     replay = True
@@ -872,23 +931,36 @@ def launch(request, *, env: Mapping[str, str] | None = None,
 
     ids = _with_ids(request, resolved.harness, _target_of(resolved))
     child, base = _child_base(request, caller)
-    composition = compose.build(ids, resolved, env=env, child_env=child,
-                                create=True, fork_of_name=_parent_name(reuse_parent))
+
+    def composed(seat: memory_seat.Seat | None = None):
+        made = compose.build(ids, resolved, env=env, child_env=child, create=True,
+                             fork_of_name=_parent_name(reuse_parent), seat=seat)
+        made_env = common.child_env(child, made, moxi_modules.session_env())
+        located = None
+        if remote is not None:
+            made_env, located = _remote_harness(made, made_env)
+        # What the record, the result and the target hold is the argv that runs.
+        return targets.runnable(made, made_env), made_env, located
+
+    composition, launch_env, located = composed()
     target = targets.get(composition.target)
-    launch_env = common.child_env(child, composition, moxi_modules.session_env())
-    located = reading = None
-    if remote is not None:
-        launch_env, located = _remote_harness(composition, launch_env)
+    reading = None
     key_refusal = key_helper.refusal(composition, launch_env)
     if key_refusal is not None:
         raise key_refusal
     command = target.prepare(composition, launch_env)
     if remote is not None:
         reading = _remote_signin(composition, launch_env)
+    if composition.seat is not None and composition.seat.copy_of:
+        # Every refusal is behind, and the harness's home is the one it starts with.
+        composition, launch_env, located = composed(
+            memory_seat.copy_session(composition.seat, env=launch_env))
+        command = target.prepare(composition, launch_env)
     values = composition.values
     resume = bool(getattr(request, "resume_of", None))
     session_id = (ids.session_id if composition.harness in store.MINTED or resume
                   else None)
+    session_id = getattr(composition.seat, "copy_id", None) or session_id
 
     handoff_key = handoffs.key_of_row(SimpleNamespace(
         identity=resolved.identity, preset_kind=resolved.preset_kind,
@@ -951,7 +1023,8 @@ def launch(request, *, env: Mapping[str, str] | None = None,
             targets.sweep(conn, env=env)
         except Exception as exc:  # noqa: BLE001  (the sweep never stops a launch)
             log.warning("the run-file sweep stopped: %s", exc)
-        seat_run, failed = memory_seat.start_run(composition, conn, rid, env=caller)
+        seat_run, failed = memory_seat.start_run(composition, conn, rid, env=caller,
+                                                  launch_env=launch_env)
         if failed is not None:
             return _result(composition, rid, session_id, failed, warnings)
         for line in warnings if warn is not None else ():
@@ -1018,13 +1091,16 @@ def check(request, *, env: Mapping[str, str] | None = None) -> list[Refusal]:
 
 def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
     """The composition `request` would launch: argv, the stamped environment, target and
-    mode. Starts nothing and writes nothing of the launcher's. Its `warnings` are the
-    ones `launch` gives, the resolver's then the composer's, and then, when the children
-    it turns on set `parent_instructions`, the start context's: those that pass the
-    harness's start total or take more than half of it, or the line that turns is too old
-    to keep them whole. Its `start_plan` is then turns' start plan for the session, the
-    instructions taken off first as kept text, and `start_kept` the length asked."""
-    from . import children
+    mode. Its argv is the one `launch` records and runs: a Claude or Codex command the
+    child's `PATH` finds as npm's Windows cmd-shim is what the shim itself runs
+    (`targets.runnable`). Starts nothing and writes nothing of the launcher's. Its
+    `warnings` are the ones `launch` gives, the resolver's then the composer's, and then,
+    when the children it turns on set `parent_instructions`, the start context's: those
+    that pass the harness's start total or take more than half of it, or the line that
+    turns is too old to keep them whole. Its `start_plan` is then turns' start plan for
+    the session, the instructions taken off first as kept text and the texts its
+    `start_text_off` names left out, and `start_kept` the length asked."""
+    from . import children, start_text
 
     bad_id = (_request_id_refusal(getattr(request, "request_id", None))
               or _stamps_refusal(request))
@@ -1041,8 +1117,10 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
     else:
         composition = compose.build(request, resolved, env=env,
                                     fork_of_name=_parent_name(reuse_parent))
+    composition = targets.runnable(composition, child_env(request, composition, env))
     kids = tuple(getattr(resolved, "children", ()) or ())
-    start, lines = children.seat_start(composition.harness, kids, env=env)
+    start, lines = children.seat_start(composition.harness, kids, env=env,
+                                       off=start_text.names(composition.values))
     seat = tuple(f"start context: {line}" for line in lines)
     kept = len(children.parent_instructions(kid.settings for kid in kids))
     return dataclasses.replace(
@@ -1328,7 +1406,7 @@ def _refuse_passed_words(request, resolved, *, rewritten_allowed: bool = True) -
 def _resolve(request, env: Mapping[str, str] | None = None, *,
              draw_name: bool = True, rewritten_allowed: bool = True):
     if getattr(request, "replay", False):
-        return _replayed(request)
+        return _replayed(request, env)
     resolved = accounts.apply(
         presets.resolve(request, env=env, draw_name=draw_name), env,
         choice=getattr(request, "account_choice", None),
@@ -1532,14 +1610,16 @@ PASSED_WORDS_LEFT_OUT = "passed-words-left-out"
 #: launcher cannot judge: `words`, each with its reason.
 PASSED_WORDS_UNJUDGED = "passed-words-unjudged"
 #: What a replay does not take from the stored values as values: the composer's own
-#: record of the mode and the rows it left out, `--off-posture` and the prompts-off
-#: grant's `needs_guards` mark, which each go back on their own field, a fresh launch's record of what its request gave, a new inbox
+#: record of the mode and the rows it left out, `--off-posture`, the prompts-off
+#: grant's `needs_guards` mark and the saved mode's `mode_from_defaults` mark, which each
+#: go back on their own field, a fresh launch's record of what its request gave, a new inbox
 #: one-off's slug, whose folder the row's directory already is, a round step's mark,
 #: which belongs to the launch made for the step, the name sequence of a drawn name,
 #: which a replay keeps or replaces but never draws, and the record that a run billed the
 #: person's API key, which each launch works out from its own environment.
-_NOT_REPLAYED = ("mode", "not_applied", "off_posture", "needs_guards", "sources", "filled",
-                 "stamps", presets.INBOX, "round_step", NAME_SEQUENCE, own_key.RECORD)
+_NOT_REPLAYED = ("mode", "not_applied", "off_posture", "needs_guards",
+                 presets.MODE_FROM_DEFAULTS, "sources", "filled", "stamps", presets.INBOX,
+                 "round_step", NAME_SEQUENCE, own_key.RECORD)
 #: What a child's fork does not take from the stored values besides: the children the
 #: session's launch turned on, so a child never fires its parent's children; it takes
 #: the ones its own child preset turns on (`ChildMark.children`) in their place. A fork
@@ -1645,6 +1725,21 @@ def _unoffered_option(harness: str, target: str, values: dict, name: str) -> str
     return f"{name} {value} is not applied: {why[0]}"
 
 
+def _unmarked(values: dict) -> str | None:
+    """Set a replay's recorded `warn_at` in `values` to unset when it names no mark the
+    usage here warns at (`catalog.refuse_warn_mark`), and return the warning; None for a
+    good mark, `off` or none. Unset, not the shipped default: the value warned at nothing
+    before, and a replay adds no mark."""
+    try:
+        catalog.refuse_warn_mark(values)
+    except catalog.WarnMark as exc:
+        value = values.get("warn_at")
+        values["warn_at"] = ""
+        return (f"warn_at {value} is not applied: it names no mark the usage here warns "
+                f"at; {exc.hint}")
+    return None
+
+
 def _fork_of(request) -> str | None:
     """The session id the launch `request` asks for forks: a fork's own `fork_of`, or,
     for a resume, the `fork_of` of the row it resumes; None for any other launch."""
@@ -1721,10 +1816,15 @@ def _forked(request: ReplayRequest) -> Replayed:
     A child fork (`request.child`) takes no comms name unless a child of its own reports
     to it, its child preset's rows over those, its session name, and the request's
     `brief` as its first turn, and takes none of the row's children, which a fork made
-    by hand keeps: it takes the children its own preset turns on in their place."""
+    by hand keeps: it takes the children its own preset turns on in their place. A
+    `warn_at` the request gives meets `catalog.refuse_warn_mark` before anything is
+    started or recorded; the parent's own mark is dropped already (its row's `fork`
+    class)."""
     row = request.row
     if request.relaunch_of or request.resume_of:
         raise ValueError("a fork is not a relaunch or a resume")
+    if request.warn_at is not None:
+        catalog.refuse_warn_mark({"warn_at": request.warn_at})
     from . import fork
 
     bad = fork.stamp_refusal(request.stamps)
@@ -1792,13 +1892,16 @@ def _forked(request: ReplayRequest) -> Replayed:
         passed_words_kept=passed_words_kept, settings=given)
 
 
-def _replayed(request: ReplayRequest) -> Replayed:
+def _replayed(request: ReplayRequest, env: Mapping[str, str] | None = None) -> Replayed:
     """A replay's resolved values: the stored row's `values_json` as they are, its brief
     the replay's (none but a resume's), its handoff the replay's, its slot the replay's,
     its model the replay's `model_pin` when the stored values name none, with the mode
     worked out
     again for the modules installed now. A comms identity is dropped, with a warning, when
-    comms is no longer installed, as a fresh launch's is. A fork's are `_forked`'s."""
+    comms is no longer installed, as a fresh launch's is. A recorded `warn_at` that names
+    no mark the usage here warns at is set to unset, with one warning (`_unmarked`). A
+    row's `mode_from_defaults` mark is kept, and asks again whether a person makes the
+    replay (`_saved_mode_again`). A fork's are `_forked`'s."""
     if request.fork_of:
         return _forked(request)
     row = request.row
@@ -1830,12 +1933,18 @@ def _replayed(request: ReplayRequest) -> Replayed:
         dropped = _unoffered_option(harness, target, values, name)
         if dropped is not None:
             warnings.append(dropped)
+    unmarked = _unmarked(values)
+    if unmarked is not None:
+        warnings.append(unmarked)
     if recycle.is_scratch_relaunch(values):
         values["recycle_at_limit"] = "off"
         warnings.append(f"recycle_at_limit relaunch is not applied: "
                         f"{recycle.SCRATCH_RECYCLE[0]}")
     mode, turns, more = presets.mode_of(harness, target, identity=identity)
     warnings += more
+    marked = stored.get(presets.MODE_FROM_DEFAULTS) is True
+    persons, said = _saved_mode_again(request, values, marked=marked, env=env)
+    warnings += said
     passed_words_left_out, passed_words_kept, given, said = _drop_passed_words(
         harness, mode, values, row.cwd)
     warnings += said
@@ -1863,12 +1972,36 @@ def _replayed(request: ReplayRequest) -> Replayed:
         identity=identity, scope=scope, posture=str(posture or ""), target=target,
         off_posture=bool(stored.get("off_posture", False)) or bool(passed_words_kept),
         needs_guards=stored.get("needs_guards") is True,
+        mode_from_defaults=marked, persons_launch=persons,
         links=frozenset(links),
         warnings=tuple(warnings), hold=request.hold, model_pin=model_pin,
         replacing=request.replacing,
         replacing_pane=row.pane_id if request.replacing else None,
         passed_words_left_out=passed_words_left_out,
         passed_words_kept=passed_words_kept, settings=given)
+
+
+def _saved_mode_again(request: ReplayRequest, values: Mapping[str, object], *,
+                      marked: bool, env: Mapping[str, str] | None = None
+                      ) -> tuple[bool, list[str]]:
+    """Whether a person makes the replay of a row whose ACP mode carries the
+    `mode_from_defaults` mark (`seat_names.is_persons_launch`), with its line: the
+    recorded mode goes to the host again for a person, and is left out for anyone else,
+    the row keeping both. A row whose launch carried `--off-posture` replays its mode as
+    it did, whoever asks, so it asks nothing; so does a row without the mark."""
+    from .compose import acp
+
+    row = request.row
+    if (not marked or row.target != acp.TARGET or row.harness not in acp.ACP_MODE_VALUES
+            or row.values.get("off_posture")):
+        return False, []
+    from . import seat_names
+
+    persons = seat_names.is_persons_launch(request, env=env)
+    value = values.get(acp.ACP_MODE_VALUES[row.harness][0])
+    line = acp.saved_mode_line(row.harness, value,
+                               acp.SAVED_APPLIED if persons else acp.SAVED_UNWATCHED)
+    return persons, [line] if line else []
 
 
 def _drop_passed_words(
@@ -2172,9 +2305,9 @@ def _with_ids(request, harness: str, target: str = ""):
                                    request_id=request.request_id or str(uuid.uuid4()),
                                    session_id=session_id)
     names = ("seat", "project_preset", "typed", "extra", "off_posture", "from_page",
-             "left_out", "filled", "cwd", "actor", "stamps", "children", "reuse", "append_flags",
-             "stable_prefix", "context_handoff", "queue_stop", "queue_job", "queued",
-             "child", "queue_dirs", "queue_dirs_line")
+             "from_cli", "left_out", "filled", "cwd", "actor", "stamps", "children", "reuse",
+             "append_flags", "stable_prefix", "context_handoff", "handoff_by_path", "queue_stop",
+             "queue_job", "queued", "child", "queue_dirs", "queue_dirs_line")
     names += ("scratch_job",)
     given = {name: getattr(request, name, None) for name in names}
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
@@ -2324,6 +2457,52 @@ def stuck(session_id: str, *, timeout_s: float = 1.0) -> bool:
 SeatName = seat_names.SeatName
 
 
+def seat_handoff(key: str, *, cwd: str | Path | None = None, timeout_s: float = 1.0,
+                 env: Mapping[str, str] | None = None) -> dict[str, str] | None:
+    """Interface 15: the newest handoff file of the seat `key`, picked or not, as
+    `{"path", "written_at"}`, or None (`handoffs.seat_written`). `cwd` is the folder whose
+    handoff folder a key with no launch is read in, this directory by default;
+    `timeout_s` bounds the wait for the launch log. Marks nothing picked. Raises
+    `moxi.store.StoreTooNew` when a newer launcher wrote the launch log."""
+    return handoffs.seat_written(key, cwd=cwd, env=env, timeout_s=timeout_s)
+
+
+def start_skipped(env: Mapping[str, str] | None = None) -> bool:
+    """Interface 15: whether the start of the session whose environment is given (this
+    process's by default) shows its seat no lines of its own: its launch is headless, a
+    fork, or held by another endpoint that still runs (`listen_handoff.start_skipped`).
+    Claims nothing. Raises `moxi.store.StoreTooNew` when a newer launcher wrote the
+    launch log."""
+    from . import listen_handoff
+
+    return listen_handoff.start_skipped(os.environ if env is None else env)
+
+
+def saved_asking(harness: str, cwd: str | os.PathLike[str] | None,
+                 env: Mapping[str, str]) -> SavedReading:
+    """Interface 18: what `harness`'s saved settings hold about asking, for an agent
+    working in `cwd` (None: the person's own and the administrator's files alone) with
+    the environment `env` the harness would get, as a `SavedReading`
+    (`saved_asking.saved_asking`). The launch's own flags and inline settings are not part
+    of it. Never raises for anything on disk or in `env`; writes nothing."""
+    from . import saved_asking as reading
+
+    return reading.saved_asking(harness, cwd, env)
+
+
+#: The names `saved_asking` answers with, read from it when first asked for, so
+#: importing this module doesn't load it.
+_SAVED_NAMES = frozenset({"SavedReading", "SavedRule", "SavedValue"})
+
+
+def __getattr__(name: str) -> Any:
+    if name in _SAVED_NAMES:
+        from . import saved_asking as reading
+
+        return getattr(reading, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def seat_name(name: str, scope: str | None = None, request_id: str | None = None, *,
               timeout_s: float = 1.0) -> SeatName | None:
     """Interface 10: whether the comms name `name` in `scope` is a seat's, and which name
@@ -2383,14 +2562,22 @@ def stage_jobs(ended_since: str, *, timeout_s: float = 1.0,
     are optional. A time without an offset is refused.
 
     Each dictionary holds `job_id`, `state`, `work_dir`, `round`, `stage`, `step`,
-    `ended_at` and `level`. `round`, `stage`, `step` and `ended_at` are None where the job
-    records no round step or has not ended. `level` is the name of the urgency level the
-    queue's walk takes the job at: its build's, the plain level's for a build with none,
-    or for a job with no build the level `queue add --level` gave it; None for an ended
-    job, a job with no build and no level of its own, and where the levels can't be read
-    or rounds offers none. The levels are read from rounds once the launch log is closed,
-    one call per round; a failure to read them fails nothing. Times are UTC ISO 8601
-    text as the queue stores them. Jobs stay in added order.
+    `ended_at` and `level`, from interface 16 `reason` and `requeues`, and from interface
+    17 `requeued` and `requeue_at`. `round`, `stage`, `step` and `ended_at` are None where
+    the job records no round step or has not ended. `reason` is the job's reason, None for
+    none: a re-queued job's reads `requeued <cause>` until the tick holds it
+    `requeued-until <time>`. `requeues` is how many times the queue re-queued the job for
+    a reason not its work's fault. `requeued` is True while the job waits because the
+    queue re-queued it, for any cause, a quota card's (not counted) included;
+    `requeue_at` is the earliest time such a job may run again, None for a job that
+    doesn't wait re-queued, for a quota card's re-queue, and once `queue release` let it
+    go. Both go once the job launches or ends. `level` is the name of the urgency level
+    the queue's walk takes the job at: its build's, the plain level's for a build with
+    none, or for a job with no build the level `queue add --level` gave it; None for an
+    ended job, a job with no build and no level of its own, and where the levels can't be
+    read or rounds offers none. The levels are read from rounds once the launch log is
+    closed, one call per round; a failure to read them fails nothing. Times are UTC ISO
+    8601 text as the queue stores them. Jobs stay in added order.
 
     This opens an existing launch log read-only, without migrating it or taking a lock
     a queue writer waits for. It returns an empty tuple when there is no launch log or
@@ -2398,23 +2585,68 @@ def stage_jobs(ended_since: str, *, timeout_s: float = 1.0,
     `moxi.store.StoreTooNew` when a newer launcher wrote it, and other read errors as
     they come.
     """
-    wanted = "ended_since must be an ISO 8601 time with Z or a numeric UTC offset"
+    ended_since = _utc_stamp(ended_since, "ended_since")
+    read = _queue_read(env, timeout_s, lambda conn: (
+        tuple(queue_store.stage_jobs(conn, ended_since)),
+        queue_store.jobs(conn, ("waiting", "held", "launching", "running", "continuing"))))
+    return _with_levels(*read) if read is not None else ()
+
+
+#: The `needs` that `queue_notices` filters by.
+NOTICE_NEEDS = ("lead", "nothing", "tender")
+
+
+def queue_notices(since: str, *, needs: str | None = None, timeout_s: float = 1.0,
+                  env: Mapping[str, str] | None = None) -> tuple[dict[str, Any], ...]:
+    """Interface 13: every queue notice written after `since`, oldest first.
+
+    `since` is ISO 8601 text with `Z` or a numeric UTC offset, as for `stage_jobs`.
+    `needs` keeps only the notices that need that: `"lead"`, `"tender"` or `"nothing"`
+    (`NOTICE_NEEDS`); None keeps every one, those written before notices were classed
+    included, which read `"unclassed"`. Any other value raises `ValueError`.
+
+    Each dictionary holds `id`, `at`, `job_id`, `round`, `stage`, `step`, `needs`, `to`,
+    `text` and `told`. `round`, `stage` and `step` are the round step the notice's job
+    records, None where it records none or the notice has no job. `needs` is `"lead"`,
+    `"tender"`, `"nothing"` or `"unclassed"`; a notice once told to the queue owner alone
+    reads `"tender"`. `told` is the notice's told record (`state`, and `why`, `owner` and
+    `copies` where written), None while it is untold. A notice still held for the drive
+    of its round is left out until the tick releases it with its settled class.
+
+    Read-only, as `stage_jobs`: an empty tuple with no launch log or a schema before the
+    queue; `Busy`, `moxi.store.StoreTooNew` and other read errors as there.
+    """
+    if needs is not None and needs not in NOTICE_NEEDS:
+        raise ValueError(f"needs must be one of {', '.join(NOTICE_NEEDS)}, or None")
+    since = _utc_stamp(since, "since")
+    found = _queue_read(env, timeout_s, lambda conn: queue_store.notices_since(conn, since))
+    return tuple(one for one in found or () if needs is None or one["needs"] == needs)
+
+
+def _utc_stamp(text: str, name: str) -> str:
+    """`text`, an ISO 8601 time with an offset, as the queue stamps times."""
+    wanted = f"{name} must be an ISO 8601 time with Z or a numeric UTC offset"
     try:
-        cutoff = datetime.fromisoformat(ended_since)
+        moment = datetime.fromisoformat(text)
     except (TypeError, ValueError) as exc:
         raise ValueError(wanted) from exc
-    if cutoff.tzinfo is None or cutoff.utcoffset() is None:
+    if moment.tzinfo is None or moment.utcoffset() is None:
         raise ValueError(wanted)
-    ended_since = store.stamp(cutoff)
+    return store.stamp(moment)
 
+
+def _queue_read(env: Mapping[str, str] | None, timeout_s: float,
+                read: Callable[[sqlite3.Connection], Any]) -> Any:
+    """`read` of the launch log opened read-only, without migrating it or taking a lock a
+    queue writer waits for; None with no launch log or a schema before the queue."""
     db = store.path(env)
     if not db.exists():
-        return ()
+        return None
     try:
         conn = core_store.connect_read_only(db, timeout_s=timeout_s)
     except core_store.StoreError:
         if not db.exists():
-            return ()
+            return None
         raise
     try:
         version = int(conn.execute("PRAGMA user_version").fetchone()[0])
@@ -2424,17 +2656,14 @@ def stage_jobs(ended_since: str, *, timeout_s: float = 1.0,
             "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'queue_jobs'"
         ).fetchone()
         if has_queue is None:
-            return ()
-        found = tuple(queue_store.stage_jobs(conn, ended_since))
-        open_jobs = queue_store.jobs(conn, ("waiting", "held", "launching", "running",
-                                            "continuing"))
+            return None
+        return read(conn)
     except sqlite3.OperationalError as exc:
         if store._busy(exc):
             raise Busy(f"the launch log is busy: {exc}") from exc
         raise
     finally:
         conn.close()
-    return _with_levels(found, open_jobs)
 
 
 def _with_levels(rows: tuple[dict[str, Any], ...],
@@ -2476,8 +2705,9 @@ def fork(session_id: str, *, target: str = "terminal", slot: int | str | None = 
     `stamps` are variables set on the fork's environment after the scrub. Each must be
     one a present module lists in its `SESSION_ENV` under its own prefix
     (`MOXI_<MODULE>_`): the prefix says which module owns it. The launcher's and turns'
-    are refused, since the launch stamps those itself. On Linux and macOS a fork into this
-    terminal does not return: the process becomes the harness."""
+    are refused, since the launch stamps those itself, and so is `MOXI_COMMS_OPERATOR`,
+    which no session may hold. On Linux and macOS a fork into this terminal does not
+    return: the process becomes the harness."""
     from . import fork as forks
 
     result, _ = forks.start(
@@ -2518,11 +2748,16 @@ class Running:
     `session_id` is the id the launch was last known by (it learns a new one after a
     `/clear` or a compact), else the one it was started with, and None when it never
     learned one. `name` is what the launch is called wherever it is listed
-    (`names.shown`), `identity` its comms name or None, `created_at` when its row was
-    written, and `live` whether its process runs now. `model` and `effort` are the values
+    (`names.shown`), `has_recorded_name` whether the row records a launch name,
+    `identity` its comms name or None, `created_at` when its row was written, and `live`
+    whether its process runs now. `model` and `effort` are the values
     its row records for those rows, as the command line spells them, None where the
     launch set none. `seat` is the name of the seat preset the launch was made from, None
-    for one made from a project preset or none."""
+    for one made from a project preset or none. `round_step` is the round's step the
+    launch was made for, `{round, stage, step}` as its row records them (`stage` None for a
+    round's own step), None for a launch made for none; `warn_at` is its row's warning
+    mark as text (`1x`, `1.5x`, `2x`, `30%`, `off`), None where it records none; `title`
+    is the title the user gave its session (`moxi_launcher.names.title`), None for none."""
 
     request_id: str
     harness: str
@@ -2538,6 +2773,22 @@ class Running:
     model: str | None = None
     effort: str | None = None
     seat: str | None = None
+    round_step: dict[str, str | None] | None = None
+    warn_at: str | None = None
+    has_recorded_name: bool = False
+    title: str | None = None
+
+
+def _round_step(value: object) -> dict[str, str | None] | None:
+    """A recorded `round_step` as `{round, stage, step}`, each text, `stage` None where it
+    is not text; None for a value that is not a table with a text `round` and `step`. Its
+    `role` is left out."""
+    if not isinstance(value, dict):
+        return None
+    round_name, stage, step = value.get("round"), value.get("stage"), value.get("step")
+    if not isinstance(round_name, str) or not isinstance(step, str):
+        return None
+    return {"round": round_name, "stage": stage if isinstance(stage, str) else None, "step": step}
 
 
 def _spelled(value: object) -> str | None:
@@ -2545,35 +2796,47 @@ def _spelled(value: object) -> str | None:
     return None if value is None or value == "" else str(value)
 
 
-def running(*, live_only: bool = True, limit: int = 200,
+#: How many launches `running` gives at most when its caller names no `limit`.
+_RUNNING_LIMIT = 200
+
+
+def running(*, live_only: bool = True, limit: int = _RUNNING_LIMIT,
             timeout_s: float = 1.0) -> tuple[Running, ...]:
     """The launches not `failed` that record a process or an endpoint, newest first, at
-    most `limit` of them, each process looked at once. With `live_only` (the default) only
-    those whose process runs now; without it the others too, with `live` false.
+    most `limit` of them. With `live_only` (the default) only those whose process runs
+    now, the look stopping at the `limit`-th; without it the newest `limit`, ended ones
+    too, with `live` false.
 
-    Reads the launch log and the process table and nothing else. `()` when there is no
-    launch log. Raises `Busy` when the log is held past `timeout_s` seconds, and
-    `moxi.store.StoreTooNew` when a newer launcher wrote it."""
-    found: list[Running] = []
+    Reads the launch log and the process table and nothing else (`live.looked`): the few
+    columns of each launch that may run, the system's pids once, a process only for a pid
+    that list holds, and the whole rows of the launches it gives alone, whose values give
+    each its `round_step` and `warn_at`. `()` when there is no launch log. Raises `Busy`
+    when the log is held past `timeout_s` seconds, and `moxi.store.StoreTooNew` when a
+    newer launcher wrote it."""
     with store.reading(timeout=timeout_s) as conn:
         if conn is None:
             return ()
-        for row in store.running(conn):
-            if len(found) >= limit:
-                break
-            is_live = live.alive(row)
-            if live_only and not is_live:
-                continue
-            known = store.session_ids(conn, row.request_id)
-            found.append(Running(
-                request_id=row.request_id, harness=row.harness,
-                session_id=known[-1][0] if known else row.session_id, target=row.target,
-                slot=row.slot, project_key=row.project_key, cwd=row.cwd,
-                name=names.shown(row), identity=row.identity, created_at=row.created_at,
-                live=is_live, model=_spelled(row.values.get("model")),
-                effort=_spelled(row.values.get("effort")),
-                seat=row.preset_name if row.preset_kind == "seat" else None))
-    return tuple(found)
+        return _running_of(live.looked(conn, live_only=live_only, limit=limit))
+
+
+def _running_of(found: Iterable[tuple[store.LaunchRow, bool]]) -> tuple[Running, ...]:
+    """The `Running` value of each launch of `found`, in its order: each a row with its
+    `newest_session_id` (`live.looked`) and whether its process runs."""
+    made: list[Running] = []
+    for row, is_live in found:
+        values = row.values
+        made.append(Running(
+            request_id=row.request_id, harness=row.harness,
+            session_id=row.newest_session_id, target=row.target,
+            slot=row.slot, project_key=row.project_key, cwd=row.cwd,
+            name=names.shown(row), identity=row.identity, created_at=row.created_at,
+            live=is_live, model=_spelled(values.get("model")),
+            effort=_spelled(values.get("effort")),
+            seat=row.preset_name if row.preset_kind == "seat" else None,
+            round_step=_round_step(values.get("round_step")),
+            warn_at=_spelled(values.get("warn_at")),
+            has_recorded_name=bool(values.get("name")), title=row.title))
+    return tuple(made)
 
 
 def alive(session_id: str, *, timeout_s: float = 1.0) -> bool | None:
@@ -2685,6 +2948,7 @@ __all__ = [
     "LaunchRequest",
     "LaunchResult",
     "MODEL_PIN",
+    "NOTICE_NEEDS",
     "NoDirectory",
     "NotACallerChild",
     "PASSED_WORDS_LEFT_OUT",
@@ -2703,16 +2967,21 @@ __all__ = [
     "Running",
     "SLOTS_ENV",
     "STAMPS",
+    "SavedReading",
+    "SavedRule",
+    "SavedValue",
     "ScratchRecycle",
     "ScratchRoot",
     "SeatName",
     "TAKEN",
     "TURNS_ENV",
+    "TypedYes",
     "alive",
     "ask_approval",
     "check",
     "child_comms_name",
     "child_env",
+    "end_approval",
     "end_count_wait",
     "exit_code",
     "exit_session",
@@ -2730,22 +2999,28 @@ __all__ = [
     "own_sessions",
     "prepare",
     "preview",
+    "queue_notices",
     "read_approval",
     "rejoin_count",
     "release_hold",
     "reports_to_it",
     "reuse_mismatch",
     "running",
+    "saved_asking",
+    "seat_handoff",
     "seat_name",
     "session_roots",
     "settable_rows",
     "slots_here",
     "stage_jobs",
+    "start_skipped",
     "stuck",
     "turn_result_path",
+    "typed_yes",
     "usage_state_home",
     "use_approval",
     "wait_report",
+    "words_limit",
     # keep-sorted end
 ]
 

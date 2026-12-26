@@ -198,7 +198,8 @@ def test_replace_keeps_the_jobs_place_urgency_rank_and_waiters(brief, new_brief,
     assert find("w").settings["after"] == waiter.settings["after"]
     assert find("w").settings["after"][0]["seq"] == was.seq
     assert (data["position"], data["waiting_after"]) == (4, ["w"])
-    assert changed(data) == ["keep_open", "one_per", "wall_clock_s", "notify"]
+    assert changed(data) == ["keep_open", "notify_given", "one_per", "wall_clock_s",
+                             "notify"]
 
 
 @pytest.mark.parametrize("job_id", ["j2", "j4"], ids=["urgent", "moved-first"])
@@ -261,7 +262,7 @@ SAMPLES = {
     "--after": (lambda t: ["other"], {"after"}, {}),
     "--pre-merge": (lambda t: ["main"], {"pre_merge"}, {}),
     "--one-per": (lambda t: [queue.ONE_PER[1]], {"one_per"}, {}),
-    "--notify": (lambda t: ["lead"], set(), {"notify": "lead"}),
+    "--notify": (lambda t: ["lead"], {queue.NOTIFY_GIVEN}, {"notify": "lead"}),
     "--notify-on": (lambda t: ["failed"], {"notify_on"}, {}),
     "--preset": (lambda t: ["project.plain"], {"preset"}, {}),
     "--run-limit-s": (lambda t: ["600"], {"run_limit_s"}, {}),
@@ -446,11 +447,15 @@ def test_the_flags_replace_takes_not_are_refused_naming_what_does_it(
     expected = {"--id": "--id", "--again": "queue add --again",
                 "--handoff-of": "queue add --handoff-of", "--chain": "--chain",
                 "--declaration": "declares each run", "--urgent": "queue first JOB",
-                "--level": "moxi rounds mark ROUND B<n> --level",
-                "--rank": "moxi rounds mark ROUND B<n> --level"}[words[0]]
+                "--level": "moxi rounds mark ROUND B<n> --level LEVEL --reason TEXT",
+                "--rank": "moxi rounds mark ROUND B<n> --rank N --reason TEXT"}[words[0]]
     assert expected in hint
     if words[0] in ("--level", "--rank"):
-        assert "this install lacks" in hint
+        assert "this install lacks" not in hint
+        assert "in a rounds that offers it (an older one lacks it)" in hint
+        again = "--level LEVEL" if words[0] == "--level" else "--level LEVEL --rank N"
+        assert (f"a job tied to no build takes its {words[0][2:]} at add: moxi launcher "
+                f"queue remove JOB, then add it again with {again}") in hint
 
 
 def test_an_after_that_names_the_job_itself_is_refused(brief, new_brief, capsys):
@@ -607,7 +612,7 @@ def test_the_printed_line_and_the_json(brief, new_brief, capsys):
     assert set(data) == {"outcome", "job", "position", "waiting_after", "changed",
                          "warnings"}
     assert (data["outcome"], data["position"], data["waiting_after"], changed(data),
-            data["warnings"]) == ("replaced", 2, ["w1", "w2"], ["notify"], [])
+            data["warnings"]) == ("replaced", 2, ["w1", "w2"], ["notify_given", "notify"], [])
     assert data["job"]["job_id"] == "j" and data["job"]["notify"] == "x"
     assert run("hold", "j") == codes.OK
     capsys.readouterr()

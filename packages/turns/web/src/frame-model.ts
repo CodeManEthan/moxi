@@ -1,6 +1,6 @@
 // turns' panel as a whole, worked out with no DOM so the Node tests can read it: its
-// address, its state (loading, a failed read, empty, the first time, or up), the alert row
-// a failed read or a failed scan puts first, the groups, and the foot: the reach line and
+// address, its state (loading, a failed read, empty, the first time, or up), the alert a
+// failed read or a failed scan puts first, the groups, and the foot: the reach line and
 // the dim lines under it. Every string goes into the page as text, never as markup.
 
 import type { Times } from "/m/ui/client.js";
@@ -111,7 +111,7 @@ export interface FeedState {
   readAt: number | null;
 }
 
-/** The first row a failed read or a failed scan puts at the top: a heavy lead, then its
+/** The failure notice a failed read or a failed scan puts at the top: its lead, then its
  * words, and for a failed read when the rows were last read. */
 export interface Alert {
   lead: string;
@@ -144,8 +144,6 @@ export const READING_AFTER_MS = 400;
 /** How often the panel redraws while open: its times are clock times, so only the day
  * words move, across midnight. */
 export const REDRAW_MS = 60_000;
-export const OPEN = "Open";
-export const CLOSE = "Close";
 export const COPY = "Copy";
 export const COPIED = "Copied";
 /** How long a copy act reads `Copied`. */

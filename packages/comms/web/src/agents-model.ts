@@ -450,7 +450,7 @@ function wordsOf(kind: Case, addresses: readonly Address[], lead: Address, lined
     case "owed": {
       const oldest = Math.min(...addresses.flatMap((address) => address.owed.map((entry) => entry.at)));
       return { fact: { text: "waiting for your reply", heavy: true },
-               line: { lead: `wrote to you ${when(oldest)}, wants one reply`, heavy: false, more: null } };
+               line: { lead: `wrote to you ${when(oldest)}`, heavy: false, more: null } };
     }
     case "mail": {
       const meeting = addresses.filter((address) => unboundMail(address) > 0);
@@ -491,10 +491,11 @@ function wordsOf(kind: Case, addresses: readonly Address[], lead: Address, lined
                line: { lead: `waiting on ${name}'s reply${ask !== null ? ` since ${when(ask.at)}` : ""}`, heavy: false,
                        more: ask?.read === false ? `${name} hasn't read it yet` : null } };
     }
-    default:
-      return { fact: cacheFact(),
-               line: { lead: "no mail waiting", heavy: false,
-                       more: lead.last !== null ? `last message ${when(lead.last)}` : null } };
+    default: {
+      // Beside the last message's time the shorter words say it: there is no mail.
+      const more = lead.last !== null ? `last message ${when(lead.last)}` : null;
+      return { fact: cacheFact(), line: { lead: more !== null ? "no mail" : "no mail waiting", heavy: false, more } };
+    }
   }
 }
 
@@ -676,4 +677,39 @@ export function agentsOf(roster: PageRoster, mail: MailState | null, options: Op
     else spoken.add(entry.speaksFor);
   }
   return { rows: order(rows), others };
+}
+
+// --- the table --------------------------------------------------------------------------
+
+/** The state a row's plain mark draws, and whether its words are the heavier words of a row
+ * that needs the person. */
+export interface RowMark {
+  state: "yours" | "running" | "idle" | "off";
+  need: boolean;
+}
+
+/** A row's mark: a name that waits on the person (a reply it is owed, mail no session
+ * takes, a launch waiting uncovered) gets the amber diamond and heavier words; one whose
+ * lead a session holds is running, or idle when nothing waits there; any other is off. */
+export function markOf(row: AgentRow): RowMark {
+  if (row.case === "owed" || row.case === "mail" || row.case === "uncovered") return { state: "yours", need: true };
+  if (row.case === "held" || row.case === "awaiting") return { state: "running", need: false };
+  const bound = row.addresses.some((address) => address.qualified === row.lead && address.bound);
+  return { state: row.case === "idle" || bound ? "idle" : "off", need: false };
+}
+
+/** One count of the page's summary line: the number, drawn in the text colour, and its words. */
+export interface Count {
+  n: number;
+  words: string;
+}
+
+/** The summary line's counts: the agents, then those waiting on the person and those a
+ * session holds, each only when some are. */
+export function countsOf(rows: readonly AgentRow[]): Count[] {
+  const need = rows.filter((row) => markOf(row).need).length;
+  const held = rows.filter((row) => row.addresses.some((address) => address.bound)).length;
+  return [{ n: rows.length, words: rows.length === 1 ? "agent" : "agents" },
+          ...(need > 0 ? [{ n: need, words: "waiting on you" }] : []),
+          ...(held > 0 ? [{ n: held, words: "in a session" }] : [])];
 }

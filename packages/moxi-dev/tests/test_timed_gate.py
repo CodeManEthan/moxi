@@ -597,6 +597,21 @@ def test_durations_carry_each_timed_entry_and_timed_reading_s_values(gated, mach
     assert broke["outcome"] == "failed" and "teardown broke" in broke["failure"]
 
 
+def test_a_non_strict_xfail_that_passes_with_no_reading_is_no_failure(gated, machine):
+    result, data = gated("""
+import pytest
+
+@pytest.mark.timed
+@pytest.mark.xfail(reason="a miss that sometimes isn't")
+def test_passes_anyway():
+    pass
+""")
+    result.assert_outcomes(xpassed=1)
+    entry = timed(data)["test_passes_anyway"]
+    assert (entry["outcome"], entry["reading"], entry["failure"]) == ("passed", None, None)
+    assert entry["reason"] == "a miss that sometimes isn't"
+
+
 MISUSED = """
 import math
 import pytest

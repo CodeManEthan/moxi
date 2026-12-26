@@ -1,12 +1,9 @@
-"""The harness wire: the JSON in, the field reads, and the two output shapes.
+"""The harness wire: the JSON in, and the envelope out.
 
 `read_event` reads the hook's stdin defensively and reports every failure it absorbs;
-`field` reads one fact that a harness may send under more than one spelling; `envelope`
-is the three-key `additionalContext` line, in one byte spelling; `plain` is the second
-output shape, a person-facing line that is not an envelope.
+`envelope` is the three-key `additionalContext` line, in one byte spelling.
 
-The third output shape, silence, needs no function: a `body` that returns `None`
-expresses it.
+Silence needs no function: a `body` that returns `None` expresses it.
 """
 
 from __future__ import annotations
@@ -18,7 +15,7 @@ import sys
 # `TextIO` annotation below a string, so `typing` is never imported at runtime and the
 # kit's import list stays the three names law 3 allows: json, sys, signal.
 
-__all__ = ["envelope", "field", "plain", "read_event"]
+__all__ = ["envelope", "read_event"]
 
 
 # --- the `where` vocabulary ---------------------------------------------------------
@@ -40,10 +37,9 @@ _WHERE = (_READ, _BODY, _RENDER, _EMIT, _DEADLINE, _EMITTED)
 #: absorbed failure reaches `on_error` as an exception and none is swallowed.
 _NOT_OBJECT = "not a JSON object"
 
-#: The refusal both renderers share. A non-string payload would serialise as a JSON
-#: number or list on the wire, or concatenate into a `TypeError` one step later and be
-#: reported from the wrong place; either way it is the caller's error, it reports as
-#: `render`, and it produces no output.
+#: What `envelope` refuses a non-string payload with. The payload would serialise as a
+#: JSON number or list on the wire: it is the caller's error, it reports as `render`, and
+#: it produces no output.
 _TEXT_STR = "text must be str"
 
 
@@ -69,7 +65,7 @@ def _report(on_error, exc: BaseException, where: str) -> None:
 
     Absorbs `BaseException`, not merely `Exception`: a logger that raises `SystemExit`
     or takes a `KeyboardInterrupt` mid-write must not put a raise in a caller's `main`
-    (a broken logger cannot break exit 0; law 7, `run` returns 0 on every path). A logger
+    (a broken logger cannot break exit 0; law 6, `run` returns 0 on every path). A logger
     that writes to a database under lock contention, with many sessions starting at
     once, spends real time inside that write, so a Ctrl-C landing there is the ordinary
     case and not an exotic one.
@@ -120,20 +116,6 @@ def read_event(stream: TextIO | None = None,  # noqa: F821 -- typing is never im
     return data
 
 
-def field(data: dict, *keys: str) -> str | None:
-    """The first key in `keys` whose value is a non-blank string, else `None`.
-
-    A harness has sent the same fact under more than one spelling, so every caller that
-    reads a field defensively writes this. It knows no field names: which spellings to
-    try is the caller's, passed as arguments.
-    """
-    for key in keys:
-        value = data.get(key)
-        if isinstance(value, str) and value.strip():
-            return value
-    return None
-
-
 def envelope(event: str, text: str) -> str:
     """One line of JSON, no trailing newline, in one byte spelling.
 
@@ -151,20 +133,3 @@ def envelope(event: str, text: str) -> str:
         {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}},
         separators=(",", ":"),
     )
-
-
-def plain(event: str, text: str) -> str:
-    """`text` unchanged, ignoring `event`: the person-facing line, not an envelope.
-
-    It exists so that "which shape does this event use" is an argument at the call site
-    rather than a branch inside the kit.
-
-    It refuses a non-string for the same reason `envelope` does, and so that both
-    renderers give the caller ONE answer. Left to pass through, a non-string payload
-    reaches `emit`'s concatenation instead and reports as `where="emit"`: a third
-    answer to one mistake, and the wrong one, since the mistake is the payload and not
-    the write.
-    """
-    if not isinstance(text, str):
-        raise TypeError(_TEXT_STR)
-    return text

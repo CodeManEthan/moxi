@@ -13,26 +13,38 @@ shipped flag catalog (`moxi_launcher.catalog.diff`).
 * `off`: the harness's command is not on PATH.
 * `ok`: every flag matches.
 
-`asking.<harness>`, for Claude Code, Codex, Grok, Muse and OpenCode, reads the harness's
-saved asking settings (`SAVED`), in the folders this process's environment gives them,
-and says whether an effective saved value lets calls run that the harness would
-otherwise ask about:
+`asking.<harness>`, for Claude Code, Codex, Grok, Muse and OpenCode, takes the harness's
+saved asking settings from `saved_asking.saved_asking`, with no project and this
+process's environment, and says whether an effective saved value of the keys `SAVED`
+names lets calls run that the harness would otherwise ask about. It opens no file itself.
+A value in Claude Code's managed settings counts before the user's, and its row names the
+managed file only when it holds `permissions.defaultMode` or can't be read:
 
 * `warn`: the key holds a value that was tried and let such a call run. The row names the
   file, the key and the value, says when your launch defaults (`[defaults]`) do the same,
-  and how to put it back. A file that can't be read is a `warn` too.
+  and how to put it back, which in a managed file is the administrator's to change. A
+  file that can't be read is a `warn` too.
 * `off`: the key holds a value nobody has tried, or the file wasn't looked at, since where
   the harness keeps it on this system isn't confirmed (Muse on macOS).
 * `ok`: the file or the key isn't there, so the harness keeps its own default, or the
   value was tried and let no such call run.
 
-It writes nothing, and reads no project's settings, no list of single calls you allowed
+It writes nothing, and takes no project's settings, no list of single calls you allowed
 and no sign-in file. Copilot has no row: its saved settings aren't read.
 
-`queue` says whether the run queue is on and whether anyone is told when it stops: `off`
-with `queue.enabled` off; `ok` with it on and the watch on (`watch.enabled`); `warn`, "on;
-nobody is told if it stops (watch.enabled is off)", with the queue on and the watch off;
-`warn` when the launcher's config can't be read, since then the queue's timer runs nothing.
+`queue` says whether the run queue is on, whether its newest ticks fail, and who the watch
+tells when it stops: `off` with `queue.enabled` off; `warn` when the launcher's config
+can't be read, since then the queue's timer runs nothing; `warn` from the first failed
+tick, by the run lines or the tick's stamp, with how many failed in a row, since when, the
+step and its words, and how many jobs they still launched; `warn` with `watch.queue_stop`
+off ("nobody is told if it stops"), and with nobody named to hear (no `policy.queue_owner`
+in comms, no `watch.queue_stop_to` and no job that waits or runs with a notify name), when
+it names the settings that name one; `ok` otherwise, naming who is told. Without comms it
+is `ok` and says a stop shows only here and in the run lines.
+
+`queue.put-aside` is there only while the tick has put a job aside (a `held` job whose
+reason starts `put aside: `), and is a `warn` that lists each one's id and words with
+`moxi launcher queue release ID`. A launch log that can't be read is a `warn` too.
 
 `queue.path` compares each harness in rotation on the terminal record's PATH with the
 PATH the queue's timer starts with. It is `off` when the timer is not written or there is
@@ -117,19 +129,17 @@ from __future__ import annotations
 import json
 import os
 import plistlib
-import re
 import shlex
 import sqlite3
 import subprocess
 import sys
 import time
-import tomllib
-from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Hashable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from moxi import harnesses as harness_table, modules, paths, proc, units
+from moxi import harnesses as harness_table, modules, proc, units
 from moxi import times
 from moxi.doctor import Row
 from moxi.store import StoreError
@@ -147,6 +157,7 @@ from . import own_key
 from . import presets
 from . import recycle
 from . import rotation
+from . import saved_asking
 from . import scratch
 from . import settings
 from . import store
@@ -168,8 +179,9 @@ CODEX_SUBAGENT_LIMIT = ("on Codex's gpt-5.6-sol and gpt-5.6-terra, once a sessio
 SESSION_CLOCK = "session.clock"
 #: How many launches the clock row names before it says how many more.
 NAMED_MAX = 5
-#: The queue's switch row name, and its timer's PATH row name.
+#: The queue's switch row name, its jobs-put-aside row name and its timer's PATH row name.
 QUEUE = "queue"
+QUEUE_ASIDE = "queue.put-aside"
 QUEUE_PATH = "queue.path"
 RELAUNCH_FALLBACK = "relaunch.fallback"
 SCRATCH = "scratch"
@@ -179,78 +191,25 @@ RESTART = ("moxi services restart cache/watch, or without services stop moxi cac
            "and start it again")
 
 
-def _in_own_dir(harness: str, name: str) -> Callable[[Mapping[str, str]], Path]:
-    def place(env: Mapping[str, str]) -> Path:
-        own_dir = harness_table.own_dir(harness, env)
-        assert own_dir is not None  # the core ships a folder for each harness named here
-        return own_dir / name
-    return place
-
-
-def _muse_settings(env: Mapping[str, str]) -> Path:
-    """Muse's settings file on Linux and Windows: in `muse` under `XDG_CONFIG_HOME`, else
-    under `.config` in the account home, else (Windows) in `USERPROFILE`."""
-    base = env.get("XDG_CONFIG_HOME")
-    home = paths.home(env)
-    return (Path(base) if base else Path(home) / ".config") / "muse" / "settings.json"
-
-
-def _opencode_dirs(env: Mapping[str, str]) -> dict[str, Path | None]:
-    """The folders OpenCode merges settings files from, whatever project it runs in, each
-    beside the others: `opencode` under `XDG_CONFIG_HOME` or `~/.config`, `~/.opencode`,
-    `OPENCODE_CONFIG_DIR` where it is set, and the administrator's folder."""
-    base, home = env.get("XDG_CONFIG_HOME"), Path(paths.home(env))
-    managed = {"win32": Path(env.get("ProgramData") or "C:\\ProgramData") / "opencode",
-               "darwin": Path("/Library/Application Support/opencode")}
-    return {"xdg": (Path(base) if base else home / ".config") / "opencode",
-            "home": home / ".opencode",
-            "variable": harness_table.own_dir("opencode", env),
-            "managed": managed.get(sys.platform, Path("/etc/opencode"))}
-
-
-def _in_opencode_dir(which: str, name: str) -> Callable[[Mapping[str, str]], Path | None]:
-    """OpenCode's file `name` in the folder `which` of `_opencode_dirs`."""
-    def place(env: Mapping[str, str]) -> Path | None:
-        found = _opencode_dirs(env)[which]
-        return None if found is None else found / name
-    return place
-
-
-def _opencode_config(env: Mapping[str, str]) -> Path | None:
-    """The one settings file `OPENCODE_CONFIG` names, which OpenCode merges too."""
-    named = env.get("OPENCODE_CONFIG")
-    return Path(named) if named else None
-
-
-#: In JSON with comments: a string, kept; a comment, or a comma that only comments and
-#: blanks part from the closing bracket, taken out.
-_JSONC = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/'
-                    r'|,(?=(?:\s|//[^\n]*|/\*.*?\*/)*[}\]])', re.DOTALL)
-
-
-def _jsonc_loads(text: str) -> object:
-    """`text` read as JSON with comments and trailing commas, as OpenCode writes its
-    settings; raises `ValueError` as `json.loads` does."""
-    return json.loads(_JSONC.sub(lambda found: found.group(1) or "", text))
-
-
 @dataclass(frozen=True)
 class SavedSetting:
     """One saved setting. Settings in the same `group` are fallbacks in their listed
     order; a setting in another group has an independent effect on asking. A value in
     `reads_on` leaves its group open, so the next fallback is read beside it: whether
-    that value wins over the fallback isn't confirmed."""
+    that value wins over the fallback isn't confirmed. `harness` names the other harness
+    whose file holds the key (`saved_asking.SavedFile.harness`), None for the row's own;
+    with `each_file` the key in each of the row's files is a group of its own."""
 
     key: tuple[str, ...]
     unasked: tuple[object, ...]
     asks: tuple[object, ...]
     put_back: object | None
     group: str = "mode"
-    place: Callable[[Mapping[str, str]], Path] | None = None
-    load: Callable[[str], object] | None = None
+    harness: str | None = None
     still_asks: Mapping[str, tuple[object, ...]] | None = None
     effects: Mapping[object, str] | None = None
     reads_on: tuple[object, ...] = ()
+    each_file: bool = False
 
 
 @dataclass(frozen=True)
@@ -264,8 +223,6 @@ class SavedAsking:
 
     harness: str
     key: tuple[str, ...]
-    place: Callable[[Mapping[str, str]], Path]
-    load: Callable[[str], object]
     unasked: tuple[str, ...]
     asks: tuple[str, ...]
     #: The value that has the harness ask again, or None where taking the key out does.
@@ -277,23 +234,24 @@ class SavedAsking:
     effects: Mapping[object, str] | None = None
     before: tuple[SavedSetting, ...] = ()
     after: tuple[SavedSetting, ...] = ()
-    #: More files of the harness's own read as the primary one is, each with the primary
-    #: key in a group of its own, so a value that warns in any of them is said. A place
-    #: that gives None (its variable isn't set) is passed over.
-    also_in: tuple[Callable[[Mapping[str, str]], Path | None], ...] = ()
+    #: The primary key in each of the harness's own files is a group of its own, so a
+    #: value that warns in any of them is said.
+    each_file: bool = False
+    #: Sources (`saved_asking.SOURCES`) whose files the administrator keeps: such a file
+    #: is named only when it holds the key or can't be read, and its value is the
+    #: administrator's to change.
+    administered: tuple[str, ...] = ()
 
 
 #: The harnesses whose saved setting the doctor reads, in the order of their rows.
 SAVED = (
     SavedAsking("claude", ("permissions", "defaultMode"),
-                _in_own_dir("claude", "settings.json"), json.loads,
                 unasked=("acceptEdits", "auto", "bypassPermissions"),
                 asks=("default", "dontAsk", "manual", "plan"), put_back="default",
                 launch_rows={"permission_mode": ("acceptEdits", "auto",
                                                  "bypassPermissions")},
-                still_asks={}),
-    SavedAsking("codex", ("sandbox_mode",), _in_own_dir("codex", "config.toml"),
-                tomllib.loads,
+                still_asks={}, administered=("managed",)),
+    SavedAsking("codex", ("sandbox_mode",),
                 unasked=("danger-full-access", "workspace-write"), asks=("read-only",),
                 put_back=None,
                 launch_rows={"sandbox": ("danger-full-access", "workspace-write")},
@@ -303,8 +261,7 @@ SAVED = (
                                      (":read-only",), None),),
                 after=(SavedSetting(("approvals_reviewer",), ("auto_review",), ("user",),
                                     None, group="reviewer"),)),
-    SavedAsking("grok", ("ui", "permission_mode"), _in_own_dir("grok", "config.toml"),
-                tomllib.loads,
+    SavedAsking("grok", ("ui", "permission_mode"),
                 unasked=("always-approve", "auto", "bypassPermissions"),
                 asks=("ask", "default"), put_back="ask",
                 launch_rows={"permission_mode": ("auto", "bypassPermissions")},
@@ -318,13 +275,11 @@ SAVED = (
                                     ("ask",), "ask"),
                        SavedSetting(("permissions", "defaultMode"),
                                     ("bypassPermissions",),
-                                    (), "default",
-                                    group="claude", place=_in_own_dir("claude", "settings.json"),
-                                    load=json.loads,
+                                    (), "default", group="claude", harness="claude",
                                     effects={"bypassPermissions":
                                              "which Grok also reads from Claude Code and "
                                              "which lets a file write run without asking"}))),
-    SavedAsking("muse", ("permissions", "default_profile"), _muse_settings, json.loads,
+    SavedAsking("muse", ("permissions", "default_profile"),
                 unasked=(":unrestricted",), asks=(":ask-me", ":auto-review", ":read-only"),
                 put_back=":ask-me",
                 launch_rows={"disable_approval": (True,),
@@ -332,79 +287,53 @@ SAVED = (
                              "session_mode": ("allow-all",)},
                 still_asks={}, unconfirmed=("darwin",)),
     # OpenCode 1.19.5 reads the word "ask" as the table {"*": "ask"}: every tool asks.
-    SavedAsking("opencode", ("permission",), _in_opencode_dir("xdg", "opencode.json"),
-                _jsonc_loads,
+    SavedAsking("opencode", ("permission",),
                 unasked=("allow", {"*": "allow"}, {"external_directory": "allow"}),
                 asks=("ask",), put_back="ask", launch_rows={}, still_asks={},
-                also_in=(_in_opencode_dir("xdg", "opencode.jsonc"),
-                         _in_opencode_dir("xdg", "config.json"), _opencode_config,
-                         *(_in_opencode_dir(which, name)
-                           for which in ("home", "variable", "managed")
-                           for name in ("opencode.json", "opencode.jsonc")))),
+                each_file=True),
 )
 
 
 def _saved_settings(saved: SavedAsking) -> tuple[SavedSetting, ...]:
     primary = SavedSetting(saved.key, saved.unasked, saved.asks, saved.put_back,
-                           still_asks=saved.still_asks, effects=saved.effects)
-    also = tuple(replace(primary, group=f"{primary.group}.{index}", place=place)
-                 for index, place in enumerate(saved.also_in, 1))
-    return (*saved.before, primary, *also, *saved.after)
+                           still_asks=saved.still_asks, effects=saved.effects,
+                           each_file=saved.each_file)
+    return (*saved.before, primary, *saved.after)
 
 
 def asking_row(saved: SavedAsking, *, env: Mapping[str, str] | None = None,
                system: str = sys.platform) -> Row:
-    """Whether a harness's own saved settings let calls run that it would ask about."""
+    """Whether a harness's own saved settings let calls run that it would ask about, as
+    `saved_asking.saved_asking` reads them with no project."""
     effective_env = os.environ if env is None else env
     row, name = f"asking.{saved.harness}", harness_table.display_name(saved.harness, env)
     if system in saved.unconfirmed:
-        return Row(MODULE, row, "off", f"{name}'s saved settings were not looked at: where "
-                                       "it keeps them on this system is not confirmed")
+        return _unlooked(row, name)
+    reading = saved_asking.saved_asking(saved.harness, None, effective_env)
+    if not reading.known:
+        return _unlooked(row, name)
     settings = _saved_settings(saved)
     claimed: set[str] = set()
     outcomes: list[tuple[str, str, str]] = []
-    placed = [place(effective_env) for place in (saved.place, *saved.also_in)]
-    own_files = list(dict.fromkeys(file for file in placed if file is not None))
-    found_files: list[Path] = []
-    missing = object()
-    parsed: dict[tuple[Path, object], object] = {}
     for setting in settings:
-        if setting.group in claimed:
-            continue
-        place = saved.place if setting.place is None else setting.place
-        load = saved.load if setting.load is None else setting.load
-        file = place(effective_env)
-        if file is None:
-            continue
-        cache_key = (file, load)
-        if cache_key not in parsed:
-            try:
-                text = file.read_text(encoding="utf-8-sig")
-            except FileNotFoundError:
-                parsed[cache_key] = missing
-            except (LookupError, OSError, UnicodeDecodeError) as exc:
-                return _unread(row, name, f"in {file} could not be read ({exc})")
-            else:
-                try:
-                    parsed[cache_key] = load(text)
-                except (ValueError, RecursionError) as exc:
-                    return _unread(row, name, f"in {file} do not parse ({exc})")
-        value = parsed[cache_key]
-        if file in own_files and value is not missing and file not in found_files:
-            found_files.append(file)
-        if value is missing:
-            continue
-        for part in setting.key:
-            if not isinstance(value, Mapping):
-                return _unread(row, name, f"in {file} hold something else where the table with "
-                                          f"{part} belongs")
-            if part not in value:
-                break
-            value = value[part]
-        else:
-            if value not in setting.reads_on:
-                claimed.add(setting.group)
+        files = [found for found in reading.files
+                 if found.harness == (setting.harness or saved.harness)
+                 and not found.rules_only]
+        for index, found in enumerate(files):
+            group = (f"{setting.group}.{index}" if setting.each_file and index
+                     else setting.group)
+            if group in claimed or not found.is_there:
+                continue
+            file = found.file
+            if (problem := _unread_in(reading, file, setting.key)) is not None:
+                return _unread(row, name, problem)
             key = ".".join(setting.key)
+            value = next((held.value for held in reading.values
+                          if held.file == file and held.key == key), _ABSENT)
+            if value is _ABSENT:
+                continue
+            if value not in setting.reads_on:
+                claimed.add(group)
             holds = f"{file} sets {key} = {json.dumps(value, default=str)}"
             still_asks = () if setting.still_asks is None else setting.still_asks.get(system, ())
             if value in setting.asks or value in still_asks:
@@ -419,6 +348,8 @@ def asking_row(saved: SavedAsking, *, env: Mapping[str, str] | None = None,
                          if isinstance(value, Mapping) else key)
                 fix = (f"take {key} out of {file}" if put_back is None
                        else f"set {rules} to {json.dumps(put_back)} in {file}")
+                if found.source in saved.administered:
+                    fix += "; that is the administrator's to change"
                 outcomes.append(("warn", f"{holds}, {effect}{_launches_too(saved, env)}", fix))
             else:
                 outcomes.append(("off", holds, key))
@@ -434,16 +365,50 @@ def asking_row(saved: SavedAsking, *, env: Mapping[str, str] | None = None,
                                                f"whether {name} still asks is not known")
             return Row(MODULE, row, state,
                        f"{detail}, which lets no call run that {name} would otherwise ask about")
+    own = [found for found in reading.files if found.harness == saved.harness
+           and found.source not in saved.administered and not found.rules_only]
+    own_files = list(dict.fromkeys(found.file for found in own))
+    found_files = list(dict.fromkeys(found.file for found in own if found.is_there))
+    if not own_files:
+        return _unread(row, name, "have no place: nothing places the home folder")
     if not found_files:
         nor = "".join(f", nor {file}" for file in own_files[1:])
         return Row(MODULE, row, "ok",
                    f"{own_files[0]} is not there{nor}, so {name} keeps its own default")
-    own_places = (None, *saved.also_in)
     keys = ", ".join(dict.fromkeys(".".join(setting.key) for setting in settings
-                                   if setting.place in own_places))
+                                   if setting.harness is None))
     nor = "".join(f", nor does {file}" for file in found_files[1:])
     return Row(MODULE, row, "ok",
                f"{found_files[0]} sets none of {keys}{nor}, so {name} keeps its own default")
+
+
+#: No value at a key.
+_ABSENT = object()
+
+
+def _unread_in(reading: saved_asking.SavedReading, file: str,
+               key: tuple[str, ...]) -> str | None:
+    """Why `key` in `file` couldn't be read, in the row's words, else None: the whole
+    file, or a part of the way to the key that isn't a table."""
+    for entry in reading.unread:
+        if entry.file == file and entry.key is None:
+            reason = entry.reason
+            if reason.startswith(saved_asking.UNPARSED):
+                reason = "do not parse" + reason[len(saved_asking.UNPARSED):]
+            return f"in {file} {reason}"
+    for entry in reading.unread:
+        if entry.file != file or entry.key is None:
+            continue
+        at = tuple(entry.key.split(".")) if entry.key else ()
+        if len(at) < len(key) and key[:len(at)] == at:
+            return (f"in {file} hold something else where the table with {key[len(at)]} "
+                    "belongs")
+    return None
+
+
+def _unlooked(row: str, name: str) -> Row:
+    return Row(MODULE, row, "off", f"{name}'s saved settings were not looked at: where "
+                                   "it keeps them on this system is not confirmed")
 
 
 def _unread(row: str, name: str, problem: str) -> Row:
@@ -473,6 +438,8 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
     for saved in SAVED:
         yield asking_row(saved)
     yield queue_row()
+    if (aside_row := queue_aside_row()) is not None:
+        yield aside_row
     yield queue_path_row()
     yield relaunch_fallback_row()
     yield scratch_row()
@@ -953,7 +920,8 @@ def _rotation_commands() -> list[str]:
 
 
 def queue_row() -> Row:
-    """Whether the run queue is on, and whether the watch tells anyone when it stops."""
+    """Whether the run queue is on, whether its newest ticks fail, and who the watch tells
+    when it stops."""
     from moxi.config import ConfigError
 
     from . import settings, watch
@@ -965,11 +933,89 @@ def queue_row() -> Row:
                    f"queue's timer runs nothing: {exc}")
     if current["queue.enabled"] is not True:
         return Row(MODULE, QUEUE, "off", "the run queue is off (queue.enabled)")
-    if not watch.settings_of(current).enabled:
-        return Row(MODULE, QUEUE, "warn",
-                   "on; nobody is told if it stops (watch.enabled is off)",
-                   "moxi config set launcher watch.enabled true")
-    return Row(MODULE, QUEUE, "ok", "on; the watch tells the queue owner if it stops")
+    hears, fix = _queue_hears(watch.settings_of(current))
+    failed = _failed_ticks()
+    if failed is not None:
+        return Row(MODULE, QUEUE, "warn", f"on; {failed}; {hears}", fix)
+    if fix is not None:
+        return Row(MODULE, QUEUE, "warn", f"on; {hears}", fix)
+    return Row(MODULE, QUEUE, "ok", f"on; {hears}")
+
+
+def _failed_ticks() -> str | None:
+    """The words for the queue's newest ticks that fail, from the first, by the run lines
+    or the tick's stamp; None when the newest got through or neither can be read."""
+    from . import tick_stamp, watch
+
+    try:
+        lines = units.last_runs(MODULE, "queue", watch.RUN_LINES)
+    except Exception:  # noqa: BLE001 -- unread lines leave the stamp
+        lines = []
+    try:
+        stamp = tick_stamp.read_stamp()
+    except Exception:  # noqa: BLE001 -- an unread stamp leaves the lines
+        stamp = None
+    found = watch.failed_ticks(lines, stamp)
+    if found is None:
+        return None
+    count = found["count"]
+    ticks = "tick" if count == 1 else f"{count} ticks in a row"
+    began = watch.epoch(found["since"])
+    began_words = f" since {times.near(began)}" if began is not None else ""
+    if found["step"] is None:
+        return f"the last {ticks} failed ({found['words']}){began_words}"
+    words = f": {found['words']}" if found["words"] else ""
+    launched = (f"; they still launched {found['launched']} job(s)"
+                if found["launched"] > 0 else "")
+    return f"the last {ticks} failed at {found['step']}{words}{began_words}{launched}"
+
+
+def _queue_hears(current: Any) -> tuple[str, str | None]:
+    """Who the watch tells when the queue stops, in words, and the fix when that is
+    nobody (None otherwise)."""
+    from . import watch
+
+    if not current.queue_stop:
+        return ("nobody is told if it stops (watch.queue_stop is off)",
+                "moxi config set launcher watch.queue_stop true")
+    comms = watch.comms_of()
+    if comms is None:
+        return ("comms isn't installed, so a stop shows only here and in the queue's "
+                "run lines"), None
+    owner = watch.owner_named(comms) is not False
+    names = [*(["the queue owner"] if owner else []), *current.queue_stop_to]
+    if names:
+        return f"the watch tells {', '.join(names)} if it stops", None
+    leads = watch.stop_leads()
+    if leads:
+        return (f"no queue owner is named, so the watch tells the leads of the jobs that "
+                f"wait or run ({', '.join(leads)}) if it stops"), None
+    return ("nobody is named to hear if it stops: set policy.queue_owner (comms) or "
+            "watch.queue_stop_to",
+            "moxi config set comms policy.queue_owner NAME")
+
+
+def queue_aside_row(env: Mapping[str, str] | None = None) -> Row | None:
+    """A `warn` while the tick has put a job aside, with each job's id, its words and the
+    command that brings it back; None while none is."""
+    from . import queue_store
+
+    try:
+        with store.reading(env=env) as conn:
+            held = [] if conn is None else queue_store.jobs(conn, ("held",))
+    except (StoreError, sqlite3.Error, OSError) as exc:
+        return Row(MODULE, QUEUE_ASIDE, "warn",
+                   f"the launch log can't be read, so jobs put aside can't be listed: {exc}")
+    prefix = f"{queue_store.PUT_ASIDE}: "
+    aside = [job for job in held if (job.reason or "").startswith(prefix)]
+    if not aside:
+        return None
+    each = "; ".join(f"{job.job_id} ({(job.reason or '')[len(prefix):]})" for job in aside)
+    jobs = "a job is" if len(aside) == 1 else f"{len(aside)} jobs are"
+    fix = (f"moxi launcher queue release {aside[0].job_id}" if len(aside) == 1
+           else "moxi launcher queue release ID, for each")
+    return Row(MODULE, QUEUE_ASIDE, "warn",
+               f"{jobs} put aside after faulting three ticks in a row: {each}", fix)
 
 
 def relaunch_fallback_row() -> Row:

@@ -7,7 +7,8 @@ declares, never to its name:
 - `needs_target_red`: the repo of the build lands through its queue, and the lander's
   newest read of the target's full run is red (`target_red`).
 - `names_unblocked`: the build names what it unblocks, `B<n>`, `Q<n>`, `<round>:B<n>` or
-  `<round>:Q<n>`, and that stage or question is there and still open (`unblocked`).
+  `<round>:Q<n>`, and that stage or question is there, still open and not the build's own
+  stage (`unblocked`); a kind that doesn't declare it names nothing, and is refused one.
 - `unblocks_level = L`: what it names stands at L or higher: a named build's level, or for
   a question, the level of a build of a stage it holds (`unblocked`).
 - `needs_ruling`: the round's log holds a ruling `kind:<name>` that stands (`ruled`).
@@ -17,6 +18,11 @@ or rank needs a reason and is not the build's own builder's (`change`), and a ra
 whole number from `settings.RANK_MIN` to `settings.RANK_MAX` (`rank`). Each guard gives
 an `Unmet`, saying what is wrong and the fix, or nothing; `refusals` runs every guard a
 kind declares and gives all that don't hold, and `run` raises them as one `Refused`.
+
+`red_target_fix` gives the sentence the lander's notices of a red target say of its fix:
+the kinds that declare `needs_target_red`; with none, those whose level runs alone; with
+none of those, those of the first level in order that a kind gives; each `--kind NAME
+(LEVEL)`, in the config's order, and the `mark` that gives an open build the first.
 
 A level that asks the operator is not a guard here: what it asks, and what a build does
 until the answer is on record, is the level's own declaration (`levels.Level`).
@@ -66,13 +72,45 @@ def configured(settings=None) -> dict[str, Kind]:
         unblocks_level=spec.get("unblocks_level")) for name, spec in table.items()}
 
 
+def listed(kinds: dict[str, Kind]) -> str:
+    """The kinds `kinds` holds, in its order, each with its level and its doc, as a
+    refusal lists them."""
+    return ", ".join(f"{kind.name} ({kind.level})" + (f": {kind.doc}" if kind.doc else "")
+                     for kind in kinds.values())
+
+
+def red_target_fix(settings) -> str | None:
+    """The sentence the notices of a red target say of its fix: commission it with a
+    kind for it, or mark an open build with one. The kinds are those that declare
+    `needs_target_red`; with none, those whose level runs alone; with none of those,
+    those of the first level in order that a kind gives. The `mark` line includes
+    `--unblocks` when its kind declares `names_unblocked`. None with no kinds in
+    `settings`."""
+    kinds = configured(settings) if settings is not None and "kinds" in settings else {}
+    if not kinds:
+        return None
+    found = [kind for kind in kinds.values() if kind.needs_target_red]
+    if not found:
+        table = levels.configured(settings) if "levels" in settings else ()
+        alone = {level.name for level in table if level.runs == queue_file.ALONE}
+        found = [kind for kind in kinds.values() if kind.level in alone]
+        if not found:
+            given = {kind.level for kind in kinds.values()}
+            first = next((level.name for level in table if level.name in given),
+                         next(iter(kinds.values())).level)
+            found = [kind for kind in kinds.values() if kind.level == first]
+    said = [f"--kind {kind.name} ({kind.level})" for kind in found]
+    either = said[0] if len(said) == 1 else f"{', '.join(said[:-1])} or {said[-1]}"
+    unblocks = " --unblocks ITEM" if found[0].names_unblocked else ""
+    return (f"Commission the fix with {either}, or give it to a build that is open: "
+            f"moxi rounds mark ROUND B<n> --kind {found[0].name}{unblocks} --reason TEXT.")
+
+
 def unknown(name: str, kinds: dict[str, Kind]) -> Unmet | None:
     """Refuses a kind `kinds` doesn't hold, listing the ones it does."""
     if name in kinds:
         return None
-    listed = ", ".join(f"{kind.name} ({kind.level})" + (f": {kind.doc}" if kind.doc else "")
-                       for kind in kinds.values())
-    return Unmet(f"no kind {name}; the kinds are: {listed}", "give one of them")
+    return Unmet(f"no kind {name}; the kinds are: {listed(kinds)}", "give one of them")
 
 
 def target_red(kind: Kind, repo: str | None, *, settings, env=None) -> Unmet | None:
@@ -116,14 +154,19 @@ def ruled(kind: Kind, *, name: str, state: states.State) -> Unmet | None:
 
 
 def unblocked(kind: Kind, ref: str | None, *, name: str, state: states.State,
-              settings) -> list[Unmet]:
+              settings, stage: str | None = None) -> list[Unmet]:
     """For a kind that `names_unblocked`: refuses a `ref` not given or not of the forms,
-    a round, stage or question that isn't there, a build that landed or was dropped, and
-    a question ruled, withdrawn or moved away. With `unblocks_level` too, it refuses a
-    named build below that level, a named stage with no build, and a question that holds
-    no build at that level or higher. `state` is the round `name`'s own."""
+    a round, stage or question that isn't there, a build that landed or was dropped, a
+    question ruled, withdrawn or moved away, and the build's own `stage`. With
+    `unblocks_level` too, it refuses a named build below that level, a named stage with
+    no build, and a question that holds no build at that level or higher. For a kind
+    that names nothing, a `ref` given is refused. `state` is the round `name`'s own."""
     if not kind.names_unblocked:
-        return []
+        if ref is None:
+            return []
+        return [Unmet(f"kind {kind.name} names nothing it unblocks, and --unblocks is "
+                      "given", "leave --unblocks out, or give a kind that names what it "
+                      "unblocks")]
     fix = f"--unblocks {_UNBLOCKS_FORMS}"
     if ref is None or not str(ref).strip():
         return [Unmet(f"kind {kind.name} names what it unblocks", fix)]
@@ -136,6 +179,8 @@ def unblocked(kind: Kind, ref: str | None, *, name: str, state: states.State,
         if unreadable is not None:
             return [unreadable]
     item = found["item"]
+    if where == name and item == stage:
+        return [Unmet(f"{stage} can't unblock itself", fix)]
     configured_levels = levels.configured(settings)
     floor = next((one for one in configured_levels if one.name == kind.unblocks_level),
                  None)
@@ -197,7 +242,8 @@ def refusals(kind_name: str, *, name: str, state: states.State, stage: str | Non
         found = target_red(kind, repo, settings=settings, env=env)
         if found is not None:
             unmet.append(found)
-        unmet += unblocked(kind, unblocks, name=name, state=state, settings=settings)
+        unmet += unblocked(kind, unblocks, name=name, state=state, settings=settings,
+                           stage=stage)
     found = ruled(kind, name=name, state=state)
     if found is not None:
         unmet.append(found)
@@ -316,5 +362,6 @@ def _level_name(state: states.State, stage: str,
     return levels.plain(configured_levels).name if placed is None else placed["level"]
 
 
-__all__ = ["RULING_PREFIX", "Kind", "change", "configured", "rank", "refusals", "ruled",
-           "run", "target_red", "unblocked", "unknown"]
+__all__ = ["RULING_PREFIX", "Kind", "change", "configured", "listed", "rank",
+           "red_target_fix", "refusals", "ruled", "run", "target_red", "unblocked",
+           "unknown"]

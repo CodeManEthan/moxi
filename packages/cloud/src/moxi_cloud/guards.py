@@ -30,6 +30,13 @@ only the fields it names) and a shell command with no `cloud` in it; only the re
 `moxi_cloud.gate`, which reads cloud's settings, rounds and git. So a broken setting or a
 missing rounds never stops a list, a disable or a bodiless run.
 
+`SETTING_KEYS` names the settings of cloud that can move the guard's verdict, for the cloud
+setup script and its seal (turns' `setting_keys`): `environment` and `loadout_repo`, which
+the setup half compares a trigger with, and the two switches. The gate reads all of
+cloud's settings at once (`moxi_cloud.settings.read`), only to check them; the `repos`
+rows are a table of their own, not settings, and a row missing only makes the guard refuse
+more.
+
 The guard fails closed (`on_error = "deny"`): a judged call whose judge raises is refused
 with a line naming `moxi doctor cloud`, and turns refuses one whose judge outruns its
 bound.
@@ -49,7 +56,7 @@ from collections.abc import Mapping
 from moxi import modules
 
 from . import triggers
-from .settings import ROUND_SWITCH
+from .settings import ROUND_SWITCH, SETUP_SWITCH
 
 log = logging.getLogger(__name__)
 
@@ -152,7 +159,13 @@ GUARDS = (
             "without the named environment or the loadout repo."),
 )
 
+#: The settings of cloud that can move each guard's verdict, through its switch, its
+#: `sessions` function or its judge, by the guard's name.
+SETTING_KEYS = {
+    NAME: ("environment", "loadout_repo", ROUND_SWITCH, SETUP_SWITCH),
+}
+
 __all__ = ["ACTION_MATCH", "CALLS", "COMMAND_MATCH", "DEADLINE_MS", "DECLARED_CALLS",
            "GUARDS", "MATCH",
-           "NAME", "POWERSHELL_TOOL", "TRIGGER_TOOL", "WINDOWS", "judge", "setup_on",
-           "shell_dialect"]
+           "NAME", "POWERSHELL_TOOL", "SETTING_KEYS", "TRIGGER_TOOL", "WINDOWS", "judge",
+           "setup_on", "shell_dialect"]

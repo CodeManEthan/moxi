@@ -22,6 +22,9 @@ memory names the host's package. When that load fails, importing this package ra
   Until it runs the provider holds no environment: the tool refuses `not-started` and
   the `search` row says it isn't checked yet, so nothing reads the index with the
   environment of the process that imported it.
+* With a host that offers keyed sections of any kind (`SECTION_INTERFACE`), the provider
+  gives `startup` its `Recent sessions` section, keyed by the call's identifier
+  (`recent`). An older host gets the tools alone.
 * `status()` gives the `search` row, the `redaction` row and the `recall` row. The tool refuses
   `no-sessions`, and the `search` row fails saying why, when the sessions installed
   doesn't offer the interface memory reads it at.
@@ -37,6 +40,7 @@ from typing import Any
 from moxi import modules
 
 from . import recall as recall_mod
+from . import recent as recent_mod
 from . import tool as tool_mod
 from .redaction import Gate, sets_missing
 
@@ -46,6 +50,9 @@ INTERFACE = 1
 #: The host's interface that reads what a provider does with a grant's identity: this
 #: provider acts as no identity, so its tools answer the same whatever the grant.
 IDENTITY_INTERFACE = 8
+#: The host's interface that keys a section of any kind, which the `Recent sessions`
+#: section needs; an older host serves the tools without it.
+SECTION_INTERFACE = 6
 
 #: Each tool's structured-value render, for the connector contract's provider tests.
 RENDERS = {"search_memory": tool_mod.render_search_memory,
@@ -56,6 +63,12 @@ def _no_identity() -> dict[str, str]:
     """`identity="none"` while the host offers `IDENTITY_INTERFACE`; nothing for an older
     host, whose `Provider` has no such field."""
     return {"identity": "none"} if modules.load(MODULE, interface=IDENTITY_INTERFACE).ok else {}
+
+
+def _sections_api():
+    """The host's API at `SECTION_INTERFACE`, or None when it doesn't offer it."""
+    found = modules.load(MODULE, interface=SECTION_INTERFACE)
+    return found.api if found.ok and found.api is not None else None
 
 
 def _interface():
@@ -72,11 +85,14 @@ def _interface():
 class Memory:
     """The provider's state for one connector process. `gate` opens each call's
     redaction; `searcher` keyword arguments (`sessions`, `clock`) go to
-    `search_memory`'s work and `recaller` ones (`budget_s`, `launcher`) to `recall`'s (a
-    test hands in its own)."""
+    `search_memory`'s work, `recaller` ones (`budget_s`, `launcher`) to `recall`'s and
+    `recent` ones (`projects`) to the section's read; `sections` is the host's API with
+    keyed sections, or None for a host without them (a test hands in its own)."""
 
     def __init__(self, api, *, gate: Gate | None = None,
-                 recaller: Mapping[str, Any] | None = None, **searcher: Any):
+                 recaller: Mapping[str, Any] | None = None,
+                 recent: Mapping[str, Any] | None = None, sections: Any = None,
+                 **searcher: Any):
         self.api = api
         self.gate = gate or Gate()
         self.limit = api.Limit()
@@ -86,6 +102,10 @@ class Memory:
                                           **searcher)
         self.recaller = recall_mod.Recaller(api.Result, self.gate, lambda: self.env,
                                             **dict(recaller or {}))
+        self.sections = sections
+        self.recent = (None if sections is None else
+                       recent_mod.Recent(sections.Reading, lambda: self.env, self.gate,
+                                         **dict(recent or {})))
 
     async def start(self, env: Mapping[str, str]) -> None:
         self.env = dict(env)
@@ -130,8 +150,12 @@ class Memory:
                  api.Tool("recall", recall_mod.DESCRIPTION, recall_mod.INPUT, self.recall,
                           output_schema=recall_mod.OUTPUT,
                           annotations=dict(recall_mod.ANNOTATIONS), title="Recall"))
+        extra = {}
+        if self.recent is not None:
+            extra["section"] = self.sections.Section(recent_mod.KIND, recent_mod.TITLE,
+                                                     self.recent, keyed=True)
         return api.Provider(tools=tools, start=self.start, stop=self.stop,
-                            status=self.status, **_no_identity())
+                            status=self.status, **extra, **_no_identity())
 
 
 def search_row(env: Mapping[str, str] | None, *,
@@ -204,13 +228,15 @@ def search_row(env: Mapping[str, str] | None, *,
 
 
 def build(api=None, **kw):
-    """A provider over the interface `api` (the host's, by default):
-    `(Memory, Provider)`."""
+    """A provider over the interface `api` (the host's, by default), with the section
+    where the host offers `SECTION_INTERFACE`: `(Memory, Provider)`."""
+    if "sections" not in kw:
+        kw["sections"] = _sections_api()
     memory = Memory(api or _interface(), **kw)
     return memory, memory.provider()
 
 
 MEMORY, PROVIDER = build()
 
-__all__ = ["INTERFACE", "MEMORY", "MODULE", "PROVIDER", "RENDERS", "Memory", "build",
-           "search_row"]
+__all__ = ["INTERFACE", "MEMORY", "MODULE", "PROVIDER", "RENDERS", "SECTION_INTERFACE",
+           "Memory", "build", "search_row"]

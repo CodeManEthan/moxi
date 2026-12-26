@@ -159,7 +159,7 @@ def wait_shown(running: host.Launch, ref: str, state: str = "shown") -> Shown:
 
 def idle(running: host.Launch) -> None:
     """Wait until a text could go in: the turn before it ended."""
-    until(lambda: put(running) == PutIn("can"), what="the turn to end")
+    until(lambda: put(running).state == "can", what="the turn to end")
 
 
 def drained(running: host.Launch) -> None:
@@ -329,6 +329,111 @@ def test_an_old_copy_of_the_same_words_does_not_prove_a_new_ref(start, fake, chu
     assert fake.control.conversation(sid) == ["same words", "same words"]
 
 
+def hold(way, monkeypatch, at: str) -> tuple[threading.Event, threading.Event]:
+    """Hold the host's thread at the person's next frame: `first`, the turn's first
+    notice, or `chunk`, the copy of the words. Gives the events `reached` and `gate`: the
+    thread waits at the frame until the gate is set."""
+    reached, gate = threading.Event(), threading.Event()
+    name = {"first": "_note", "chunk": "_chunk"}[at]
+    real = getattr(way, name)
+
+    def held(*args):
+        if not gate.is_set():
+            reached.set()
+            assert gate.wait(WAIT_S)
+        return real(*args)
+    monkeypatch.setattr(way, name, held)
+    return reached, gate
+
+
+def persons_turn(fake: Fake, sid: str, reached: threading.Event,
+                 words: str = "same words") -> None:
+    """The person types `words`, and the turn is over in Grok while the host's thread is
+    held."""
+    fake.control.type(words)
+    assert reached.wait(WAIT_S)
+
+    def over():
+        found = fake.control.state_of()["sessions"][sid]
+        return found["conversation"] == [words] and found["activity"] == "idle"
+    until(over, what="the person's turn over in Grok")
+
+
+@pytest.mark.parametrize("at", ["first", "chunk"])
+@pytest.mark.parametrize("chunk", ["whole", "no-index", "split"])
+def test_a_copy_the_host_has_not_read_yet_refuses_the_text(start, fake, monkeypatch,
+                                                           chunk, at):
+    """The person's copy of the same words is in Grok and not yet read by the host's
+    thread, which stays held: nothing is written, and the text is refused `no-answer`."""
+    running = start()
+    sid = shown_session(running)
+    way = running.host.way
+    fake.control.case(chunk=chunk)
+    reached, gate = hold(way, monkeypatch, at)
+    persons_turn(fake, sid, reached)
+    fake.control.case(prompt="hold")
+    try:
+        first = put(running, "same words", "r1")
+        asked = put(running)
+    finally:
+        gate.set()
+    drained(running)
+    assert (first.state, first.code) == ("refused", "no-answer")
+    assert "still reading what Grok sent" in first.reason
+    assert (asked.state, asked.code, asked.sessions) == ("refused", "no-answer", "one")
+    assert prompt_writes(fake) == 0
+    assert put(running, "same words", "r2") == PutIn("taken")
+    drained(running)
+    assert running.host.shown("r2") == Shown("not-yet")
+    fake.control.ask(control="release")
+    assert wait_shown(running, "r2") == Shown("shown")
+    assert fake.control.conversation(sid) == ["same words", "same words"]
+
+
+@pytest.mark.parametrize("at", ["first", "chunk"])
+@pytest.mark.parametrize("chunk", ["whole", "no-index", "split"])
+def test_a_copy_read_before_the_write_does_not_prove_the_new_text(start, fake, monkeypatch,
+                                                                 chunk, at):
+    """The host's thread is let go by the write, or by the check's mark coming into its
+    queue: the person's copy is counted before Moxi's text goes in, and only the text's
+    own copy shows it."""
+    monkeypatch.setattr(host, "LIST_WAIT_S", WAIT_S)
+    monkeypatch.setattr(host, "PUT_IN_WAIT_S", WAIT_S)
+    running = start()
+    sid = shown_session(running)
+    way = running.host.way
+    fake.control.case(chunk=chunk)
+    reached, gate = hold(way, monkeypatch, at)
+    persons_turn(fake, sid, reached)
+    fake.control.case(prompt="hold")
+    write, events = way.write, way._events
+
+    def writing(*args):
+        sent = write(*args)
+        gate.set()
+        return sent
+
+    class Queue:
+        """The host's queue, which lets the thread go at the first item that is no
+        frame of Grok's and no stop."""
+
+        def put(self, item):
+            events.put(item)
+            if item[0] not in ("note", "answer", "loaded", "gone", "refresh", "stop"):
+                gate.set()
+
+        def __getattr__(self, name):
+            return getattr(events, name)
+    monkeypatch.setattr(way, "write", writing)
+    monkeypatch.setattr(way, "_events", Queue())
+    assert put(running, "same words", "r1") == PutIn("taken")
+    drained(running)
+    assert running.host.shown("r1") == Shown("not-yet")
+    fake.control.ask(control="release")
+    assert wait_shown(running, "r1") == Shown("shown")
+    assert fake.control.conversation(sid) == ["same words", "same words"]
+
+
 def test_a_second_ref_with_the_same_words_waits_for_its_own_copy(start, fake):
     running = start()
     shown_session(running)
@@ -351,12 +456,12 @@ def test_put_in_without_a_text_puts_nothing_in_and_says_why(start, fake):
     running = start()
     until(lambda: put(running).code == "no-session", what="no session before the sign-in")
     fake.control.ask(control="sign_in")
-    until(lambda: put(running) == PutIn("can"), what="can once signed in")
+    until(lambda: put(running).state == "can", what="can once signed in")
     fake.control.case(prompt="hold")
     fake.control.type("the person's own turn")
     until(lambda: put(running).code == "turn-runs", what="a turn that runs")
     fake.control.ask(control="release")
-    until(lambda: put(running) == PutIn("can"), what="can once the turn ended")
+    until(lambda: put(running).state == "can", what="can once the turn ended")
     fake.control.case(list="silent")
     assert put(running).code == "no-answer"
     fake.control.case(list="ok")
@@ -517,7 +622,7 @@ def test_a_turn_of_the_person_in_another_resident_session_is_followed(start, fak
     followed(running, cleared)
     fake.control.type("back in the first", session=first)
     until(lambda: shown_session(running) == first, what="the first session followed")
-    until(lambda: put(running) == PutIn("can"), what="the person's turn to end")
+    until(lambda: put(running).state == "can", what="the person's turn to end")
     assert put(running, "here now", "r1") == PutIn("taken")
     wait_shown(running, "r1")
     assert fake.control.prompts()[-1]["session"] == first
@@ -556,8 +661,98 @@ def test_a_leader_that_belongs_to_another_grok_window_is_refused(start, fake, tu
         lock.write_text(own, encoding="utf-8")
         window.kill()
         window.wait()
-    assert put(running) == PutIn("can")
+    assert put(running).state == "can"
     assert prompt_writes(fake) == 0
+
+
+# -- how many sessions are open -----------------------------------------------------------------
+
+def sessions(running: host.Launch) -> tuple[str, str | None, str | None]:
+    """`put_in` with no text: its state, its code and how many sessions are open."""
+    answer = put(running)
+    return answer.state, answer.code, answer.sessions
+
+
+def test_one_session_then_two_after_clear_and_the_same_two_after_going_back(start, fake):
+    fake.control.case(foreign=["another-window-session"])
+    running = start()
+    first = shown_session(running)
+    assert sessions(running) == ("can", None, "one")
+    [cleared] = fake.control.ask(control="clear")
+    followed(running, cleared)
+    assert sessions(running) == ("can", None, "several")
+    fake.control.type("back in the first", session=first)
+    until(lambda: shown_session(running) == first, what="the first session followed")
+    until(lambda: put(running).state == "can", what="the person's turn to end")
+    assert sessions(running) == ("can", None, "several")
+
+
+def test_the_count_comes_with_a_refusal_and_never_with_a_text(start, fake):
+    running = start()
+    shown_session(running)
+    fake.control.case(prompt="hold")
+    fake.control.type("the person's own turn")
+    until(lambda: put(running).code == "turn-runs", what="a turn that runs")
+    assert sessions(running) == ("refused", "turn-runs", "one")
+    fake.control.ask(control="release")
+    until(lambda: put(running).state == "can", what="can once the turn ended")
+    taken = put(running, "a text", "r1")
+    assert taken == PutIn("taken") and taken.sessions is None
+    assert "sessions" not in taken.to_wire()
+
+
+@pytest.mark.parametrize("how", ["no-resident", "broken", "silent"])
+def test_a_list_that_does_not_read_counts_unknown(start, fake, how):
+    running = start()
+    shown_session(running)
+    fake.control.case(list=how)
+    state, _code, count = sessions(running)
+    assert (state, count) == ("refused", "unknown")
+
+
+def test_before_any_session_is_resident_the_count_is_unknown(start, fake):
+    fake.control.case(signin=True)
+    running = start()
+    until(lambda: put(running).code == "no-session", what="no session before the sign-in")
+    assert sessions(running)[2] == "unknown"
+
+
+def test_a_shared_service_or_a_client_that_is_down_counts_unknown(start, fake):
+    running = start()
+    shown_session(running)
+    (fake.home / "config.toml").write_text("[features]\nshared_daemon = true\n",
+                                           encoding="utf-8")
+    assert sessions(running) == ("refused", "which-session", "unknown")
+    (fake.home / "config.toml").write_text("", encoding="utf-8")
+    running.host.way.close()
+    assert sessions(running) == ("refused", "no-answer", "unknown")
+
+
+def test_a_foreign_leader_counts_unknown_also_when_the_session_is_refused(start, fake,
+                                                                         turns_env):
+    running = start()
+    shown_session(running)
+    fake.control.case(prompt="hold")
+    fake.control.type("the person's own turn")
+    until(lambda: put(running).code == "turn-runs", what="a turn that runs")
+    socket = str(turns_env / "other.sock")
+    window = subprocess.Popen(
+        [str(fake.bin_dir / "grok"), "--leader", "--leader-socket", socket, "-s", "other",
+         "--rules", "r"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, cwd=str(fake.cwd))
+    lock = Path(grok.lock_path(running.socket))
+    own = lock.read_text(encoding="utf-8")
+    try:
+        other = until(lambda: grok.read_lock(grok.lock_path(socket)),
+                      what="the other window's leader")
+        lock.write_text(str(other), encoding="utf-8")
+        assert sessions(running) == ("refused", "which-session", "unknown")
+    finally:
+        lock.write_text(own, encoding="utf-8")
+        window.kill()
+        window.wait()
+    assert sessions(running) == ("refused", "turn-runs", "one")
+    fake.control.ask(control="release")
 
 
 # -- one environment ---------------------------------------------------------------------------
@@ -712,7 +907,7 @@ def test_the_exact_words_of_the_refusals():
 def test_the_command_s_exit_codes_for_a_refusal(fake, capsys):
     cwd = str(fake.cwd)
     assert host.main(["--harness", "grok", "--cwd", cwd, "--", "grok", "--resume"]) == 2
-    assert host.main(["--harness", "muse", "--cwd", cwd, "--", "muse"]) == 2
+    assert host.main(["--harness", "copilot", "--cwd", cwd, "--", "copilot"]) == 2
     fake.control.case(version="1.0.80")
     assert host.main(["--harness", "grok", "--cwd", cwd, "--", "grok"]) == 1
     err = capsys.readouterr().err
@@ -757,7 +952,7 @@ def host_ready(pid: int) -> turns_client.Session:
         found = turns_client.find(harness_pid=pid)
         if found is None:
             return None
-        if found.put_in() != PutIn("can"):
+        if found.put_in().state != "can":
             found.close()
             return None
         return found
@@ -866,7 +1061,7 @@ def test_another_host_s_leader_and_a_live_host_s_record_are_left(start, fake):
     third = start()
     shown_session(third)
     assert not leader_gone(second_leader) and second.record.exists()
-    assert put(second) == PutIn("can")
+    assert put(second).state == "can"
 
 
 def test_a_process_that_took_the_pid_lives_on(start, fake):
@@ -890,7 +1085,7 @@ def test_a_process_that_took_the_pid_lives_on(start, fake):
     assert list(rows()) == []
     host.end_left_behind()
     assert not leader_gone(leader)
-    assert put(running) == PutIn("can")
+    assert put(running).state == "can"
     assert [r.name for r in host.read_records()] == [running.name]
 
 
@@ -969,7 +1164,7 @@ def test_a_turn_whose_end_the_dead_client_missed_ends_with_the_next_list(start, 
         running.host.on_restart = running._restart_after
         running._restart_after(0)
         until(lambda: _turns(heard) == ["TurnStarted", "TurnEnded"], what="the turn's end")
-        assert put(running) == PutIn("can")
+        assert put(running).state == "can"
     finally:
         watch.close()
         found.close()
@@ -994,12 +1189,39 @@ def test_a_turn_the_dead_leader_took_with_it_ends_once_the_client_joins_the_next
         fake.control.ask(control="crash")
         until(lambda: len(fake.leader_pids()) > len(first), what="the window's new leader")
         until(lambda: _turns(heard) == ["TurnStarted", "TurnEnded"], what="the turn's end")
-        assert put(running) == PutIn("can")
+        # The client may join the new leader before the window has opened its session there.
+        idle(running)
     finally:
         watch.close()
         found.close()
     assert running.host.way._generations == generation
     assert [e.session_id for e in heard if _kind(e) == "TurnEnded"] == [sid]
+
+
+def test_a_new_leader_takes_no_text_until_the_window_has_its_session_there(start, fake):
+    """The client joins the next leader ahead of the window: the turn the last one took
+    with it is over, and a text goes in only once the window's session is there again."""
+    fake.control.case(approval="person", restart_leader_by="window")
+    running = start()
+    sid = shown_session(running)
+    heard: list = []
+    found, watch = _watching(heard)
+    try:
+        fake.control.type("the person's turn")
+        until(lambda: _turns(heard) == ["TurnStarted"], what="the person's turn")
+        first = fake.leader_pids()
+        fake.control.case(window_waits=True)
+        fake.control.ask(control="crash")
+        until(lambda: len(fake.leader_pids()) > len(first), what="the window's new leader")
+        until(lambda: _turns(heard) == ["TurnStarted", "TurnEnded"], what="the turn's end")
+        assert put(running).code == "no-session"
+        fake.control.ask(control="let_window_in")
+        idle(running)
+        assert running.host.way.current == sid
+        assert _turns(heard) == ["TurnStarted", "TurnEnded"]
+    finally:
+        watch.close()
+        found.close()
 
 
 def test_a_list_asked_before_a_turn_began_does_not_end_it(start, fake, monkeypatch):
@@ -1098,7 +1320,7 @@ def test_nothing_of_the_person_s_is_written_and_no_leader_kill_runs(start, fake)
     assert put(running, "a whole session", "r1") == PutIn("taken")
     wait_shown(running, "r1")
     fake.control.type("and the person's own")
-    until(lambda: put(running) == PutIn("can"), what="the person's turn to end")
+    until(lambda: put(running).state == "can", what="the person's turn to end")
     running.end("the test ends it")
     assert _snapshot(fake.home) == before
     assert fake.argv_log() and not any("kill" in argv for argv in fake.argv_log())

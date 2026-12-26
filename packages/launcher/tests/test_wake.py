@@ -3,15 +3,17 @@ caches refuse, its declaration and switch, and a break letting the call through.
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import shlex
 from types import SimpleNamespace
 
 import pytest
 from moxi import modules
+from moxi.config import ConfigError
 from moxi.paths import Layout
 
-from moxi_launcher import wake
+from moxi_launcher import settings, store, wake
 from moxi_launcher.wake import Live, Looked, Proc, Procs
 
 #: turns is optional: its names are read through the core's module loader.
@@ -461,12 +463,14 @@ def test_a_target_under_no_session_lets_the_call_run():
     assert reason is None and asked == []
 
 
-def test_an_unread_cache_lets_the_call_run():
+def test_an_unread_cache_raises():
     def look(session, env):
         raise OSError("no store")
 
-    assert wake.decide(bash("kill 211"), procs=table(), sessions=lambda: LIVE,
-                       look=look, system=LINUX) is None
+    with pytest.raises(wake.CacheUnread) as raised:
+        wake.decide(bash("kill 211"), procs=table(), sessions=lambda: LIVE, look=look,
+                    system=LINUX)
+    assert isinstance(raised.value.__cause__, OSError)
 
 
 @pytest.mark.parametrize("tool, harness", [("Read", "claude"), ("Bash", "opencode"),
@@ -501,6 +505,223 @@ def test_a_command_with_no_target_lists_no_sessions():
 
     assert wake.decide(bash("kill $PID"), procs=table(), sessions=never,
                        system=LINUX) is None
+
+
+# -- a cache that can't be read ----------------------------------------------------------
+
+#: A third session, a Codex one, with a process under it.
+THIRD_LIVE = LIVE + [Live(400, THIRD, "codex")]
+THIRD_TABLE = TABLE + [Proc(400, 1, "codex"), Proc(410, 400, "sleep", pgid=410)]
+
+
+def looks(kinds: dict[str, str | None]):
+    """A `look` that gives each session its kind from `kinds`, or raises for None, and the
+    list of the sessions it was asked about."""
+    asked: list = []
+
+    def look(session, env):
+        asked.append(session.session_id)
+        kind = kinds[session.session_id]
+        if kind is None:
+            raise OSError("cache unreadable")
+        return Looked(kind, 3720.0, None)
+
+    return look, asked
+
+
+def decided_among(command: str, kinds: dict[str, str | None], **kw):
+    look, asked = looks(kinds)
+    reason = wake.decide(bash(command, **kw), procs=Procs(THIRD_TABLE),
+                         sessions=lambda: THIRD_LIVE, look=look, system=LINUX)
+    return reason, asked
+
+
+@pytest.mark.parametrize("command", ["kill 211 410", "kill 410 211"])
+def test_a_cold_owner_refuses_though_another_cant_be_read(command):
+    reason, asked = decided_among(command, {OTHER: "cold", THIRD: None})
+    assert f"session {OTHER}, whose cache is cold" in reason
+    assert THIRD not in reason
+    assert sorted(asked) == sorted([OTHER, THIRD])
+
+
+@pytest.mark.parametrize("command", ["kill 211 410", "kill 410 211"])
+def test_a_warm_owner_and_one_that_cant_be_read_raises(command):
+    with pytest.raises(wake.CacheUnread):
+        decided_among(command, {OTHER: "warm", THIRD: None})
+
+
+@pytest.mark.parametrize("command, session", [
+    ("kill $PID", MINE),                 # ends nothing
+    ("kill 111", MINE),                  # the caller's own process
+    ("kill 211", "other-0000"),          # the caller's own, by an earlier id
+    ("kill 200", MINE),                  # a harness process itself
+    ("pkill postgres", MINE),            # under no listed session
+])
+def test_what_reads_no_cache_never_raises(command, session):
+    reason, asked = decided_among(command, {OTHER: None, THIRD: None}, session=session)
+    assert reason is None and asked == []
+
+
+#: A kill of the other session's process that the judge reads on every system, where it
+#: reads the platform as this one: on Windows a Bash `kill` goes through unjudged.
+KILL_OTHER = "taskkill /PID 211 /F"
+
+
+@pytest.fixture
+def world(monkeypatch):
+    """The judge's own process table and live sessions are `TABLE` and `LIVE`."""
+    monkeypatch.setattr(wake, "Procs", lambda table=None: Procs(TABLE))
+    monkeypatch.setattr(wake, "live_sessions", lambda: list(LIVE))
+
+
+def cache_as(monkeypatch, found) -> None:
+    """cache, installed, loads as `found`."""
+    available, load = modules.available, modules.load
+    monkeypatch.setattr(modules, "available", lambda name: name == "cache" or available(name))
+    monkeypatch.setattr(modules, "load", lambda name, *a, **kw: found if name == "cache"
+                        else load(name, *a, **kw))
+
+
+def unknown(code: str | None):
+    """A cache read that comes back `unknown` with `code`."""
+    return lambda harness, session_id, **kw: SimpleNamespace(
+        kind="unknown", age_s=None, code=code, reason="why")
+
+
+def reads(read) -> SimpleNamespace:
+    return SimpleNamespace(ok=True, api=SimpleNamespace(read=read), state="present",
+                           reason=None)
+
+
+#: Every reason code cache's reads carry.
+CACHE_CODES = modules.load("cache").api.CODES
+#: The ones that say the read failed, written out here so that one dropped from
+#: `wake.UNREAD_CODES`, or added to it, fails a test.
+FAILED_READS = {"config-error", "read-failed", "source-unreadable", "table-not-loaded",
+                "unreadable"}
+#: cache, installed, whose API does not load.
+UNLOADABLE = SimpleNamespace(ok=False, api=None, state="broken",
+                             reason="ImportError: no module named moxi_cache.api")
+
+
+def launched(monkeypatch, harness: str = "claude") -> None:
+    """Every session reads as one the launcher started, with a `harness` launch."""
+    row = SimpleNamespace(harness=harness, identity=None, scope=None, env={}, base_env={})
+    monkeypatch.setattr(store, "reading",
+                        lambda **kw: contextlib.nullcontext(object()))
+    monkeypatch.setattr(store, "resolve", lambda conn, session_id: row)
+
+
+def broken_log(monkeypatch) -> None:
+    """The launch log is there and can't be read."""
+    def reading(**kw):
+        raise store.Busy("the launch log is busy")
+    monkeypatch.setattr(store, "reading", reading)
+
+
+def unreadable(*a, **kw):
+    raise OSError("the transcript can't be read")
+
+
+@pytest.mark.parametrize("started", [False, True], ids=["unlaunched", "launched"])
+def test_the_judge_raises_where_caches_own_read_fails(world, monkeypatch, started):
+    """Through cache's real API, which answers `unknown` where its read raises."""
+    monkeypatch.setattr(importlib.import_module("moxi_cache.claude"), "read", unreadable)
+    if started:
+        launched(monkeypatch)
+    with pytest.raises(wake.CacheUnread) as raised:
+        wake.judge(bash(KILL_OTHER))
+    assert str(raised.value) == wake.UNREAD
+    assert "read-failed" in str(raised.value.__cause__)
+
+
+@pytest.mark.parametrize("started", [False, True], ids=["unlaunched", "launched"])
+@pytest.mark.parametrize("code", sorted(FAILED_READS))
+def test_the_judge_raises_where_cache_says_it_could_not_read(world, monkeypatch, code,
+                                                             started):
+    cache_as(monkeypatch, reads(unknown(code)))
+    if started:
+        launched(monkeypatch)
+    with pytest.raises(wake.CacheUnread) as raised:
+        wake.judge(bash(KILL_OTHER))
+    assert f"({code})" in str(raised.value.__cause__)
+
+
+def test_the_failed_read_codes_are_caches_own():
+    assert FAILED_READS < CACHE_CODES
+
+
+@pytest.mark.parametrize("started", [False, True], ids=["unlaunched", "launched"])
+def test_the_judge_raises_where_cache_is_installed_and_does_not_load(world, monkeypatch,
+                                                                       started):
+    cache_as(monkeypatch, UNLOADABLE)
+    if started:
+        launched(monkeypatch)
+    with pytest.raises(wake.CacheUnread) as raised:
+        wake.judge(bash(KILL_OTHER))
+    assert "does not load" in str(raised.value.__cause__)
+
+
+@pytest.mark.parametrize("code", [None, *sorted(CACHE_CODES - FAILED_READS)])
+def test_an_unknown_cache_read_its_way_to_lets_the_call_run(world, monkeypatch, code):
+    cache_as(monkeypatch, reads(unknown(code)))
+    launched(monkeypatch)
+    assert wake.judge(bash(KILL_OTHER)) is None
+
+
+def test_a_session_unknown_while_the_launch_log_cant_be_read_raises(world, monkeypatch):
+    cache_as(monkeypatch, reads(unknown("no-record")))
+    broken_log(monkeypatch)
+    with pytest.raises(wake.CacheUnread) as raised:
+        wake.judge(bash(KILL_OTHER))
+    assert isinstance(raised.value.__cause__.__cause__, store.Busy)
+
+
+@pytest.mark.parametrize("kind", ["cold", "warm", "fresh", "no-cache"])
+def test_what_cache_knows_stands_without_the_launch_log(world, monkeypatch, kind):
+    cache_as(monkeypatch, reads(lambda harness, session_id, **kw:
+                                SimpleNamespace(kind=kind, age_s=None, code=None)))
+    broken_log(monkeypatch)
+    assert (wake.judge(bash(KILL_OTHER)) is not None) == (kind == "cold")
+
+
+def test_with_no_launch_log_an_unknown_session_lets_the_call_run(world, monkeypatch):
+    cache_as(monkeypatch, reads(unknown("no-record")))
+    monkeypatch.setattr(store, "reading", lambda **kw: contextlib.nullcontext(None))
+    assert wake.judge(bash(KILL_OTHER)) is None
+
+
+def test_no_cache_installed_lets_the_call_run(world, monkeypatch):
+    real = modules.available
+    monkeypatch.setattr(modules, "available", lambda name: name != "cache" and real(name))
+    assert wake.look_session(LIVE[1], {}) == Looked("no-cache")
+    assert wake.judge(bash(KILL_OTHER)) is None
+
+
+def test_a_harness_whose_cache_is_not_read_lets_the_call_run(world, monkeypatch):
+    cache_as(monkeypatch, UNLOADABLE)
+    launched(monkeypatch, harness="copilot")
+    assert wake.look_session(LIVE[1], {}) == Looked("no-cache")
+    assert wake.judge(bash(KILL_OTHER)) is None
+
+
+def test_an_unread_cache_through_turns_runs_the_call_with_one_line(world, monkeypatch):
+    guards = importlib.import_module("moxi_turns.guards")
+    loaded = guards.load(on=["launcher.wake"], sessions=lambda target: (False, None))
+    cache_as(monkeypatch, UNLOADABLE)
+    run = importlib.import_module("moxi_turns.guards.run")
+    runner = run.GuardRunner("claude", settings=lambda: ([], 3000), load=lambda on: loaded,
+                             record=lambda *a: None, clear=lambda key: None)
+    try:
+        runner.reload()
+        answer = runner.ask(bash(KILL_OTHER), ["launcher.wake"])
+    finally:
+        runner.close()
+    assert answer.deny is None
+    assert [b.id for b in answer.breaks] == ["launcher.wake"]
+    (line,) = answer.broken
+    assert line == run.break_line("launcher.wake", f"it raised CacheUnread: {wake.UNREAD}")
+    assert OTHER not in line and MINE not in line
 
 
 # -- the declaration and the switch ------------------------------------------------------
@@ -548,6 +769,17 @@ def test_on_for_is_off_when_the_setting_is_false():
     path = Layout("launcher").config_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("[wake_guard]\nenabled = false\n")
+    assert wake.on_for({}) is False
+
+
+def test_a_wrong_relaunch_key_does_not_turn_it_back_on():
+    [wrong] = settings.FORBIDDEN_RELAUNCH_ENV
+    path = Layout("launcher").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('[wake_guard]\nenabled = false\n'
+                    f'[relaunch]\npass_env = ["{wrong}"]\n')
+    with pytest.raises(ConfigError):
+        settings.current()
     assert wake.on_for({}) is False
 
 

@@ -10,6 +10,7 @@ import pytest
 from moxi_rounds import briefing, log, next_step, opening, report_block, ruling, sizing
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, BadBlock, Refused
+from moxi_rounds.gitreads import GitError
 
 ROUND = "proj-a/a-fix"
 PTR = "comms:1234567"
@@ -29,7 +30,7 @@ def built(git_repo, tmp_path, capsys):
     opening.open_round(ROUND, description="a placeholder round", by="planner",
                        flow="fix", lead="planner")
     assert main(["commission", ROUND, "--repo", "proj-a", "--branch", "work",
-                 "--builder", "coder"]) == 0
+                 "--builder", "coder", "--kind", "work"]) == 0
     capsys.readouterr()
     return tmp_path / "notes" / "rounds" / "a-fix"
 
@@ -96,7 +97,9 @@ def test_a_build_is_one_brief_holding_every_slice_in_order_sized_once(built, tmp
     assert "Your slice" not in text and "your slice" not in text
     assert "Build the slices below, in order, from the design's entry for this stage." in text
     assert ("After the last slice, close the report with any decision the design left "
-            "open, its weight, and whether it forecloses anything.\n") in text
+            "open, its weight, and whether it forecloses anything. End the report with a "
+            "`## Hand-in` section, whether the build is done or not, written as the "
+            "hand-off the stop below describes.\n") in text
     assert (f"{briefing.BUILD_STOP_LINE}\n\n{briefing.FOREGROUND_LINE} "
             f"{briefing.COMMIT_LINE}") in text
     assert briefing.STOP_LINE not in text and briefing.FIX_STOP_LINE not in text
@@ -149,6 +152,13 @@ def test_a_base_read_that_is_neither_a_round_file_nor_at_the_base_is_refused(
     with pytest.raises(BadArgument):
         write("fix", report=report(built, ("L1", "major", "open")),
               base_reads=["README"])
+
+
+def test_a_base_read_git_gives_no_answer_for_is_not_called_missing(
+        built, tmp_path, monkeypatch):
+    monkeypatch.setattr(briefing, "BASE_READ_TIMEOUT_S", 0)
+    with pytest.raises(GitError, match="gave no answer"):
+        write("build", slices=slices_file(tmp_path, "the log"), base_reads=["README"])
 
 
 @pytest.mark.parametrize("climb", ["../outside.md", "sub/../../outside.md"])
@@ -442,7 +452,8 @@ def test_a_stage_that_declared_slices_takes_a_check_brief_only(git_repo, tmp_pat
     opening.open_round(ROUND, description="a placeholder round", by="planner",
                        flow="fix")
     assert main(["commission", ROUND, "--repo", "proj-a", "--branch", "work",
-                 "--builder", "coder", "--slice", "1a=the log", "--minutes", "30"]) == 0
+                 "--builder", "coder", "--kind", "work", "--slice", "1a=the log",
+                 "--minutes", "30"]) == 0
 
     with pytest.raises(Refused, match="declared its slices"):
         write("build", slices=slices_file(tmp_path, "the log"))

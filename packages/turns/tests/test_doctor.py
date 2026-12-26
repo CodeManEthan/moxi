@@ -88,7 +88,8 @@ def test_the_announcement_declares_the_doctor_budget_and_store():
     modules.reset()
     found = modules.load("turns", interface=2)
     assert found.state == modules.PRESENT, found.reason
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12})
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+                                         17})
     fork_found = modules.load("turns", interface=3)
     assert fork_found.state == modules.PRESENT, fork_found.reason
     shell_found = modules.load("turns", interface=4)
@@ -156,6 +157,7 @@ def test_the_base_acp_row_checks_command_pin_and_selected_protocol(monkeypatch):
         command=lambda _settings, _env: ("sample-acp",),
         tested="1.2.3",
         version_cmd=("sample-acp", "--version"),
+        guard_list_tested="1.2.3",
     )
     only_profile(monkeypatch, profile)
     monkeypatch.setattr(doctor, "_found_command", lambda _word: "/bin/sample-acp")
@@ -170,7 +172,9 @@ def test_the_base_acp_row_checks_command_pin_and_selected_protocol(monkeypatch):
     assert [row.name for row in rows] == ["ACP sample", "ACP sample MCP"]
     assert rows[0].state == "ok"
     assert "command /bin/sample-acp" in rows[0].detail
-    assert "version 1.2.3, tested 1.2.3; ACP v1" in rows[0].detail
+    assert "version 1.2.3" in rows[0].detail
+    assert "tested 1.2.3; ACP v1" in rows[0].detail
+    assert "guard tool list read from 1.2.3" in rows[0].detail
 
 
 @pytest.mark.parametrize(
@@ -488,13 +492,14 @@ def test_the_codex_host_times_a_ping_from_its_stamp(monkeypatch, tmp_path):
     assert 250 <= got[0].ms < 5000
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_the_claude_leg_takes_hook_times_beside_its_handler(tmp_path):
     from claude_runner import post
+    from moxi_dev.testing import short_root
 
     rec = hooktimes.Recorder("claude", path=tmp_path / "h.jsonl")
     seen = []
-    server = claude_leg.LegServer(str(tmp_path / "mod.sock"),
+    # The test's short directory: a socket path under pytest's temp may pass 107 bytes.
+    server = claude_leg.LegServer(os.path.join(short_root(), "mod.sock"),
                                   lambda path, body: seen.append(path) or {},
                                   times=rec).start()
     try:
@@ -579,6 +584,34 @@ def test_with_no_guard_on_the_shipped_guards_read_off_with_their_switch(
         row = rows[f"guard {gid}"]
         assert row.state == "off" and row.detail
         assert row.fix == f"moxi config set turns {key} true"
+
+
+def test_the_guards_a_launch_turns_on_read_off_with_no_command_to_turn_them_on(
+        turns_env, registry):
+    from moxi_turns import guards
+
+    rows = guard_rows()
+    for gid in ("turns.run-limit", "turns.tool-list"):
+        row = rows[f"guard {gid}"]
+        shipped = {f"turns.{g.name}": g for g in guards.GUARDS}[gid]
+        assert row.state == "off" and row.fix is None
+        assert row.detail == (f"{shipped.doc.rstrip('.')}; a launch turns it on, in each "
+                              "session it stamps")
+    for name, row in rows.items():
+        if name.startswith("guard turns."):
+            assert "--add" not in (row.fix or ""), row
+    # A guard with a switch keeps its command.
+    assert rows["guard turns.removal"].fix == "moxi config set turns guards.removal true"
+
+
+def test_another_modules_guard_by_its_sessions_function_keeps_its_line_and_fix(
+        turns_env, registry, guard_group):
+    guard_group["entries"] = [GuardEntry("mod", [
+        a_guard("seat", sessions="pkg.mod:seat", doc="Seat guard.")])]
+    row = guard_rows()["guard mod.seat"]
+    assert (row.state, row.detail) == ("off", "Seat guard; it also runs in each session "
+                                              "pkg.mod:seat picks")
+    assert row.fix == "moxi config set turns guards.run --add mod.seat"
 
 
 def test_a_guard_on_names_its_source_and_where_it_runs(turns_env, registry, guard_group,
@@ -828,8 +861,6 @@ def test_opencodes_pre_point_is_the_placed_plugin_and_its_after_the_classs_read(
     assert doctor._tool_points()["opencode"] == {"pre": True, "after": True}
 
 
-@pytest.mark.skipif(sys.platform == "win32",
-                    reason="moxi.ipc's named pipe client comes later")
 def test_the_doctor_lists_old_held_copies_whose_parent_has_no_live_endpoint(make_endpoint):
     make_endpoint(session_id="p-live")
     now = time.time()

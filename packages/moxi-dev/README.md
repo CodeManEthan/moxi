@@ -4,8 +4,8 @@ The contributor tools for the Moxi repository. It is a development package: the
 repository's `uv sync` installs it, and no Moxi module depends on it at run time.
 
 - `moxi-dev check` runs the checks a change must pass before it merges: the lock, the
-  tag, comment-reference, naming and Ruff checks, the renames step (about 45 s here; see
-  below), the release, pronoun, machine-text, shown-time and read steps (see below), the
+  tag, comment-reference, naming and Ruff checks, the release, pronoun, machine-text,
+  shown-time, starts and read steps (see below), the
   contract's import rules (import-linter and deptry) and the tests of the packages the
   change touches, each package's run ending
   at a bound (see "The bound on each package's run" below). A root file touches the
@@ -36,8 +36,9 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
 - `moxi-dev precheck show`, `run` and `settings` expose a check as short, stateless
   parts. `show --parts -` judges only the JSON parts handed on standard input; `run`
   runs one owed part in the check's memory scope and prints its result; `settings`
-  prints the exact workers, memory figures, lock, the suites' interpreter, tiers, sync
-  and pytest settings that identify a compatible run. With a caller's list of line
+  prints the exact workers, memory figures, lock, the Python the project asks for
+  (not the one the check's environment holds, which lint makes partway through), tiers,
+  sync and pytest settings that identify a compatible run. With a caller's list of line
   passes, `show` and `run` leave out what stands on them (see "Skipping what a line check
   already passed"). The command keeps no pass record. Its logs,
   run lock and detached-part result are under `.moxi-dev/run/precheck/` in the worktree.
@@ -48,7 +49,8 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   two implementations among them). Each package still names the plugin in its root
   `conftest.py`, which is the path when plugin autoload is disabled. The arming fixture
   keeps its own environment patcher, so undoing a test's patches restores the fenced
-  values. Outside the function-scoped fence, the core refuses writes into real Moxi
+  values, and waits for the writes a module finishes on a thread of its own, so none lands
+  in another test's fence. Outside the function-scoped fence, the core refuses writes into real Moxi
   config and state while the pytest run is active.
 - `moxi_dev.setting_keys` holds `check_setting_keys`, which a package that offers turns'
   guards calls in a test: it runs each guard on sample calls and fails one that reads a
@@ -56,11 +58,9 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
 - `moxi_dev.contract` holds the module contract check each package's
   `tests/test_contract.py` runs. `moxi-dev contract [--staged] [PATH]` runs it from a
   shell over any module's directory, inside the repository or not; `--staged` judges
-  git's index, as the next commit lands.
+  git's index, as the next commit lands, and in a git hook the index the hook was given.
 - `moxi-dev new <module>` starts a new package under `packages/`.
 - `moxi-dev stamp` checks that each web page's committed build matches its sources.
-- `moxi-dev rename` applies the identifier changes in `renames.tsv` and reports old uses
-  it cannot resolve.
 - `moxi-dev timed` runs the timed tests on their own, each counted only when little other
   work ran on the machine during it, and keeps their results per commit and machine;
   `moxi-dev timed show` reads them, and `moxi-dev timed schedule` runs them each morning
@@ -75,14 +75,18 @@ uv run moxi-dev check
 
 ## Pre-check parts
 
-`moxi-dev precheck show [--base REV] [--parts -] [--passed LIST] [--json]` divides the touched check
-into one part for each whole-tree static step, stamps and web comparison, lint, and one
+`moxi-dev precheck show [--base REV] [--target REV] [--parts -] [--passed LIST] [--json]`
+divides the touched check into one part for each whole-tree static step, stamps and web comparison, lint, and one
 or more test shards for each touched package. With no parts on standard input every
 part is owed. A handed part counts only at the current commit under the current merge
 base. A later object for the same part supersedes an earlier one.
+`--target` names the branch the change lands on for the release step, as `moxi-dev
+check`'s does; without it a `--base` that is a branch is the target as well. A part that
+passed stands when the target moves on, so only the whole check, run last, sees a release
+cut after it.
 
-`moxi-dev precheck run [--base REV] [--parts -] [--passed LIST] [--bound-s S] [--json]
-PART` runs
+`moxi-dev precheck run [--base REV] [--target REV] [--parts -] [--passed LIST]
+[--bound-s S] [--json] PART` runs
 `next`, a part id such as `static:ruff` or `tests:rounds:2/4`, or `wait` for a detached
 part. Test shards partition pytest node ids by a stable SHA-256 residue. A cut shard
 that held two or more tests splits in two. A cut static, stamp or lint part, a cut shard
@@ -143,7 +147,9 @@ files that list, named on pytest's command line with the suite's own options, or
 when it has none; the pre-check owes that run as the part `tests:<package>:listing:k/n`.
 One standing at the tip owes and runs nothing. The check prints a line for each package
 that stands and adds `skipped <package>@<commit>` (or `skipped none`) after the
-packages in its summary. On a worktree with changes nothing stands. The lock, the
+packages in its summary. An entry naming a commit git can't read is passed over. Nothing
+stands on one git gave no answer about either, and a line says so with git's words. On a
+worktree with changes nothing stands. The lock, the
 static steps, the stamps and the sync run whatever stands.
 
 ## The code checks
@@ -191,14 +197,6 @@ refuses a bare `# noqa` and an MX, N, A, FBT or F821 mark without ` -- <why>`; p
 exception on its function definition line and a settings exception on the key's table
 line.
 
-The renames step reads the tree as `moxi-dev rename --dry-run` reads it, in the check's
-own process and with no `--main`: the check reads the tree it is given, and comparing
-with main is for a branch taking main in. It fails on any row still to apply, any
-leftover and any row the script refuses, and prints the first ten with their state;
-`moxi-dev rename --dry-run` lists every one. It costs about 45 s on this repository's
-table of about 16,400 rows, and reads the whole tree whatever the change picks. A tree
-with no `packages/moxi-dev/renames.tsv` counts as `none`.
-
 The pronoun step reads what each package shows or ships: the string literals and
 docstrings of its Python under `src/` (by token, so names and comments are not read), the
 string literals, template text and comments of its web sources under `web/src/`, and its
@@ -212,7 +210,8 @@ refuses a mark with no reason and a mark on a line it would not refuse.
 The machine-text step refuses text that holds on one machine only. It reads every file
 git lists (tracked, or untracked and not ignored) that is UTF-8 text, every line of it,
 comments included, but `.github/`, the core's vendored code, each package's built page
-folder, `uv.lock` and `package-lock.json`, the rename table, the allow and path lists
+folder, `uv.lock` and `package-lock.json`, the file `RENAME_TABLE` names (no step or tool
+reads it), the allow and path lists
 (`.residue-allow`, `.refs-allow`, `.secrets-allow`, `.public-paths`) and LICENSE files.
 A file under a package is a test when a directory below the package is named `tests` or
 `test`, or its name is `conftest.py`, starts with `test_` or holds `.test.`. It refuses:
@@ -268,6 +267,18 @@ removing a source line makes the old row stale, and a scoped check refuses growt
 the merge base. A full or static check validates the current rows without comparing a
 base. Each problem names the path, line, shape and fix.
 
+The starts step (`MX8`) reads every `.py` file under a package's `src/`, vendored code
+left out, as a syntax tree: a helper Python starts with `-P` or `-I`, so it runs the
+same from every folder. It refuses a list, a tuple or a call's arguments where `-m` or
+`-c` follows a Python (`sys.executable`, or a name, a call or a text that reads as
+`python`, `pythonw` or `py`) with neither option between them, lists and tuples added in
+one expression counting as one; the same where
+`-m` is followed by a module of Moxi's own or by `__name__`, with neither option before
+it; and an import of `multiprocessing` or a use of `ProcessPoolExecutor`. `-m pytest`
+passes, since a project's tests import its own code. A rightful exception carries
+`# noqa: MX8 -- <why>` on the line of the `-m`, the `-c` or the import. The step can't
+see a command line built over several statements, or one inside a string.
+
 The read step keeps each package's declared lists complete. It reads every member's `.py`
 files (git's tracked and untracked files, less the ignored ones) for a read that names
 another member without a plain `import`: a dynamic import (`import_module`,
@@ -290,13 +301,13 @@ name it can't read (an argument computed at run time) is printed on one `unread`
 package and fails nothing. A plain `import` is the lint's: deptry already fails an
 undeclared one. The step takes about 20 s on this repository.
 
-`moxi-dev check --static` runs the tag, comment-reference, naming, Ruff, renames,
-release, pronoun, machine-text, shown-time and read steps alone, over the whole repository,
+`moxi-dev check --static` runs the tag, comment-reference, naming, Ruff, release,
+pronoun, machine-text, shown-time, starts and read steps alone, over the whole repository,
 with the lines, summary line and exit codes they give in a full check, and nothing else:
-no lock check, no package picking, no
-stamps, web compare, sync, lint or tests, and nothing that needs the network. It takes
-about 80 to 140 s on this repository, the renames step about 60 s of it, so it suits a
-gate run before a push.
+no lock check, no package picking, no stamps, web compare, sync, lint or tests, and
+nothing that needs the network, so it suits a gate run before a push. On a large
+repository it takes minutes, more on a slow or busy machine; its summary line gives the
+total.
 
 `moxi-dev check --pick [--with-dependents] [--base REV] [--ignore PATH]` reads the
 workspace and the changed paths as the check does, picks the packages the same way the
@@ -352,8 +363,7 @@ A name the wider pick does not hold stops the check with exit 2. This form goes 
 
 Run one step without the lock, release, package, lint or test steps with
 `moxi-dev check --only refs [PATH...]`, `moxi-dev check --only names [PATH...]`,
-`moxi-dev check --only ruff [PATH...]`, `moxi-dev check --only renames [PATH...]`,
-`moxi-dev check --only pronouns [PATH...]`, `moxi-dev check --only machine [PATH...]`
+`moxi-dev check --only ruff [PATH...]`, `moxi-dev check --only pronouns [PATH...]`, `moxi-dev check --only machine [PATH...]`
 or `moxi-dev check --only times [PATH...]`.
 Each step still reads the whole tree, but paths limit the findings it prints.
 
@@ -365,90 +375,6 @@ lint; it exits 1 when the sync or a package's lint failed, and 2 when a path is 
 package. Run it before you hand a change in, beside `moxi-dev check --static` and
 `moxi-dev stamp`: a full check reaches the lint only after the static steps, the stamps
 and the sync.
-
-`moxi-dev rename [--table PATH] [--dry-run] [--main REF] [ROOT]` reads tab-separated
-rows of `<package> TAB <path> TAB <scope> TAB <kind> TAB <old> TAB <new>` from
-`renames.tsv`. The shipped table holds this repository's renames. A normal
-scope is the qualified enclosing function or class, or `-` for module scope. Rows sort
-by package and path.
-
-The row kinds are:
-
-- `name` renames a binding and each use the script resolves to it.
-- `kwonly` makes a parameter keyword-only and names it at resolved positional calls.
-- `use` changes one unresolved use. Its scope field is the exact stripped source line.
-- `keep` covers one old token that means something else. Its scope field is also the
-  exact stripped source line.
-
-For a function removed on a branch, a keep row uses path `-` and a scope of
-`removed:<module>:<qualified-name>`. This explicit removed-scope form is also how the
-script distinguishes removal from a move when common qualified names occur in several
-modules.
-
-Before editing, the script classifies each row as `to apply`, `applied`, `not here` or
-`dead`. A row is dead when its file is not one the script reads: a file the branch
-deleted or renamed, or one that is vendored, is not a Python file under `packages/`, or
-does not parse. A dead `name` or `kwonly` row has no definition to rename, and its old
-name is no leftover anywhere; a dead `use` or `keep` row has no line to change or cover.
-A `name` or `kwonly` row whose scope its file no longer has is not dead, but its old name
-is no leftover either.
-Every dead row is listed with its table row, file, kind and names and which of those
-reasons holds, so a branch can drop it or point it at the file's new path; it does not
-change the exit code. The removed-scope `keep` form names no file and is never dead.
-A second run changes nothing. It resolves direct names, module aliases, from-imports,
-re-exports through API modules, class constructors and methods, and a local assigned
-from a resolved class constructor. It edits resolved tokens, matching `__all__` and
-module `__getattr__` strings, and backticked citations of the old name where they mean
-the row's definition: a parameter's or a function local's inside its function, a field's
-inside its class, any other name's in the files the row edits. A parameter row leaves
-`self.<name>` alone. A row whose edit would change what a token means is refused before
-anything is written, naming its table line and the code line: its new name already bound
-or read in the scope it edits, a nested function, lambda or comprehension with its own
-binding of the old name, or a module-level name that is also a function's local. A
-local that another row of the same scope renames away is no collision. A call resolved
-to the standard library or a dependency is outside the repository, so its keyword is
-left alone and is not a leftover. For a `kwonly` row on `Class.__init__`, resolved
-`Class(...)` calls reach the constructor and the parameter position excludes `self`.
-
-A row looks for leftovers only where a use could reach what it renamed: the files of its
-own package (`packages/<p>/`, tests included) and the files that import its module. A
-file imports a module when an import statement anywhere in it names the module (each
-dotted prefix of `import a.b.c` counts, as do a from-import's module and its
-`module.name`, relative ones resolved), when one of its names resolves into the module,
-or when it imports a package `__init__` whose own names resolve into the module. In
-reach, an unresolved call by the row's function name that passes the old keyword is a
-leftover, and so is one that passes a `kwonly` row's position (an unresolved `Class(...)`
-for `Class.__init__`); a keyword on any other call is not. An unresolved call or
-attribute, or a string, that uses an old name other than a parameter's or a local's is a
-leftover. A
-bare call to a Python builtin the file never binds is the builtin and no leftover,
-except in the row's own file or a file with a star import.
-
-The final list holds those leftovers in reach, old citations the script did not rewrite
-(a parameter's only in its own file, any other name's in reach), and ambiguous moved
-scopes.
-The command exits 1 while any remains. Settle a real unresolved use with a `use` row and
-an unrelated token with a `keep` row. If several modules have the same qualified scope,
-add a normal row at the definition's real path; that row clears the moved row. Use the
-removed-scope keep form only when the function is truly gone.
-
-Pass the merged main commit as `--main REF`. If it is an ancestor of `HEAD`, the script
-checks rows absent from the branch against that tree and catches definitions the branch
-moved. Without `--main`, or when REF is not an ancestor, it prints that the comparison
-did not run. `--dry-run` performs every classification and leftover check without
-writing files.
-
-The script reads every Python file under `packages/`: a file outside a `src/` (tests,
-conftest, scripts) is read for uses, and none of its definitions is a row's. It
-resolves `from package import submodule`, imports inside functions, and a module's lazy
-`__getattr__` table (a dict of names to the module that holds each). A field row on a
-class renames the keyword at its resolved constructor calls; a `kwonly` row passes every
-later positional argument by keyword and drops a star that stood later. A `use` row's old
-text may be longer than the name, such as `clock.age_seconds` or `timeout=`, to pick one
-token, and it changes every match on its line; `use` rows on one line apply together, and
-a `keep` row on a line they change stays applied. A `keep` row also stops the cite
-rewrite on its line. A keyword on a later line of a call is settled by a row on that
-line. A run that would leave a file that does not parse writes nothing.
 
 ## The tag check
 
@@ -544,6 +470,24 @@ publishing needs on every package, whatever the change touched:
   compared with the work tree. The release sets both (`moxi publishing bump`), and its
   commit, which dates the version in the CHANGELOG, passes. A new requirement, a lowered
   floor, a changed ceiling and a new package are no raise;
+- there too, each `CHANGELOG.md` is merged into the tip the change lands on (`--target
+  REV`, or the tip of `--base`) as the landing will merge it: by git, from the fork point,
+  with the file's own merge driver (`union` here), the work tree's uncommitted lines
+  included. A line the change adds that would stand under a version the tip's CHANGELOG
+  already dates fails, naming the line and the version: a release cut there since the fork
+  would take it, and the union merge leaves no conflict to say so. The fix is to merge
+  that tip in and move the line under its `## Unreleased`. Correcting or removing a line
+  of a released version passes. A line counts as added when the change puts in a whole
+  entry (a bullet, or a paragraph after a blank line or a heading) and takes no text out
+  at that place; where it takes text out there, moves a line or goes on with an entry
+  already there, the line passes, and so does a new entry written right beside a corrected
+  one, which can't be told apart. A release commit dates a heading the tip hasn't, so it
+  passes, as does a package new there; a merge with a conflict, a driver other than git's
+  own `text` and `union`, and a base or fork that can't be read say nothing of where lines
+  land. Give `--target` when `--base` names the commit the branch left its target at,
+  which no later release shows in: `moxi-dev check --base <merge base> --target main`.
+  Where that name can't be read (a shallow clone, a project with no such branch) or is an
+  older copy than `--base`, the step says so and compares with `--base`;
 - a README link to a file in the repository, `<Repository URL>/blob/<ref>/<path>`,
   names the package's own release tag at its current version as the ref
   (`moxi-comms-v0.3.0`), so the page the index shows for a version links to that
@@ -552,6 +496,43 @@ publishing needs on every package, whatever the change touched:
 
 Each problem's line names the package, the field and the fix. After `moxi-dev new`,
 the catalogue line is the one thing left to add by hand.
+
+## A CHANGELOG in a merge over a release
+
+A build writes its lines under `## Unreleased`. When main releases before the build
+lands, git's merge puts those lines under the version just released, and the release step
+refuses them. `moxi-dev settle-changelogs --target REV --tip REV` puts them right: run it
+in a checkout where the merge of the two commits is made and not committed
+(`git merge --no-ff --no-commit`), `--target` the commit of the branch the build lands on
+and `--tip` the build's own, whichever is checked out. In each package whose CHANGELOG
+dates a version on the target that it didn't where the build began:
+
+- the entries the build added go to the top of the target's `## Unreleased`, in the
+  build's order;
+- an entry the build reworded or took out is reworded or taken out where the target has
+  it. An entry put exactly where another was taken out is that one reworded. Where the
+  target has reworded the same entry, its wording stays there and the build's goes under
+  `## Unreleased`. An entry the build only moved stays where the target has it; one moved
+  under `## Unreleased` that the target no longer holds goes under `## Unreleased`, while
+  one moved down into a version that the target no longer holds stays for git's merge and
+  the release step;
+- everything else stays as the target has it, so a line the release dropped doesn't come
+  back; any other change the build made to the file is merged in as git merges it.
+
+A CHANGELOG with no release in between is left as git merged it, and a line the build
+itself wrote under a released version stays for the release step to refuse. It exits 0,
+also where it changed nothing, and 2 when a revision can't be read here or the two commits
+share no history.
+
+In a merge queue run by Moxi's rounds, the project's settings name it, and every merge of
+the queue and of `moxi rounds merge-target` runs it:
+
+```toml
+settled_files = { paths = ["packages/*/CHANGELOG.md"], commands = ["moxi-dev settle-changelogs --target {target} --tip {tip}"] }
+```
+
+The queue's check of a batch it lands on a main that moved is given `--target main`
+beside `--base`, so that a line main already holds isn't counted as the batch's.
 
 ## The web build's stamp
 
@@ -688,7 +669,12 @@ outside a check (a plain `pytest`, a targeted run): `moxi-dev check` gives its s
 `MOXI_TEST_TEMP=disk` and names the reason in its summary's `temp` field, and
 `moxi-dev timed`, whose results the checks are held to, does the same.
 
-A `--basetemp` you pass is pytest's alone. A `PYTEST_DEBUG_TEMPROOT` you set is used when
+A `--basetemp` you pass is pytest's alone, once the kit has checked that pytest may
+empty it: a shared temp root, a folder that holds one, pytest's `pytest-of-<user>`
+container, and the folder of a run still in progress (a `pytest-<N>` whose `.lock`
+names a process that runs) or a path inside it, stop the run before a test runs. A
+run a test of that same run starts inside the run's folder is let through.
+A `PYTEST_DEBUG_TEMPROOT` you set is used when
 `MOXI_TEST_TEMP` is unset; a set `MOXI_TEST_TEMP` overrides it, and the header says so.
 
 Each run sweeps, at its start, what earlier runs that were killed left behind: only
@@ -741,7 +727,8 @@ The last line is the summary:
 `moxi-dev timed: commit <sha> on <machine> | passed <n>, failed <n>, skipped <n>, not
 measured <n> (...) | total <s> s | exit <code>`. Exit 0: every test passed or skipped; 1:
 one failed, or a session broke; 3: none failed and some were not measured; 2: it couldn't
-start (the lock held, a stale `uv.lock`, a failed sync, a refused option).
+start (the lock held, a stale `uv.lock`, a failed sync, a refused option, a git that gave no
+answer or can't list the tree's changes).
 
 `MOXI_TEST_TIMED_SLACK=<factor>` passes through to the tests and multiplies every budget
 (`moxi_dev.testing`, "Timed tests"). The run records the factor with each result.

@@ -66,6 +66,8 @@ from pathlib import Path
 
 from moxi.exit import ERROR, USAGE
 
+from moxi_loadout import takes
+
 USER = "user"
 PROJECT = "project"
 GLOBAL = "global"
@@ -91,10 +93,10 @@ GLOBAL_KEYS = frozenset({"mode", "file"})
 SECTION_KEYS = frozenset({*LISTS.values(), "disabled"})
 ITEM_KEYS = {
     "skill": frozenset({"source", "harnesses"}),
-    "agent": frozenset({"source", "harnesses", "codex", "opencode"}),
+    "agent": frozenset({"source", "harnesses", *takes.with_own_keys("agent")}),
     "hook": frozenset({"event", "matcher", "command", "timeout", "harnesses"}),
-    "permissions": frozenset({"allow", "deny", "ask", "claude", "codex", "opencode",
-                              "harnesses"}),
+    "permissions": frozenset({"allow", "deny", "ask", "harnesses",
+                              *takes.with_own_keys("permissions")}),
     "mcp": frozenset({"command", "args", "env", "url", "headers", "harnesses"}),
 }
 #: A module skill's table takes only its harness list.
@@ -111,7 +113,8 @@ class ManifestError(Exception):
     """The manifest can't be read or used: one line per problem, each naming the file.
 
     `exit_code` is 2 (usage: a key, a value or a name the manifest can't hold) unless the
-    file couldn't be read at all (1).
+    file couldn't be read at all (1), or a write is refused while the manifest isn't
+    there and loadout holds what it placed (3, `moxi_loadout.ledger.missing_manifest`).
     """
 
     def __init__(self, path, lines: Iterable[str], *, exit_code: int = USAGE):
@@ -514,9 +517,7 @@ class _Reader:
         if "source" in table:
             self.string(f"{where}.source", table["source"])
         if kind == "agent":
-            for h in ("codex", "opencode"):
-                if h in table:
-                    self.table(f"{where}.{h}", table[h])
+            self.own_keys(kind, where, table)
         elif kind == "hook":
             for key in ("event", "command"):
                 if key not in table:
@@ -533,15 +534,7 @@ class _Reader:
             for key in RULE_LISTS:
                 if key in table:
                     self.neutral_rules(f"{where}.{key}", table[key])
-            if "claude" in table:
-                claude = self.table(f"{where}.claude", table["claude"])
-                self.unknown(f"{where}.claude", claude, RULE_LISTS)
-                for key in RULE_LISTS:
-                    if key in claude:
-                        self.strings(f"{where}.claude.{key}", claude[key])
-            for h in ("codex", "opencode"):
-                if h in table:
-                    self.table(f"{where}.{h}", table[h])
+            self.own_keys(kind, where, table)
         elif kind == "mcp":
             if ("command" in table) == ("url" in table):
                 self.problem(f"{where}: needs command or url, one of the two")
@@ -555,6 +548,20 @@ class _Reader:
                     values = self.table(f"{where}.{key}", table[key])
                     for k, v in values.items():
                         self.string(f"{where}.{key}.{k}", v)
+
+    def own_keys(self, kind: str, where: str, table: dict) -> None:
+        """The tables under a harness's own name, for each harness with a use for one."""
+        for h in takes.with_own_keys(kind):
+            if h not in table:
+                continue
+            own = self.table(f"{where}.{h}", table[h])
+            lists = takes.ROWS[h].kind(kind).own_keys
+            if not lists:
+                continue
+            self.unknown(f"{where}.{h}", own, lists)
+            for key in lists:
+                if key in own:
+                    self.strings(f"{where}.{h}.{key}", own[key])
 
     def neutral_rules(self, where: str, rules) -> None:
         if not isinstance(rules, list):

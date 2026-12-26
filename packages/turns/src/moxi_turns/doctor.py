@@ -16,20 +16,23 @@ and each harness adapter's rows (`ADAPTER_ROWS`: the Claude plugins, the placed 
 `endpoint.json` and the Claude Code version; Codex, with the guards hook in the user's
 Codex config; the OpenCode host's binary and the guards plugin in the user's OpenCode
 plugin folder; Pi's extension file in the package, `pi` on PATH and turns' extension in
-Pi's global extensions folder). turns
+Pi's global extensions folder; turns' hook in Grok's hooks folder, and its run). turns
 has no doctor command of its own.
 
 The guard rows read the list as an endpoint would, in the doctor's own process (a guard's
 `sessions` function is asked with the doctor's own environment): `guards` names each guard
 on, its step, what turned it on and where it runs on each harness; `guard <id>` is `off`
-for an available guard nobody turned on, `fail` for one on the list that does not load,
-whose judge does not import or whose `match` does not compile, and for a switch that fails
-the core's check or a `sessions` function that reads off, listed or not, and `warn` for
-one on the list whose module is not installed, whose import took over `IMPORT_WARN_MS`,
-or (the removal guard) when the installed Claude Code is newer than the one its rule was
-checked against; `guard <id>: <harness>` says, as information, that a guard on covers no
-call there, that the harness has no pre-tool point, that turns' plugin for it (OpenCode's)
-isn't in place, or that the harness is not installed here. A harness that is not installed
+for an available guard nobody turned on, with the command that turns it on, except for one
+of turns' own guards that only a launch turns on (a `sessions` function and no switch: the
+tool list and the run limit), whose line says so and offers none; `fail` for one on the
+list that does not load, whose judge does not import or whose `match` does not compile,
+and for a switch that fails the core's check or a `sessions` function that reads off,
+listed or not, and `warn` for one on the list whose module is not installed, whose import
+took over `IMPORT_WARN_MS`, or (the removal guard) when the installed Claude Code is newer
+than the one its rule was checked against; `guard <id>: <harness>` says, as information,
+that a guard on covers no call there, that the harness has no pre-tool point, that turns'
+plugin or hook for it (OpenCode's, Grok's) isn't in place, that turns' Grok hook leaves
+the guard out, or that the harness is not installed here. A harness that is not installed
 (`GUARD_SETUPS`) is said so in the words of its plugin, hook, extension or runner rows, and
 `guards` names no guard running there, whatever plugin or hook of turns' is left from before.
 A guard's
@@ -62,22 +65,26 @@ MODULE = "turns"
 ADAPTER_ROWS: tuple[str, ...] = (
     "moxi_turns.claude_setup:rows", "moxi_turns.codex:rows", "moxi_turns.opencode:rows",
     "moxi_turns.pi_endpoint:rows", "moxi_turns.pi_setup:rows",
+    "moxi_turns.grok_user:rows",
     "moxi_turns.terminal:rows",
 )
 #: Each harness's adapter class, whose `tool_points` say where a guard can run there.
 HARNESS_CLASSES = adapters.ADAPTER_CLASSES
 #: Where a guard runs on a harness with a pre-tool point.
 GUARD_PLACES = {"claude": "in the runner", "codex": "behind the hook",
-                "opencode": "in the plugin", "pi": "in the extension"}
+                "grok": "behind the hook", "opencode": "in the plugin",
+                "pi": "in the extension"}
 #: `"package.module:function"` saying whether the plugin turns places for a harness whose
 #: adapter has no pre-tool point is in place: its guards run there when it is.
-GUARD_PLUGINS: dict[str, str] = {"opencode": "moxi_turns.opencode_plugin:is_placed"}
+GUARD_PLUGINS: dict[str, str] = {"grok": "moxi_turns.grok_user:is_placed",
+                                 "opencode": "moxi_turns.opencode_plugin:is_placed"}
 #: The module that places turns' plugin or hook for a harness, by harness: its
 #: `installed` says whether the harness is installed here, the test its setup step skips
 #: by, and its `NOT_INSTALLED` is how its doctor rows say it isn't, which the guard rows
 #: say too.
 GUARD_SETUPS: dict[str, str] = {"claude": "moxi_turns.claude_setup",
                                 "codex": "moxi_turns.codex_user",
+                                "grok": "moxi_turns.grok_user",
                                 "opencode": "moxi_turns.opencode_plugin",
                                 "pi": "moxi_turns.pi_setup"}
 #: A guard's import (its module's guards, then its judge) slower than this, in
@@ -257,6 +264,11 @@ def _guards(settings) -> Iterator[moxi_doctor.Row]:
                     MODULE, f"guard {o.id}: {harness}", "ok",
                     f"on, but {why}, so it runs nowhere there"))
                 continue
+            left = _left_out(harness, o)
+            if left is not None:
+                info.append(moxi_doctor.Row(MODULE, f"guard {o.id}: {harness}", "ok",
+                                            f"on, but {left}"))
+                continue
             try:
                 entry = run.entry_for(o, harness, max_wait)
             except re.error as exc:
@@ -285,13 +297,19 @@ def _guards(settings) -> Iterator[moxi_doctor.Row]:
     for f in loaded.off:
         if f.id in fails:
             continue
-        fix = (f"moxi config set {f.module} {f.guard.switch} true"
-               if f.module and f.guard.switch
-               else f"moxi config set turns {guards.ON_KEY} --add {f.id}")
         detail = f.guard.doc or "available and off"
-        if f.guard.sessions:
-            detail = (f"{detail.rstrip('.')}; it also runs in each session "
-                      f"{f.guard.sessions} picks")
+        fix: str | None
+        if _launch_only(f):
+            fix = None
+            detail = (f"{detail.rstrip('.')}; a launch turns it on, in each session it "
+                      "stamps")
+        else:
+            fix = (f"moxi config set {f.module} {f.guard.switch} true"
+                   if f.module and f.guard.switch
+                   else f"moxi config set turns {guards.ON_KEY} --add {f.id}")
+            if f.guard.sessions:
+                detail = (f"{detail.rstrip('.')}; it also runs in each session "
+                          f"{f.guard.sessions} picks")
         yield moxi_doctor.Row(MODULE, f"guard {f.id}", "off", detail, fix)
     on_ids = {o.id: o for o in loaded.on}
     for gid in dict.fromkeys([*fails, *warns]):
@@ -303,6 +321,25 @@ def _guards(settings) -> Iterator[moxi_doctor.Row]:
                               "; ".join(reasons), fix)
     yield from info
     yield _guard_coverage_row()
+
+
+def _launch_only(found) -> bool:
+    """Whether `found` is one of turns' own guards that only a launch turns on: it has a
+    `sessions` function that reads the launch's stamp and no switch (the tool list, the
+    run limit). Such a guard does nothing in a session its launch didn't stamp, so the
+    doctor offers no command that turns it on."""
+    return (found.module == MODULE and bool(found.guard.sessions)
+            and not found.guard.switch)
+
+
+def _left_out(harness: str, on) -> str | None:
+    """Why turns' hook for `harness` doesn't run guard `on` there, which covers its calls;
+    None when it does. Only Grok's hook leaves guards out (`grok_user.left_out`)."""
+    if harness != "grok":
+        return None
+    from . import grok_user
+
+    return grok_user.left_out(on)
 
 
 def _guard_coverage_row() -> moxi_doctor.Row:
@@ -615,6 +652,8 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
             version_text = "version not found"
         else:
             version_text = f"version {version}"
+        if profile.guard_list_tested is not None:
+            version_text += f"; guard tool list read from {profile.guard_list_tested}"
         yield moxi_doctor.Row(
             MODULE, f"ACP {name}", state,
             f"command {command}; {version_text}, tested {profile.tested}; {protocol_text}")
@@ -686,6 +725,9 @@ def _acp_hook_guard_row(profile, settings=None) -> moxi_doctor.Row:
                   f"names no {profile.title} tool{unnamed} doesn't "
                   f"cover it, and one that names only ACP kinds of call {kinds}"
                   f"{profile.title} asks about; the launch names each one that is on")
+    elif here and profile.guard_note is not None:
+        # The hooks run here but don't see every call: the profile says which.
+        detail = profile.guard_note
     else:
         system = {"darwin": "macOS", "linux": "Linux", "win32": "Windows"}.get(
             sys.platform, sys.platform)

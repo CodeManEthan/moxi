@@ -4,7 +4,7 @@
 
     {"version": 1,
      "clients": {"<client id>": {"registered": t, "held": false, "secret": "<sha256>" | null,
-                                 "metadata": {... what the client registered, no secret}}},
+                                 "metadata": {... the registered `KEPT_FIELDS`}}},
      "grants":  {"<8 hex>": {"client": id, "label": str | null, "resource": "O/mcp",
                              "kind": "sign-in" | "key", "app": str | null,
                              "identity": str | null,
@@ -16,7 +16,17 @@
                              "revoked": t | null, "revoked_by": str | null}}}
 
 No token, code or client secret rests here in clear: each is kept as its SHA-256, so a copy
-of the file grants nothing.
+of the file grants nothing. The file is written as one line of JSON, without indentation.
+
+**What a client keeps.** Of what an app registered, a client keeps only `KEPT_FIELDS`, the
+fields the connector or the MCP library reads again (`kept`), within these caps (`misfit`):
+each text at most `TEXT_MAX_CHARS` characters, at most `CALLBACKS_MAX` callbacks and
+`TYPES_MAX` grant or response types, and the kept fields at most `RECORD_MAX_BYTES` as
+the file writes them. At every write, a client that never held a grant keeps only
+`KEPT_FIELDS`, and one whose fields don't fit the caps is dropped (`_trim_unfinished`). A
+client that has held a grant is written as it is, whatever its record holds, so its
+grants keep working. A file of either form reads the same to every connector: the
+fields and their meaning don't change.
 
 **Kinds.** A grant is a sign-in (`kind` "sign-in", or absent) or a key (`kind` "key"). A
 grant without `kind`, `app` or `identity` reads as a sign-in through no known list that
@@ -38,7 +48,8 @@ change. An `app` that is absent, unreadable or any other name rotates.
 
 **No writer undoes another's change.** Every write goes through `Store.change`: it takes
 the file's lock, reads the file again under it, changes only the fields its caller owns,
-and writes the whole file atomically (`moxi.files.update`). The writers and their fields:
+trims the clients that never held a grant (above), and writes the whole file atomically
+(`moxi.files.update`). The writers and their fields:
 
 - the connector's process: new clients, the drop of clients that never held a grant past
   `UNFINISHED_KEEP`, new grants and the client's `held` mark, new keys (minted through
@@ -102,6 +113,22 @@ KEY = "key"
 KEY_CLIENT = "key"
 #: The one `app` whose grants keep one refresh token for their life.
 NON_ROTATING_APP = "gemini"
+#: The registered fields a client keeps: the ones the connector or the MCP library reads
+#: again. Every other field an app sends is dropped before the file sees it.
+KEPT_FIELDS = ("client_name", "client_secret_expires_at", "grant_types", "redirect_uris",
+               "response_types", "scope", "token_endpoint_auth_method")
+#: Characters of each text a client keeps, at most: its name, each callback, its scope,
+#: its sign-in method, each grant and response type.
+TEXT_MAX_CHARS = 2048
+#: Callbacks a client keeps, at most.
+CALLBACKS_MAX = 8
+#: Grant types, and response types, a client keeps, at most, each.
+TYPES_MAX = 8
+#: Bytes of a client's kept fields, as the file writes them, at most.
+RECORD_MAX_BYTES = 8192
+_TEXTS = ("client_name", "scope", "token_endpoint_auth_method")
+_LISTS = {"grant_types": TYPES_MAX, "redirect_uris": CALLBACKS_MAX,
+          "response_types": TYPES_MAX}
 
 
 def digest(secret: str) -> str:
@@ -143,7 +170,62 @@ def parse(raw: bytes | None) -> dict[str, Any]:
 
 
 def dump(data: Mapping[str, Any]) -> bytes:
-    return (json.dumps(data, indent=1, sort_keys=True) + "\n").encode("utf-8")
+    """The file's bytes: one line of JSON, keys sorted, no indentation."""
+    return (_compact(data) + "\n").encode("utf-8")
+
+
+def _compact(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def kept(metadata: Mapping[str, Any]) -> dict[str, Any]:
+    """The `KEPT_FIELDS` of what a client registered, those it set."""
+    return {k: metadata[k] for k in KEPT_FIELDS if metadata.get(k) is not None}
+
+
+def misfit(metadata: Mapping[str, Any]) -> str | None:
+    """Why a client's kept fields can't be kept, or None when they fit the caps: the
+    field that is not the right type or holds too much, or "record" when together they
+    are larger than `RECORD_MAX_BYTES`."""
+    for name in _TEXTS:
+        value = metadata.get(name)
+        if value is not None and not _text_fits(value):
+            return name
+    for name, most in _LISTS.items():
+        value = metadata.get(name)
+        if value is not None and not (isinstance(value, list) and len(value) <= most
+                                      and all(_text_fits(v) for v in value)):
+            return name
+    expires = metadata.get("client_secret_expires_at")
+    if expires is not None and (isinstance(expires, bool) or not isinstance(expires, int)):
+        return "client_secret_expires_at"
+    if len(_compact(metadata).encode("utf-8")) > RECORD_MAX_BYTES:
+        return "record"
+    return None
+
+
+def _text_fits(value: Any) -> bool:
+    return isinstance(value, str) and len(value) <= TEXT_MAX_CHARS
+
+
+def _trim_unfinished(data: dict[str, Any]) -> list[str]:
+    """Keep only `KEPT_FIELDS` of every client that never held a grant, and drop each one
+    whose fields don't fit the caps. Returns the ids dropped. A client that has held a
+    grant is left as it is."""
+    gone = []
+    for cid, client in list(data["clients"].items()):
+        if not isinstance(client, dict):
+            continue
+        if client.get("held"):
+            continue
+        metadata = client.get("metadata")
+        trimmed = kept(metadata) if isinstance(metadata, dict) else None
+        if trimmed is None or misfit(trimmed) is not None:
+            del data["clients"][cid]
+            gone.append(cid)
+        elif trimmed != metadata:
+            client["metadata"] = trimmed
+    return gone
 
 
 class Full(Exception):
@@ -311,6 +393,7 @@ class Store:
         def apply(raw: bytes | None) -> bytes:
             data = parse(raw)
             out.append(fn(data))
+            _trim_unfinished(data)
             return dump(data)
 
         files.private_dir(self.path.parent)
@@ -321,17 +404,20 @@ class Store:
 
     def add_client(self, client_id: str, metadata: Mapping[str, Any],
                    secret_hash: str | None) -> None:
-        """Keep a newly registered client; raise `Full` when `UNFINISHED_MAX` clients that
-        never held a grant exist. Drops those past `UNFINISHED_KEEP` first."""
+        """Keep a newly registered client, `kept(metadata)`; raise `Full` when
+        `UNFINISHED_MAX` clients that never held a grant exist. Drops those past
+        `UNFINISHED_KEEP`, and those whose fields don't fit the caps, first. The caller
+        checks `misfit` before: a client that doesn't fit is dropped at this write."""
         now = self.clock()
 
         def fn(data):
             _drop_unfinished(data, now)
+            _trim_unfinished(data)
             unfinished = sum(1 for c in data["clients"].values() if not c.get("held"))
             if unfinished >= UNFINISHED_MAX:
                 raise Full()
             data["clients"][client_id] = {"registered": now, "held": False,
-                                          "secret": secret_hash, "metadata": dict(metadata)}
+                                          "secret": secret_hash, "metadata": kept(metadata)}
 
         self.change(fn)
 
@@ -587,8 +673,10 @@ def _shown(name: Any, limit: int = 64) -> str | None:
     return kept[:limit]
 
 
-__all__ = ["ACCESS_LIFE", "DAY", "Full", "GRACE", "GRANTS_DIR", "GRANTS_FILE", "Gone",
-           "KEY", "KEY_CLIENT", "NON_ROTATING_APP", "RETIRED_KEEP", "SIGN_IN", "Store",
-           "UNFINISHED_KEEP", "UNFINISHED_MAX", "Verdict", "digest", "grants_path",
-           "identities", "identity_of", "is_bound", "is_live", "is_stale", "kind_of",
-           "listing", "new_token", "parse", "rotates", "same", "tokens"]
+__all__ = ["ACCESS_LIFE", "CALLBACKS_MAX", "DAY", "Full", "GRACE", "GRANTS_DIR",
+           "GRANTS_FILE", "Gone", "KEPT_FIELDS", "KEY", "KEY_CLIENT", "NON_ROTATING_APP",
+           "RECORD_MAX_BYTES", "RETIRED_KEEP", "SIGN_IN", "Store", "TEXT_MAX_CHARS",
+           "TYPES_MAX", "UNFINISHED_KEEP", "UNFINISHED_MAX", "Verdict", "digest",
+           "grants_path", "identities", "identity_of", "is_bound", "is_live", "is_stale",
+           "kept", "kind_of", "listing", "misfit", "new_token", "parse", "rotates", "same",
+           "tokens"]

@@ -13,9 +13,22 @@ Exit codes: 0 when every piece passed; 3 when a piece refused; 1 when a closed p
 or when the registrations could not be read on an event that can refuse. Events that
 can't refuse (post-*) always exit 0, since git ignores their status.
 
+On Windows the runner looks up a program named without a folder on `PATH` alone, as
+Moxi's own processes do (`moxi._mark`), by itself and with no import of the core
+(`path_alone()`, before `main`). A piece's git gets a copy of the environment
+(`HookContext.git`).
+
+A piece that refused or broke leaves one record in the repo's history
+(`moxi_repo._history`), written after every piece has run and every line is printed,
+with only what the piece handed over for it: the declared reason, a file git knows by that
+name, the line it vouches for, an exception's class name. Nothing can change the exit
+status then: a record that can't be kept is said in one line. Only the account that owns
+the common git dir keeps a history there.
+
 This module imports the standard library only. A run that writes or clears a doctor
-record imports more (`moxi.doctor` and repo's ledger); a run that calls a piece imports
-`moxi_repo.pieces`, which is standard library only too.
+record imports more (`moxi.doctor` and repo's ledger), and so does one that keeps a
+history record (`moxi.modules` for a declared reason, `moxi.files`); a run that calls a
+piece imports `moxi_repo.pieces`, which is standard library only too.
 """
 
 from __future__ import annotations
@@ -46,6 +59,12 @@ DEFAULT_ORDER = 50
 
 #: Set by the committer on its own commits: the spec's name, read into `ctx.committer`.
 COMMITTER_ENV = "MOXI_REPO_COMMITTER"
+
+#: The Windows variable under which a program named without a folder is looked up on PATH
+#: alone, and the value Moxi's processes give it (the core's `moxi._mark`, written out so
+#: the runner imports nothing of it).
+PATH_ALONE_ENV = "NoDefaultCurrentDirectoryInExePath"
+PATH_ALONE_VALUE = "moxi"
 
 #: Exit codes (the core's `moxi.exit`, written out so the runner imports nothing of it).
 OK, ERROR, REFUSED = 0, 1, 3
@@ -188,6 +207,22 @@ class Where:
         return self
 
 
+def path_alone() -> None:
+    """Has this process look up a program named without a folder on PATH alone, as on
+    Linux and macOS: a `PATH_ALONE_ENV` of `PATH_ALONE_VALUE` that came from above leaves
+    `os.environ`; with none there now, it goes into this process alone (`os.putenv`), so a
+    child given a copy of `os.environ` never holds it, while one the person set stays;
+    and PATH loses its empty entries. The runner calls it on Windows, before `main`."""
+    if os.environ.get(PATH_ALONE_ENV) == PATH_ALONE_VALUE:
+        del os.environ[PATH_ALONE_ENV]
+    if PATH_ALONE_ENV not in os.environ:
+        os.putenv(PATH_ALONE_ENV, PATH_ALONE_VALUE)
+    path = os.environ.get("PATH")
+    if path is not None and "" in path.split(os.pathsep):
+        os.environ["PATH"] = os.pathsep.join(entry for entry in path.split(os.pathsep)
+                                             if entry)
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
@@ -219,9 +254,10 @@ def _run(event: str, args: tuple, stdin: bytes, chosen: list, *, refusing: bool)
     where = Where()
     committer = os.environ.get(COMMITTER_ENV) or None
     refused = broke = False
+    ended: list[tuple[str, str, object]] = []  # (piece id, "refused" or "broke", detail)
     for piece_id, section in chosen:
         ctx = pieces.HookContext(event, args, stdin, settings_of(section), committer, where)
-        outcome, error = _call(last(section, "target") or "", ctx, pieces.Outcome)
+        outcome, error, raised = _call(last(section, "target") or "", ctx, pieces.Outcome)
         if error is None and not _fits(outcome, refusing=refusing):
             error = (f"returned {outcome.kind}, which "
                      + ("only post-* git hooks take" if refusing
@@ -245,9 +281,11 @@ def _run(event: str, args: tuple, stdin: bytes, chosen: list, *, refusing: bool)
                 say(f"{event}: {piece_id} broke ({error}); the doctor keeps a record")
             _record(where, piece_id, f"{event} git hook: {piece_id} broke ({error})", fix,
                     flagged=flagged)
+            ended.append((piece_id, "broke", raised))
             continue
         if outcome.kind == "refuse":
             refused = True
+            ended.append((piece_id, "refused", outcome))
             say(f"{event} refused by {piece_id}: {outcome.lines[0]}")
             for more in outcome.lines[1:]:
                 sys.stderr.write(f"  {more}\n")
@@ -261,10 +299,13 @@ def _run(event: str, args: tuple, stdin: bytes, chosen: list, *, refusing: bool)
             _record(where, piece_id, f"{event} git hook: {piece_id}: {outcome.lines[0]}",
                     f"moxi repo git-hooks disable {root} {fix_piece} "
                     f"(or: moxi repo git-hooks remove {root} {fix_piece})", flagged=flagged)
+            ended.append((piece_id, "broke", None))
             continue
         if flagged:
             _clear(where, piece_id)
     sys.stderr.flush()
+    if ended:
+        _keep_history(where, event, committer, ended)
     if not refusing:
         return OK
     if broke:
@@ -279,7 +320,8 @@ def _fits(outcome, *, refusing: bool) -> bool:
 
 
 def _call(target: str, ctx, outcome_type):
-    """Import and call one piece; (outcome, None) or (None, why it broke)."""
+    """Import and call one piece; (outcome, None, None), or (None, why it broke, the
+    class name of what it raised or None)."""
     module, _, name = target.partition(":")
     out = sys.stdout
     sys.stdout = sys.stderr
@@ -289,7 +331,7 @@ def _call(target: str, ctx, outcome_type):
         func = getattr(__import__(module, fromlist=["_"]), name)
         result = func(ctx)
     except (Exception, SystemExit) as exc:  # noqa: BLE001 - a piece's failure is reported
-        return None, describe(exc)
+        return None, describe(exc), type(exc).__name__
     finally:
         try:
             sys.stdout.flush()
@@ -297,8 +339,117 @@ def _call(target: str, ctx, outcome_type):
             pass
         sys.stdout = out
     if not isinstance(result, outcome_type):
-        return None, f"returned {type(result).__name__}, not a moxi_repo.Outcome"
-    return result, None
+        return None, f"returned {type(result).__name__}, not a moxi_repo.Outcome", None
+    return result, None, None
+
+
+#: What the runner says when a history record can't be kept; the exit status stays.
+NOT_KEPT = "this couldn't be kept in the repo's history ({why})"
+OTHER_OWNER = "the git folder belongs to another account"
+
+
+def _keep_history(where: Where, event: str, committer: str | None, ended: list) -> None:
+    """One history record per piece that refused or broke, from what it handed over.
+
+    In this order: git's common dir, the owner check (before anything is made), the file
+    names git confirms, then the core, for each declared reason and the append. A piece's
+    record can fail while the others are kept. Failures are said in one line and the
+    person's Ctrl-C passes."""
+    import time
+
+    failure = None
+    try:
+        at = time.time()
+        common = where.load().common_dir
+        if not common:
+            say(NOT_KEPT.format(why="no git dir found"))
+            return
+        if _other_owner(common):
+            say(NOT_KEPT.format(why=OTHER_OWNER))
+            return
+        checked = []
+        for piece_id, how, detail in ended:
+            try:
+                file = (_known_file(where, detail.file)
+                        if how == "refused" and detail.file is not None else None)
+            except Exception as file_exc:  # noqa: BLE001 - keep the other pieces' records
+                failure = failure or file_exc
+                continue
+            checked.append((piece_id, how, detail, file))
+        from moxi_repo import _history
+
+        records = []
+        for piece_id, how, detail, file in checked:
+            try:
+                if how == "broke":
+                    item = _history.record(at=at, event=event, piece=piece_id, ended="broke",
+                                           error=detail, committer=committer)
+                else:
+                    item = _history.record(
+                        at=at, event=event, piece=piece_id, ended="refused",
+                        reason=_declared(piece_id, detail.reason), file=file,
+                        line=detail.history_line, committer=committer)
+            except Exception as record_exc:  # noqa: BLE001 - keep the other pieces' records
+                failure = failure or record_exc
+                continue
+            records.append(item)
+        _history.keep(common, records, now=at)
+    except Exception as exc:  # noqa: BLE001 - the history never changes the answer
+        failure = failure or exc
+    if failure is not None:
+        name = type(failure).__name__
+        why = OTHER_OWNER if name == "OtherOwner" else name
+        say(NOT_KEPT.format(why=why))
+
+
+def _other_owner(common: str) -> bool:
+    """`moxi_repo._history.other_owner`, without its import: True when the common git dir
+    is another account's (Linux and macOS)."""
+    if os.name == "nt" or not hasattr(os, "geteuid"):
+        return False
+    return os.stat(common).st_uid != os.geteuid()
+
+
+def _known_file(where: Where, name: object) -> str | None:
+    """`name` when git's index (the git hook's own) holds exactly that path, else None.
+    Asked from the work tree's top; a name past 512 characters or not UTF-8 isn't asked."""
+    root = where.load().root
+    if not isinstance(name, str) or not root or not name or len(name) > 512:
+        return None
+    try:
+        wanted = name.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    if any(ord(c) < 32 or 127 <= ord(c) < 160 for c in name):
+        return None
+    try:
+        proc = subprocess.run(["git", "ls-files", "-z", "--", f":(literal){name}"],
+                              cwd=root, stdin=subprocess.DEVNULL, capture_output=True)
+    except OSError:
+        return None
+    return name if proc.returncode == 0 and proc.stdout == wanted + b"\0" else None
+
+
+def _declared(piece_id: str, reason: object) -> str | None:
+    """`reason` when the installed declaration of `piece_id` lists it, else None. Reads that
+    one module's declarations, and only for a refusal that gives a reason."""
+    if not isinstance(reason, str) or not reason:
+        return None
+    module, _, name = piece_id.partition("/")
+    if not module or not name:
+        return None
+    from moxi import modules
+
+    for ext in modules.extensions("moxi.repo.git_hooks", module=module):
+        if ext.name != f"{module}.{name}":
+            continue
+        try:
+            value = ext.load()
+        except Exception:  # noqa: BLE001 - a declaration that can't load names no reason
+            return None
+        reasons = value.get("reasons") if isinstance(value, dict) else None
+        return reason if isinstance(reasons, dict) and reason in reasons else None
+    return None
 
 
 def _record(where: Where, piece_id: str, text: str, fix: str, *, flagged: bool) -> None:
@@ -367,4 +518,6 @@ if __name__ == "__main__":
     me = sys.modules.get(__name__)
     if me is not None and getattr(me, "__dict__", None) is globals():
         sys.modules.setdefault("moxi_repo.run", me)
+    if sys.platform == "win32":
+        path_alone()
     sys.exit(main())

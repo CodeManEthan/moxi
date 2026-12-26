@@ -15,7 +15,11 @@ By default, remote ships the tracked and unignored files of the git worktree con
 the current directory. Uncommitted and untracked files go too. Ignored files, build
 output, `.git` and a tracked file deleted in the worktree stay here. `--from DIR` chooses
 another directory inside a git worktree. `--no-tree` starts with an empty `tree`
-directory.
+directory. The directory alone decides the worktree, not a `GIT_DIR` set in the shell.
+
+When git can't list the files, nothing is sent, and the refusal says which it was: the
+directory is outside a git worktree, git failed there (with all it wrote), no git could be
+started, or git gave no answer in five minutes.
 
 A tree of any size ships; remote sets no limit on it. The far side gives up on a tree
 only when no byte of it has arrived for 60 seconds (`SILENCE_S` in `far.py`), and says
@@ -48,11 +52,22 @@ far machine. To choose another one for a recorded machine, edit the file printed
 [machines.build-box]
 work_dir = "/srv/tester/moxi-work"
 
+[run]
+min_free_gib = 1.0
+
 [sweep]
 age_hours = 24
 enabled = false
+prune_uv_cache = false
 roles = ["test"]
 ```
+
+Before a run unpacks its tree, the far side reads the free space on the disk that holds
+`work_dir`. With less free than the shipped tree needs plus `run.min_free_gib` (the
+archive and its unpacked files on Linux and macOS, the tree once on Windows, whose `tar`
+reads it from the session), the run stops with exit 125 before it unpacks anything, and
+says how much is free, how much it needs and what to do. `0` turns the look off, and a
+far disk whose free space can't be read runs as before.
 
 A work directory must end in `moxi-work`. It cannot be relative, a home directory or
 filesystem root, an ancestor of the home directory, or a link or Windows reparse point.
@@ -111,6 +126,25 @@ With the timer off, a stale folder stays until a sweep meets it past
 timer on and the sending machine running, it stays for at most `sweep.age_hours` plus
 one hour.
 
+### What runs leave in uv's cache
+
+A run whose command uses uv leaves entries in the far machine's uv cache: one editable
+build under `sdists-v*/editable` for each folder a workspace package was built from, which
+is a new folder each run, and each keeps its copy in `archive-v0`. `uv cache prune`
+removes none of them on its own. A run cut off by its time limit also leaves uv's build
+folders, which a prune removes.
+
+With `sweep.prune_uv_cache = true`, each `moxi remote sweep` and each hourly sweep clears
+them after its stale work: in the folder `uv cache dir` names on the far machine, it
+deletes the entries under `sdists-v*/editable`, then runs `uv cache prune`. The sweep at a
+run's start never does. The machine's line says how many builds went and how much came
+free. The sweep touches nothing else in the cache by hand, follows no link or reparse
+point, never passes `--force`, and does nothing while a run's folder in `work_dir` may
+still be in use (a marker naming no process, or one that still runs) or while another uv
+holds the cache: the next sweep tries again. With no uv there (on `PATH`, or
+`~/.local/bin`), or a cache with no `sdists-v*/editable` folder, it does nothing and fails
+nothing. `--dry-run` says what it would remove and changes nothing.
+
 ### Folders marked by hand
 
 A sweep removes a folder you made by hand in `work_dir` the same way, when it holds a
@@ -130,11 +164,17 @@ removed.
 
 A folder's age comes only from its marker's `made` line, never from a file time. A
 `made` that is missing, unreadable or more than 10 minutes ahead of the far clock ages
-from the first sweep that saw it, recorded in `work_dir/moxi-sweep.seen`. A sweep writes
-that file through `moxi-sweep.seen.new` and renames it into place. Two sweeps at once
-share that name, so one can rename the other's half-written file into place. A sweep
-drops a line that is cut short or otherwise wrong when it next reads the file, and that
-folder's age starts again from then. A lost line only keeps a folder longer.
+from the first sweep that saw it, recorded in `work_dir/moxi-sweep.seen`. Each sweep
+writes that file through a name of its own, `moxi-sweep.seen.<pid>.<random>.new` with the
+process id of the far shell, and renames it into place, so two sweeps at once never write
+the same file; the later rename wins, and a line only the other sweep wrote is lost. A
+file that can't be written or renamed doesn't stop the run: the sweep says so on stderr
+and leaves no such file. One left by a sweep that was killed is never taken for a run's
+folder, and a later sweep removes it once the process its name holds has ended; a
+`moxi-sweep.seen.new` left by an earlier version is removed at the next sweep. A folder
+of either name is left alone. A sweep drops a line that is cut short or otherwise wrong
+when it next reads the file, and that folder's age starts again from then. A lost line
+only keeps a folder longer.
 
 ## Start line
 
@@ -142,3 +182,7 @@ With the turns module installed, remote registers a start row. Each session's st
 then reads one line naming `moxi remote run` for a live check on the record's test
 machines (role `test`, reached by ssh). turns reads it only while `remote` is on its
 start list, `start.order`. The line is absent when no test machine is recorded.
+
+turns' start count asks remote for this line before a launch (the group
+`moxi.turns.start_previews`, with a turns of interface 16). Asking changes nothing: it
+reads machines' record, writes nothing, starts no program and asks no machine.

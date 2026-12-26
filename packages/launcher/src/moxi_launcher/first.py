@@ -87,6 +87,10 @@ def comms_name_env() -> str | None:
 BRIEF_HEADER = "Brief from launcher, launched by {actor}"
 #: The first line of a first turn that carries a handoff, with or without a brief.
 HANDOFF_HEADER = "Handoff from launcher, launched by {actor}: {path}"
+#: The line a queued run's first turn carries in place of its hand-off's text when the
+#: launch with the text is past a size limit.
+HANDOFF_BY_PATH = ("The hand-off is too long to carry on this launch's command line: "
+                   "read {path} first.")
 #: The first line of a relaunch's first turn, which carries its handoff alone.
 RELAUNCH_HEADER = "Handoff from launcher, relaunched by {actor}: {path}"
 #: The line after a director's relaunch's header when the call read the old session's
@@ -150,11 +154,16 @@ class HandoffUnreadable(Exception):
 # -- the text ---------------------------------------------------------------------------
 
 
+def comms_name(env: Mapping[str, str] | None = None) -> str | None:
+    """The caller's comms identity, from comms' stamp in its environment, or None."""
+    caller_env = os.environ if env is None else env
+    return caller_env.get(comms_name_env() or "", "").strip() or None
+
+
 def actor(env: Mapping[str, str] | None = None) -> str:
     """Who launched, as the header names them: the caller's comms identity when its
     environment holds comms' stamp, else the OS user name."""
-    caller_env = os.environ if env is None else env
-    name = caller_env.get(comms_name_env() or "", "").strip()
+    name = comms_name(env)
     if name:
         return name
     try:
@@ -701,7 +710,8 @@ def deliver(request_id: str, *, pid: int | None = None, out: TextIO | None = Non
     return outcome.exit_code
 
 
-__all__ = ["BRIEF_HEADER", "CACHE_EVENT", "CONTINUING", "EVENT", "HANDOFF_HEADER", "HANDOFF_UNREADABLE",
+__all__ = ["BRIEF_HEADER", "CACHE_EVENT", "CONTINUING", "EVENT", "HANDOFF_BY_PATH",
+           "HANDOFF_HEADER", "HANDOFF_UNREADABLE",
            "NO_MESSAGE", "NO_READY", "NO_TURNS", "OUTSIDE_MESSAGE", "RELAUNCH_HEADER",
            "SESSIONS_READ", "SESSIONS_READ_COMMAND", "TURNS_INTERFACE", "TURNS_ENV",
            "TURN_END_RETRY_S",

@@ -19,7 +19,8 @@ from signin_kit import CALLBACK, CALLBACKS, pending_of, pkce, query_of
 from moxi_connector import grants
 from moxi_connector.callbacks import Callbacks
 from moxi_connector.oauth import (AUTH_METHODS, BAD_REDIRECT, DROPPED_CHARS, NO_CALLBACK,
-                                  PageError, RedirectError, TooMany, UNKNOWN_CLIENT)
+                                  TOO_LARGE, PageError, RedirectError, TooMany,
+                                  UNKNOWN_CLIENT)
 from moxi_connector.origin import ASM_PATH, PRM_PATH, Origin
 from moxi_connector.signin import GRANT
 
@@ -355,6 +356,147 @@ def test_registration_keeps_the_allowed_subset_in_order_and_logs_the_rest(door):
                                                             for n in range(12)])
         assert many.status == 201
         assert len([r for r in d.rows if r["kind"] == "register"][-1]["dropped"]) == 8
+        await d.close()
+    run(main())
+
+
+# What each shipped app registers, as far as the code and its tests say: its callbacks
+# from the shipped lists, and the fields an MCP client sends besides.
+_EXTRAS = {"client_uri": "https://app.example.com", "logo_uri": "https://app.example.com/l.png",
+           "software_id": "app-example", "software_version": "1.2.3",
+           "contacts": ["ops@example.com"], "application_type": "web"}
+_APP_SHAPES = {
+    "claude": ({"claude": CALLBACKS}, list(CALLBACKS), "client_secret_post"),
+    "chatgpt": ({"chatgpt": ["https://chatgpt.com/connector_platform_oauth_redirect"]},
+                ["https://chatgpt.com/connector_platform_oauth_redirect"], "none"),
+    "gemini": ({"gemini": ["https://oauth-redirect.googleusercontent.com/r/*",
+                           "https://oauth-redirect.googleusercontent.com/a/*"]},
+               ["https://oauth-redirect.googleusercontent.com/r/made-up-project-123456"],
+               "client_secret_basic"),
+    "grok": ({"grok": ["https://www.cursor.com/agents/mcp/oauth/callback",
+                       "https://www.cursor.com/bot/mcp/oauth/callback"]},
+             ["https://www.cursor.com/agents/mcp/oauth/callback",
+              "https://www.cursor.com/bot/mcp/oauth/callback"], "none"),
+}
+
+
+@pytest.mark.parametrize("app", sorted(_APP_SHAPES))
+def test_each_shipped_apps_registration_is_kept_with_only_the_fields_read_again(door, app):
+    lists, uris, method = _APP_SHAPES[app]
+
+    async def main():
+        d = await door(callbacks=lists)
+        body = {"redirect_uris": uris, "client_name": "Made-up " + app,
+                "token_endpoint_auth_method": method,
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"], "scope": "mcp offline_access",
+                "jwks": {"keys": [{"kty": "EC", "x": "made-up"}]}, **_EXTRAS}
+        got = await request(d.front, "POST", "/register", body, user_agent=HTTPX, **d.at())
+        assert got.status == 201, got.body
+        answer = got.json()
+        assert answer["redirect_uris"] == uris and answer["client_name"] == "Made-up " + app
+        stored = d.oauth.store.view()["clients"][answer["client_id"]]["metadata"]
+        assert set(stored) <= set(grants.KEPT_FIELDS)
+        assert stored["redirect_uris"] == uris
+        assert stored["token_endpoint_auth_method"] == method
+        assert stored["grant_types"] == ["authorization_code", "refresh_token"]
+        assert stored["response_types"] == ["code"] and stored["scope"] == "mcp offline_access"
+        assert not set(_EXTRAS) & set(stored) and "jwks" not in stored
+        await d.close()
+    run(main())
+
+
+def _long_uri(chars: int) -> str:
+    base = "https://claude.ai/api/mcp/auth_callback/"
+    return base + "p" * (chars - len(base))
+
+
+@pytest.mark.parametrize("field,over,error", [
+    ("client_name", {"client_name": "n" * (grants.TEXT_MAX_CHARS + 1)},
+     "invalid_client_metadata"),
+    ("scope", {"scope": "s" * (grants.TEXT_MAX_CHARS + 1)}, "invalid_client_metadata"),
+    ("grant_types", {"grant_types": ["authorization_code", "refresh_token"]
+                     + [f"urn:made-up:{n}" for n in range(grants.TYPES_MAX)]},
+     "invalid_client_metadata"),
+    ("redirect_uris", {"redirect_uris": [CALLBACK] * (grants.CALLBACKS_MAX + 1)},
+     "invalid_redirect_uri"),
+    ("redirect_uris", {"redirect_uris": [_long_uri(grants.TEXT_MAX_CHARS + 1)]},
+     "invalid_redirect_uri"),
+    ("record", {"client_name": "n" * 2000, "scope": "s" * 2000,
+                "redirect_uris": [_long_uri(2000), _long_uri(2001), _long_uri(2002)]},
+     "invalid_client_metadata"),
+])
+def test_a_registration_past_a_cap_is_refused_and_nothing_is_kept(door, field, over, error):
+    async def main():
+        d = await door(callbacks={"claude": ["https://claude.ai/api/mcp/auth_callback",
+                                             "https://claude.ai/api/mcp/auth_callback/*"]})
+        body = {"redirect_uris": [CALLBACK], "client_name": "Claude",
+                "token_endpoint_auth_method": "none",
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"], **over}
+        got = await request(d.front, "POST", "/register", body, user_agent=HTTPX, **d.at())
+        assert got.status == 400, got.body
+        assert got.json() == {"error": error, "error_description": TOO_LARGE.format(field=field)}
+        assert d.oauth.store.view()["clients"] == {}
+        await d.close()
+    run(main())
+
+
+def test_a_registration_at_every_cap_is_kept(door):
+    async def main():
+        d = await door(callbacks={"claude": ["https://claude.ai/api/mcp/auth_callback/*"]})
+        uris = [_long_uri(600 + n) for n in range(grants.CALLBACKS_MAX)]
+        body = {"redirect_uris": uris, "client_name": "n" * grants.TEXT_MAX_CHARS,
+                "token_endpoint_auth_method": "none",
+                "grant_types": ["authorization_code"] * grants.TYPES_MAX,
+                "response_types": ["code"]}
+        assert len(json.dumps(body, separators=(",", ":"))) < grants.RECORD_MAX_BYTES
+        got = await request(d.front, "POST", "/register", body, user_agent=HTTPX, **d.at())
+        assert got.status == 201, got.body
+        stored = d.oauth.store.view()["clients"][got.json()["client_id"]]["metadata"]
+        assert stored["redirect_uris"] == uris
+        await d.close()
+    run(main())
+
+
+def test_an_old_file_keeps_its_signed_in_app_and_trims_or_drops_the_rest(door):
+    """A file an earlier connector wrote, indented and holding everything apps sent: the
+    app that held a grant keeps its whole record and stays signed in; of those that never
+    did, one is trimmed to the kept fields and one past the caps is dropped, at the next
+    write."""
+    async def main():
+        d = await door()
+        client, pair = await d.sign_in()
+        store = d.oauth.store
+        data = json.loads(store.path.read_bytes())
+        held_id = client["client_id"]
+        nested: dict = {}
+        for _ in range(100):
+            nested = {"k": nested}
+        data["clients"][held_id]["metadata"].update(
+            {"jwks": nested, "logo_uri": "https://app.example.com/l.png",
+             "client_name": "c" * (grants.TEXT_MAX_CHARS * 2)})
+        held_before = json.loads(json.dumps(data["clients"][held_id]))
+        now = d.clock()
+        small = {"client_name": "Small", "redirect_uris": [CALLBACK],
+                 "token_endpoint_auth_method": "none", "grant_types": ["authorization_code"],
+                 "response_types": ["code"], "client_id_issued_at": int(now),
+                 "application_type": "native", "jwks": nested}
+        large = {**small, "client_name": "L" * (grants.TEXT_MAX_CHARS + 1)}
+        for cid, metadata in (("old-small", small), ("old-large", large)):
+            data["clients"][cid] = {"registered": now, "held": False, "secret": None,
+                                    "metadata": metadata}
+        store.path.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
+        assert (await d.mcp(pair["access_token"])).status == 200
+        await d.client()  # the next write
+        after = json.loads(store.path.read_bytes())
+        assert after["clients"][held_id] == held_before
+        assert after["clients"]["old-small"]["metadata"] == grants.kept(small)
+        assert "old-large" not in after["clients"]
+        assert (await d.mcp(pair["access_token"])).status == 200
+        refreshed = await d.refresh(client, pair["refresh_token"])
+        assert refreshed.status == 200, refreshed.body
+        assert (await d.mcp(refreshed.json()["access_token"])).status == 200
         await d.close()
     run(main())
 

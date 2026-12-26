@@ -51,3 +51,10 @@ test("an empty row has no run", () => {
   assert.deepEqual(runs(""), []);
   assert.deepEqual(runs(`${ESC}[31m${ESC}[0m`), []);
 });
+
+test("a terminal's cyan is drawn in the first chart colour, the blue nearest it", async () => {
+  const fs = await import("node:fs");
+  const page = fs.readFileSync(new URL("../src/page.ts", import.meta.url), "utf8");
+  const rules = [...page.matchAll(/\.c36 \{ color: var\((--[a-z0-9-]+)\); \}/g)].map((m) => m[1]);
+  assert.deepEqual(rules, ["--moxi-series-1"]);
+});

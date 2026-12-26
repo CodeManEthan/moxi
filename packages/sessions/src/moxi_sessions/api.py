@@ -1,4 +1,4 @@
-"""sessions' interfaces 2 to 19, the module other Moxi modules import
+"""sessions' interfaces 2 to 22, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
@@ -46,16 +46,29 @@ Interface 16 is interface 15 plus uploads (`upload_files`, `uploads`, `remove_up
 Interface 17 is interface 16 plus how a cut list's entries check out now
 (`check_cut_list`, `CutListCheck`).
 Interface 18 is interface 17 plus the cloud sessions' list: `cloud_add(session, *, source)`
-records a cloud Claude Code session (raising `CloudRefused` for a form Moxi can't pull),
-`cloud_sessions()` gives every entry of the list, `cloud_pull(session=None)` pulls one
+records a cloud Claude Code session (raising `CloudRefused` for a form Moxi can't pull;
+for a source no person types, `startup` or `cloud-cli`, it records nothing and returns
+None while `cloud.enabled` is off), `cloud_sessions()` gives every entry of the list, `cloud_pull(session=None)` pulls one
 session, or every due one, now (raising `moxi_sessions.cloudstop.Stopped` while pulls are
 stopped because one couldn't be shown to have used no model), and `cloud` is the module that places the store
 (`cloud.store_root()`, `cloud.store_path(sid)`) and makes a session's store id
 (`cloud.store_id(key)`).
 
 Interface 19 is interface 18 plus the end of a
-Claude Code subagent as a hook reads it (`ended_tasks`, `ended_subagent`) and whether a
-plugin started a subagent (`Subagent.plugin_steered`).
+Claude Code subagent as a hook reads it (`ended_tasks`, `ended_subagent`), whether a
+plugin started a subagent (`Subagent.plugin_steered`), whether a cut list holds a session
+(`cut_list_holds`), and a copy of a cut session the harness can resume
+(`copy_cut_session`).
+Interface 20 is interface 19 plus a prompt typed while the agent worked, read as the
+person's message, and `Message.sent`. Interface 21 is interface 20 plus Grok Build's and
+Muse Code's helpers in `subagents()` and in `sources()` (a Grok helper, once listed as a
+main session, is a `subagent` with its parent), `ToolCall.context_tokens`, a size
+read (`last_context`, `first_context` and `ContextSize`), and GitHub Copilot CLI as a
+harness (`copilot`): its sessions found, listed and read, a helper's lines read as the
+helper's source (the session's file and its `agent_id`), its helpers in `subagents()`,
+and `helpers=True` on `records` and `records_since`, which reads every agent's lines of
+a Copilot file, each record naming its agent. Interface 22 is interface 21 plus one kept
+line for a session, `save_description` and `descriptions`.
 A caller loads sessions with the newest interface whose names it uses, or whose readers
 it relies on.
 
@@ -103,15 +116,35 @@ Finding sessions:
 
 Reading one source (`Read`, `Back`, `LastRequest`, `Batch`, `Window`):
 
-* `records(source, *, kinds=None, keep_raw=False)`: every record, forward.
+* `records(source, *, kinds=None, keep_raw=False, helpers=False)`: every record,
+  forward; `helpers` (interface 21) reads a Copilot file's every agent, and changes
+  nothing for another harness.
 * `records_back(source, *, kinds=None, block=BLOCK, limit=BACK_LIMIT, read_head=False)`: the
   records newest first.
 * `last_request(source, *, synthetic=False, limit=BACK_LIMIT)`: the newest request on the
   source's own chain.
-* `records_since(source, cursor=None, *, kinds=None, max_bytes=None)`: the records
-  written since a cursor (`CURSOR_VERSION`), and the cursor to hand back.
+* `last_context(source, *, limit=BACK_LIMIT)` and `first_context(source)` (interface 21):
+  the newest and the first size the source's own chain gives, a `ContextSize(tokens,
+  time, holds_output, ended)`: on Grok Build a tool call's `context_tokens`, elsewhere a
+  request's input count.
+* `records_since(source, cursor=None, *, kinds=None, max_bytes=None, helpers=False)`: the
+  records written since a cursor (`CURSOR_VERSION`), and the cursor to hand back;
+  `helpers` as `records` takes it.
 * `window(source, *, turns=5, before=None, limit=WINDOW_LIMIT)`: the last turns, with a
   position to page back.
+
+A session's description (interface 22; `moxi_sessions.descriptions` says how a line is
+made and kept):
+
+* `save_description(harness, session_id, text)`: keep one short line for a session, made
+  from `text`: one line, redacted when secrets is installed, at most 120 characters. True
+  when the store holds it, False when there is no line or it can't be kept. The wait for
+  another process that holds the store ends after about a second; the redaction before it
+  has no limit, and can take some seconds on secrets' fallback engine.
+* `descriptions(keys, *, timeout_s)`: the kept lines of the sessions `keys` names as
+  `(harness, session_id)` pairs, by pair, redacted again; `{}` when the store is missing
+  or can't be read, and while a cut list is configured. The call ends at `timeout_s`,
+  with `{}` when the answer isn't there, loading secrets and the redaction included.
 
 Archive folders (interface 6; `moxi_sessions.archives` says how a folder answers):
 
@@ -138,6 +171,13 @@ The cut list (interface 12; `moxi_sessions.cutlist` says what it holds):
   check out now, as a read through it checks them (`CutListCheck`: the entries, those
   changed, gone or in an archive folder that doesn't answer, and the sessions with an
   entry changed or gone).
+* `cut_list_holds(cut_list, session, *, harness)` (interface 19): whether the cut list at
+  `cut_list` holds an entry for a session of `harness`.
+* `copy_cut_session(cut_list, session, *, work_dir, env=None)` (interface 19): copy a
+  session's entries of the cut list at `cut_list`, each up to its byte, under a new id into
+  the live home the harness has in `env` (this process's environment with None), where it
+  looks for the sessions of `work_dir`, and return the new id. Refused (ValueError) for a session the list holds no entry for or an entry
+  changed or gone since the cut, with nothing written.
 
 The roots a tool call reaches (interface 12; `moxi_sessions.readguard` says how a call
 is read), with `exceptions`, `strict` and the two other calls in interface 14:
@@ -164,9 +204,11 @@ is read), with `exceptions`, `strict` and the two other calls in interface 14:
 Each harness's transcript retention (interface 3):
 
 * `retention(env=None)`: how long each harness keeps its transcripts, as set: Claude
-  Code's `cleanupPeriodDays`, Codex's compression switch and its archive folder, and that
-  sessions reads no setting for OpenCode (`Retention`, with the lines a setup prints).
-  It reads and changes nothing else.
+  Code's `cleanupPeriodDays` and Codex's compression switch and its archive folder, for
+  each config folder sessions reads (the environment's, then each configured account's),
+  Muse Code's and Grok Build's settings, that Pi deletes no session by age, and that
+  sessions reads no setting for OpenCode and Antigravity (`Retention`, with the lines a
+  setup prints). It reads and changes nothing else.
 
 Uploads (interface 16; `moxi_sessions.uploads` and `moxi_sessions.formats` say how):
 
@@ -281,6 +323,7 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("claude", "codex", "opencode", "muse", "grok", "antigravity",
                     "pi", "testing"), ""),
     **dict.fromkeys(("projects_root",), "claude"),
+    **dict.fromkeys(("save_description", "descriptions"), "descriptions"),
     **dict.fromkeys(("turn_end", "TurnEnd"), "turnend"),
     **dict.fromkeys(("retention", "Retention"), "retention"),
     **dict.fromkeys(("sessions_list", "sessions_more", "sessions_newest",
@@ -294,7 +337,9 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("named_under",), "readguard"),
     **dict.fromkeys(("changed_env",), "strictread"),
     **dict.fromkeys(("make_cut_list", "CutListMade", "find_markers", "MarkerHits",
-                     "MarkerHit", "check_cut_list", "CutListCheck"), "cutlist"),
+                     "MarkerHit", "check_cut_list", "CutListCheck", "copy_cut_session",
+                     "cut_list_holds"),
+                    "cutlist"),
     **dict.fromkeys(("Unreadable",), "errors"),
     **dict.fromkeys(("Source", "Header", "root", "root_origin", "roots", "HarnessRoot",
                      "LIVE", "COWORK", "CLOUD", "UPLOADED", "ARCHIVE", "HELD_IN"),
@@ -310,6 +355,7 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("ended_tasks", "ended_subagent"), "catalog"),
     **dict.fromkeys(("records", "records_back", "last_request", "records_since",
                      "window", "Read", "Back", "LastRequest", "Batch", "Window",
+                     "ContextSize", "first_context", "last_context",
                      "CURSOR_VERSION", "BLOCK", "BACK_LIMIT", "WINDOW_LIMIT"), "read"),
     **dict.fromkeys(("SHAPE", "UNKNOWN", "known", "Record", "Request", "Message",
                      "ToolCall", "ToolResult", "Marker", "MARKERS", "LimitWindow",

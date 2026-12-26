@@ -181,7 +181,7 @@ def test_a_subagents_permission_carries_its_agent_id(turns_env, tmp_path):
             "status": "running", "title": "background"})
         delivery = endpoint.deliver("ask-permission-child", by="test")
         record = wait_open(endpoint)
-        assert record["session_id"] == "child-9"
+        assert record["session_id"] == host.session_id
         assert record["agent_id"] == "child-9"
         assert endpoint.answer_interaction(record["interaction"],
                                            {"option": "once"}) is True

@@ -289,9 +289,12 @@ AGENT_ROW = {
 }
 #: `ref` is what names the session, null when no `harness` was asked for and the index
 #: holds no one harness's session of that id; then `marks` is empty and `marks_reason`
-#: null too.
+#: null too. `lower_bound` holds what sessions says the stored cloud copy the answer
+#: counts lacks, a line each, so its figures are a lower bound; empty for a session that
+#: is no copy.
 SESSION = _report(AGENT_ROW, context=CONTEXT, marks=MARKS, marks_reason=_MAYBE_SAYS,
-                  ref=lb.Out("table", nullable=True, items=SESSION_REF))
+                  ref=lb.Out("table", nullable=True, items=SESSION_REF),
+                  lower_bound=lb.Out("list", items=_SAYS))
 
 #: One project key, or for files with none, one `cwd`; by folder, one `cwd` and no key.
 PROJECT_ROW = {"project": _MAYBE, "cwd": _MAYBE_PATH, "models": _WORDS, **ROW_SUMS}

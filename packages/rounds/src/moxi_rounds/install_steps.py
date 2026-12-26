@@ -22,13 +22,11 @@ done. `carry` is that read for one switch.
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from moxi import proc
 from moxi import source
 
 from . import ending, folders, gitreads, landed, places, switches, telling, write
@@ -118,24 +116,10 @@ def _diff(root: Path, before: str, landing: str, paths: list[str]) -> list[str]:
         return []
     if not gitreads.is_id(before) or not gitreads.is_id(landing):
         raise ValueError("the landing is not a full commit id")
-    argv = ["git", "-C", str(root), "diff", "--name-only", before, landing, "--", *paths]
-    try:
-        done = proc.run(argv, timeout_s=gitreads.GIT_TIMEOUT_S, env=gitreads.git_env(),
-                        stdin_data="")
-    except UnfencedTest:
-        raise
-    except FileNotFoundError:
-        raise ValueError("git diff could not run: no git is on PATH") from None
-    except OSError as exc:
-        raise ValueError(f"git diff could not run: {exc}") from None
-    except subprocess.TimeoutExpired:
-        raise ValueError(
-            f"git diff gave no answer in {gitreads.GIT_TIMEOUT_S:g} seconds") from None
-    if done.returncode != 0:
-        said = " ".join((done.stderr or "").split())
-        detail = f": {said}" if said else ""
-        raise ValueError(f"git diff exited {done.returncode}{detail}")
-    return [line for line in (done.stdout or "").splitlines() if line.strip()]
+    answer = gitreads.Git(root).answer("diff", "--name-only", before, landing, "--", *paths)
+    if not answer.ok:
+        raise ValueError(f"git diff {gitreads.failure(answer)}")
+    return [line for line in answer.shown.splitlines() if line.strip()]
 
 
 def _check(repo: str, target: str, landing: str | None, target_before: str | None,

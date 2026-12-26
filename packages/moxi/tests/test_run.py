@@ -191,6 +191,33 @@ def test_moxi_run_is_the_gate(demo, capsys):
     assert cli.main(["run"]) == 2
 
 
+def test_the_command_starts_with_a_copy_of_the_gate_s_env(demo, monkeypatch):
+    seen = []
+    real = subprocess.Popen
+
+    def popen(argv, *args, **options):
+        seen.append(options.get("env"))
+        return real(argv, *args, **options)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setenv("MOXI_GATE_NOTE", "from-the-gate")
+    assert run.main(["--record", "demo/snapshot", "--", PY, "-c", "pass"]) == 0
+    assert seen[0] == dict(os.environ) and seen[0] is not os.environ
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the variable is put on Windows only")
+def test_the_gate_s_command_doesn_t_hold_what_the_gate_put_for_itself(demo):
+    holds = ("import os, sys; sys.exit(3 if 'NoDefaultCurrentDirectoryInExePath' in "
+             "os.environ else 0)")
+    env = {name: value for name, value in os.environ.items()
+           if name.upper() != "NODEFAULTCURRENTDIRECTORYINEXEPATH"}
+    done = subprocess.run([PY, "-P", "-m", "moxi", "run", "--record", "demo/snapshot", "--",
+                           PY, "-I", "-c", holds], capture_output=True, text=True,
+                          timeout=60, env=env)
+    assert done.returncode == 0, done.stderr
+    assert [r["exit"] for r in lines()] == [0]
+
+
 # -- the switch, against moxi.config in every state --------------------------------------
 
 def settings():
@@ -277,6 +304,14 @@ def test_on_runs_the_command_and_exits_with_its_code(demo):
 def test_without_if_the_command_just_runs(demo):
     assert run.main(["--record", "demo/user-row", "--", PY, "-c", "pass"]) == 0
     assert [(r["unit"], r["result"]) for r in lines()] == [("demo/user-row", "ran")]
+
+
+def test_a_runtime_run_line_keeps_its_precise_start_alongside_the_stamp(demo):
+    args = run.parse(["--record", "demo/daemon", "--runtime", "--", PY])
+    run._line(args, at=1_767_225_600.875, seconds=0.125, result="ran", code=3)
+    [line] = lines()
+    assert line == {"unit": "demo/daemon", "at": "2026-01-01T00:00:00Z",
+                    "started": 1_767_225_600.875, "seconds": 0.125, "result": "ran", "exit": 3}
 
 
 def test_a_command_that_cannot_start_is_127(demo, tmp_path):
@@ -800,8 +835,8 @@ def _gate_words(backend: str, spec) -> list[str]:
     [group] = SchtasksBackend(user="PC\\ana").render(spec)
     root = ET.fromstring(group.files[0][1].encode("utf-16"))
     words = _windows_split(root.find(f"{{{NS}}}Actions/{{{NS}}}Exec/{{{NS}}}Arguments").text)
-    assert words[:3] == ["-m", "moxi", "run"]
-    return words[3:]
+    assert words[:4] == ["-P", "-m", "moxi", "run"]
+    return words[4:]
 
 
 def _spec(kind: str, command=ODD, **kw):
@@ -865,6 +900,178 @@ def test_the_runtime_file_the_gate_writes_reads_live_in_the_task_scheduler_backe
             proc.wait()
     assert not runtime.exists()
     assert backend.running([task], None) == frozenset()
+
+
+# -- the pause ---------------------------------------------------------------------------
+
+def entry(until, **more) -> dict:
+    return {"until": until, "by": {"comms": "tester"}, "at": time.time(), "why": "", **more}
+
+
+def pause(name: str, *entries: dict, text: str | None = None) -> Path:
+    path = run.pause_path("demo", name)
+    files.atomic_write(path, text if text is not None else json.dumps({"entries": list(entries)}))
+    return path
+
+
+ON_ARGV = ["--if", "demo.snapshot.enabled", "--record", "demo/snapshot", "--"]
+
+
+@pytest.fixture
+def on(demo):
+    config.set_value("demo", "snapshot.enabled", value=True, by="cli")
+    config.set_value("demo", "rows.backup", value=True, by="cli")
+    return demo
+
+
+def marked(tmp_path) -> tuple[list[str], Path]:
+    marker = tmp_path / "ran"
+    return [PY, "-c", f"open({str(marker)!r}, 'w')"], marker
+
+
+@pytest.mark.parametrize("entries", [
+    [entry(None)],                                             # kept
+    [entry(time.time() + 3600)],                               # ahead
+    [entry(time.time() - 60), entry(time.time() + 3600)],      # one past, one ahead
+    [entry(time.time() + 60), entry(None, why="kept")],        # several
+])
+def test_a_standing_entry_runs_nothing_and_writes_one_paused_line(on, tmp_path, entries):
+    pause("snapshot", *entries)
+    command, marker = marked(tmp_path)
+    assert run.main([*ON_ARGV, *command]) == 0
+    assert not marker.exists()
+    [line] = lines()
+    assert (line["unit"], line["result"], line["exit"]) == ("demo/snapshot", "paused", 0)
+    assert set(line) == {"unit", "at", "seconds", "result", "exit"}
+
+
+@pytest.mark.parametrize("text", [None, '{"entries": []}'])
+def test_no_record_an_empty_list_and_past_entries_run_on(on, tmp_path, text):
+    if text is not None:
+        pause("snapshot", text=text)
+    pause("other", entry(None))                                # another unit's pause
+    command, marker = marked(tmp_path)
+    assert run.main([*ON_ARGV, *command]) == 0 and marker.exists()
+    pause("snapshot", entry(time.time() - 1), entry(time.time() - 3600))
+    marker.unlink()
+    assert run.main([*ON_ARGV, *command]) == 0 and marker.exists()
+    assert [r["result"] for r in lines()] == ["ran", "ran"]
+
+
+def test_past_the_end_the_next_run_goes_on_with_nobody_acting(on, tmp_path):
+    pause("snapshot", entry(time.time() + 1.5))
+    command, marker = marked(tmp_path)
+    assert run.main([*ON_ARGV, *command]) == 0 and not marker.exists()
+    time.sleep(1.6)
+    assert run.main([*ON_ARGV, *command]) == 0 and marker.exists()
+    assert [r["result"] for r in lines()] == ["paused", "ran"]
+
+
+@pytest.mark.parametrize("text", [
+    '{"entries": [{"until": nu',                               # half a file
+    "[]", '{"entries": {}}', '{"other": []}',
+    '{"entries": [1]}',
+    '{"entries": [{"until": "soon", "by": {}, "at": 1, "why": ""}]}',
+    '{"entries": [{"until": true, "by": {}, "at": 1, "why": ""}]}',
+    '{"entries": [{"until": Infinity, "by": {}, "at": 1, "why": ""}]}',
+    pytest.param('{"entries": [{"until": 1' + "0" * 400 + ', "by": {}, "at": 1, "why": ""}]}',
+                 id="until-too-large"),
+    pytest.param('{"entries": [{"until": null, "by": {}, "at": 1' + "0" * 400
+                 + ', "why": ""}]}', id="at-too-large"),
+    pytest.param("[" * 200000, id="nested-too-deep"),
+    '{"entries": [{"by": {}, "at": 1, "why": ""}]}',
+    '{"entries": [{"until": null, "by": {"comms": 1}, "at": 1, "why": ""}]}',
+    '{"entries": [{"until": null, "by": {}, "at": "now", "why": ""}]}',
+    '{"entries": [{"until": null, "by": {}, "at": 1}]}',
+    "\xff",
+])
+def test_a_record_that_cant_be_read_runs_nothing_and_names_its_file(on, tmp_path, text,
+                                                                     capsys):
+    path = pause("snapshot", text=text)
+    command, marker = marked(tmp_path)
+    assert run.main([*ON_ARGV, *command]) == 3 and not marker.exists()
+    [line] = lines()
+    assert (line["result"], line["exit"], line["pause_file"]) == ("unreadable", 3, str(path))
+    assert str(path) in capsys.readouterr().err
+    pause("backup", text=text)
+    assert run.main(COND) == 255
+    assert [(r["result"], r.get("pause_file")) for r in lines()][1:] == [
+        ("unreadable", str(run.pause_path("demo", "backup")))]
+
+
+def test_an_unreadable_config_names_no_pause_file(demo):
+    write_config(demo, "[snapshot\n")
+    assert run.main([*ON_ARGV, PY, "-c", "pass"]) == 3
+    assert "pause_file" not in lines()[0]
+
+
+def test_a_timer_that_is_off_reads_off_whatever_its_pause(demo, tmp_path):
+    pause("snapshot", entry(None))
+    command, _ = marked(tmp_path)
+    assert run.main([*ON_ARGV, *command]) == 0
+    pause("snapshot", text="{")
+    assert run.main([*ON_ARGV, *command]) == 0
+    assert [r["result"] for r in lines()] == ["off", "off"]
+
+
+def test_a_timer_with_no_switch_is_paused_too(demo, tmp_path):
+    pause("user-row", entry(None))
+    command, marker = marked(tmp_path)
+    assert run.main(["--record", "demo/user-row", "--", *command]) == 0
+    assert not marker.exists() and lines()[0]["result"] == "paused"
+
+
+def test_a_daemons_gate_never_looks(demo, tmp_path):
+    pause("snapshot", entry(None))
+    command, marker = marked(tmp_path)
+    assert run.main(["--record", "demo/snapshot", "--restart", "--", *command]) == 0
+    assert marker.exists()
+    pause("snapshot", text="{")
+    assert run.main(["--record", "demo/snapshot", "--restart", "--", PY, "-c", "pass"]) == 0
+    assert [r["result"] for r in lines()] == ["ran", "ran"]
+
+
+def test_condition_paused_writes_paused_and_exits_1_and_result_counts_nothing(on):
+    pause("backup", entry(time.time() + 3600))
+    files.atomic_write(stamp(), json.dumps({"at": "2026-01-01T00:00:00Z", "mono": 1.0}))
+    assert run.main(COND) == 1
+    assert not stamp().exists()               # the stale stamp went first
+    assert run.main(RESULT) == 0
+    assert [(r["unit"], r["result"], r["exit"]) for r in lines()] == [
+        ("demo/backup", "paused", 0)]
+
+
+def test_condition_past_the_end_runs(on):
+    pause("backup", entry(time.time() - 1))
+    assert run.main(COND) == 0 and stamp().exists() and lines() == []
+
+
+def test_the_gate_reads_a_record_a_writer_keeps_replacing(on, tmp_path):
+    """A writer replaces the record again and again beside gates that run: each reads
+    the old list or the new one, never half of one, so none is unreadable."""
+    import threading
+
+    path = pause("snapshot", entry(None))
+    stopped: list[bool] = []
+
+    def write() -> None:
+        flip = False
+        while not stopped:
+            flip = not flip
+            body = {"entries": [entry(None, why="x" * 4000)] if flip else []}
+            files.update(path, lambda _old, body=body: json.dumps(body).encode())
+
+    writer = threading.Thread(target=write)
+    writer.start()
+    try:
+        for _ in range(8):
+            done = gate(*ON_ARGV, PY, "-c", "pass")
+            assert done.returncode == 0, done.stderr
+    finally:
+        stopped.append(True)
+        writer.join()
+    assert {r["result"] for r in lines()} <= {"ran", "paused"}
+    assert len(lines()) == 8
 
 
 # -- the core's stores, and the import cost ----------------------------------------------

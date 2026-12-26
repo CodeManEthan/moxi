@@ -28,6 +28,7 @@ from moxi_launcher import presets
 
 WAIT_S = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").WAIT_S
 _copying = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+fetch_read = _copying.fetch_read
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
@@ -35,8 +36,10 @@ BRIEF = "say the word options"
 PREVIEW = "/m/launcher/api/preview"
 CATALOG = "**/m/launcher/api/catalog"
 GROUPS = ["access", "tools", "seat", "runs-in", "lifecycle", "config"]
-#: The panel's width, and Home's column's.
-PANEL, COLUMN = 400, 680
+#: The panel's width, and the desk column's widest.
+PANEL, COLUMN = 400, 1120
+#: What Home keeps clear at each side of its column.
+CLEAR = 32
 
 
 @pytest.fixture(scope="module")
@@ -58,7 +61,8 @@ def module_fake(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def ui_shell_options(module_fake, on_path):
-    return module_fake.options()
+    """Use the launcher desk at full width so Options alone moves Home's column."""
+    return {**module_fake.options(), "leave_out": ["rounds"]}
 
 
 @pytest.fixture
@@ -117,13 +121,13 @@ def test_options_opens_a_panel_at_the_right_edge_and_the_column_moves_aside(fake
     kit.assert_colour(word, "text-dim")
     panel = open_options(piece)
     expect(word).to_have_attribute("aria-expanded", "true")
-    # The column is centred in what the panel leaves of the window.
-    expect_box_at(piece, (1400 - PANEL - COLUMN) // 2)
+    # The column narrows to what the panel leaves of the window, clear at both sides.
+    expect_box_at(piece, CLEAR)
     found = panel.bounding_box()
     assert (found["x"], found["y"], found["width"], found["height"]) == (1400 - PANEL, 0, PANEL, 900), found
     assert found["x"] + found["width"] == 1400, found
     box = piece.locator(".box").bounding_box()
-    assert box["x"] + box["width"] <= found["x"], (box, found)
+    assert box["x"] + box["width"] == found["x"] - CLEAR, (box, found)
     # The six groups, closed, each saying its rows are at their defaults.
     groups = panel.locator("button[data-group]")
     assert groups.evaluate_all("found => found.map((one) => one.dataset.group)") == GROUPS
@@ -147,13 +151,65 @@ def test_options_opens_a_panel_at_the_right_edge_and_the_column_moves_aside(fake
     expect(piece.locator("textarea")).to_have_value(BRIEF)
     # So does Escape, and the word closes the panel it opened.
     panel = open_options(piece)
-    expect_box_at(piece, (1400 - PANEL - COLUMN) // 2)
+    expect_box_at(piece, CLEAR)
     panel.get_by_label("Find an option").press("Escape")
     expect(panel).to_have_count(0)
     expect_box_at(piece, centred)
     open_options(piece)
     word.click()
     expect(piece.get_by_role("complementary", name="Options")).to_have_count(0)
+
+
+#: What of the box lies outside it, past the window's left edge or under the panel: each
+#: part of the box, and of the line above it, that shows.
+_LOOSE = """(box, panel) => {
+  const frame = box.getBoundingClientRect();
+  const right = Math.min(frame.right, panel.getBoundingClientRect().left);
+  const parts = [...box.querySelectorAll("*"), ...box.getRootNode().querySelectorAll(".where > *")];
+  return parts.map((part) => [part, part.getBoundingClientRect()])
+    .filter(([, at]) => at.width > 0 && (at.left < Math.max(frame.left, 0) - 0.5 || at.right > right + 0.5))
+    .map(([part, at]) => [part.className || part.localName, at.left, at.right, frame.left, right]);
+}"""
+
+
+@pytest.mark.parametrize("width", [1024, 1280, 1400, 1520, 1920])
+def test_the_box_lies_clear_of_the_panel_and_its_button_can_be_pressed(fake, ui_page, width):
+    piece = home_at(ui_page, width)
+    before = piece.locator(".box").bounding_box()
+    panel = open_options(piece)
+    column = min(COLUMN, width - PANEL - 2 * CLEAR)
+    expect_box_at(piece, (width - PANEL - column) // 2)
+    box = piece.locator(".box").bounding_box()
+    assert round(box["width"]) == column, (box, column)
+    assert piece.locator(".box").evaluate(_LOOSE, panel.element_handle()) == []
+    # Pressed as a person would: the button, not the panel, is what a click there meets.
+    go = piece.locator(".go")
+    expect(go).to_have_text("Launch in slot 2")
+    piece.locator("textarea").fill(BRIEF)
+    go.click(trial=True)
+    piece.locator(".more").click(trial=True)
+    panel.get_by_label("Find an option").press("Escape")
+    expect(panel).to_have_count(0)
+    expect_box_at(piece, round(before["x"]))
+    assert piece.locator(".box").bounding_box() == before
+
+
+def test_a_long_line_and_a_long_model_go_on_to_a_second_row_beside_the_panel(fake, ui_page):
+    piece = home_at(ui_page, 1024)
+    panel = open_options(piece)
+    expect_box_at(piece, CLEAR)
+    # Names longer than the narrowest column holds in one row.
+    piece.locator(".where .trig").last.evaluate("el => el.append(' a preset whose name is a long one '.repeat(2))")
+    piece.locator(".chip").evaluate("el => el.append(' a longer model')")
+    assert piece.locator(".box").evaluate(_LOOSE, panel.element_handle()) == []
+    line, box = piece.locator(".where").bounding_box(), piece.locator(".box").bounding_box()
+    assert line["height"] > 40 and line["y"] + line["height"] + 10 == box["y"], (line, box)
+    go = piece.locator(".go").bounding_box()
+    chip = piece.locator(".chip").bounding_box()
+    assert go["y"] >= chip["y"] + chip["height"], (chip, go)
+    assert go["y"] + go["height"] <= box["y"] + box["height"], (go, box)
+    piece.locator("textarea").fill(BRIEF)
+    piece.locator(".go").click(trial=True)
 
 
 def test_a_group_opens_in_place_with_its_subgroups_and_their_rows(fake, ui_page):
@@ -213,11 +269,13 @@ def test_a_plain_harness_picked_leaves_the_rows_it_cant_carry_out_of_the_panel(f
     piece = home_at(ui_page, 1400)
     chip = piece.locator(".chip")
     chip.click()
-    piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text="Grok").click()
-    kit.expect_chip(chip, re.compile(r"^grok · "))
+    # Antigravity carries none of comms' rows on any target (Grok and Muse carry them in
+    # their own terminal or a slot, so a picked target would decide their panel).
+    piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text="Antigravity").click()
+    kit.expect_chip(chip, re.compile(r"^antigravity · "))
     ui_page.keyboard.press("Escape")
     drawn = drawn_rows(open_options(piece))
-    assert "permission_mode" in drawn, drawn
+    assert "terminal_sandbox" in drawn, drawn
     assert not {"identity", "scope", "director", "posture", "instructions",
                 "instructions_file"} & set(drawn), drawn
     # Claude's panel has its standing instructions.
@@ -313,9 +371,12 @@ def test_a_changed_row_is_named_by_its_label_under_the_box_and_reset_puts_it_bac
     found = line.bounding_box()
     assert found["y"] >= box["y"] + box["height"] and found["x"] >= box["x"], (box, found)
     assert found["x"] + found["width"] <= box["x"] + box["width"], (box, found)
-    # Home's next row moves down to make room for it.
-    below = ui_page.get_by_text("Health", exact=True).bounding_box()
-    assert below["y"] >= found["y"] + found["height"] + 10, (found, below)
+    # Home's next section moves down to make room for it.
+    below = ui_page.locator("#moxi-panel > moxi-ui-page moxi-ui-home").evaluate(
+        """home => Math.min(...[...home.shadowRoot.querySelectorAll('[data-section]')]
+             .map((section) => section.getBoundingClientRect()).filter((box) => box.height > 0)
+             .map((box) => box.top))""")
+    assert below >= found["y"] + found["height"] + 10, (found, below)
     # A second row joins it in the panel's order, whichever was changed first.
     group(panel, "seat").click()
     panel.locator('button[data-sub="seat/Name & notes"]').click()
@@ -579,7 +640,7 @@ def test_the_warning_colour_is_the_themes_in_light_and_in_dark(fake, ui_contexts
 
 def test_a_row_whose_flag_the_harness_hides_carries_a_dim_mark(fake, ui_page):
     def hide(route) -> None:
-        answer = route.fetch()
+        answer = fetch_read(route)
         data = answer.json()
         for one in data["harnesses"]:
             for field in one["fields"]:
@@ -669,7 +730,7 @@ def test_a_row_drawn_for_one_places_mode_is_gone_once_the_button_launches_in_ano
     expect(changed_line(piece)).to_have_count(0)
     expect(piece.locator(".opt")).to_have_text("Options")
     find = panel.get_by_label("Find an option")
-    find.fill("remote")
+    find.fill("remote control")
     expect(panel.get_by_role("status")).to_have_text("No option matches.")
     find.fill("")
     piece.locator("textarea").fill("say the word modes")
@@ -935,7 +996,7 @@ def test_a_new_read_of_the_slots_builds_the_rows_for_the_place_it_gives(toy_page
 
 def test_a_place_that_rules_cloud_out_builds_the_rows_for_the_place_the_button_falls_back_to(toy_page):
     def offered(route) -> None:
-        answer = route.fetch()
+        answer = fetch_read(route)
         route.fulfill(response=answer, json={**answer.json(), "cloud_offered": True,
                                              "cloud_notes_offered": False})
 

@@ -1,15 +1,16 @@
-// <moxi-cache-page route="...">: cache's panel. Under the shell's top line, from top to
-// bottom: the Watcher row when the watcher is not reading or cannot list an account's
-// sessions; the groups `N warm` and `N cold`, each a dim count beside its rows; the dim
-// line for the sessions with no clock time, which shows and hides their rows; the empty
-// state's sentences where the page has them; the foot, `Last reading <time>` and `Cache settings`; then the page's last lines, one for
-// each read that failed.
+// <moxi-cache-page route="...">: cache's panel, in the kit's frame. Under the shell's top
+// line, from top to bottom: the title `Cache` over a line of the counts; the Watcher's box
+// when the watcher is not reading or cannot list an account's sessions; the section
+// `Sessions`, drawn while it has a row or the empty state, one boxed table whose groups
+// `N warm` and `N cold` are heading rows over their rows, a plain mark before each state,
+// and the heading row for the sessions with no clock time, which shows and hides their
+// rows; the empty state in that box where the page has it; the foot, `Last reading <time>`
+// and `Cache settings`; then the page's last lines, one for each read that failed.
 //
 // It places what the page's model (`model.ts`) returns and decides nothing about what is
 // shown: a piece the model gives as null is not drawn, and every word comes from there.
-// Each session is a `<moxi-ui-row>` with `toggles`, named from `/api/names` and never by
-// its id; a click on its lines, Enter or Space on its first line, or its `Open` act opens
-// it in place, and the page keeps which rows are open across a refresh. An opened row
+// Each session is a `<moxi-ui-row layout="table">` with `toggles`, named from `/api/names`
+// and never by its id; a click on its line or its chevron opens it in place, and the page keeps which rows are open across a refresh. An opened row
 // shows its times to the second, its `Session` line with a `Sessions` link when sessions
 // holds it, and `Copy id`; its model is asked from `/api/session` when it opens and not
 // before.
@@ -34,7 +35,7 @@
 import { css, html, LitElement, nothing } from "lit";
 import { ifDefined } from "lit/directives/if-defined.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, gateway, installed, navigate, subscribe, times } from "/m/ui/client.js";
+import { api, gateway, installed, kitStyles, navigate, subscribe, times } from "/m/ui/client.js";
 
 import { UsageReads } from "./cost.ts";
 import { Feed } from "./feed.ts";
@@ -43,9 +44,9 @@ import {
 } from "./launched.ts";
 import type { KeepWarms, Launched } from "./launched.ts";
 import {
-  Arrivals, CLOSE, COPIED, COPIED_MS, COPY, COPY_ID, commandParts, factText, keep, keyOf, ModelReads, NAMES_EVERY_MS,
-  NamesFeed, namesBy, OPEN, openedModel, pageModel, parsePageClocks, SESSION_LABEL, SESSIONS_LINK, sessionPath,
-  SETTINGS_LINK, SETTINGS_ROUTE, timed, todayOf, WAITING_MS, WATCHER_LABEL,
+  Arrivals, COPIED, COPIED_MS, COPY, COPY_ID, commandParts, countsOf, factText, keep, keyOf, ModelReads, NAMES_EVERY_MS,
+  NamesFeed, namesBy, openedModel, pageModel, parsePageClocks, rowMark, SESSION_LABEL, SESSIONS_LINK, sessionPath,
+  sessionsShown, SETTINGS_LINK, SETTINGS_ROUTE, timed, todayOf, WAITING_MS, WATCHER_LABEL,
 } from "./model.ts";
 import type {
   GroupModel, Kept, LastLine, Others, PageClocks, PageModel, RowModel, UntimedModel, WatcherRow,
@@ -54,12 +55,13 @@ import type {
 const TAG = "moxi-cache-page";
 const TICK_MS = 1000;
 
-// The Sessions page's two-line rows under a dim count at the left, at its width. No
-// accent, no warning or error colour, no card: what went wrong is said in the text colour,
-// and what only informs is dim.
+// The kit's frame: the title and its counts, the Watcher in a box of its own, and the
+// sessions as one boxed table grouped warm and cold, a mark before each state, the empty
+// state in that box. State colour is on the marks alone; what went wrong is said in the
+// text colour, and what only informs is dim.
 const STYLES = css`
-  :host { display: block; min-width: 0; max-width: 680px; margin: 0 auto; padding: 4px 0 16px;
-          color: var(--moxi-text); font-family: var(--moxi-font-sans); font-size: 14px; line-height: 20px; }
+  :host { display: block; min-width: 0; color: var(--moxi-text); font-family: var(--moxi-font-sans); font-size: 14px;
+          line-height: 20px; }
   /* The accent is the focus ring alone, drawn only on a focused piece. */
   * { box-sizing: border-box; outline-color: var(--moxi-accent); }
   p { margin: 0; }
@@ -70,15 +72,23 @@ const STYLES = css`
   code { font: 12px/18px var(--moxi-font-mono); color: var(--moxi-text); }
 
   .waiting { padding: 12px 2px 0; color: var(--moxi-text-dim); }
-  .grps { margin-top: 16px; border-top: 1px solid var(--moxi-border); }
-  .grp { display: grid; grid-template-columns: 96px minmax(0, 1fr); border-bottom: 1px solid var(--moxi-border);
-         padding: 5px 2px; }
-  .grp .gk { color: var(--moxi-text-dim); padding-top: 7px; }
-  .grp .gl { grid-column: 2; min-width: 0; }
-  moxi-ui-row[open] + moxi-ui-row { padding-top: 3px; }
-  .do { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
 
-  .stop { padding: 7px 0; }
+  .stop { padding: 9px 12px; }
+  /* The sessions' columns: Session, State, Where, Last request, If cold. Where goes first
+     under 960 px; at 720 px and under each row is a card. */
+  .clocks { --moxi-row-columns: minmax(0, 1.6fr) minmax(0, 1.5fr) minmax(0, 1.3fr) minmax(0, 1.4fr) minmax(0, 1.5fr); }
+  @container (max-width: 959px) {
+    .clocks { --moxi-row-columns: minmax(0, 1.6fr) minmax(0, 1.5fr) minmax(0, 1.4fr) minmax(0, 1.5fr); }
+    .clocks .c-where { display: none; }
+  }
+  .clocks [slot="cell"] { min-width: 0; overflow-wrap: anywhere; color: var(--moxi-text-dim); }
+  .clocks .c-name { color: var(--moxi-text); }
+  .clocks .c-state .moxi-state { display: inline; }
+  .clocks .c-state moxi-ui-mark { margin-right: 6px; }
+  .clocks .moxi-need { color: var(--moxi-text); }
+  .clocks .det { margin-top: 0; }
+  .clocks .moxi-group .one { flex: 1; padding: 0; color: var(--moxi-text); }
+  .clocks .moxi-group .one button { color: var(--moxi-text-dim); font-weight: 400; }
   .stop .l1 { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; line-height: 20px; }
   .stop .l1 b { font-weight: 600; min-width: 0; }
   .stop .l1 button { flex: none; color: var(--moxi-text); font-size: 13px; }
@@ -100,10 +110,7 @@ const STYLES = css`
          color: var(--moxi-text-dim); }
   .one .t { flex: none; }
 
-  .quietline { font-size: 22px; line-height: 32px; text-align: center; letter-spacing: -0.005em; padding: 150px 0 14px; }
-  .first { color: var(--moxi-text-dim); line-height: 1.6; text-align: center; }
-  .first p { max-width: 520px; margin: 0 auto; }
-  .grps + .first { margin-top: 40px; }
+  moxi-ui-empty + .moxi-box { margin-top: var(--moxi-space-3); }
 
   .cfoot { display: flex; justify-content: space-between; gap: 14px; font-size: 13px; line-height: 18px;
            color: var(--moxi-text-dim); padding: 12px 2px 0; }
@@ -112,16 +119,12 @@ const STYLES = css`
   .last.dim { color: var(--moxi-text-dim); }
 
   @media (max-width: 720px) {
-    :host { padding-top: 10px; }
-    .grp { display: block; padding: 4px 0 6px; }
-    .grp .gk { padding-top: 9px; font-size: 13px; }
-    .quietline { padding-top: 60px; }
     .cfoot { padding-top: 14px; }
   }
 `;
 
 export class CachePage extends LitElement {
-  static styles = STYLES;
+  static styles = [kitStyles, STYLES];
 
   static properties = {
     route: { type: String },
@@ -325,69 +328,98 @@ export class CachePage extends LitElement {
   render() {
     const page = this.#model();
     if (page === null || page.state === "gone") return nothing;
+    const title = html`<header class="moxi-header"><div><h1 class="moxi-title">Cache</h1>${this.#summary(page)}</div></header>`;
     if (page.state !== "up") {
-      return html`${page.waiting !== null ? html`<p class="waiting" data-line="waiting" role="status">${page.waiting}</p>`
-        : nothing}${this.#last(page.last)}`;
+      return html`<div class="moxi-page">${title}${page.waiting !== null
+        ? html`<p class="waiting" data-line="waiting" role="status">${page.waiting}</p>` : nothing}${this.#last(page.last)}</div>`;
     }
-    const untimedTop = page.sentences.length === 0 ? page.untimed : null;
-    const top = page.watcher !== null || page.groups.length > 0 || untimedTop !== null;
-    return html`
-      ${top ? html`<div class="grps" data-part="groups">
-        ${page.watcher !== null ? this.#watcher(page.watcher) : nothing}
-        ${repeat(page.groups, (group) => group.kind, (group) => this.#group(group))}
-        ${untimedTop !== null ? this.#untimed(untimedTop) : nothing}</div>` : nothing}
-      ${this.#sentences(page.sentences)}
-      ${page.sentences.length > 0 && page.untimed !== null
-        ? html`<div class="grps" data-part="untimed-list">${this.#untimed(page.untimed)}</div>` : nothing}
+    const count = page.groups.reduce((sum, group) => sum + group.count, 0) + (page.untimed?.count ?? 0);
+    const table = page.groups.length > 0 || page.untimed !== null;
+    return html`<div class="moxi-page">
+      ${title}
+      ${page.watcher !== null ? this.#watcher(page.watcher) : nothing}
+      ${sessionsShown(page) ? html`<section class="moxi-section" data-part="groups" aria-labelledby="sessions-head">
+        <div class="moxi-section-head"><h2 id="sessions-head"><moxi-ui-icon name="cache"></moxi-ui-icon>Sessions</h2>${
+          count > 0 ? html`<span class="moxi-chip moxi-count">${count}</span>` : nothing}</div>
+        ${this.#sentences(page.sentences)}${table ? html`<div class="moxi-box"><div class="moxi-table clocks" role="table"
+          aria-labelledby="sessions-head"><div class="moxi-labels" role="row"><div role="columnheader">Session</div><div
+          role="columnheader">State</div><div role="columnheader" class="c-where">Where</div><div role="columnheader">Last
+          request</div><div role="columnheader">If cold</div><div role="columnheader"><span
+          class="moxi-visually-hidden">Open</span></div></div>
+          ${repeat(page.groups, (group) => group.kind, (group) => this.#group(group))}
+          ${page.untimed !== null ? this.#untimed(page.untimed) : nothing}</div></div>` : nothing}
+      </section>` : nothing}
       ${page.foot !== null ? html`<div class="cfoot" data-part="foot"><span data-line="reading">${page.foot.reading ?? ""}</span>${
         this.#link("ui", SETTINGS_ROUTE, SETTINGS_LINK, { action: "settings" })}</div>` : nothing}
-      ${this.#last(page.last)}`;
+      ${this.#last(page.last)}</div>`;
+  }
+
+  /** The summary line: the counts of the clocks answer, each number in the text colour. */
+  #summary(page: PageModel) {
+    const counts = page.state === "up" ? countsOf(page) : [];
+    if (counts.length === 0) return nothing;
+    return html`<p class="moxi-summary" data-line="summary">${counts.map((one, at) =>
+      html`${at > 0 ? " · " : ""}<b>${one.n}</b> ${one.words}`)}</p>`;
   }
 
   #last(lines: LastLine[]) {
     return lines.map((line) => html`<p class=${line.dim ? "last dim" : "last"} data-line="last" role="status">${line.text}</p>`);
   }
 
+  /** The empty state, in the sessions' section, in the kit's own frame: its first sentence the bold line when there are
+   * two, the rest the dim one. */
   #sentences(sentences: string[]) {
     if (sentences.length === 0) return nothing;
     const [line, ...rest] = sentences.length > 1 ? sentences : [null, ...sentences];
-    return html`${line !== null ? html`<div class="quietline" data-line="empty">${line}</div>` : nothing}
-      <div class="first">${rest.map((text) => html`<p data-line="cache">${text}</p>`)}</div>`;
+    return html`<moxi-ui-empty data-part="empty" icon="cache" line=${ifDefined(line ?? undefined)}
+      detail=${rest.join(" ")}></moxi-ui-empty>`;
   }
 
   #watcher(row: WatcherRow) {
     const copy = row.copy;
-    return html`<section class="grp" data-part="watcher"><div class="gk">${WATCHER_LABEL}</div><div class="gl">
-      <div class="stop"><span class="l1"><b data-line="watcher">${row.what}</b>${copy !== null
+    return html`<section class="moxi-section" data-part="watcher" aria-labelledby="watcher-head"><div
+      class="moxi-section-head"><h2 id="watcher-head"><moxi-ui-icon name="problem"></moxi-ui-icon>${WATCHER_LABEL}</h2></div>
+      <div class="moxi-box"><div class="stop"><span class="l1"><b data-line="watcher">${row.what}</b>${copy !== null
         ? html`<button type="button" data-action="copy-command" @click=${() => void this.#copy("command", copy)}>${
           this.#copied === "command" ? COPIED : COPY}</button>` : nothing}</span>
         <span class="l2">${commandParts(row.line).map((part) => (part.code ? html`<code>${part.text}</code>` : part.text))}</span>
       </div></div></section>`;
   }
 
+  /** A group of the table: its heading row, `4 warm`, then its rows. */
   #group(group: GroupModel) {
-    return html`<section class="grp" data-group=${group.kind}><div class="gk" data-line="label">${group.label}</div>
-      <div class="gl">${repeat(group.rows, (row) => row.key, (row) => this.#row(row))}</div></section>`;
+    return html`<section role="rowgroup" data-group=${group.kind}><div class="moxi-group" role="row"><div role="cell"><span
+      data-line="label">${group.label}</span></div></div>${repeat(group.rows, (row) => row.key,
+      (row) => this.#row(row, group.kind))}</section>`;
   }
 
+  /** The rows with no clock time: a heading row that shows and hides them, then them. */
   #untimed(untimed: UntimedModel) {
-    return html`<section class="grp" data-part="untimed"><div class="gl">
-      <div class="one" data-line="untimed"><span>${untimed.line}</span><button type="button" class="t"
+    return html`<section role="rowgroup" data-part="untimed"><div class="moxi-group" role="row"><div role="cell"><div
+      class="one" data-line="untimed"><span>${untimed.line}</span><button type="button" class="t moxi-button moxi-quiet moxi-small"
         data-action="untimed" aria-expanded=${this.#untimedShown ? "true" : "false"}
-        @click=${() => { this.#untimedShown = !this.#untimedShown; this.requestUpdate(); }}>${untimed.act}</button></div>
-      ${repeat(untimed.rows, (row) => row.key, (row) => this.#row(row))}</div></section>`;
+        @click=${() => { this.#untimedShown = !this.#untimedShown; this.requestUpdate(); }}>${untimed.act}</button></div></div>
+      </div>${repeat(untimed.rows, (row) => row.key, (row) => this.#row(row, "untimed"))}</section>`;
   }
 
-  #row(row: RowModel) {
+  // A row of the table. Its words also stay on the row's own attributes (`where`, `fact`,
+  // `lead`, `rest`, `tail` and their weights), which the table form draws nothing of, so what the page worked
+  // out for a row can be read off the row itself.
+  #row(row: RowModel, kind: "warm" | "cold" | "untimed") {
     const toggle = (): void => this.#toggle(row);
     const request = row.request;
-    return html`<moxi-ui-row toggles data-key=${row.key} data-request=${ifDefined(request ?? undefined)} name=${row.name}
-        where=${ifDefined(row.where ?? undefined)} fact=${factText(row)} ?fact-heavy=${row.factHeavy}
+    const mark = rowMark(kind, row);
+    return html`<moxi-ui-row layout="table" toggles data-key=${row.key} data-request=${ifDefined(request ?? undefined)}
+        name=${row.name} where=${ifDefined(row.where ?? undefined)} fact=${factText(row)} ?fact-heavy=${row.factHeavy}
         lead=${ifDefined(row.lead ?? undefined)} ?lead-heavy=${row.lead !== null} rest=${ifDefined(row.rest ?? undefined)}
-        tail=${ifDefined(row.tail ?? undefined)} ?open=${row.open}
-        @moxi-row-toggle=${toggle}>
-      <button type="button" slot="acts" class="do" data-action="open" aria-expanded=${row.open ? "true" : "false"}
-        @click=${toggle}>${row.open ? CLOSE : OPEN}</button>
+        tail=${ifDefined(row.tail ?? undefined)} ?open=${row.open} @moxi-row-toggle=${toggle}>
+      <div slot="cell" role="cell" class="c-name"><span class=${mark.need ? "moxi-need" : ""}>${row.name}</span></div>
+      <div slot="cell" role="cell" class="c-state" data-label="State"><span class="moxi-state"><moxi-ui-mark plain
+        state=${mark.state}></moxi-ui-mark><span class=${mark.need ? "moxi-need" : ""}>${factText(row)}</span></span></div>
+      <div slot="cell" role="cell" class="c-where" data-label="Where">${row.where ?? ""}</div>
+      <div slot="cell" role="cell" class="c-last" data-label="Last request">${row.lead !== null
+        ? html`<span class="moxi-need">${row.lead}</span>` : row.rest ?? ""}</div>
+      <div slot="cell" role="cell" class="c-cost" data-label="If cold">${row.tail ?? ""}</div>
       ${row.open ? this.opened(row) : nothing}
     </moxi-ui-row>`;
   }

@@ -15,18 +15,29 @@ episodes:
 - A told row that reads not failing (or is gone) in two passes in a row ends its episode
   with one cleared line; failing again inside that window keeps the same episode. A row
   that stops failing before it was told is dropped with no line.
+- A pass that could not read a row's source says nothing of it: each episode keeps the
+  sources its row comes from (`Episode.sources`), and an episode a pass did not see
+  failing while one of its sources went unread stays as it was, neither cleared nor
+  counted, and owes no line. An untold row counted once keeps its count over such a
+  pass, and its next failing pass confirms it only while that pass is at most
+  `CONFIRM_GAP_S` after the one that counted it.
 
 The rows failing in a pass come from three places:
 
 - `moxi doctor --json`, run as a child with the pass's own interpreter and bounded at
-  `DOCTOR_TIMEOUT_S`: each `fail` row. A child that exits other than 0 or 1, overruns the
-  bound or prints no list of rows gives the row `moxi doctor run` instead.
+  `DOCTOR_TIMEOUT_S`: each `fail` row, of the source `doctor`. A child that exits other
+  than 0 or 1, overruns the bound or prints no list of rows gives the row `moxi doctor
+  run` instead, and the source `doctor` is not read in that pass.
 - services' views: each timer (of any module, services' own included, a user or adopted
   row) whose verdict cause is `last-run`, as the row `services <id> last run`. Doctor
   gives such a run as `warn`, so the two never name one failure twice. The pass's own
-  timer, `services/alerts`, is the one left out: its failure is the next source's row.
+  timer, `services/alerts`, is the one left out: its failure is the next source's row. A
+  module timer's row is of the source `supervisor`, unread when the supervisor read gave
+  no unit a state but `unknown`; a user's or adopted row's is of `supervisor` and
+  `store`, the store unread when services' store can't be read.
 - the pass's own previous run line: one whose exit is not 0, or that reads `not-started`
-  or `unreadable`, gives the row `services alerts pass`, confirmed on sight.
+  or `unreadable`, gives the row `services alerts pass`, confirmed on sight. It, and
+  `moxi doctor run`, are of no source: each pass reads them.
 
 An owed line is an `Owed` entry: its section (`new`, `reminder` or `cleared`), its row,
 the episode's `since` and `due` (the reminder number, 0 for a new or cleared line). The
@@ -122,18 +133,27 @@ DOCTOR_ROW = ("moxi", "doctor run")
 DOCTOR_FIX = "run moxi doctor by hand to see it"
 #: The row a crashed previous pass is told as.
 PASS_ROW = (MODULE, "alerts pass")
+#: The sources a pass reads its failing rows from: the doctor child, the supervisor and
+#: services' store.
+DOCTOR_SOURCE, STORE_SOURCE, SUPERVISOR_SOURCE = "doctor", "store", "supervisor"
+SOURCES = (DOCTOR_SOURCE, STORE_SOURCE, SUPERVISOR_SOURCE)
+#: The tail of a services view's row: `<id> last run`.
+LAST_RUN = " last run"
 
 
 @dataclass(frozen=True)
 class Failing:
     """A row failing in this pass: its module, its name, its detail and the fix to run.
-    `on_sight` marks a durable fact, confirmed at its first pass."""
+    `on_sight` marks a durable fact, confirmed at its first pass. `sources` are the
+    sources it comes from (`SOURCES`), every one of which a pass must read to say it is
+    not failing; none for a row each pass reads."""
 
     module: str
     name: str
     detail: str
     fix: str | None = None
     on_sight: bool = False
+    sources: tuple[str, ...] = (DOCTOR_SOURCE,)
 
     @property
     def row(self) -> tuple[str, str]:
@@ -146,8 +166,9 @@ class Episode:
     """One row's episode as the record keeps it: `since` (its first failing pass, ISO
     8601 UTC), `streak` (failing passes in a row), `told` (when it was told, None before),
     `reminded` (the number of the last reminder told, 0 for none), `clear_streak`
-    (not-failing passes in a row since it was told), the last detail and fix seen, and
-    `undelivered` (its last owed line was given up on after its third key)."""
+    (not-failing passes in a row since it was told), the last detail and fix seen,
+    `undelivered` (its last owed line was given up on after its third key), and `sources`
+    (its row's sources, as `Failing.sources`)."""
 
     module: str
     name: str
@@ -159,6 +180,7 @@ class Episode:
     detail: str = ""
     fix: str | None = None
     undelivered: bool = False
+    sources: tuple[str, ...] = (DOCTOR_SOURCE,)
 
     @property
     def row(self) -> tuple[str, str]:
@@ -170,7 +192,8 @@ class Episode:
         return {"module": self.module, "name": self.name, "since": self.since,
                 "streak": self.streak, "told": self.told, "reminded": self.reminded,
                 "clear_streak": self.clear_streak, "detail": self.detail,
-                "fix": self.fix, "undelivered": self.undelivered}
+                "fix": self.fix, "undelivered": self.undelivered,
+                "sources": list(self.sources)}
 
 
 @dataclass(frozen=True)
@@ -241,9 +264,35 @@ def epoch(text: str) -> float:
     return datetime.fromisoformat(text).timestamp()
 
 
+def sources_of(row: tuple[str, str]) -> tuple[str, ...]:
+    """The sources of an episode whose record keeps none, worked out from its row:
+    `moxi doctor run` and `services alerts pass` none; a services view's
+    `services <module>/<name> last run` the supervisor, and the store too for an id under
+    `services/`, whose row may be the user's; any other row the doctor's. A doctor row of
+    services is named by a word or an id, never `<id> last run`, and the core doctor's
+    `timer <name> last run` and `wrap <ref> last run` start with a word and a space."""
+    module, name = row
+    if row in (DOCTOR_ROW, PASS_ROW):
+        return ()
+    head = name.removesuffix(LAST_RUN)
+    if module == MODULE and head != name and "/" in head and " " not in head.split("/")[0]:
+        if head.startswith(f"{MODULE}/"):
+            return (STORE_SOURCE, SUPERVISOR_SOURCE)
+        return (SUPERVISOR_SOURCE,)
+    return (DOCTOR_SOURCE,)
+
+
+def _sources(entry: Mapping, row: tuple[str, str]) -> tuple[str, ...]:
+    found = entry.get("sources")
+    if isinstance(found, list) and all(isinstance(one, str) for one in found):
+        return tuple(sorted(set(found)))
+    return sources_of(row)
+
+
 def _episode(entry: Mapping) -> Episode:
     told = entry.get("told")
     fix = entry.get("fix")
+    row = (str(entry["module"]), str(entry["name"]))
     found = Episode(module=str(entry["module"]), name=str(entry["name"]),
                     since=str(entry["since"]), streak=int(entry.get("streak", 1)),
                     told=None if told is None else str(told),
@@ -251,7 +300,8 @@ def _episode(entry: Mapping) -> Episode:
                     clear_streak=int(entry.get("clear_streak", 0)),
                     detail=str(entry.get("detail", "")),
                     fix=None if fix is None else str(fix),
-                    undelivered=entry.get("undelivered") is True)
+                    undelivered=entry.get("undelivered") is True,
+                    sources=_sources(entry, row))
     epoch(found.since)
     if found.told is not None:
         epoch(found.told)
@@ -307,14 +357,18 @@ def due(episode: Episode, now: float) -> int:
 
 
 def fold(before: Mapping[tuple[str, str], Episode], failing: Iterable[Failing], *,
-         now: float, gap_s: float | None) -> tuple[dict[tuple[str, str], Episode],
-                                                   list[Owed]]:
+         now: float, gap_s: float | None, read: Iterable[str] | None = None
+         ) -> tuple[dict[tuple[str, str], Episode], list[Owed]]:
     """Each row's episode after this pass, and the lines owed, in section then row order.
     `gap_s` is the seconds since the last pass (None when there was none); a gap over
-    `CONFIRM_GAP_S` starts an untold row's count again. An episode owed its cleared line
-    stays until `mark_told` drops it."""
+    `CONFIRM_GAP_S` starts an untold row's count again. `read` names the sources this pass
+    read (`SOURCES`; None for every one): an episode not failing now with a source left
+    unread is kept as it was, with no line, and an untold one counted once is confirmed
+    by a later failing pass only within `CONFIRM_GAP_S` of the pass that counted it. An
+    episode owed its cleared line stays until `mark_told` drops it."""
     at = iso(now)
     in_a_row = gap_s is not None and 0 <= gap_s <= CONFIRM_GAP_S
+    was_read = set(SOURCES if read is None else read)
     after: dict[tuple[str, str], Episode] = {}
     owed: list[Owed] = []
     now_failing = {one.row: one for one in failing}
@@ -322,22 +376,29 @@ def fold(before: Mapping[tuple[str, str], Episode], failing: Iterable[Failing], 
         prev = before.get(row)
         if prev is not None and prev.told is not None:
             episode = replace(prev, streak=prev.streak + 1, clear_streak=0,
-                              detail=one.detail, fix=one.fix)
+                              detail=one.detail, fix=one.fix, sources=one.sources)
             number = due(episode, now)
             if number > episode.reminded:
                 owed.append(Owed("reminder", *row, episode.since, number, one.detail,
                                  one.fix))
         else:
-            if prev is not None and in_a_row:
+            if prev is not None and in_a_row and (
+                    prev.streak != 1 or 0 <= now - epoch(prev.since) <= CONFIRM_GAP_S):
                 episode = replace(prev, streak=prev.streak + 1, detail=one.detail,
-                                  fix=one.fix)
+                                  fix=one.fix, sources=one.sources)
             else:
-                episode = Episode(*row, since=at, detail=one.detail, fix=one.fix)
+                episode = Episode(*row, since=at, detail=one.detail, fix=one.fix,
+                                  sources=one.sources)
             if one.on_sight or episode.streak >= 2:
                 owed.append(Owed("new", *row, episode.since, 0, one.detail, one.fix))
         after[row] = episode
     for row, prev in before.items():
-        if row in now_failing or prev.told is None:
+        if row in now_failing:
+            continue
+        if not was_read.issuperset(prev.sources):
+            after[row] = prev
+            continue
+        if prev.told is None:
             continue
         episode = replace(prev, streak=0, clear_streak=prev.clear_streak + 1)
         if episode.clear_streak >= 2:
@@ -398,7 +459,7 @@ def _last_line(text: object) -> str:
 
 def _doctor_failed(what: str, stderr: object) -> Failing:
     last = _last_line(stderr)
-    return Failing(*DOCTOR_ROW, f"{what}: {last}" if last else what, DOCTOR_FIX)
+    return Failing(*DOCTOR_ROW, f"{what}: {last}" if last else what, DOCTOR_FIX, sources=())
 
 
 def doctor_rows(*, timeout_s: float = DOCTOR_TIMEOUT_S,
@@ -413,7 +474,7 @@ def doctor_rows(*, timeout_s: float = DOCTOR_TIMEOUT_S,
     except subprocess.TimeoutExpired as exc:
         return [], _doctor_failed(f"no answer in {timeout_s:g} s", exc.stderr)
     except OSError as exc:
-        return [], Failing(*DOCTOR_ROW, f"it did not start: {exc}", DOCTOR_FIX)
+        return [], Failing(*DOCTOR_ROW, f"it did not start: {exc}", DOCTOR_FIX, sources=())
     if done.returncode not in (0, 1):
         return [], _doctor_failed(f"exit {done.returncode}", done.stderr)
     out = done.stdout.decode("utf-8", "replace") if isinstance(done.stdout, bytes) else done.stdout
@@ -446,10 +507,17 @@ def failing_views(views: Iterable) -> list[Failing]:
     """Each services view whose timer's newest run failed (verdict cause `last-run`), as
     the row `services <id> last run` with the verdict's reason and fix. The pass's own
     timer, `services/alerts`, is left out: its failed run is `PASS_ROW`, told on sight."""
-    return [Failing(MODULE, f"{view.row.id} last run", view.verdict.reason,
-                    view.verdict.fix)
+    return [Failing(MODULE, f"{view.row.id}{LAST_RUN}", view.verdict.reason,
+                    view.verdict.fix, sources=_view_sources(view.row))
             for view in views if view.verdict.cause == "last-run"
             and not _is_pass(view.row)]
+
+
+def _view_sources(row) -> tuple[str, ...]:
+    """A view's sources: the supervisor, and the store for a user's or adopted row."""
+    if isinstance(row, rows.ModuleRow):
+        return (SUPERVISOR_SOURCE,)
+    return (STORE_SOURCE, SUPERVISOR_SOURCE)
 
 
 def _is_pass(row) -> bool:
@@ -474,7 +542,8 @@ def pass_failed(lines: Sequence[Mapping]) -> Failing | None:
     at = line.get("at")
     if isinstance(at, str):
         what += f" at {times.moment(at)}"
-    return Failing(*PASS_ROW, what, f"moxi services show {MODULE}/{TIMER}", on_sight=True)
+    return Failing(*PASS_ROW, what, f"moxi services show {MODULE}/{TIMER}", on_sight=True,
+                   sources=())
 
 
 def failing_set(doctor: Iterable[Mapping], doctor_failed: Failing | None,
@@ -757,16 +826,45 @@ def send(record: Record, owed: Sequence[Owed], episodes, *, now: float, host: st
     return episodes, {d: kept[d].as_dict() for d in sorted(kept)}, told_now
 
 
-def _all_rows() -> list:
+class Listed(list):
+    """The rows a pass lists, with `store_unread`: why services' store wasn't read, None
+    when it was. A plain list is a listing whose store was read."""
+
+    store_unread: str | None = None
+
+
+def _all_rows() -> Listed:
     """Every row services lists: the user's (but one hidden by a services unit's name),
-    then every installed module's, services' own included."""
-    found: list = []
+    then every installed module's, services' own included. A store that can't be read
+    lists no user row and says why in `store_unread`."""
+    found = Listed()
     own = rows.own_units()
     try:
         found += [r for r in store.read_rows() if r.name not in own]
-    except ServicesError:
-        pass
-    return found + rows.module_rows()[0]
+    except ServicesError as exc:
+        found.store_unread = exc.reason
+    found += rows.module_rows()[0]
+    return found
+
+
+def supervisor_answered(reading) -> bool:
+    """Whether a pass's supervisor read answered: it was not cut off (`Reading.unread`),
+    and it gave at least one unit a state other than `unknown`, or had none to read. A
+    failed read gives every unit it covers `unknown`."""
+    if reading.unread is not None:
+        return False
+    states = list(reading.states.values())
+    return not states or any(st is not None and st.state != "unknown" for st in states)
+
+
+def read_sources(doctor_failed: Failing | None, reading, listed_rows) -> frozenset[str]:
+    """The sources a pass read: the doctor's when its child gave rows, the supervisor's
+    when its read answered (`supervisor_answered`), the store's when `listed_rows`
+    doesn't say it went unread."""
+    found = {DOCTOR_SOURCE: doctor_failed is None,
+             SUPERVISOR_SOURCE: supervisor_answered(reading),
+             STORE_SOURCE: getattr(listed_rows, "store_unread", None) is None}
+    return frozenset(source for source, ok in found.items() if ok)
 
 
 def run(*, dry_run: bool = False, now: float | None = None,
@@ -846,7 +944,8 @@ def _pass(*, dry_run, now, env, say, comms, doctor, listed, host, identity,
         if not dry_run:
             silence.write_records(record.silent, silent, timers)
     failing = failing_set(found_rows, doctor_failed, views, last_pass)
-    episodes, owed = fold(record.episodes, failing, now=now, gap_s=gap)
+    episodes, owed = fold(record.episodes, failing, now=now, gap_s=gap,
+                          read=read_sources(doctor_failed, reading, listed_rows))
     found = queue_owner(comms)
     owner = found.name
     episodes, table, told = send(record, owed, episodes, now=now, host=host, comms=comms,
@@ -952,11 +1051,14 @@ __all__ = [
     "CONFIRM_GAP_S",
     "DOCTOR_FIX",
     "DOCTOR_ROW",
+    "DOCTOR_SOURCE",
     "DOCTOR_TIMEOUT_S",
     "Episode",
     "Failing",
     "KEEP_S",
     "KEY_HEAD",
+    "LAST_RUN",
+    "Listed",
     "LOAD",
     "MAX_TRIES",
     "OWNER_FIX",
@@ -970,6 +1072,9 @@ __all__ = [
     "SECTION_CAP",
     "SECTION_TITLES",
     "SENDER",
+    "SOURCES",
+    "STORE_SOURCE",
+    "SUPERVISOR_SOURCE",
     "TIMER",
     "UNDELIVERED_KEY",
     "alert_key",
@@ -998,10 +1103,13 @@ __all__ = [
     "path",
     "queue_owner",
     "read_record",
+    "read_sources",
     "recent_readers",
     "run",
     "run_and_print",
     "send",
+    "sources_of",
+    "supervisor_answered",
     "took",
     "write_record",
 ]

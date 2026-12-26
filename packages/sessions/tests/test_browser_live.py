@@ -2,8 +2,9 @@
 sessions' real page server: a running row's state word, what is busy and its trouble line;
 the opened row's `Now`, `Agents` and `Prompt box`; the line each launch says when turns'
 list can't be read; the band without `Live sessions`, and the list's link to turns' panel
-in its place, beside the count or, with no filter line, alone. A small install without turns draws none of it, no link,
-and never reads turns; one without sessions keeps `Live sessions` in the band.
+in its place, among the header's acts, with or without a list under it. A small install
+without turns draws none of it, no link, and never reads turns; one without sessions keeps
+`Live sessions` in the band.
 
 Launcher's `running` and turns' `sessions` routes are answered in the browser, and the
 shell's push stream is kept from bringing either module's real topic, so each test sets the
@@ -188,10 +189,11 @@ def test_live_sessions_leaves_the_band_and_the_list_links_it(full_shell, ui_cont
     view = open_list(page)
     names = band(page)
     assert "Sessions" in names and "Live sessions" not in names, names
-    filters = view.locator('[data-part="filters"]')
-    link = filters.get_by_role("link", name="Live sessions")
+    acts = view.locator('[data-part="acts"]')
+    link = acts.get_by_role("link", name="Live sessions")
     expect(link).to_have_attribute("href", "/m/turns/")
-    expect(filters.locator(".n")).to_have_text(re.compile(r"^Live sessions\s*·\s*\d+ sessions\s*·\s*Upload$"))
+    expect(acts.locator("a, button")).to_have_text(["Live sessions", "Upload"])
+    expect(view.locator('[data-part="summary"] [data-line="count"]')).to_have_text(re.compile(r"^\d+ sessions$"))
     ui_times.check(view)
     link.click()
     expect(page).to_have_url(re.compile(r"/m/turns/$"))
@@ -214,7 +216,7 @@ def test_with_a_launch_running_and_no_session_listed_the_link_stands_alone(unlis
     expect(launched_row(view, "r-1")).to_have_attribute("name", "planner")
     expect(view.locator('[data-part="filters"]')).to_have_count(0)
     ui_times.check(view)
-    link = view.locator('[data-line="turns"]').get_by_role("link", name="Live sessions")
+    link = view.locator('[data-part="acts"]').get_by_role("link", name="Live sessions")
     expect(link).to_have_attribute("href", "/m/turns/")
     link.click()
     expect(page.locator("#moxi-panel > moxi-turns-page")).to_be_attached()
@@ -239,7 +241,8 @@ def test_without_turns_nothing_of_it_is_drawn_and_turns_is_never_read(no_turns_s
     row = launched_row(view, "r-1")
     expect(row).to_have_attribute("name", "planner")
     expect(view.locator('a[data-action="turns"]')).to_have_count(0)
-    expect(view.locator('[data-part="filters"] .n')).to_have_text(re.compile(r"^\d+ sessions?\s*·\s*Upload$"))
+    expect(view.locator('[data-part="summary"] [data-line="count"]')).to_have_text(re.compile(r"^\d+ sessions?$"))
+    expect(view.locator('[data-part="acts"] > *')).to_have_text(["Upload"])
     expect(row).not_to_have_attribute("lead", re.compile(""))
     expect(row).not_to_have_attribute("note", re.compile(""))
     row.get_by_role("button", name="Open").click()

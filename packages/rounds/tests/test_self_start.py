@@ -12,7 +12,7 @@ import design_kit
 import pytest
 
 from moxi_rounds import (commissioning, finishing, freezing, log, marking, needs,
-                         notice_timer, on_hold, opening, ruling, starting, step_workers,
+                         notice_timer, opening, parked, ruling, starting, step_workers,
                          steps)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
@@ -22,7 +22,15 @@ ROUND = "proj-a/a-round"
 OTHER = "proj-a/b-round"
 PTR = "comms:1234567"
 LEAD = "lead-1"
+#: Who parks a build the self-start commissioned to the lead: a builder parks no build of
+#: its own by name.
+OPERATOR = "operator"
 ON = "[defaults]\nstart_when_ready = true\n"
+#: The end of the line told for a build of the shipped start kind.
+#: With no builder given ahead the lead is the builder, so the mark names who runs it.
+GOES_IN = ("; it goes in at normal, kind work: the configured start kind; change it (as "
+           f"NAME: the operator or a lead other than {LEAD}, its builder) with "
+           f"moxi rounds mark {ROUND} B2 --kind KIND --reason TEXT --as NAME")
 
 
 class FakeComms:
@@ -144,7 +152,7 @@ def test_a_stage_whose_after_finished_is_commissioned_once_and_its_lead_told(
     assert told.to == [LEAD]
     assert told.text == (f"{ROUND} B2 is commissioned and ready to start: its commission "
                          f"block is in {block}; start its builder, or queue it with mark "
-                         "--step build --queued --brief")
+                         "--step build --queued --brief" + GOES_IN)
     assert not events(own_dir, step_workers.EVENT)
     assert start(comms) == []
     assert len(events(own_dir, "build.commissioned")) == 1
@@ -189,7 +197,8 @@ def test_a_body_given_ahead_is_queued_after_the_commission_with_the_block_first(
         "build", "B2", True, "claude")
     assert Path(places_expand(marked["brief"])) == done.brief
     [key] = comms.told
-    assert comms.told[key].text == f"{ROUND} B2 is commissioned and queued: brief {done.brief}"
+    assert comms.told[key].text == (f"{ROUND} B2 is commissioned and queued: brief "
+                                    f"{done.brief}{GOES_IN}")
 
 
 def test_mark_queued_is_never_called_before_the_commission(planned, comms, tmp_path,
@@ -281,7 +290,7 @@ def test_a_stage_that_waits_is_not_touched_and_nothing_is_told(planned, comms, h
     assert [key for key in comms.told if "B2" in key] == []
 
 
-def test_a_stage_on_hold_is_not_started_or_told(planned, comms):
+def test_a_parked_stage_is_not_started_or_told(planned, comms):
     own_dir = planned()
     starting.set_start(ROUND, "B2", builder="coder-9", by=LEAD)
     finished(own_dir)
@@ -291,8 +300,8 @@ def test_a_stage_on_hold_is_not_started_or_told(planned, comms):
 
     [done] = starting.start_ready(by="timer", comms=comms, say=said.append)
 
-    assert done.outcome == on_hold.WORDS
-    assert done.line == f"{ROUND} B2 is on hold: stage's mark, record {PTR}"
+    assert done.outcome == starting.PASSED_OVER
+    assert done.line == f"{ROUND} B2 is parked: own mark, record {PTR}"
     assert said == [done.line]
     assert log.round_log(own_dir).read_bytes() == before
     assert not events(own_dir, "build.commissioned")
@@ -307,7 +316,7 @@ def test_a_stage_under_its_projects_hold_is_not_started(planned, comms):
 
     [done] = starting.start_ready(by="timer", comms=comms)
 
-    assert done.line == f"{ROUND} B2 is on hold: project's mark, record {PTR}"
+    assert done.line == f"{ROUND} B2 is parked: project's mark, record {PTR}"
     assert not events(own_dir, "build.commissioned")
     assert comms.told == {}
 
@@ -326,8 +335,8 @@ def test_a_hold_marked_after_the_pass_read_is_refused_by_commission(
 
     [done] = starting.start_ready(by="timer", comms=comms)
 
-    assert done.outcome == on_hold.WORDS
-    assert done.line == f"{ROUND} B2 is on hold: stage's mark, record {PTR}"
+    assert done.outcome == starting.PASSED_OVER
+    assert done.line == f"{ROUND} B2 is parked: own mark, record {PTR}"
     assert not events(own_dir, "build.commissioned")
     assert comms.told == {}
 
@@ -360,14 +369,14 @@ def test_an_unreadable_project_log_stops_only_that_projects_starts(
     if broken == "malformed":
         project_log.write_text("not an event\n", encoding="utf-8")
     else:
-        real_read = Path.read_bytes
+        real_open = Path.open
 
-        def unreadable(path):
+        def unreadable(path, *args, **kwargs):
             if path == project_log:
                 raise PermissionError(13, "Permission denied", str(path))
-            return real_read(path)
+            return real_open(path, *args, **kwargs)
 
-        monkeypatch.setattr(Path, "read_bytes", unreadable)
+        monkeypatch.setattr(Path, "open", unreadable)
 
     done = starting.start_ready(by="timer", comms=comms)
 
@@ -402,7 +411,7 @@ def test_a_held_stage_is_started_by_the_pass_after_its_release(planned, comms):
 
     [started] = starting.start_ready(by="timer", comms=comms)
 
-    assert held.outcome == on_hold.WORDS and started.outcome == starting.READY
+    assert held.outcome == starting.PASSED_OVER and started.outcome == starting.READY
     assert events(own_dir, "build.commissioned")[0]["builder"] == "coder-9"
 
 
@@ -416,7 +425,7 @@ def test_a_hand_commission_still_releases_a_held_stage_with_a_self_start_set(
     made = commissioning.commission(ROUND, "B2", builder="by-hand", by=LEAD)
 
     assert made.event["builder"] == "by-hand" and "self_start" not in made.event
-    assert on_hold.of(folded(own_dir), states.State(), "B2") is None
+    assert parked.of(folded(own_dir), states.State(), "B2") is None
     assert starting.start_ready(by="timer", comms=comms) == []
 
 
@@ -476,7 +485,7 @@ def test_a_start_cut_off_after_its_commission_is_told_by_the_next_pass(
     assert len(comms.calls) == 1
 
 
-def test_a_start_cut_off_before_its_brief_stays_cut_off_while_on_hold(
+def test_a_start_cut_off_before_its_brief_stays_cut_off_while_parked(
         planned, comms, monkeypatch):
     own_dir = planned()
     finished(own_dir)
@@ -484,12 +493,12 @@ def test_a_start_cut_off_before_its_brief_stays_cut_off_while_on_hold(
     with pytest.raises(Killed):
         start(comms)
     [made] = events(own_dir, "build.commissioned")
-    marking.set_hold(ROUND, "B2", held=True, record=PTR, by=LEAD)
+    marking.set_hold(ROUND, "B2", held=True, record=PTR, by=OPERATOR)
     before = log.round_log(own_dir).read_bytes()
 
     [held] = starting.start_ready(by="timer", comms=comms)
 
-    assert held.outcome == on_hold.WORDS
+    assert held.outcome == starting.PASSED_OVER
     assert log.round_log(own_dir).read_bytes() == before
     assert not (Path(places_expand(made["scratch"])) / starting.BLOCK_FILE).exists()
     assert comms.told == {}
@@ -515,14 +524,14 @@ def test_a_hold_marked_after_the_pass_read_stops_a_start_taken_up_again(
 
     def raced(state, stage_id):
         found = real(state, stage_id)
-        marking.set_hold(target, stage, held=True, record=PTR, by=LEAD)
+        marking.set_hold(target, stage, held=True, record=PTR, by=OPERATOR)
         return found
 
     monkeypatch.setattr(starting, "_cut_off", raced)
 
     [held] = starting.start_ready(by="timer", comms=comms)
 
-    assert held.outcome == on_hold.WORDS
+    assert held.outcome == starting.PASSED_OVER
     assert not (scratch / starting.BLOCK_FILE).exists()
     assert not (scratch / starting.DONE_FILE).exists()
     assert not events(own_dir, step_workers.EVENT)
@@ -613,7 +622,7 @@ def test_a_hold_marked_inside_the_queued_mark_waits_for_a_release(
     real_mark = step_workers.mark
 
     def raced(*args, **kwargs):
-        marking.set_hold(target, stage, held=True, record=PTR, by=LEAD)
+        marking.set_hold(target, stage, held=True, record=PTR, by=OPERATOR)
         return real_mark(*args, **kwargs)
 
     monkeypatch.setattr(step_workers, "mark", raced)
@@ -624,14 +633,14 @@ def test_a_hold_marked_inside_the_queued_mark_waits_for_a_release(
     scratch = Path(places_expand(made["scratch"]))
     register = (states.fold(log.read(log.project_log(tmp_path / "notes" / "rounds")))
                 if stage is None else states.State())
-    assert held.outcome == on_hold.WORDS
-    assert on_hold.of(folded(own_dir), register, "B2") is not None
+    assert held.outcome == starting.PASSED_OVER
+    assert parked.of(folded(own_dir), register, "B2") is not None
     assert not events(own_dir, step_workers.EVENT)
     assert not (scratch / starting.DONE_FILE).exists()
     assert comms.told == {}
 
     monkeypatch.setattr(step_workers, "mark", real_mark)
-    marking.set_hold(target, stage, held=False, record=PTR, by=LEAD)
+    marking.set_hold(target, stage, held=False, record=PTR, by=OPERATOR)
     [queued] = starting.start_ready(by="timer", comms=comms)
 
     assert queued.outcome == starting.QUEUED
@@ -654,7 +663,8 @@ def test_a_queued_start_cut_off_at_its_tell_is_told_and_not_queued_twice(
     assert done.outcome == starting.QUEUED
     assert len(events(own_dir, step_workers.EVENT)) == 1
     [key] = comms.told
-    assert comms.told[key].text == f"{ROUND} B2 is commissioned and queued: brief {done.brief}"
+    assert comms.told[key].text == (f"{ROUND} B2 is commissioned and queued: brief "
+                                    f"{done.brief}{GOES_IN}")
     assert starting.start_ready(by="timer", comms=comms) == []
 
 

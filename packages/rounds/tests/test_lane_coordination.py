@@ -14,8 +14,8 @@ from moxi import files
 from test_check import PY, ROUND, build, ran, repo  # noqa: F401 -- fixtures
 from test_lane_check import Lanes, lanes, release_after_line  # noqa: F401 -- fixture
 
-from moxi_rounds import check_line, checking, sending, write
-from moxi_rounds.errors import Refused
+from moxi_rounds import check_line, check_wait, checking, doctor, sending, write
+from moxi_rounds.errors import Refused, RoundsError, Unmet
 
 
 def lock() -> Path:
@@ -507,3 +507,421 @@ def test_a_no_wait_cycle_keeps_the_line_it_read_between_its_own_tries(
     tries = coordinate(monkeypatch, tmp_path, answers=[None, None], step=to_tick,
                        one_cycle=True)
     assert tries == [(0.0, False, False), (0.5, True, False), (1.0, True, True)]
+
+
+# -- a check's own ticket -----------------------------------------------------------------
+
+ALONE = check_line.Limits(at_once=1, need_mib=0)
+
+
+class Ended(Exception):
+    """How a test ends a run or a wait it no longer needs."""
+
+
+def later_ticket(kind: str) -> Path:
+    """A later check's ticket: a coordinated check's, a plain one, or one written by an
+    older rounds, with no field a newer one adds."""
+    if kind == "coordinated":
+        return check_line.take(lock(), fields("p/later", ["far"]))
+    if kind == "plain":
+        return check_line.take(lock(), fields("p/later"))
+    return old_take(fields("p/later"))
+
+
+def run_here(monkeypatch, tmp_path, *, lanes: tuple[str, ...], ends: str,
+             during) -> None:
+    """Run `_coordinated_choose` for a check alone in the line, which takes its place
+    here at its first try and runs no far machine. `during` is called once the place is
+    held: while the check runs, or, where it `ends` "refused", as the place is taken and
+    the run is refused before it starts. Else it `ends` with an exit of 0 or 1 ("passes",
+    "fails"), an error ("raises") or a signal ("signal")."""
+    monkeypatch.setattr(checking, "_sleep", lambda _wait_s: pytest.fail("it waited"))
+
+    def run(*_args, **_kwargs):
+        during()
+        if ends == "raises":
+            raise RoundsError("the run could not go on", "run it again")
+        if ends == "signal":
+            raise KeyboardInterrupt
+        return (1 if ends == "fails" else 0), 0.0
+
+    def refuse() -> None:
+        during()
+        raise Refused([Unmet("refused before it ran", "run it again")])
+    monkeypatch.setattr(checking, "run_held", run)
+    found = checking._Look(unmet=[], worktree=tmp_path, scratch=tmp_path, argv=["true"],
+                           timeout_s=1.0, lanes=lanes)
+    held = checking._Held(name="p/lane", step="check", limits=lambda: ALONE,
+                          on_held=refuse if ends == "refused" else None)
+    with ExitStack() as keep:
+        checking._coordinated_choose(found, "fix", held=held, keep=keep, settings={},
+                                     initial_why=[], one_cycle=False)
+
+
+@pytest.mark.parametrize("ends", ["passes", "fails", "raises", "signal", "refused"])
+@pytest.mark.parametrize("later", ["coordinated", "plain", "older"])
+@pytest.mark.parametrize("lanes", [("far",), ()], ids=["with lanes", "with none"])
+def test_a_check_that_ends_leaves_a_ticket_taken_at_its_number_alone(
+        fenced, monkeypatch, tmp_path, lanes, later, ends):
+    joined: list[Path] = []
+
+    def during() -> None:
+        assert check_line.tickets(lock()) == []
+        joined.append(later_ticket(later))
+    raised = {"raises": RoundsError, "signal": KeyboardInterrupt,
+              "refused": Refused}.get(ends)
+    if raised is None:
+        run_here(monkeypatch, tmp_path, lanes=lanes, ends=ends, during=during)
+    else:
+        with pytest.raises(raised):
+            run_here(monkeypatch, tmp_path, lanes=lanes, ends=ends, during=during)
+
+    [ticket_b] = joined
+    assert ticket_b.name == f"{1:012d}.json"
+    assert check_line.ticket_at(ticket_b) is not None
+    assert [one.path for one in check_line.remove_dead(lock())] == [ticket_b]
+    assert check_line.holder(lock()) is None
+
+
+@pytest.mark.parametrize("taken_again", [False, True],
+                         ids=["its number free", "its number taken"])
+def test_a_coordinated_waiter_whose_ticket_is_gone_takes_one_where_it_stood(
+        fenced, monkeypatch, tmp_path, taken_again):
+    """It stands where it stood, ahead of a check that came after it, with the level and
+    rank it waits at and the priority raised by hand while it waited; a ticket another
+    check took at its number stays as it is."""
+    clock = [0.0]
+    said: list[str] = []
+    level = {"level_order": -1, "rank": 2}
+    first = check_line.take(lock(), {**fields("p/first"), "level_order": -2})
+    seen: dict = {}
+    passes = iter(range(100))
+
+    def mine() -> list[check_line.Ticket]:
+        return [one for one in check_line.tickets(lock())
+                if one.fields[write.ROUND] == "p/lane"]
+
+    def step(_now: float, until: float) -> float:
+        at = next(passes)
+        if at == 0:
+            with check_line.changing(lock()):
+                [raised] = mine()
+                files.atomic_write(raised.path, json.dumps(
+                    {**raised.fields, "priority": 1, "priority_by": "planner"}))
+        elif at == 1:
+            later = {**fields("p/later", ["far"]), **level, "priority": 1}
+            if not taken_again:
+                seen["later"] = check_line.take(lock(), later)
+            [seen["old"]] = mine()
+            check_line.remove(seen["old"].path)
+            if taken_again:
+                seen["other"] = check_line.take(lock(), {**fields("p/other"), **level,
+                                                         "priority": 1})
+                seen["other_fields"] = ticket(seen["other"]).fields
+                seen["later"] = check_line.take(lock(), later)
+        elif at == 3:
+            seen["line"] = [one.path for one in
+                            sorted(check_line.tickets(lock()), key=check_line.order)]
+            [seen["new"]] = mine()
+            raise Ended
+        return until
+
+    for module in (checking, check_line):
+        monkeypatch.setattr(module, "_monotonic", lambda: clock[0])
+        monkeypatch.setattr(module, "_sleep", lambda wait_s: clock.__setitem__(
+            0, clock[0] + wait_s))
+    monkeypatch.setattr(sending, "PollSession", Busy(clock, iter([]), step))
+    monkeypatch.setattr(checking, "_lane_request", lambda *_args, **_kwargs: (
+        {}, [], {"host": "far-test", "connect_timeout_s": 1}))
+    found = checking._Look(unmet=[], worktree=tmp_path, scratch=tmp_path, argv=["true"],
+                           timeout_s=1.0, lanes=("far",))
+    held = checking._Held(name="p/lane", step="check", limits=lambda: ALONE,
+                          standing=level, say=said.append)
+    with pytest.raises(Ended), ExitStack() as keep:
+        checking._coordinated_choose(found, "fix", held=held, keep=keep, settings={},
+                                     initial_why=[], one_cycle=False)
+
+    old, new = seen["old"], seen["new"]
+    if taken_again:
+        assert seen["other"] == old.path
+        assert seen["line"] == [first, old.path, new.path, seen["later"]]
+        assert ticket(old.path).fields == seen["other_fields"]
+    else:
+        assert seen["line"] == [first, new.path, seen["later"]]
+        assert check_line.ticket_at(old.path) is None
+    assert new.path != old.path
+    assert {key: new.fields.get(key) for key in (
+        "level_order", "rank", "priority", "priority_by", "line_n", "wait",
+        check_line.TICKET_TAG)} == {
+        "level_order": -1, "rank": 2, "priority": 1, "priority_by": "planner",
+        "line_n": old.n, "wait": old.fields["wait"],
+        check_line.TICKET_TAG: old.fields[check_line.TICKET_TAG]}
+    assert said.count(check_line.lost_words(old.path)) == 1
+    assert check_line.ticket_at(new.path) is None
+    assert check_line.ticket_at(seen["later"]) is not None
+
+
+# --- the places a ticket takes ----------------------------------------------------------
+
+PART = {"step": check_line.PRECHECK_STEP, "part": "lint"}
+HELD = {"step": check_line.HOLD_STEP, "name": "suite"}
+
+
+def takes(name: str, places: list[str], *, lanes=("far",), **more) -> Path:
+    """A coordinated check's ticket that takes `places` now."""
+    return check_line.take(lock(), {**fields(name, list(lanes)),
+                                    check_line.TAKES: places, **more})
+
+
+def starts_at_once(more: dict, *, first: bool = False) -> bool:
+    """Whether a run that waits in this machine's line gets its place at its first poll,
+    and one that doesn't wait gets it too."""
+    record = {**fields("p/behind"), **more}
+
+    def waited(_path):
+        raise AssertionError("it waited behind a ticket that doesn't take this machine")
+
+    with check_line.slot(lock(), record, first=first, on_poll=waited):
+        pass
+    with check_line.slot(lock(), record, first=first, wait=False) as taken:
+        return taken.path == lock()
+
+
+@pytest.mark.parametrize("more, first", [
+    ({}, False), (PART, False), (HELD, False), ({"step": "land"}, True)],
+    ids=["check", "part", "held", "lander"])
+def test_nothing_waits_behind_a_ticket_that_does_not_take_this_machine(fenced, more, first):
+    """Raised, and a lander's too: neither puts it ahead of anybody here."""
+    takes("p/raised", ["far"], priority=9)
+    takes("p/none", [], first=True)
+    assert starts_at_once(more, first=first)
+
+
+@pytest.mark.parametrize("more, first", [
+    ({}, False), (PART, False), (HELD, False), ({"step": "land"}, True)],
+    ids=["check", "part", "held", "lander"])
+def test_a_ticket_that_takes_this_machine_is_still_ahead(fenced, more, first):
+    takes("p/ahead", ["far", check_line.TAKES_HERE], **({"first": True} if first else {}))
+    with pytest.raises(check_line.NotFree):
+        with check_line.slot(lock(), {**fields("p/behind"), **more}, first=first, wait=False):
+            raise AssertionError("it passed a ticket ahead of it")
+
+
+def test_a_ticket_without_the_field_takes_this_machine_and_its_lanes(fenced):
+    old = ticket(check_line.take(lock(), fields("p/old", ["far", "near"])))
+    assert check_line.takes_here(old)
+    assert check_line.lane_names(old) == ("far", "near")
+
+
+@pytest.mark.parametrize("unreadable", ["here", [1], None])
+def test_a_field_that_cannot_be_read_counts_as_missing(unreadable):
+    record = {"lanes": ["far"], check_line.TAKES: unreadable}
+    assert check_line.takes_here(record)
+    assert check_line.lane_names(record) == ("far",)
+
+
+def test_a_lanes_line_is_the_tickets_that_take_it_in_ticket_order(fenced):
+    not_far = takes("p/one", ["near"], lanes=("far", "near"))
+    second = takes("p/two", ["far"], lanes=("far", "near"))
+    third = takes("p/three", ["far", "near"], lanes=("far", "near"))
+
+    assert check_line.own_lanes(lock(), third) == ()
+    assert check_line.own_lanes(lock(), second) == ("far",)
+    assert check_line.own_lanes(lock(), not_far) == ("near",)
+
+
+def test_a_rewrite_keeps_the_number_and_gives_a_lane_left_out_to_the_next(fenced):
+    first = takes("p/one", ["far"])
+    second = takes("p/two", ["far"])
+    assert check_line.own_lanes(lock(), first) == ("far",)
+    before = ticket(first)
+
+    assert check_line.rewrite_takes(lock(), first, [check_line.TAKES_HERE])
+
+    after = ticket(first)
+    assert after.n == before.n
+    assert {**after.fields, check_line.TAKES: ["far"]} == before.fields
+    assert check_line.own_lanes(lock(), second) == ("far",)
+    assert check_line.own_lanes(lock(), first) == ()
+    with pytest.raises(check_line.NotFree):
+        with check_line.slot(lock(), fields("p/behind"), wait=False):
+            raise AssertionError("it passed the ticket that takes this machine now")
+
+
+def test_a_rewrite_of_a_ticket_that_is_gone_says_so_and_writes_none(fenced):
+    gone = takes("p/one", ["far"])
+    check_line.leave(lock(), gone)
+    assert check_line.rewrite_takes(lock(), gone, ["far"]) is False
+    assert check_line.tickets(lock()) == []
+
+
+def test_a_ticket_placed_away_and_restored_keeps_what_it_takes_less_the_failed_lane(fenced):
+    mine = takes("p/one", ["far", "near"], lanes=("far", "near", "off"))
+    placed = away(mine, "far")
+    assert ticket(placed).fields[check_line.TAKES] == ["far", "near"]
+
+    restored = ticket(check_line.restore(lock(), placed, "far"))
+
+    assert restored.fields[check_line.TAKES] == ["near"]
+    assert restored.fields["lanes"] == ["near", "off"]
+    assert not check_line.takes_here(restored)
+
+
+def test_no_run_is_moved_behind_a_whole_check_that_does_not_take_this_machine(fenced):
+    """A later ticket of a run stands behind the whole checks waiting here alone."""
+    for name in ("p/a", "p/b", "p/c"):
+        takes(name, ["far"])
+    kept = ticket(check_line.take(lock(), {**fields("p/part"), **PART, "line_n": 1}))
+    assert kept.fields["line_n"] == 1
+    here = takes("p/d", [check_line.TAKES_HERE])
+    moved = ticket(check_line.take(lock(), {**fields("p/part"), **PART, "line_n": 1}))
+    assert moved.fields["line_n"] == ticket(here).n
+
+
+@pytest.mark.parametrize("places, opens", [(["far"], False), (["far", "here"], True)])
+def test_only_a_waiting_check_for_this_machine_opens_the_window(fenced, places, opens):
+    takes("p/waits", places)
+    limits = check_line.Limits(at_once=2, need_mib=0, between_checks_s=600)
+    check_line.write_holder(lock(), fields("p/ran"))
+    check_line.remove_holder(lock(), between_checks_s=limits.between_checks_s)
+    assert (check_line.window_now(lock(), 600) is not None) is opens
+
+
+def test_a_long_wait_for_a_lane_opens_no_load_gate_here(fenced):
+    mine = takes("p/waits", ["far"])
+    record = {**ticket(mine).fields, "since": "2020-01-01T00:00:00Z"}
+    files.atomic_write(mine, json.dumps(record))
+    assert check_line._waited_out(lock(), 60) is False
+    files.atomic_write(mine, json.dumps({**record, check_line.TAKES: ["here"]}))
+    assert check_line._waited_out(lock(), 60) is True
+
+
+def test_the_first_in_line_here_is_a_ticket_that_takes_this_machine(fenced):
+    takes("p/lane", ["far"], priority=5)
+    assert check_line.front(lock(), [], check_line.Limits(1, 0)).ticket is None
+    here = check_line.take(lock(), fields("p/here"))
+    assert check_line.front(lock(), [], check_line.Limits(1, 0)).ticket.path == here
+
+
+def test_the_count_ahead_is_of_tickets_in_a_line_it_stands_in_too(fenced):
+    takes("p/far", ["far"])
+    takes("p/here", ["here"])
+    lane_only = takes("p/mine", ["far"])
+    here_only = check_line.take(lock(), fields("p/local"))
+    assert check_wait._ahead(lock(), lane_only) == 1
+    assert check_wait._ahead(lock(), here_only) == 1
+
+
+def test_the_doctor_says_which_waiters_are_not_for_this_machine(fenced):
+    lane_only, nowhere = takes("p/one", ["far"]), takes("p/two", [])
+    here = takes("p/three", ["far", "here"])
+    assert doctor._waiter(ticket(lane_only)).endswith(", not for this machine (lanes far now)")
+    assert doctor._waiter(ticket(nowhere)).endswith(", not for this machine (no place now)")
+    assert "not for" not in doctor._waiter(ticket(here))
+
+
+# --- the order after a cloud that took nothing ------------------------------------------
+
+def for_cloud(name: str, places: list[str] = (), **more) -> Path:
+    """The ticket of a check that takes the machines `places` while it waits for its
+    project's cloud to come back."""
+    return takes(name, list(places), **{check_line.FOR_CLOUD: True, **more})
+
+
+def test_a_check_that_waits_for_the_cloud_is_ahead_of_each_later_one(fenced):
+    first = for_cloud("p/one", ["far"])
+    second = for_cloud("p/two")
+    assert check_line.ahead_for_cloud(lock(), "p", first) is None
+    assert check_line.ahead_for_cloud(lock(), "p", second).path == first
+    assert check_line.ahead_for_cloud(lock(), "p").path == first
+    check_line.leave(lock(), first)
+    assert check_line.ahead_for_cloud(lock(), "p", second) is None
+    assert check_line.ahead_for_cloud(lock(), "p").path == second
+
+
+def test_only_a_live_ticket_of_the_project_that_says_so_is_ahead_for_the_cloud(fenced):
+    takes("p/machines-only", ["far"])
+    for_cloud("q/other-project")
+    for_cloud("p/left-it", **{check_line.FOR_CLOUD: False})
+    for_cloud("p/dead", pid=2 ** 22 + 1, created=1.0)
+    stopped = for_cloud("p/stopped")
+    long_ago = time.time() - check_line.TICKET_STALE_S - 1
+    os.utime(stopped, (long_ago, long_ago))
+    assert check_line.ahead_for_cloud(lock(), "p") is None
+    assert check_line.ahead_for_cloud(lock(), "q") is not None
+
+
+def test_a_raised_check_goes_to_the_cloud_ahead_of_an_older_one(fenced):
+    older = for_cloud("p/older")
+    raised = for_cloud("p/raised", priority=1)
+    assert check_line.ahead_for_cloud(lock(), "p", raised) is None
+    assert check_line.ahead_for_cloud(lock(), "p", older).path == raised
+    assert check_line.ahead_for_cloud(lock(), "p", standing={"priority": 2}) is None
+    assert check_line.ahead_for_cloud(lock(), "p", standing={"priority": 1}).path == raised
+
+
+def test_checks_go_back_to_the_cloud_by_level_and_rank_before_priority(fenced):
+    plain = for_cloud("p/plain", priority=5)
+    higher = for_cloud("p/higher", **check_line.ticket_level(-1, 0))
+    first = for_cloud("p/first", **check_line.ticket_level(-1, 2))
+    assert check_line.ahead_for_cloud(lock(), "p", plain).path == first
+    assert check_line.ahead_for_cloud(lock(), "p", higher).path == first
+    assert check_line.ahead_for_cloud(lock(), "p", first) is None
+    for level, rank, ahead in ((-1, 3, None), (-1, 2, first), (-2, 0, None), (1, 0, first)):
+        found = check_line.ahead_for_cloud(lock(), "p",
+                                           standing=check_line.ticket_level(level, rank))
+        assert (found and found.path) == ahead
+
+
+def test_a_ticket_keeps_its_place_for_the_cloud_through_a_try_and_a_lane_that_ran_nothing(
+        fenced):
+    first = for_cloud("p/one", ["far", "near"], lanes=("far", "near"))
+    second = for_cloud("p/two", ["far"])
+    before = ticket(first)
+    # It tries the cloud, and then waits for its machines again.
+    assert check_line.rewrite_takes(lock(), first, [])
+    assert ticket(first).fields == {**before.fields, check_line.TAKES: []}
+    assert check_line.ahead_for_cloud(lock(), "p", second).path == first
+    assert check_line.rewrite_takes(lock(), first, ["far", "near"])
+    assert ticket(first).fields == before.fields
+
+    restored = check_line.restore(lock(), away(first, "far"), "far")
+
+    assert ticket(restored).n > ticket(second).n
+    assert check_line.ahead_for_cloud(lock(), "p", second).path == restored
+    assert check_line.ahead_for_cloud(lock(), "p", restored) is None
+
+
+def test_a_check_on_a_lane_waits_for_the_cloud_no_more(fenced):
+    away(for_cloud("p/one", ["far"]), "far")
+    assert check_line.ahead_for_cloud(lock(), "p") is None
+
+
+def test_a_ticket_says_that_it_waits_for_the_cloud_without_a_change_of_its_machines(fenced):
+    mine = takes("p/one", ["far"])
+    before = ticket(mine)
+    assert check_line.rewrite_takes(lock(), mine, ["far"], for_cloud=True)
+    after = ticket(mine)
+    assert after.n == before.n
+    assert after.fields == {**before.fields, check_line.FOR_CLOUD: True}
+    assert check_line.own_lanes(lock(), mine) == ("far",)
+    assert check_line.rewrite_takes(lock(), mine, ["far"], for_cloud=False)
+    assert check_line.ahead_for_cloud(lock(), "p") is None
+
+
+@pytest.mark.parametrize("more, first", [
+    ({}, False), (PART, False), (HELD, False), ({"step": "land"}, True)],
+    ids=["check", "part", "held", "lander"])
+def test_nothing_here_waits_behind_a_check_that_has_the_cloud_alone(fenced, more, first):
+    for_cloud("p/cloud-only", lanes=())
+    for_cloud("p/raised", lanes=(), priority=9)
+    assert starts_at_once(more, first=first)
+    limits = check_line.Limits(at_once=2, need_mib=0, between_checks_s=600)
+    check_line.write_holder(lock(), fields("p/ran"))
+    check_line.remove_holder(lock(), between_checks_s=limits.between_checks_s)
+    assert check_line.window_now(lock(), 600) is None
+
+
+def test_the_doctor_says_which_waiters_wait_for_the_cloud(fenced):
+    assert doctor._waiter(ticket(for_cloud("p/one"))).endswith(
+        ", not for this machine (no place now), waits for a place in its project's cloud")

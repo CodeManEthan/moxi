@@ -75,28 +75,30 @@ def test_the_small_install_says_what_a_service_is_and_lists_moxis_own_rows_under
     listed = get(small, "api/rows")
     assert [r["id"] for r in listed["rows"]] == [ALERTS, SHELL], listed
     panel = panel_of(small_page)
-    first = panel.locator('section[data-part="first"]')
-    expect(first.locator('[data-line="sentence"]')).to_have_text(
-        "Nothing is down. You have added no services yet.")
-    expect(first.locator('[data-line="counts"]')).to_have_count(0)
-    expect(first.locator(".item")).to_have_count(0)
-    groups = panel.locator('section[data-part="group"]')
-    expect(groups).to_have_count(2)
-    yours, moxi = groups.first, groups.last
-    expect(yours).to_have_attribute("data-group", "yours")
+    summary = panel.locator('header [data-line="summary"]')
+    expect(summary.locator('moxi-ui-mark[plain]')).to_have_attribute("state", "done")
+    expect(summary.locator('[data-line="sentence"]')).to_have_text("Nothing is down.")
+    expect(summary.locator('[data-line="sentence-more"]')).to_have_text("You have added no services yet.")
+    expect(summary.locator('[data-line="count"]')).to_have_text("2 services")
+    expect(panel.locator('[data-part="first"]')).to_have_count(0)
+    yours = panel.locator('[data-part="group"][data-group="yours"]')
+    expect(yours).to_have_count(1)
     expect(yours.locator('[data-line="group"]')).to_have_text("Yours")
-    expect(yours.locator('[data-line="what"]')).to_have_text(
+    empty = yours.locator('moxi-ui-empty[data-line="what"]')
+    expect(empty).to_have_attribute("line", "You have added no services yet.")
+    expect(empty).to_have_attribute(
+        "detail",
         "A service is a command this computer keeps running, such as a dev server, or runs on a "
         "schedule, such as a nightly backup.")
     expect(yours.get_by_role("button", name="Add a service", exact=True)).to_have_count(1)
     expect(yours.locator(".item")).to_have_count(0)
-    expect(moxi).to_have_attribute("data-group", "moxi")
+    moxi = panel.locator('[data-part="group"][data-group="moxi"]')
+    expect(moxi).to_have_count(1)
     expect(moxi.locator('[data-line="group"]')).to_have_text("Moxi")
     expect(moxi.locator(".item")).to_have_count(2)
     # The row switched off comes last.
     assert ids(moxi.locator(".item")) == [SHELL, ALERTS]
-    expect(moxi.locator(f'.item[data-id="{SHELL}"] moxi-ui-row')).to_have_attribute(
-        "where", "ui")
+    expect(moxi.locator(f'.item[data-id="{SHELL}"] .c-what')).to_have_text("ui")
     expect(panel.locator('[data-line="module-problem"]')).to_have_count(0)
 
 
@@ -120,6 +122,6 @@ def test_the_small_install_fits_the_width(small, ui_browser, ui_times, ui_width_
         rf"healthy: the shell answers, checked (yesterday )?({shown})"))
     ui_times.check(opened)
     ui_width_check(page, width=width)
-    panel.get_by_role("button", name="Add a service", exact=True).click()
+    panel.locator("header").get_by_role("button", name="Add a service", exact=True).click()
     expect(panel.locator('moxi-services-panel [data-part="panel"]')).to_be_visible()
     ui_width_check(page, width=width)

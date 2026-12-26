@@ -13,6 +13,7 @@ table that changed on disk is answered with `Reopen`. A preset's harness draws e
 launch target of it takes. Opening the sheet closes
 Options, and the reverse. On a narrow page the sheet fills the screen. The sheet has
 the focus from the moment it opens, so Escape closes it while its form is still read.
+A sheet opened before a save's presets read answers holds the table that save wrote.
 A names line that arrives after the Name field took the focus leaves the caret there.
 """
 
@@ -308,6 +309,62 @@ def test_a_completed_save_keeps_focus_in_a_palette_opened_during_its_presets_rea
     find = menu.locator(".find")
     kit.release_presets_read(page)
     expect(find).to_be_focused()
+
+
+HOLD_PRESETS_READS = """
+() => {
+  const fetchNow = window.fetch.bind(window);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  window.__releasePresetsReads = release;
+  window.__presetsReadsHeld = 0;
+  window.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (request.method === "GET"
+        && new URL(request.url, location.href).pathname.endsWith("/m/launcher/api/presets")) {
+      window.__presetsReadsHeld += 1;
+      await gate;
+    }
+    return fetchNow(input, init);
+  };
+}
+"""
+
+
+def test_a_sheet_opened_before_the_presets_are_read_again_saves_over_the_table_just_saved(page, preset_file):
+    piece = kit.open_home(page)
+    saves = []
+    page.on("request", lambda request: saves.append(request.url) if request.method == "POST"
+            and request.url.endswith("/m/launcher/api/preset") else None)
+    sheet = open_sheet(piece, "project", "proj-a")
+    open_group(sheet, "model")
+    sheet.locator('[data-row="model"] input').fill("opus")
+    # Every presets read is held: the save's own and the palette's.
+    page.evaluate(HOLD_PRESETS_READS)
+    try:
+        sheet.get_by_role("button", name="Save preset").click()
+        expect(sheet).to_have_count(0)
+        assert tomllib.loads(preset_file.read_text())["project"]["proj-a"]["model"] == "opus"
+        sheet = open_sheet(piece, "project", "proj-a")
+        assert page.evaluate("() => window.__presetsReadsHeld") == 2
+        open_group(sheet, "model")
+        model = sheet.locator('[data-row="model"]')
+        expect(model.locator("input")).to_have_value("opus")
+        model.get_by_role("button", name="Clear Model").click()
+        expect(model.get_by_role("button", name="Clear Model")).to_have_count(0)
+        sheet.get_by_role("button", name="Save preset").click()
+        expect(sheet).to_have_count(0)
+        expect(piece.locator("[data-banner]")).to_have_count(0)
+        cleared = tomllib.loads(preset_file.read_text())["project"]["proj-a"]
+        assert "model" not in cleared, cleared
+        assert cleared["effort"] == "low", cleared
+    finally:
+        page.evaluate("() => window.__releasePresetsReads()")
+    # Once the held reads answer, the palette lists the preset as saved, and each click
+    # sent one save.
+    menu = open_palette(piece, "project")
+    expect(menu.locator('.pr[data-preset="project:proj-a"]')).to_have_count(1)
+    assert len(saves) == 2, saves
 
 
 def test_a_completed_remove_keeps_focus_in_a_palette_opened_during_its_presets_read(page, preset_file):

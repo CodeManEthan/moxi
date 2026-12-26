@@ -33,8 +33,9 @@ one-time code minted at your own terminal, and each key is minted there too.
 
 Its settings are `enabled`, `port` (the loopback port, 8452 by default), `public_url`,
 `callbacks.chatgpt`, `callbacks.claude`, `callbacks.gemini`, `callbacks.grok`,
-`redirect_uris`, `refresh_days`, `tools.withheld`, `startup.instructions.enabled` and
-`startup.instructions.directory`; `moxi config connector` shows them.
+`redirect_uris`, `refresh_days`, `tools.withheld`, `facilitate.reminder`,
+`startup.instructions.enabled` and `startup.instructions.directory`; `moxi config
+connector` shows them.
 
 `tools.withheld` lists tools the door serves to no sign-in or key, whichever module gives
 them: the app doesn't see them in the tool list, and a call to one answers that no such
@@ -47,7 +48,10 @@ systemctl --user restart moxi-connector-server
 
 That keeps every sign-in. Don't use `moxi connector disable` and `enable` for it:
 `disable` revokes every grant, so every app is signed out and each needs a fresh code
-(or key) to come back.
+(or key) to come back. A stop revokes only when it reads the switch as off. A config file
+it can't read (a missing quote, an unknown key, a wrong type, a file it may not open)
+keeps every sign-in, and the log says why. The connector then refuses to start until the
+file reads again, and `moxi doctor connector` names the file and what is wrong with it.
 
 A stop first gives tool calls already in flight 5 seconds to finish. It then cuts the
 rest and gives each caller a `restarting` answer before the listener stops. A provider
@@ -88,7 +92,7 @@ call log (`moxi connector log`) shows what an app actually sent.
 forbids agent-to-agent relay for apps registered with Google, and comms' tools are such a
 relay, so Moxi is not a registered Gemini app. A custom app you add to your own Gemini is
 your own use of your own server. A Gemini sign-in's refresh token doesn't rotate, as
-Google asks; [`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/docs/security.md)
+Google asks; [`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.3/packages/connector/docs/security.md)
 says what that costs.
 
 ## Signing in
@@ -108,7 +112,7 @@ sign-in again from the app. Use a code only for a sign-in you started yourself.
 A code is minted only when an installed module can tell an agent session's processes from
 your terminal and says yes. comms provides that check: a shell or process inside a live
 comms session is refused. Without such a module, `moxi connector code` refuses and says
-so. [`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/docs/security.md) says what the check stops and what it doesn't.
+so. [`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.3/packages/connector/docs/security.md) says what the check stops and what it doesn't.
 
 A sign-in lasts `refresh_days` (30) after the app last refreshed it. The app refreshes on
 its own; when a grant expires or is revoked, the app asks you to sign in again, with a new
@@ -161,7 +165,7 @@ code, needs the public address set up first (a key is bound to it), and requires
 A key reaches what a sign-in reaches, as its identity. It lasts `refresh_days` past its
 last use, and `revoke <id>`, `revoke --all` and `disable` end it as they end sign-ins.
 `moxi connector grants` lists it with kind `key`. What a leaked key costs is in
-[`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/docs/security.md).
+[`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.3/packages/connector/docs/security.md).
 
 ## Callbacks
 
@@ -182,9 +186,12 @@ no `.` or `..` segment and no query. `*` goes nowhere else. `moxi config set` re
 other entry, loopback (`http://localhost`) and custom schemes (`cursor://`) among them.
 
 A registration keeps the callbacks the lists allow, in the order sent, and drops the
-rest; it is refused only when it keeps none. Its `register` row in `moxi connector log`
-lists what it dropped, so an app with no list of its own shows its callback there. Add
-it with:
+rest; it is refused when it keeps none, or when what the connector keeps of it is past its
+caps (a text over 2,048 characters, more than 8 callbacks, or over 8 KiB in all as the
+grants file writes it, where a character outside ASCII takes 6 or 12 bytes). Of the
+rest of what an app sends, the connector keeps only the fields it reads again. Its
+`register` row in `moxi connector log` lists what it dropped, so an app with no list of
+its own shows its callback there. Add it with:
 
 ```sh
 moxi config set connector redirect_uris --add https://app.example/oauth/callback
@@ -244,6 +251,7 @@ never dropped for length. Each section comes from the module that gives it:
 | questions | rounds | the questions and decisions waiting on your answer |
 | mail | comms | how many messages wait for the comms name the chat's identifier picks, and from whom; it marks nothing read |
 | work | launcher | the agent sessions running now, by project |
+| sessions | memory | Recent sessions: at most 4, the identifier's own and then its project's, each with the id `read_session` opens; it comes last, so it is the first dropped for length |
 
 The exact identifier's handoff has its own Handoff block before Start-up context, with a
 single source line and no closing frame. With no valid recent match it says `No handoff
@@ -264,21 +272,66 @@ Facilitate mode is for when the app only passes words between the user and the a
 The user turns it on and off by asking the app; the app then calls the connector's own
 tool `facilitate` with `on` true or false, and it answers `Facilitate mode is on.` or
 `Facilitate mode is off.` It is off by default. While it is on, every Moxi tool reply
-the app gets ends with this reminder, after one blank line, and a reply with a
-structured value also carries it as the value's `facilitate`:
+the app gets ends with a reminder, after one blank line, and a reply with a structured
+value also carries it as the value's `facilitate`. Unless you give words of your own, the
+reminder is:
 
 > Facilitate mode is on: you are only passing words between the user and the agents.
 > Give the user each agent's words as they are, and give the agents the user's words as
 > they are. Don't add your own opinions unless the user asks for them.
 
+The setting `facilitate.reminder` puts your own words in its place. In the config file,
+the same on every system:
+
+```toml
+[facilitate]
+reminder = "Pass every word on as it is."
+```
+
+Or with a command, quoted as your shell quotes:
+
+```sh
+moxi config set connector facilitate.reminder "Pass every word on as it is."
+```
+
+One text serves every sign-in. It may hold at most 800 characters, counted after the
+scrub every answer gets, and the reply carries the scrubbed text. It rides twice on each
+reply, after the text and in the structured value, so a reminder of 800 characters costs
+1,600 characters a reply. `moxi config set` refuses a longer one; one written into the
+file by hand is not used: replies carry the shipped words, the connector logs it once,
+and `moxi connector status` warns. Empty, or only white space, gives the shipped words.
+The connector reads the setting at each reply, so a change reaches the next reply with
+no restart; while the config file doesn't read, the last good words stay.
+
 The switch belongs to the sign-in, not to one chat: a call carries its grant and nothing
 that names the chat. Turned on, it stays on in every chat that uses that connector entry
-in the app, until the user turns it off or the sign-in is revoked; either chat can turn
-it off for all. An assistant given a connector entry of its own signs in as its own grant
-and has its own switch. A new sign-in starts off, and the switch outlives a restart of
-the connector. The connector keeps the grant ids that are on in
-`STATE/connector/facilitate/facilitate.json`, and `moxi connector status` names the
-sign-ins that are on.
+in the app, until the user turns it off; either chat can turn it off for all. An
+assistant given a connector entry of its own signs in as its own grant and has its own
+switch, and the switch outlives a restart of the connector.
+
+**The label keeps the switch.** A sign-in minted with `moxi connector code --label phone`
+is the same as an earlier one when it has the same label, comes through the same app (the
+callback list that let it in) and acts as the same identity; a key is the same as an
+earlier key with the same label and identity. A new sign-in that is the same as one that
+was on starts with facilitate mode on, also when the earlier one was revoked (by
+`revoke`, `revoke --all` or `disable`) or has expired. Labels are compared exactly. A
+sign-in with no label, or one made before grants recorded their app, is the same as no
+other: it starts off, and its switch ends with it. Two accounts of one app that sign in
+with one label share its switch, so give each account its own label.
+
+So that a switch is never lost without a word, `moxi connector code` refuses a code with
+no label while a label's switch is on or a live sign-in is on with no label of its own,
+and `moxi connector key` refuses a key with no label while a key's label is on. Both
+refuse a label that differs only in case from one that is on (`Phone` beside `phone`).
+Each refusal exits 3 and says how to go on. After the code, the verb says whether the new
+sign-in starts on and which live sign-in already has the label.
+
+The connector keeps the grant ids and the labels that are on in
+`STATE/connector/facilitate/facilitate.json`. A file from before labels were kept is
+brought over at the connector's first start: a labelled sign-in that was on, and is the
+last made with its label, gives its label the switch. `moxi connector status` names the
+sign-ins that are on, each label that is kept on with no live sign-in, and how many
+characters the reminder holds when it is your own.
 
 The connector can't check that the user asked for a call of `facilitate`: only the tool's
 description, which tells the app to call it when the user says so, holds the app to the
@@ -371,9 +424,13 @@ wake the chat, that the id was refused before, that the `claude` command that wo
 couldn't be found or started, or that the id isn't tested yet. `startup` sends nothing to
 find out; the first real message shows it. The call log row
 says `recorded`, `refused`, `not-taken`, `no-answer` or `absent` (a call with none), with
-the module's word in `session_word`, and never holds the id. `startup` stays marked
-read-only: the one thing it writes is the calling chat's own address, through the module that keeps it
-([`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/docs/security.md)).
+the module's word in `session_word`, and never holds the id. Where sessions' copying of
+cloud sessions is on, sessions also records the id and copies that session's transcript
+to your machine, and the transcript of the chat before it when a new one starts
+(sessions' README, "Cloud sessions"). `startup` stays marked read-only: what it writes is
+the calling chat's own address, through the module that keeps it, and with sessions'
+copying on that chat's own transcript
+([`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.3/packages/connector/docs/security.md)).
 
 **Handoffs.** notes' `handoff` tool, with notes' `connector` extra, files a handoff of
 the chat into your notes when you ask for one: what you decided, what was done, what is
@@ -394,7 +451,7 @@ when it was filed, its title, its path, which
 where the note lands and what it holds; `tools.withheld` turns `handoff` off like any
 tool. What this lets a chat write and carry into later chats without you asking, and what
 bounds it, is in
-[`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/docs/security.md).
+[`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.3/packages/connector/docs/security.md).
 
 **Chat handoffs and seat handoffs.** Moxi's agent sessions keep handoffs too, and the two
 are the same thing for two kinds of session: what one session leaves for the next. A seat
@@ -604,8 +661,8 @@ The first line installs `moxi`, the core, whose README covers the `moxi` command
 repository, [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), lists the other
 modules.
 
-Read [`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/docs/security.md) before you turn it on.
+Read [`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.3/packages/connector/docs/security.md) before you turn it on.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.3/packages/connector/LICENSE).

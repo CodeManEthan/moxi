@@ -41,12 +41,9 @@ named with why; any other is a candidate, which an armed run with `remove` remov
 
 from __future__ import annotations
 
-import subprocess
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-
-from moxi import proc
 
 from . import builds, checking, ci, folders, gitreads, log, queue_file
 from . import state as states
@@ -233,35 +230,15 @@ def _target(settings, repo: str) -> tuple[str | None, str | None]:
 
 # -- removal -----------------------------------------------------------------------------
 
-@dataclass(frozen=True)
-class _Said:
-    code: int
-    said: str
-
-
-def _git(root: Path, *args: str) -> _Said:
-    """Run git in the repo's root for at most `TIMEOUT_S`: its exit code (1 for a git
-    that gave no answer or could not run) and what it printed."""
-    argv = ["git", "-C", str(root), *args]
-    try:
-        done = proc.run(argv, timeout_s=TIMEOUT_S, env=gitreads.git_env(), stdin_data="")
-    except subprocess.TimeoutExpired:
-        return _Said(1, f"git {args[0]} gave no answer in {TIMEOUT_S:g} seconds")
-    except OSError as exc:
-        return _Said(1, f"git could not run: {exc}")
-    said = "\n".join(part.strip() for part in (done.stdout or "", done.stderr or "")
-                     if part.strip())
-    return _Said(done.returncode, said)
-
-
 def _listed(root: Path, remote: str, *patterns: str) -> list[str] | str:
     """The branch names under `refs/heads/` the remote lists for the `patterns`, or what
     git said when it could not list them."""
-    done = _git(root, "ls-remote", "--heads", remote, *patterns)
-    if done.code != 0:
-        return done.said or f"git ls-remote exited {done.code}"
+    answer = gitreads.remote(root, "ls-remote", "--heads", remote, *patterns,
+                             timeout_s=TIMEOUT_S)
+    if not answer.ok:
+        return gitreads.told(answer, "ls-remote") or f"git ls-remote exited {answer.code}"
     names = []
-    for line in done.said.splitlines():
+    for line in answer.shown.splitlines():
         parts = line.split()
         if len(parts) == 2 and parts[1].startswith("refs/heads/"):
             names.append(parts[1][len("refs/heads/"):])
@@ -274,10 +251,11 @@ def _delete(root: Path, repo: str, remote: str, ref: str, settings, *,
     why = keep(repo, settings).why(ref, prefixes=prefixes)
     if why is not None:
         return Ref(repo, remote, ref, KEPT, why)
-    done = _git(root, "push", remote, "--delete", f"refs/heads/{ref}")
-    if done.code != 0:
-        return Ref(repo, remote, ref, LEFT, (done.said or f"git push exited {done.code}")
-                   + f"; remove it later with {REMOVE}")
+    answer = gitreads.remote(root, "push", remote, "--delete", f"refs/heads/{ref}",
+                             timeout_s=TIMEOUT_S)
+    if not answer.ok:
+        why = gitreads.told(answer, "push") or f"git push exited {answer.code}"
+        return Ref(repo, remote, ref, LEFT, f"{why}; remove it later with {REMOVE}")
     return Ref(repo, remote, ref, REMOVED)
 
 

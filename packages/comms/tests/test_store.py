@@ -55,6 +55,9 @@ COLUMNS = {
     "hands": ["id", "message_id", "name", "launch", "adapter", "binding_id", "queued_at",
               "sent_at", "told_at", "told_to", "ended_at", "ended", "ended_by", "refused",
               "withdrawn_at"],
+    "reply_marks": ["message_id", "name", "interval_id", "recipients", "until_at",
+                    "ended_at", "marked_at"],
+    "kept_asks": ["message_id", "kept_by", "kept_at"],
 }
 
 
@@ -89,7 +92,7 @@ def test_a_new_store_has_every_table_at_the_current_version():
         assert tables - {OWNER_TABLE} == set(COLUMNS) == set(schema.TABLES)
         for table, columns in COLUMNS.items():
             assert [r[1] for r in conn.execute(f"PRAGMA table_info({table})")] == columns
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == len(schema.STEPS) == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == len(schema.STEPS) == 13
         assert conn.execute("SELECT value FROM meta WHERE key = 'next_id'"
                             ).fetchone()[0] == str(2 ** 62)
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
@@ -119,7 +122,7 @@ def test_a_version_one_store_renames_the_operators_kind_at_its_next_open():
         conn.close()
     conn = store.open_write()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
         assert conn.execute("SELECT id, author_kind FROM messages ORDER BY id").fetchall() \
             == [(1, "operator"), (2, "identity"), (3, "webhook")]
     finally:
@@ -143,7 +146,7 @@ def test_a_version_two_store_gains_the_tool_tokens_table_at_its_next_open():
         conn.close()
     conn = store.open_write()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
         assert [r[1] for r in conn.execute("PRAGMA table_info(mcp_tokens)")] \
             == COLUMNS["mcp_tokens"]
         assert conn.execute("SELECT COUNT(*) FROM mcp_tokens").fetchone()[0] == 0
@@ -173,7 +176,7 @@ def test_a_version_three_store_says_who_holds_each_reserved_name_at_its_next_ope
         conn.close()
     conn = store.open_write()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
         assert conn.execute("SELECT name, module, state, holder FROM reserved "
                             "ORDER BY name").fetchall() == [
             ("console", "launcher", "active", "module"),
@@ -203,7 +206,7 @@ def test_a_version_seven_store_gains_pending_notices_for_existing_expiries():
         conn.close()
     conn = store.open_write()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
         assert [r[1] for r in conn.execute("PRAGMA table_info(expiry_notices)")] \
             == COLUMNS["expiry_notices"]
         assert conn.execute(
@@ -237,7 +240,7 @@ def test_a_version_eight_store_marks_its_existing_granted_posts_as_reports():
         conn.close()
     conn = store.open_write()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
         assert conn.execute("SELECT invocation, kind FROM grant_posts").fetchall() == [
             ("inv-1", "report")]
     finally:
@@ -264,7 +267,7 @@ def test_a_version_nine_store_gains_an_empty_hands_table_and_keeps_its_rows():
         conn.close()
     conn = store.open_write()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
         assert [r[1] for r in conn.execute("PRAGMA table_info(hands)")] == COLUMNS["hands"]
         assert conn.execute("SELECT COUNT(*) FROM hands").fetchone()[0] == 0
         assert conn.execute("SELECT name, message_id, state, binding_id, digest_id FROM "
@@ -294,7 +297,7 @@ def test_a_version_ten_stores_messages_carry_no_person_mark():
         conn.close()
     conn = store.open_write()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
         assert conn.execute("SELECT id, person FROM messages").fetchall() == [(7, 0)]
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute("UPDATE messages SET person = 2 WHERE id = 7")
@@ -429,7 +432,7 @@ def test_comms_declares_its_stores():
         "retention": "keep", "rebuildable": False}
     assert set(module.STORES) == {"comms", "cards", "tokens", "codex", "opencode",
                                   "chat-address", "chat-address-lock", "chat-addresses",
-                                  "ring"}
+                                  "ring", "wakes", "wakes-lock"}
     addresses = module.STORES["chat-addresses"]
     assert addresses == {"root": "state", "path": "chat-addresses", "kind": "dir",
                          "private": True, "retention": "keep", "rebuildable": False,

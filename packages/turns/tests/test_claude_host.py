@@ -65,6 +65,16 @@ def _plan(tmp_path, *rest, own=(), env=None):
                  env=env or {})
 
 
+def test_the_hosts_session_answer_says_no_window_and_names_no_guards(turns_env, tmp_path):
+    from moxi_turns.client import Session
+
+    harness = ClaudeHostHarness(_plan(tmp_path))
+    answer = Endpoint(harness, registry=listeners.Registry()).session()
+    assert answer["window"] is False and "guards" not in answer
+    session = Session("unused", answer)
+    assert session.window is False and session.guards is None
+
+
 def test_a_new_session_runs_with_its_id_and_every_later_run_resumes_it(tmp_path):
     plan = _plan(tmp_path, "--model", "opus", "--plugin-dir", "/opt/p")
     assert plan.first_words == ["--session-id", SID]

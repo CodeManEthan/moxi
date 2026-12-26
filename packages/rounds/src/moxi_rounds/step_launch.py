@@ -1,8 +1,9 @@
-"""Interface 2 and 4 reads for launching round steps, pulling queued round work and
-queuing a stage's check.
+"""Interface 2, 4 and 8 reads for launching round steps, pulling queued round work,
+queuing a stage's check and reading whether a launch's step has its result.
 
 - `queue_work()` lists every step across every open round whose active worker record has
-  `queued` set and that `moxi rounds next` reports as ready with no waits.
+  `queued` set and that `moxi rounds next` reports as ready with no waits, reading the
+  launcher's queue at most once for all rounds.
 - `step_launch(name, step, stage=None)` gives what a launch for one step of a round
   needs: `cwd` (the build's worktree for a stage step, the round's folder for a round's
   own step), `branch` (None for a round's own step), `tier`, `models` (the `models`
@@ -16,6 +17,9 @@ queuing a stage's check.
 - `stage_build(name, stage)` reads one stage's build: its state (`STAGE_STATES`), its
   repo, that repo's `origin` URL, the round's lead and, for an open build, its
   `worktree` and `scratch` folders, reading git for that stage only.
+- `launch_results(launches, since=None, steps=None)` says, for each launcher request
+  id, whether the rounds step its launch claimed, or the step its job was queued for,
+  records its own result and whether that result is recorded from inside the launch.
 
 Nothing here writes: no log, no generated file, and not the index either.
 """
@@ -25,13 +29,15 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
-from . import (brake, builds, check_line, checking, drift, flows, folders, index, leads,
-               log, model_tiers, next_step, places, questions, report_block, showing,
-               step_workers, steps)
+from moxi import exit as exits
+
+from . import (board, brake, builds, check_line, check_places, checking, cloud_check, drift,
+               flows, folders, index, leads, log, model_tiers, next_step, places, queue_read,
+               questions, report_block, showing, step_workers, steps)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, NoLog, Refused, RoundsError, Unmet, Unreadable
-from .gitreads import Git, GitError, git_env
+from .gitreads import Git, GitError
 
 
 def _resolve_brief(stored: str | None, round_dir: Path) -> str | None:
@@ -51,12 +57,20 @@ def queue_work(*, settings=None) -> list[dict]:
     and that `next_step.read` reports as ready with no waits. It runs no trial merge: a
     build's drift reads the kept trial answer only (`run_trial` false).
 
+    The launcher's queue is read once for all rounds, at the first round with a step
+    marked queued, and not at all with none (`queue_read.read`, its open jobs): a
+    `verify-build` waits while a `fix` job of its stage is open, and a step whose own
+    job is open is still given. Where the queue can't be read, no step waits on it.
+
     Each row is `{"round", "stage", "step", "role", "brief", "brief_sha256", "harness"}`.
+    A `finish` queued with no brief adds `command`, the project's `land_command` filled
+    for the build, and `tip`, its branch's tip; its `brief` is None.
     Unreadable rounds and projects with no rounds folder are skipped. Writes nothing.
     """
     settings = own.load() if settings is None else settings
     homes, _unresolved = folders.homes(settings)
     rows: list[dict] = []
+    jobs_read: queue_read.Read | None = None
     for home in homes:
         for summary in index.rounds(home.project, home.rounds_dir):
             if summary.unreadable is not None or summary.status != states.OPEN:
@@ -69,7 +83,10 @@ def queue_work(*, settings=None) -> list[dict]:
             queued = step_workers.queued_steps(round_state)
             if not queued:
                 continue
-            said = next_step.read(summary.name, settings=settings, run_trial=False)
+            if jobs_read is None:
+                jobs_read = queue_read.read(log.stamp())
+            said = next_step.read(summary.name, settings=settings, run_trial=False,
+                                  jobs_read=jobs_read)
             if "unreadable" in said:
                 continue
             ready = {
@@ -83,7 +100,7 @@ def queue_work(*, settings=None) -> list[dict]:
                 group = ready.get((item.step, item.stage))
                 if group is None:
                     continue
-                rows.append({
+                row = {
                     "round": summary.name,
                     "stage": item.stage,
                     "step": item.step,
@@ -91,8 +108,31 @@ def queue_work(*, settings=None) -> list[dict]:
                     "brief": _resolve_brief(item.brief, summary.log_dir),
                     "brief_sha256": item.brief_sha256,
                     "harness": item.harness,
-                })
+                }
+                if item.step == steps.FINISH and item.brief is None:
+                    row.update(_land_row(round_state, summary.name, item.stage, settings,
+                                         home.project))
+                rows.append(row)
     return rows
+
+
+def _land_row(round_state: states.State, name: str, stage: str, settings,
+              project: str) -> dict:
+    """A finish queued with no brief: the project's `land_command` filled for the build,
+    and the build's `tip` as its branch reads now (None where it can't be read)."""
+    from . import driving  # driving reads next, so it is loaded here
+
+    build = builds.current(round_state, stage)
+    stored = None if build is None else checking.commission_of(
+        round_state, build).get("worktree")
+    worktree = places.expand_home(stored) if stored else None
+    tip = None
+    if build is not None:
+        seen = checking.seen_of(round_state, name, settings=settings, run_trial=False)
+        tip = getattr(seen.get(stage), "tip", None)
+    return {"command": driving.filled_command(driving.land_command(settings, project),
+                                              name=name, stage=stage, worktree=worktree),
+            "tip": tip}
 
 
 def work_of(step: str, found: showing.Shown, group: dict,
@@ -242,7 +282,9 @@ def check_due(name: str, stage: str, *, settings=None) -> dict:
     - `check-passed-at-tip`: the run that decides at the build's tip
       (`checking.deciding`) passed, and its green still counts (`checking.met`);
     - `check-failed-at-tip`: that run failed, or only runs that were cut are there
-      (`run` is it, or the newest of those);
+      (`run` is it, or the newest of those). In a project that names its check places the
+      check goes on after a cut, so this is given only once every place that fits is used
+      up at the tip (`check_places.places_left`), and `run` is the newest cut;
     - `check-not-ready`: `next` reads the stage's check step as other than ready;
     - `check-in-line`: a ticket of the machine's check line, waiting or holding a
       place, names the round, the stage and the check;
@@ -257,8 +299,9 @@ def check_due(name: str, stage: str, *, settings=None) -> dict:
     worktree, `lead` the round's lead's name and `tip` the branch's tip, each None where
     it can't be read; `run` is the run at the tip a reason names, as `{"n", "exit",
     "log"}` (the run's event number, its exit code, None for a run ended at its time
-    limit, and its output file), else None. A green here by a command the project no
-    longer declares is no reason. A pass by CI is one whatever it read, and for a build
+    limit, and its output file), else None. A cut that used up the last place for another
+    cause has the exit code of the check that recorded it, 1. A green here by a command the
+    project no longer declares is no reason. A pass by CI is one whatever it read, and for a build
     checked by CI any pass at the tip is. `early` is true with `check-waits-verdict`
     where the table's `precheck_before_verdict` names any part, and false on every
     other answer. Takes no lock and writes nothing.
@@ -296,6 +339,11 @@ def check_due(name: str, stage: str, *, settings=None) -> dict:
         pass
     tip = said["tip"]
 
+    left = check_places.places_left(state, stage, name=found.name, settings=settings,
+                                    tip=tip)
+    if left is not None and left.is_used_up:
+        said["run"] = _cut_said(left.newest)
+        return not_due(CHECK_FAILED_AT_TIP, left.why)
     at_tip = ([] if tip is None else
               [one for one in checking.runs(state, stage, steps.CHECK)
                if one.get("commit") == tip])
@@ -304,7 +352,9 @@ def check_due(name: str, stage: str, *, settings=None) -> dict:
         run = next((one for one in reversed(at_tip) if one.get("exit_code") == 0), None)
     else:
         run = checking.decides(at_tip, tip=tip)
-    run = at_tip[-1] if run is None and at_tip else run
+    if run is None and at_tip and (
+            by_ci or check_places.order(settings, build.repo) is None):
+        run = at_tip[-1]
     seen = None
     if run is not None and run.get("exit_code") == 0:
         its = None
@@ -370,6 +420,14 @@ def _run_said(run: dict) -> dict:
     return {"n": run["n"], "exit": run.get("exit_code"), "log": _log_of(run)}
 
 
+def _cut_said(cut: dict) -> dict:
+    """A `check.unfinished` as `check_due` names it: with no exit code where the time limit
+    ended it, else that of the check command it ended."""
+    ended_by_time = cloud_check.cut_cause(cut) == cloud_check.TIME
+    return {"n": cut["n"], "exit": None if ended_by_time else exits.ERROR,
+            "log": _log_of(cut)}
+
+
 def _log_of(run: dict) -> str | None:
     """The output file a `check.ran` names, as a path string; None when it names none."""
     output = run.get("output")
@@ -414,6 +472,8 @@ STAGE_STATES = (builds.BUILDING, builds.EMPTY, builds.GONE, builds.MERGED, build
                 NO_SUCH_STAGE, UNREADABLE)
 #: How long `git remote get-url origin` may take, in seconds.
 ORIGIN_TIMEOUT_S = 5.0
+#: The exit code of `git remote get-url` for a remote the repo doesn't have.
+_NO_SUCH_REMOTE = 2
 
 
 def _open_dirs(state, build) -> tuple[str | None, str | None]:
@@ -497,27 +557,209 @@ def stage_build(name: str, stage: str, *, settings=None) -> dict:
 
 def _origin(repo: str | None) -> tuple[str | None, str | None]:
     """The `origin` URL of project `repo`'s root, or None and why."""
-    import subprocess
-
-    from moxi import proc
-
     if repo is None:
         return None, "the stage names no repo"
     try:
         _key, root = folders.root(repo)
     except RoundsError as exc:
         return None, exc.reason
-    argv = ["git", "-C", str(root), "remote", "get-url", "origin"]
-    try:
-        done = proc.run(argv, timeout_s=ORIGIN_TIMEOUT_S, env=git_env(), stdin_data="")
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return None, f"git could not read the origin of {root}: {exc}"
-    url = (done.stdout or "").strip()
-    if done.returncode != 0 or not url:
+    answer = Git(root).answer("remote", "get-url", "origin", timeout_s=ORIGIN_TIMEOUT_S)
+    url = answer.shown.strip()
+    if answer.code == _NO_SUCH_REMOTE or (answer.ok and not url):
         return None, f"{root} has no origin remote"
+    if not answer.ok:
+        return None, f"git could not read the origin of {root}: {answer.said}"
     return url, None
 
 
-__all__ = ["DUE_REASONS", "NOT_COMMISSIONED", "NO_SUCH_STAGE", "ROUND_CLOSED",
-           "STAGE_STATES", "UNREADABLE", "check_due", "queue_work", "stage_build",
-           "work_of", "step_launch"]
+# -- a launch's result -------------------------------------------------------------------
+
+#: The steps that record their own result in a verdict, besides the report steps of a
+#: round's own flow (`checking.verdict_steps`).
+RESULT_STEPS = (steps.VERIFIES, steps.VERIFY_BUILD, steps.RATIFY, steps.RETRO)
+
+
+def _records_result(step: object, state: states.State | None) -> bool:
+    """Whether `step` records its own result in a verdict, in the round whose state is
+    `state` (None when it wasn't read: the fixed steps alone then count)."""
+    if step in RESULT_STEPS:
+        return True
+    return state is not None and step in checking.verdict_steps(state)
+
+
+def _seconds(at: object) -> float | None:
+    """`at`, ISO 8601 text, as epoch seconds; None when it doesn't read as one."""
+    from datetime import datetime, timezone
+
+    if not isinstance(at, str):
+        return None
+    try:
+        found = datetime.fromisoformat(at.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if found.tzinfo is None:
+        found = found.replace(tzinfo=timezone.utc)
+    return found.timestamp()
+
+
+def _in_reach(summary, since: float | None) -> bool:
+    """Whether the round `summary` is read for a launch's result: open, or ended at or
+    after `since` (any ended round when `since` is None or its time can't be read)."""
+    if summary.status == states.OPEN:
+        return True
+    if since is None:
+        return True
+    ended = _seconds((summary.ended or {}).get("at"))
+    return ended is None or ended >= since
+
+
+def _claimed_steps(event: dict, state: states.State) -> tuple[str | None, list[str]]:
+    """The stage and the steps a claim event is for that record their own result: a
+    step claim's step; a build claim's stage, with each stage step of the flow its role
+    does (a checker's build claim is for verify-build, never verify-design)."""
+    if event.get("type") == "step.claimed":
+        step = event.get("step")
+        return None, ([step] if _records_result(step, state) else [])
+    role = event.get("role")
+    found = [step for step, entry in steps.order(state.steps)
+             if flows.STEPS.get(step, flows.STAGE) == flows.STAGE
+             and board.by_of(steps.Step(step, steps.NOT_BUILT, entry=entry)) == role
+             and _records_result(step, state)]
+    return event.get("stage"), found
+
+
+def _result_of(verdict: dict) -> dict:
+    return {"kind": verdict.get("kind"), "pass": verdict.get("pass"),
+            "verdict": verdict.get("verdict"), "report": verdict.get("report"),
+            "n": verdict.get("n"), "at": verdict.get("at")}
+
+
+def _answers(name: str, events: list[dict], asked: set[str]) -> dict[str, dict]:
+    """What the round `name`, whose log holds `events`, answers for the asked ids."""
+    state: states.State | None = None
+    found: dict[str, dict] = {}
+    for position, event in enumerate(events):
+        if event.get("type") not in ("step.claimed", "build.claimed"):
+            continue
+        launch = event.get("launch")
+        if launch not in asked:
+            continue
+        if found.get(launch, {}).get("result") is not None:
+            continue
+        if state is None:
+            state = states.fold(events)
+        stage, wanted = _claimed_steps(event, state)
+        if not wanted:
+            continue
+        result = None
+        step = wanted[0]
+        for later in events[position + 1:]:
+            if later.get("type") != "verdict.recorded" or later.get("launch") != launch:
+                continue
+            made, made_stage = board.event_step(later)
+            if made in wanted and (stage is None or made_stage == stage):
+                step, result = made, _result_of(later)
+                break
+        if launch in found and result is None:
+            continue
+        found[launch] = {"round": name, "step": step, "stage": stage,
+                         "claimed": {"n": event.get("n"), "at": event.get("at")},
+                         "result": result}
+    return found
+
+
+def launch_results(launches, since=None, steps=None, *, settings=None) -> dict:
+    """For each launcher request id in `launches`, whether the rounds step its launch
+    claimed has its result recorded from inside that launch.
+
+    It reads the log of every round open now, and of every round that ended at or after
+    `since` (an ISO 8601 time; every ended round when None). A log whose bytes hold none
+    of the asked ids is skipped before it is parsed. An id is answered when a claim
+    (`step.claimed`, or `build.claimed` for a stage's step whose flow `by` is the claim's
+    role) stamped with it is of a step that records its own result: verify-design,
+    verify-build (any pass), ratify, retro, or a report step of the round's flow. Its
+    answer is `{"round", "step", "stage", "claimed": {"n", "at"}, "result"}`, `result`
+    being `{"kind", "pass", "verdict", "report", "n", "at"}` of the first verdict stamped
+    with the id and recorded after the claim for that claim's step, or None when there
+    is none.
+
+    `steps` maps an asked id to the `round_step` mark (`{"round", "stage", "step"}`) its
+    job was queued with: an id there that no claim names is answered with `claimed` None
+    when the mark's step records its own result, and not at all otherwise. Its `result`
+    is the first verdict of the mark's round for the mark's step and stage that is
+    stamped with this very id, as a run that recorded its verdict without claiming the
+    step leaves it; never one stamped with another id or with none. None when there is
+    none.
+
+    A round that can't be read is skipped. It takes no lock, writes nothing and starts
+    no process.
+    """
+    asked = {str(one) for one in launches if isinstance(one, str) and one}
+    marks = {key: value for key, value in (steps or {}).items()
+             if isinstance(key, str) and isinstance(value, dict)}
+    asked |= set(marks)
+    if not asked:
+        return {}
+    settings = own.load() if settings is None else settings
+    since_s = _seconds(since)
+    needles = [one.encode("utf-8") for one in asked]
+    homes, _unresolved = folders.homes(settings)
+    found: dict[str, dict] = {}
+    states_of: dict[str, states.State | None] = {}
+    events_of: dict[str, list[dict]] = {}
+    marked_rounds = {str(mark.get("round")) for mark in marks.values()}
+    for home in homes:
+        for summary in index.rounds(home.project, home.rounds_dir):
+            if summary.unreadable is not None:
+                continue
+            wanted = summary.name in marked_rounds
+            if not wanted and not _in_reach(summary, since_s):
+                continue
+            path = log.round_log(summary.log_dir)
+            try:
+                data = path.read_bytes()
+            except OSError:
+                continue
+            holds = any(needle in data for needle in needles)
+            if not holds and not wanted:
+                continue
+            try:
+                events = log.parse_round(path, data)
+            except (NoLog, Unreadable, OSError):
+                continue
+            if wanted:
+                states_of[summary.name] = states.fold(events)
+                events_of[summary.name] = events
+            if holds:
+                for launch, answer in _answers(summary.name, events, asked).items():
+                    if found.get(launch, {}).get("result") is None:
+                        found[launch] = answer
+    for launch, mark in marks.items():
+        if launch in found:
+            continue
+        name = str(mark.get("round"))
+        if _records_result(mark.get("step"), states_of.get(name)):
+            found[launch] = {"round": name, "step": mark.get("step"),
+                             "stage": mark.get("stage"), "claimed": None,
+                             "result": _unclaimed_result(events_of.get(name, []), launch,
+                                                         mark)}
+    return found
+
+
+def _unclaimed_result(events: list[dict], launch: str, mark: Mapping) -> dict | None:
+    """The result of the first verdict in `events` stamped with `launch` for the step and
+    stage of `mark`; None when there is none. A step of the round has no stage, so the
+    mark's stage doesn't count for it."""
+    for event in events:
+        if event.get("type") != "verdict.recorded" or event.get("launch") != launch:
+            continue
+        made, made_stage = board.event_step(event)
+        if made == mark.get("step") and (made_stage is None
+                                         or made_stage == mark.get("stage")):
+            return _result_of(event)
+    return None
+
+
+__all__ = ["DUE_REASONS", "NOT_COMMISSIONED", "NO_SUCH_STAGE", "RESULT_STEPS",
+           "ROUND_CLOSED", "STAGE_STATES", "UNREADABLE", "check_due", "launch_results",
+           "queue_work", "stage_build", "work_of", "step_launch"]

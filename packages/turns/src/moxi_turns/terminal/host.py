@@ -23,8 +23,11 @@ Each ref is written down before the tool is written to, and kept for the host's 
 life: a ref that went in answers `taken` again and is never sent twice. Nothing is held
 and nothing runs out: a text may wait in the tool's queue for hours.
 
-The end, in this order: the tool's client, then the window (its watchdog closed), then
-the leader the launch's socket names in its lock file, ended only when its command line
+`put_in` with no text also says how many sessions the terminal holds open (`sessions`,
+one of `results.PUT_IN_SESSIONS`), from what the tool's way in has just read.
+
+The end, in this order: the tool's client, then the window (its watchdog closed), then,
+for a tool with a leader (`HAS_LEADER`), the leader the launch's socket names in its lock file, ended only when its command line
 is a leader's, it started before the lock was last written, and it is still that process.
 The host keeps a record of itself (its own pid and start time, and the socket's name) in
 turns' runtime folder, outside every endpoint's directory, from before the window opens
@@ -57,13 +60,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..harness import Harness, Live
-from ..results import Agents, PutIn, Shown
+from ..results import PUT_IN_SESSIONS, Agents, PutIn, Shown
 
 log = logging.getLogger("moxi.turns.terminal")
 
 PROG = "moxi-turns-terminal-host"
 #: The tools the host knows, each by its `--harness` name and the module that is its own.
-TOOLS = {"grok": "moxi_turns.terminal.grok"}
+TOOLS = {
+    "grok": "moxi_turns.terminal.grok",
+    "muse": "moxi_turns.terminal.muse",
+}
 #: How long `put_in` may take in all, the list and the wait for an early refusal
 #: together, in seconds: well within the library's read bound (`client.READ_S`).
 PUT_IN_WAIT_S = 1.5
@@ -98,6 +104,27 @@ class UsageError(Exception):
 
 
 # -- places --------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Start:
+    """What the host gives a tool's `window_argv`: the launch's socket (a tool with a
+    leader runs it there), the session id it opens with, Moxi's start text, a folder of
+    the launch's own for files the tool reads (its hooks), and the window's environment
+    and folder."""
+
+    socket: str
+    session_id: str
+    text: str
+    hooks_dir: str
+    env: Mapping[str, str]
+    cwd: str
+
+
+def has_leader(tool) -> bool:
+    """Whether the tool keeps a leader process on the launch's socket, which the host
+    ends after the window and a later host ends when a killed one left it."""
+    return bool(getattr(tool, "HAS_LEADER", False))
+
 
 def tool_module(name: str):
     target = TOOLS.get(name)
@@ -248,6 +275,8 @@ def left_behind(env: Mapping[str, str] | None = None) -> list[Left]:
         if host_alive(record):
             continue
         tool = tool_module(record.harness)
+        if not has_leader(tool):
+            continue
         socket = socket_for(record.name, env)
         leader = leader_of(tool, socket)
         if leader is not None:
@@ -263,6 +292,10 @@ def end_left_behind(env: Mapping[str, str] | None = None) -> None:
             continue
         tool = tool_module(record.harness)
         socket = socket_for(record.name, env)
+        if not has_leader(tool):
+            with contextlib.suppress(OSError):
+                record.path.unlink()
+            continue
         left = end_leaders(tool, socket)
         if left is None:
             remove_place(tool, socket, record.path)
@@ -339,10 +372,10 @@ class TerminalHost(Harness):
     def put_in(self, text: str | None, ref: str | None, sender: str | None) -> PutIn:
         deadline = time.monotonic() + PUT_IN_WAIT_S
         if text is None:
-            found = self._check(deadline=time.monotonic() + LIST_WAIT_S)
+            found, sessions = self._check(deadline=time.monotonic() + LIST_WAIT_S)
             if isinstance(found, str):
-                return PutIn("can")
-            return PutIn("refused", found.code, found.reason)
+                return PutIn("can", sessions=sessions)
+            return PutIn("refused", found.code, found.reason, sessions=sessions)
         with self._lock:
             entry = self._refs.get(ref)
             mine = entry is None
@@ -398,7 +431,8 @@ class TerminalHost(Harness):
         if not self._putting.acquire(timeout=max(0.0, min(0.5, deadline - time.monotonic()))):
             return self._refuse(entry, "turn-runs", "another text from Moxi is going in now")
         try:
-            found = self._check(deadline=min(deadline, time.monotonic() + LIST_WAIT_S))
+            found, _sessions = self._check(
+                deadline=min(deadline, time.monotonic() + LIST_WAIT_S))
             if not isinstance(found, str):
                 return self._refuse(entry, found.code, found.reason)
             with self._lock:
@@ -413,20 +447,27 @@ class TerminalHost(Harness):
             self._putting.release()
 
     def _check(self, *, deadline: float):
-        """The session a text goes to now, or why none (the tool's `NotNow`)."""
+        """The session a text goes to now, or why none (the tool's `NotNow`), with how
+        many sessions the terminal holds open (`PUT_IN_SESSIONS`): `unknown` unless the
+        tool's way in has just read it."""
         not_now = self.tool.NotNow
         if self.ending is not None:
-            return not_now("no-answer", f"the terminal host is ending: {self.ending}")
+            return (not_now("no-answer", f"the terminal host is ending: {self.ending}"),
+                    "unknown")
         way = self.way
         if way is None or not way.alive:
-            return not_now("no-answer", self.client_down
-                           or f"{self.title}'s client for Moxi isn't running now")
-        found = way.check(deadline=deadline)
+            return (not_now("no-answer", self.client_down
+                            or f"{self.title}'s client for Moxi isn't running now"),
+                    "unknown")
+        found, sessions = way.check(deadline=deadline)
+        if sessions not in PUT_IN_SESSIONS:
+            sessions = "unknown"
         if isinstance(found, str):
             with self._lock:
                 if self._turn is not None and self._turn[0] == found:
-                    return not_now("turn-runs", f"a turn runs in {self.title}'s terminal")
-        return found
+                    return (not_now("turn-runs", f"a turn runs in {self.title}'s terminal"),
+                            sessions)
+        return found, sessions
 
     # -- what the tool's way in tells ---------------------------------------------------------
 
@@ -586,8 +627,9 @@ class Launch:
             context = endpoint.ready("startup", self.session_id, announce=False)
             start_text = "\n\n".join(part for part in (self.instructions, context)
                                      if part)
-            argv = self.tool.window_argv(self.words, self.socket, self.session_id,
-                                         start_text)
+            argv = self.tool.window_argv(self.words, Start(
+                socket=self.socket, session_id=self.session_id, text=start_text,
+                hooks_dir=str(endpoint.dir), env=self.env, cwd=self.cwd))
             size, most = command_line_room(argv, self.env)
             if size > most:
                 raise ValueError(
@@ -595,7 +637,12 @@ class Launch:
                     f"bytes, and with it the command line is {size}, more than this "
                     f"system takes ({most}): shorten the instructions, or what the "
                     "session-start listeners add")
-            write_record(self.record, harness=self.tool.HARNESS, name=self.name)
+            if has_leader(self.tool):
+                write_record(self.record, harness=self.tool.HARNESS, name=self.name)
+            else:
+                say_first = getattr(self.tool, "say_first", None)
+                if say_first is not None:
+                    self.say(say_first())
             host.way = self.tool.Way(host, program=self.words[0], socket=self.socket,
                                      env=self.env, cwd=self.cwd,
                                      session_id=self.session_id)
@@ -634,8 +681,9 @@ class Launch:
         on this one thread, which lives until the launch ends: Grok ends its client when
         the thread that started it ends, not only when the process does."""
         deadline = time.monotonic() + LEADER_WAIT_S
-        while time.monotonic() < deadline and not self._ended.is_set() \
-                and not self.tool.leader_up(self.socket) and not self.window_exited():
+        while has_leader(self.tool) and time.monotonic() < deadline \
+                and not self._ended.is_set() and not self.tool.leader_up(self.socket) \
+                and not self.window_exited():
             time.sleep(POLL_S)
         self._start_client()
         while True:
@@ -761,7 +809,10 @@ class Launch:
                 if host.way is not None:
                     host.way.close()
         self._end_window()
-        if self.window is not None or self.record.exists():
+        if not has_leader(self.tool):
+            with contextlib.suppress(OSError):
+                self.record.unlink()
+        elif self.window is not None or self.record.exists():
             left = end_leaders(self.tool, self.socket)
             if left is None:
                 remove_place(self.tool, self.socket, self.record)
@@ -882,9 +933,9 @@ def main(argv: list[str] | None = None) -> int:
 
 __all__ = [
     "Entry", "LEADER_READS", "Launch", "Left", "PROG", "PUT_IN_WAIT_S", "Record",
-    "Refused", "TOOLS", "TerminalHost", "UsageError", "end_leaders", "end_left_behind",
-    "launch", "leader_of", "left_behind", "main", "one_env", "read_records",
-    "records_dir", "socket_for",
+    "Refused", "Start", "TOOLS", "TerminalHost", "UsageError", "end_leaders",
+    "end_left_behind", "has_leader", "launch", "leader_of", "left_behind", "main",
+    "one_env", "read_records", "records_dir", "socket_for",
 ]
 
 

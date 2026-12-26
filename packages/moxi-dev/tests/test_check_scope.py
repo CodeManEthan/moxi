@@ -116,7 +116,7 @@ def test_the_outer_starts_the_same_check_as_an_inner_and_prints_nothing_after_it
     assert check.main(["--base", "main"]) == 0
     made = outer.made[0]
     assert made.kind == "check" and made.host == HOST
-    assert made.command == [sys.executable, "-m", "moxi_dev", "check", "--base", "main"]
+    assert made.command == [sys.executable, "-P", "-m", "moxi_dev", "check", "--base", "main"]
     assert (made.found.high_mib, made.found.max_mib) == (8000, 9536)
     assert capsys.readouterr().out == "" and in_repo.calls == []
 

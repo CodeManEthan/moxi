@@ -2,7 +2,8 @@
 
 sessions reads transcripts where each harness keeps them. Except for an ended Claude Code
 shell's kept output tail, every reader of sessions loses what a harness deletes.
-`retention()` reads each harness's setting as it is set and changes nothing:
+`retention()` reads each harness's setting as it is set and changes nothing, for each of
+the seven harnesses sessions reads:
 
 * Claude Code: `cleanupPeriodDays` in `settings.json` under `${CLAUDE_CONFIG_DIR:-~/.claude}`.
   Claude Code deletes transcripts older than that many days; unset, 30.
@@ -11,18 +12,31 @@ shell's kept output tail, every reader of sessions loses what a harness deletes.
   `${CODEX_HOME:-~/.codex}/config.toml`, which compresses rollouts to `.jsonl.zst` (sessions
   lists those but reads none), and archiving a thread, which moves its rollout under
   `archived_sessions/` beside the sessions root, where sessions doesn't read.
-* OpenCode: sessions reads no retention setting for it.
+* OpenCode and Antigravity: sessions reads no retention setting for them.
 * Muse Code: `session_retention_days` in `${XDG_CONFIG_HOME:-~/.config}/muse/settings.json`
   on Unix; unset keeps sessions, and a positive value keeps them that many days. On
   Windows Muse Code does not apply the setting (its session retention runs on Unix
   only), so sessions are kept there whatever it says.
 * Grok Build: `storage.cleanup_ttl_days` in `${GROK_HOME:-~/.grok}/config.toml`; unset
   or zero keeps idle sessions, and a positive value deletes them after that many days.
+* Pi: no setting deletes sessions by age; Pi deletes a session only when the person
+  deletes it in its session picker. Nothing is read for it.
+
+**Accounts.** sessions reads the transcripts of every account the core `accounts` list
+gives a harness, so a harness that can have several (Claude Code and Codex) gets one
+answer per config folder: the environment's own first, then each configured account's,
+read as source.py reads the roots (`moxi.accounts.listed`, `env_for`, and `path_key`, so a
+folder listed twice is read once). A list that can't be read reads as the environment's
+folder alone, as the roots do. With several answers each names its folder in its lines
+and `brief`, and an account folder that doesn't exist or can't be read says so (a
+configured account's warns), which a folder with no settings file (the default days)
+never does. With one, the answer is the environment's alone, as it reads without the
+list.
 
 For Claude Code and Codex it also names the archive folders sessions' config gives
-(`claude.archives`, `codex.archives`) in `archive_dirs` and a line, without touching them:
-what a folder holds stays as long as whoever keeps it keeps it, and sessions never changes
-it.
+(`claude.archives`, `codex.archives`) in `archive_dirs` and a line, without touching them,
+on the harness's first answer only: what a folder holds stays as long as whoever keeps it
+keeps it, and sessions never changes it.
 
 Each harness's answer is a `Retention`, with `lines` that a setup prints and `brief`, the
 doctor's words. The files are found over the environment (this process's unless one is
@@ -41,9 +55,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from moxi import accounts as moxi_accounts
 from moxi import harnesses as harness_table
+from moxi.config import ConfigError
 
-from .shape import ANTIGRAVITY, CLAUDE, CODEX, GROK, MUSE, OPENCODE
+from .shape import ANTIGRAVITY, CLAUDE, CODEX, GROK, MUSE, OPENCODE, PI
 
 #: Claude Code's setting, and the days it keeps transcripts when the setting is unset.
 CLAUDE_KEY = "cleanupPeriodDays"
@@ -65,8 +81,10 @@ HEAD = ("sessions reads transcripts where each harness keeps them; except an end
 class Retention:
     """One harness's retention as set.
 
-    * `harness`: `claude`, `codex`, `opencode` or `grok`.
-    * `file`: the settings file read (None for OpenCode); `key`: the setting read there.
+    * `harness`: `claude`, `codex`, `opencode`, `muse`, `grok`, `antigravity` or `pi`.
+      Claude Code and Codex have one per config folder sessions reads.
+    * `file`: the settings file read (None for OpenCode, Antigravity, Pi, and Muse Code
+      on Windows), under the account's folder; `key`: the setting read there.
     * `value`: the setting as written, None when the file doesn't set it or doesn't exist.
     * `reason`: why the file could not be read or parsed, else None.
     * `archive` and `archived`: Codex's archive folder and the rollouts in it now (None
@@ -74,10 +92,11 @@ class Retention:
     * `archive_dirs`: the archive folders sessions' config names for the harness, in the
       order read; none for OpenCode. Named, never opened.
     * `warn`: true when something here takes transcripts from sessions that the user may
-      not expect: a file that can't be read, Codex's compression switched on, or a
-      `cleanupPeriodDays` that is not a whole number of days, 1 or more.
+      not expect: a file that can't be read, a configured account's folder that doesn't
+      exist or can't be read, Codex's compression switched on, or a `cleanupPeriodDays` that is
+      not a whole number of days, 1 or more.
     * `lines`: what a setup prints, each a plain sentence; `brief`: one short clause for the
-      doctor.
+      doctor. Where a harness has several answers, each names its config folder.
     """
 
     harness: str
@@ -224,6 +243,16 @@ def _opencode() -> Retention:
                      brief="OpenCode: no setting read")
 
 
+def _pi() -> Retention:
+    """Pi: no setting deletes its sessions by age (read in Pi 0.73.1's settings and
+    sessions documentation and its session picker); a session goes only when the person
+    deletes it there."""
+    return Retention(PI, None, None, None, None, warn=False,
+                     lines=("Pi: no setting deletes sessions by age; Pi deletes a session "
+                            "only when you delete it in its session picker.",),
+                     brief="Pi: no age limit")
+
+
 def _no_setting(harness: str) -> Retention:
     from moxi.harnesses import display_name
 
@@ -330,14 +359,105 @@ def _with_archives(item: Retention, env: Mapping[str, str] | None = None) -> Ret
         brief=f"{item.brief}; {len(asked_dirs)} archive folder{'s' if many else ''}")
 
 
+def account_envs(harness: str, env: Mapping[str, str]) -> list[tuple[Path, dict[str, str]]]:
+    """Each config folder of `harness` sessions reads, with the environment that names
+    it: `env`'s own first, then each configured account of the core `accounts` list, as
+    `source` reads the roots: each account's variable from `moxi.accounts.env_for`, and a
+    folder already given (by `moxi.accounts.path_key`) left out. A list that can't be read
+    gives `env`'s folder alone."""
+    base = dict(env)
+    own = harness_table.own_dir(harness, base)
+    assert own is not None
+    found = [(own, base)]
+    seen = {moxi_accounts.path_key(own, base)}
+    try:
+        listed = moxi_accounts.listed(harness, base)
+    except ConfigError:
+        listed = []
+    for account in listed:
+        if not account.configured:
+            continue
+        account_env = dict(base)
+        for name, value in moxi_accounts.env_for(account).items():
+            if value is None:
+                account_env.pop(name, None)
+            else:
+                account_env[name] = value
+        config_dir = harness_table.own_dir(harness, account_env)
+        if config_dir is None:
+            continue
+        key = moxi_accounts.path_key(config_dir, base)
+        if key not in seen:
+            seen.add(key)
+            found.append((config_dir, account_env))
+    return found
+
+
+def _dir_problem(config_dir: Path) -> str | None:
+    """Why an account's config folder can't be read: it doesn't exist, isn't a folder,
+    or can't be listed; None when it can."""
+    try:
+        with os.scandir(config_dir):
+            return None
+    except FileNotFoundError:
+        return "doesn't exist"
+    except NotADirectoryError:
+        return "is not a folder"
+    except OSError as exc:
+        return f"cannot be read: {_why(exc)}"
+
+
+def _named(item: Retention, config_dir: Path, env: Mapping[str, str]) -> Retention:
+    """`item` with its folder after the harness's name in each line and its brief."""
+    label = harness_table.display_name(item.harness, env)
+    head, named = f"{label}: ", f"{label} ({config_dir}): "
+
+    def put(text: str) -> str:
+        return named + text.removeprefix(head) if text.startswith(head) else text
+
+    return replace(item, lines=tuple(put(line) for line in item.lines),
+                   brief=put(item.brief))
+
+
+def _gone(config_dir: Path, problem: str, read: Retention, env: Mapping[str, str], *,
+          warn: bool) -> Retention:
+    """The answer for an account folder that can't be read: `read`'s file, key and
+    archive, and the folder's problem in place of its setting."""
+    label = harness_table.display_name(read.harness, env)
+    return replace(read, value=None, reason=f"{config_dir} {problem}", warn=warn,
+                   lines=(f"{label} ({config_dir}): the account's folder {config_dir} "
+                          f"{problem}, so its setting is not known.",),
+                   brief=f"{label} ({config_dir}): folder {problem}")
+
+
+def _accounts(harness: str, read, env: Mapping[str, str]) -> tuple[Retention, ...]:
+    """`read`'s answer for each config folder of `harness` sessions reads, the
+    environment's first and alone named by its harness when it is the only one, with the
+    archive folders on the first answer. A configured account's folder that can't be
+    read warns; the environment's own, which may simply be unused, says so and doesn't."""
+    found = account_envs(harness, env)
+    if len(found) == 1:
+        return (_with_archives(read(found[0][1]), env),)
+    out = []
+    for number, (config_dir, account_env) in enumerate(found):
+        item = read(account_env)
+        problem = _dir_problem(config_dir)
+        out.append(_gone(config_dir, problem, item, env, warn=number > 0)
+                   if problem is not None else _named(item, config_dir, env))
+    out[0] = _with_archives(out[0], env)
+    return tuple(out)
+
+
 def retention(env: Mapping[str, str] | None = None) -> tuple[Retention, ...]:
-    """Each harness's retention as set, Claude Code, Codex, OpenCode, Grok Build in order, over
-    `env` (this process's when None), with the archive folders sessions' config names.
-    Reads three small files and lists one folder; opens no archive folder and writes
-    nothing."""
+    """Each harness's retention as set, over `env` (this process's when None): Claude
+    Code's and then Codex's for each config folder sessions reads (`account_envs`), the
+    environment's first, then OpenCode, Muse Code, Grok Build, Antigravity and Pi, with
+    the archive folders sessions' config names. Reads a few small files per folder and
+    lists each Codex archive folder; opens no archive folder sessions' config names and
+    writes nothing."""
     env = os.environ if env is None else env
-    return (_with_archives(_claude(env), env), _with_archives(_codex(env), env),
-            _opencode(), _muse(env), _grok(env), _no_setting(ANTIGRAVITY))
+    return (*_accounts(CLAUDE, _claude, env), *_accounts(CODEX, _codex, env),
+            _opencode(), _muse(env), _grok(env), _no_setting(ANTIGRAVITY), _pi())
 
 
 def lines(env: Mapping[str, str] | None = None) -> list[str]:
@@ -349,5 +469,5 @@ def lines(env: Mapping[str, str] | None = None) -> list[str]:
 
 
 __all__ = ["CLAUDE_DEFAULT_DAYS", "CLAUDE_KEY", "CODEX_ARCHIVE", "CODEX_KEY", "GROK_KEY",
-           "HEAD", "MUSE_KEY", "Retention", "claude_settings", "codex_home", "lines",
-           "muse_settings", "retention"]
+           "HEAD", "MUSE_KEY", "Retention", "account_envs", "claude_settings", "codex_home",
+           "lines", "muse_settings", "retention"]

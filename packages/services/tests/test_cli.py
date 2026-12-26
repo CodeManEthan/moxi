@@ -23,7 +23,7 @@ PY = sys.executable
 
 ROW_KEYS = {"id", "module", "name", "form", "kind", "project", "launches_session", "flag",
             "switch", "verdict", "state", "enabled", "pid", "since", "last_run", "health",
-            "approval"}
+            "approval", "note"}
 VERDICT_KEYS = {"state", "reason", "fix", "unknown", "cause"}
 
 

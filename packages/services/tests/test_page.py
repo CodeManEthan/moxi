@@ -39,6 +39,8 @@ PY = sys.executable
 
 @pytest.fixture(autouse=True)
 def fresh_page(monkeypatch, site, fake):
+    # The operator's own page: its requests carry ui's person mark.
+    monkeypatch.setattr(pagehandlers, "page_person", lambda: True)
     """A job table of its own per test, no health results kept from another, no module
     rows but a test's own, and a fake supervisor."""
     table = jobs.Jobs(LB.busy)
@@ -111,7 +113,7 @@ def ended(job: str, within: float = 10.0) -> dict:
 
 
 def a_daemon(name: str = "web", **extra) -> None:
-    out = acts.add_written(name, [PY, "-m", "http.server"], caller=approvals.PAGE, **extra)
+    out = acts.add_written(name, [PY, "-m", "http.server"], caller=approvals.PERSON, **extra)
     assert out.ok, out
 
 
@@ -126,7 +128,7 @@ def _refuse_loose(monkeypatch) -> None:
 
 
 def a_timer(name: str = "nightly", **extra) -> None:
-    out = acts.add_written(name, [PY], is_timer=True, every="1h", caller=approvals.PAGE,
+    out = acts.add_written(name, [PY], is_timer=True, every="1h", caller=approvals.PERSON,
                             **extra)
     assert out.ok, out
 
@@ -160,7 +162,9 @@ def test_rows_lists_every_row_with_its_verdict_and_state():
     listed = read("/api/rows")
     assert (listed["state"], listed["detail"], listed["problems"]) == ("up", None, [])
     by_id = {r["id"]: r for r in listed["rows"]}
-    assert set(by_id) == {"services/web", "services/nightly", "services/alerts"}
+    # The operator's turn-on records an approval, which brings the approval watch.
+    assert set(by_id) == {"services/web", "services/nightly", "services/alerts",
+                          "services/approvals"}
     assert by_id["services/alerts"]["form"] == "module"
     web, nightly = by_id["services/web"], by_id["services/nightly"]
     assert (web["form"], web["kind"], web["flag"], web["state"]) == (
@@ -265,7 +269,7 @@ def test_timing_is_a_written_or_module_timers_schedule_as_declared(site, fake):
     assert out.ok, out
     fake.foreign["backup.timer"] = Unit("timer", enabled=True)
     assert acts.add_adopted("backup", "backup.timer", enable=True, is_timer=True,
-                            caller=approvals.PAGE).ok
+                            caller=approvals.PERSON).ok
     rows_now = by_id()
     assert rows_now["services/hourly"]["timing"] == {"every": "1h", "at": None, "days": None}
     assert rows_now["services/weekly"]["timing"] == {"every": None, "at": ["09:00"],
@@ -313,6 +317,56 @@ def test_has_settings_is_true_for_a_module_row_whose_module_has_settings(site):
         "clock/tick", "clock/chime", "clock/nudge", "services/alerts"}
     assert read("/api/row", "id=clock/tick")["row"]["has_settings"] is True
     assert read("/api/row", "id=slots/keeper")["row"]["has_settings"] is False
+
+
+BELL = '''
+SUMMARY = "bell"
+SETTINGS = "settings.toml"
+TIMERS = {"ring": {"command": "moxi-bell-ring", "every": "1h", "switch": "ring.enabled"},
+          "hush": {"command": "moxi-bell-hush", "every": "1h", "switch": "hush.enabled"}}
+'''
+
+BELL_SETTINGS = '''
+[ring.enabled]
+type = "bool"
+default = true
+doc = "Whether the bell rings."
+read = "use"
+label = "Ring the bell"
+
+[hush.enabled]
+type = "bool"
+default = true
+doc = "Whether the bell hushes."
+read = "use"
+'''
+
+
+def test_one_rows_read_gives_its_switchs_label_or_null(site):
+    from services_kit import add, adopted
+
+    site.module("bell", BELL)
+    site.write("moxi_bell/settings.toml", BELL_SETTINGS)
+    a_daemon()
+    add(**adopted("backup", platform="linux"))
+    assert read("/api/row", "id=bell/ring")["switch_label"] == "Ring the bell"
+    assert read("/api/row", "id=services/alerts")["switch_label"] == "Alert on failing checks"
+    # A switch whose setting has no label, a switch table's entry, and a row with none.
+    assert read("/api/row", "id=bell/hush")["switch_label"] is None
+    assert read("/api/row", "id=backup")["row"]["switch"] == "adopted.backup"
+    assert read("/api/row", "id=backup")["switch_label"] is None
+    assert read("/api/row", "id=web")["switch_label"] is None
+    # The list's rows carry no label.
+    assert "switch_label" not in by_id()["bell/ring"]
+
+
+def test_a_switchs_label_is_marked_so_the_gateway_sends_it_null():
+    # The gateway sends every value marked `redact` as null; the phone's own read is
+    # `test_browser_phone.py`'s.
+    returns = next(r for r in LB.export(page.PAGE)["routes"]
+                   if r["path"] == "/api/row")["returns"]
+    label = returns["switch_label"]
+    assert (label["type"], label["mark"], label["nullable"]) == ("string", "redact", True)
 
 
 def test_a_settings_schema_that_cannot_be_read_gives_no_settings(site):
@@ -394,14 +448,15 @@ def test_no_refusal_the_gateway_can_reach_names_the_store_or_the_home(store_path
             query = "&".join(f"{k}={'web' if k == 'id' else 'x'}" for k in route.query)
             answers[route.path] = get(route.path, query)
         else:
-            answers[route.path] = post(route.path, {"id": "web"}, key=f"{n:043d}")
+            body = {"id": "web", **({"digest": "d"} if "digest" in route.body else {})}
+            answers[route.path] = post(route.path, body, key=f"{n:043d}")
     for path, (status, body) in answers.items():
         if 400 <= status < 500:
             text = json.dumps(body)
             assert not any(s in text for s in hidden), (path, text)
     row_routes = [r.path for r in reached
                   if r.path in ("/api/row", "/api/ends") or r.confirmed]
-    assert len(row_routes) == 8, row_routes
+    assert len(row_routes) == 11, row_routes
     for path in row_routes:
         assert answers[path] == (422, {"refused": says}), (path, answers[path])
     if spoil is not None:
@@ -973,7 +1028,7 @@ def test_an_adopted_rows_unit_is_its_own(fake):
 
     fake.foreign["backup.service"] = Unit("daemon", enabled=True, active=True)
     assert acts.add_adopted("backup", "backup.service", enable=True,
-                            caller=approvals.PAGE).ok
+                            caller=approvals.PERSON).ok
     found = read("/api/row", "id=backup")
     assert (found["unit"], found["units"]) == ("backup.service", ["backup.service"])
 

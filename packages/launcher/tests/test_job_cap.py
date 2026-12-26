@@ -727,7 +727,8 @@ def test_a_lost_run_whose_scope_ended_with_its_waiter_says_so(tmp_path, queue_on
     tick.tick(room_api=None, teller=None)
     tick.tick(room_api=None, teller=None)
     ended = job("c1")
-    assert ended.state == "failed"
+    # A lost command job is re-queued (test_requeue.py); its end still says why.
+    assert (ended.state, ended.runs[-1]["end"]["outcome"]) == ("waiting", "lost")
     assert ended.runs[-1]["end"]["cause"] == jobcap.WAITER_GONE
 
 

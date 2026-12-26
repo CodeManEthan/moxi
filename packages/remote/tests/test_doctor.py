@@ -35,6 +35,15 @@ def test_the_row_is_off_until_the_timer_is_enabled():
     assert found.fix == "moxi config set remote sweep.enabled true"
 
 
+def test_the_off_row_says_when_only_a_hand_sweep_clears_uvs_cache():
+    write("remote", "[sweep]\nprune_uv_cache = true\n")
+    found = row()
+    assert found.state == "off"
+    assert found.detail == ("sweep.enabled is off, so no hourly sweep runs; "
+                            "sweep.prune_uv_cache is on, so only a sweep by hand clears "
+                            "uv's cache")
+
+
 def test_the_enabled_timer_warns_when_no_machine_holds_a_sweep_role():
     enable(machine=False)
     found = row()

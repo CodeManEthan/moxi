@@ -270,6 +270,8 @@ def test_each_resolver_gives_its_default_from_a_home_alone(tmp_path):
     assert where(places, "Codex's home") == [real(home / ".codex")]
     assert where(places, "OpenCode's config folder") == [real(home / ".config/opencode")]
     assert where(places, "Pi's agent folder") == [real(home / ".pi/agent")]
+    assert where(places, "Muse's config folder") == [real(home / ".config/muse")]
+    assert where(places, "Antigravity's config folder") == [real(home / ".gemini/config")]
     assert where(places, "the systemd user unit folder") == [real(home / ".config/systemd/user")]
     assert where(places, "the launchd agents folder") == [real(home / "Library/LaunchAgents")]
     assert all(place.why == "HOME as this run's first process saw it" for place in places)
@@ -304,6 +306,7 @@ def test_each_resolver_gives_the_place_its_own_variable_names(tmp_path):
     xdg = {"HOME": str(tmp_path / "h"), "XDG_CONFIG_HOME": str(tmp_path / "x")}
     places = _guard.places_of(xdg, account=False)
     assert real(tmp_path / "x" / "opencode") in where(places, "OpenCode's config folder")
+    assert where(places, "Muse's config folder") == [real(tmp_path / "x/muse")]
     assert where(places, "the systemd user unit folder") == [real(tmp_path / "x/systemd/user")]
 
 

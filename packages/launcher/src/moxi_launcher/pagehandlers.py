@@ -13,8 +13,10 @@ with the launch log, its park entries and read-only crash discovery) and the ses
 **A live launch** is one not `failed` whose process runs now: `moxi.proc.alive` on the pid
 and start time its row recorded, or, with no pid, on the endpoint that claimed it
 (`live.alive` and `live.live`, which this module imports and offers under its own name). That
-costs one store read and one look at a process per row, and asks turns nothing, so the
-`sessions` topic can gather it every few seconds; the past-sessions list, which asks turns
+read costs what runs, not what ever ran: a few columns of each launch that may run, the
+system's pids once, a look at a process only for a pid listed there, and the whole rows of
+the live launches alone; it asks turns nothing, so the `sessions` topic can gather it
+every few seconds; the past-sessions list, which asks turns
 about each entry, is read only when the page asks for it. A live launch whose state can't
 be read (a keep-warm launch's cache read failing, say) is marked `unreadable` in its own
 entry, naming only the exception's class, and the other entries still stand.
@@ -26,9 +28,11 @@ when its value changed. One poller feeds all three: an asyncio task started by t
 call of the stream route or of `/api/running`, living for the rest of the process. Every
 `TICK` seconds it reads the launch log's data version, and asks each topic for a rebuild
 when it moved, or when `REGATHER` seconds have passed without one: a session's process
-ending writes nothing to the log, nor does a spawning row turning stale. The poller is not
-a request, a stream or a busy hold, so it never delays the server's idle exit. It survives
-every exception: a failure is logged once per class and the next tick reads again.
+ending writes nothing to the log, nor does a spawning row turning stale. The topics
+`sessions` and `running` of one rebuild share one read of the live launches
+(`_LiveRows`). The poller is not a request, a stream or a busy hold, so it never delays
+the server's idle exit. It survives every exception: a failure is logged once per class
+and the next tick reads again.
 
 **The launches running now** (`/api/running` and the topic `running`) are `api.running`'s,
 each with where it runs, its folder sent as the last segment of its directory and never
@@ -37,7 +41,7 @@ session (`joiner`): its cache, what it waits on, whether keep-warm covers it, wh
 keep-warm's next nudge is due (`next_keep_alive_at`, set only while covered), and its
 session's latest message. A launch with none kept has `cache`, `waits`, `activity` and
 `next_keep_alive_at` null and `covered` false. The read costs one look at the launch log
-and one at a process per launch, as the `sessions` topic does, and asks no other module:
+and at the processes, as the `sessions` topic's does, and asks no other module:
 the joiner reads the other modules on a task of its own, started with the poller, which
 the poller never awaits, and its pass asks the topic for a rebuild when it ends. The
 first call of `/api/running` waits for the first pass, for at most `FIRST_JOIN_WAIT_S`
@@ -281,6 +285,9 @@ TICK = 1.0
 REGATHER = 5.0
 #: Seconds the first call of `/api/running` waits for the feed's first join pass to end.
 FIRST_JOIN_WAIT_S = 3.0
+#: Seconds the list of the harnesses whose program is found is kept before it is looked
+#: up again: the `running` topic is gathered every few seconds.
+INSTALLED_KEEP_S = 60.0
 
 log = logging.getLogger("moxi.launcher.page")
 
@@ -1513,12 +1520,14 @@ def unreadable(row: store.LaunchRow, err: BaseException) -> dict[str, Any]:
             "run_id": None, "unreadable": UNREADABLE.format(type(err).__name__)}
 
 
-def live_states(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    """The state of every live launch, newest first. A launch whose state can't be read
-    is marked `unreadable` in its own entry, and the others still stand."""
+def live_states(conn: sqlite3.Connection,
+                rows: Sequence[store.LaunchRow] | None = None) -> list[dict[str, Any]]:
+    """The state of every live launch, newest first: of each of `rows` when they are
+    given (`live`'s, read already), else of those `live` reads now. A launch whose state
+    can't be read is marked `unreadable` in its own entry, and the others still stand."""
     api = slots.api()
     found = []
-    for row in live(conn):
+    for row in (live(conn) if rows is None else rows):
         try:
             found.append(_readable(state.of_launch(conn, row, slots_api=api)))
         except Exception as exc:
@@ -1598,11 +1607,15 @@ def read_sessions(call: Any) -> dict[str, Any]:
 # -- /api/events and its poller -------------------------------------------------------------
 
 
-def gather_sessions() -> dict[str, Any]:
-    """The `sessions` topic's value: every live launch's state. Never raises."""
+def gather_sessions(
+        live_rows: Callable[[], Sequence[store.LaunchRow]] | None = None) -> dict[str, Any]:
+    """The `sessions` topic's value: every live launch's state, of the rows `live_rows`
+    gives when it is given (the feed's `_LiveRows.rows`), else of those read now. Never
+    raises."""
     try:
+        rows = None if live_rows is None else live_rows()
         with _store() as conn:
-            found = [] if conn is None else live_states(conn)
+            found = [] if conn is None else live_states(conn, rows)
     except Exception as exc:
         return _failed(exc, "gathering the live launches' state failed", sessions=[])
     return _up(sessions=found)
@@ -1926,28 +1939,103 @@ async def tick_queue(call: Any) -> dict[str, Any]:
             "lines": list(done.lines)}
 
 
+async def set_title(call: Any) -> dict[str, Any]:
+    """`POST /api/title`: keep the title of a launch's session, shown over its name, or
+    clear it with an empty title. Refused for a title `names.title` refuses and for a
+    launch the log doesn't hold; the title is kept on the launch's row alone."""
+    request_id = str(call.body["request"])
+    try:
+        title = names.title(str(call.body["title"]))
+    except ValueError as exc:
+        return {"refused": {"code": "bad-title", "row": None, "problem": str(exc),
+                            "hint": "edit the title and try again"}, "title": None}
+    with call.busy("title"):
+        try:
+            row = await aio.offload(lambda: _keep_title(request_id, title))
+        except Exception as exc:
+            return {"refused": _unexpected(exc, "keeping a title failed"), "title": None}
+    if row is None:
+        return {"refused": {"code": "unknown-launch", "row": None,
+                            "problem": "This session is not in the launch log.",
+                            "hint": "reload the page to see the sessions running now"},
+                "title": None}
+    await _notify_changed()
+    return {"refused": None, "title": row.title}
+
+
+def _keep_title(request_id: str, title: str | None) -> store.LaunchRow | None:
+    with _store() as conn:
+        return None if conn is None else store.set_title(conn, request_id, title)
+
+
 def running_entry(found: api.Running, known: dict[str, str] | None = None) -> dict[str, Any]:
     """A launch running now as `/api/running` sends it, with nothing joined: its folder
     is the last segment of its directory, and the directory itself is not sent; `known`
-    as `harness_name` takes it."""
+    as `harness_name` takes it. `round_step` (`{round, stage, step}`, its `role` left out),
+    `warn_at` and `title` are the values its launch row records, each null where it
+    records none."""
     return {"request_id": found.request_id, "harness": found.harness,
             "harness_name": harness_name(found.harness, known),
-            "session_id": found.session_id, "name": found.name, "identity": found.identity,
+            "session_id": found.session_id, "name": found.name,
+            "has_recorded_name": found.has_recorded_name, "identity": found.identity,
             "seat": found.seat, "where": {"target": found.target, "slot": found.slot,
                       "project_key": found.project_key,
                       "folder": os.path.basename(os.path.normpath(found.cwd))},
             "started_at": found.created_at, "model": found.model, "effort": found.effort,
-            **UNJOINED}
+            **UNJOINED,
+            "round_step": None if found.round_step is None else dict(found.round_step),
+            "warn_at": found.warn_at, "title": found.title}
 
 
-def gather_running(joined: Mapping[str, Mapping[str, Any]] | None = None) -> dict[str, Any]:
+_installed_lock = threading.Lock()
+#: The harnesses last found installed, and when (`time.monotonic`); None before the first.
+_installed: tuple[float, list[dict[str, str]]] | None = None
+
+
+def _found(harness: str) -> bool:
+    """Whether `moxi.harnesses.binary` finds `harness`'s program; a look-up that raises
+    counts as not found."""
+    try:
+        from moxi.harnesses import binary
+
+        return binary(harness) is not None
+    except Exception:
+        return False
+
+
+def installed_harnesses() -> list[dict[str, str]]:
+    """Each harness of `catalog.HARNESSES` whose program `moxi.harnesses.binary` finds, in
+    that order, as `{harness, harness_name}`. The list is kept for `INSTALLED_KEEP_S`
+    seconds before the programs are looked up again. Runs off the event loop, where
+    `gather_running` runs. Never raises."""
+    global _installed
+    with _installed_lock:
+        now = time.monotonic()
+        if _installed is not None and now - _installed[0] < INSTALLED_KEEP_S:
+            return [dict(one) for one in _installed[1]]
+        known: dict[str, str] = {}
+        found = [{"harness": harness, "harness_name": harness_name(harness, known)}
+                 for harness in catalog.HARNESSES if _found(harness)]
+        _installed = (now, found)
+        return [dict(one) for one in found]
+
+
+def gather_running(joined: Mapping[str, Mapping[str, Any]] | None = None,
+                   live_rows: Callable[[], Sequence[store.LaunchRow]] | None = None,
+                   ) -> dict[str, Any]:
     """The `running` topic's value, which `/api/running` answers too: every launch running
     now, newest first, with the facts `joined` holds for its request id laid over it,
-    unless they hold a `session_id` other than the launch's. Never raises."""
+    unless they hold a `session_id` other than the launch's, and `installed_harnesses`,
+    the harnesses whose program is found (`installed_harnesses`), empty on an `error`.
+    The launches are `api.running`'s, read now, or made from the live rows `live_rows`
+    gives when it is given (the feed's `_LiveRows.rows`), as `api.running` makes them.
+    Never raises."""
     try:
-        found = api.running()
+        found = api.running() if live_rows is None else api._running_of(
+            (row, True) for row in live_rows()[:api._RUNNING_LIMIT])
     except Exception as exc:
-        return _failed(exc, "gathering the running launches failed", count=0, sessions=[])
+        return _failed(exc, "gathering the running launches failed", count=0, sessions=[],
+                       installed_harnesses=[])
     kept = joined or {}
     known: dict[str, str] = {}
     entries = []
@@ -1957,7 +2045,8 @@ def gather_running(joined: Mapping[str, Mapping[str, Any]] | None = None) -> dic
             facts = {}
         entries.append({**running_entry(launch, known),
                         **{key: facts[key] for key in UNJOINED if key in facts}})
-    return _up(count=len(entries), sessions=entries)
+    return _up(count=len(entries), sessions=entries,
+               installed_harnesses=installed_harnesses())
 
 
 class _Version:
@@ -1997,8 +2086,63 @@ class _Version:
             self.conn = None
 
 
+class _LiveRows:
+    """The live launches' rows (`live`), read once for each rebuild the feed asks for, and
+    shared by the topics `sessions` and `running`, whose gathers run in threads of their
+    own.
+
+    `advance` raises its number; the first `rows` asked at a number reads the rows, under
+    the lock, and a `rows` asked meanwhile waits for that read and takes the same answer:
+    the rows, or the exception the read raised. Rows are kept until the read at a later
+    number replaces them; an exception is given only at the number it was raised at, and
+    `drop_failed` forgets it, so the next `rows` reads anew."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.number = 0
+        self._read_at: int | None = None
+        self._found: list[store.LaunchRow] | Exception = []
+
+    def advance(self) -> None:
+        """Make the next `rows` read the live launches anew."""
+        with self._lock:
+            self.number += 1
+
+    def drop_failed(self) -> None:
+        """Forget a read that raised, so that the next `rows` reads anew; rows read are
+        kept."""
+        with self._lock:
+            if isinstance(self._found, Exception):
+                self._read_at = None
+
+    def rows(self) -> list[store.LaunchRow]:
+        """The live launches' rows read at the current number, read now when none were,
+        newest first. Raises what that read raised."""
+        with self._lock:
+            if self._read_at != self.number:
+                try:
+                    self._found = _read_live()
+                except Exception as exc:
+                    self._found = exc
+                self._read_at = self.number
+            found = self._found
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+
+def _read_live() -> list[store.LaunchRow]:
+    """The live launches' rows (`live`), `[]` with no launch log."""
+    with store.reading() as conn:
+        return [] if conn is None else live(conn)
+
+
 class _Feed:
     """The topics, a Snapshot for each, the poller and the joiner, on one event loop.
+
+    Each rebuild the feed asks for (`on_changed`) reads the live launches once for both
+    topics that show them, `sessions` and `running` (`_LiveRows`); a join pass's rebuild of
+    `running` takes the rows read last. `/api/running` reads anew at each call.
 
     The joiner (`joiner.Joiner`) keeps, by request id, the facts of a running launch read
     beyond the launch log (the keys of `UNJOINED`), which `gather_running` lays over that
@@ -2011,9 +2155,10 @@ class _Feed:
         self.loop = loop
         self.topics = lb.Topics(*TOPICS)
         self.joiner = joiner.Joiner()
-        self.snapshots = (lb.Snapshot(gather_sessions, self.topics, "sessions"),
+        self.live_rows = _LiveRows()
+        self.snapshots = (lb.Snapshot(self.sessions, self.topics, "sessions"),
                           lb.Snapshot(gather_launches, self.topics, "launches"),
-                          lb.Snapshot(self.running, self.topics, "running"),
+                          lb.Snapshot(self.running_topic, self.topics, "running"),
                           lb.Snapshot(gather_queue, self.topics, "queue"))
         self.version = _Version()
         self.joined_once = asyncio.Event()
@@ -2048,6 +2193,7 @@ class _Feed:
                 _log_once(exc, "a join pass failed")
 
     async def _published(self) -> None:
+        self.live_rows.drop_failed()
         await self.snapshots[2].on_changed()
         self.joined_once.set()
 
@@ -2063,10 +2209,23 @@ class _Feed:
         with suppress(TimeoutError):
             await asyncio.wait_for(self.joined_once.wait(), FIRST_JOIN_WAIT_S)
 
+    def sessions(self) -> dict[str, Any]:
+        """The `sessions` topic's value, of the live rows `live_rows` keeps."""
+        return gather_sessions(self.live_rows.rows)
+
+    def running_topic(self) -> dict[str, Any]:
+        """The `running` topic's value, of the live rows `live_rows` keeps (`running`)."""
+        return self._running(self.live_rows.rows)
+
     def running(self) -> dict[str, Any]:
-        """The `running` topic's value, with the facts the joiner keeps laid over it. A
-        change in the set of running launches and their session ids wakes the joiner."""
-        value = gather_running(self.joiner.joined())
+        """`/api/running`'s value: the launches running now, read anew, with the facts
+        the joiner keeps laid over them. A change in the set of running launches and their
+        session ids wakes the joiner."""
+        return self._running(None)
+
+    def _running(self, live_rows: Callable[[], Sequence[store.LaunchRow]] | None,
+                 ) -> dict[str, Any]:
+        value = gather_running(self.joiner.joined(), live_rows)
         keys = frozenset((entry["request_id"], entry["session_id"])
                          for entry in value["sessions"])
         if keys != self._keys:
@@ -2081,8 +2240,9 @@ class _Feed:
             self.loop.call_soon_threadsafe(self._wake.set)
 
     async def on_changed(self) -> None:
-        """Ask each topic for one rebuild; a gather that raises is logged and the others
-        still run."""
+        """Ask each topic for one rebuild, the live launches read once for them all
+        (`live_rows`); a gather that raises is logged and the others still run."""
+        self.live_rows.advance()
         done = await asyncio.gather(*(s.on_changed() for s in self.snapshots),
                                     return_exceptions=True)
         for result in done:
@@ -2293,7 +2453,8 @@ def launch_request(body: Mapping[str, Any], request_id: str):
     left out. Each value is read as typed, as the command line reads it: its words go
     through `catalog.parse` for the launch's harness (`values["harness"]`, else the
     layers'), and a row its target (`values["target"]`, else the layers',
-    `presets.target_of`) doesn't take is refused. Then each row is compared with what
+    `presets.target_of`) doesn't take is refused, but for a value equal to the row's
+    default, such as a switch whose default is on sent on, which is dropped. Then each row is compared with what
     `presets.layered` gives it for the same preset, harness and target: a value equal to
     it is dropped, and the rest are typed. A
     leave-out is kept when `[defaults]` or the preset names the row itself, the place and
@@ -2342,9 +2503,14 @@ def launch_request(body: Mapping[str, Any], request_id: str):
         sent[catalog.EXTRA] = list(parsed.extra)
 
     offered = catalog.offered(harness, available, target)
-    for name in sent:
+    for name in list(sent):
         row = catalog.row(harness, name)
         if name not in offered and row is not None and row.settable:
+            if sent[name] == row.default:
+                # The form's default for a row only other targets take, such as a box
+                # ticked by default: the same as not sent.
+                del sent[name]
+                continue
             raise catalog.NeedsModule(
                 row, *(row.unoffered(available, harness, target) or ()))
     unoffered = tuple(name for name in asked_out if name not in offered)
@@ -2998,7 +3164,10 @@ def recent(query: Mapping[str, Any]) -> dict[str, Any]:
     `/api/preview` resolves a body, with no ticket. `shows` is what that resolution
     runs; `request.off_posture` is true exactly when a posture row of it is off its
     default, each named in `shows.off_posture`. A launch that is no recent of this user
-    (`made_again`), and a request the launcher refuses now, is answered `refused`."""
+    (`made_again`), and a request the launcher refuses now, is answered `refused`. A launch
+    that ran on the `acp` target and is refused on the query's is resolved on `acp`, where
+    it ran, since the page's default never names that target; its request's `target` then
+    says so."""
     request_id = query["request"]
     with _store() as conn:
         row = None if conn is None else store.get(conn, request_id)
@@ -3007,25 +3176,19 @@ def recent(query: Mapping[str, Any]) -> dict[str, Any]:
                            "problem": NO_RECENT.format(request_id), "hint": NO_RECENT_HINT})
     available = _available()
     handed = request_of(row, available)
-    values = {**handed["values"], "target": query["target"]}
-    leave_out = list(handed["leave_out"])
-    if query.get("slot"):
-        values["slot"] = query["slot"]
-    else:
-        leave_out.append("slot")
-    asked = {**handed, "values": values, "leave_out": leave_out}
-    try:
-        # Resolved with the posture allowed, to name the rows off it.
-        request, _, resolved, composition, checked, _ = _previewing(
-            body_of({**asked, "off_posture": True}), str(uuid.uuid4()))
-        defaults = presets.layered(request, available=available).defaults
-    except REFUSALS as exc:
-        return _not_again(_refusal(exc))
-    refused = _refusals(checked, composition)
-    if refused:
-        return _not_again(refused[0])
+    found = _again_on(handed, query["target"], query.get("slot"), available)
+    if isinstance(found, dict) and row.target == "acp" and query["target"] != "acp":
+        # The page's default never places a launch on the Sessions page, and a launch
+        # there may hold what no other target takes, such as a plain harness's name.
+        again = _again_on(handed, "acp", None, available)
+        if not isinstance(again, dict):
+            found = again
+    if isinstance(found, dict):
+        return _not_again(found)
+    values, leave_out, resolved, composition, defaults = found
     off = presets.off_posture_rows(resolved.harness, resolved.values, resolved.sources,
-                                   defaults, given=resolved.settings)
+                                   defaults, given=resolved.settings,
+                                   persons=resolved.persons_launch)
     return _up(
         request={"seat": handed["seat"], "project_preset": handed["project_preset"],
                  "values": handed_rows(values), "leave_out": leave_out,
@@ -3037,6 +3200,31 @@ def recent(query: Mapping[str, Any]) -> dict[str, Any]:
                "danger": danger(resolved.harness, resolved.values),
                "not_offered": handed["not_offered"]},
         refused=None)
+
+
+def _again_on(handed: Mapping[str, Any], target: str, slot: object,
+              available: Callable[[str], bool]) -> dict[str, Any] | tuple:
+    """`handed` (`request_of`) resolved as a launch on `target`, in `slot` when one is
+    given, as `/api/preview` resolves it, with the posture allowed so as to name the rows
+    off it: its values, its leave_out, the resolution, the composition and the
+    `[defaults]`; or the refusal, as `_refusal` words it."""
+    values = {**handed["values"], "target": target}
+    leave_out = list(handed["leave_out"])
+    if slot:
+        values["slot"] = slot
+    else:
+        leave_out.append("slot")
+    asked = {**handed, "values": values, "leave_out": leave_out}
+    try:
+        request, _, resolved, composition, checked, _ = _previewing(
+            body_of({**asked, "off_posture": True}), str(uuid.uuid4()))
+        defaults = presets.layered(request, available=available).defaults
+    except REFUSALS as exc:
+        return _refusal(exc)
+    refused = _refusals(checked, composition)
+    if refused:
+        return refused[0]
+    return values, leave_out, resolved, composition, defaults
 
 
 def read_recent(call: Any) -> dict[str, Any]:
@@ -3498,6 +3686,7 @@ __all__ = [
     "harness_name",
     "head",
     "hold_queue_job",
+    "installed_harnesses",
     "last",
     "launch",
     "launch_request",

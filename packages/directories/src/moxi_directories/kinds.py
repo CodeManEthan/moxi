@@ -20,7 +20,12 @@ hand edit makes one) reads, and the setting wins: `runs_command` is false.
 `TABLE` is the hook `moxi.config` describes for the announcement's `CONFIG_TABLES`, so
 `moxi config directories show` lists every kind's settings as `kinds.<kind>.<setting>`
 and `moxi config set directories kinds.<kind>.<setting> VALUE` (or `unset`) writes one.
-A set checks the value by its setting's rule and these:
+Its `person_only` keeps one setting for the person at the keyboard: setting, changing or
+taking away a kind's `backup`, the command the backup timer and the passes at session
+ends run. `moxi config` judges such a change by `preview`, which works it out from the
+file as read and writes nothing, and asks the operator's approval of one an agent makes;
+`change` then takes back `preview`'s stamp as `base` and refuses a file that has changed
+since. A set checks the value by its setting's rule and these:
 
 - a kind's name is a lower-case letter, then lower-case letters, digits, `-` and `_`, at
   most 32 characters, and not `notes` (`RESERVED`);
@@ -49,7 +54,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from moxi.archives import absolute, archive_below, archive_related
-from moxi.config import ConfigError
+from moxi.config import ConfigChanged, ConfigError
 
 MODULE = "directories"
 FILE = "kinds.toml"
@@ -249,6 +254,11 @@ def raw(env: Mapping[str, str] | None = None, file: Path | None = None) -> dict:
     except (OSError, UnicodeDecodeError) as exc:
         raise ConfigError(file, None, f"can't be read ({exc})",
                           "make it a readable TOML file, or remove it") from None
+    return _tables(text, file)
+
+
+def _tables(text: str, file: Path) -> dict:
+    """The kinds file's text `text` as plain tables, as `raw` reads them."""
     try:
         held = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
@@ -639,41 +649,59 @@ class Table:
             out.extend(_rows(name, held.get(name, {}), file, env))
         return out
 
+    def preview(self, row: str, op: str, value: object, env: Mapping[str, str]
+                ) -> tuple[object, object, bool, bool, str]:
+        """What a set (`value` as the command line spells it) or unset of `row` would
+        leave: the setting's value before and after (None where the file holds none),
+        whether the file holds each, and the stamp of the file as read, a hash of its
+        bytes. Writes nothing; raises the `ConfigError` `change` would."""
+        file = path(env)
+        name, setting = _named(row, file)
+        data = _read_bytes(file)
+        try:
+            held = {} if data is None else _tables(data.decode("utf-8"), file)
+        except UnicodeDecodeError as exc:
+            raise ConfigError(file, None, f"can't be read ({exc})",
+                              "make it a readable TOML file, or remove it") from None
+        own = dict(held.get(name, {}))
+        try:
+            after, new = _changed(name, setting, op, value, own, held, file, row, env)
+        except _Unchanged:
+            after, new = own, own.get(setting)
+        return (own.get(setting), new if op == "set" else None, setting in own,
+                setting in after, _stamp(data))
+
+    def person_only(self, row: str, before: object, after: object) -> str | None:
+        """What changing `row` from `before` to `after` does that only the person may:
+        setting, changing or taking away a kind's backup command, which the backup
+        timer and the passes at session ends run. None for any other change."""
+        name, _, setting = row.partition(".")
+        if setting != "backup" or (before or []) == (after or []):
+            return None
+        return (f"Changing `kinds.{name}.backup`, the backup command directories runs on "
+                "its timer and at session ends,")
+
     def change(self, row: str, op: str, value: object = None, *, by: str,
-               env: Mapping[str, str]) -> tuple[bool, list[str]]:
+               env: Mapping[str, str], base: str | None = None) -> tuple[bool, list[str]]:
         """Set (`value` as the command line spells it) or unset `row`,
         `<kind>.<setting>`; whether the file changed, and the lines for what the kind
-        now holds. Raises `ConfigError` for a refusal, keyed by `row`."""
+        now holds. Raises `ConfigError` for a refusal, keyed by `row`; with `base`, the
+        stamp `preview` gave, `ConfigChanged` when the file is no longer the one it read,
+        writing nothing."""
         from moxi import files
 
         file = path(env)
-        name, _, setting = row.partition(".")
-        refused = name_problem(name)
-        if refused is not None:
-            raise ConfigError(file, row, *refused)
-        if setting not in SETTINGS:
-            raise ConfigError(file, row, f"{setting or '(none)'} is not a setting of a "
-                              "directory kind", f"the settings are {', '.join(SETTINGS)}")
+        name, setting = _named(row, file)
         new: object = None
         try:
             with files.edit_toml(file) as doc:
+                if base is not None and _stamp(_read_bytes(file)) != base:
+                    raise ConfigChanged(file, row, "has changed since it was read",
+                                        "read it again and make the change over what it "
+                                        "holds now")
                 held = raw(env, file)
                 own = dict(held.get(name, {}))
-                if op == "set":
-                    new = checked(name, setting, typed(name, setting, value, file),
-                                  file=file, env=env)
-                    if setting in own and own[setting] == new:
-                        raise _Unchanged
-                    after = {**own, setting: new}
-                else:
-                    if setting not in own:
-                        raise _Unchanged
-                    after = {k: v for k, v in own.items() if k != setting}
-                _pair(name, setting, op, after, file, row)
-                if ((setting in ("root", "exclude", "archives", "backup")
-                     or name not in held) and (after or name in SHIPPED)):
-                    _no_clash(name, after, held, file, row, env,
-                              moves_root=setting == "root" or name not in held)
+                after, new = _changed(name, setting, op, value, own, held, file, row, env)
                 _write(doc, name, setting, op, new)
         except _Unchanged:
             return False, []
@@ -685,6 +713,63 @@ class Table:
 
 
 TABLE = Table()
+
+
+def _stamp(data: bytes | None) -> str:
+    """The stamp of the kinds file's bytes `data`: their SHA-256 hex digest (of no bytes
+    for a file that isn't there)."""
+    import hashlib
+
+    return hashlib.sha256(data or b"").hexdigest()
+
+
+def _read_bytes(file: Path) -> bytes | None:
+    """The kinds file's bytes, None when there is none. Raises `ConfigError` when it
+    can't be read."""
+    try:
+        return file.read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise ConfigError(file, None, f"can't be read ({exc})",
+                          "make it a readable TOML file, or remove it") from None
+
+
+def _named(row: str, file: Path) -> tuple[str, str]:
+    """The kind and the setting `row` names, `<kind>.<setting>`. Raises `ConfigError`
+    keyed by `row` for a name or a setting that can't be."""
+    name, _, setting = row.partition(".")
+    refused = name_problem(name)
+    if refused is not None:
+        raise ConfigError(file, row, *refused)
+    if setting not in SETTINGS:
+        raise ConfigError(file, row, f"{setting or '(none)'} is not a setting of a "
+                          "directory kind", f"the settings are {', '.join(SETTINGS)}")
+    return name, setting
+
+
+def _changed(name: str, setting: str, op: str, value: object, own: dict,
+             held: Mapping[str, dict], file: Path, row: str, env
+             ) -> tuple[dict[str, object], object]:
+    """What kind `name`'s table holds after the change (`own` before it), and the value a
+    set writes. Raises `_Unchanged` for a change that changes nothing, and `ConfigError`
+    for one the rules refuse."""
+    new: object = None
+    if op == "set":
+        new = checked(name, setting, typed(name, setting, value, file), file=file, env=env)
+        if setting in own and own[setting] == new:
+            raise _Unchanged
+        after = {**own, setting: new}
+    else:
+        if setting not in own:
+            raise _Unchanged
+        after = {k: v for k, v in own.items() if k != setting}
+    _pair(name, setting, op, after, file, row)
+    if ((setting in ("root", "exclude", "archives", "backup") or name not in held)
+            and (after or name in SHIPPED)):
+        _no_clash(name, after, held, file, row, env,
+                  moves_root=setting == "root" or name not in held)
+    return after, new
 
 
 def _pair(name: str, setting: str, op: str, after: Mapping[str, object], file, row) -> None:

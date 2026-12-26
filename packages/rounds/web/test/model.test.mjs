@@ -4,14 +4,14 @@ import test from "node:test";
 import { duration, noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 
 import {
-  addressRoute, ageWord, arrange, cellTimes, KEY_COLUMNS, KEY_HERE, lineAge, markWord, stepCell, timesSection, failedWords, KEY_CODES, onWords, partCode, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdLines, holdOf, isOpenNow,
+  addressRoute, ageWord, arrange, cellTimes, KEY_COLUMNS, KEY_HERE, lineAge, markWord, stepCell, timesSection, failedWords, KEY_CODES, onWords, partCode, cardView, cellLabel, chips, closedWords, foldsOf, footWords, readingWords, holdLines, holdOf, isOpenNow,
   currentWorker, headingWorker, isShown, itemMarker, itemsOf, itemView, lineMotion, linesShown, liveMotion, markAttributes,
   markKey, moreLabel, noLongerOpen,
   parseAddress, parseMarkKey, lineBreak, passageText, phoneWaiting, phraseParts, pointerPath, popoverWidth,
   recentMotion, recordQuery, revealing, roundSession, rulingQuery, seeWords, sessionRoute, sinceWords, sheetMarks,
   sheetQuestions,
   stepHead, stepSections, stripCard, stripKey, stripStep,
-  timeWord, waitingCounts, walkFoot, walkStep,
+  timeWord, usualAll, usualWords, waitingCounts, walkFoot, walkStep, phoneUsual, KEY_USUAL,
 } from "../src/model.ts";
 
 /** The shared forms pinned to UTC and a 24-hour clock. */
@@ -584,6 +584,17 @@ test("the foot: when it was read, the parked questions, and a failed read after 
   assert.deepEqual(footWords(board(), at, "no answer from the shell", "2026-11-21", UTC),
                    ["Read 11:40; the last read failed: no answer from the shell"]);
   assert.deepEqual(footWords(null, null, null, "2026-11-21", UTC), []);
+  assert.deepEqual(footWords(board(), at, null, "2026-11-21", UTC, true), ["Read 11:40, reading again"]);
+});
+
+test("the one line while the first board is read", () => {
+  assert.equal(readingWords({ done: 120, of: 222 }), "Reading 120 of 222 rounds");
+  assert.equal(readingWords({ done: 0, of: 1 }), "Reading 0 of 1 round");
+  assert.equal(readingWords({ done: 216, of: 217 }), "Reading 216 of 217 rounds");
+  assert.equal(readingWords({ done: 217, of: 217 }), "Read 217 rounds, putting the page together");
+  assert.equal(readingWords({ done: 1, of: 1 }), "Read 1 round, putting the page together");
+  // Before the server has counted the rounds, nothing is read yet.
+  assert.equal(readingWords({ done: 0, of: 0 }), "Reading 0 of 0 rounds");
 });
 
 test("a question's or a decision's popover is wide, any other's is not", () => {
@@ -899,11 +910,86 @@ test("the key says what the here mark's time and the age column mean", () => {
   assert.match(KEY_COLUMNS, /since its commission/);
 });
 
-test("stages on hold are said once for each mark, with whose it is and its pointer", () => {
+test("parked stages are said once for each thing that parks them, with its pointer", () => {
   const held = (stage, whose, record) => ({ stage, whose, record, by: "planner", at: null,
-                                            said: `${whose}'s mark, record ${record}` });
+                                            said: `${whose === "stage" ? "own" : `${whose}'s`} mark, record ${record}` });
+  const level = { stage: "B4", whose: "level", record: "comms:7", by: "lead", at: null,
+                  said: "level parked, kind backlog, record comms:7" };
   assert.deepEqual(holdLines([held("B1", "project", "comms:4"), held("B2", "stage", "comms:9"),
-                              held("B3", "project", "comms:4")]),
-    ["On hold: B1, B3 (project's mark, record comms:4)", "On hold: B2 (stage's mark, record comms:9)"]);
+                              held("B3", "project", "comms:4"), level]),
+    ["B1, B3 parked (project's mark, record comms:4)", "B2 parked (own mark, record comms:9)",
+     "B4 parked (level parked, kind backlog, record comms:7)"]);
   assert.deepEqual(holdLines(undefined), []);
+});
+
+// --- how long building usually takes --------------------------------------------------------
+
+const ago = (minutes) => new Date((NOW - minutes * 60) * 1000).toISOString().replace(".000Z", "Z");
+const RANGE = { low_s: 600, high_s: 9000, builds: 40, needed: 20, guess: false };
+const GUESS = { low_s: 300, high_s: 2700, builds: 7, needed: 20, guess: true };
+const FEW = { low_s: null, high_s: null, builds: 7, needed: 20, guess: false };
+/** A build's line of B2 in `repo`, commissioned three hours ago, with `building`. */
+const building = (started, handed = null, repo = "Moxi") => {
+  const cells = stageCells(["done", "owed", "todo", "todo", "todo"]);
+  cells[3] = cell("done", { done_at: ago(180) });
+  return line("build", "B2", cells, {
+    repo, building: { started_at: started === null ? null : ago(started), handed_over_at: handed === null ? null : ago(handed) },
+  });
+};
+
+test("an open build's words follow what its records hold, in every row", () => {
+  const usual = { moxi: RANGE, wren: GUESS, osprey: FEW };
+  const words = (one) => usualWords(one, usual, COLUMNS, LENGTHS)?.text ?? null;
+  assert.equal(words(building(20)), "B2 started 20m ago, usually built in 10m to 2h 30m");
+  assert.equal(words(building(20, null, "wren")), "B2 started 20m ago, a guess: built in 5m to 45m");
+  assert.equal(words(building(20, null, "osprey")), "B2 started 20m ago, usual time not known yet");
+  // Past its range, and past its guess: the same words, no mark.
+  assert.equal(words(building(300)), "B2 started 5h ago, usually built in 10m to 2h 30m");
+  assert.equal(words(building(60, null, "wren")), "B2 started 1h ago, a guess: built in 5m to 45m");
+  assert.equal(words(building(180, 30)), "B2 started 3h ago");
+  assert.equal(words(building(null)), "B2 commissioned 3h ago, no start recorded");
+  assert.equal(words({ ...building(20), building: null }), null);
+  const { building: _left, ...older } = building(20);
+  assert.equal(words(older), null);
+});
+
+test("a line whose repo has no entry reads its usual time as not known, and equal ends as one length", () => {
+  assert.deepEqual(usualWords(building(20, null, "heron"), { moxi: RANGE }, COLUMNS, LENGTHS),
+                   { text: "B2 started 20m ago, usual time not known yet", title: "" });
+  assert.equal(usualWords(building(20), { moxi: { ...RANGE, low_s: 900, high_s: 900 } }, COLUMNS, LENGTHS).text,
+               "B2 started 20m ago, usually built in 15m");
+  assert.equal(usualWords(building(20), { moxi: RANGE }, COLUMNS, { now: null, duration }).text,
+               "B2 started, usually built in 10m to 2h 30m");
+});
+
+test("the words' title says what the range is, too few builds, and what a guess is", () => {
+  const title = (usual, repo = "moxi") => usualWords(building(20, null, repo), usual, COLUMNS, LENGTHS).title;
+  assert.equal(title({ moxi: RANGE }), "Building usually takes 10m to 2h 30m in moxi, from the builder's start to the "
+    + "hand-over for review, by its last 40 builds. Fixes, checks and landing come after.");
+  assert.equal(title({ moxi: FEW }), "moxi shows a usual time after 20 builds; it has 7.");
+  assert.equal(title({ moxi: GUESS }), "moxi shows a usual time after 20 builds; it has 7. Until then this is a guess "
+    + "for a project of its size, not from its own builds.");
+  assert.equal(usualWords(building(180, 30), { moxi: RANGE }, COLUMNS, LENGTHS).title, "");
+  assert.match(KEY_USUAL, /guess/);
+});
+
+test("the phone lists up to three builds' words, then how many more", () => {
+  const lines = (n) => round("moxi/many", "moving", {
+    lines: [line("round", null, stageCells([])), ...Array.from({ length: n }, () => building(20))] });
+  const usual = { moxi: RANGE };
+  assert.equal(phoneUsual(lines(3), usual, COLUMNS, LENGTHS).length, 3);
+  assert.deepEqual(phoneUsual(lines(4), usual, COLUMNS, LENGTHS).slice(3), ["and 1 more build"]);
+  assert.deepEqual(phoneUsual(lines(5), usual, COLUMNS, LENGTHS).slice(3), ["and 2 more builds"]);
+  assert.equal(usualAll(lines(5), usual, COLUMNS, LENGTHS).length, 5);
+  assert.deepEqual(phoneUsual(lines(0), usual, COLUMNS, LENGTHS), []);
+});
+
+test("a build claimed for its builder with no session gives no link and neither mark", () => {
+  const owed = building(20);
+  owed.cells[4] = cell("owed", { here: true, by: "builder" });
+  owed.workers = [{ role: "builder", harness: null, session: null, agent: null, known: false, at: ago(20), ended: null }];
+  const live = [{ harness: "codex", session_id: "host", facts: { turn_open: true }, agents: { complete: true, entries: [] } }];
+  assert.equal(sessionRoute(headingWorker(owed.workers)), null);
+  assert.equal(lineMotion(owed, COLUMNS, live), null);
+  assert.equal(usualWords(owed, { moxi: RANGE }, COLUMNS, LENGTHS).text, "B2 started 20m ago, usually built in 10m to 2h 30m");
 });

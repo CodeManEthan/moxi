@@ -203,7 +203,7 @@ def test_queue_preserves_listing_pick_order_running_facts_command_summary_and_en
         cmd = queue_store.add(
             conn, job_id="cmd-1", by="ann", work="command", harness="command", chain="cmd-1",
             notify="lead", cwd=str(tmp_path), brief="",
-            settings={"command": True, "argv": [sys.executable, "check.py", "--fast", "extra"],
+            settings={"command": True, "argv": [sys.executable, "check.py", "--fast", "left-out-word"],
                       "cwd": str(tmp_path)},
         )
         ended = queue_store.add(
@@ -247,7 +247,7 @@ def test_queue_preserves_listing_pick_order_running_facts_command_summary_and_en
     assert waiting_map["cmd-1"]["position"] == 4
     assert waiting_map["cmd-1"]["harness"] == "command"
     assert "check.py" in (waiting_map["cmd-1"]["summary"] or "")
-    assert "extra" not in (waiting_map["cmd-1"]["summary"] or "")
+    assert "left-out-word" not in (waiting_map["cmd-1"]["summary"] or "")
 
     assert [row["job_id"] for row in by_group["ended"]] == ["done-1"]
     assert by_group["ended"][0]["state"] == "done"

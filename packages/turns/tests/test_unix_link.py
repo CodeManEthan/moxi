@@ -1,4 +1,5 @@
-"""The cross-platform client link to Codex's Unix socket."""
+"""The cross-platform Unix socket link: the client to Codex's socket, and the listener
+turns serves a Claude session's `mod.sock` on."""
 
 from __future__ import annotations
 
@@ -80,6 +81,40 @@ def test_connect_returns_a_blocking_socket_of_this_process_alone(turns_env):
     finally:
         link.close()
         listener.close()
+
+
+def test_a_listener_accepts_a_socket_no_child_inherits(turns_env):
+    path = turns_env / "mod.sock"
+    listener = unix_link.listen(path)
+    link = unix_link.connect(path, timeout_s=5)
+    far, _ = listener.accept()
+    try:
+        inheritable = os.get_handle_inheritable if os.name == "nt" else os.get_inheritable
+        assert not inheritable(listener.fileno())
+        assert not inheritable(far.fileno())
+        assert far.gettimeout() is None
+        link.sendall(b"ping")
+        assert far.recv(16) == b"ping"
+        far.sendall(b"pong")
+        assert link.recv(16) == b"pong"
+    finally:
+        link.close()
+        far.close()
+        listener.close()
+
+
+@pytest.mark.parametrize("left", ["a file", "a dead server's socket"])
+def test_a_listen_on_a_file_in_the_way_fails_and_leaves_it(turns_env, left):
+    path = turns_env / "mod.sock"
+    if left == "a file":
+        path.write_text("kept")
+    else:
+        unix_link.listen(path).close()
+    with pytest.raises(OSError):
+        unix_link.listen(path)
+    assert path.exists()
+    if left == "a file":
+        assert path.read_text() == "kept"
 
 
 def test_a_send_goes_out_while_another_thread_waits_in_recv(turns_env):
@@ -181,6 +216,44 @@ def test_windows_socket_error_after_select_closes_the_wrapped_handle(monkeypatch
     assert caught.value.errno == 10055
     assert sock.closed
     assert not unix_link.no_server(caught.value)
+
+
+class NoFamilyApi:
+    def __init__(self, error):
+        self.error = error
+        self.shut = []
+
+    def open(self):
+        if self.error is None:
+            return 41
+        raise unix_link._windows_error(self.error)
+
+    def close(self, handle):
+        self.shut.append(handle)
+
+
+@pytest.mark.parametrize(("error", "has"), [(None, True), (10047, False), (10055, True)])
+def test_only_an_unsupported_family_reads_as_no_unix_sockets(monkeypatch, error, has):
+    api = NoFamilyApi(error)
+    monkeypatch.setattr(unix_link, "_windows_api", lambda: api)
+    assert unix_link.has_unix_sockets() is has
+    assert api.shut == ([41] if error is None else [])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows: Winsock is asked there alone")
+def test_this_windows_has_unix_sockets():
+    assert unix_link.has_unix_sockets()
+
+
+def test_a_refusal_names_the_socket_its_caller_names(monkeypatch):
+    monkeypatch.setattr(unix_link, "_WINDOWS", True)
+    path = "x" * 108
+    assert unix_link.refusal(path).startswith(f"the Codex app-server socket path '{path}' ")
+    assert unix_link.refusal(path, "the Claude session socket").startswith(
+        f"the Claude session socket path '{path}' is 108 UTF-8 bytes")
+    assert unix_link.refusal("x" * 107, "the Claude session socket") is None
+    with pytest.raises(OSError, match="the Unix socket path"):
+        unix_link.listen(path)
 
 
 def test_windows_path_limit_names_the_length_and_settings(monkeypatch):

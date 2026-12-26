@@ -41,7 +41,10 @@ something (`ask` or `asks`) and found a target. It answers `lines` (what the sen
 output says, such as the id each new question was recorded as), and `failed`: None, or
 why nothing (or not everything) was recorded, with `commands`, the commands that record
 it by hand. A failure leaves the message sent: its output says `NOT recorded`, the
-reason and each command, and the send exits 1.
+reason and each command, and the send exits 1. `lines` has one line for each question
+recorded or marked as put, and nothing else: while it has any, the provider holds the
+message's ask and counts it as those questions, so comms marks the message as kept by the
+provider's entry name (`kept_asks.py`) and counts it no more itself.
 
 **`replied(reply)`**, after a person's reply posts. `reply`: `reply_id`, `referent_id`
 (the message it answers) and `by` (the person's comms name). It answers `lines`,
@@ -101,7 +104,7 @@ TAUGHT_TOOL = ("A message that wants the user's answer names its questions in as
                "a sentence) or asks (refs); they're kept in rounds.")
 
 _lock = threading.Lock()
-_found: list = []           # [provider or None], once read
+_found: list = []           # [(entry name, provider) or None], once read
 
 
 def _entries():
@@ -135,15 +138,26 @@ def _load():
         log.warning("%s's provider %s has no %s; comms uses none", GROUP, entry.name,
                     ", ".join(missing))
         return None
-    return target
+    return entry.name, target
 
 
-def provider():
-    """The one provider the group holds, or None. Read once per process."""
+def _loaded():
     with _lock:
         if not _found:
             _found.append(_load())
         return _found[0]
+
+
+def provider():
+    """The one provider the group holds, or None. Read once per process."""
+    found = _loaded()
+    return None if found is None else found[1]
+
+
+def provider_name() -> str | None:
+    """The entry name of the one provider the group holds, or None."""
+    found = _loaded()
+    return None if found is None else found[0]
 
 
 def forget() -> None:

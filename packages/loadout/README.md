@@ -18,7 +18,11 @@ and `moxi loadout status` says what has drifted.
    each row of the core's harness table and to Pi: at user scope under each harness's
    own folder, in a project in the folders `project_folders` names (Codex's are
    `.codex/skills` and `.codex/agents`, not `.agents/skills`, which other harnesses read
-   too, and Pi's skills folder is `.pi/skills`). Agent files go to the harness-table
+   too, and Pi's skills folder is `.pi/skills`). Pi gets the items that don't name it only
+   while it is there: its folder holds something loadout didn't put in it. Otherwise it has
+   no row, no folder is made, and what an earlier install placed there stays as it is until
+   you remove the item with its verb, name Pi in it, or Pi is back. An item whose
+   `harnesses` list names Pi goes there either way. Agent files go to the harness-table
    rows; Pi has no loadout agent-file form, so its agent rows are off. A project's own
    copies are placed from where they are; Codex and OpenCode agent files are generated
    from the Markdown one, and a hand
@@ -36,7 +40,8 @@ and `moxi loadout status` says what has drifted.
    Claude's `settings.json`, Codex's `hooks.json` and a rules file of its own, OpenCode's
    `opencode.json` (permission rules and MCP servers; OpenCode takes no hooks, since it
    extends by plugins), and Pi's `mcp.json`. Pi takes MCP servers only: loadout writes no
-   Pi hook or permission entry. With turns installed, a Pi MCP name that a Moxi launch
+   Pi hook or permission entry. An item of a kind a harness doesn't take reads `off` there,
+   with the reason, and the exit code stays 0. With turns installed, a Pi MCP name that a Moxi launch
    registers is refused, including each contributing module's own name, so the file
    cannot shadow the launch's server. MCP servers for Claude and Codex go through their
    CLIs. Each file
@@ -47,6 +52,29 @@ and `moxi loadout status` says what has drifted.
    `hooks.json` and the rules file as loadout writes them, or how Codex asks you to trust
    a new hook; the OpenCode shapes follow its published schema, also unconfirmed by a
    run. `status` notes both.
+
+   OpenCode obeys the last permission rule that matches. loadout places its rules so that
+   of two rules for one command the stricter one holds, yours or loadout's: a deny over an
+   ask, an ask over an allow. `"*"` is the base that the other rules are exceptions to.
+   Your own entries keep their order, and only `--replace` changes one. Rules of loadout's
+   in the wrong order read `stale`, and an install puts them right. Where a later, laxer
+   rule still wins, such as your `"*": "allow"` after `bash`, the item reads `partly`: it is
+   in place, it doesn't hold in full, and the reason names both rules. That is no error,
+   and the exit code stays 0. An item's table for another tool, such as `edit`, keeps the
+   order you give it: a stricter rule there goes after a laxer one, or the item reads
+   `partly`. In another order in the file it reads `stale`. An allow or ask that would lift your own limit on `bash`, such as `"ba*": "deny"`
+   above it, isn't written into your `bash`, and its item reads `blocked`. So does an allow
+   that would cost a deny or ask of loadout's its place: with your `"ba*": "ask"`, a deny
+   holds only after it, and an allow there would lift it.
+
+   A shell rule for `curl` is written `curl *`, which OpenCode reads as `curl` alone or
+   with arguments. A pattern in a table that is `~`, or starts with `~/` or `$HOME`, is
+   compared with your home folder filled in, as OpenCode reads it, and is written as you
+   spelled it. An item's own `bash` table under its `opencode` key follows the same
+   order, so an allow in it is no exception to a deny. For an exception, take the deny out
+   of the item and run `moxi loadout install`, since a deny of loadout's goes last and
+   would still win. Then write both in your own `opencode.json`, the deny and after it the
+   allow; loadout keeps your order.
 5. The global instruction file, `global.md` in your folder, reaches every session in one
    of three modes: `off` (the default), `managed` (a line or a marked block added to your
    own file, which `moxi loadout global remove` takes out exactly) or `if-absent` (placed
@@ -97,8 +125,8 @@ and `moxi loadout status` says what has drifted.
     pieces out.
 11. `status`, `add`, `remove`, `enable`, `disable` and `list` show or change the manifest,
     each with `--json`, and `moxi doctor` shows loadout's rows: the manifest, entries
-    not ok, the global file, hook programs, the projects link, the git hook pieces, the
-    push and Codex's switches. `add --harness H` (it may repeat) lists the item for those harnesses
+    that need you, the global file, hook programs, the projects link, the git hook pieces,
+    the push and Codex's switches. `add --harness H` (it may repeat) lists the item for those harnesses
     only, in that section alone: the section's `disabled` switches it off for each other
     harness, so `enable` and `disable` change it later, and `remove` takes those switches
     out with the item. A plain `add` is for every harness. The line `add` prints names the
@@ -152,15 +180,21 @@ With the folder in a git work tree and a branch checked out, it:
 
 1. reads that branch's tip on the remote `push.remote` (default `origin`) and fetches
    it. A remote it can't read fails the push (`failed: not pushed: can't read origin's
-   tip: ...`), since it can't tell what would go out;
-2. scans every commit the remote lacks (on a first push, every commit), your own
-   commits included, with the secrets sets `push.sets` (default `credentials` and
+   tip: ...`);
+2. scans every commit the remote lacks, as each push address lists them (on a first
+   push, every commit), oldest first and 200 at a time, your own commits included, with the secrets sets `push.sets` (default `credentials` and
    `private-names`, the sets notes' gates judge): the lines it adds, its author and
    committer lines (`name <email>`, scanned at the path `@author`, as notes' push gate
    scans them), its message (at `@message`) and the path of each file it adds (at
    `@path`, line N the Nth new file in git's path order). Repo's shared reader of what
-   a push adds (`read_added`, repo's interface 3) reads all of it; a merge brings in only what it adds against
-   every parent, and a new file it doesn't add leaves its number empty;
+   a push adds (`read_added`, repo's interface 4) reads all of it, and repo's `outgoing`
+   asks each push address of the remote which branches and tags it has; a merge brings in
+   only what it adds against every parent, and a new file it doesn't add leaves its number
+   empty. An address that doesn't answer fails the push with git's reason and the command
+   that shows what git says (`git ls-remote ADDRESS`). The question may ask you to sign in
+   a second time (a passphrase, a touch key, a name and password), with at most 90 s to
+   answer. A long first push can take minutes and says on stderr how far it is; if you end
+   it while it scans, nothing has been sent;
    when `push.sets` leaves out `private-names`, it asks whether each of the remote's
    push URLs reads without credentials. If any one does, the push also scans private
    names without private allowances. A private or unknown answer keeps the setting;
@@ -287,10 +321,23 @@ entries are written normally.
 The loadout folder is the `source` setting (`moxi config set loadout source DIR`); empty,
 it is a folder in loadout's data directory (`moxi paths loadout`). Setup writes an example
 manifest into an empty folder, every item commented out; the same file is
-[`example/loadout.toml`](https://github.com/CodeManEthan/moxi/blob/moxi-loadout-v0.1.6/packages/loadout/src/moxi_loadout/example/loadout.toml)
+[`example/loadout.toml`](https://github.com/CodeManEthan/moxi/blob/moxi-loadout-v0.1.7/packages/loadout/src/moxi_loadout/example/loadout.toml)
 in the package. Take the `#` off an item, put the item's files in the folder
 (`skills/<name>/SKILL.md`, `agents/<name>.md` or `agents/<name>.toml`, `global.md`), then run
 `moxi loadout install`.
+
+Once loadout has placed something, a loadout folder with no `loadout.toml` in it, or no
+folder at all, is not read as a manifest that lists nothing. `moxi loadout install`
+changes nothing and exits 3; its lines name the folder and the `source` setting, and say
+what to do: point the setting at the folder where it went (`moxi config set loadout
+source DIR`), mount the disk it is on, or, to take out everything loadout placed, create
+an empty `loadout.toml` there and install again. `status` leads with the same lines and
+says of each row an install would take out that the folder isn't there, `install
+--dry-run` exits 3, the doctor's manifest row reads `fail`, and `add`, `enable`,
+`disable`, the global verbs, `take`, the page's changes, setup and a module's install
+write no new manifest in its place. `moxi uninstall loadout` still takes everything out.
+A `loadout.toml` that is there and lists nothing still removes everything, and a first
+install, with nothing placed yet and no folder, runs as before.
 
 ## What a write keeps
 
@@ -356,15 +403,24 @@ which Windows PowerShell 5.1 runs too. Paths are single-quoted, a `'` in one dou
 
 With the `ui` extra (`moxi-ui`, the browser UI shell), loadout has a page in the shell,
 at `/m/loadout/`, and a block on the shell's home that counts the items that
-aren't ok and links to the page. An item counts once, however many of its harnesses
-aren't ok. The page is a shelf of everything in the loadout: what each item tells an
+need you and links to the page. An item counts once, however many of its harnesses
+need you. The page is a shelf of everything in the loadout: what each item tells an
 agent, which harnesses get it, where it came from and what changed. What needs you rises
 to the top in heavier words, without a warning colour.
 
+The page is drawn with the shell's ui kit. Its header names it, `Loadout`, with a line
+counting the items, the placements that need you and the items for Claude Code alone,
+and at its right `Add…` (at the desk) and `Settings › loadout`. Under it each part is one
+box: what needs you, the kept lines, the folder, then the toolbar and the shelf, a table
+per section. A row's chevron, or a press on its line, opens the item in the reading pane;
+the row then stands open, and its chevron closes the pane.
+
 - **What needs you** says what drifted, one line per problem: the item and one word for its
   state (`changed`, `in the way`, `not placed`, `out of date`, `would be committed`,
-  `can't be read`), its section, harnesses and why, then the fix with its act, Install
-  or Replace. An edit in a harness's copy (`changed`, `Copy your edit into the folder to
+  `can't be read`, `holds partly`), its section, harnesses and why, then
+  the fix with its act, Install or Replace. An item that holds partly (`partly` in
+  `status`) is here only when you can mend it: the fix is then the row's reason, since no
+  install does it. An edit in a harness's copy (`changed`, `Copy your edit into the folder to
   keep it, or put the folder's version back`) also offers `Copy your edit into the
   folder`, which runs `copy-back` for that harness at once; under it, the page names
   where each of the folder's files it wrote over is kept, and the problem then reads `out
@@ -375,15 +431,21 @@ to the top in heavier words, without a warning colour.
   whole install. The line over the problems counts the placements (an item for one
   harness) that need you, and the line under them the rest, placed as you chose.
 - **Folder** names your loadout folder and, in a git work tree, the files git hasn't
-  committed; with repo, that a commit places them again. Its settings are a link away.
+  committed; with repo, that a commit places them again.
   Each skill or agent file in the folder that no section lists has `List it…`, which
   opens Add on it.
 - **The shelf** starts with global instructions and Your items, then skills handed over
-  by modules, project-held items by project, and files loaded by a harness but not listed
-  in the loadout. Find reads names, descriptions and projects. The Show lens dims what a
-  harness does not get, `Claude only` filters, and items sort by name or recent change.
-  A note under an item says only where a harness doesn't get it: `Claude Code only`,
-  `Off for Codex`, or `Not read by Codex` for an agent while Codex's agents switch is off.
+  by modules (a heading row per module), project-held items (a heading row per project),
+  and files loaded by a harness but not listed in the loadout. Each row reads Item, Kind,
+  What it does (the description's first sentence), Note, Changed and, with usage, Loads; a
+  narrower box leaves out Changed, then Kind, then What it does, and with the pane open
+  the list keeps the item and its loads, its kind and note under its name. On a phone a
+  row is a card. Find reads names, descriptions and projects. The Show lens dims what a
+  harness does not get, `Unused` and `Claude only` filter, and items sort by name or
+  recent change. The note says only where a harness doesn't get an item (`Claude Code
+  only`, `Off for Codex`, `Not read by Codex` for an agent while Codex's agents switch
+  is off, or `Not for Pi` where loadout has no place for it), where one holds only partly
+  (`Holds only partly for OpenCode`) and when the folder's change to it isn't committed yet.
 - **Use** is there only with usage installed, at the desk, and for skills only: how often
   a harness loaded each one, as a skill, in the last 30 days (usage's README says what a
   load is). A row shows a sparkline and the count, the pane the sessions and the last
@@ -404,8 +466,9 @@ to the top in heavier words, without a warning colour.
 - When usage's count is over 10 minutes old the page asks it, once for each count, to read
   the transcripts again.
 - **The reading pane** shows who holds the item and when it last changed, the full
-  description, one lane per harness, placement paths, conversion losses, source files and
-  sizes, and the last five commits. It renders the source safely as Markdown; `Read it
+  description, one lane per harness, placement paths, why an item is off or holds only
+  partly there, conversion losses, source files and sizes, and the last five commits.
+  It renders the source safely as Markdown; `Read it
   as` switches to a harness's generated form. A hook, permission rule or MCP server shows
   what it writes instead. The global pane shows each harness's composed instructions.
   `j` and `k` walk the shelf, Enter reads, `o` pops the pane into a read-only window,
@@ -486,4 +549,4 @@ shell's gateway, so the phone doesn't reach it.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-loadout-v0.1.6/packages/loadout/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-loadout-v0.1.7/packages/loadout/LICENSE).

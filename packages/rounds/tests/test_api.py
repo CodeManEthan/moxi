@@ -129,10 +129,11 @@ def spoil(rounds, slug="a-round"):
 
 def test_the_api_has_its_calls_and_no_other():
     assert api.__all__ == ["build_levels", "builds", "check_due", "check_requests",
-                           "check_runs", "levels", "make_step_scratch", "operator_items",
-                           "questions", "queue_work", "reading", "round_data",
-                           "rounds", "stage_build", "step_launch", "waiting"]
-    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12):
+                           "check_runs", "drive_due", "launch_results", "levels",
+                           "make_step_scratch",
+                           "next_line", "operator_items", "questions", "queue_work", "reading",
+                           "round_data", "rounds", "stage_build", "step_launch", "waiting"]
+    for interface in range(1, 15):
         assert modules.load("rounds", interface=interface).api is api
 
 
@@ -157,6 +158,9 @@ def test_the_calls_hold_what_the_rounds_hold(rounds):
         "held_jobs": [],
         "ready_stages": [],
         "on_hold": [],
+        "parked_running": [],
+        "levels": [],
+        "kinds_ruled": [],
         "ended": None, "broken": None}
     [ended] = api.rounds(status="closed")["rounds"]
     assert (ended["name"], ended["status"]) == (D, "dropped")
@@ -398,7 +402,8 @@ def test_the_package_requires_none_of_repo_turns_or_comms_and_each_only_as_its_e
 def test_the_package_registers_its_module_its_listener_its_refusal_and_no_git_hook():
     declared = tomllib.loads((PACKAGE / "pyproject.toml").read_text(encoding="utf-8"))
     expected = {"moxi.modules", "moxi.turns.listeners", "moxi.turns.guards",
-                "moxi.projects", "moxi.connector.providers", "moxi.comms.asks"}
+                "moxi.turns.start_previews", "moxi.projects", "moxi.connector.providers",
+                "moxi.comms.asks"}
     assert set(declared["project"]["entry-points"]) == expected
 
     groups = {point.group for point in metadata.distribution("moxi-rounds").entry_points}

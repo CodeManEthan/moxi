@@ -8,10 +8,12 @@ it up. The verdict's event is the whole of it.
 
 A waiting item does not hold a stage or the finish of a build, but for the fix a
 rejected decision owes, `B<n>.M<k>`, which finish's gate 2 holds the build for while
-the build is open (`finish_gates`). A checker's `wait` answer to a stage's done-when
-line is one more item, `B<n>.W<k>` (`done_when.fields`). It holds the round's
-close, and it is listed among what waits on the operator, until it is marked done with
-a pointer to the report, commit or message that shows it done:
+the build is open (`finish_gates`). A `wait` answer to a stage's done-when line is one
+more item, `B<n>.W<k>`, whether the checker gave it (`done_when.fields`) or the lead
+did, where the step that would answer the line is skipped or absent
+(`done_when.answer`). It holds the round's close, and it is listed among what waits on
+the operator, until it is marked done with a pointer to the report, commit or message
+that shows it done:
 
     moxi rounds mark ROUND B2.W1 --done --record PTR
 
@@ -35,9 +37,10 @@ waiting item filed it wrongly. Once that report's build has ended, the lead repa
 the lead wrote why. The item stays open and still holds the round's close until it is
 marked done, but it is agents' work from then on: every reader of what waits on the
 operator lists it apart, never among the operator's jobs, and `show` and the round note
-say `misfiled: agents' work` on it. A wait of a build still open is refused: that
-build's own check fixes its report. A mark run again for an item already misfiled finds
-it and writes nothing.
+say `misfiled: agents' work` on it. A wait a report declared, of a build still open,
+is refused: that build's own check fixes its report. One the lead's answer recorded,
+which no report declared, may be marked while the build is open, since no report could
+fix it. A mark run again for an item already misfiled finds it and writes nothing.
 
 **The pointer** that shows an item done is one of the five shapes, or the id of a
 commit (7 to 40 hex digits) that the repo of its stage's build holds; the mark records
@@ -145,6 +148,15 @@ def of_round(state: states.State) -> tuple[Wait, ...]:
                     stage=stage, id=one["id"], text=str(one.get("text")),
                     report=event.get("report"), by=event.get("by"),
                     raised=event["n"], at=event["at"]))
+        elif event.get("type") == "done_when.answered":
+            stage = event.get("stage")
+            wait = event.get("wait")
+            if isinstance(stage, str) and isinstance(wait, str):
+                key = f"{stage}.{wait}"
+                found.setdefault(key, Wait(
+                    stage=stage, id=wait, text=str(event.get("until") or ""),
+                    report=None, by=event.get("actor"), raised=event["n"],
+                    at=event["at"]))
         elif event.get("type") == MARKED and event.get("id") in found:
             was = found[event["id"]]
             if was.open and event.get("state") == DONE:

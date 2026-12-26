@@ -16,19 +16,31 @@ def test_the_types_are_the_ones_a_log_holds():
         "question.asked", "question.changed", "question.answered", "question.replied",
         "question.put", "stage.declared", "stage.changed", "stage.start_set",
         "hold.marked",
+        "stage.parked",
         "fix.added",
         "fix.back",
         "fix.grouped",
         "fix.off",
+        "later.added",
+        "later.due",
+        "later.ended",
+        "later.taken",
+        "later.telling",
+        "later.told",
+        "later.unread",
+        "later.waits",
         "ruling.recorded", "ruling.shown", "ruling.tagged", "build.commissioned",
         "build.claimed",
+        "build.handed_in",
         "build.level",
+        "drive.did", "drive.ended",
         "step.claimed", "step.worker",
         "act.agent", "check.ran", "check.requested",
         "check.sending", "check.sent", "check.unfinished", "ci.read",
         "precheck.ran",
         "precheck.started",
         "systems.read",
+        "done_when.answered",
         "finding.marked", "wait.marked", "wait.misfiled", "brief.sized", "finish.action",
         "finish.done",
         "finish.kept",
@@ -110,12 +122,14 @@ LEVEL_SET = {"stage": "B1", "level": "Plain",
              "as_set": {"runs": "batched", "lands_while_paused": False, "side": "plain"},
              "rank": 0, "by": "atlas"}
 LEVEL_ALL = {**LEVEL_SET, "build": "a1b2c3", "kind": "fix", "unblocks": "B2",
-             "reason": "the next stage waits on it", "record": "comms:12", "agreed": "R3"}
+             "reason": "the next stage waits on it", "record": "comms:12", "agreed": "R3",
+             "asked": "Q2"}
 
 
 def test_a_level_set_passes_with_all_its_fields_and_with_the_required_ones_alone():
     events.check("build.level", LEVEL_ALL)
     events.check("build.level", LEVEL_SET)
+    events.check("build.level", {**LEVEL_SET, "parked_by": "project"})
     events.check("build.level", {**LEVEL_SET, "as_set": {
         "runs": "alone", "lands_while_paused": True, "side": "before",
         "keeps_urgent_place": True}})
@@ -133,8 +147,15 @@ def test_a_level_set_without_a_required_field_is_refused(key):
         events.check("build.level", fields)
 
 
+def test_a_ruling_may_name_the_kind_of_its_rounds_work():
+    events.check("ruling.recorded", {"id": "C1", "record": "comms:1",
+                                     "kind": "substance", "build_kind": "work"})
+
+
 def test_a_self_start_may_name_a_kind_and_passes_without_one():
     events.check("stage.start_set", {"stage": "B1", "kind": "fix"})
+    events.check("stage.start_set", {"stage": "B1", "kind": "fix", "unblocks": "B2",
+                                     "reason": "it frees B2", "record": "comms:1"})
     events.check("stage.start_set", {"stage": "B1", "builder": "kestrel"})
     with pytest.raises(ValueError, match="stage.start_set holds no field named colour"):
         events.check("stage.start_set", {"stage": "B1", "kind": "fix", "colour": "red"})
@@ -158,3 +179,18 @@ def test_a_commission_records_its_render_settings_and_a_stage_its_pages():
 
 def test_a_stage_declared_may_name_the_systems_its_fix_targets():
     events.check("stage.declared", {"id": "B1", "systems": ["macos", "windows"]})
+
+
+def test_a_commission_may_name_its_kind_level_and_rank_and_passes_without_them():
+    events.check("build.commissioned", {
+        "stage": "B1", "kind": "work", "level": "normal", "rank": 0, "unblocks": "B2",
+        "reason": "plain work", "as_set": LEVEL_SET["as_set"]})
+    events.check("build.commissioned", {
+        "stage": "B1", "self_start": True, "kind": "work", "kind_from": "config",
+        "passed_over": [{"kind": "red-main", "from": "stage", "why": "its target is green"}]})
+    events.check("build.commissioned", {"stage": "B1", "self_start": True,
+                                        "passed_over": [{"kind": "work", "from": "config",
+                                                         "why": "it is not configured"}]})
+    events.check("build.commissioned", {"stage": "B1"})
+    with pytest.raises(ValueError, match="build.commissioned holds no field named colour"):
+        events.check("build.commissioned", {"stage": "B1", "kind": "work", "colour": "red"})

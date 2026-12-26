@@ -264,7 +264,7 @@ def row(panel, session: str):
 
 def opened(panel, session: str):
     one = row(panel, session)
-    one.locator('[data-action="open"]').click()
+    one.get_by_role("button", name=re.compile(r"^Open ")).click()
     expect(one).to_have_attribute("open", "")
     return one.locator('[data-part="opened"]')
 
@@ -340,9 +340,13 @@ def test_the_session_waiting_uncovered_is_loud_and_first_and_a_covered_one_is_ke
     expect(loud).to_have_attribute("lead-heavy", "")
     no_attribute(loud, "rest")
     expect(loud).to_have_attribute("tail", f"about {cold} to re-read if cold")
-    # A plain warning: `Open` alone, no note.
-    expect(loud.locator('[slot="acts"]')).to_have_count(1)
-    expect(loud.locator('[data-action="open"]')).to_have_count(1)
+    # A plain warning: `Open` alone, no note. The row's one control is the kit's chevron;
+    # the row draws no act of its own beside it.
+    expect(loud.get_by_role("button")).to_have_count(1)
+    chevron = loud.get_by_role("button", name=re.compile(r"^Open "))
+    expect(chevron).to_have_attribute("aria-expanded", "false")
+    expect(loud.locator('[slot="cell"]').get_by_role("button")).to_have_count(0)
+    expect(loud.locator('[slot="cell"]').get_by_role("link")).to_have_count(0)
     expect(loud.locator('[data-action="keep-warm"]')).to_have_count(0)
     no_attribute(loud, "note")
     expect(covered).to_have_attribute("fact", "kept warm while 1 agent works")
@@ -360,9 +364,28 @@ def test_the_session_waiting_uncovered_is_loud_and_first_and_a_covered_one_is_ke
     expect(line(det, "Keep warm")).to_have_text(
         re.compile(r"^Keep warm\s*off, and it waits on 2 agents · Keep warm holds the cache until they finish$"))
     expect(line(det, "Goes cold")).not_to_have_text(re.compile("if nothing keeps it warm"))
-    loud.locator('[data-action="open"]').click()
+    loud.get_by_role("button", name=re.compile(r"^Close ")).click()
     no_attribute(loud, "open")
     ui_times.check(panel)
+
+
+def test_under_960_px_the_where_column_goes_and_the_opened_row_still_says_where_it_runs(full, ui_contexts):
+    page = ui_contexts(full, viewport={"width": 1920, "height": 1080}).pages[0]
+    panel, _ = open_page(page)
+    slot = row(panel, SLOT)
+    where_label = panel.get_by_role("table", name="Sessions").locator(".moxi-labels .c-where")
+    expect(where_label).to_be_visible()
+    expect(slot.locator(".c-where")).to_have_text("slot 4 · atlas-api")
+    expect(slot.locator(".c-where")).to_be_visible()
+    page.set_viewport_size({"width": 900, "height": 900})
+    # The table's box is narrower than 960 px: Where goes from the labels and the row.
+    expect(where_label).to_be_hidden()
+    expect(slot.locator(".c-where")).to_be_hidden()
+    expect(slot.locator(".c-state")).to_be_visible()
+    expect(slot.locator(".c-last")).to_be_visible()
+    # The opened row still says where the session runs.
+    det = opened(panel, SLOT)
+    expect(line(det, "session")).to_contain_text("~/code/atlas-api")
 
 
 def clock_of(ui_times, at: str) -> str:

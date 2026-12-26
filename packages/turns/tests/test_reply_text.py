@@ -6,22 +6,14 @@ from __future__ import annotations
 
 import io
 import os
-import sys
 import threading
 import time
 from dataclasses import dataclass
-
-import pytest
 
 from fake_harness import FakeHarness
 from moxi_turns import claude_endpoint, claude_host, claude_leg as leg, listeners
 from moxi_turns.endpoint import Endpoint
 from moxi_turns.listeners import Listener, Registry
-
-pytestmark = pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="these endpoint tests require the Unix-domain fake harness transport",
-)
 
 SEEN: list[tuple[str, object]] = []
 LOCK = threading.Lock()

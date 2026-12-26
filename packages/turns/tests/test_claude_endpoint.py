@@ -25,17 +25,13 @@ from moxi_turns import endpoint as endpoint_mod
 from moxi_turns.endpoint import OLD_CODE_FLOOR_ROW, WAKE_FLOOR_ROW, Endpoint
 from moxi_turns.listeners import Listener, Registry
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
-
-
 @pytest.fixture
 def claude(turns_env):
     made = []
 
-    def make(*, registry=None, session="s-1", pid=None):
+    def make(*, registry=None, session="s-1", pid=None, watched=True):
         r, w = pipe_pair()
-        harness = ClaudeHarness(w, pid=os.getpid() if pid is None else pid)
+        harness = ClaudeHarness(w, pid=os.getpid() if pid is None else pid, watched=watched)
         ep = Endpoint(harness, registry=registry or Registry())
         ep.prepare()
         harness.serve(str(ep.dir / protocol.MOD_SOCK))
@@ -81,6 +77,7 @@ def test_the_first_line_and_no_hello_before_the_session_id(claude):
     assert first["op"] == "hello" and first["leg"] == leg.LEG
     assert first["stop_wait_ms"] == 2000 and first["listen_wait_ms"] == 2000
     assert first["prompt_wait_ms"] == 2000
+    assert first["first_ready_wait_ms"] == (6000 if sys.platform == "win32" else 2000)
     assert first["stop_after_clear"] is leg.STOP_AFTER_CLEAR
     assert first["mod_sock"] == str(ep.dir / protocol.MOD_SOCK)
     assert turns.sessions() == []                # no socket until the id comes
@@ -91,7 +88,7 @@ def test_the_first_line_and_no_hello_before_the_session_id(claude):
     assert s.capabilities == frozenset({"deliver", "only-if-idle", "steer", "stop-handler",
                                         "clear", "exit", "compact", "agents",
                                         "stop-shells", "guards", "after-tool", "usage",
-                                        "reply-text",
+                                        "reply-text", "interactions",
                                         "environ", "fork", "keep", "stale-agents"})
     assert s.info["mod_version"] == "0.1.0"
 
@@ -811,6 +808,85 @@ def test_context_asks_reach_the_listeners_and_a_clear_follows_the_id(claude):
         ("Ready", "startup"), ("Ready", "clear")]
 
 
+def _ready(runner, source="startup", session_id="s-1", **fields):
+    return runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": source,
+                                          "session_id": session_id, **fields})
+
+
+@pytest.mark.parametrize("said", [True, False])
+def test_the_window_is_what_the_ready_said_when_it_says_true_or_false(claude, said):
+    ep, runner = claude()
+    _ready(runner, is_interactive=said)
+    assert ep.session()["window"] is said
+    assert turns.find(session_id="s-1").window is said
+
+
+@pytest.mark.parametrize("said", [1, 0, "true", "yes", None, [True], {"is": True}],
+                         ids=repr)
+def test_a_ready_whose_word_is_no_boolean_leaves_the_window_unknown(claude, said):
+    ep, runner = claude()
+    _ready(runner, is_interactive=said)
+    assert "window" not in ep.session()
+    assert turns.find(session_id="s-1").window is None
+    # The guards run as in a session with a window.
+    assert ep.harness.watched is True and ep.harness.guards.watched is True
+
+
+def test_a_ready_that_says_nothing_leaves_the_window_unknown(claude):
+    ep, runner = claude()
+    _ready(runner)
+    assert "window" not in ep.session()
+    assert turns.find(session_id="s-1").window is None
+    assert ep.harness.watched is True and ep.harness.guards.watched is True
+
+
+def test_the_window_is_unknown_before_the_first_ready(claude):
+    ep, _ = claude()
+    assert "window" not in ep.session()
+    assert turns.find(session_id="s-1").window is None
+
+
+def test_each_ready_sets_the_window_again_from_what_it_said(claude):
+    ep, runner = claude()
+    s = turns.find(session_id="s-1")
+    _ready(runner, is_interactive=True)
+    assert s.refresh()["window"] is True and s.window is True
+    _ready(runner, "clear", "s-2", is_interactive=False)
+    assert s.refresh()["window"] is False and s.window is False
+    _ready(runner, "compact", "s-2")
+    assert "window" not in s.refresh() and s.window is None
+    _ready(runner, "resume", "s-2", is_interactive="no")
+    assert s.refresh().get("window") is None and s.window is None
+
+
+def test_a_headless_endpoint_takes_no_window_from_its_flag(claude):
+    ep, runner = claude(watched=False)
+    _ready(runner)
+    assert "window" not in ep.session()
+    assert turns.find(session_id="s-1").window is None
+    assert ep.harness.guards.watched is False
+    _ready(runner, "clear", "s-2", is_interactive=False)
+    assert ep.session()["window"] is False
+
+
+def test_hello_json_leaves_out_the_window_and_the_guards(claude):
+    ep, runner = claude()
+    # A clear names a new id, so the file is written with both known.
+    _ready(runner, "clear", "s-2", is_interactive=True)
+    assert {"window", "guards"} <= set(ep.session())
+    hello = protocol.read_hello(ep.dir)
+    assert hello["session_id"] == "s-2"
+    assert "window" not in hello and "guards" not in hello
+
+
+def test_find_by_session_id_gives_a_session_with_the_window_and_the_guards(claude):
+    ep, runner = claude()
+    _ready(runner, is_interactive=True)
+    s = turns.find(session_id="s-1")
+    assert s.window is True
+    assert s.guards == frozenset(entry["id"] for entry in runner.tables.get(timeout=2))
+
+
 def test_a_late_ready_sends_a_childs_duty_line_with_the_first_prompt(claude, monkeypatch):
     from moxi_turns import report as turns_report
 
@@ -1022,7 +1098,7 @@ def test_the_gate_refuses_a_command_on_a_draft(claude, monkeypatch):
 def test_exit_reads_ran_only_once_the_harness_process_is_gone(claude, monkeypatch, exits):
     monkeypatch.setenv("MOXI_TURNS_COMMANDS", "exit")
     monkeypatch.setattr(client, "EXIT_BOUND_S", 0.5)
-    harness_proc = subprocess.Popen(["sleep", "30"])
+    harness_proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     try:
         ep, runner = claude(pid=harness_proc.pid)
         s = turns.find(session_id="s-1")
@@ -1829,8 +1905,7 @@ def test_a_stop_the_runner_turned_down_reads_unsupported(claude, monkeypatch):
 
 # -- mod.sock's path ------------------------------------------------------------------
 
-def test_mod_sock_sits_in_the_endpoint_dir_when_its_path_is_short(
-        turns_env, short_runtime):
+def test_mod_sock_sits_in_the_endpoint_dir_when_its_path_is_short(turns_env):
     from moxi_turns.claude_endpoint import mod_sock_path
 
     ep = Endpoint(ClaudeHarness(open(os.devnull, "wb"), pid=os.getpid()), registry=Registry())
@@ -2350,3 +2425,145 @@ def test_a_turn_complete_without_the_three_fields_reads_not_synthetic(claude):
     assert ended.synthetic is False and ended.error_kind is None and ended.resets_at is None
     got = [e for e in drain(events) if type(e).__name__ == "TurnEnded"]
     assert got and got[0].synthetic is False
+
+
+def _ready_waits(claude, monkeypatch, bodies):
+    """The bound each `ready` in `bodies` asked its listeners with, with the endpoint's
+    first start text bound at 6 s."""
+    ep, runner = claude()
+    ep.first_ready_wait_s = 6.0
+    waits = []
+    real = listeners.ask
+
+    def ask(registry, event, wait_s, **kw):
+        if event.event == "ready":
+            waits.append(wait_s)
+        return real(registry, event, wait_s, **kw)
+
+    monkeypatch.setattr(listeners, "ask", ask)
+    for body in bodies:
+        runner.post(leg.PATH_CONTEXT, {"event": "ready", "session_id": "s-1", **body})
+    return ep, waits
+
+
+def test_only_the_first_ready_waits_the_first_start_text_bound(claude, monkeypatch):
+    ep, waits = _ready_waits(claude, monkeypatch, [{"source": "startup"},
+                                                   {"source": "compact"}])
+    assert waits == [6.0, ep.listen_wait_s]
+
+
+def test_a_polled_first_ready_waits_the_first_start_text_bound(claude, monkeypatch):
+    ep, waits = _ready_waits(claude, monkeypatch, [
+        {"source": "startup", "wait_ms": 2000, "abandon_ms": 7000},
+        {"source": "compact", "wait_ms": 2000, "abandon_ms": 3000}])
+    assert waits == [6.0, ep.listen_wait_s]
+
+
+def test_a_late_ready_keeps_listen_wait_ms_and_leaves_the_first_bound_to_the_next(
+        claude, monkeypatch):
+    ep, waits = _ready_waits(claude, monkeypatch, [{"source": "startup", "late": True},
+                                                   {"source": "startup"},
+                                                   {"source": "compact"}])
+    assert waits == [ep.listen_wait_s, 6.0, ep.listen_wait_s]
+
+
+# -- the asks -------------------------------------------------------------------------------
+
+def _ask(ask_id, title="git push", *, kind="permission", agent_id=None, opened_at=100.0):
+    return {"ask": ask_id, "kind": kind, "title": title,
+            "detail": {"kind": "Bash", "rawInput": {"command": title}},
+            "agent_id": agent_id, "opened_at": opened_at}
+
+
+def _open_ids(ep):
+    return [row["interaction"] for row in ep.interactions()]
+
+
+def test_an_asks_report_opens_what_is_new_and_closes_what_is_gone_telling_no_listener(claude):
+    told = []
+    ep, runner = claude(registry=Registry((Listener("sample", frozenset({"interaction"}),
+                                                    "sample.module:answer",
+                                                    _fn=told.append),)))
+    s = turns.find(session_id="s-1")
+    events = watcher(s)
+    runner.report(leg.R_ASKS, asks=[_ask("L-1"), _ask("L-2", "Read a.txt", agent_id="a7")])
+    assert _open_ids(ep) == ["claude:L-1", "claude:L-2"]
+    first = ep.interactions()[0]
+    assert first == {"interaction": "claude:L-1", "session_id": "s-1", "agent_id": None,
+                     "kind": "permission", "title": "git push",
+                     "detail": {"kind": "Bash", "rawInput": {"command": "git push"}},
+                     "options": [], "schema": None, "turn_id": None, "opened_at": 100.0,
+                     "closed_at": None, "how": None, "by": None}
+    assert ep.interactions()[1]["agent_id"] == "a7"
+    # One ask in the other's place: the gone one closes, the new one opens.
+    runner.report(leg.R_ASKS, asks=[_ask("L-2", "Read a.txt", agent_id="a7"),
+                                    _ask("L-3", "which one?", kind="question")])
+    assert _open_ids(ep) == ["claude:L-2", "claude:L-3"]
+    runner.report(leg.R_ASKS, asks=[])
+    assert ep.interactions() == []
+    seen = drain(events)
+    opened = [e.interaction["interaction"] for e in seen if type(e).__name__ == "InteractionOpened"]
+    closed = [e.interaction for e in seen if type(e).__name__ == "InteractionClosed"]
+    assert opened == ["claude:L-1", "claude:L-2", "claude:L-3"]
+    assert [c["interaction"] for c in closed] == ["claude:L-1", "claude:L-2", "claude:L-3"]
+    assert all(c["how"] == "closed" and c["by"] is None and c["closed_at"] for c in closed)
+    time.sleep(0.2)
+    assert told == []
+    # Nobody can answer one through Moxi.
+    runner.report(leg.R_ASKS, asks=[_ask("L-4")])
+    assert s.answer_interaction("claude:L-4", {"option": "allow"}) is False
+    assert _open_ids(ep) == ["claude:L-4"]
+
+
+def test_the_count_of_answerable_asks_stays_null_for_claude_code(claude):
+    ep, runner = claude()
+    runner.report(leg.R_ASKS, asks=[_ask("L-1")])
+    assert ep.facts().interactions is None
+    assert ep.interaction_count() == 0
+
+
+def test_a_gap_in_seq_closes_every_ask_and_the_whole_set_sent_again_brings_it_back(claude):
+    ep, runner = claude()
+    runner.report(leg.R_ASKS, seq=2, asks=[_ask("L-1")])
+    assert _open_ids(ep) == ["claude:L-1"]
+    # Report 3 was dropped after its tries; report 4, of another kind, shows the gap.
+    runner.report(leg.R_TURN_START, seq=4, turn_id="T1")
+    assert ep.interactions() == []
+    runner.report(leg.R_ASKS, seq=5, asks=[_ask("L-1")])
+    assert _open_ids(ep) == ["claude:L-1"]
+
+
+def test_a_closing_asks_dropped_at_a_full_queue_closes_at_the_whole_set_sent_again(claude):
+    ep, runner = claude()
+    runner.report(leg.R_ASKS, seq=2, asks=[_ask("L-1")])
+    # The closing report never got a seq, so no gap shows: the set sent again closes it.
+    runner.report(leg.R_TURN_START, seq=3, turn_id="T1")
+    assert _open_ids(ep) == ["claude:L-1"]
+    runner.report(leg.R_ASKS, seq=4, asks=[])
+    assert ep.interactions() == []
+
+
+def test_a_new_session_id_closes_every_ask_of_the_old_one(claude):
+    ep, runner = claude()
+    runner.report(leg.R_ASKS, asks=[_ask("L-1")])
+    runner.session("s-2")
+    assert ep.interactions() == []
+
+
+def test_an_ask_record_is_cut_and_an_ask_that_is_none_is_left_out(claude):
+    ep, runner = claude()
+    long = "x" * 9000
+    runner.report(leg.R_ASKS, asks=[
+        {"ask": "L-1", "kind": "permission", "title": long,
+         "detail": {"kind": "Write", "rawInput": {"content": long}}, "opened_at": 5},
+        {"ask": "L-2", "kind": "nonsense", "title": "t"},
+        {"kind": "permission", "title": "no id"},
+        "not an ask",
+    ])
+    [row] = ep.interactions()
+    assert len(row["title"]) == claude_endpoint.ASK_TEXT_MAX_CHARS
+    assert isinstance(row["detail"]["rawInput"], str)
+    assert len(row["detail"]["rawInput"]) == claude_endpoint.ASK_TEXT_MAX_CHARS
+    status, answer = post(runner.mod_sock, leg.PATH_REPORT,
+                          {"seq": 99, "kind": leg.R_ASKS, "asks": "none"})
+    assert status == 400

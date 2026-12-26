@@ -25,8 +25,9 @@ from moxi_turns.listeners import Registry
 from moxi_turns.pi_endpoint import PiHarness
 from moxi_turns.run_limit import RUN_LIMIT_ENV, run_limit_stamp
 
-needs_unix_sockets = pytest.mark.skipif(sys.platform == "win32",
-                                        reason="these harnesses serve a Unix socket here")
+pi_off_windows = pytest.mark.skipif(sys.platform == "win32",
+                                    reason="Windows: Pi's extension reaches turns on a Unix "
+                                    "socket, which Node can't open there")
 
 SID = "0b6a3c34-6f8e-4a8e-9a43-2f7f6f0c1a11"
 #: The ping's wait in a hook command, which writes each word quoted or bare.
@@ -61,7 +62,6 @@ def prepared(turns_env):
         end_endpoint(ep)
 
 
-@needs_unix_sockets
 def test_the_claude_hosts_stop_ping_and_hook_timeout(prepared, tmp_path):
     def stop_hook(env):
         plan = parse(["--cwd", str(tmp_path), "--session-id", SID, "--"], env=env)
@@ -120,7 +120,6 @@ def first_line(make_harness, env):
         w.close()
 
 
-@needs_unix_sockets
 def test_the_claude_runners_first_line_carries_the_bound_capped_at_its_ceiling(turns_env):
     if not leg.serves():
         pytest.skip("this Python cannot serve the leg")
@@ -133,7 +132,7 @@ def test_the_claude_runners_first_line_carries_the_bound_capped_at_its_ceiling(t
     assert first_line(make, main_env())["stop_wait_ms"] == 2000
 
 
-@needs_unix_sockets
+@pi_off_windows
 def test_pis_first_line_carries_the_long_bound(turns_env):
     if not leg.serves():
         pytest.skip("this Python cannot serve the leg")
