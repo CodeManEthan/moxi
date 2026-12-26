@@ -375,6 +375,12 @@ class Target:
     #: Whether the binding asks the daemon before each text it puts into its terminal
     #: (the daemon's `asks`); False when the daemon doesn't say.
     asks: bool = False
+    #: The daemon's answer to a sender who asked to steer (`steers`: True, False, or
+    #: None where it can't say or wasn't asked), and for False why (`steers_not`:
+    #: `harness`, `director` or `nobody`). Information, never a promise: the
+    #: recipient's adapter decides when the message comes.
+    steers: bool | None = None
+    steers_not: str | None = None
 
 
 @dataclass
@@ -423,7 +429,7 @@ def target_for_name(qualified: str, reply: dict | None = None, *,
                 bound_at=reply.get("bound_at"), bound_for=reply.get("bound_for"),
                 endpoint=endpoint if isinstance(endpoint, bool) else None,
                 endpoint_for=float(endpoint_for) if _number(endpoint_for) else None,
-                asks=reply.get("asks") is True)
+                asks=reply.get("asks") is True, **_steers_of(reply))
     kind = reply.get("cache_kind")
     if kind not in (WARM, COLD, FRESH, NO_CACHE, UNKNOWN):
         kind = UNKNOWN
@@ -441,19 +447,39 @@ def target_for_name(qualified: str, reply: dict | None = None, *,
                   cache_source=source if isinstance(source, str) and source else None)
 
 
+#: The reasons a `session` answer gives for `steers` false.
+STEERS_NOT = ("director", "harness", "nobody")
+
+
+def _steers_of(reply: dict) -> dict:
+    """`steers` and `steers_not` as a `session` answer gives them; an answer that left
+    them out, or gave another value, says nothing."""
+    steers = reply.get("steers")
+    if steers is True:
+        return {"steers": True}
+    if steers is False and reply.get("steers_not") in STEERS_NOT:
+        return {"steers": False, "steers_not": reply["steers_not"]}
+    return {}
+
+
 def _number(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def session_target(client, qualified: str) -> Target:
+def session_target(client, qualified: str, *, steer: dict | None = None) -> Target:
     """Ask the daemon which session sits behind `qualified`, with its verdict.
 
+    `steer` is a sender's question whether this message can steer the session
+    (`{"sender", "operator", "words"}`), asked in the same read; None asks nothing.
     A failed query is `unknown`, with its reason; the send refuses it.
     """
     from .client import DaemonError, DaemonOffline
 
+    frame = {"identity": qualified}
+    if steer is not None:
+        frame["steer"] = dict(steer)
     try:
-        reply = client.call("session", {"identity": qualified})
+        reply = client.call("session", frame)
     except DaemonOffline as exc:
         return target_for_name(qualified, error=f"the comms daemon is offline ({exc})")
     except DaemonError as exc:

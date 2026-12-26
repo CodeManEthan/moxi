@@ -64,6 +64,7 @@ const GLYPHS: ReadonlyMap<string, readonly IconShape[]> = new Map([
   ["remove", [path("M4 4l8 8M12 4l-8 8")]],
   ["start", [path("M5 3.5l7 4.5-7 4.5z")]],
   ["hold", [path("M5.5 4v8M10.5 4v8")]],
+  ["pin", [path("M6 2.5h4l-.6 4 2.1 2.1v1H4.5v-1l2.1-2.1z"), path("M8 9.6V14")]],
 ]);
 
 /** The names of the icon set, in the order the kit page shows them. `chevron` is not one

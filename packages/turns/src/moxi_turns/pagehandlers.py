@@ -230,7 +230,14 @@ def _open_interaction_row(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def interactions(call: Any) -> dict[str, Any]:
+    """`GET /api/interactions`: the open interactions Moxi can answer."""
     return {"interactions": [_open_interaction_row(row) for row in _reader().interactions()]}
+
+
+def asks(call: Any) -> dict[str, Any]:
+    """`GET /api/asks`, which the gateway doesn't reach: every open interaction, a Claude
+    Code permission prompt or question too."""
+    return {"asks": [_open_interaction_row(row) for row in _reader().asks()]}
 
 
 def chat(call: Any) -> dict[str, Any]:
@@ -503,6 +510,7 @@ __all__ = [
     "answer",
     "answer_phone",
     "answer_status",
+    "asks",
     "cancel",
     "chat",
     "events",

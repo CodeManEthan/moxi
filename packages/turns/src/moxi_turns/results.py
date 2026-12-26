@@ -441,6 +441,12 @@ class InteractionOpened(_Notification):
     interaction: dict[str, Any] = field(default_factory=dict)
 
 
+def answerable(record: dict[str, Any]) -> bool:
+    """Whether Moxi can answer an interaction: it has options or a schema. A Claude Code
+    permission prompt or question has neither, and is answered in its own window."""
+    return bool(record.get("options")) or record.get("schema") is not None
+
+
 @dataclass(frozen=True)
 class InteractionClosed(_Notification):
     """An interaction closed: `interaction` is its record with `how` and `by` set."""
@@ -978,6 +984,7 @@ __all__ = [
     "TurnEnded",
     "TurnStarted",
     "TurnSteered",
+    "answerable",
     "check_ref",
     "from_notification",
     "from_wire",

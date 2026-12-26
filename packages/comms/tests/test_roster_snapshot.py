@@ -230,7 +230,7 @@ def test_comms_registers_the_listener_by_entry_point_and_the_target_is_stdlib_on
         (("start", "prompt"), "moxi_comms.listener:answer"),
         (("interaction",), "moxi_comms.listener:on_interaction"),
     )
-    tree = ast.parse(Path(listeners.__file__).read_text())
+    tree = ast.parse(Path(listeners.__file__).read_text(encoding="utf-8"))
     assert not [n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))]
 
 
@@ -421,7 +421,7 @@ def test_nothing_parses_a_native_label_back_into_an_identity():
         """CODE as text: docstrings dropped, comments never in the AST at all, so prose
         ABOUT the separator ("tolerate-at-launch") is not mistaken for a use of it. The
         idiom is test_cards.code_text's, next door."""
-        tree = ast.parse(path.read_text())
+        tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             body = getattr(node, "body", None)
             if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef,
