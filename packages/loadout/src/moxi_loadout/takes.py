@@ -43,6 +43,102 @@ class Kind:
 
 
 @dataclass(frozen=True)
+class Tool:
+    """A tool a harness gives an agent, or several that do one thing. `names` are the
+    harness's own names for it, and `claude` the tools of Claude's whose work it does
+    (`MCP` for every MCP server's tools), none when Claude has no such tool. An agent may
+    have it only when its source allows each of those.
+
+    `denied_by` is the key that takes it away in an agent file of the harness's; empty when
+    nothing in the file does. `hook_name` is the tool name a hook reads of a call, empty
+    when no call was seen to reach one; `as_claude` says that the call arrives under
+    Claude's name and with Claude's fields. `shown` is False for a tool the harness's own
+    text names and no run has offered."""
+
+    names: tuple[str, ...]
+    claude: tuple[str, ...] = ()
+    denied_by: str = ""
+    hook_name: str = ""
+    as_claude: bool = False
+    shown: bool = True
+
+
+#: The MCP servers' tools, whatever the server: in `Tool.claude`, and Claude's own pattern.
+MCP = "mcp__*"
+
+#: Claude's other names for a tool, each with the one `Tool.claude` has.
+CLAUDE_ALIASES: Mapping[str, str] = {
+    "MultiEdit": "Edit",
+    "Task": "Agent",
+    "TaskCreate": "TodoWrite",
+    "TaskGet": "TodoWrite",
+    "TaskList": "TodoWrite",
+    "TaskUpdate": "TodoWrite",
+}
+
+#: Claude's tools that do a part of what another does, which a harness's tool for the whole
+#: can do too: held back there only with the whole.
+CLAUDE_PARTS: Mapping[str, str] = {
+    "NotebookEdit": "Edit",
+    "NotebookRead": "Read",
+}
+
+#: Claude's tools that no harness here has a tool for, beside those a row's tools name.
+CLAUDE_ONLY = frozenset({
+    "BashOutput",
+    "EnterPlanMode",
+    "EnterWorktree",
+    "ExitWorktree",
+    "KillShell",
+    "ToolSearch",
+})
+
+#: OpenCode's tools, as a run of 1.19.5 listed them; `execute`, `lsp` and `plan_exit` only
+#: with its experimental switch on. Its list also has `invalid`, which answers a call of a
+#: tool that isn't there. One permission, `edit`, covers all three that change a file.
+OPENCODE_TOOLS = (
+    Tool(("read",), ("Read",), "read"),
+    Tool(("glob",), ("Glob",), "glob"),
+    Tool(("grep",), ("Grep",), "grep"),
+    Tool(("bash",), ("Bash",), "bash"),
+    Tool(("edit",), ("Edit",), "edit"),
+    Tool(("write",), ("Write",), "edit"),
+    Tool(("apply_patch",), ("Edit", "Write"), "edit"),
+    Tool(("task",), ("Agent",), "task"),
+    Tool(("webfetch",), ("WebFetch",), "webfetch"),
+    Tool(("websearch",), ("WebSearch",), "websearch"),
+    Tool(("todowrite",), ("TodoWrite",), "todowrite"),
+    Tool(("skill",), ("Skill",), "skill"),
+    Tool(("question",), ("AskUserQuestion",), "question"),
+    Tool(("plan_exit",), ("ExitPlanMode",), "plan_exit"),
+    Tool(("lsp",), ("LSP",), "lsp"),
+    Tool(("execute",), (), "execute"),
+    Tool(("<server>_<tool>",), (MCP,), "<server>_*"),
+)
+
+#: Codex's tools, as runs of 0.172.0 offered them to three models and to a subagent. No
+#: key of an agent file takes one away: in those runs a subagent had every tool of its
+#: session and the session's own sandbox, whatever its file's `sandbox_mode`,
+#: `default_permissions`, `web_search` and `mcp_servers` said. Files are read, listed and
+#: searched through the shell. Left out: `exec` and `wait`, by which some models call the
+#: others, and `tool_search`, which finds them.
+CODEX_TOOLS = (
+    Tool(("exec_command", "write_stdin"), ("Bash",), hook_name="Bash", as_claude=True),
+    Tool(("apply_patch",), ("Edit", "Write"), hook_name="apply_patch"),
+    Tool(("view_image",), ("Read",), hook_name="view_image"),
+    Tool(("web_search",), ("WebSearch", "WebFetch")),
+    Tool(("spawn_agent", "send_input", "wait_agent", "resume_agent", "close_agent",
+          "send_message", "followup_task", "interrupt_agent", "list_agents"),
+         ("Agent",), hook_name="spawn_agent"),
+    Tool(("request_user_input",), ("AskUserQuestion",)),
+    Tool(("create_goal", "get_goal", "update_goal"), hook_name="create_goal"),
+    Tool(("image_generation",), shown=False),
+    Tool(("mcp__<server>__<tool>", "list_mcp_resources", "list_mcp_resource_templates",
+          "read_mcp_resource"), (MCP,), hook_name=MCP, as_claude=True),
+)
+
+
+@dataclass(frozen=True)
 class Takes:
     """One harness's row.
 
@@ -61,7 +157,11 @@ class Takes:
 
     `presence_dirs` names the folders, from its home, that show whether the harness is
     here (`moxi_loadout.presence`): while none holds anything but loadout's own things, it
-    gets only the items that name it. None named: it gets every item with no list."""
+    gets only the items that name it. None named: it gets every item with no list.
+
+    `tools` is every tool the harness gives an agent, for a harness that gets a file made
+    from Claude's. `events` are the hook events, by Claude's names, that a run has shown to
+    start a hook there, and `other_events` those it reads and no run has shown."""
 
     name: str
     settings_name: str
@@ -76,6 +176,9 @@ class Takes:
     place_dirs: Mapping[str, str] = field(default_factory=dict)
     source_suffixes: Mapping[str, str] = field(default_factory=dict)
     presence_dirs: tuple[str, ...] = ()
+    tools: tuple[Tool, ...] = ()
+    events: tuple[str, ...] = ()
+    other_events: tuple[str, ...] = ()
 
     def kind(self, kind: str) -> Kind:
         """How it takes `kind`: `agent`, `hook`, `permissions` or `mcp`."""
@@ -103,7 +206,12 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
           unconfirmed="not yet confirmed by a run: that codex reads hooks.json and "
                       "rules/loadout.rules as loadout writes them, and how codex asks you "
                       "to trust a new hook",
-          source_suffixes={"agent": ".toml"}),
+          source_suffixes={"agent": ".toml"},
+          tools=CODEX_TOOLS,
+          events=("PermissionRequest", "PostToolUse", "PreToolUse", "SessionEnd",
+                  "SessionStart", "Stop", "SubagentStart", "SubagentStop",
+                  "UserPromptSubmit"),
+          other_events=("PostCompact", "PreCompact")),
     Takes("opencode", "opencode.json", "AGENTS.md",
           agent=Kind("opencode-markdown", own_keys=()),
           hook=Kind(None, "OpenCode takes no hooks; it extends by plugins"),
@@ -111,7 +219,8 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
           mcp=Kind("opencode-servers", confirmed=False),
           unconfirmed="not yet confirmed by a run: the opencode.json shapes loadout "
                       "writes (permission, mcp), which follow OpenCode's published "
-                      "schema"),
+                      "schema",
+          tools=OPENCODE_TOOLS),
     Takes("pi", "mcp.json", "AGENTS.md",
           agent=Kind(None, "Pi doesn't read loadout agent files"),
           hook=Kind(None, "loadout writes no hooks for Pi"),
@@ -138,4 +247,5 @@ def with_own_keys(kind: str) -> list[str]:
     return [row.name for row in ROWS.values() if row.kind(kind).own_keys is not None]
 
 
-__all__ = ["Kind", "Takes", "ROWS", "TOML_HARNESS", "names", "with_own_keys"]
+__all__ = ["CLAUDE_ALIASES", "CLAUDE_ONLY", "CLAUDE_PARTS", "MCP", "Kind", "Tool", "Takes",
+           "ROWS", "TOML_HARNESS", "names", "with_own_keys"]
