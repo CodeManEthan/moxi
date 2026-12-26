@@ -516,6 +516,8 @@ class Daemon:
         self.mcp_listen = None
         #: The endpoint (`mcp.server.Endpoint`) once it serves.
         self.mcp_endpoint = None
+        #: The settings used to write the serving endpoint's tool descriptions.
+        self._mcp_description_inputs: dict = {}
         #: What adds the tools to the endpoint's server, given the SDK's server; None
         #: serves comms' six tools (`mcp.tools`).
         self.mcp_tools = None
@@ -868,6 +870,7 @@ class Daemon:
         daemon runs outside its unit), a listener that may be that unit, and a bind that
         fails with nothing listening revoke none."""
         self.mcp_served, self.mcp_url, self.mcp_endpoint = False, None, None
+        self._mcp_description_inputs = {}
         self.mcp_held, self.mcp_detail, self.mcp_unit = False, None, None
         if not self.serve_tools:
             self.mcp_why = "disabled"
@@ -912,7 +915,8 @@ class Daemon:
         # Where tool calls run: on the host's pool, a few at a time, so adapters' and
         # the verbs' methods always find threads free. Made before the tools are added.
         self.tool_calls = inprocess.Calls(self.host)
-        tools = self.mcp_tools if self.mcp_tools is not None else mcp_tools.adder(self)
+        default_tools = mcp_tools.Tools(self) if self.mcp_tools is None else None
+        tools = default_tools.add if default_tools is not None else self.mcp_tools
         endpoint = mcp_server.Endpoint(sock, verifier, tools=tools,
                                        on_failure=self._endpoint_failed)
         # Set before the start, so a start that runs late is still stopped with the host.
@@ -927,6 +931,8 @@ class Daemon:
         self.mcp_endpoint = endpoint
         self.mcp_url = endpoint.url
         self.mcp_why = None
+        if default_tools is not None:
+            self._mcp_description_inputs = default_tools.description_inputs
         self.mcp_served = True
         log.info("comms' tools served at %s", endpoint.url)
 
@@ -976,14 +982,16 @@ class Daemon:
         why not when it doesn't; `held`, whether the supervisor holds the port it serves
         on, `detail`, the plain line behind the answer, `unit`, the state comms' socket
         unit read after a failed bind (None when none was read), and `revoked`, the live
-        bindings whose session's token was revoked, for the doctor. Settled before any
-        method is answered."""
+        bindings whose session's token was revoked, for the doctor. A daemon serving
+        comms' own tools also gives the `expiry` and `teaches_questions` used in their
+        descriptions. Settled before any method is answered."""
         served = bool(self.mcp_served)
         return {"served": served, "url": self.mcp_url if served else None,
                 "why": None if served else (self.mcp_why or "disabled"),
                 "held": served and self.mcp_held, "detail": self.mcp_detail,
                 "unit": None if served else self.mcp_unit,
-                "revoked": self._revoked_bindings()}
+                "revoked": self._revoked_bindings(),
+                **(self._mcp_description_inputs if served else {})}
 
     def _revoked_bindings(self) -> list[dict]:
         """Each live binding whose claim holds no active tool token and whose newest

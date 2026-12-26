@@ -282,6 +282,27 @@ def launch_args(argv) -> dict:
         raise Refused(f"the host refuses this launch's settings: {exc}") from None
 
 
+def _thread_override_flags(sandbox, config, *, permissions=None) -> list[str]:
+    flags: list[str] = []
+    if sandbox:
+        flags += ["--sandbox", sandbox]
+    if permissions:
+        flags += ["--permissions", permissions]
+    for item in config:
+        flags += ["--option", item]
+    return flags
+
+
+def preview_shell_reach_off(sandbox, config, *, carries_tools: bool) -> bool:
+    """Whether the wrapper's network settings keep a previewed shell from reaching comms."""
+    # These flags carry only thread options. The host parser requires an existing cwd,
+    # and a launch's own directory may not exist yet.
+    flags = ["--cwd", os.curdir, *_thread_override_flags(sandbox, config)]
+    asked = launch_args(flags)["options"]
+    flags += comms_flags(asked, allow_network=not carries_tools)
+    return shell_reach_off(launch_args(flags)["options"])
+
+
 # --------------------------------------------------------------------------- the launch
 
 def sessions_dir(env=None) -> Path:
@@ -324,12 +345,7 @@ def settings_flags(args) -> list[str]:
     flags: list[str] = []
     if args.model:
         flags += ["--model", args.model]
-    if args.sandbox:
-        flags += ["--sandbox", args.sandbox]
-    if args.permissions:
-        flags += ["--permissions", args.permissions]
-    for item in args.option:
-        flags += ["--option", item]
+    flags += _thread_override_flags(args.sandbox, args.option, permissions=args.permissions)
     if args.options_file:
         flags += ["--options-file", args.options_file]
     if args.resume is not None:
@@ -677,15 +693,13 @@ def _write_layer_one(launch: Launch, env: dict, roster=None) -> None:
     if not launch.writes_layer_one:
         return
     from ..context import layer_one_form
-    from .codex import fetch_roster, layer_one_text
+    from .codex import fetch_roster, wrapper_layer_one
 
     info = roster if roster is not None else fetch_roster()
-    declared = directors_mod.launch_declared(launch.agent.directors,
-                                             launch.agent.policy_directors)
-    launch.write_instructions(layer_one_text(info, launch.comms_path or BARE_COMMS,
-                                             directors=declared,
-                                             form=layer_one_form(env),
-                                             path_class=launch.comms_path_class))
+    launch.write_instructions(wrapper_layer_one(
+        info, launch.comms_path, directors=launch.agent.directors,
+        policy_directors=launch.agent.policy_directors, form=layer_one_form(env),
+        path_class=launch.comms_path_class))
 
 
 # ------------------------------------------------------------- Windows: spawn and wait

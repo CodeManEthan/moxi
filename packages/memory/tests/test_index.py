@@ -372,6 +372,23 @@ def test_a_pointer_to_nothing_is_replaced_by_a_new_generation():
     assert index.generations() == [2] and index.current() == 2
 
 
+def test_a_pointer_that_cannot_be_read_now_costs_no_generation():
+    """A folder in the pointer's place stands in for a file that may not be opened."""
+    ingest_once("kept text")
+    pointer = index.pointer_path()
+    aside = pointer.with_name("aside")
+    pointer.rename(aside)
+    pointer.mkdir()
+    for opened in (index.writer, index.open_read):
+        with pytest.raises(index.IndexUnreadable), opened():
+            pass
+    assert index.generations() == [1]
+    pointer.rmdir()
+    aside.rename(pointer)
+    with index.writer() as w:
+        assert w.generation == 1 and not w.made_first
+
+
 # -- a crash mid-rebuild --------------------------------------------------------------
 
 def test_a_crash_mid_rebuild_leaves_the_pointer_and_the_next_child_removes_the_file():

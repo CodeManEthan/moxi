@@ -1819,14 +1819,87 @@ def places(conn: sqlite3.Connection, by: str, limit: int = 5) -> list[Place]:
     return list(found.values())
 
 
-def running(conn: sqlite3.Connection) -> list[LaunchRow]:
+class Candidate(NamedTuple):
+    """A launch that may still run, as `candidates` reads it: the columns a look at its
+    process takes (`live.alive`), and those of its comms name and its parent."""
+
+    request_id: str
+    pid: int | None
+    pid_started: float | None
+    endpoint: str | None
+    identity: str | None
+    scope: str | None
+    child_of: str | None
+
+
+#: The most request ids one statement of `rows_of` or `newest_session_ids` names.
+IDS_PER_READ = 500
+
+
+def candidates(conn: sqlite3.Connection) -> list[Candidate]:
     """Agent launches that may still run, newest first: every non-command row not
-    `failed` that records a process or endpoint to look at. Whether that process runs is
-    the caller's look. Queue command rows are read through the queue store instead."""
-    cursor = conn.execute(f"{_SELECT} WHERE harness != 'command' AND state != 'failed' "
-                          "AND (pid IS NOT NULL OR endpoint IS NOT NULL) "
-                          "ORDER BY created_at DESC, rowid DESC")
-    return [_row(cursor, values) for values in cursor.fetchall()]
+    `failed` that records a process or endpoint to look at, each as a `Candidate`, its
+    other columns not read. Whether that process runs is the caller's look. Queue command
+    rows are read through the queue store instead."""
+    return [Candidate(*values) for values in conn.execute(
+        f"SELECT {', '.join(Candidate._fields)} FROM launches "
+        "WHERE harness != 'command' AND state != 'failed' "
+        "AND (pid IS NOT NULL OR endpoint IS NOT NULL) "
+        "ORDER BY created_at DESC, rowid DESC")]
+
+
+def _chunks(request_ids: Iterable[str]) -> Iterator[list[str]]:
+    ids = list(dict.fromkeys(request_ids))
+    for start in range(0, len(ids), IDS_PER_READ):
+        yield ids[start:start + IDS_PER_READ]
+
+
+def rows_of(conn: sqlite3.Connection, request_ids: Iterable[str]) -> list[LaunchRow]:
+    """The rows of the launches `request_ids` names, in the order asked, each once; an id
+    with no row is left out. At most `IDS_PER_READ` ids go in one statement."""
+    asked = list(dict.fromkeys(request_ids))
+    found: dict[str, LaunchRow] = {}
+    for chunk in _chunks(asked):
+        cursor = conn.execute(f"{_SELECT} WHERE request_id IN ({', '.join('?' * len(chunk))})",
+                              chunk)
+        for values in cursor.fetchall():
+            row = _row(cursor, values)
+            found[row.request_id] = row
+    return [found[request_id] for request_id in asked if request_id in found]
+
+
+def newest_session_ids(conn: sqlite3.Connection,
+                       request_ids: Iterable[str]) -> dict[str, str]:
+    """The session id each launch of `request_ids` was last known by (the last of
+    `session_ids`), by request id; a launch known by none is left out. At most
+    `IDS_PER_READ` ids go in one statement."""
+    found: dict[str, str] = {}
+    for chunk in _chunks(request_ids):
+        for request_id, session_id in conn.execute(
+                "SELECT request_id, session_id FROM session_ids WHERE request_id IN "
+                f"({', '.join('?' * len(chunk))}) ORDER BY seen_at, rowid", chunk):
+            found[request_id] = session_id
+    return found
+
+
+@contextmanager
+def read_together(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    """Run the block's reads in one read transaction, so that they all see the log as it
+    was at the first: a row the first read found is still there for the next, whatever
+    another connection writes meanwhile. Inside a transaction already, the block joins it.
+    The connection must be one `connect` opened (no implicit transactions)."""
+    if conn.in_transaction:
+        yield conn
+        return
+    conn.execute("BEGIN")
+    try:
+        yield conn
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    if conn.in_transaction:
+        conn.execute("COMMIT")
 
 
 def events(conn: sqlite3.Connection, request_id: str) -> list[Event]:
@@ -2991,10 +3064,10 @@ __all__ = ["CAP", "add_values", "COLUMNS", "DECLARATION_COLUMNS", "DECLARE_KINDS
            "NoLaunchLog", "claim", "connect", "crossing_key", "cut", "drop_run", "end_blocked",
            "end_run", "endpoint_gone", "events", "exits_log", "get", "get_run", "held_by_sibling",
            "holds", "insert",
-           "holds_log", "insert_run", "is_launch_parent", "kinds", "launch_of_process", "launched_by", "learn_session", "log", "log_lines",
-           "made_by", "reading",
+           "holds_log", "Candidate", "candidates", "IDS_PER_READ", "insert_run", "is_launch_parent", "kinds", "launch_of_process", "launched_by", "learn_session", "log", "log_lines",
+           "made_by", "newest_session_ids", "read_together", "reading", "rows_of",
            "new_run_id",
            "now", "open_hold", "open_holds", "open_run", "parse_endpoint", "parse_time", "path",
            "picked", "places", "prune", "release_hold", "resolve", "children_of",
-           "running", "run_events", "run_stale", "runs", "seen_at", "session_ids", "set_facts",
+           "run_events", "run_stale", "runs", "seen_at", "session_ids", "set_facts",
            "set_state", "stale_after_s", "stamp", "table", "table_lines"]

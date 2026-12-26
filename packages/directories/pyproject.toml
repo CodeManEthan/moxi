@@ -19,7 +19,9 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Topic :: Software Development",
 ]
-# turns calls the start line and the backup trigger.
+# turns calls the start line and the backup trigger. directories also answers turns'
+# start count through the moxi.turns.start_previews group, which no released turns reads
+# yet; beside an older turns nobody asks, and the floor stays.
 dependencies = ["moxi>=0.1.16,<0.2", "moxi-turns>=0.2.13,<0.3"]
 
 [project.optional-dependencies]
@@ -42,6 +44,10 @@ directories = "moxi_directories.module"
 # The start line, called by turns in a session's endpoint process.
 [project.entry-points."moxi.turns.listeners"]
 directories = "moxi_directories.listeners"
+
+# The start line's preview, read by turns' start count.
+[project.entry-points."moxi.turns.start_previews"]
+directories = "moxi_directories.listener:preview"
 
 # Default directory entries on `moxi projects add`, and remove refusals for directory
 # kinds whose folders hold files. projects reads this through its `moxi.projects` group

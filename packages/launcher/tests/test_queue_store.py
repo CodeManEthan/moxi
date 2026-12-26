@@ -388,3 +388,19 @@ def test_a_replace_writes_nothing_once_the_row_is_not_the_one_checked(conn):
     assert queue_store.replace(conn, job, brief="New.", settings={}, columns={},
                                event=queue_store.NewEvent("replaced")) is None
     assert _row_and_events(conn, job.seq) == before
+
+
+def test_the_last_ended_are_newest_first_and_a_tie_in_the_order_added(conn):
+    for job_id, state, ended in (("a", "done", "2026-01-01T00:00:03Z"),
+                                 ("b", "failed", "2026-01-01T00:00:05Z"),
+                                 ("c", "removed", "2026-01-01T00:00:01Z"),
+                                 ("d", "done", "2026-01-01T00:00:05Z"),
+                                 ("e", "done", "2026-01-01T00:00:04Z")):
+        job = add(conn, job_id=job_id)
+        queue_store.update(conn, job.seq, state=state, at=ended)
+    add(conn, job_id="open")
+    assert [j.job_id for j in queue_store.last_ended(conn, 3)] == ["b", "d", "e"]
+    assert [j.job_id for j in queue_store.last_ended(conn, 10)] == ["b", "d", "e", "a", "c"]
+    assert queue_store.last_ended(conn, 0) == []
+    assert [j.job_id for j in queue_store.jobs(conn, queue_store.OPEN)] == ["open"]
+    assert queue_store.OPEN == ("waiting", "held", "launching", "running", "continuing")
