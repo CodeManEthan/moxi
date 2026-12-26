@@ -2764,6 +2764,23 @@ def test_a_rebuild_after_a_redact_change_with_the_switch_off_says_it_drops_none(
     assert "drops today: each newer session" in out
 
 
+def test_reindex_after_a_redact_change_says_what_a_removal_takes_and_keeps(
+        moment_past, monkeypatch, capsys):
+    """Both at once: each sentence holds for what the index has after it."""
+    newer_without_file(moment_past)
+    make_versioned(monkeypatch)
+    children = Children(monkeypatch)
+    code, out, _ = memory(capsys, "reindex")
+    assert code == 0 and "goes, since you asked for that; newer sessions stay." in out
+    assert "drops no session" not in out and "it keeps those rows" not in out
+    assert "redacts every row it keeps again" in out
+    assert f"keeps each row it can tell is from {clock.show(moment_past)} on" in out
+    children.run()
+    assert is_removed()
+    _, out, _ = memory(capsys, "reindex")
+    assert "redact version" not in out and "A newer session whose file is gone leaves" in out
+
+
 @pytest.mark.parametrize("argv", ASKS, ids=" ".join)
 def test_asking_for_a_read_before_setup_starts_nothing(argv, spawned, capsys):
     code, out, err = memory(capsys, *argv)

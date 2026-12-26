@@ -314,7 +314,9 @@ asks, `reindex` says that it redacts every row again, drops no session and no ro
 source it can't read to its end, keeps those rows redacted again and trimmed at their
 stored cuts, that a row of a source it reads to its end which the source no longer gives
 still leaves (unless its session has a source it can't read), and that a later
-`reindex` drops what a rebuild drops. The version rebuild is described under Redaction.
+`reindex` drops what a rebuild drops. While old sessions are to be taken out (Old sessions,
+below), it says that those go and which rows of a source it can't read stay. The version
+rebuild is described under Redaction.
 
 ### Old sessions
 

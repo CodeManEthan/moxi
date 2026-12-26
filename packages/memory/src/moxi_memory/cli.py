@@ -555,7 +555,18 @@ def _reindex(args, out, prog: str) -> int:
                f"What memory holds from before {show(before)} stays.")
               + ("" if behind is not None or goes else
                  " A newer session whose file is gone leaves."), file=out)
-    if behind is not None:
+    if behind is not None and goes:
+        stored, now = behind
+        print(f"The index's rows were stored under secrets' redact version {stored}, and "
+              f"the installed secrets is version {now}, so this rebuild redacts every row it "
+              "keeps again. Of a source it can't read to its end (a deleted transcript, a "
+              "folder that doesn't answer, a harness or subagents' rows the config leaves "
+              f"out) it keeps each row it can tell is from {show(before)} on, trimmed at its "
+              "stored cuts, and no other. A newer row of a source it reads to its end that "
+              "the source no longer gives leaves, as in any rebuild, unless its session also "
+              "has a source it can't read. A `moxi memory reindex` after it drops what a "
+              "rebuild drops today: each newer session whose transcript is gone.", file=out)
+    elif behind is not None:
         stored, now = behind
         reads = "It reads every transcript from its start. " if before is None else ""
         later = ("each session whose transcript is gone" if before is None
