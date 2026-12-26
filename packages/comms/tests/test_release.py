@@ -47,7 +47,7 @@ def test_every_name_is_built_from_moxi_names():
 
 def _code_strings(path: Path) -> list[str]:
     """Every string constant in a module's code, docstrings left out."""
-    tree = ast.parse(path.read_text())
+    tree = ast.parse(path.read_text(encoding="utf-8"))
     docstrings = set()
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef,
@@ -233,7 +233,7 @@ def test_the_announcement_offers_codex_and_gates_its_script():
 
 
 def test_the_launcher_extra_describes_both_interfaces_once():
-    tree = ast.parse((SOURCE / "module.py").read_text())
+    tree = ast.parse((SOURCE / "module.py").read_text(encoding="utf-8"))
     optional = next(node.value for node in tree.body
                     if isinstance(node, ast.Assign)
                     and any(isinstance(target, ast.Name) and target.id == "OPTIONAL"

@@ -785,13 +785,13 @@ reads `waiting` to a sender (`session` answers `endpoint` and `endpoint_for`, `a
 An adapter tells the daemon its session's steer setting on `bind`: `steering`, an object
 of `steered_by` (`anyone`, `director`, `nobody`, or null when the launch gave none, which
 lets anybody steer), `lead`, `directors` and `policy_directors` (the lists of names whose
-messages render as directives). Once it has found its session it tells `takes_steer`
-too, whether that session takes a message in the middle of a turn: a Claude adapter
-beside `endpoint`, a hosted adapter (Codex, OpenCode, Pi, an ACP agent) in its session
-report on `bind` and `activity`. It leaves `takes_steer` out before the session is found
-and when it can't read it. A terminal's adapter says false from its first `bind`, and so
-does a headless Claude session's. A respawned adapter tells what its session's stamps
-say; a connector's binding and a module's own process tell neither. The daemon keeps
+messages render as directives). Claude and hosted adapters (Codex, OpenCode, Pi, an
+ACP agent) report `takes_steer` once they find their session and can tell whether it
+takes a message mid-turn. Claude reports it beside `endpoint`, and hosted adapters
+include it in their session report on `bind` and `activity`. Headless Claude leaves
+`takes_steer` out until it finds the session's endpoint, then reports false. A terminal
+adapter reports false from its first `bind`. A respawned adapter tells what its session's
+stamps say; a connector's binding and a module's own process tell neither. The daemon keeps
 both on the binding, in memory, taken only from that binding's own connection: a
 `steering` of another shape, or with a `steered_by` this comms doesn't know, counts as
 not told and logs one line; a `takes_steer` that isn't a boolean is passed over. Neither

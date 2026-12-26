@@ -544,7 +544,7 @@ def module_imports(path: Path) -> set[str]:
     parts = list(path.relative_to(PACKAGE.parent).with_suffix("").parts)
     package = parts[:-1]
     found: set[str] = set()
-    for node in ast.walk(ast.parse(path.read_text())):
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
         if isinstance(node, ast.Import):
             found.update(a.name for a in node.names)
         elif isinstance(node, ast.ImportFrom):
@@ -573,11 +573,11 @@ def _strip_docstrings(tree: ast.AST) -> ast.AST:
 def code_text(path: Path) -> str:
     """The module's CODE as text: comments are not in the AST at all and docstrings are
     dropped, so prose ABOUT a thing is never mistaken for a use of it."""
-    return ast.unparse(_strip_docstrings(ast.parse(path.read_text())))
+    return ast.unparse(_strip_docstrings(ast.parse(path.read_text(encoding="utf-8"))))
 
 
 def function_code(path: Path, name: str) -> str:
-    for node in ast.walk(_strip_docstrings(ast.parse(path.read_text()))):
+    for node in ast.walk(_strip_docstrings(ast.parse(path.read_text(encoding="utf-8")))):
         if isinstance(node, ast.FunctionDef) and node.name == name:
             return ast.unparse(node)
     raise AssertionError(f"{name} is not in {path}")
