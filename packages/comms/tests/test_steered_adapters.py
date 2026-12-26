@@ -20,7 +20,7 @@ from turns_endpoint import CLAUDE, CODEX, OPENCODE, FakeEndpoint, refuse
 
 import moxi_turns
 from moxi_comms import api, codex_threads, directors, machine_line
-from moxi_comms.adapters import codex_roster, opencode_roster
+from moxi_comms.adapters import codex_roster, opencode_roster, session
 from moxi_comms.adapters.acp import AcpAdapter, AcpAgent
 from moxi_comms.adapters.claude_adapter import ClaudeAdapter
 from moxi_comms.adapters.codex import CodexAdapter
@@ -67,12 +67,13 @@ HOSTED = {"codex": CodexAdapter, "opencode": OpenCodeHostedAdapter, "pi": PiAdap
 @pytest.fixture
 def launched(rig, tmp_path):
     """`launched(harness, **launch)`: the worker's adapter and its endpoint, with a turn
-    running. `launch` is what the launch says of who leads and steers the agent. With
+    running. `launch` is what the launch says of who leads and steers the agent; `of`
+    is a wrapper's own launch instead, its Claude `Session` or its harness's agent. With
     `mail_first`, that call sends its mail before the adapter can find the session, so
     the first look at the running turn meets the whole queue at once."""
     adapters, endpoints = [], []
 
-    def make(harness: str, *, mail_first=None, **launch):
+    def make(harness: str, *, mail_first=None, of=None, **launch):
         ep = FakeEndpoint(session_id=SESSION, harness=harness,
                           capabilities=OFFERS[harness])
         endpoints.append(ep)
@@ -89,9 +90,12 @@ def launched(rig, tmp_path):
             ep.open()
 
         if harness == "claude":
-            holder = rig.shim(name="worker", scope="proj-a", session_id=None,
-                              start=False, **launch)
-            holder.session_id = SESSION
+            if of is None:
+                holder = rig.shim(name="worker", scope="proj-a", session_id=None,
+                                  start=False, **launch)
+                holder.session_id = SESSION
+            else:
+                holder = session.adapter_shim(of, os.getpid(), clock=rig.clock)
             adapter = ClaudeAdapter(holder, os.getpid(), look_interval=0.05,
                                     idle_poll=0.02, idle_settle=0.05)
             adapters.append(adapter)
@@ -103,7 +107,7 @@ def launched(rig, tmp_path):
                 return moxi_turns.find(session_id=SESSION)
 
             adapter = holder = HOSTED[harness](
-                hosted_agent(harness, str(tmp_path), **launch), find=find,
+                of or hosted_agent(harness, str(tmp_path), **launch), find=find,
                 autoreconnect=False, clock=rig.clock)
             adapters.append(adapter)
             adapter.start()

@@ -2,7 +2,8 @@
 starts an OpenCode session with a comms identity, through turns' OpenCode host.
 
     moxi comms opencode --name NAME [--scope SCOPE | --global] [--director NAME]...
-                        [--no-policy-directors] [--model M] [--agent A]
+                        [--no-policy-directors] [--steered-by WHO] [--lead NAME]
+                        [--model M] [--agent A]
                         [--options-file F] [--instructions-file F]
                         [--instruction-file F]... [--auto-approve]
                         [--resume SESSION | --fork SESSION] [--no-window] [--dry-run]
@@ -83,7 +84,8 @@ from .cmdline import batch_refusal
 from .harness import plan_comms, plan_head
 from .hosted_wrapper import _open_log
 from .opencode_hosted import config_env
-from .session import stamp_tools, tools_endpoint, tools_off
+from .session import (add_steering_flags, lead_for, stamp_tools, tools_endpoint,
+                      tools_off)
 from .word import BOUND, FAILED, await_word, exit_of, teller, word_for
 
 PROG = "moxi-comms-opencode"
@@ -195,7 +197,8 @@ def settings_flags(args) -> list[str]:
 
 
 def _named_agent(args, cwd: str) -> opencode_roster.OpenCodeAgent:
-    """The `--name` form's identity as a row: the name, its scope and its directors."""
+    """The `--name` form's identity as a row: the name, its scope, its directors, who may
+    steer it and its lead."""
     from ..config import load
 
     if not NAME_RE.match(args.name):
@@ -213,13 +216,14 @@ def _named_agent(args, cwd: str) -> opencode_roster.OpenCodeAgent:
         cfg = load()
         directors, policy = directors_mod.effective(args.director, cfg, own=qualified,
                                                     use_policy=takes)
+        lead = lead_for(args.steered_by, args.lead, directors, policy)
     except (ConfigError, directors_mod.BadDirector) as exc:
         raise Refused(str(exc)) from None
     return opencode_roster.OpenCodeAgent(
         qualified=qualified, name=args.name, scope=scope, cwd=cwd,
         session_file=opencode_roster.session_path(qualified), models=[],
         directors=list(directors), policy_directors=list(policy),
-        takes_policy_directors=takes)
+        takes_policy_directors=takes, steered_by=args.steered_by, lead=lead)
 
 
 def headless_plan(args) -> tuple:
@@ -267,6 +271,7 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
             ("--scope", args.scope), ("--global", args.global_ or None),
             ("--director", args.director or None),
             ("--no-policy-directors", args.no_policy_directors or None),
+            ("--steered-by", args.steered_by), ("--lead", args.lead),
             ("--model", args.model), ("--agent", args.agent),
             ("--options-file", args.options_file),
             ("--instructions-file", args.instructions_file),
@@ -360,7 +365,7 @@ def print_plan(launch: Launch, host_line: list, out=None) -> None:
         session = f"a fork of session {launch.flags[launch.flags.index('--fork') + 1]}"
     else:
         session = "a new session at this launch"
-    plan_head(agent, SimpleNamespace(source=launch.source), say,
+    plan_head(agent, SimpleNamespace(source=launch.source), say, harness="opencode",
               record=f"  session    {agent.session_file} ({session})")
     if launch.wanted:
         say(f"  model      {', then '.join(launch.wanted)} (the first offered free, "
@@ -404,6 +409,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                          "from that identity, verified, render as directives")
     ap.add_argument("--no-policy-directors", action="store_true",
                     help="take none of the box's policy directors for THIS session")
+    add_steering_flags(ap)
     host = ap.add_argument_group("settings", "turns' OpenCode host's own flags")
     host.add_argument("--model", help="the model, as provider/model")
     host.add_argument("--agent", help="the session's default agent")

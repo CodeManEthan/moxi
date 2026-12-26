@@ -51,8 +51,8 @@ ACP_WRAPPER_FLAGS = frozenset({
     "--resume",
 })
 
-# Who may steer a session in the middle of its turn: the setting's values, and the
-# harnesses whose wrapper takes it, with the session's lead.
+# Who may steer a session in the middle of its turn: the values of `--steered-by`, and the
+# harnesses whose wrapper takes it, and `--lead` beside it.
 STEERED_BY = ("anyone", "director", "nobody")
 STEERED_BY_WRAPPERS = frozenset({
     "claude",
