@@ -274,7 +274,8 @@ def test_json_writes_needs_only_on_a_row_that_carries_it(d, capsys, monkeypatch)
     monkeypatch.setattr(_run, "_check_doctors", lambda ctx: [marked, plain])
     assert cli.main(["doctor", "demo", "--json"]) == 0
     listed = json.loads(capsys.readouterr().out)
-    assert {**marked._asdict()} in listed
+    assert {name: value for name, value in marked._asdict().items()
+            if name not in ("problem", "fix_words", "fix_command")} in listed
     assert {"module": "demo", "name": "switch", "state": "off",
             "detail": "it is switched off", "fix": None} in listed
     assert [item["name"] for item in listed if "needs" in item] == ["projects"]
@@ -283,6 +284,38 @@ def test_json_writes_needs_only_on_a_row_that_carries_it(d, capsys, monkeypatch)
     out = capsys.readouterr().out
     assert ("off   demo  projects  projects is not installed  fix: moxi install projects\n"
             in out) and "needs" not in out
+
+
+def test_json_writes_the_problem_and_the_fix_s_parts_only_on_a_row_that_carries_them(
+        d, capsys, monkeypatch):
+    d.installed(DAEMONS=DAEMON)
+    parted = Row("demo", "relay", "warn", "relay.enabled is false", problem="The relay is off",
+                 fix_words="Turn it on",
+                 fix_command=["moxi", "config", "set", "demo", "relay.enabled", "true"])
+    plain = Row("demo", "switch", "warn", "it is switched off", "run x")
+    monkeypatch.setattr(_run, "_check_doctors", lambda ctx: [parted, plain])
+    assert cli.main(["doctor", "demo", "--json"]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    line = "moxi config set demo relay.enabled true"
+    assert {"module": "demo", "name": "relay", "state": "warn",
+            "detail": "relay.enabled is false", "fix": f"Turn it on. Run: {line}",
+            "problem": "The relay is off", "fix_words": "Turn it on",
+            "fix_command": line} in listed
+    assert {"module": "demo", "name": "switch", "state": "warn",
+            "detail": "it is switched off", "fix": "run x"} in listed
+    assert _run.as_json(Row("demo", "n", "ok", "d")) == {
+        "module": "demo", "name": "n", "state": "ok", "detail": "d", "fix": None}
+
+
+def test_the_text_line_shows_the_problem_before_the_detail():
+    row = Row("demo", "relay", "warn", "relay.enabled is false", problem="The relay is off",
+              fix_words="Turn it on")
+    assert _run.line(row) == ("warn  demo  relay  The relay is off  relay.enabled is false"
+                              "  fix: Turn it on")
+    assert _run.line(row._replace(problem=None)) == (
+        "warn  demo  relay  relay.enabled is false  fix: Turn it on")
+    assert _run.line(Row("demo", "relay", "fail", "The relay is off",
+                         problem="The relay is off")) == "fail  demo  relay  The relay is off"
 
 
 def test_module_names_restrict_the_rows(d):
@@ -974,6 +1007,9 @@ def wrong():
     return ["not a row"]
 def downgraded():
     return needing()._replace(state="warn")
+def parted():
+    return Row("demo", "anything", "fail", "the socket is closed", problem="The relay is down",
+               fix_words="Start the relay", fix_command=["moxi", "units", "start", "demo"])
 """
 
 
@@ -1007,6 +1043,17 @@ def test_health_carries_the_row_s_needs(d):
     d.module(DAEMONS=DAEMON, HEALTH="{'relay': 'moxi_demo.health:good'}",
              files_={"health.py": HEALTHS})
     assert doctor.health("demo", "relay").needs is None
+
+
+def test_health_keeps_the_problem_and_the_fix_in_parts_under_its_own_name(d):
+    d.module(DAEMONS=DAEMON, HEALTH="{'relay': 'moxi_demo.health:parted'}",
+             files_={"health.py": HEALTHS})
+    row = doctor.health("demo", "relay")
+    assert row == Row("demo", "daemon relay health", "fail", "the socket is closed",
+                      problem="The relay is down", fix_words="Start the relay",
+                      fix_command=["moxi", "units", "start", "demo"])
+    assert row.fix_command == terminal.pasted_line(["moxi", "units", "start", "demo"])
+    assert row.fix == f"Start the relay. Run: {row.fix_command}"
 
 
 def test_a_refused_health_row_fails_its_own_row_not_the_units_check(d):
@@ -1367,6 +1414,86 @@ def test_a_records_clear_hint_quotes_a_key_with_a_space(d):
     quoted = ('"c:\\a b\\r\\.git::piece::demo/watch"' if sys.platform == "win32"
               else "'c:\\a b\\r\\.git::piece::demo/watch'")
     assert row.fix == f"disable it, then: moxi doctor --clear demo {quoted}"
+
+
+def clear_line(key):
+    return terminal.pasted_line(["moxi", "doctor", "--clear", "demo", key])
+
+
+def test_a_records_command_is_its_rows_command_and_its_words_name_the_clear(d):
+    d.module(settings=None)
+    command = ["moxi", "repo", "check", "/r a/b", "it's"]
+    doctor.record("demo", "the pass failed", key="k b", problem="Commits stopped",
+                  fix_words="Check the repo", fix_command=command)
+    row = d.rows()[("demo", "record k b")]
+    assert row.problem == "Commits stopped"
+    assert row.fix_command == terminal.pasted_line(command)
+    assert row.fix_words == f"Check the repo, then clear this record: {clear_line('k b')}"
+    assert row.fix == f"{row.fix_words}. Run: {row.fix_command}"
+    assert row.detail.startswith("the pass failed (at ")
+
+
+def test_a_records_command_without_words_says_to_clear_it_afterwards(d):
+    d.module(settings=None)
+    doctor.record("demo", "t", key="k", fix_command=["moxi", "repo", "check"])
+    row = d.rows()[("demo", "record k")]
+    assert row.fix_command == terminal.pasted_line(["moxi", "repo", "check"])
+    assert row.fix_words == f"Clear this record afterwards: {clear_line('k')}"
+    assert row.problem is None
+
+
+def test_a_records_words_alone_end_by_naming_the_clear_and_give_no_command(d):
+    """As a stale lock's record: nothing to run but the person's own check."""
+    d.module(settings=None)
+    words = "If no git is running in /r, remove /r/.git/index.lock"
+    doctor.record("demo", "a stale index.lock", key="commit:/r", fix_words=words)
+    row = d.rows()[("demo", "record commit:/r")]
+    assert row.fix_command is None
+    assert row.fix_words == f"{words}, then clear this record: {clear_line('commit:/r')}"
+    assert row.fix == row.fix_words
+    assert row.fix_words.endswith(clear_line("commit:/r"))
+
+
+def test_a_records_ready_made_fix_reads_as_today_with_its_words_above(d):
+    d.module(settings=None)
+    key = "c:\\a b\\r"
+    doctor.record("demo", "watch broke", key=key, fix="disable it",
+                  fix_words="Turn the watch off", problem="The watch stopped")
+    row = d.rows()[("demo", f"record {key}")]
+    assert row.fix == f"disable it, then: moxi doctor --clear demo {_run._command_word(key)}"
+    assert (row.fix_words, row.fix_command, row.problem) == ("Turn the watch off", None,
+                                                             "The watch stopped")
+
+
+def test_a_record_with_no_fix_has_the_clear_command_as_its_command(d):
+    d.module(settings=None)
+    doctor.record("demo", "t", key="k")
+    row = d.rows()[("demo", "record k")]
+    assert row.fix == row.fix_command == "moxi doctor --clear demo k"
+    assert (row.fix_words, row.problem) == (None, None)
+
+
+def test_a_stored_value_of_the_wrong_kind_is_read_as_not_given(d, capsys):
+    d.module(settings=None)
+    doctor.record("demo", "t", key="bad", fix="run x")
+    doctor.record("demo", "t", key="list", fix_words="Check it", fix_command=["moxi", "x"])
+    path = doctor._path("demo")
+    held = json.loads(path.read_text())
+    held["bad"].update(fix_command="moxi x", problem=5, fix_words=["a"])
+    held["list"].update(fix_command=["moxi", 3])
+    held["empty"] = {"text": "t", "fix": None, "fix_command": [], "fix_words": ""}
+    path.write_text(json.dumps(held))
+    got = d.rows()
+    bad = got[("demo", "record bad")]
+    assert (bad.fix, bad.problem, bad.fix_words, bad.fix_command) == (
+        "run x, then: moxi doctor --clear demo bad", None, None, None)
+    listed = got[("demo", "record list")]
+    assert listed.fix == (f"Check it. Run: {terminal.pasted_line(['moxi', 'x'])}, then: "
+                          "moxi doctor --clear demo list")
+    assert (listed.fix_words, listed.fix_command) == ("Check it", None)
+    assert got[("demo", "record empty")].fix == "moxi doctor --clear demo empty"
+    assert cli.main(["doctor", "demo"]) == 1
+    assert "record bad" in capsys.readouterr().out
 
 
 def refuse_for_demo(tmp_path, monkeypatch):

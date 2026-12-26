@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- A doctor row (`moxi.doctor.Row`) and a record (`moxi.doctor.record`) may carry, by
+  keyword, `problem`, one plain sentence saying what is wrong, and their fix in parts:
+  `fix_words`, and `fix_command`, given as a list of words and held as a line quoted for
+  this system's shell. A fix in parts writes `fix` as `<words>. Run: <command>`, so every
+  reader of `fix` gets the whole fix; a ready-made `fix` may have words above it, and
+  `fix` with `fix_command` is refused. Only a `warn` or `fail` row keeps `problem`. A
+  copy, a pickle, `_make` and `_replace` take the held line as it is, and `_make` takes
+  nine values. A record's file entry adds each part that was given and keeps the whole
+  `fix`; the doctor's row for it names the command that clears it. `moxi doctor --json`
+  adds `problem`, `fix_words` and `fix_command` to a row that carries them, and the plain
+  report prints a row's problem before its detail.
 - Announcement schema 6 adds a `DAEMONS` or `TIMERS` entry's words for a person, each
   optional and one line: `title` (at most 40 characters), `purpose` (at most 160) and,
   for a daemon only, `needed_by` (at most 160). A module that gives one without
