@@ -32,8 +32,8 @@ launcher's settings, never from the process that asked for the fork, so the comm
 and claim socket of the session it copies never reach it. A caller of `api.fork` may add
 `stamps`, variables set on the fork after the scrub. Each must be one a module owns and
 lists in its `SESSION_ENV`; its own prefix (`MOXI_<MODULE>_`) says which module owns it.
-The launcher's and turns' are refused, since the launch stamps those itself
-(`stamp_refusal`).
+The launcher's and turns' are refused, since the launch stamps those itself, and so is
+comms' stamp of the operator, which no session may hold (`stamp_refusal`).
 
 **Where it runs** is the verb's own choice, `target`: this terminal (the default), a
 slot, `slot` naming one (the lowest free one when unset), or a headless Claude launch.
@@ -103,6 +103,11 @@ CODEX_FORK_TURNS = "0.2.6"
 #: The modules whose variables a fork's caller may not stamp: the launch stamps them
 #: itself.
 UNSTAMPED = ("launcher", "turns")
+#: Variables a module lists in its `SESSION_ENV` so that every launch removes them, which
+#: no caller may stamp either: name to what it is.
+NEVER_STAMPED = {
+    "MOXI_COMMS_OPERATOR": "the operator's own stamp, which no session holds",
+}
 #: The longest a Pi fork waits for its parent's session file to hold a conversation, in
 #: seconds, and how often it looks.
 PARENT_FILE_WAIT_S = 30.0
@@ -325,8 +330,12 @@ def _pi_parent(row: store.LaunchRow, parent: str, path: str | None,
 def stamp_refusal(stamps: Mapping[str, str]) -> catalog.BadValue | None:
     """The refusal the fork's `stamps` meet, or None. Each name must be listed in the
     `SESSION_ENV` of the module its prefix names (a key ending in `_` lists every name
-    under it), that module must be present, and it must not be the launcher or turns."""
+    under it), that module must be present, and it must not be the launcher or turns. A
+    name in `NEVER_STAMPED` is refused though its module lists it."""
     for name in sorted(stamps):
+        if name in NEVER_STAMPED:
+            return catalog.BadValue("stamps", f"{name} is {NEVER_STAMPED[name]}",
+                                    "leave it out of the stamps")
         stamper = next((module for module in UNSTAMPED
                         if name.startswith(moxi_names.env_prefix(module))), None)
         if stamper is not None:

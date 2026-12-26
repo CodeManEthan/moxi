@@ -105,6 +105,10 @@ class CodexAgent:
     policy_directors: list = field(default_factory=list)
     #: The row's `takes_policy_directors`: false opts it out of the policy directors.
     takes_policy_directors: bool = True
+    #: Who may steer this agent (`directors.STEERED_BY`), None for a launch with no
+    #: setting, and the launch's lead, qualified.
+    steered_by: str | None = None
+    lead: str | None = None
 
     # ---------------------------------------------------------------- app-server
     def env(self, base=None) -> dict:

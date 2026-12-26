@@ -2,8 +2,36 @@
 
 ## Unreleased
 
+- Announcement schema 6 adds a `DAEMONS` or `TIMERS` entry's words for a person, each
+  optional and one line: `title` (at most 40 characters), `purpose` (at most 160) and,
+  for a daemon only, `needed_by` (at most 160). A module that gives one without
+  announcing 6 is broken with the reason, and so is an empty, multi-line, too long or
+  non-text value, or `needed_by` on a timer; a run-time declaration is held to the same
+  rules. The unit's `Spec` in `moxi.units` carries them, None when not given. No unit
+  file and no declaration digest holds them, so adding or changing one rewrites no unit
+  and ends no approval. The README says how the announcement schema works.
+  If a module announces 6, a core capped at schema 5 refuses the whole module.
 - `moxi.harnessfile.backup` names a backup from one reading of the clock, so a backup made
   as a second turns sorts after the ones before it and is not the one pruned.
+- `moxi uninstall` keeps every module the uninstalled one pulled in, and names each that
+  nothing else holds with its own uninstall line: in a uv tool environment it follows
+  what the receipt asks for, with its extras, all the way down, so a module that only an
+  extra nobody asked for would reach is written into the receipt instead of going
+  without its teardown. A module that the receipt asks for by itself is not named.
+  If an earlier `moxi uninstall` took turns away like that, its two plugins are still on
+  in Claude Code: `moxi install turns`, then `moxi uninstall turns`, takes them out.
+- On Windows, a Moxi program (a daemon, a helper in a Claude Code session, a command)
+  could end by itself some seconds after something in it read the system's name, in an
+  access violation: Python asked WMI on a thread it then left running. The core's import
+  now has every such question answered without WMI in Moxi's own programs, whoever asks,
+  a library included. A program of yours that imports the core is left as it was.
+- `moxi.place.Item` takes `form="copy"`: that one item is copied, a folder or a file, on
+  every system, whatever `skills.form` says. An item without it is placed as before.
+- `moxi.harnesses.config_dir`, new: the folder a harness reads your own files from, such as
+  skills, agents and rules. For OpenCode, Muse and Antigravity that is not the harness's
+  own folder. Antigravity's own folder, `~/.gemini/antigravity-cli`, is in the harness
+  table too, so `moxi.harnesses.own_dir` gives it. A test run that would write into your
+  own Muse or Antigravity config folder is refused, as for the other harnesses.
 - `moxi.modules.extensions` takes `module`, the name of one module: it then reads the
   group's entries from that module's own distribution and opens no other, as
   `moxi.modules.load` does. A command that wants one module's entry starts quicker with it.
@@ -21,6 +49,9 @@
 - `moxi.config.switch_problem` is the switch check `moxi.units` has offered, which stays
   there too; it loads none of `moxi.units`. `moxi.modules.extensions` reads the metadata of
   the distributions with an entry in the group only.
+- On macOS `moxi.proc.run` with `end_leftovers=True` returns only once what it ended is off
+  the process list. It could return some milliseconds early, since macOS stops giving a
+  killed process's group before it stops listing the process.
 
 ## 0.1.16 (2026-12-24)
 

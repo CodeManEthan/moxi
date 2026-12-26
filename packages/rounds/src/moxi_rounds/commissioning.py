@@ -249,6 +249,19 @@ class PrintedKind:
     kinds: str | None = None
 
 
+def suggested_kind(state: states.State, *, settings,
+                   kinds: dict[str, kind_guards.Kind]) -> kind_guards.Kind | None:
+    """The configured round kind, when it still has a level and its ruling guard holds."""
+    given = level_asks.round_kind(
+        state, configured=levels.configured(settings), kinds=kinds)
+    if given is None or given.level is None:
+        return None
+    known = kinds.get(given.kind)
+    if known is not None and kind_guards.ruled(known, name=given.kind, state=state) is not None:
+        return None
+    return known
+
+
 def printed_kind(state, *, settings, stage: str | None = None,
                  repo: str | None = None, env=None) -> PrintedKind:
     """The kind words for a commission of `stage` (or of a stage declared in `repo`).
@@ -261,12 +274,8 @@ def printed_kind(state, *, settings, stage: str | None = None,
     kinds = _configured_kinds(settings)
     if kinds is None:
         return PrintedKind(f"--kind {KIND_WORD}")
-    given = level_asks.round_kind(
-        state, configured=levels.configured(settings), kinds=kinds)
-    known = None if given is None else kinds.get(given.kind)
-    if given is None or known is None or given.level is None:
-        return _placeholder(kinds)
-    if kind_guards.ruled(known, name=given.kind, state=state) is not None:
+    known = suggested_kind(state, settings=settings, kinds=kinds)
+    if known is None:
         return _placeholder(kinds)
     if repo is None and stage is not None:
         repo = next((one.repo for one in state.stages

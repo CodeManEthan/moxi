@@ -166,9 +166,9 @@ def test_codex_and_opencode_layer_one_and_its_hash_are_unchanged():
     unless layer one's own wording does."""
     assert codex.layer_one_text(None, COMMAND) == \
         f"{CONTEXT_BLOCK}\n\n{LINE}\n\n{shim_roster.OFFLINE}"
-    assert codex.layer_one_hash(COMMAND) == "319f1a95f485b686"
-    assert codex.layer_one_hash(COMMAND, directors=("lead",)) == "4b863e2e4da4a3a4"
-    assert codex.layer_one_hash() == "bb342b5eafd885af"
+    assert codex.layer_one_hash(COMMAND) == "a8e2ddc226e8f99b"
+    assert codex.layer_one_hash(COMMAND, directors=("lead",)) == "9916f40fadef7c13"
+    assert codex.layer_one_hash() == "25ccbbd32bdd27d6"
 
 
 # ------------------------------------------------------------------- the wrapper's stamp

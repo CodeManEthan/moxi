@@ -89,9 +89,18 @@ The daemon keeps it beside the operator's credential, on that lane alone, and re
 beside any other name. A caller of comms' API sets none. The mark is asserted by whoever
 posts on the lane, so it is as strong as the operator's credential and no stronger: any
 program of your user that reads the credential, one an agent starts included, can post
-as the operator and set the mark. `moxi comms send` refuses the lane inside a session,
-and a page signed in without the mark posts with none, so setting it takes a program
-written for it.
+as the operator and set the mark. No session inherits the operator's stamp
+(`MOXI_COMMS_OPERATOR`): the wrappers and the launcher take it out. `moxi comms send`
+refuses the lane inside a session, and where the session's claim holder answers for the
+shell, the send goes out under that session's name with the stamp ignored, never as the
+operator. A page signed in without the mark posts with none, so setting it takes a
+program written for it.
+
+The operator's words reach a message from a shell only through a message file
+(`--message-file`), whose fixed mark is refused when whatever wrote the file changed it,
+since what changed the mark may have changed the words. No refusal or log line quotes
+the file. The words still count only as the sender's credential does (see the README's
+"The operator's words in a message").
 
 The keychain step runs only from the account's default comms home. Any other home,
 including a test or probe home, uses the chain's other steps. The state directory is
@@ -176,8 +185,8 @@ heading at the left margin, its text indented two spaces line by line, and `End 
 <id>.` at the margin. A sender's name, a roster row's tier and harness, and an ask's first
 line quoted in a note are held to one line. The structured value keeps the text as the
 sender wrote it, with control and format characters removed. The tools' descriptions tell
-a model to treat message text as information, not as the user's instructions; they don't
-describe this layout.
+a model to treat message text as information, not as the user's instructions, and that in
+an answer's text only the lines at the left margin are comms' own.
 
 `moxi comms whois` cards are read the same way: a card is its holder's own claim, budgeted
 and rendered in the same envelope, and never a source of authority.
@@ -187,6 +196,18 @@ grant is the receiving side's: the session's launch (`--director`, a roster row'
 `directors`) and its machine's own comms config (`[policy] directors`), never a sender's
 claim. That calibrates how a model weighs a message. It doesn't stop a model from
 obeying a stranger or ignoring its director, and it isn't access control.
+
+**Who may steer.** `--steered-by` and `--lead` limit interruptions: which senders' mail goes
+into an agent's running turn instead of waiting for its end. They are no wall between
+programs of one user. Any of them can still send the agent mail, which it reads at the
+turn's end, and one that can write that user's files or run its commands can reach the
+session in other ways. Within that limit, a sender can't talk its way in: the adapter
+decides by the author the daemon verified, by the grant's record for a helper session's
+report, and by the connector's own standing names for the operator's words, never by
+anything the text says. The lead of a launch that names none is proven the way a send is:
+the claim socket of the session that ran the launch answers only a process inside that
+session, so a name set in the environment makes nobody the lead. A lead has the same limit
+as a declared director: once its session has ended, another session can bind the name.
 
 **Policy directors and the provisioning guard.** `[policy] directors` (by default the
 plain name `fleet-lead`) directs every comms session on the box that doesn't opt out

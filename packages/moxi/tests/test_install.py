@@ -390,10 +390,12 @@ class Fake:
             self._install(_requirement(text))
         return 0
 
-    def _install(self, req):
+    def _install(self, req, _seen=None):
         name, extras = req.name, req.extras
-        if name == "moxi":
-            return
+        seen = set() if _seen is None else _seen
+        if name == "moxi" or (name, frozenset(extras)) in seen:
+            return  # a requirement already followed ends a cycle
+        seen.add((name, frozenset(extras)))
         spec = CATALOG[name]
         if name not in self.installed:
             self.installed.add(name)
@@ -405,10 +407,10 @@ class Fake:
             else:
                 self.site.distribution(name, "13.1")
         for dep in spec.get("requires", ()):
-            self._install(_requirement(dep))
+            self._install(_requirement(dep), seen)
         for extra in extras:
             for dep in spec.get("extras", {}).get(extra, ()):
-                self._install(_requirement(dep))
+                self._install(_requirement(dep), seen)
 
     def _write_receipt(self):
         lines = ["[tool]", "requirements = ["]

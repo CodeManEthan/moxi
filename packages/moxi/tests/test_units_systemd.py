@@ -4,6 +4,7 @@ the real user manager or writes under the real unit directory."""
 
 from __future__ import annotations
 
+import ast
 import os
 import shutil
 import subprocess
@@ -567,6 +568,40 @@ def test_a_declared_slice_reaches_the_planned_unit_and_none_plans_as_before(w):
     [sliced] = units.plan("demo")
     assert sliced.text == plain.text.replace(
         "RestartSec=2\n", "RestartSec=2\nSlice=moxi-sessions.slice\n")
+
+
+def _with_words(table: str, **words) -> str:
+    """`table`, a `DAEMONS` or `TIMERS` value as source, with `words` in each entry."""
+    entries = ast.literal_eval(table)
+    return repr({name: {**entry, **words} for name, entry in entries.items()})
+
+
+def test_a_units_words_for_a_person_change_no_unit_file_and_no_digest(w):
+    """A unit's `title`, `purpose` and `needed_by`, given or changed, leave each planned
+    text and digest as it was, and an applied unit's files are byte for byte the same."""
+    w.script("moxi-demo-relay")
+    w.script("moxi-demo-snap")
+
+    def planned():
+        return [(c.name, c.kind, c.action, c.paths, c.texts, c.digest)
+                for c in units.plan("demo")]
+
+    w.module(DAEMONS=DAEMON, TIMERS=TIMER)
+    baseline = units.plan("demo")
+    [timer] = [change for change in baseline if change.kind == "timer"]
+    units._state.record("demo", timer.name, timer.digest)
+    w.apply(baseline)
+    before = planned()
+    written = {path: path.read_bytes() for path in sorted(w.root.rglob('*')) if path.is_file()}
+    assert timer.paths and all(path in written for path in timer.paths)
+    for purpose in ("Carries the messages agents send.", "Carries every message."):
+        w.module(ANNOUNCES="6",
+                 DAEMONS=_with_words(DAEMON, title="Relay", purpose=purpose,
+                                     needed_by="Messages wait until it runs again."),
+                 TIMERS=_with_words(TIMER, title="Snapshots", purpose=purpose))
+        assert planned() == before
+        w.apply(units.plan("demo"))
+        assert {path: path.read_bytes() for path in sorted(w.root.rglob('*')) if path.is_file()} == written
 
 
 def test_a_service_is_byte_identical_with_no_record_when_environment_d_sets_path(  # noqa: MX3 -- pinned test name

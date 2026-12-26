@@ -121,6 +121,13 @@ together pass the total. `start_plan` reads the list and its shares as a session
 harness would get them, running nothing: no listener and no run entry; the kept lengths
 it accounts, and the entries it leaves out as off for a launch, are its caller's.
 
+`share_pieces` works the sharing out and logs nothing; `share_out` joins its pieces and
+logs their cuts. The start count (`startcost`) shares with it too, over the texts each
+package's preview says it would give, so its pieces joined are the start's text for the
+same texts. At the end of each start that asks the list, turns records each answering
+entry's sizes, never its text, on a thread of its own (`start_sizes`); the count reads
+them for an entry with no preview.
+
 An entry whose text the session's launch switched off (`START_TEXT_OFF_ENV`, read at each
 start by `start_text_off`) is asked, run and waited for like the others, so what it does
 at a start still happens. Its answer, kept text included, is dropped before the total is
@@ -178,6 +185,7 @@ from pathlib import Path
 
 from moxi import names
 
+from . import start_sizes
 from .codex_hooks import UNSAFE_CHARS
 from .results import Fired, KeptText, SessionEvent
 
@@ -336,10 +344,11 @@ def start_ceiling(harness: str) -> int:
 
 
 def load(entries: Iterable | None = None, *, order: Iterable[str] | None = None,
-         limit: int | None = None, env=None) -> Registry:
+         limit: int | None = None, env=None, quiet: bool = False) -> Registry:
     """Read the group from this environment (or from `entries`, each with `.name` and
     `.load()`: the group as a caller read it, or a test's), with the start list from turns' config unless `order` and
-    `limit` are given. Never raises."""
+    `limit` are given. `quiet` logs no broken registration (the start count logs
+    nothing). Never raises."""
     if entries is None:
         from moxi import modules
 
@@ -374,7 +383,7 @@ def load(entries: Iterable | None = None, *, order: Iterable[str] | None = None,
                          for events, target, floor, wait_ms, recent, reply_text, tools
                          in rows)
         notices.extend(Notice(name, reason) for reason in said)
-    for b in broken:
+    for b in () if quiet else broken:
         log.warning("listeners of %s are off: %s", b.module, b.reason)
     return Registry(tuple(listeners), tuple(broken), tuple(notices),
                     None if order is None else tuple(order), int(limit or 0))
@@ -699,7 +708,9 @@ class StartEntry:
     an entry with nothing to say takes no room, so the entries that answer split the
     total among fewer. `size` is a file's present length in characters, read up to the
     total (a longer file reads as the total; one that cannot be read now as 0), and None
-    for a listener or run entry, whose length is known only by running it.
+    for a listener or run entry, whose length is known only by running it. The start count
+    (`startcost`) takes such a length from the package's preview instead, or from the
+    size of the last start (`start_sizes`).
     """
 
     name: str
@@ -851,19 +862,84 @@ def _cut_has_room(entry: str, holds: int) -> bool:
 def cut(text: str, holds: int, entry: str) -> str:
     """`text` as it fits in `holds` characters: whole, or cut on a line boundary where one
     exists, with the last line `[turns: <entry> cut at <n> characters]` (counted in)."""
+    fitted, said = _fit(text, holds, entry)
+    if said is not None:
+        log.warning(*said)
+    return fitted
+
+
+def _fit(text: str, holds: int, entry: str) -> tuple[str, tuple | None]:
+    """`cut`'s text, and the log line it says when it cuts or drops (format and
+    arguments), or None when the text fits. Logs nothing."""
     if len(text) <= holds:
-        return text
+        return text, None
     if not _cut_has_room(entry, holds):
-        log.warning("start context of %s dropped: its %d characters left no room for "
+        return "", ("start context of %s dropped: its %d characters left no room for "
                     "the cut line", entry, holds)
-        return ""
     kept = text[:holds - 1 - len(_CUT_LINE.format(entry=entry, n=holds))]
     newline = kept.rfind("\n")
     if newline > 0:
         kept = kept[:newline]
-    log.warning("start context of %s cut at %d characters (it had %d, it held %d)",
-                entry, len(kept), len(text), holds)
-    return f"{kept}\n{_CUT_LINE.format(entry=entry, n=len(kept))}"
+    return (f"{kept}\n{_CUT_LINE.format(entry=entry, n=len(kept))}",
+            ("start context of %s cut at %d characters (it had %d, it held %d)",
+             entry, len(kept), len(text), holds))
+
+
+@dataclass(frozen=True)
+class SharePiece:
+    """One answering entry's part of the start context, as `share_out` puts it in: its
+    kept text and its plain text as they go in (either may be empty, cut or dropped), and
+    the lengths they had before. The texts stay out of the `repr`."""
+
+    entry: str
+    kept: str = field(repr=False)
+    plain: str = field(repr=False)
+    kept_chars: int
+    plain_chars: int
+    #: The log lines `share_out` says for the kept text and for the plain text.
+    kept_said: tuple | None = field(default=None, repr=False)
+    plain_said: tuple | None = field(default=None, repr=False)
+
+
+def share_pieces(answers: list[tuple[str, str | None]], total: int, *,
+                 kept: Mapping[str, str] | None = None) -> list[SharePiece]:
+    """What `share_out` works out, logging nothing: for each entry that answered, in list
+    order, its piece. `share_out` joins the pieces' texts with `JOIN`."""
+    kept = {entry: text for entry, text in (kept or {}).items() if text}
+    answered = [(entry, text or None) for entry, text in answers
+                if text or kept.get(entry)]
+    if not answered:
+        return []
+    left = total
+    kept_out: dict[str, str] = {}
+    kept_said: dict[str, tuple | None] = {}
+    for i, (entry, _) in enumerate(answered):
+        if entry not in kept:
+            continue
+        joined = len(JOIN) if i else 0
+        whole, kept_said[entry] = _fit(kept[entry], max(0, left - joined), entry)
+        if whole:
+            kept_out[entry] = whole
+            left -= joined + len(whole)
+    plain = sum(1 for _, text in answered if text)
+    share = max(0, left) // plain if plain else 0
+    carry = max(0, left) - share * plain
+    pieces: list[SharePiece] = []
+    placed = False
+    for entry, text in answered:
+        whole = kept_out.get(entry, "")
+        placed = placed or bool(whole)
+        fitted, said = "", None
+        if text:
+            holds = share + carry
+            if placed:
+                holds -= len(JOIN)
+            fitted, said = _fit(text, max(0, holds), entry)
+            carry = max(0, holds - len(fitted))
+            placed = placed or bool(fitted)
+        pieces.append(SharePiece(entry, whole, fitted, len(kept.get(entry, "")),
+                                 len(text or ""), kept_said.get(entry), said))
+    return pieces
 
 
 def share_out(answers: list[tuple[str, str | None]], total: int, *,
@@ -878,37 +954,14 @@ def share_out(answers: list[tuple[str, str | None]], total: int, *,
     empty) takes no room, each entry with plain text holds an equal share of it plus
     what the plain answers before it left, and the separator before a plain text (from
     the entry before, or from the entry's own kept text) comes out of its share."""
-    kept = {entry: text for entry, text in (kept or {}).items() if text}
-    answered = [(entry, text or None) for entry, text in answers
-                if text or kept.get(entry)]
-    if not answered:
-        return None
-    left = total
-    kept_out: dict[str, str] = {}
-    for i, (entry, _) in enumerate(answered):
-        if entry not in kept:
-            continue
-        joined = len(JOIN) if i else 0
-        whole = cut(kept[entry], max(0, left - joined), entry)
-        if whole:
-            kept_out[entry] = whole
-            left -= joined + len(whole)
-    plain = sum(1 for _, text in answered if text)
-    share = max(0, left) // plain if plain else 0
-    carry = max(0, left) - share * plain
-    parts: list[str] = []
-    for entry, text in answered:
-        if entry in kept_out:
-            parts.append(kept_out[entry])
-        if not text:
-            continue
-        holds = share + carry
-        if parts:
-            holds -= len(JOIN)
-        fitted = cut(text, max(0, holds), entry)
-        carry = max(0, holds - len(fitted))
-        if fitted:
-            parts.append(fitted)
+    pieces = share_pieces(answers, total, kept=kept)
+    for piece in pieces:
+        if piece.kept_said is not None:
+            log.warning(*piece.kept_said)
+    for piece in pieces:
+        if piece.plain_said is not None:
+            log.warning(*piece.plain_said)
+    parts = [text for piece in pieces for text in (piece.kept, piece.plain) if text]
     return JOIN.join(parts) if parts else None
 
 
@@ -994,7 +1047,9 @@ def _start(registry: Registry, event: SessionEvent, wait_s: float,
         return None
     start = replace(event, event="start")
     rows = [ls for e in the_plan.entries for ls in e.rows]
-    answers, done, threads = _launch(rows, start, after) if rows else ([], [], [])
+    raised = [False] * len(rows)
+    answers, done, threads = (_launch(rows, start, after, raised=raised) if rows
+                              else ([], [], []))
     ran: dict[str, str | None] = {}
     threads += [_run_thread(registry, e, start, wait_s, ran) for e in the_plan.entries
                 if e.program is not None]
@@ -1010,24 +1065,38 @@ def _start(registry: Registry, event: SessionEvent, wait_s: float,
     _join(threads, wait_s)
     said = {id(ls): _start_answer(ls, start, answers[i], done=done[i], wait_s=wait_s)
             for i, ls in enumerate(rows)}
+    at_row = {id(ls): i for i, ls in enumerate(rows)}
     per_entry: list[tuple[str, str | None]] = []
     kept: dict[str, str] = {}
+    # Each entry that answered, as (its characters before any cut, its kept ones), for
+    # the record of this start's sizes; one that failed or was late is left out.
+    sizes: dict[str, tuple[int, int]] = {}
     # An entry that is off was asked and waited for like the rest; only its text is dropped.
     text_off = start_text_off(event.env)
     for e in the_plan.entries:
-        if e.entry in text_off:
-            continue
+        kept_joined = ""
         if e.path is not None:
-            per_entry.append((e.entry, files.get(e.entry)))
+            text = files.get(e.entry)
+            answered = text is not None
         elif e.program is not None:
-            per_entry.append((e.entry, ran.get(e.entry)))
+            text = ran.get(e.entry)
+            answered = e.entry in ran
         else:
             kept_joined = JOIN.join(t for ls in e.rows for t in said[id(ls)][0])
-            if kept_joined:
-                kept[e.entry] = kept_joined
-            joined = JOIN.join(t for ls in e.rows for t in said[id(ls)][1])
-            per_entry.append((e.entry, joined or None))
-    return share_out(per_entry, total, kept=kept)
+            text = JOIN.join(t for ls in e.rows for t in said[id(ls)][1]) or None
+            answered = all(done[at_row[id(ls)]] and not raised[at_row[id(ls)]]
+                           for ls in e.rows)
+        if answered:
+            sizes[e.entry] = (len(kept_joined) + len(text or ""), len(kept_joined))
+        if e.entry in text_off:
+            continue
+        if kept_joined:
+            kept[e.entry] = kept_joined
+        per_entry.append((e.entry, text))
+    context = share_out(per_entry, total, kept=kept)
+    listed = [e.entry for e in the_plan.entries] + [entry for entry, _ in the_plan.skipped]
+    start_sizes.record_later(event.harness, event.cwd, sizes, listed)
+    return context
 
 
 def _start_answer(listener: Listener, event: SessionEvent, answer: object, *, done: bool,
@@ -1139,7 +1208,10 @@ def _kill_group(proc: subprocess.Popen) -> None:
 
 
 def _launch(chosen: list[Listener], event: SessionEvent, after: After | None = None, *,
-            reply_text_listeners: Iterable[int] | None = None):
+            reply_text_listeners: Iterable[int] | None = None,
+            raised: list[bool] | None = None):
+    """Start one thread per row of `chosen`. `raised`, when given, is marked true at a
+    row's index when its call raises."""
     answers: list[object] = [None] * len(chosen)
     done = [False] * len(chosen)
     allowed = None if reply_text_listeners is None else frozenset(reply_text_listeners)
@@ -1150,7 +1222,7 @@ def _launch(chosen: list[Listener], event: SessionEvent, after: After | None = N
               replace(event, env=dict(event.env),
                       reply_text=event.reply_text
                       if allowed is None or id(ls) in allowed else None),
-              answers, done, i, after),
+              answers, done, i, after, raised),
         name=f"turns-listener-{ls.module}", daemon=True)
                for i, ls in enumerate(chosen)]
     for t in threads:
@@ -1182,13 +1254,15 @@ def _text(listener: Listener, event: SessionEvent, answer: object, *, done: bool
 
 
 def _call(listener: Listener, event: SessionEvent, answers: list, done: list,
-          i: int, after: After | None = None) -> None:
+          i: int, after: After | None = None, raised: list[bool] | None = None) -> None:
     try:
         answers[i] = listener.function()(event)
     except Exception as exc:  # noqa: BLE001 - a broken listener costs its own answer
         log.warning("listener %s (%s) raised at %s: %s: %s; it counts as no answer",
                     listener.module, listener.target, event.event, type(exc).__name__, exc)
         answers[i] = None
+        if raised is not None:
+            raised[i] = True
     done[i] = True
     _after(after, listener, event)
 

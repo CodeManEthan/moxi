@@ -883,11 +883,15 @@ def _run_members(pgid: int, tag: str | None) -> Callable[[], list]:
     left out. A process whose environment can't be read is in the set only by its
     group, unless an earlier look found its tag: one found so stays in the set until it
     has ended, as a process being killed can stop showing its environment while it still
-    runs (Linux reads it empty once the process has let go of its memory)."""
+    runs (Linux reads it empty once the process has let go of its memory). One an earlier
+    look found by its group stays too while its group can't be read: on macOS that read
+    fails for a killed process some milliseconds before the process list lets it go."""
     import psutil
 
     me = os.getpid()
-    tagged: set = set()  # psutil compares processes by pid and start time
+    # psutil compares processes by pid and start time
+    tagged: set = set()
+    grouped: set = set()
 
     def members() -> list:
         found = []
@@ -897,8 +901,10 @@ def _run_members(pgid: int, tag: str | None) -> Callable[[], list]:
             try:
                 in_group = os.getpgid(process.pid) == pgid
             except OSError:
-                continue  # gone
-            if not in_group and process not in tagged:
+                in_group = process in grouped  # gone, or about to be: the list says which
+            if in_group:
+                grouped.add(process)
+            elif process not in tagged:
                 if tag is None or (process_env(process.pid) or {}).get(RUN_TAG_ENV) != tag:
                     continue
                 tagged.add(process)

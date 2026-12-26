@@ -23,6 +23,31 @@ Every module's code is a folder under `packages/` in one repository,
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), and its issues go to that
 repository's tracker: [CodeManEthan/moxi/issues](https://github.com/CodeManEthan/moxi/issues).
 
+### A module's announcement
+
+A module announces itself to the core in a small module of its own (`moxi.modules` lists
+the names it may define). `ANNOUNCES` is the announcement schema it is written to. A key
+that came with a raised schema is refused, and the module is broken, while the module
+announces less. A core that reads up to an older schema than a module announces refuses
+the whole module, with the reason to upgrade moxi, since the rest of its announcement may
+use keys that core does not know. So a release of a module whose `ANNOUNCES` rose raises
+its floor on the core to the release that reads that schema.
+
+A unit's declaration, an entry of `DAEMONS` or `TIMERS`, takes these keys:
+
+- both: `command`, `args`, `doc` (the unit's own line, which its unit file carries),
+  `platforms`, `switch`, and `stop` (a timer's from schema 3);
+- a daemon's: `upgrade`, `memory_high`, `memory_swap_max`, `socket`, `slice` (schema 4)
+  and `stop_command` (schema 5);
+- a timer's: `every` or `at`, and `days`;
+- the words a person reads, from schema 6, each one line: `title` (at most 40
+  characters), `purpose` (one sentence, at most 160) and, a daemon's only, `needed_by`
+  (what stops working without it, at most 160). No unit file and no declaration digest
+  holds them, so adding or changing one rewrites no unit and ends no approval.
+
+A run-time declaration (`UNITS_FROM`) may also give `argv` in place of `command`, `cwd`
+and `enabled`, and a timer there may have no `switch`.
+
 ## What it needs
 
 - Linux. The core also has macOS and Windows code (launchd and Task Scheduler for
@@ -113,7 +138,14 @@ commands:
   and uv's record of the `moxi` tool one it can write back. If not, it stops with nothing
   changed and says what to fix. If removing the package fails all the same, the module
   stays installed without its teardown's work, units and skills, and
-  `moxi install <module>` sets them up again.
+  `moxi install <module>` sets them up again. The modules it pulled in stay installed:
+  each one nothing else holds is named with its own `moxi uninstall` line, so it can go
+  later with its own teardown. In a uv tool environment, what is held is what uv's record
+  asks for, with its extras, all the way down; a module only an extra nobody asked for
+  would bring is not held, so it is written into that record and named. A module that
+  another one named requires is held by that one, and named when that one goes. In a
+  plain environment only the module's package goes, and the report names in the same way
+  each module it requires that no other installed module requires.
 - `moxi shortcut <module>` puts a bare `<module>` command on PATH. It is off by default
   and refused when the name is already taken; `--remove` takes it off.
 - `moxi config <module>` shows a module's settings and its config file; `moxi config set
@@ -281,21 +313,22 @@ Moxi knows each harness by one row of facts (`moxi.harnesses`):
 | `programs` | the bare process names the agent test reads; a name followed by `-` and more counts too, and on Windows a name is matched without `.exe` and case |
 | `own_dir_env` | the variable that moves its own folder |
 | `own_dir` | its own folder when that variable is unset or empty, `~`-relative or absolute |
+| `config_dir` | the folder it reads a person's own files from, such as skills, agents and rules; empty where that is its own folder. A leading `$XDG_CONFIG_HOME/` is that variable's folder, else `~/.config`, on every system. Only a shipped row has one |
 | `tool_marks` | variables it sets in the environment of every command its tools run |
 | `accounts` | whether its home variable moves both its transcripts and its sign-in, so it may have several accounts (below); only a shipped row says so |
 | `signin_status` | the command that says whether its folder is signed in: its arguments, and the JSON fields of its answer for signed in, tier, the provider's plan id and `who`, the one that names the signed-in account (none when the answer names nobody); only a shipped row has one |
 
 Moxi ships these rows:
 
-| name | display_name | programs | own_dir_env | own_dir | tool_marks |
-|---|---|---|---|---|---|
-| `claude` | Claude Code | `claude` | `CLAUDE_CONFIG_DIR` | `~/.claude` | `CLAUDECODE` |
-| `codex` | Codex | `codex` | `CODEX_HOME` | `~/.codex` | `CODEX_CI`, `CODEX_SESSION_ID`, `CODEX_THREAD_ID` |
-| `opencode` | OpenCode | `opencode` | `OPENCODE_CONFIG_DIR` | | `OPENCODE`, `OPENCODE_PID` |
-| `grok` | Grok Build | `grok` | `GROK_HOME` | `~/.grok` | `GROK_AGENT`, `GROK_SESSION_ID` |
-| `muse` | Muse Code | `muse` | | | `MUSE_SESSION_ID`, `MUSE_THREAD_ID`, `MUSE_TOOL_USE_ID` |
-| `antigravity` | Antigravity | `agy` | | | |
-| `pi` | Pi | `pi` | `PI_CODING_AGENT_DIR` | `~/.pi/agent` | `PI_CODING_AGENT`, `PI_SESSION_ID`, `PI_SESSION_FILE` |
+| name | display_name | programs | own_dir_env | own_dir | config_dir | tool_marks |
+|---|---|---|---|---|---|---|
+| `claude` | Claude Code | `claude` | `CLAUDE_CONFIG_DIR` | `~/.claude` | | `CLAUDECODE` |
+| `codex` | Codex | `codex` | `CODEX_HOME` | `~/.codex` | | `CODEX_CI`, `CODEX_SESSION_ID`, `CODEX_THREAD_ID` |
+| `opencode` | OpenCode | `opencode` | `OPENCODE_CONFIG_DIR` | | `$XDG_CONFIG_HOME/opencode` | `OPENCODE`, `OPENCODE_PID` |
+| `grok` | Grok Build | `grok` | `GROK_HOME` | `~/.grok` | | `GROK_AGENT`, `GROK_SESSION_ID` |
+| `muse` | Muse Code | `muse` | | | `$XDG_CONFIG_HOME/muse` | `MUSE_SESSION_ID`, `MUSE_THREAD_ID`, `MUSE_TOOL_USE_ID` |
+| `antigravity` | Antigravity | `agy` | | `~/.gemini/antigravity-cli` | `~/.gemini/config` | |
+| `pi` | Pi | `pi` | `PI_CODING_AGENT_DIR` | `~/.pi/agent` | | `PI_CODING_AGENT`, `PI_SESSION_ID`, `PI_SESSION_FILE` |
 
 Of these, `claude` and `codex` have `accounts`: `CLAUDE_CONFIG_DIR` holds Claude Code's
 `projects` and its sign-in, and `CODEX_HOME` holds Codex's `sessions` and `auth.json`.
@@ -304,14 +337,15 @@ the others are not checked. Only `claude` has `signin_status`: `claude auth stat
 `loggedIn`, `subscriptionType` and `planTier` say whether it is signed in, its tier and its
 plan, and whose `email` names the account signed in (`who`).
 
-An empty folder cell means the harness has none: OpenCode has no single folder of its own, and Muse keeps its
-files in the system's standard user folders with no variable to move them. Antigravity's row means the agy
-CLI; its folder and tool marks are not known, since no Moxi build runs it.
+An empty `own_dir` means the harness has none: OpenCode has no single folder of its own, and Muse keeps its
+files in the system's standard user folders with no variable to move them. An empty `config_dir` means the
+harness reads your files from its own folder. `moxi.harnesses.config_dir(name)` gives the folder either way.
+Antigravity's row means the agy CLI; its tool marks are not known, since no Moxi build runs it.
 
 The core setting `harnesses` (`moxi config moxi`, labelled Harnesses) holds rows of your
 own, beside each row's `skills` and `agents` folders. A row whose name Moxi ships may set
 `display_name` and add `programs` and `tool_marks`, which join the shipped ones; it can't
-remove them, and its `own_dir_env` and `own_dir` are not read. A program or tool mark
+remove them, and its `own_dir_env`, `own_dir` and `config_dir` are not read. A program or tool mark
 another shipped harness has is not read from any row. So no row makes the agent test name
 fewer harnesses, or name another harness's process. To add a harness Moxi doesn't ship,
 give it a row with every key it has:
@@ -406,7 +440,8 @@ behalf, and `moxi uninstall` removes what it wrote:
   lists. `moxi install` asks before it places a module's skills; `--skills` and
   `--no-skills` answer ahead. They are links to the installed package on Linux and macOS
   and copies on Windows (the core setting `skills.form`), and the core settings
-  `skills.harnesses` and `harnesses` choose the agents and folders.
+  `skills.harnesses` and `harnesses` choose the agents and folders. A module can have one
+  item copied on every system, with `form="copy"` on its `moxi.place.Item`.
 - A module's daemons and timers, written as systemd user units in
   `~/.config/systemd/user` (launchd agents on macOS, Task Scheduler tasks on Windows).
   On Windows a task runs with your user and system PATH, read at each start. On Linux and

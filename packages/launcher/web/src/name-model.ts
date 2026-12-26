@@ -1,5 +1,9 @@
-// What the session name in the Options panel holds, worked out with no DOM so the Node tests
-// can drive it. prompt.ts draws it.
+// What the session name holds, in the box's title and in the Options panel, worked out with no
+// DOM so the Node tests can drive it. prompt.ts draws the panel's row, title.ts the title.
+//
+// The title, the first line in the box, says the name a press now gives: the one typed for
+// this launch, else the one `/api/name` renders. A name typed for one launch is let go of once
+// that launch starts or its command is copied, unless it was changed since the press.
 //
 // Seat > Name & notes > Session name shows the name a launch would take now, as `/api/name`
 // renders it from the template of the project the line names or the folder is in, else the one
@@ -144,6 +148,47 @@ export function draftOf(named: Named | null, project: string): Draft {
   const owner = templateProject(named, project);
   return { template: named?.template ?? "", keep: named?.from === "project" && owner !== "" ? "project" : "global",
            project: owner };
+}
+
+// --- the title in the box -------------------------------------------------------------------
+
+/** The words of the title line in the box and of its popup. */
+export const TITLE = "Title";
+export const TITLE_READING = "reading…";
+export const TITLE_UNREAD = "can't be read";
+export const FOR_THIS_LAUNCH = "for this launch";
+export const THIS_LAUNCH = "This launch";
+
+/** What the title in the box says: the name typed for this launch (`typed` true when it was
+ * typed here, not set by a preset or the user's defaults), else the name `/api/name` renders;
+ * `reading…` before the first answer, and `can't be read` for a read that failed or a
+ * template that is refused, whose reason the popup gives. `dim` is a word that is no name. */
+export interface TitleFace {
+  text: string;
+  typed: boolean;
+  dim: boolean;
+}
+
+/** The title for `value`, the name row's value now ("" for none), `mine` whether this piece
+ * set it, and `named`, the latest answer. */
+export function titleFace(value: string, mine: boolean, named: Named | null): TitleFace {
+  if (value !== "") return { text: value, typed: mine, dim: false };
+  if (named === null) return { text: TITLE_READING, typed: false, dim: true };
+  if (named.failed !== "" || named.name === null) return { text: TITLE_UNREAD, typed: false, dim: true };
+  return { text: named.name, typed: false, dim: false };
+}
+
+/** The name a press sends that was typed for it, by row: the name row when this piece set it
+ * to a name; empty for none. Once that launch starts, or its command is copied, the row is let
+ * go of unless it was changed since. */
+export function typedName(options: Readonly<Record<string, unknown>>): Record<string, string> {
+  const value = Object.hasOwn(options, NAME_ROW) ? options[NAME_ROW] : null;
+  return typeof value === "string" && value !== "" ? { [NAME_ROW]: value } : {};
+}
+
+/** Whether a name from `template` changes with the clock: it holds a date or a time. */
+export function followsClock(template: string): boolean {
+  return tokens(template).some((token) => token.piece === "date" || token.piece === "time");
 }
 
 // --- the note under the name ---------------------------------------------------------------

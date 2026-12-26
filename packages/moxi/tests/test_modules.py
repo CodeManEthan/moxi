@@ -246,8 +246,10 @@ def test_importing_the_core_loads_no_metadata_machinery():
     # the core runs it, so both halves use only the standard library modules already in
     # the process. The one standard module it may use is loaded first, so only the core's
     # own modules are counted, on every system.
+    # An entry of None is no module: on Windows the core keeps `_wmi` from loading with one.
     code = ("import sys, __future__; before = set(sys.modules); "
-            "import moxi; print(*sorted(set(sys.modules) - before))")
+            "import moxi; print(*sorted(name for name in set(sys.modules) - before "
+            "if sys.modules[name] is not None))")
     out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True,
                          text=True, check=True)
     assert set(out.stdout.split()) == {"moxi", "moxi._mark", "moxi._guard"}

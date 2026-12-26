@@ -29,6 +29,13 @@ value that came from a Moxi process above out of `os.environ` first, and drops t
 entries of `PATH`. A value the user or a harness set stays, and is passed on. A user's
 program that imports the core is not one of Moxi's own and is left as it is.
 
+**No WMI query.** On Windows, in a process of Moxi's own, `note()` also has `platform`
+answer every question without a WMI query (`no_wmi`), whoever asks, a library included:
+a query WMI is slow to answer can end the process some seconds later, in an access
+violation on the thread Python left running it. `platform` then reads its answers from
+`sys.getwindowsversion()`, the `ver` command and the `PROCESSOR_*` variables, as it does
+where WMI isn't there. A user's program that imports the core is left as it is here too.
+
 So a start whose program can run the user's code (an agent, a terminal, a service, ssh,
 uv when it builds, git with a verb that can run a hook, a filter, a merge driver, a
 credential helper or an ssh command) gives the child an environment built from
@@ -90,8 +97,9 @@ def note() -> None:
     started with, that environment, whether a pytest frame was on a stack, its working
     directory and the test kit's run pid, then set the mark if it wasn't there. On
     Windows, in a process of Moxi's own, a `PATH_ALONE_ENV` of `PATH_ALONE_VALUE` leaves
-    `os.environ` before the environment is kept, and `path_alone()` runs after. Only the
-    first call does anything, so reloading the package notes nothing new."""
+    `os.environ` before the environment is kept, and `path_alone()` and `no_wmi()` run
+    after. Only the first call does anything, so reloading the package notes nothing
+    new."""
     global started_by, start_names, test_run_pid, program, _noted, start_env
     global pytest_frame_at_start, start_dir, own_program
     if _noted:
@@ -115,6 +123,7 @@ def note() -> None:
         os.environ[STARTED_BY_ENV] = program
     if windows_own:
         path_alone()
+        no_wmi()
 
 
 #: pytest's own functions whose frame shows a run in progress: its entry function (`main`,
@@ -186,6 +195,24 @@ def path_alone() -> None:
     if path is not None and "" in path.split(os.pathsep):
         os.environ["PATH"] = os.pathsep.join(entry for entry in path.split(os.pathsep)
                                              if entry)
+
+
+def no_wmi() -> None:
+    """Has `platform` answer without a WMI query in this process, from now on: `_wmi`
+    becomes None in `sys.modules`, so a `platform` loaded later finds none and takes the
+    fallback Python has for that case (a `_wmi` loaded already is replaced there too), and
+    a `platform` loaded already has its `_wmi_query` replaced by one that raises `OSError`,
+    which `platform` reads as no answer. Nothing is imported. `note()` calls it on
+    Windows, in a process of Moxi's own."""
+    sys.modules["_wmi"] = None
+    loaded = sys.modules.get("platform")
+    if loaded is not None:
+        loaded._wmi_query = _refused_wmi_query
+
+
+def _refused_wmi_query(*_keys: str):
+    """`platform._wmi_query` in a process `no_wmi()` ran in: no answer, ever."""
+    raise OSError("WMI queries are refused in a process of Moxi's own")
 
 
 def own() -> bool:
