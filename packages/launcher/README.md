@@ -5174,9 +5174,9 @@ field in the name's place, with `12/80 · Enter keeps · Esc leaves` beside it. 
 the title on the launch's row, and an empty one takes the session's name back; Escape
 leaves the field with nothing kept. The line shows the title once the page server has kept
 it: until then it keeps its name with `Saving` under it, and a refusal's words there
-after one. The title then names the session wherever Home lists it, before the name a
-fact gives and the launcher's own: on its line, on the phone's Sessions row (which shows
-it, with no `Rename`), and on its row in Launches. It is the same for every tool, and
+after one. Home uses the saved title first, the name typed in the harness second and
+the launch's own name third. The title also appears in Launches and on the phone's
+Sessions row. It is the same for every tool, and
 nothing is written into the tool or its files. The launch's name, its comms identity and
 its request id stay as they were: the tooltips still name the launch in full, and nothing
 that finds, wakes, messages or relaunches a session reads the title. A resume or a
@@ -5255,8 +5255,8 @@ row contract") also carries `items` and `figures`:
 **Facts from other modules.** The row reads only the launcher's own routes; what other
 modules know of a session reaches it as facts Home hands it (the `facts` property), looked
 up by the session's claim, `<harness>/<session id>`. A launch whose session id the
-launcher hasn't learned yet gets none. The row and its item use the session's typed name
-when Home gives it, and otherwise use the running entry's name (see below). The item's
+launcher hasn't learned yet gets none. The row and its item use the saved title, then
+the typed name from Home, then the launch's own name. The item's
 `key` stays the request id. A fact's `mark`, `working` or `idle`, is drawn as ui's
 `<moxi-ui-mark>` beside the harness mark, only on a session with no state of the
 launcher's own, so a session that waits, is kept warm or has gone cold keeps its own. The
@@ -5278,8 +5278,8 @@ recorded launch name without the date and time it leads with:
 component uses it to tell a recorded name from the folder and start time the launcher
 generates. A launch gives no name when it has neither a comms identity nor a recorded
 name, when its session id is unknown, or when another running launch holds that session.
-Home ranks saved titles from `session-titles` (`order` 25) before names typed in the
-harness from sessions (30) and launch names (50).
+The `session-titles` component gives Home each saved title by the same claim at
+`order` 25, ahead of typed names from sessions (30) and launch names (50).
 
 When a session has no saved title, the desk tool boxes and the phone's Sessions row use
 their own running entry if Home hands them a name or title the launcher reported for that

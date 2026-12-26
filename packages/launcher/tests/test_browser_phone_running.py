@@ -23,7 +23,7 @@ from moxi_dev.testing import wait_for
 from playwright.sync_api import expect
 
 import launcher_page_kit as kit
-from moxi_launcher import queue_store
+from moxi_launcher import queue_store, store
 
 pytest.importorskip("moxi_cache.api", reason="cache is not installed")
 pytest.importorskip("moxi_sessions.api", reason="sessions is not installed")
@@ -264,8 +264,10 @@ def _seen(page, *, visible: bool) -> None:
 
 def test_on_the_phone_home_has_the_names_the_row_draws_and_no_others(gw, phones, seeded):
     shell, bridge, _ = gw
-    for name in ("planner", "20261201-1614-hd-draft"):
-        seeded(name)
+    request_id = seeded("planner")
+    seeded("20261201-1614-hd-draft")
+    with kit.launch_log(shell) as conn:
+        store.set_title(conn, request_id, "Review release notes")
     page = pair_page(phones(bridge), shell)
     row = _entry(page).locator("moxi-launcher-running")
     expect(row.locator("moxi-ui-row")).to_have_count(2)
@@ -276,7 +278,7 @@ def test_on_the_phone_home_has_the_names_the_row_draws_and_no_others(gw, phones,
     wait_for(lambda: len(names()) == 2, WAIT_MS / 1000, interval=0.1,
              what=lambda: f"the names Home was given; last {names()}")
     drawn = row.locator("moxi-ui-row").evaluate_all("rows => rows.map((one) => one.getAttribute('name'))")
-    assert names() == sorted(drawn) == ["hd-draft", "planner"]
+    assert names() == sorted(drawn) == ["Review release notes", "hd-draft"]
 
 
 @pytest.mark.parametrize("first", ["row", "facts"])

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The launcher's `session-titles` component gives Home saved titles by session claim
+  so rows such as Waiting on you can use them ahead of typed and launch names.
 - Home's launcher rows keep their own launch names when the running list and the name
   facts update at different times after a resume.
 - Home recognises recorded launch names that look like folder and clock text, and pauses

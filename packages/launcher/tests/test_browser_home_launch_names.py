@@ -16,7 +16,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 from moxi import modules
@@ -145,6 +145,38 @@ def test_home_hands_each_launchs_name_on_after_a_typed_one_and_the_boxes_read_th
     expect(lines).to_have_count(5)
 
 
+@pytest.mark.parametrize("typed_name", [None, "typed planner"], ids=["launch-name", "typed-name"])
+def test_home_hands_on_the_title_then_restores_the_name_when_cleared(
+        ui_shell, ui_contexts, running, typed_name):
+    request_id, claim = running("planner")
+    if typed_name is not None:
+        _typed(ui_shell, claim, typed_name)
+    title = "Review release notes"
+    with kit.launch_log(ui_shell) as conn:
+        store.set_title(conn, request_id, title)
+    kit.published(ui_shell, "running", lambda data: any(
+        row["title"] == title for row in data["sessions"]))
+
+    page = ui_contexts(ui_shell, viewport={"width": 1440, "height": 900}).pages[0]
+    page.goto("/m/ui/")
+    tools = page.locator("moxi-launcher-tools")
+    line = tools.locator(f"li[data-request='{request_id}']")
+
+    def named(name: str) -> None:
+        expect(line.get_by_role("link", name=name, exact=True)).to_be_visible()
+        page.wait_for_function(
+            "([el, claim, name]) => el.facts?.[claim]?.name === name",
+            arg=[tools.element_handle(), claim, name], timeout=WAIT_S * 1000)
+
+    named(title)
+    line.hover()
+    line.get_by_role("button", name=f"Rename {title}").click()
+    field = line.get_by_role("textbox")
+    field.fill("")
+    field.press("Enter")
+    named(typed_name or "planner")
+
+
 def test_a_running_sessions_title_also_names_its_open_question(ui_shell, ui_contexts, running):
     if "asks" not in modules.announced("turns").components:
         pytest.skip("turns' Home asks row is not installed")
@@ -159,8 +191,22 @@ def test_a_running_sessions_title_also_names_its_open_question(ui_shell, ui_cont
     session_id = claim.split("/")[1]
     key = "claude-endpoint"
     page = ui_contexts(ui_shell, viewport={"width": 1440, "height": 900}).pages[0]
-    page.route("**/m/ui/api/push?*", lambda route: route.fulfill(
-        content_type="text/event-stream", body=""))
+
+    def keep_other_topics(route) -> None:
+        url = urlsplit(route.request.url)
+        query = parse_qs(url.query)
+        topics = query.get("topics", [""])[0].split(",")
+        # The mocked turns reads own these values. Keep Home's other subscriptions live.
+        kept = [topic for topic in topics if topic not in {"turns.sessions", "turns.interactions"}]
+        if kept == topics:
+            route.continue_()
+        elif kept:
+            query["topics"] = [",".join(kept)]
+            route.continue_(url=url._replace(query=urlencode(query, doseq=True)).geturl())
+        else:
+            route.fulfill(content_type="text/event-stream", body="")
+
+    page.route("**/m/ui/api/push?*", keep_other_topics)
     page.route("**/m/turns/api/sessions", lambda route: route.fulfill(json={
         "listed": True, "now": time.time(),
         "sessions": [{"key": key, "session_id": session_id, "harness": "claude",
@@ -189,14 +235,16 @@ def test_the_tool_box_keeps_its_launch_name_when_a_resume_reaches_one_reader_fir
     page.goto("/m/ui/")
     tools = page.locator("moxi-launcher-tools")
     kit.expect_handed_name(tools, "planner")
-    expect(tools.locator("li[data-request='planner'] .n")).to_have_text("planner")
+    expect(tools.locator("li[data-request='planner']").get_by_role(
+        "link", name="planner", exact=True)).to_be_visible()
 
     _seen(page, visible=False)
     page.evaluate("first => window.runningSnapshots[first] = 'reviewer'", first)
     _seen(page, visible=True)
     row, fact = ("reviewer", "planner") if first == "row" else ("planner", "reviewer")
     kit.expect_handed_name(tools, fact)
-    expect(tools.locator(f"li[data-request='{row}'] .n")).to_have_text(row)
+    expect(tools.locator(f"li[data-request='{row}']").get_by_role(
+        "link", name=row, exact=True)).to_be_visible()
 
 
 def test_placed_alone_it_reads_one_route_reports_changes_only_and_rests_while_hidden(
