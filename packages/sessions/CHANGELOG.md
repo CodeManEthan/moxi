@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The page server's `/api/list`, `/api/more` and `/api/folders` take `typed=1`: with
+  `find`, the sessions in which a person typed the words looked for come in a second group,
+  `typed`, each row carries its newest matching prompt's time and line, and the folders
+  count them in; `finds_typed` and `typed_late` say whether prompts can be searched and
+  whether the answer was late. memory's entry point `moxi.sessions.typed` answers it when
+  memory is installed. The page doesn't draw it yet.
 - The live chat's note that the agent started work on its own stands in from the box's edge,
   as everything around it does.
 - On the phone, a chat tool row no longer shows what the tool printed, which could hold a

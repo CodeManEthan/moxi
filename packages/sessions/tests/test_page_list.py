@@ -18,7 +18,7 @@ from urllib.parse import quote
 import pytest
 from moxi_dev.testing import time_settings, toml_string
 
-from moxi_sessions import catalog as catalog_module, page
+from moxi_sessions import catalog as catalog_module, page, typedfind
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
 
 from conftest import write_config
@@ -39,11 +39,14 @@ def tid(n: int) -> str:
 
 @pytest.fixture(autouse=True)
 def fresh_catalog():
-    """Each test meets a page server that has read nothing, showing times in UTC."""
+    """Each test meets a page server that has read and asked nothing, showing times in
+    UTC."""
     time_settings("UTC", "24-hour")
     catalog_module.reset()
+    typedfind.reset()
     yield
     catalog_module.reset()
+    typedfind.reset()
 
 
 @pytest.fixture
@@ -150,14 +153,18 @@ def test_the_list_routes_are_reads_and_none_is_the_gateways():
         assert route["kind"] == "read", path
         assert not (route["gateway"] or route["stream"] or route["confirmed"]), path
     assert set(found["/api/list"]["query"]) == {"harness", "since", "until", "folder",
-                                                "find", "project"}
+                                                "find", "project", "typed"}
     assert set(found["/api/more"]["query"]) == {"group", "kind", "before", "now",
                                                 "harness", "since", "until", "folder",
-                                                "find", "project"}
+                                                "find", "project", "typed"}
     assert set(found["/api/session"]["query"]) == {"harness", "session"}
     assert set(found["/api/folders"]["query"]) == {"harness", "since", "until", "find",
-                                                   "project"}
+                                                   "project", "typed"}
     assert found["/api/more"]["query"]["kind"]["values"] == ["main", "program"]
+    for path in ("/api/list", "/api/more", "/api/folders"):
+        typed = found[path]["query"]["typed"]
+        assert (typed["type"], typed["values"], typed["required"]) == ("enum", ["1"],
+                                                                       False), path
 
 
 def _leaves(shape: dict, at: str, marked: str | None = None):
@@ -191,6 +198,8 @@ ROW_PATH = {"path", "folder"}
 #: Where a row sits in the four answers.
 ROW_AT = ("/api/list groups[].rows[]", "/api/more rows[]", "/api/more groups[].rows[]",
           "/api/session ")
+#: The rows that carry a prompt match's line, a prompt's text: a list's, not a session's.
+TYPED_TEXT_AT = {f"{at}.typed.text" for at in ROW_AT if at != "/api/session "}
 
 
 def _in_rows(leaves: set[str]) -> set[str]:
@@ -218,7 +227,8 @@ def test_every_string_leaf_is_plain_only_for_an_id_a_key_or_a_word():
 
 def test_what_a_person_or_a_model_wrote_is_redact_and_every_work_dir_and_path_is_path():
     found = every_leaf()
-    assert {k for k, v in found.items() if v == "redact"} == _in_rows(ROW_REDACT) | {
+    assert {k for k, v in found.items() if v == "redact"} == _in_rows(ROW_REDACT) | (
+        TYPED_TEXT_AT) | {
         "/api/list roots[].reason", "/api/session reply.text",
         "/api/session subagents[].description", "/api/session subagents[].last",
         "/api/session start_hooks[].text"}
@@ -834,3 +844,257 @@ def test_two_work_dir_requests_at_once_read_each_head_once(roots, monkeypatch):
     assert sorted(body["total"] for _, body in answers) == [10, 10]
     assert len(seen) == 20 and len(set(seen)) == 20
     assert catalog_module.shared().head_reads == 20
+
+
+# -- the prompts a person typed: `typed=1` --------------------------------------------------
+
+from test_typedfind import LIMIT_S, Entry, Memory, Typed, until  # noqa: E402
+
+
+@pytest.fixture
+def memory(monkeypatch):
+    """Puts a stand-in entry of the typed-prompt group, answering through `Memory`, and
+    an asker with the times given; with no call, the group has no entry."""
+    listed: list = []
+    real = typedfind.modules.extensions
+    monkeypatch.setattr(typedfind.modules, "extensions",
+                        lambda group, **kw: (list(listed) if group == typedfind.GROUP
+                                             else real(group, **kw)))
+    made: list[Memory] = []
+
+    def put(answer=None, *, gated: bool = False, wait_s: float = LIMIT_S) -> Memory:
+        found = Memory(answer, gated=gated)
+        made.append(found)
+        listed[:] = [Entry(found)]
+        typedfind.reset(wait_s=wait_s)
+        return found
+    yield put
+    for found in made:
+        found.stop.set()
+
+
+def matched(*keys, text: str = "please fix them all") -> dict:
+    return {key: Typed(1000.0 + n, text) for n, key in enumerate(keys)}
+
+
+def without_now(answer: dict) -> dict:
+    assert isinstance(answer.pop("now", 0.0), float)
+    return answer
+
+
+#: The reads of each route a page sends today, none with `typed`.
+TODAYS = (("/api/list", ""), ("/api/list", "find=fix"), ("/api/more", "group=recent"),
+          ("/api/more", "group=found&find=fix"), ("/api/folders", ""),
+          ("/api/folders", "find=fix"))
+
+
+def test_without_typed_each_route_answers_as_before_and_asks_nothing(roots, memory):
+    seed(roots)
+    before = {asked: without_now(read(*asked)) for asked in TODAYS}
+
+    stand_in = memory(lambda text: matched(("claude", sid(3))))
+    after = {asked: without_now(read(*asked)) for asked in TODAYS}
+
+    assert after == before
+    assert stand_in.calls == []
+    for (path, _), answer in after.items():
+        assert not {"finds_typed", "typed_late"} & set(answer), path
+        listed = [row for g in answer.get("groups", ()) for row in g.get("rows", ())]
+        assert all("typed" not in row for row in listed + answer.get("rows", [])), path
+    assert [g["key"] for g in after[("/api/list", "find=fix")]["groups"]] == ["found"]
+
+
+def test_typed_1_adds_a_group_of_the_sessions_found_by_a_prompt_alone(roots, memory):
+    seed(roots)
+    prompt = "a long prompt " * 30 + "where I asked to fix it " + "and more " * 30
+    stand_in = memory(lambda text: {
+        **matched(("claude", sid(1)), ("claude", sid(3)), ("codex", tid(1)),
+                  ("claude", sid(13)), text=prompt),
+        ("claude", sid(77)): Typed(1.0, prompt)})
+
+    answer = read("/api/list", "find=" + quote("  Fix ") + "&typed=1")
+
+    assert stand_in.calls == [("Fix", 10.0)]
+    assert (answer["finds_typed"], answer["typed_late"]) == (True, False)
+    assert [g["key"] for g in answer["groups"]] == ["found", "typed"]
+    found, by_prompt = group(answer, "found"), group(answer, "typed")
+    assert [r["session"] for r in found["rows"]] == [sid(1)]
+    assert [r["session"] for r in by_prompt["rows"]] == [tid(1), sid(3), sid(13)]
+    assert answer["total"] == found["count"] + by_prompt["count"] == 4
+    line = found["rows"][0]["typed"]
+    assert line["at"] == 1000.0 and "fix it" in line["text"]
+    assert line["text"].startswith("…") and line["text"].endswith("…")
+    assert len(line["text"]) <= typedfind.LINE_CHARS + 2
+    assert all(row["typed"]["text"] == line["text"] for row in by_prompt["rows"])
+
+
+def test_the_list_without_find_asks_the_empty_text_and_more_and_work_dirs_ask_nothing(
+        roots, memory):
+    seed(roots)
+    stand_in = memory()
+
+    listed = read("/api/list", "typed=1")
+    assert stand_in.calls == [("", 10.0)]
+    assert (listed["finds_typed"], listed["typed_late"]) == (True, False)
+    assert [g["key"] for g in listed["groups"]] == [
+        g["key"] for g in read("/api/list")["groups"]]
+    assert all(row["typed"] is None for row in rows(listed).values())
+
+    more = read("/api/more", "group=recent&typed=1")
+    work_dirs = read("/api/folders", "typed=1")
+    assert stand_in.calls == [("", 10.0)]
+    assert more["typed_late"] is False and work_dirs["typed_late"] is False
+    assert all(row["typed"] is None for row in more["rows"])
+
+
+def test_no_entry_answers_the_empty_group_and_finds_typed_false(roots, memory):
+    seed(roots)
+
+    answer = read("/api/list", "find=fix&typed=1")
+
+    assert (answer["finds_typed"], answer["typed_late"]) == (False, False)
+    assert group(answer, "typed") == {"key": "typed", "count": 0, "rows": [],
+                                      "before": None}
+    assert [r["session"] for r in group(answer, "found")["rows"]] == [sid(1)]
+
+
+def test_more_pages_the_typed_group_past_thirty_rows(roots, memory):
+    now = time.time()
+    for n in range(1, 41):
+        claude(roots, n, now - n * HOUR)
+    memory(lambda text: matched(*(("claude", sid(n)) for n in range(1, 41))))
+
+    listed = read("/api/list", "find=words&typed=1")
+    by_prompt = group(listed, "typed")
+    assert by_prompt["count"] == 40 and len(by_prompt["rows"]) == 30
+    seen = [r["session"] for r in by_prompt["rows"]]
+    before = by_prompt["before"]
+    while before is not None:
+        more = read("/api/more", f"group=typed&find=words&typed=1&now={listed['now']!r}"
+                                 f"&before={quote(before, safe='')}")
+        assert set(more) == {"shape", "group", "kind", "rows", "before", "typed_late"}
+        assert more["kind"] is None and more["typed_late"] is False
+        seen += [r["session"] for r in more["rows"]]
+        before = more["before"]
+    assert seen == [sid(n) for n in range(1, 41)]
+
+
+def test_the_filters_work_on_prompt_matches_alike(roots, memory):
+    seeded = seed(roots)
+    memory(lambda text: matched(("claude", sid(3)), ("codex", tid(1)),
+                                ("claude", sid(13)), ("opencode", seeded["opencode"])))
+
+    def typed_ids(query: str) -> list[str]:
+        return [r["session"] for r in group(read("/api/list", query + "&find=fix&typed=1"),
+                                            "typed")["rows"]]
+
+    assert typed_ids("harness=codex") == [tid(1)]
+    assert typed_ids("folder=" + quote("/work/proj-b", safe="")) == [tid(1)]
+    assert typed_ids(f"since={seeded['now'] - 1.5 * DAY:.3f}") == [seeded["opencode"],
+                                                                   tid(1)]
+    assert typed_ids(f"until={int(seeded['now'] - 1.5 * DAY)}") == [sid(3), sid(13)]
+    by_harness = read("/api/list", "harness=claude&find=fix&typed=1")
+    assert by_harness["harnesses"] == [{"harness": "claude", "count": 3},
+                                       {"harness": "codex", "count": 1},
+                                       {"harness": "opencode", "count": 1}]
+    assert by_harness["total"] == 3
+
+
+def test_the_work_dirs_count_prompt_matches_in_from_one_ask_for_both_passes(
+        roots, memory, monkeypatch):
+    from types import SimpleNamespace
+
+    from moxi_sessions import pagehandlers
+
+    seed(roots)
+    stand_in = memory(lambda text: matched(("codex", tid(1)), ("claude", sid(13))))
+    keys = {"/work/proj-a": "a", "/work/proj-b": "b"}
+    projects = SimpleNamespace(for_paths=lambda paths: {p: keys.get(p) for p in paths})
+    real = pagehandlers.modules.load
+    monkeypatch.setattr(pagehandlers.modules, "load", lambda name, **kw: (
+        SimpleNamespace(ok=True, api=projects) if name == "projects" else real(name, **kw)))
+
+    answer = read("/api/folders", "find=fix&typed=1")
+
+    assert len(stand_in.calls) == 1 and answer["typed_late"] is False
+    assert [(f["folder"], f["count"]) for f in answer["folders"]] == [
+        ("/work/proj-a", 2), ("/work/proj-b", 1)]
+    assert [(p["key"], p["count"]) for p in answer["projects"]] == [("a", 2), ("b", 1)]
+    today = read("/api/folders", "find=fix")
+    assert [(f["folder"], f["count"]) for f in today["folders"]] == [("/work/proj-a", 1)]
+
+
+def test_a_late_answer_says_so_and_is_there_at_the_next_read(roots, memory):
+    seed(roots)
+    stand_in = memory(lambda text: matched(("claude", sid(3))), gated=True, wait_s=0.05)
+
+    late = read("/api/list", "find=fix&typed=1")
+    assert late["typed_late"] is True and group(late, "typed")["count"] == 0
+    assert [r["session"] for r in group(late, "found")["rows"]] == [sid(1)]
+    stand_in.release()
+    until(lambda: typedfind.shared().asks_out() == 0)
+
+    kept = read("/api/list", "find=fix&typed=1")
+    assert kept["typed_late"] is False and kept["finds_typed"] is True
+    assert [r["session"] for r in group(kept, "typed")["rows"]] == [sid(3)]
+    more = read("/api/more", "group=typed&find=fix&typed=1")
+    assert more["typed_late"] is False and [r["session"] for r in more["rows"]] == [sid(3)]
+
+
+def test_an_entry_that_never_returns_leaves_find_by_name_going(roots, memory):
+    seed(roots)
+    stand_in = memory(gated=True, wait_s=0.02)
+
+    for n in range(6):
+        answer = read("/api/list", "find=" + quote("the tests") + f"&typed=1&since={n}")
+        assert answer["typed_late"] is True and answer["finds_typed"] is False
+        assert [r["session"] for r in group(answer, "found")["rows"]] == [sid(1)]
+    for n in range(5):
+        assert read("/api/list", f"find=text-{n}&typed=1")["typed_late"] is True
+    assert len(stand_in.calls) == 4 and typedfind.shared().asks_out() == 4
+
+
+def test_typed_refusals(roots, memory):
+    seed(roots)
+    stand_in = memory()
+
+    assert "found" in refused("/api/more", "group=typed&typed=1")
+    assert "group is" in refused("/api/more", "group=typed&find=fix")
+    assert "2 characters" in refused("/api/list", "find=a&typed=1")
+    assert "2 characters" in refused("/api/folders", "find=%20a%20&typed=1")
+    assert stand_in.calls == []
+    for path, query in (("/api/list", ""), ("/api/more", "group=recent&"),
+                        ("/api/folders", "")):
+        assert get(path, query + "typed=2")[0] == 400, path
+
+
+def test_the_api_asks_nothing_and_answers_as_before(roots, memory):
+    from moxi_sessions import api
+
+    seed(roots)
+
+    def reads() -> list:
+        return [without_now(api.sessions_list(find="fix")),
+                api.sessions_more(group="found", find="fix"),
+                api.session_dirs(find="fix")]
+
+    before = reads()
+    stand_in = memory(lambda text: matched(("claude", sid(3))))
+    assert reads() == before
+    assert stand_in.calls == []
+
+
+def test_a_rows_typed_line_is_redact_and_its_time_has_no_mark():
+    list_row = routes()["/api/list"]["returns"]["groups"]["items"]["items"]["rows"]["items"]
+    more_row = routes()["/api/more"]["returns"]["rows"]["items"]
+    for row in (list_row, more_row):
+        typed = row["items"]["typed"]
+        assert typed["nullable"] is True
+        assert typed["items"]["text"]["mark"] == "redact"
+        assert typed["items"]["at"]["type"] == "float"
+        assert not typed["items"]["at"].get("mark")
+    session = routes()["/api/session"]["returns"]
+    assert "typed" not in session
+    for path in ("/api/list", "/api/more", "/api/folders"):
+        assert routes()[path]["returns"]["typed_late"]["type"] == "bool"
+    assert routes()["/api/list"]["returns"]["finds_typed"]["type"] == "bool"

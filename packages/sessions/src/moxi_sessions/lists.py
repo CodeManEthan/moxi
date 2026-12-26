@@ -22,6 +22,16 @@ session has no name. Nothing else reads every head. Every count an answer gives 
 for the sessions it stands for; where a part of a root could not be listed, the answer's
 `roots` says so.
 
+**Prompt matches.** `list_sessions`, `more_sessions`, `list_work_dirs` and `list_projects`
+take `typed`, the sessions in which a person typed a prompt holding the words of `find`:
+a mapping of `(harness, session)` to the time and the line of that session's newest
+matching prompt, read by position. Only the page's handlers hand it in, from
+`moxi_sessions.typedfind`; this module never asks for it. With `typed`, a session passes
+`find` when its id, folder or name matches as above, or when `typed` holds it; every
+other filter, and every count, works on both alike. A key no root holds is passed over.
+Without it (None, the default) `find` matches as above alone and no answer changes; an
+empty mapping is asked for with nothing found.
+
 A folder is an absolute path in POSIX's form (`/work/proj-a`) or Windows' (`C:\\work\\proj-a`,
 a drive and its root, or a share), as harnesses record it on each system. It is compared
 as written but for the slashes at its end (in Windows' form `\\` too, a drive's root kept
@@ -55,7 +65,9 @@ one) has no day: it sorts last, is counted in `earlier`, and is listed under the
 `undated` when the earlier days are asked for.
 
 With `find`, the list is one group, `found`, holding the matches of both kinds in the
-list's order.
+list's order. With `typed` too, it is two: `found`, the sessions whose id, folder or name
+matches, then `typed`, those that matched by a prompt alone; a session is in one of them
+only, and `typed` is there with a count of 0 too.
 
 **Which heads a list reads.** With no `folder` and no `find`: the heads of the sessions
 that changed within `recent_s` and of the sessions of the days the answer returns, and
@@ -114,7 +126,7 @@ import ntpath
 import os
 import time
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -129,7 +141,7 @@ from .resume import resume
 from .shape import CLAUDE, HARNESSES, OPENCODE, Message
 from .source import LIVE
 
-#: How many rows a list carries for `recent`, for a day, and for `found`.
+#: How many rows a list carries for `recent`, for a day, and for `found` and `typed`.
 RECENT_ROWS = 30
 DAY_ROWS = 8
 FOUND_ROWS = 30
@@ -170,6 +182,7 @@ FIND_MIN = 2
 #: Group keys that are not a date.
 RECENT = "recent"
 FOUND = "found"
+TYPED = "typed"
 EARLIER = "earlier"
 UNDATED = "undated"
 
@@ -192,6 +205,7 @@ class _Filters:
     find: str | None = None
     project: str | None = None
     for_paths: Any = None
+    typed: Mapping[tuple[str, str], Any] | None = None
 
 
 def _number(name: str, value: Any) -> float | None:
@@ -204,7 +218,7 @@ def _number(name: str, value: Any) -> float | None:
 
 def _filters(harness: Any = None, since: Any = None, until: Any = None,
              work_dir: Any = None, find: Any = None, project: Any = None,
-             for_paths: Any = None) -> _Filters:
+             for_paths: Any = None, typed: Any = None) -> _Filters:
     if harness is not None and harness not in HARNESSES:
         raise ValueError(f"harness is one of {', '.join(HARNESSES)}, not {harness!r}")
     if work_dir is not None and not (isinstance(work_dir, str) and _rooted(work_dir)):
@@ -220,8 +234,11 @@ def _filters(harness: Any = None, since: Any = None, until: Any = None,
         if for_paths is None:
             raise ValueError("the project filter needs projects' read API to say which "
                              "project holds each folder")
+    if typed is not None and not isinstance(typed, Mapping):
+        raise ValueError(f"typed is a mapping of (harness, session) to a time and a line, "
+                         f"not {type(typed).__name__}")
     return _Filters(harness, _number("since", since), _number("until", until),
-                    _work_dir(work_dir), find, project, for_paths)
+                    _work_dir(work_dir), find, project, for_paths, typed)
 
 
 def _work_dir(path: str | None) -> str | None:
@@ -296,10 +313,18 @@ def _pool(cat: Catalog, gathered: Gathered, f: _Filters, *,
           work_dir: bool = True) -> list[Entry]:
     """The entries that pass every filter but the harness (and, with `folder` false, the
     folder), in the list's order."""
+    return _sift(cat, gathered, f, work_dir=work_dir)[0]
+
+
+def _sift(cat: Catalog, gathered: Gathered, f: _Filters, *,
+          work_dir: bool = True) -> tuple[list[Entry], set[tuple[str, str]]]:
+    """`_pool`'s entries, and the keys of those among them that passed `find` by a
+    prompt alone (`typed`), not by their id, folder or name."""
     pool = [e for e in gathered.entries if _in_time(e, f)]
     by_work_dir = f.work_dir if work_dir else None
+    by_prompt: set[tuple[str, str]] = set()
     if by_work_dir is None and f.find is None and f.project is None:
-        return pool
+        return pool, by_prompt
     cat.read_heads()
     checked: dict[str, bool] = {}
     raw_wheres = []
@@ -314,16 +339,22 @@ def _pool(cat: Catalog, gathered: Gathered, f: _Filters, *,
         # One call, over the distinct folders on this machine, as `fold_projects` asks.
         work_dirs = sorted({where for where in local_wheres if where})
         keys = f.for_paths(work_dirs) if work_dirs else {}
+    typed = f.typed or {}
     out = []
     for entry, raw_where, local_where in zip(pool, raw_wheres, local_wheres):
         if by_work_dir is not None and local_where != by_work_dir:
             continue
+        is_typed = False
         if f.find is not None and not _found(cat, entry, raw_where, f.find):
-            continue
+            if (entry.harness, entry.session) not in typed:
+                continue
+            is_typed = True
         if f.project is not None and (not local_where or keys.get(local_where) != f.project):
             continue
+        if is_typed:
+            by_prompt.add((entry.harness, entry.session))
         out.append(entry)
-    return out
+    return out, by_prompt
 
 
 def _of(pool: Sequence[Entry], harness: str | None) -> list[Entry]:
@@ -432,11 +463,18 @@ def _said(said: Said | None, *, prompt: bool) -> dict[str, Any] | None:
     return {"at": said.at, "who": said.who, "text": said.text}
 
 
-def _row(cat: Catalog, entry: Entry, cutoff: int, details: Details | None = None
-         ) -> dict[str, Any]:
+def _typed(typed: Mapping[tuple[str, str], Any], entry: Entry) -> dict[str, Any] | None:
+    """A row's `typed`: `{at, text}`, the time and line of the session's newest matching
+    prompt, read by position; None when no prompt of it matched."""
+    line = typed.get((entry.harness, entry.session))
+    return None if line is None else {"at": line[0], "text": line[1]}
+
+
+def _row(cat: Catalog, entry: Entry, cutoff: int, details: Details | None = None, *,
+         typed: Mapping[tuple[str, str], Any] | None = None) -> dict[str, Any]:
     if details is None:
         details = cat.details(entry)
-    return {
+    row = {
         "harness": entry.harness, "session": entry.session, "path": entry.path,
         "held_in": entry.held_in, "is_cloud": entry.is_cloud, "link": entry.link,
         "gaps": list(entry.gaps),
@@ -448,21 +486,25 @@ def _row(cat: Catalog, entry: Entry, cutoff: int, details: Details | None = None
         "recent": (details.by_program is not True and entry.changed_ns is not None
                    and entry.changed_ns >= cutoff),
     }
+    if typed is not None:
+        row["typed"] = _typed(typed, entry)
+    return row
 
 
-def _page(cat: Catalog, entries: Sequence[Entry], limit: int, cutoff: int
+def _page(cat: Catalog, entries: Sequence[Entry], limit: int, cutoff: int, *,
+          typed: Mapping[tuple[str, str], Any] | None = None
           ) -> tuple[list[dict[str, Any]], str | None]:
     """The first `limit` of `entries` as rows, and the place to ask for more after: None
-    when the rows hold them all."""
+    when the rows hold them all. With `typed`, each row carries its `typed`."""
     shown = entries[:limit]
     before = position(shown[-1]) if len(entries) > len(shown) and shown else None
-    return [_row(cat, e, cutoff) for e in shown], before
+    return [_row(cat, e, cutoff, typed=typed) for e in shown], before
 
 
-def _day_group(cat: Catalog, key: str, entries: Sequence[Entry], cutoff: int
-               ) -> dict[str, Any]:
+def _day_group(cat: Catalog, key: str, entries: Sequence[Entry], cutoff: int, *,
+               typed: Mapping[tuple[str, str], Any] | None = None) -> dict[str, Any]:
     main, program = _split_kinds(cat, entries)
-    rows, before = _page(cat, main, DAY_ROWS, cutoff)
+    rows, before = _page(cat, main, DAY_ROWS, cutoff, typed=typed)
     return {"key": key, "count": len(main), "rows": rows, "before": before,
             "program": {"count": len(program)}}
 
@@ -478,11 +520,12 @@ def _now(now: float | None) -> float:
 
 
 def _counted(cat: Catalog, f: _Filters, now: float
-             ) -> tuple[dict[str, Any], list[Entry]]:
+             ) -> tuple[dict[str, Any], list[Entry], set[tuple[str, str]]]:
     """What every list answers before its rows (`now`, `today`, the counts, the roots
-    that failed), and the entries under the filters, in the list's order."""
+    that failed), the entries under the filters, in the list's order, and the keys of
+    those that passed `find` by a prompt alone."""
     gathered = cat.gather()
-    pool = _pool(cat, gathered, f)
+    pool, by_prompt = _sift(cat, gathered, f)
     entries = _of(pool, f.harness)
     counts = Counter(e.harness for e in pool)
     return {
@@ -491,14 +534,25 @@ def _counted(cat: Catalog, f: _Filters, now: float
         "roots": [{"harness": r.harness, "root": r.root, "reason": r.reason,
                    "parts": r.parts} for r in gathered.roots],
         "harnesses": [{"harness": h, "count": counts[h]} for h in gathered.listed],
-    }, entries
+    }, entries, by_prompt
+
+
+def _split_typed(entries: Sequence[Entry], by_prompt: set[tuple[str, str]]
+                 ) -> tuple[list[Entry], list[Entry]]:
+    """`entries` as those `find` matched by id, folder or name and those it matched by a
+    prompt alone, each in the list's order."""
+    found, typed = [], []
+    for entry in entries:
+        (typed if (entry.harness, entry.session) in by_prompt else found).append(entry)
+    return found, typed
 
 
 def list_sessions(cat: Catalog | None = None, *, recent_s: float,
                   now: float | None = None, harness: str | None = None,
                   since: float | None = None, until: float | None = None,
                   work_dir: str | None = None, find: str | None = None,
-                  project: str | None = None, for_paths: Any = None) -> dict[str, Any]:
+                  project: str | None = None, for_paths: Any = None,
+                  typed: Mapping[tuple[str, str], Any] | None = None) -> dict[str, Any]:
     """The list: its counts and its groups, with the first rows of each (see the module).
 
     `cat` is the catalog to read through (the process's own when None); `now` is the time
@@ -523,8 +577,10 @@ def list_sessions(cat: Catalog | None = None, *, recent_s: float,
       day as `{key, count, rows, before, program}`, where `count` and `rows` are the
       sessions started in a terminal and `program` is `{count}`; then, when any session
       is left, `earlier` as `{key, count, oldest, before}` with `oldest` the oldest change
-      time in it. With `find`: `found` alone, as `{key, count, rows, before}`. A `before`
-      is None when the rows hold the whole group.
+      time in it. With `find`: `found` alone, as `{key, count, rows, before}`; with
+      `typed` too, `found` and then `typed`, each so, `typed` holding the sessions that
+      matched by a prompt alone (see the module's "Prompt matches"). A `before` is None
+      when the rows hold the whole group.
 
     A row is `{harness, session, path, changed, size, subagents, folder, started,
     by_program, name, model, activity, prompt, recent}`: `subagents` is how many the
@@ -535,28 +591,37 @@ def list_sessions(cat: Catalog | None = None, *, recent_s: float,
     that the record marks as typed by a person and nothing else (see the module), its
     text cut at 64 KiB with `truncated` saying so (the catalog keeps no more of it); and
     `recent` is true for a session not started by
-    a program that changed within `recent_s` of `now`. A session with no change time
-    sorts last and is counted in `earlier`.
+    a program that changed within `recent_s` of `now`. With `typed`, a row also carries
+    `typed`, `{at, text}` from `typed`'s time and line for the session, or None. A session
+    with no change time sorts last and is counted in `earlier`.
 
     Raises ValueError for a filter that is not one."""
     cat = _catalog(cat)
-    f = _filters(harness, since, until, work_dir, find, project, for_paths)
+    f = _filters(harness, since, until, work_dir, find, project, for_paths, typed)
+    typed = f.typed
     now = _now(now)
     cutoff = _cutoff(now, recent_s)
-    answer, entries = _counted(cat, f, now)
+    answer, entries, by_prompt = _counted(cat, f, now)
     if f.find is not None:
-        rows, before = _page(cat, entries, FOUND_ROWS, cutoff)
-        answer["groups"] = [{"key": FOUND, "count": len(entries), "rows": rows,
-                             "before": before}]
+        if typed is None:
+            rows, before = _page(cat, entries, FOUND_ROWS, cutoff)
+            answer["groups"] = [{"key": FOUND, "count": len(entries), "rows": rows,
+                                 "before": before}]
+            return answer
+        answer["groups"] = []
+        for key, es in zip((FOUND, TYPED), _split_typed(entries, by_prompt)):
+            rows, before = _page(cat, es, FOUND_ROWS, cutoff, typed=typed)
+            answer["groups"].append({"key": key, "count": len(es), "rows": rows,
+                                     "before": before})
         return answer
     recent, rest = _split_recent(cat, entries, cutoff)
-    rows, before = _page(cat, recent, RECENT_ROWS, cutoff)
+    rows, before = _page(cat, recent, RECENT_ROWS, cutoff, typed=typed)
     groups: list[dict[str, Any]] = [{"key": RECENT, "count": len(recent), "rows": rows,
                                      "before": before}]
     days = _by_day(rest)
     shown = [day for day in days if day[0] != UNDATED][:DAYS]
     later = [e for key, es in days[len(shown):] for e in es]
-    groups += [_day_group(cat, key, es, cutoff) for key, es in shown]
+    groups += [_day_group(cat, key, es, cutoff, typed=typed) for key, es in shown]
     if later:
         times = [e.changed for e in later if e.changed is not None]
         last = max((e for _, es in shown for e in es), key=lambda e: e.order,
@@ -587,7 +652,7 @@ def newest_sessions(cat: Catalog | None = None, *, recent_s: float,
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
         raise ValueError(f"limit is a number of sessions, 1 or more, not {limit!r}")
     now = _now(now)
-    answer, entries = _counted(cat, f, now)
+    answer, entries, _ = _counted(cat, f, now)
     answer["rows"], answer["before"] = _page(cat, entries, limit,
                                              _cutoff(now, recent_s))
     return answer
@@ -598,46 +663,59 @@ def more_sessions(cat: Catalog | None = None, *, group: str, recent_s: float,
                   now: float | None = None, harness: str | None = None,
                   since: float | None = None, until: float | None = None,
                   work_dir: str | None = None, find: str | None = None,
-                  project: str | None = None, for_paths: Any = None) -> dict[str, Any]:
+                  project: str | None = None, for_paths: Any = None,
+                  typed: Mapping[tuple[str, str], Any] | None = None) -> dict[str, Any]:
     """The next rows of a group of the list, under the same filters.
 
-    `group` is `recent`, `found`, a day's key (`YYYY-MM-DD`, or `undated`) or `earlier`.
-    `before` is the place to go on from, as an answer gave it; None starts at the group's
-    first session.
+    `group` is `recent`, `found`, `typed` (with `typed` and `find`), a day's key
+    (`YYYY-MM-DD`, or `undated`) or `earlier`. `before` is the place to go on from, as an
+    answer gave it; None starts at the group's first session. With `typed`, `found` and
+    `typed` are the groups of `list_sessions` with it, and each row carries its `typed`.
 
-    * `recent`, a day, `found`: `{group, kind, rows, before}`, the next 30 rows and the
-      place after them, None when none is left. `kind` is `main` (the default) or
+    * `recent`, a day, `found`, `typed`: `{group, kind, rows, before}`, the next 30 rows
+      and the place after them, None when none is left. `kind` is `main` (the default) or
       `program`; `program` is a day's alone and answers the sessions a program started
-      that day. For `found`, whose rows are of both kinds, `kind` is None.
+      that day. For `found` and `typed`, whose rows are of both kinds, `kind` is None.
     * `earlier`: `{groups, before, left}`: the next older days, as many as hold 30
       sessions of either kind between them, each in the list's day shape; `left` is how
       many sessions remain after them, and `before` the place to go on from, None when
       none remain. The sessions with no change time come last, as the day `undated`.
 
     Raises ValueError for a `before` that does not parse, a group or kind that is not
-    one, `found` without `find`, and any other group with it."""
+    one, `found` or `typed` without `find`, and any other group with it."""
     cat = _catalog(cat)
-    f = _filters(harness, since, until, work_dir, find, project, for_paths)
+    f = _filters(harness, since, until, work_dir, find, project, for_paths, typed)
+    typed = f.typed
     if before is not None:
         parse_position(before)
     if kind is not None and kind not in (MAIN, PROGRAM):
         raise ValueError(f"kind is {MAIN} or {PROGRAM}, not {kind!r}")
-    if not (group in (RECENT, FOUND, EARLIER) or _is_day(group)):
-        raise ValueError(f"group is {RECENT}, {FOUND}, {EARLIER}, {UNDATED} or a day as "
-                         f"YYYY-MM-DD, not {group!r}")
+    if typed is None:
+        if not (group in (RECENT, FOUND, EARLIER) or _is_day(group)):
+            raise ValueError(f"group is {RECENT}, {FOUND}, {EARLIER}, {UNDATED} or a day "
+                             f"as YYYY-MM-DD, not {group!r}")
+    elif not (group in (RECENT, FOUND, TYPED, EARLIER) or _is_day(group)):
+        raise ValueError(f"group is {RECENT}, {FOUND}, {TYPED}, {EARLIER}, {UNDATED} or a "
+                         f"day as YYYY-MM-DD, not {group!r}")
     if kind == PROGRAM and not _is_day(group):
         raise ValueError(f"only a day has rows of kind {PROGRAM}, not {group}")
-    if (group == FOUND) != (f.find is not None):
+    if typed is None and (group == FOUND) != (f.find is not None):
         raise ValueError(f"{FOUND} is the one group of a list with `find`")
+    if typed is not None and (group in (FOUND, TYPED)) != (f.find is not None):
+        raise ValueError(f"{FOUND} and {TYPED} are the groups of a list with `find`")
     cutoff = _cutoff(_now(now), recent_s)
-    entries = _of(_pool(cat, cat.gather(), f), f.harness)
+    pool, by_prompt = _sift(cat, cat.gather(), f)
+    entries = _of(pool, f.harness)
 
-    if group == FOUND:
-        rows, after = _page(cat, _after(entries, before), MORE_ROWS, cutoff)
+    if group in (FOUND, TYPED):
+        if typed is not None:
+            found, by_typed = _split_typed(entries, by_prompt)
+            entries = found if group == FOUND else by_typed
+        rows, after = _page(cat, _after(entries, before), MORE_ROWS, cutoff, typed=typed)
         return {"group": group, "kind": None, "rows": rows, "before": after}
     recent, rest = _split_recent(cat, entries, cutoff)
     if group == RECENT:
-        rows, after = _page(cat, _after(recent, before), MORE_ROWS, cutoff)
+        rows, after = _page(cat, _after(recent, before), MORE_ROWS, cutoff, typed=typed)
         return {"group": group, "kind": MAIN, "rows": rows, "before": after}
     if group == EARLIER:
         older = _after(rest, before)
@@ -651,31 +729,34 @@ def more_sessions(cat: Catalog | None = None, *, group: str, recent_s: float,
         left = len(older) - held
         last = max((e for _, es in taken for e in es), key=lambda e: e.order,
                    default=None)
-        return {"groups": [_day_group(cat, key, es, cutoff) for key, es in taken],
+        return {"groups": [_day_group(cat, key, es, cutoff, typed=typed)
+                           for key, es in taken],
                 "before": position(last) if left and last is not None else None,
                 "left": left}
     main, program = _split_kinds(cat, [e for e in rest if _day(e) == group])
     kind = kind or MAIN
     rows, after = _page(cat, _after(program if kind == PROGRAM else main, before),
-                        MORE_ROWS, cutoff)
+                        MORE_ROWS, cutoff, typed=typed)
     return {"group": group, "kind": kind, "rows": rows, "before": after}
 
 
 def list_work_dirs(cat: Catalog | None = None, *, harness: str | None = None,
                  since: float | None = None, until: float | None = None,
                  find: str | None = None, limit: int = WORK_DIRS_MAX,
-                 project: str | None = None, for_paths: Any = None) -> dict[str, Any]:
+                 project: str | None = None, for_paths: Any = None,
+                 typed: Mapping[tuple[str, str], Any] | None = None) -> dict[str, Any]:
     """The folders the sessions under the filters ran in: `{folders, more}`.
 
     `folders` is `{folder, count, changed}` per folder, `count` its sessions of both
     kinds and `changed` the newest change among them, newest first, at most `limit`; a
     folder is named without the slashes at its end, as the `folder` filter compares it;
     `more` is how many folders were left off. A session whose head names no folder is in
-    no folder's count. Reads every session's head not read yet.
+    no folder's count. With `typed`, `find` counts the prompt matches in (the module's
+    "Prompt matches"). Reads every session's head not read yet.
 
     Raises ValueError for a filter that is not one."""
     cat = _catalog(cat)
-    f = _filters(harness, since, until, None, find, project, for_paths)
+    f = _filters(harness, since, until, None, find, project, for_paths, typed)
     counts, newest = _work_dir_counts(cat, f)
     order = sorted(counts, key=lambda where: (-newest.get(where, -1), where))
     return {"folders": [{"folder": where, "count": counts[where],
@@ -710,7 +791,9 @@ def _work_dir_counts(cat: Catalog, f: _Filters) -> tuple[Counter[str], dict[str,
 def list_projects(cat: Catalog | None = None, *, for_paths: Any,
                   harness: str | None = None, since: float | None = None,
                   until: float | None = None, find: str | None = None,
-                  project: str | None = None) -> list[dict[str, Any]]:
+                  project: str | None = None,
+                  typed: Mapping[tuple[str, str], Any] | None = None
+                  ) -> list[dict[str, Any]]:
     """The projects the sessions under the filters ran in: `{key, count, changed}` for
     each project that holds the folder of one of them, `count` its sessions of both
     kinds and `changed` the newest change among them (None when none has one), newest
@@ -719,12 +802,13 @@ def list_projects(cat: Catalog | None = None, *, for_paths: Any,
     `for_paths` is projects' read API's, as `fold_projects` takes it: this module never
     decides which project holds a folder. It is called once over the distinct folders,
     and once more for the `project` filter. A session whose head names no folder is in
-    no project. Reads every session's head not read yet.
+    no project. With `typed`, `find` counts the prompt matches in, as `list_work_dirs`
+    does. Reads every session's head not read yet.
 
     Raises ValueError for a filter that is not one, and whatever `for_paths` raises."""
     cat = _catalog(cat)
     f = _filters(harness, since, until, None, find, project,
-                 for_paths if project is not None else None)
+                 for_paths if project is not None else None, typed)
     counts, newest = _work_dir_counts(cat, f)
     keys = for_paths(sorted(counts)) if counts else {}
     held: Counter[str] = Counter()
@@ -1196,7 +1280,7 @@ def session_facts(keys: Iterable[Sequence[Any]]) -> dict[str, Any]:
 __all__ = ["RECENT_ROWS", "DAY_ROWS", "FOUND_ROWS", "MORE_ROWS", "EARLIER_SESSIONS",
            "NEWEST_ROWS", "DAYS", "WORK_DIRS_MAX", "WEEK_S", "LOOSE_DIRS_MAX",
            "SUBAGENTS_MAX", "FACTS_MAX", "NAMED_MAX", "FIND_MIN", "claim", "fold_projects",
-           "RECENT", "FOUND", "EARLIER", "UNDATED", "MAIN", "PROGRAM", "position",
+           "RECENT", "FOUND", "TYPED", "EARLIER", "UNDATED", "MAIN", "PROGRAM", "position",
            "parse_position", "shown_day", "list_sessions", "newest_sessions",
            "more_sessions", "list_work_dirs", "list_projects", "projects_of",
            "open_session", "name_sessions", "named_sessions",
