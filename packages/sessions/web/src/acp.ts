@@ -1,4 +1,5 @@
 import { css, html, LitElement, nothing } from "lit";
+import type { PropertyValues } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import {
   api, confirm, gateway, gatewayActs, installed, navigate, subscribe,
@@ -194,9 +195,8 @@ export class SessionsWaiting extends InteractionsElement {
     return html`<section aria-labelledby="waiting-on-you"><h2 id="waiting-on-you">Waiting on you</h2>
       ${noPhoneActs ? html`<p class="dim">Requests can be shown here, but you can answer them only at the desk.</p>` : nothing}
       <ol>${repeat(this.cards, ({ request, session }) =>
-        askKey(request.session_key ?? session?.key ?? request.session_id, request.interaction), ({ request, session, agent }) => {
-        const route = session === null ? null : `${session.harness}/${session.session_id}`;
-        const place = inWindow(request) ? windowPlace(session, this.launches) : "";
+        askKey(request.session_key ?? session?.key ?? request.session_id, request.interaction), ({ request, session, agent, route }) => {
+        const place = route !== null && inWindow(request) ? windowPlace(session, this.launches) : "";
         return html`<li><p class="who">${route !== null
           ? html`<a href=${`/m/sessions/${route}`} @click=${(event: MouseEvent) => {
               if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -226,13 +226,18 @@ export class SessionsChat extends InteractionsElement {
     .phone-note { border-top: 1px solid var(--moxi-border); }
   `];
 
-  static properties = { session: { type: String }, harness: { type: String } };
+  static properties = {
+    deskSessions: { attribute: false },
+    harness: { type: String },
+    session: { type: String },
+  };
   session = "";
   harness = "";
+  deskSessions?: readonly LiveSession[];
 
   #seen = "";
   #chat: Chat | null = null;
-  #sessions: LiveSession[] = [];
+  #phoneSessions: LiveSession[] = [];
   #pickers: Picker[] = [];
   #stops: (() => void)[] = [];
   #acting = false;
@@ -241,18 +246,21 @@ export class SessionsChat extends InteractionsElement {
     super.connectedCallback();
     if (!installed("turns")) return;
     this.#stops.push(subscribe("turns", "chat", (data) => this.#takeChatTopic(data)));
-    this.#stops.push(subscribe("turns", "sessions", (data) => {
-      const parsed = parseLiveSessions(data);
-      if (parsed !== null) {
-        const was = this.#liveSession(this.#sessions);
-        const now = this.#liveSession(parsed);
-        this.#sessions = parsed;
-        if (now !== undefined && was?.turn_open !== now.turn_open && this.session !== "") {
-          void this.#read();
-        }
+    if (gateway()) {
+      this.#stops.push(subscribe("turns", "sessions", (data) => {
+        const parsed = parseLiveSessions(data);
+        if (parsed === null) return;
+        const before = this.#phoneSessions;
+        this.#phoneSessions = parsed;
+        if (this.#turnChanged(before, parsed) && this.session !== "") void this.#read();
         this.requestUpdate();
-      }
-    }));
+      }));
+    }
+  }
+
+  #turnChanged(before: readonly LiveSession[], after: readonly LiveSession[]): boolean {
+    const now = this.#liveSession(after);
+    return now !== undefined && this.#liveSession(before)?.turn_open !== now.turn_open;
   }
 
   #liveSession(sessions: readonly LiveSession[]): LiveSession | undefined {
@@ -265,26 +273,27 @@ export class SessionsChat extends InteractionsElement {
     this.#stops = [];
   }
 
-  protected willUpdate(): void {
-    if (this.session === this.#seen) return;
-    this.#seen = this.session;
-    this.#chat = null;
-    this.#pickers = [];
-    if (this.session !== "" && installed("turns")) void this.#read();
+  protected willUpdate(changed: PropertyValues<this>): void {
+    const newSession = this.session !== this.#seen;
+    if (newSession) {
+      this.#seen = this.session;
+      this.#chat = null;
+      this.#pickers = [];
+    }
+    const turnChanged = changed.has("deskSessions")
+      && this.#turnChanged(changed.get("deskSessions") ?? [], this.deskSessions ?? []);
+    if ((newSession || turnChanged) && this.session !== "" && installed("turns")) void this.#read();
   }
 
   async #read(): Promise<void> {
     const session = this.session;
     const chatRead = api("turns", `api/chat?session=${encodeURIComponent(session)}`);
-    const sessionRead = gateway() ? null : api("turns", "api/sessions");
     const optionRead = gateway() ? null : api("turns", `api/options?session=${encodeURIComponent(session)}`);
-    const [chat, sessions, options] = await Promise.all([chatRead, sessionRead, optionRead]);
+    const [chat, options] = await Promise.all([chatRead, optionRead]);
     if (session !== this.session) return;
     const parsedChat = chat.status === 200 ? parseChat(chat.data) : null;
     if (parsedChat !== null) this.#chat = mergeChat(this.#chat, parsedChat);
     this.message = chatReadNote(parsedChat, this.#chat, this.message);
-    const live = sessions?.status === 200 ? parseLiveSessions(sessions.data) : null;
-    if (live !== null) this.#sessions = live;
     const pickers = options?.status === 200 ? parseOptions(options.data) : null;
     if (pickers !== null) this.#pickers = pickers;
     this.requestUpdate();
@@ -400,11 +409,12 @@ export class SessionsChat extends InteractionsElement {
 
   render() {
     if (!installed("turns") || this.session === "") return nothing;
-    const live = this.#liveSession(this.#sessions) ?? null;
+    const sessions = this.deskSessions ?? this.#phoneSessions;
+    const live = this.#liveSession(sessions) ?? null;
     const items = this.#chat?.items ?? [];
     if (items.length === 0 && !(live?.capabilities.includes("chat") ?? false)) return nothing;
     // Chat items carry a bare session ID, so a title needs an unambiguous live row.
-    const owner = uniqueLiveById(this.#sessions).get(this.session);
+    const owner = uniqueLiveById(sessions).get(this.session);
     const agents = owner === live ? live.agents : [];
     const acts = actVisibility(live, items, this.#chat?.turn_self_started ?? false);
     const openInteractions = items.filter((item) => item.interaction?.closed_at === null).length;

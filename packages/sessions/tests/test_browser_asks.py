@@ -85,6 +85,7 @@ class WindowRequests(Requests):
         self.live[0]["asks"] = ["acp"]
         self.live[1]["asks"] = [request["interaction"]]
         self.window = request
+        self.asks_status = 200
         self.hold_asks = False
         self.held_asks = []
         page.add_init_script(f"({_SEND_SESSIONS})(null);")
@@ -95,11 +96,14 @@ class WindowRequests(Requests):
         if self.hold_asks:
             self.held_asks.append((route, snapshot))
         else:
-            route.fulfill(json=snapshot)
+            route.fulfill(status=self.asks_status, json=snapshot)
 
     def publish_window(self, request):
         self.window = request
         self.live[1]["asks"] = [] if request is None else [request["interaction"]]
+        self.publish_sessions()
+
+    def publish_sessions(self):
         self.page.evaluate("value => window.sendTurnsSessions({listed: true, sessions: value})", self.live)
 
 
@@ -274,6 +278,111 @@ def test_a_window_request_is_replaced_and_then_cleared_across_sessions_views(ful
     expect(page.locator("#moxi-panel[data-reading]")).to_have_count(0)
     expect(waiting.get_by_role("article", name="Check the status")).to_have_count(0)
     expect(waiting.get_by_role("article", name="Run the tests").get_by_role("button", name="Allow once")).to_be_visible()
+
+
+@pytest.mark.parametrize("status", [404, 503])
+@pytest.mark.parametrize("kind", ["permission", "question"])
+def test_listed_acp_controls_survive_a_failed_asks_read(full_shell, ui_contexts, kind, status):
+    page = ui_contexts(full_shell, viewport=DESK).pages[0]
+    opened = int(time.time()) - 61
+    stubs = WindowRequests(page, window_request("first", "Inspect the release", opened, command="git status"))
+    acp = {**interaction(kind, "acp"), "session_id": sid(1), "session_key": "claude-a"}
+    stubs.requests = [acp]
+    stubs.asks_status = status
+    with page.expect_response("**/m/turns/api/asks") as failed:
+        page.goto("/m/sessions/")
+    assert failed.value.status == status
+    waiting = page.get_by_role("region", name="Waiting on you")
+    card = waiting.get_by_role("article", name=acp["detail"]["title"])
+    control = card.get_by_role("button", name="Allow once") if kind == "permission" else card.get_by_label("Summary")
+    expect(control).to_be_visible()
+    expect(waiting.get_by_role("article", name="Inspect the release")).to_have_count(0)
+
+    for ids in (["replacement"], []):
+        stubs.live[0]["asks"] = ids
+        stubs.publish_sessions()
+        expect(control).to_have_count(0)
+        if ids:
+            stubs.live[0]["asks"] = ["acp"]
+            stubs.publish_sessions()
+            expect(control).to_be_visible()
+
+
+def test_a_still_listed_ask_keeps_its_waiting_mark_when_details_fail(full_shell, ui_contexts):
+    page = ui_contexts(full_shell, viewport=DESK).pages[0]
+    now = int(time.time())
+    page.clock.set_fixed_time(now)
+    stubs = WindowRequests(page, window_request("first", "Inspect the release", now - 10, command="git status"))
+    page.goto("/m/sessions/")
+    row = running(page).filter(has_text="kestrel")
+    mark = row.locator('moxi-ui-mark[state="yours"]')
+    card = page.get_by_role("article", name="Inspect the release")
+    expect(mark).to_be_visible()
+    expect(card).to_be_visible()
+
+    page.clock.set_fixed_time(now + 0.2)
+    stubs.asks_status = 503
+    stubs.live[1]["asks"].append("second")
+    with page.expect_response("**/m/turns/api/asks") as failed:
+        stubs.publish_sessions()
+    assert failed.value.status == 503
+    expect(card).to_have_count(0)
+    expect(mark).to_be_visible()
+    expect(row.get_by_text("asks: Inspect the release", exact=False)).to_have_count(0)
+
+
+def test_asks_with_the_same_harness_and_session_id_have_no_row_link_or_place(full_shell, ui_contexts):
+    page = ui_contexts(full_shell, viewport=DESK).pages[0]
+    opened = int(time.time()) - 61
+    first = window_request("first", "Inspect the release", opened, command="git status")
+    second = window_request("first", "Publish the notes", opened + 1, command="git diff")
+    stubs = WindowRequests(page, first)
+    stubs.live.append({**stubs.live[1], "key": "other-endpoint"})
+    stubs.requests.append({**second, "session_key": "other-endpoint"})
+    page.goto("/m/sessions/")
+    waiting = page.get_by_role("region", name="Waiting on you")
+    for title, command in (("Inspect the release", "git status"), ("Publish the notes", "git diff")):
+        card = waiting.get_by_role("article", name=title)
+        expect(card.locator("pre")).to_have_text(command)
+        expect(card.get_by_text("Answer it in its window", exact=True)).to_be_visible()
+    expect(waiting.get_by_role("link", name=sid(2), exact=True)).to_have_count(0)
+    expect(running(page).filter(has_text="kestrel").locator('moxi-ui-mark[state="yours"]')).to_have_count(0)
+
+
+@pytest.mark.parametrize("thread", [False, True], ids=["list", "thread"])
+def test_the_desk_uses_one_sessions_read_after_an_unreadable_topic(full_shell, ui_contexts, thread):
+    page = ui_contexts(full_shell, viewport=DESK).pages[0]
+    opened = int(time.time()) - 61
+    first = window_request("first", "Inspect the release", opened, command="git status")
+    stubs = WindowRequests(page, first)
+    stubs.live[0]["asks"] = []
+    # A thread with a comms name places the send block, which makes its own Turns read.
+    stubs.names.clear()
+    reads = []
+    page.on("request", lambda request: reads.append(request.url)
+            if request.url.endswith("/m/turns/api/sessions") else None)
+    if thread:
+        open_session(page, sid(2))
+        rows = switcher(page).get_by_role("listitem")
+    else:
+        page.goto("/m/sessions/")
+        rows = running(page)
+    row = rows.filter(has_text="kestrel")
+    busy = rows.filter(has_text="builder-1").get_by_text("1 subagent busy", exact=False)
+    expect(row.get_by_text("asks: Inspect the release", exact=False)).to_be_visible()
+    expect(busy).to_be_visible()
+    expect(page.locator("#moxi-panel[data-reading]")).to_have_count(0)
+    assert len(reads) == 1
+
+    stubs.window = window_request("second", "Publish the notes", opened + 1, command="git diff")
+    stubs.live[1]["asks"] = ["second"]
+    stubs.live[0]["facts"]["turn_open"] = False
+    stubs.live[0]["agents"]["entries"] = []
+    page.evaluate("() => window.sendTurnsSessions({sessions: null})")
+    expect(row.get_by_text("asks: Publish the notes", exact=False)).to_be_visible()
+    expect(page.get_by_role("article", name="Publish the notes")).to_be_visible()
+    expect(busy).to_have_count(0)
+    assert len(reads) == 2
 
 
 def test_the_phone_never_reads_window_requests(full_shell, ui_contexts):

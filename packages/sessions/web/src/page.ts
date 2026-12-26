@@ -43,7 +43,7 @@ export class SessionsPage extends LitElement {
   route = "";
   #asks: AsksFeed | null = null;
   #launches: readonly RunningEntry[] = [];
-  #refreshAsks = (): void => this.#asks?.refresh();
+  #refreshTurns = (): void => this.#asks?.refresh();
   #reportLaunches = (launches: readonly RunningEntry[]): void => {
     this.#launches = launches;
     this.requestUpdate();
@@ -53,7 +53,7 @@ export class SessionsPage extends LitElement {
     super.connectedCallback();
     if (!installed("turns")) return;
     this.#asks = new AsksFeed({ changed: () => this.requestUpdate(), desk: !gateway() });
-    this.#refreshAsks();
+    if (gateway()) this.#refreshTurns();
   }
 
   disconnectedCallback(): void {
@@ -82,12 +82,15 @@ export class SessionsPage extends LitElement {
       return html`${waiting}${chat}`;
     }
     const asks = this.#asks?.rows ?? null;
+    const sessions = this.#asks?.deskSessions ?? null;
     if (route.view !== "session") {
       return html`${waiting}<moxi-sessions-list .line=${route.view === "unknown" ? route.line : null}
-        .askRows=${asks} .refreshAsks=${this.#refreshAsks} .reportLaunches=${this.#reportLaunches}></moxi-sessions-list>`;
+        .askRows=${asks} .turnsRead=${sessions?.read ?? null}
+        .refreshTurns=${this.#refreshTurns} .reportLaunches=${this.#reportLaunches}></moxi-sessions-list>`;
     }
     return html`${waiting}<moxi-sessions-thread .route=${this.route}
-      .askRows=${asks} .refreshAsks=${this.#refreshAsks} .reportLaunches=${this.#reportLaunches}></moxi-sessions-thread>`;
+      .askRows=${asks} .turnsSessions=${sessions}
+      .refreshTurns=${this.#refreshTurns} .reportLaunches=${this.#reportLaunches}></moxi-sessions-thread>`;
   }
 }
 
