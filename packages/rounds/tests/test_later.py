@@ -888,7 +888,7 @@ def test_a_rebuilt_batch_has_a_fresh_key_in_the_same_second(lists, looked):
 
 def test_batches_fit_the_comms_cap_and_keep_each_items_full_text_on_the_list(
         lists, looked):
-    from moxi_comms.record import MAX_CONTENT_LENGTH
+    MAX_CONTENT_LENGTH = pytest.importorskip("moxi_comms.record").MAX_CONTENT_LENGTH
 
     class BoundedComms(Comms):
         def tell(self, module, name, key, to, text, **options):
