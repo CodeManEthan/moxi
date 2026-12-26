@@ -5,6 +5,9 @@ and the line a row shows.
 memory is never imported: the entry-point group is read through a stand-in for
 `moxi.modules.extensions`, whose entry hands back a stand-in `find_typed`. Each asker
 here gets short times; a test that waits for an ask waits on a condition with a limit.
+Where a test must know what a request saw by its deadline, the asker's clock is a
+stand-in that the test moves, and the steps that may be slow (the read of the group, a
+load, a call, a log handler) wait for events the test sets.
 """
 
 from __future__ import annotations
@@ -18,7 +21,7 @@ import pytest
 
 from moxi import modules
 from moxi_sessions import typedfind
-from moxi_sessions.typedfind import CUT, LINE_CHARS, Asker, typed_line
+from moxi_sessions.typedfind import CUT, LINE_CHARS, Asker, Line, typed_line
 
 #: How long a test waits for a condition before it fails.
 LIMIT_S = 10.0
@@ -41,10 +44,10 @@ def until(condition, limit_s: float = LIMIT_S) -> None:
 
 class Memory:
     """A stand-in `find_typed`. `answer(text)` says what each call gives: a value, or an
-    exception it raises. With `gated`, a call waits for `release` first, one call per
-    release; `never` makes every call wait until the test ends."""
+    exception it raises. With `gated` true, or a set that holds the text, a call waits
+    for `release` first, one call per release; `stop` lets every call go as late."""
 
-    def __init__(self, answer=None, *, gated: bool = False):
+    def __init__(self, answer=None, *, gated: bool | set[str] = False):
         self.answer = answer or (lambda text: {})
         self.gated = gated
         self.gate = threading.Semaphore(0)
@@ -55,7 +58,8 @@ class Memory:
     def __call__(self, text: str, *, timeout_s: float):
         with self._lock:
             self.calls.append((text, timeout_s))
-        if self.gated:
+        held = self.gated if isinstance(self.gated, bool) else text in self.gated
+        if held:
             while not self.gate.acquire(timeout=0.01):
                 if self.stop.is_set():
                     raise TimeoutError("stopped")
@@ -74,45 +78,140 @@ class Memory:
 
 
 class Entry:
-    """A stand-in entry of the group: `load` hands back `target`, or raises."""
+    """A stand-in entry of the group: `load` hands back `target`, or raises; with `gate`,
+    it waits for the event first."""
 
-    def __init__(self, target=None, *, name: str = "memory", fails: bool = False):
-        self.target, self.name, self.fails = target, name, fails
+    def __init__(self, target=None, *, name: str = "memory", fails: bool = False,
+                 gate: threading.Event | None = None):
+        self.target, self.name, self.fails, self.gate = target, name, fails, gate
         self.loads = 0
 
     def load(self):
         self.loads += 1
+        if self.gate is not None:
+            self.gate.wait(LIMIT_S)
         if self.fails:
             raise modules.ExtensionError(self.name, "loading the target failed")
         return self.target
 
 
+class Group:
+    """The stand-in read of the group: calling it puts the entries it lists. `hold()`
+    makes a read wait until `let_go()`; `fails` are raised by the next reads, one each;
+    `reads` counts them."""
+
+    def __init__(self):
+        self.listed: list = []
+        self.reads = 0
+        self.held = False
+        self.gate = threading.Event()
+        self.fails: list[BaseException] = []
+
+    def __call__(self, *found):
+        self.listed[:] = found
+        return found
+
+    def hold(self) -> None:
+        self.held, self.gate = True, threading.Event()
+
+    def let_go(self) -> None:
+        self.held = False
+        self.gate.set()
+
+    def read(self) -> list:
+        self.reads += 1
+        if self.held:
+            self.gate.wait(LIMIT_S)
+        if self.fails:
+            raise self.fails.pop(0)
+        return list(self.listed)
+
+
 @pytest.fixture
 def entries(monkeypatch):
     """Puts the entries the group lists; none until a test puts some."""
-    listed: list = []
+    group = Group()
     real = modules.extensions
 
-    def extensions(group, **kwargs):
-        if group == typedfind.GROUP:
-            return list(listed)
-        return real(group, **kwargs)
+    def extensions(name, **kwargs):
+        if name == typedfind.GROUP:
+            return group.read()
+        return real(name, **kwargs)
 
     monkeypatch.setattr(modules, "extensions", extensions)
-
-    def put(*found):
-        listed[:] = found
-        return found
-    return put
+    yield group
+    group.let_go()
 
 
 @pytest.fixture
 def stopped():
-    """Memories whose calls are let go at the test's end, so no thread outlives it."""
-    held: list[Memory] = []
+    """Memories whose calls are let go at the test's end, and events set then, so no
+    thread outlives it."""
+    held: list = []
     yield held.append
-    for memory in held:
-        memory.stop.set()
+    for one in held:
+        (one.stop if isinstance(one, Memory) else one).set()
+
+
+@pytest.fixture
+def settled():
+    """Waits until at most `but` of the asker's threads that this test started (its asks
+    and the threads that write a request's log lines) are still running."""
+    before = set(threading.enumerate())
+
+    def wait(but: int = 0) -> None:
+        def ours():
+            return [t for t in threading.enumerate() if t not in before
+                    and t.name.startswith("moxi-sessions-typed") and t.is_alive()]
+        until(lambda: len(ours()) <= but)
+    return wait
+
+
+@pytest.fixture
+def starts(monkeypatch):
+    """The names of the asker's threads started during the test, in order."""
+    names: list[str] = []
+    real = threading.Thread.start
+
+    def start(self):
+        if self.name.startswith("moxi-sessions-typed"):
+            names.append(self.name)
+        return real(self)
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    return names
+
+
+class Holding(logging.Handler):
+    """A log handler that holds each record until `go` is set (or a long limit ends),
+    so a test sees whether a thread that writes a line holds anything up."""
+
+    def __init__(self):
+        super().__init__(logging.DEBUG)
+        self.entered, self.go = threading.Event(), threading.Event()
+        self.holding = False
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+        self.holding = True
+        self.entered.set()
+        self.go.wait(2 * LIMIT_S)
+        self.holding = False
+
+
+@pytest.fixture
+def holding():
+    """A `Holding` handler on the asker's logger; let go and taken off at the end."""
+    handler = Holding()
+    logger = logging.getLogger("moxi.sessions.page")
+    level = logger.level
+    logger.addHandler(handler)
+    logger.setLevel(logging.DEBUG)
+    yield handler
+    handler.go.set()
+    logger.removeHandler(handler)
+    logger.setLevel(level)
 
 
 def asker(**times) -> Asker:
@@ -127,6 +226,19 @@ def landed(a: Asker):
     return lambda: a.asks_out() == 0
 
 
+def in_thread(fn, name: str = "request") -> tuple[threading.Thread, list]:
+    """Runs `fn` on a thread of its own, as a request of the page's server; what it gives
+    comes in the list."""
+    got: list = []
+    thread = threading.Thread(target=lambda: got.append(fn()), name=name, daemon=True)
+    thread.start()
+    return thread, got
+
+
+def lines(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == "moxi.sessions.page"]
+
+
 def hit(session: str, text: str = "the typed words", at: float = 1.0) -> dict:
     return {("claude", session): Typed(at, text)}
 
@@ -135,7 +247,7 @@ def hit(session: str, text: str = "the typed words", at: float = 1.0) -> dict:
 
 def test_with_no_entry_nothing_is_asked_and_nothing_is_late(entries):
     entries()
-    a = asker()
+    a = asker(wait_s=LIMIT_S)
 
     found = ask(a, "words")
 
@@ -168,7 +280,7 @@ def test_none_drops_every_kept_answer_and_says_prompts_cant_be_searched(entries)
     assert a.kept("aa") is None and a.finds_typed is False
 
 
-def test_an_error_is_as_none_and_is_logged_once_for_two_asks(entries, caplog):
+def test_an_error_is_as_none_and_is_logged_once_for_two_asks(entries, caplog, settled):
     memory = Memory(lambda text: hit("s1") if text == "aa" else RuntimeError("broken"))
     entries(Entry(memory))
     a = asker(wait_s=LIMIT_S)
@@ -180,13 +292,14 @@ def test_an_error_is_as_none_and_is_logged_once_for_two_asks(entries, caplog):
     for found in (first, second):
         assert (found.matches, found.is_late, found.finds_typed) == (None, False, False)
     assert a.kept("aa") is None
+    settled()
     lines = [r for r in caplog.records if r.name == "moxi.sessions.page"]
     assert len(lines) == 1 and "memory" in lines[0].getMessage()
     assert "RuntimeError" in lines[0].getMessage()
     assert lines[0].exc_info is None
 
 
-def test_an_entry_that_wont_load_is_an_error(entries, caplog):
+def test_an_entry_that_wont_load_is_an_error(entries, caplog, settled):
     entries(Entry(fails=True))
     a = asker(wait_s=LIMIT_S)
     caplog.set_level(logging.DEBUG)
@@ -195,6 +308,7 @@ def test_an_entry_that_wont_load_is_an_error(entries, caplog):
 
     assert (found.matches, found.is_late, found.finds_typed) == (None, False, False)
     ask(a, "bb")
+    settled()
     lines = [r for r in caplog.records if r.name == "moxi.sessions.page"]
     assert len(lines) == 1 and "won't load" in lines[0].getMessage()
 
@@ -357,7 +471,7 @@ class Clock:
 
 
 def test_an_entry_that_never_returns_costs_four_asks_and_two_log_lines(
-        entries, stopped, caplog):
+        entries, stopped, caplog, settled):
     memory = Memory(gated=True)
     stopped(memory)
     entries(Entry(memory))
@@ -367,9 +481,9 @@ def test_an_entry_that_never_returns_costs_four_asks_and_two_log_lines(
 
     for n in range(4):
         assert ask(a, f"text-{n}").is_late is True
+    until(lambda: len(memory.calls) == 4)
     fifth = ask(a, "text-4")
     assert fifth.is_late is True and fifth.matches is None
-    until(lambda: len(memory.calls) == 4)
     assert a.asks_out() == 4
 
     clock.now += 11
@@ -377,6 +491,7 @@ def test_an_entry_that_never_returns_costs_four_asks_and_two_log_lines(
         assert ask(a, f"text-{n}").is_late is True
 
     assert len(memory.calls) == 4 and a.asks_out() == 4
+    settled(but=4)
     lines = [r.getMessage() for r in caplog.records if r.name == "moxi.sessions.page"]
     assert len(lines) == 2
     assert sum("didn't answer within" in line for line in lines) == 1
@@ -385,7 +500,7 @@ def test_an_entry_that_never_returns_costs_four_asks_and_two_log_lines(
 
 # -- what the log holds ---------------------------------------------------------------------
 
-def test_no_log_record_holds_the_words_or_a_prompt(entries, stopped, caplog):
+def test_no_log_record_holds_the_words_or_a_prompt(entries, stopped, caplog, settled):
     words, prompt = "hunter2-secret", "my hunter2-secret prompt"
     caplog.set_level(logging.DEBUG)
     clock = Clock()
@@ -404,11 +519,310 @@ def test_no_log_record_holds_the_words_or_a_prompt(entries, stopped, caplog):
     ask(a, words)
     entries(Entry(fails=True))
     ask(asker(), words)
+    settled(but=1)
 
     assert caplog.records
     for record in caplog.records:
         seen = record.getMessage() + repr(record.args) + str(record.exc_info)
         assert words not in seen and prompt not in seen and "hunter2" not in seen
+
+
+# -- the read of the group, off the request's thread ----------------------------------------
+
+def test_a_read_of_the_group_that_blocks_holds_up_no_request_and_runs_once(entries):
+    memory = Memory(lambda text: hit(f"s-{text}"))
+    entries(Entry(memory))
+    entries.hold()
+    a = asker(clock=Clock())
+
+    first = ask(a, "aa")
+    assert (first.matches, first.is_late) == (None, True)
+    second = ask(a, "bb")                         # a second text, while the read waits
+    assert (second.matches, second.is_late) == (None, True)
+    assert a.asks_out() == 2 and memory.calls == []
+
+    entries.let_go()
+    until(landed(a))
+
+    for text in ("aa", "bb"):
+        found = ask(a, text)
+        assert found.is_late is False
+        assert dict(found.matches) == {("claude", f"s-{text}"): (1.0, "the typed words")}
+    assert entries.reads == 1
+
+
+def test_with_no_entry_the_group_is_read_once_and_then_no_thread_starts(entries, starts):
+    entries()
+    a = asker(wait_s=LIMIT_S)
+
+    assert ask(a, "aa") == typedfind.NOTHING
+    until(landed(a))
+    started = list(starts)
+    assert ask(a, "bb") == typedfind.NOTHING and ask(a, "aa") == typedfind.NOTHING
+
+    assert starts == started == ["moxi-sessions-typed"]
+    assert entries.reads == 1 and a.finds_typed is False
+
+
+def test_with_no_entry_and_a_slow_read_the_first_request_is_late_and_the_next_gets_nothing(
+        entries, starts, caplog):
+    entries()
+    entries.hold()
+    a = asker(clock=Clock())
+    caplog.set_level(logging.DEBUG)
+
+    first = ask(a, "aa")
+    assert (first.matches, first.is_late, first.finds_typed) == (None, True, False)
+    entries.let_go()
+    until(landed(a))
+    started = list(starts)
+
+    assert ask(a, "aa") == typedfind.NOTHING and ask(a, "bb") == typedfind.NOTHING
+    assert starts == started and entries.reads == 1
+    assert lines(caplog) == []
+
+
+def test_a_read_of_the_group_that_raises_is_logged_once_and_read_again(
+        entries, caplog, settled):
+    memory = Memory(lambda text: hit("s1"))
+    entries(Entry(memory))
+    entries.fails.append(RuntimeError("no aa here"))
+    a = asker(wait_s=LIMIT_S)
+    caplog.set_level(logging.DEBUG)
+
+    first = ask(a, "aa")
+    assert (first.matches, first.is_late, first.finds_typed) == (None, False, False)
+    second = ask(a, "aa")
+    assert dict(second.matches) == {("claude", "s1"): (1.0, "the typed words")}
+    assert second.finds_typed is True and entries.reads == 2
+    settled()
+
+    said = lines(caplog)
+    assert len(said) == 1 and said[0].startswith(typedfind.GROUP + ": ")
+    assert "RuntimeError" in said[0] and "no aa here" not in said[0]
+
+
+# -- no request waits on a log handler or the state lock ------------------------------------
+
+def test_with_four_asks_out_a_handler_that_blocks_holds_up_no_request(
+        entries, stopped, holding, settled):
+    memory = Memory(lambda text: hit(f"s-{text}"))
+    stopped(memory)
+    entries(Entry(memory))
+    a = asker(wait_s=LIMIT_S)
+    ask(a, "kept")
+    memory.gated, a.wait_s = True, SHORT_S
+    for n in range(4):
+        assert ask(a, f"text-{n}").is_late is True
+    until(lambda: len(memory.calls) == 5)
+
+    kept, got = in_thread(lambda: ask(a, "kept"))
+    until(holding.entered.is_set)                 # the line of four asks out is held
+    kept.join(LIMIT_S)
+    assert not kept.is_alive() and holding.holding
+    assert got[0].is_late is False
+    assert dict(got[0].matches) == {("claude", "s-kept"): (1.0, "the typed words")}
+
+    other, late = in_thread(lambda: ask(a, "other"))
+    other.join(LIMIT_S)
+    assert not other.is_alive() and holding.holding
+    assert (late[0].matches, late[0].is_late) == (None, True)
+
+    holding.go.set()
+    settled(but=4)
+    said = [r.getMessage() for r in holding.records]
+    assert len(said) == 1 and "searches of typed prompts are out" in said[0]
+
+
+def test_a_handler_that_blocks_while_an_ask_lands_holds_up_no_waiter(
+        entries, holding, settled):
+    entries(Entry(Memory(lambda text: RuntimeError("broken"))))
+    a = asker(wait_s=LIMIT_S)
+
+    request, got = in_thread(lambda: ask(a, "aa"))
+    until(holding.entered.is_set)                 # the ask's error line is held
+    request.join(LIMIT_S)
+
+    assert not request.is_alive() and holding.holding
+    assert (got[0].matches, got[0].is_late, got[0].finds_typed) == (None, False, False)
+    holding.go.set()
+    settled()
+    assert len(holding.records) == 1
+
+
+KEPT = {("claude", "s-kept"): Line(1.0, "the kept line")}
+
+
+def keep(a: Asker, text: str) -> None:
+    """Puts `KEPT` as the answer kept for `text`, as an earlier ask would have."""
+    with a._lock:
+        a._kept[text] = dict(KEPT)
+
+
+def reads_kept_while_held(a: Asker) -> None:
+    """A request for the kept text gets the kept answer by its deadline, and the state
+    lock is free, while every other thread of the asker waits."""
+    request, got = in_thread(lambda: ask(a, "kept"))
+    request.join(LIMIT_S)
+    assert not request.is_alive()
+    assert (dict(got[0].matches), got[0].is_late) == (KEPT, False)
+    assert a._lock.acquire(blocking=False)
+    a._lock.release()
+
+
+def test_the_state_lock_is_free_while_a_read_a_load_a_call_or_a_handler_blocks(
+        entries, stopped, holding, settled):
+    # The read of the group blocks.
+    memory = Memory(lambda text: hit("s1"), gated=True)
+    stopped(memory)
+    entries(Entry(memory))
+    entries.hold()
+    a = asker(clock=Clock())
+    keep(a, "kept")
+    assert ask(a, "x").is_late is True
+    reads_kept_while_held(a)
+    entries.let_go()
+    memory.stop.set()
+    settled()
+
+    # The load blocks.
+    gate = threading.Event()
+    stopped(gate)
+    memory = Memory(lambda text: hit("s1"), gated=True)
+    stopped(memory)
+    entry = entries(Entry(memory, gate=gate))[0]
+    a = asker(clock=Clock())
+    keep(a, "kept")
+    assert ask(a, "x").is_late is True
+    until(lambda: entry.loads == 1)
+    reads_kept_while_held(a)
+    gate.set()
+    memory.stop.set()
+    settled()
+
+    # The call blocks.
+    memory = Memory(lambda text: hit("s1"), gated=True)
+    stopped(memory)
+    entries(Entry(memory))
+    a = asker(clock=Clock())
+    keep(a, "kept")
+    assert ask(a, "x").is_late is True
+    until(lambda: memory.texts() == ["x"])
+    reads_kept_while_held(a)
+    memory.stop.set()
+    settled()
+
+    # A handler blocks: the line of an ask past its time, written as it lands.
+    memory = Memory(lambda text: hit("s1"), gated=True)
+    stopped(memory)
+    entries(Entry(memory))
+    clock = Clock()
+    a = asker(clock=clock)
+    keep(a, "kept")
+    assert ask(a, "x").is_late is True
+    until(lambda: memory.texts() == ["x"])
+    clock.now += 11
+    memory.release()
+    until(holding.entered.is_set)
+    reads_kept_while_held(a)
+    assert holding.holding
+    holding.go.set()
+    memory.stop.set()
+    settled()
+    assert [r.getMessage() for r in holding.records] == [
+        "memory: a search of typed prompts didn't answer within 10 s"]
+
+
+# -- an answer counts only when it landed by the request's deadline -------------------------
+
+class HeldClock(Clock):
+    """A stand-in clock that holds the thread named `name` at its `at`-th read until `go`
+    is set. `find` reads the clock as its ask starts and again for its wait, so its second
+    read holds a request after its ask started and before it waits."""
+
+    def __init__(self, name: str, at: int = 2):
+        super().__init__()
+        self.name, self.at, self.reads = name, at, 0
+        self.reached, self.go = threading.Event(), threading.Event()
+
+    def __call__(self) -> float:
+        if threading.current_thread().name == self.name:
+            self.reads += 1
+            if self.reads == self.at:
+                self.reached.set()
+                self.go.wait(LIMIT_S)
+        return self.now
+
+
+def held_request(a: Asker, clock: HeldClock, text: str):
+    """A request for `text` that started at the clock's now, held as `HeldClock` says."""
+    request, got = in_thread(lambda: a.find(text, started=clock.now), name=clock.name)
+    until(clock.reached.is_set)
+    return request, got
+
+
+def test_an_answer_that_lands_past_the_deadline_is_late_when_another_text_dropped_it(
+        entries, stopped):
+    memory = Memory(lambda text: hit("s1") if text == "aa" else None, gated={"aa"})
+    stopped(memory)
+    entries(Entry(memory))
+    clock = HeldClock("request-aa")
+    a = asker(clock=clock, wait_s=1.0)
+    request, got = held_request(a, clock, "aa")
+    until(lambda: memory.texts() == ["aa"])
+
+    clock.now += 2.0                               # the request's deadline is past
+    memory.release()                               # then aa's answer lands
+    until(lambda: a.kept("aa") is not None)
+    other = a.find("bb", started=clock.now)        # then bb's None drops every kept one
+    assert (other.matches, other.is_late, other.finds_typed) == (None, False, False)
+    assert a.kept("aa") is None
+    clock.go.set()                                 # then the request goes on
+    request.join(LIMIT_S)
+
+    assert (got[0].matches, got[0].is_late, got[0].finds_typed) == (None, True, False)
+
+
+def test_an_answer_that_lands_by_the_deadline_is_the_requests_whatever_another_text_did(
+        entries, stopped):
+    memory = Memory(lambda text: hit("s1") if text == "aa" else None, gated={"aa"})
+    stopped(memory)
+    entries(Entry(memory))
+    clock = HeldClock("request-aa")
+    a = asker(clock=clock, wait_s=1.0)
+    request, got = held_request(a, clock, "aa")
+    until(lambda: memory.texts() == ["aa"])
+
+    memory.release()                               # aa's answer lands by the deadline
+    until(lambda: a.kept("aa") is not None)
+    other = a.find("bb", started=clock.now)        # then bb's None drops every kept one
+    assert (other.matches, other.finds_typed) == (None, False)
+    clock.now += 2.0
+    clock.go.set()                                 # then the request goes on
+    request.join(LIMIT_S)
+
+    assert got[0].is_late is False and got[0].finds_typed is False
+    assert dict(got[0].matches) == {("claude", "s1"): (1.0, "the typed words")}
+
+
+def test_a_none_that_lands_past_the_deadline_is_late(entries, stopped):
+    memory = Memory(lambda text: None, gated={"aa"})
+    stopped(memory)
+    entries(Entry(memory))
+    clock = HeldClock("request-aa")
+    a = asker(clock=clock, wait_s=1.0)
+    request, got = held_request(a, clock, "aa")
+    until(lambda: memory.texts() == ["aa"])
+
+    clock.now += 2.0
+    memory.release()
+    until(landed(a))
+    clock.go.set()
+    request.join(LIMIT_S)
+
+    assert (got[0].matches, got[0].is_late, got[0].finds_typed) == (None, True, False)
+    memory.gated = set()
+    assert ask(a, "aa") == typedfind.Found(None, is_late=False, finds_typed=False)
 
 
 # -- the line -------------------------------------------------------------------------------
