@@ -1200,7 +1200,7 @@ def test_a_round_s_value_is_handed_what_needs_every_round_without_its_log(kit):
                           [{"step": "their-own-step", "kind": "user", "command": "x"}]])
     known = workers.read({made.name: made.state.history})
     listed = {"counts": {"open": 2}, "stalls": [{"stage": "B1", "days": 3}],
-              "on_hold": [{"stage": "B2", **on_hold.of(made.state, None, "B2").data()}]}
+              "on_hold": [{"stage": "B2", **parked.of(made.state, None, "B2").data()}]}
     bare = board.round_value(made, own, board.Items(), step=None, counts={},
                              known=workers.read({}))
     builds_ = board.line_builds(made, bare)
