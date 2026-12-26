@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Commission retries put kind options before `--` and quote arguments for the
+  current platform. A missing kind still lists the choices when the round log is
+  unreadable, and the retry uses `KIND` when a suggestion needs the merge queue.
+- Scripts that run `moxi rounds commission` must pass `--kind`. Use `--kind work`
+  for the plain level with the shipped kinds. A missing flag lists the configured
+  kinds and gives a command to retry.
 - A stage that waits on purpose is called parked in every view: `next` prints `parked:
   own mark, record PTR` (a stage's own mark is `own mark`, the project's stays
   `project's mark`), and the list, `show`, the self-start's line, the driver and the
