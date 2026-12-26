@@ -1050,6 +1050,210 @@ def test_the_doctor_names_an_export_dir_the_export_would_refuse(world, tmp_path)
     assert f"{tmp_path / 'gone'} is not a folder" in _export_row().detail
 
 
+def _committed(path, *urls):
+    """`_project` with one commit, so that worktrees can be added to it."""
+    _project(path, *urls)
+    git("-C", str(path), "-c", "user.name=t", "-c", "user.email=t@example.com", "commit",
+        "-q", "--allow-empty", "-m", "x")
+    return path
+
+
+def _bare(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    git("init", "-q", "--bare", str(path))
+    return path
+
+
+def _push_to(clone_dir, url):
+    git("-C", str(clone_dir), "remote", "set-url", "--push", "origin", url)
+
+
+@pytest.fixture
+def elsewhere(tmp_path, monkeypatch):
+    """This process runs in a folder of its own, beside neither repo."""
+    place = tmp_path / "elsewhere" / "deeper"
+    place.mkdir(parents=True)
+    monkeypatch.chdir(place)
+    return place
+
+
+def _refused_own(done, clone_dir):
+    assert not done.ok and "own repo" in (done.refused or ""), done.lines
+    assert not (clone_dir / export.MANIFEST).exists()
+    assert not (clone_dir / export.SESSIONS_DIR).exists()
+
+
+def test_a_relative_project_remote_is_read_from_the_projects_top(
+        tmp_path, clone, monkeypatch, elsewhere):
+    remote = _bare(tmp_path / "proj-remote.git")
+    proj = _project(tmp_path / "api", "origin=../proj-remote.git")
+    clone_dir, _ = clone
+    _push_to(clone_dir, str(remote))
+    _reader(monkeypatch, answer=False)
+    session(proj, "work")
+    run()
+    _refused_own(export.export(proj, to=clone_dir), clone_dir)
+
+
+def test_a_relative_push_address_is_read_from_the_export_clones_top(
+        tmp_path, clone, monkeypatch, elsewhere):
+    remote = _bare(tmp_path / "proj-remote.git")
+    proj = _project(tmp_path / "api", f"origin={remote}")
+    clone_dir, _ = clone
+    _push_to(clone_dir, os.path.join("..", "proj-remote.git"))
+    _reader(monkeypatch, answer=False)
+    session(proj, "work")
+    run()
+    _refused_own(export.export(proj, to=clone_dir), clone_dir)
+
+
+def test_a_root_below_the_top_or_a_linked_worktree_reads_from_the_main_top(
+        tmp_path, clone, monkeypatch, elsewhere):
+    remote = _bare(tmp_path / "proj-remote.git")
+    proj = _committed(tmp_path / "api", "origin=../proj-remote.git")
+    (proj / "pkg").mkdir()
+    tree = tmp_path / "trees" / "more" / "api-feature"
+    git("-C", str(proj), "worktree", "add", "-q", str(tree))
+    (tree / "pkg").mkdir()
+    clone_dir, _ = clone
+    _push_to(clone_dir, str(remote))
+    _reader(monkeypatch, answer=False)
+    session(proj, "work")
+    run()
+    for root in (proj / "pkg", tree, tree / "pkg"):
+        _refused_own(export.export(root, to=clone_dir), clone_dir)
+    for start in (proj / "pkg", tree / "pkg"):
+        _refused_own(export.export(None, to=clone_dir, cwd=start), clone_dir)
+
+
+def test_a_bare_projects_relative_remote_is_read_as_git_reads_it(
+        tmp_path, clone, monkeypatch, elsewhere):
+    src = _committed(tmp_path / "src")
+    bare = tmp_path / "proj.git"
+    git("clone", "-q", "--bare", str(src), str(bare))
+    git("-C", str(bare), "remote", "set-url", "origin", "../proj-remote.git")
+    tree = tmp_path / "trees" / "api"
+    git("-C", str(bare), "worktree", "add", "-q", str(tree))
+    # The two places the address could name: from the worktree's top, and from the bare
+    # repo's folder. git's own push says which one it reads.
+    near, far = _bare(tmp_path / "trees" / "proj-remote.git"), _bare(tmp_path / "proj-remote.git")
+    subprocess.run(["git", "-C", str(tree), "push", "-q", "origin", "HEAD:refs/heads/probe"],
+                   check=True, capture_output=True)
+    pushed = [place for place in (near, far)
+              if git("--git-dir", str(place), "for-each-ref").strip()]
+    assert len(pushed) == 1
+    [other] = [place for place in (near, far) if place not in pushed]
+    clone_dir, _ = clone
+    _reader(monkeypatch, answer=False)
+    session(tree, "work")
+    run()
+    _push_to(clone_dir, str(pushed[0]))
+    _refused_own(export.export(tree, to=clone_dir), clone_dir)
+    _push_to(clone_dir, str(other))
+    assert export.export(tree, to=clone_dir, push=False).refused is None
+    assert "own repo" not in (export.export(tree, to=clone_dir).refused or "")
+
+
+@pytest.mark.parametrize("address", ["proj-remote.git", "remotes/proj.git"])
+def test_a_bare_name_with_no_leading_dot_is_a_relative_local_path(
+        tmp_path, clone, monkeypatch, elsewhere, address):
+    proj = _project(tmp_path / "api", f"origin={address}")
+    remote = _bare(proj / address)
+    clone_dir, _ = clone
+    _push_to(clone_dir, str(remote))
+    _reader(monkeypatch, answer=False)
+    session(proj, "work")
+    run()
+    _refused_own(export.export(proj, to=clone_dir), clone_dir)
+
+
+def test_the_same_relative_text_in_two_places_names_two_repos(
+        tmp_path, clone, monkeypatch, elsewhere):
+    shared = os.path.join("..", "shared.git")
+    proj = _project(tmp_path / "work" / "api", f"origin={shared}")
+    _bare(tmp_path / "work" / "shared.git")
+    clone_dir, _ = clone
+    _bare(clone_dir.parent / "shared.git")
+    _push_to(clone_dir, shared)
+    monkeypatch.chdir(proj)
+    _reader(monkeypatch, answer=False)
+    session(proj, "work")
+    run()
+    done = export.export(proj, to=clone_dir)
+    assert done.ok and done.refused is None and "pushed" in done.commit
+
+
+@pytest.mark.parametrize("side", ["project", "export"])
+def test_a_relative_address_whose_base_git_cant_say_holds_the_push(
+        tmp_path, clone, monkeypatch, elsewhere, side):
+    from moxi import proc
+
+    remote = _bare(tmp_path / "proj-remote.git")
+    clone_dir, pushed_to = clone
+    if side == "project":
+        proj = _project(tmp_path / "api", "origin=../proj-remote.git")
+        says = "git couldn't say which addresses the project's remotes have"
+    else:
+        proj = _project(tmp_path / "api", f"origin={remote}")
+        _push_to(clone_dir, os.path.join("..", "remote.git"))
+        says = f"git couldn't say where origin of {os.path.realpath(clone_dir)} pushes to"
+    _reader(monkeypatch, answer=False)
+    session(proj, "work")
+    run()
+    real = proc.run
+
+    def fake(argv, **given):
+        if "--show-cdup" in argv:
+            return subprocess.CompletedProcess(argv, 128, b"", b"fatal: no base\n")
+        return real(argv, **given)
+
+    monkeypatch.setattr(proc, "run", fake)
+    done = export.export(proj, to=clone_dir)
+    assert not done.ok and done.refused is None and done.commit is None
+    assert done.lines[-1].startswith(f"memory export: not pushed: {says}")
+    assert "(fatal: no base)" in done.lines[-1]
+    _untouched(clone)
+    monkeypatch.setattr(links, "repo", lambda: links.Link(links.NONE,
+                                                          reason="repo is not installed"))
+    done = export.export(proj, to=clone_dir)
+    assert done.ok and done.lines[1].startswith(f"memory export: {says}")
+    assert "(fatal: no base)" in done.lines[1] and "not committed" in done.lines[2]
+    assert git("--git-dir", str(pushed_to), "for-each-ref") == ""
+
+
+def test_absolute_paths_and_hosts_ask_git_for_no_base(tmp_path, clone, monkeypatch):
+    from moxi import proc
+
+    proj = _project(tmp_path / "api", f"origin={tmp_path / 'proj-remote.git'}",
+                    "upstream=https://example.invalid/acme/api.git")
+    _reader(monkeypatch, answer=False)
+    session(proj, "work")
+    run()
+    real = proc.run
+    asked = []
+
+    def fake(argv, **given):
+        if "--show-cdup" in argv:
+            asked.append(argv)
+        return real(argv, **given)
+
+    monkeypatch.setattr(proc, "run", fake)
+    done = export.export(proj, to=clone[0])
+    assert done.ok and "pushed" in done.commit and asked == []
+
+
+def test_the_doctor_names_a_relative_address_of_the_projects_own_repo(
+        tmp_path, clone, monkeypatch, elsewhere):
+    remote = _bare(tmp_path / "proj-remote.git")
+    proj = _project(tmp_path / "api", "origin=../proj-remote.git")
+    clone_dir, _ = clone
+    _push_to(clone_dir, str(remote))
+    _reader(monkeypatch, answer=False)
+    configure(f'[export.dirs]\n{q(proj)} = {q(clone_dir)}\n')
+    row = _export_row()
+    assert row.state == "warn" and "own repo" in row.detail
+
+
 # -- the import ------------------------------------------------------------------------------
 
 def fresh_machine():

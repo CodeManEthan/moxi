@@ -400,9 +400,10 @@ def _export(config) -> Row:
             problems.append(f"{out_dir} isn't there: clone the project's private export "
                             "repo there")
             continue
-        real_root = os.path.realpath(os.path.expanduser(root))
-        if not os.path.isdir(real_root):
-            problems.append(f"{root} is not a folder")
+        try:
+            real_root = export.project_root(root)  # a linked worktree's main, as export's
+        except export.Refused as exc:
+            problems.append(str(exc))
             continue
         own, unread = export._own_checkout(place, real_root)
         if own:
