@@ -301,6 +301,9 @@ def main(argv: list[str]) -> int:
               "named in pyproject.toml, so fix the cause and run `uv lock` again",
               file=sys.stderr)
         return 1
-    print(f"next: add a [[module]] line for {args.module} to {CATALOGUE} and raise its "
-          "version; until then `moxi-dev check` fails its release step")
+    print(f"next: add a [[module]] line for {args.module} to {CATALOGUE} with name = "
+          f"{json.dumps(args.module)}, distribution = "
+          f"{json.dumps(names.distribution(args.module))}, a one-line summary and "
+          "requires = [], and raise its version; until then `moxi-dev check` fails its "
+          "release step")
     return 0

@@ -95,7 +95,18 @@ def test_a_module_the_catalogue_does_not_list_fails(ws):
         'packages/beta: project.entry-points."moxi.modules": declares the module beta, '
         "which the catalogue doesn't list; add a [[module]] line to "
         'packages/moxi/src/moxi/catalogue.toml with name = "beta", distribution = '
-        "\"Moxi_Beta\" and a one-line summary, and raise the catalogue's version"]
+        '"Moxi_Beta", a one-line summary and requires = ["alpha"], and raise the '
+        "catalogue's version"]
+
+
+def test_the_line_a_missing_module_needs_requires_what_its_dependencies_name(ws):
+    edit(ws / "packages/beta/pyproject.toml", '"moxi-alpha>=0.2,<0.3", ',
+         '"Moxi_Gamma>=1", "moxi-alpha>=0.2,<0.3", "moxi-dev>=0.1", ')
+    with (ws / "packages/beta/pyproject.toml").open("a") as fh:
+        fh.write('\n[project.entry-points."moxi.modules"]\nbeta = "x"\n')
+    found = [p for p in problems(ws) if "catalogue doesn't list" in p]
+    # Sorted and normalized; the core, moxi-dev and an extra's module left out.
+    assert len(found) == 1 and 'requires = ["alpha", "gamma"], and raise' in found[0]
 
 
 def test_a_catalogue_line_no_member_declares_fails(ws):
