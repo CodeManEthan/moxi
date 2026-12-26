@@ -127,7 +127,7 @@ def test_turns_runs_it_and_denies_with_its_text():
 
 def _job(tmp_path, target):
     return SimpleNamespace(job_id="j7", settings={"target": target}, runs=[], brief="b",
-                           actor="t", cwd=str(tmp_path), seq=1,
+                           actor="t", cwd=str(tmp_path), seq=1, notify=None,
                            created_at="2035-06-15T12:00:00.000001Z")
 
 

@@ -57,7 +57,8 @@ ASSIGNED = {
     ("tools", "Skills"): {"skill_discovery", "skills"},
     ("tools", "Web & browser"): {"search"},
     ("seat", "Role"): {"agent", "lead_fleet"},
-    ("seat", "Comms"): {"identity", "scope", "director", "takes_policy_directors", "posture"},
+    ("seat", "Comms"): {"identity", "scope", "director", "takes_policy_directors",
+                        "steered_by", "posture"},
     ("seat", "Instructions"): {"instructions", "instructions_file", "start_text_off"},
     ("seat", "Name & notes"): {"name", "native_name", "notes_dir", "title"},
     ("seat", None): {"handoff", "handoff_to", "instruction_files", "read_claude_code",
@@ -172,6 +173,7 @@ LABELS = {
     "slot": "Slot",
     "small_model": "Small model",
     "start_text_off": "Start texts left out",
+    "steered_by": "Who may steer it",
     "steps": "Step cap",
     "stop_at": "Stop mark",
     "stop_at_commit": "Stop at commit",
@@ -322,7 +324,8 @@ def test_only_the_rows_another_control_owns_are_never_filled_from_an_earlier_lau
 def test_the_comms_rows_and_the_project_are_drawn_only_with_their_module():
     assert {row.name: row.shown_with for row in every_row() if row.shown_with} == {
         "identity": ("comms",), "scope": ("comms",), "director": ("comms",),
-        "takes_policy_directors": ("comms",), "headless_exit": ("comms",), "project": ("projects",)}
+        "takes_policy_directors": ("comms",), "steered_by": ("comms",),
+        "headless_exit": ("comms",), "project": ("projects",)}
     assert {row.name: row.typed_with for row in every_row() if row.typed_with} == {
         "posture": "comms"}
     # Drawing a row only with a module is no launch rule: the row stays offered without it.

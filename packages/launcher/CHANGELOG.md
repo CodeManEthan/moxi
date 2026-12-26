@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A launch row `steered_by` (`anyone`, `director` or `nobody`; `--steered-by` for one
+  launch, a seat, a project preset or `[defaults]`) says whose messages may go into the
+  agent's running turn, and each launch with a comms name finds its lead (the agent in
+  whose session it was asked, as comms proves it, or a queued run's notified name; none
+  from Home or another machine), records it under `lead` in its values, and passes comms'
+  wrapper `--steered-by` and `--lead` (`--lead=` for none) where the wrapper takes them
+  (`STEERED_BY_WRAPPERS`). A resume or a relaunch keeps both; a fork keeps neither. Beside
+  an older comms, `anyone` and `nobody` are refused and `director` warns.
 - A queued job whose rounds line or round step names the role `judge` is counted among
   those that never commit: it ends `done` with no commit and no notice, and a commit it
   made is told "where none is expected".
