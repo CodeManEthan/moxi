@@ -42,7 +42,10 @@ A module skill, `<module>/<skill>` in `[user] skills`, is planned with the rest.
 nobody has placed it, install places it as the module and takes it over
 (`moxi_loadout.adoption`), so the module's own skills step finds it handed over.
 
-States: `ok`, `missing`, `stale`, `modified`, `blocked`, `would-commit`, `bad-source`, `off`.
+States: `ok`, `partly`, `missing`, `stale`, `modified`, `blocked`, `would-commit`,
+`bad-source`, `off`. `partly` is placed, and not holding in full in that harness: the
+reason names the part, and the row says whether the person can mend it. An install can't,
+so it leaves without fault.
 A step the placer refused for a path in the way reads `blocked`, one whose path git tracks
 `would-commit`, both by the step's cause, never its reason. A target git would commit
 because nothing ignores it reads `would-commit` too (`moxi_loadout.ignores`). A placement
@@ -68,10 +71,10 @@ from moxi_loadout.manifest import USER, Manifest, Section, is_module_skill
 OWNER = "loadout"
 #: The kinds the core placer places.
 PLACED_KINDS = ("skill", "agent")
-STATES = ("ok", "missing", "stale", "modified", "blocked", "would-commit", "bad-source",
-          "off")
+STATES = ("ok", "partly", "missing", "stale", "modified", "blocked", "would-commit",
+          "bad-source", "off")
 #: The states a run leaves without fault.
-FINE = ("ok", "off")
+FINE = ("ok", "partly", "off")
 #: The exit code each state gives an install when it is left after the write.
 STATE_CODES = {"bad-source": ERROR, "missing": ERROR, "stale": ERROR, "blocked": REFUSED,
                "modified": REFUSED, "would-commit": REFUSED}
@@ -158,7 +161,8 @@ class Row:
     """One line of the run's report: an item for one harness, or a placement no longer
     wanted (`kind` and `name` from its record, when it has one). `replaceable` says that
     `install --replace` places over what stands in its way: an occupant (one git tracks
-    among them) or a file edited by hand."""
+    among them) or a file edited by hand. `mendable` says that the person can make a
+    `partly` row hold in full; it is false in every other state."""
 
     scope: str | None
     kind: str
@@ -169,6 +173,7 @@ class Row:
     target: str | None = None
     code: int = 0
     replaceable: bool = False
+    mendable: bool = False
 
     def line(self) -> str:
         where = "" if self.scope in (None, USER) else f" in project {self.scope}"
@@ -178,7 +183,8 @@ class Row:
     def as_json(self) -> dict:
         return {"scope": self.scope, "kind": self.kind, "name": self.name,
                 "harness": self.harness, "state": self.state, "reason": self.reason,
-                "target": self.target, "replaceable": self.replaceable}
+                "target": self.target, "replaceable": self.replaceable,
+                "mendable": self.mendable}
 
 
 @dataclass

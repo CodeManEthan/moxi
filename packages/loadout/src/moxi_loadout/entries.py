@@ -55,9 +55,11 @@ and its item reads `blocked`, unless one entry of theirs, there or later, covers
 matches and so decides over the wildcard already. An allow that would put a `bash` of
 loadout's where a wildcard overrules a deny or ask in it, or that would lift a wildcard of
 loadout's own, reads `blocked` too (`opencode_rules.held_back`). A rule that a later, laxer
-one overrules is named in a note.
+one overrules reads `partly`, its reason naming both; where no row of the run says so, a
+note does.
 An item's own `bash` table is one entry per pattern, so it goes in the same order beside
-other items' rules. Of two items' rules for one key the stricter leads. Writing a rule
+other items' rules. Its table for another tool is one entry, kept in the order the item
+gives: in another order in the file it reads `stale`. Of two items' rules for one key the stricter leads. Writing a rule
 ends every other record of its key that says otherwise, so loadout takes a rule for its own
 only while it holds what loadout last wrote there. One the user had first is changed only
 by `--replace`, also when its item changes: until then it reads `blocked`.
@@ -113,6 +115,9 @@ GLOBAL = ("global", "global")
 #: of the would-commit check (`moxi_loadout.ignores`) and the opencode row in the core's
 #: harness table (`moxi_loadout.harness_row`).
 KEPT_ELSEWHERE = ("ignore-file", "harness-row")
+#: Why a rule for OpenCode that stands as written still reads `stale`.
+OUT_OF_ORDER = ("out of order: OpenCode obeys the last rule that matches, so a laxer one can "
+                "undo a stricter one; install puts them in order")
 
 
 @dataclass
@@ -148,7 +153,9 @@ class Action:
     written. `cause` is the refusal's (`moxi.harnessfile.Refused`) on a `stand` whose
     `reason` is a refused file's line. `drops` is the key an older loadout wrote the entry
     under, taken out by the same write. `keeps_prior` marks an `update` that leaves the
-    entry's own value as it is, so its record's `prior` stays what it was."""
+    entry's own value as it is, so its record's `prior` stays what it was. `partly` says
+    which part of an entry that stands doesn't hold in its harness, and `mendable` whether
+    the person can mend that."""
 
     entry: Entry | None
     record: dict | None
@@ -164,6 +171,8 @@ class Action:
     cause: str | None = None
     drops: list | None = None
     keeps_prior: bool = False
+    partly: str = ""
+    mendable: bool = False
 
     @property
     def where(self) -> Entry | dict:
@@ -188,6 +197,9 @@ class Run:
     #: A line for each file in which loadout's rules for OpenCode stand in the wrong order,
     #: which an install puts right.
     unordered: list[str] = field(default_factory=list)
+    #: Each rule for OpenCode that won't hold in full once the run is carried out, as
+    #: `(file, line)`, for the runs whose rows don't say it (`shortfall_notes`).
+    shortfalls: list[tuple[str, str]] = field(default_factory=list)
     #: The notes on one item for one harness, for the page: `{kind, name, harness,
     #: code}`, `code` one of `NOTE_CODES`. Each stands beside a sentence in `notes`.
     item_notes: list = field(default_factory=list)
@@ -1043,6 +1055,13 @@ def _one_or_swap(e: Entry, rec, doc, records, want, *, claimed: bool) -> Action:
                           f"install writes {e.key[-1]}")
 
 
+def _reordered(e: Entry, found) -> bool:
+    """Whether `found`, equal to `e`'s table of actions for OpenCode, holds them in another
+    order: the last one that matches decides there."""
+    return e.kind == OPENCODE_RULE and isinstance(found, dict) and found == e.value \
+        and list(found) != list(e.value)
+
+
 def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
     value = e.sent if e.kind == "mcp" else e.value
     if e.kind in MEMBERS:
@@ -1080,6 +1099,8 @@ def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
     if rec is not None and found is not _MISSING and not theirs:
         if _holds(e.kind, found, rec.get("written")):
             old = rec.get("sent") if e.kind == "mcp" else rec.get("written")
+            if old == value and _reordered(e, found):
+                return Action(e, rec, "update", OUT_OF_ORDER)
             return Action(e, rec, "ok" if old == value else "update",
                           prior=rec.get("prior", False),
                           over=old != value and bool(rec.get("prior")))
@@ -1091,7 +1112,10 @@ def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
     if found is _MISSING:
         return Action(e, rec, "add")
     if _equal(e.kind, found, value):
-        return Action(e, rec, "ok", prior=_shared_prior(records, e))
+        prior = _shared_prior(records, e)
+        if not prior and _reordered(e, found):
+            return Action(e, rec, "update", OUT_OF_ORDER)
+        return Action(e, rec, "ok", prior=prior)
     if claimed:
         return Action(e, rec, "update", over=True)
     if e.kind == OPENCODE_RULE and any(
@@ -1216,8 +1240,8 @@ def _free_rules(run: Run, file: str, scope) -> set[tuple]:
 
 def _check_order(run: Run, scope) -> None:
     """Look at each file of rules as an install in `scope` leaves it. A rule that would lift
-    a limit isn't written, and one that a later, laxer rule overrules is named in a note.
-    Then make each rule of loadout's that stands in the wrong place now an `update`, so it
+    a limit isn't written, and one that a later, laxer rule overrules is kept for a note.
+    Then mark the rules overruled in the file as it stands (`_mark_partly`), and make each rule of loadout's that stands in the wrong place now an `update`, so it
     reads `stale`."""
     import copy
 
@@ -1253,13 +1277,9 @@ def _check_order(run: Run, scope) -> None:
                   and a.entry.kind == OPENCODE_RULE and a.entry.file == file
                   and _get(then, OPENCODE_RULE, a.entry.key) == a.entry.value}
         for rule, later in opencode_rules.overruled(permission, listed):
-            theirs = [r for r in later if r.key not in own]
-            names = " and ".join(("your " if r in theirs else "") + r.text for r in later)
-            run.notes.append(
-                f"{file}: {rule.text} doesn't hold in full: {names} "
-                f"{'stands' if len(later) == 1 else 'stand'} after it, and OpenCode goes by "
-                "the last rule that matches" + ("; move yours above it" if theirs else ""))
+            run.shortfalls.append((file, opencode_rules.shortfall(rule, later, own)))
         done = {id(a) for a in run.actions if a.op in ("ok", "end")}
+        _mark_partly(run, doc, file, done)
         now = copy.deepcopy(doc)
         for key in held:   # an allow there already goes, and what stays is put in order
             if _get(now, OPENCODE_RULE, list(key)) == "allow":
@@ -1275,8 +1295,35 @@ def _check_order(run: Run, scope) -> None:
             if a.op == "ok" and e is not None and e.kind == OPENCODE_RULE \
                     and e.file == file and {tuple(e.key), tuple(e.key[:2])} & wrong:
                 a.op, a.keeps_prior = "update", True
-                a.reason = ("out of order: OpenCode obeys the last rule that matches, so a "
-                            "laxer one can undo a stricter one; install puts them in order")
+                a.reason = OUT_OF_ORDER
+
+
+def _mark_partly(run: Run, doc, file: str, done: set[int]) -> None:
+    """Say on each action whose rule stands in `doc` whether a later, laxer one overrules it
+    there. The person can mend each: the laxer one is theirs or an item's. `done` are the
+    actions carried out, by `id`."""
+    here = [a for a in run.actions if a.entry is not None and a.entry.kind == OPENCODE_RULE
+            and a.entry.file == file]
+    permission = _get(doc, OPENCODE_RULE, BASH[:1])
+    permission = permission if isinstance(permission, dict) else {}
+    own = _own_rules(run, doc, file, done)
+    listed = {tuple(a.entry.key) for a in here
+              if _get(doc, OPENCODE_RULE, a.entry.key) == a.entry.value}
+    lines: dict[tuple, list[str]] = {}
+    for rule, later in opencode_rules.overruled(permission, listed):
+        lines.setdefault(rule.key, []).append(opencode_rules.shortfall(rule, later, own))
+    for a in here:
+        a.partly = ". ".join(lines.get(tuple(a.entry.key), ()))
+        a.mendable = bool(a.partly)
+
+
+def shortfall_notes(run: Run, scope) -> list[str]:
+    """A note for each rule that doesn't hold in full and that no `partly` row of a run in
+    `scope` names: its item is out of the scope, or its row reads another state."""
+    said = [(r.target, r.reason) for a in run.actions if covers(scope, a)
+            for r in [row(a)] if r.state == "partly"]
+    return [f"{file}: {line}" for file, line in run.shortfalls
+            if not any(file == at and line in reason for at, reason in said)]
 
 
 def _hold_back(run: Run, doc, file: str, key: list, reason: str) -> None:
@@ -1316,10 +1363,13 @@ def row(a: Action) -> Row:
         state, code = _PENDING[a.op]
         replaceable = a.op in ("modified", "blocked")
     reason = "" if a.done else a.reason
+    partly = state == "ok" and a.entry is not None and bool(a.partly)
+    if partly:
+        state, reason = "partly", a.partly
     if a.entry is None and a.op == "remove" and not a.done:
         reason = reason or "no longer wanted; install removes it"
     return Row(USER, kind, name, get("harness"), state, reason, get("file"), code,
-               replaceable)
+               replaceable, mendable=partly and a.mendable)
 
 
 def rows(run: Run) -> list[Row]:
@@ -1398,6 +1448,8 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
         if problem:
             run.lines.append(problem)
             continue
+        if file in rule_files:
+            _mark_partly(run, doc, file, done)
         for a in actions:
             a.done = True
             say(_said(a))
@@ -1704,4 +1756,5 @@ def named_by(text: str, a: Action) -> bool:
 
 __all__ = ["NOTE_CODES", "Entry", "Action", "Run", "wanted", "plan", "rows", "sourced_rows", "row",
            "covers", "apply",
+           "shortfall_notes",
            "preview", "server_entry", "named_by", "GLOBAL_KINDS", "CLI_SECONDS"]

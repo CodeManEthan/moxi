@@ -53,8 +53,11 @@ and `moxi loadout status` says what has drifted.
    ask, an ask over an allow. `"*"` is the base that the other rules are exceptions to.
    Your own entries keep their order, and only `--replace` changes one. Rules of loadout's
    in the wrong order read `stale`, and an install puts them right. Where a later, laxer
-   rule still wins, such as your `"*": "allow"` after `bash`, `status` and `install` name
-   both. An allow or ask that would lift your own limit on `bash`, such as `"ba*": "deny"`
+   rule still wins, such as your `"*": "allow"` after `bash`, the item reads `partly`: it is
+   in place, it doesn't hold in full, and the reason names both rules. That is no error,
+   and the exit code stays 0. An item's table for another tool, such as `edit`, keeps the
+   order you give it: a stricter rule there goes after a laxer one, or the item reads
+   `partly`. In another order in the file it reads `stale`. An allow or ask that would lift your own limit on `bash`, such as `"ba*": "deny"`
    above it, isn't written into your `bash`, and its item reads `blocked`. So does an allow
    that would cost a deny or ask of loadout's its place: with your `"ba*": "ask"`, a deny
    holds only after it, and an allow there would lift it.

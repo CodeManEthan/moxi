@@ -206,6 +206,7 @@ def status_plan(scope: Scope = Scope(), *, loadout_dir=None, resolver=planner.re
     if not any((r.state, r.kind, r.harness) == ("stale", "permissions", "opencode")
                for r in rows):
         notes += run.unordered   # a scoped run, whose rows don't say it
+    notes += entries.shortfall_notes(run, scope)
     differ = homes.note()
     if differ is not None:
         notes.append(differ)
@@ -578,7 +579,7 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
                                          say=say, keeper=keeper))
             ledger.write(data)
         lines.extend(run.lines)
-        notes.extend(run.notes)
+        notes.extend(run.notes + entries.shortfall_notes(run, scope))
 
     # A mode change removes the old mode's part first: the managed parts go before the
     # placer places a global file, and a placed one goes before the managed parts are

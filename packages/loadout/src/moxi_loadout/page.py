@@ -74,8 +74,8 @@ lb = _ui.api.loopback
 #: them (a test holds them equal), written out so this module imports none of loadout's.
 KINDS = ("skill", "agent", "hook", "permissions", "mcp")
 MODES = ("off", "managed", "if-absent")
-STATES = ("ok", "missing", "stale", "modified", "blocked", "would-commit", "bad-source",
-          "off")
+STATES = ("ok", "partly", "missing", "stale", "modified", "blocked", "would-commit",
+          "bad-source", "off")
 #: Where an act's job is read.
 JOB_ROUTE = "/api/job"
 #: The longest name, id or section name a body takes.
@@ -101,11 +101,13 @@ _LINES = lb.Out("list", items=_SAYS)
 _PROBLEM = _MAYBE_SAYS
 
 #: One item for one harness, or a placement no longer wanted: `state` one of `ok`,
-#: `missing`, `stale`, `modified`, `blocked`, `would-commit`, `bad-source` and `off`.
+#: `partly`, `missing`, `stale`, `modified`, `blocked`, `would-commit`, `bad-source` and
+#: `off`.
 #: `scope` is `user` or a project section's name, null for a placement whose record
 #: names none; `name` can be a path (an ignore file's row). `replaceable` says that
 #: `install --replace` places over what stands in the row's way: an occupant, one git
-#: tracks among them, or a file edited by hand.
+#: tracks among them, or a file edited by hand. `mendable` says that the person can make a
+#: `partly` row hold in full.
 ROW = lb.Out("table", items={
     "scope": _MAYBE_SAYS,
     "kind": _MAYBE,
@@ -115,6 +117,7 @@ ROW = lb.Out("table", items={
     "reason": _SAYS,
     "target": _MAYBE_PATH,
     "replaceable": lb.Out("bool"),
+    "mendable": lb.Out("bool"),
 })
 
 #: A row as the view gives it: `ROW`, and how loadout places the item (`form`: `link`,

@@ -296,8 +296,26 @@ def put_in_order(permission: dict, own: set, added=frozenset()) -> set[tuple]:
 
 def overruled(permission: dict, keys: set) -> list[tuple[Rule, list[Rule]]]:
     """Each rule of the entries at `keys` that doesn't hold in full, with the laxer ones
-    after it."""
+    after it. In a table of several actions `"*"` is the base of the ones after it."""
     every = rules(permission)
-    found = [(rule, [r for r in every[i + 1:] if r.key != rule.key and undoes(r, rule)])
+    found = [(rule, [r for r in every[i + 1:] if undoes(r, rule)
+                     and (r.key != rule.key or rule.pattern != "*")])
              for i, rule in enumerate(every) if rule.key in keys]
     return [(rule, later) for rule, later in found if later]
+
+
+def shortfall(rule: Rule, later: list[Rule], own: set) -> str:
+    """Why `rule` doesn't hold in full, naming the `later` ones, and what mends it. `own`
+    are the keys of loadout's rules."""
+    theirs = [r for r in later if r.key not in own]
+    names = " and ".join(("your " if r in theirs else "") + r.text for r in later)
+    ways = []
+    if theirs:
+        ways.append("move yours above it")
+    if any(r.key == rule.key and r.key in own for r in later):
+        ways.append("put the stricter one last in its item")
+    if any(r.key != rule.key and r.key in own for r in later):
+        ways.append("change one of the two in loadout.toml")
+    return (f"{rule.text} doesn't hold in full: {names} "
+            f"{'stands' if len(later) == 1 else 'stand'} after it, and OpenCode goes by the "
+            f"last rule that matches; {'; '.join(ways)}")

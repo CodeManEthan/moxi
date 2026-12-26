@@ -511,8 +511,12 @@ def test_of_two_tables_where_neither_is_the_stricter_the_standing_one_stays(lo, 
 # -- a rule that a later, laxer one overrules -----------------------------------------------------------
 
 def named(outcome) -> list[str]:
-    """The lines that name a rule which doesn't hold in full."""
-    return [n for n in outcome.notes if "doesn't hold in full" in n]
+    """What names a rule which doesn't hold in full: its `partly` row, else a note."""
+    rows = [r for r in outcome.rows if r.state == "partly"]
+    assert all(r.mendable and r.code == 0 for r in rows)
+    notes = [n for n in outcome.notes if "doesn't hold in full" in n]
+    assert not any(r.reason in n for r in rows for n in notes)
+    return [f"{r.target}: {r.reason}" for r in rows] + notes
 
 
 @pytest.mark.parametrize("wide", ["*", "b*", "?ash"])
@@ -549,6 +553,80 @@ def test_a_table_of_several_actions_under_another_items_wildcard_is_named(lo, li
     assert '"web*": "ask"' in note and '"*": "allow" in webfetch' in note
     assert "your" not in note
     assert named(install.status()) == [note]
+
+
+def test_a_rule_overruled_reads_partly_until_the_person_mends_it(lo):
+    have({"bash": {"mine": "deny"}, "b*": "allow"})
+    items(lo, a=rule("deny", "git push") + rule("allow", "ls"))
+    [missing] = [n for n in install.status().notes if "doesn't hold in full" in n]
+    assert '"git push *": "deny"' in missing   # said before it is written, too
+    first = install.install()
+    assert states(first) == states(install.install()) == {("a", "partly"), ("a", "ok")}
+    out = install.status()
+    ok(out)
+    [row] = [r for r in out.rows if r.state == "partly"]
+    assert row.mendable and "git push" in row.reason and "move yours above it" in row.reason
+    assert row.as_json()["mendable"] and "partly" in "\n".join(out.text())
+    now = permission()
+    have({"b*": now["b*"], "bash": now["bash"]})
+    assert states(install.status()) == {("a", "ok")}
+
+
+def test_what_wins_over_partly_is_still_named(lo):
+    have({"bash": {"mine": "deny"}, "b*": "allow"})
+    items(lo, a=rule("deny", "git push"), b=rule("deny", "curl"))
+    ok(install.install())
+    now = permission()
+    now["bash"]["git push *"] = "ask"
+    have(now)
+    out = install.status()
+    assert states(out) == {("a", "modified"), ("b", "partly")}
+    assert not any(r.mendable for r in out.rows if r.state != "partly")
+    # A run in another item's scope shows no row for `b`, so a note says it.
+    out = install.status(Scope(item=("permissions", "a")))
+    assert [n for n in out.notes if '"curl *": "deny" in bash doesn\'t hold in full' in n]
+
+
+def test_a_table_in_another_order_than_its_items_reads_stale(lo):
+    items(lo, a=native('edit = { "*" = "allow", "*.env" = "deny" }'))
+    ok(install.install())
+    assert states(install.status()) == {("a", "ok")}
+    have({"edit": {"*.env": "deny", "*": "allow"}})
+    out = install.status()
+    assert states(out) == {("a", "stale")} and out.code == 1
+    assert "out of order" in out.rows[0].reason
+    ok(install.install())
+    assert list(permission()["edit"]) == ["*", "*.env"]
+    assert states(install.status()) == {("a", "ok")}
+    before = path().read_bytes()
+    ok(install.install())
+    assert path().read_bytes() == before
+    # The item's own order changed: what stands is no longer what it asks for.
+    items(lo, a=native('edit = { "*.env" = "deny", "*" = "allow" }'))
+    assert states(install.status()) == {("a", "stale")}
+
+
+def test_an_items_own_later_laxer_entry_reads_partly_and_is_not_sorted(lo):
+    items(lo, a=native('edit = { "src/*" = "deny", "src/gen/*" = "allow" }'),
+          b=native('read = { "*" = "ask", "docs/*" = "allow" }'))
+    for out in (install.install(), install.status()):
+        ok(out)
+        assert states(out) == {("a", "partly"), ("b", "ok")}   # `"*"` is the base
+        [line] = named(out)
+        assert '"src/*": "deny" in edit' in line and '"src/gen/*": "allow" in edit' in line
+        assert "your" not in line and "last in its item" in line
+    assert list(permission()["edit"]) == ["src/*", "src/gen/*"]
+
+
+def test_a_table_the_person_had_first_keeps_its_order(lo):
+    have({"edit": {"*.env": "deny", "*": "allow"}})
+    items(lo, a=native('edit = { "*" = "allow", "*.env" = "deny" }'))
+    before = path().read_bytes()
+    out = install.install()
+    assert states(out) == states(install.status()) == {("a", "partly")}
+    [line] = named(out)
+    assert 'your "*": "allow" in edit' in line
+    assert path().read_bytes() == before
 
 
 # -- the person's limits and allows -------------------------------------------------------------------
@@ -686,7 +764,7 @@ def test_a_rule_the_persons_entries_cover_in_part_waits_until_they_write_it(
 
 
 @pytest.mark.parametrize("last, state", [
-    ({"*h": "allow"}, "ok"), ({"*": "ask"}, "ok"), ({"*h": {"git *": "ask"}}, "ok"),
+    ({"*h": "allow"}, "partly"), ({"*": "ask"}, "ok"), ({"*h": {"git *": "ask"}}, "ok"),
     ({"web*": "allow"}, "blocked"), ({"*h": {"git push x": "ask"}}, "blocked")])
 def test_a_wildcard_that_a_later_one_of_the_persons_decides_over_holds_nothing_back(
         lo, last, state):

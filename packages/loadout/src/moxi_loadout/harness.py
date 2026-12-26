@@ -141,7 +141,7 @@ def present(names: Iterable[str], env: Mapping[str, str] | None = None) -> list[
 
 #: The states of a row that say something stands where it places: loadout's placement, or
 #: what is in its way.
-STANDING = frozenset({"ok", "stale", "modified", "blocked"})
+STANDING = frozenset({"ok", "partly", "stale", "modified", "blocked"})
 
 
 def shown(names: Iterable[str], rows: Iterable[tuple[str | None, str, str | None]],

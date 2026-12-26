@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A new state, `partly`: an item is in place and doesn't hold in full in that harness. Its
+  reason names the part, the exit code stays 0, and `status --json` says in `mendable`
+  whether you can mend it. A permission rule for OpenCode that a later, laxer one overrules
+  reads so, where it read `ok` with a note; so does an item's own table, such as `edit`,
+  whose later entry undoes its deny or ask.
+- Fixed: a table such as `edit` in `opencode.json` whose entries had been put in another
+  order still read `ok`, although OpenCode obeys the last one that matches. It now reads
+  `stale`, and the next install puts it right.
 - Which harnesses loadout writes for, and what each one takes, is now one table in its code,
   and the folders come from the core's harness table. Every file, state and note stays as it
   was.
