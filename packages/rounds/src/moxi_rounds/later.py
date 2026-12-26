@@ -83,6 +83,9 @@ TYPES = (ADDED, UNREAD, DUE, TAKEN, TELLING, TOLD, WAITS, ENDED)
 
 #: An item's id.
 ID = re.compile(r"D([1-9][0-9]*)")
+#: A done-when wait's key in its round's log, `B7.W1`: it is no item, but its due, its
+#: tellings and how they ended stand there under it (`fold`'s `seeds`).
+WAIT_KEY = re.compile(r"B[1-9][0-9]*\.W[1-9][0-9]*")
 
 #: The states of an item.
 WAITING = "waiting"
@@ -96,10 +99,12 @@ STARTED = "started"
 ENDS = (DONE, REMOVED, STARTED)
 
 #: Why an item is due: its waits came, one can never come, or one could not be read for
-#: a day. A round that was dropped makes its items due as `never`.
+#: a day. A round that was dropped makes its items due as `never`. The item a landed
+#: build leaves is due as `landed` from the finish that writes it (`landed_entries`).
 COME = "come"
 NEVER = "never"
 UNREAD_WHY = "unread"
+LANDED = "landed"
 
 #: What a message tells of an item: that it is due. A dropped build's line is told as
 #: `dropped:<wait>:<n>`, the wait and the line of the build's commission.
@@ -234,12 +239,16 @@ class Listing:
 
     def next_id(self) -> str:
         """The id the next item takes: one past the highest ever given."""
-        return f"D{max((one.number for one in self.items), default=0) + 1}"
+        return f"D{max((one.number for one in self.items if is_id(one.id)), default=0) + 1}"
 
 
 def is_id(text: object) -> bool:
     """Whether `text` is an item's id, `D<n>`."""
     return isinstance(text, str) and ID.fullmatch(text) is not None
+
+
+def _is_key(text: object) -> bool:
+    return is_id(text) or (isinstance(text, str) and WAIT_KEY.fullmatch(text) is not None)
 
 
 def _strings(value: object) -> tuple[str, ...]:
@@ -257,15 +266,16 @@ def _said(value: object) -> str | None:
 def _pairs(value: object) -> tuple[tuple[str, str], ...]:
     found = []
     for one in value if isinstance(value, list) else ():
-        if isinstance(one, Mapping) and is_id(one.get("id")) \
+        if isinstance(one, Mapping) and _is_key(one.get("id")) \
                 and isinstance(one.get("told"), str):
             found.append((one["id"], one["told"]))
     return tuple(found)
 
 
-def fold(events: Iterable[Mapping]) -> Listing:
-    """The list a project's log `events` holds."""
-    found: dict[str, Item] = {}
+def fold(events: Iterable[Mapping], *, seeds: Iterable[Item] = ()) -> Listing:
+    """The list a project's log `events` holds. `seeds` are items no `later.added`
+    writes, a round's done-when waits, which the events then move as any other."""
+    found: dict[str, Item] = {one.id: one for one in seeds}
     tellings: dict[str, Telling] = {}  # every telling, by key, for its `later.told`
     for event in events:
         kind = event.get("type")
@@ -782,6 +792,46 @@ def add(target: str, text: str, *, until: Sequence[str], by: str, owner: str | N
     return _changed(home, made[-1], written)
 
 
+def landed_text(stage: str, owed: str, left: Sequence[str]) -> str:
+    """The words of the item the landed build of `stage` leaves: what its hand-in says is
+    still `owed`, in its own words, and the findings its checker `left` for later, by
+    key."""
+    said = [f"{stage} landed."]
+    if owed:
+        said.append(f"Its builder says this is still owed: {owed.rstrip('.')}.")
+    if left:
+        keys = list(left)
+        named = keys[0] if len(keys) == 1 else f"{', '.join(keys[:-1])} and {keys[-1]}"
+        said.append(f"Its checker left {named} for later.")
+    return " ".join(said)
+
+
+def is_landed(item: Item) -> bool:
+    """Whether `item` is one a landed build left."""
+    return item.why == LANDED
+
+
+def landed_entries(listing: Listing, name: str, stage: str, *, owed: str,
+                   left: Sequence[str], machine: str) -> list:
+    """The entries that put on a project's list, due at once, the item the landed build
+    of `stage` of the round `name` leaves: none where it leaves nothing (`owed` empty
+    and no finding `left`), and none where the list holds that build's item already,
+    so a finish run again writes no second one. `listing` is the project's list as the
+    finish's write reads it."""
+    if not owed and not left:
+        return []
+    until = [f"{name}:{stage}"]
+    if any(one.round == name and one.why == LANDED and list(one.until) == until
+           for one in listing.items):
+        return []
+    item_id = listing.next_id()
+    return [write.Entry(ADDED, {"id": item_id, "text": landed_text(stage, owed, left),
+                                "until": until, "round": name, "machine": machine},
+                        log=write.PROJECT),
+            write.Entry(DUE, {"id": item_id, "why": LANDED,
+                              "reason": f"{stage} landed"}, log=write.PROJECT)]
+
+
 def _changed(home: folders.Home, item_id: str, written) -> Changed:
     listing = fold(written.project_events)
     return Changed(item=listing.find(item_id), event=written.events[-1],
@@ -953,10 +1003,11 @@ def installs_seen(project: str, *, prefix: str | None = None) -> bool:
 
 __all__ = ["ADDED", "UNREAD", "DUE", "TAKEN", "TELLING", "TOLD", "WAITS", "ENDED", "TYPES",
            "ID", "WAITING", "DUE_STATE", "ENDED_STATE", "DONE", "REMOVED", "STARTED", "ENDS",
-           "COME", "NEVER", "UNREAD_WHY", "TOLD_DUE", "DROPPED_PREFIX", "CLOSED", "KIND",
+           "COME", "NEVER", "UNREAD_WHY", "LANDED", "WAIT_KEY", "TOLD_DUE", "DROPPED_PREFIX", "CLOSED", "KIND",
            "OWNER", "ROUND_LEAD", "PROJECT_LEAD", "QUEUE_OWNER", "FROM_WORDS", "LIST_COMMAND",
            "Telling", "Ended", "Item", "Listing", "Changed",
            "add", "age", "age_s", "body", "data", "done", "fold", "for_next", "gather", "hears",
            "hears_at_add", "installs_seen",
-           "is_id", "items", "line", "listing_of", "names", "read", "remove", "wait",
+           "is_id", "is_landed", "items", "landed_entries", "landed_text", "line",
+           "listing_of", "names", "read", "remove", "wait",
            "waits_said"]

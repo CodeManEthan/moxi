@@ -140,7 +140,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds mark ROUND B<n>.W<k> --done --record PTR` | a waiting item is done, with a pointer to the report, commit or message that shows it |
 | `moxi rounds mark ROUND N<n> --done [--record PTR]` | a switch's step is done: a keyed switch is read on this machine and needs `--record` only when the read can't show it; an install step is read from this environment's source record and refused while that record does not carry the landing, and `--record` marks one installed elsewhere; a keyless switch that is not an install step needs `--record` (see Switches) |
 | `moxi rounds mark ROUND B<n>.W<k> --misfiled --record PTR` | the lead's repair of a waiting item that is agents' work filed as the operator's, once the build whose report declared it has ended, PTR pointing to where the lead wrote why; it stays open and holds the close until `--done`, and is listed as agents' work |
-| `moxi rounds mark ROUND B<n>.M<k> --accept\|--reject --record PTR` | the lead's settlement of a minor decision that is not the operator's to rule; a reject owes a fix, a waiting item until `--done` names it |
+| `moxi rounds mark ROUND B<n>.M<k> --accept\|--reject --record PTR` | the lead's settlement of a minor decision that is not the operator's to rule; a reject owes a fix, a waiting item until `--done` names it; an accept whose follow-up is filed names it, `--record PROJECT:D<n>`, an item that project's put-off list holds |
 | `moxi rounds mark ROUND B<n>.M<k> --major --record PTR` | the lead's raise of a decision to major; a settlement of it lapses |
 | `moxi rounds mark ROUND thread:NAME --close\|--accept-risk --record PTR` | the lead's decision on a design that was sent back twice in a row |
 | `moxi rounds mark ROUND B<n> --kind KIND [--unblocks REF] \| --level LEVEL \| --rank N --reason TEXT [--record PTR]` | change the kind of a stage's open build and the level it gives, its level alone, or its rank, as a lead or the operator, never its own builder; a member waiting in the merge queue moves at once, and a level that asks the operator puts its question first (see Urgency levels and kinds) |
@@ -678,6 +678,34 @@ work became, which must be in a plan. `later remove` with the reason; an item th
 asked for (`add --record PTR`) goes only with a pointer to where they said it can.
 `later wait` is no end: the item waits anew, and its messages count from there. When a
 round closes, its close line names the items that stay open.
+
+**What a build leaves.** What holds a round's close stays what it is, so a stage, a
+switch, a question and a waiting item are never copied onto the list. What holds nothing
+once a build has landed becomes one item, due at once, written by the finish in the same
+write as `finish.done`: what the build's newest hand-in says is still `owed`, in its own
+words, and the open findings its checker left for `later`, by key ("B7 landed. Its
+builder says this is still owed: ... Its checker left B7.L2 and B7.L5 for later.").
+`owed: none`, or a hand-in with no block, is nothing, and a build that leaves nothing
+writes no item and brings no message. A finish run again, or cut off and taken up,
+writes no second item. The item never refuses, holds or shrinks the finish: where it
+can't be made, `finish.done` is written without it and the finish says why, with the
+`later add` to write it by hand. Its message says that a small fault among what the
+build leaves goes on the small-fix list (`moxi rounds fix add PROJECT NAME ...`), never
+on this one, also where the project keeps its small faults elsewhere or keeps no such
+list. Today the finish's gate refuses a build with any open finding, so only `owed` is
+written until a finding left for later may stay open at the landing.
+
+A done-when wait (`B7.W1`) holds the round's close and stays the waiting item it is.
+When its `until` is a wait this table reads, a span counted from when it was recorded,
+the look tells the round's lead when it comes, once; its `later.due`, `later.telling`
+and `later.told` go in the round's own log under its key, and it belongs to the machine
+its build was made on. The look finds such rounds with one more query of the index,
+open rounds only. For an `until` in other words, `verdict` and `mark --done-when wait`
+print the forms that can be read, and refuse nothing.
+
+A minor decision accepted with a promised follow-up names the filed task as its pointer:
+`moxi rounds mark ROUND B7.M2 --accept --record PROJECT:D4`, refused where that
+project's list holds no such item.
 
 **Where it is seen.** `moxi rounds later list` shows the due items first, then the
 waiting ones with what they wait for and their age, of one project, one round or every

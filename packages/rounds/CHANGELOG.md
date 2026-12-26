@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A landed build that leaves something puts one item, due at once, on its project's
+  put-off list: what its hand-in says is still owed and the findings its checker left
+  for later. Its lead gets one message, which says that small faults go on the
+  small-fix list. A build that leaves nothing gets no item. A done-when wait whose
+  `until` is a build, a round, an install, a switch, a question or a date is told to
+  its round's lead when it comes; one in other words gets the forms that can be read.
+  `mark --accept --record PROJECT:D<n>` names a filed put-off item as an accepted
+  decision's follow-up.
+
 - The board uses the current check, verification and render steps to say what a build
   is waiting for. Build history keeps each claim's recorded role and applies a step
   skip from the ruling onward. An edited design with settled verification shows as

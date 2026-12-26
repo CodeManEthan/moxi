@@ -1012,3 +1012,93 @@ def test_a_round_lock_held_after_an_action_ran_exits_3(ready, repo, monkeypatch)
     assert main(["finish", ROUND, "B1"]) == 3
 
     assert repo.git("merge-base", "--is-ancestor", tree.rev(), "main") == ""
+
+
+# -- what a landed build leaves ----------------------------------------------------------------
+
+def handed_in(path: Path, owed: str) -> None:
+    log.append(path, "build.handed_in", {"stage": "B1", "state": "done", "left": "",
+                                         "owed": owed, "block": "report"}, by="coder")
+
+
+def put_off() -> tuple:
+    from moxi_rounds import later
+
+    return later.read("proj-a")[1].items
+
+
+def test_a_landing_whose_hand_in_owes_something_leaves_one_due_item_its_lead_hears(
+        ready, monkeypatch):
+    from moxi import cli
+    from test_later import Comms
+
+    from moxi_rounds import later, later_look
+
+    path, _tree = ready
+    # The round closes with its one stage finished, so the project's lead hears.
+    assert cli.main(["projects", "set", "proj-a", "--lead", "lead-x"]) == 0
+    handed_in(path, "a run on the Mac")
+
+    done = finishing.finish(ROUND, "B1", by="coder")
+
+    assert done.later is None and done.event is not None
+    (item,) = put_off()
+    assert (item.state, item.why, item.round, item.until) == (
+        later.DUE_STATE, later.LANDED, ROUND, (f"{ROUND}:B1",))
+    assert item.text == "B1 landed. Its builder says this is still owed: a run on the Mac."
+    monkeypatch.setattr(later, "_queue_owner", lambda: None)
+    comms, said = Comms(), []
+    for _look in range(3):
+        later_look.look(comms=comms, say=said.append)
+    assert comms.calls, said
+    [call] = comms.calls
+    assert call["to"] == ["lead-x"]
+    assert "a run on the Mac" in call["text"]
+    assert "small-fix list" in call["text"] and "moxi rounds fix add proj-a" in call["text"]
+
+
+@pytest.mark.parametrize("owed", ["none", None])
+def test_a_landing_that_owes_nothing_leaves_no_item(ready, owed):
+    path, _tree = ready
+    if owed is not None:
+        handed_in(path, owed)
+
+    done = finishing.finish(ROUND, "B1", by="coder")
+
+    assert done.event is not None and done.later is None
+    assert put_off() == ()
+
+
+def test_a_finish_cut_off_after_its_item_was_written_writes_no_second_one(ready):
+    from moxi_rounds import later
+
+    path, _tree = ready
+    handed_in(path, "a run on the Mac")
+    project_log = log.project_log(path.parent.parent)
+    for entry in later.landed_entries(later.Listing(), ROUND, "B1", owed="a run on the Mac",
+                                      left=(), machine=places.host()):
+        log.append(project_log, entry.type, dict(entry.fields), by="coder")
+
+    finishing.finish(ROUND, "B1", by="coder")
+
+    assert [one.id for one in put_off()] == ["D1"]
+
+
+def test_an_item_that_cant_be_made_never_holds_the_finish_and_is_said(ready, monkeypatch,
+                                                                       capsys):
+    from moxi_rounds import later
+
+    path, _tree = ready
+    handed_in(path, "a run on the Mac")
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("the list is broken")
+
+    monkeypatch.setattr(later, "landed_entries", broken)
+    assert main(["finish", ROUND, "B1", "--as", "coder"]) == 0
+
+    out = capsys.readouterr().out
+    assert build_of(path).ended == builds.FINISHED
+    assert "later: what B1 leaves could not be put on the list of proj-a" in out
+    assert "the list is broken" in out and "moxi rounds later add" in out
+    assert put_off() == ()

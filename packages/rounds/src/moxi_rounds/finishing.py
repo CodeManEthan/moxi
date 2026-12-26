@@ -39,6 +39,12 @@ tip as read (its head, once the branch is gone), in this order:
    judge with no command and the project's log holds no question about its repo key,
    the write appends one `question.asked` there, before `finish.done`, and
    `Finished.event` still gives `finish.done`.
+   What the landed build leaves goes on the project's put-off list in that same write,
+   as one item due at once (`later.landed_entries`): what its newest hand-in says is
+   still owed, and the open findings its checker left for later. A build that leaves
+   neither writes none, and a finish run again writes no second one. The item never
+   refuses or holds the finish: where it can't be made, `finish.done` is appended
+   without it and `Finished.later` says why.
    With the finish lock released, when a merge action is `ok` or `found`, the Landed
    line goes to every name the project's `landed_to` lists (`landed`), once per
    finish, saying what of the stage's switches is still off.
@@ -139,6 +145,7 @@ from moxi import proc
 from . import (builds, checking, ci_refs, cut_notices, finish_actions, finish_gates,
                finish_lock, folders, gitreads, landed, log, open_builds, places, questions,
                quiet, rebuilding, removal, render_step, sweeping, write)
+from . import later as put_off
 from . import settings as own
 from . import state as states
 from .errors import Locked, RoundsError, Refused, UnfencedTest, Unmet
@@ -244,7 +251,8 @@ class Finished:
     (`render_step.owed_said`): the question it opened, the one already asking for the
     repo key, why its web files could not be read, or None; and `install`, the line
     naming the install step or why there is none, None when this call wrote no
-    `finish.done`."""
+    `finish.done`; `later`, why the item of what the landed build leaves could not be
+    put on the list, None when it was or it leaves nothing."""
 
     name: str
     stage: str
@@ -265,6 +273,7 @@ class Finished:
     started: tuple = ()
     owed: str | None = None
     install: str | None = None
+    later: str | None = None
 
 
 def _start_next(name: str, stage: str, written: write.Written, *, by: str, settings,
@@ -398,6 +407,7 @@ def _finish_gated(name: str, stage: str, *, by: str, settings=None,
     released = None
     done: list[Action] = []
     recorded: list[str] = []
+    unmade: list[str] = []
     # Whether this finish wrote a record or ran an action: a lock held after that is
     # no longer a finish that did nothing.
     touched = False
@@ -476,7 +486,7 @@ def _finish_gated(name: str, stage: str, *, by: str, settings=None,
         written, install = _record_done(
             where, name, stage, tip, at_tip, settings=settings, by=by, wait_s=wait_s,
             at=at, env=env, build=build, root=root, landed=_landed(done),
-            source_prefix=source_prefix, item=item)
+            source_prefix=source_prefix, item=item, unmade=unmade)
     except Refused as exc:
         said = _acts(recorded, done, build, stage)
         if not said or exc.done:
@@ -504,7 +514,8 @@ def _finish_gated(name: str, stage: str, *, by: str, settings=None,
                     unrecorded=left.unrecorded, landed=told, landed_unsent=unsent,
                     started=_start_next(name, stage, written, by=by, settings=settings,
                                         env=env),
-                    owed=_owed_said(item, written), install=install)
+                    owed=_owed_said(item, written), install=install,
+                    later=unmade[0] if unmade else None)
 
 
 def _tell_landed(name: str, build: builds.Build, tip: str, done: list[Action],
@@ -603,7 +614,8 @@ def _record_done(where: write.Where, name: str, stage: str, tip: str,
                  at: str | None, env, build: builds.Build, root: Path,
                  landed: tuple[str, str] | None,
                  source_prefix: str | None,
-                 item: render_step.OwedItem | None = None
+                 item: render_step.OwedItem | None = None,
+                 unmade: list[str] | None = None
                  ) -> tuple[write.Written, str | None]:
     """Step 5: under the round's lock and the project's, append `finish.done` at `tip`
     when the log holds none for the build and the gates read on the log (`AFTER`) still
@@ -613,10 +625,13 @@ def _record_done(where: write.Where, name: str, stage: str, tip: str,
     appended there before `finish.done`. The install step, decided before the lock from
     `landed` (`target_before`, `landing`) and the record at `source_prefix`, is appended
     after `finish.done` in that same write when one is owed. The check never refuses the
-    write. Returns the write and the line naming the step or why there is none."""
+    write. The item of what the landed build leaves is appended to the project's log
+    before `finish.done` (`_left_entries`); why it could not be made goes in `unmade`.
+    Returns the write and the line naming the step or why there is none."""
     from . import install_steps, switches
 
     before, landing = (None, None) if landed is None else landed
+    unmade = [] if unmade is None else unmade
     outcome = install_steps.check(build.repo, build.target, landing, before, root,
                                   prefix=source_prefix)
 
@@ -640,6 +655,8 @@ def _record_done(where: write.Where, name: str, stage: str, tip: str,
             at=log.stamp() if at is None else at))
         if asked is not None:
             entries.append(write.Entry(QUESTION, asked, log=write.PROJECT))
+        unmade.clear()
+        entries += _left_entries(view, name, stage, unmade)
         entries.append(done)
         if outcome.record:
             extra = switches.install_entry(
@@ -652,7 +669,35 @@ def _record_done(where: write.Where, name: str, stage: str, tip: str,
 
     written = write.record(where, by=by, gates=[after], event=event, wait_s=wait_s,
                            at=at, env=env, with_project=True)
+    if _done_event(written) is None:
+        unmade.clear()
     return written, install_steps.finish_line(written.events, outcome, done=DONE)
+
+
+def _left_entries(view, name: str, stage: str, unmade: list[str]) -> list[write.Entry]:
+    """The entries of the item the landed build of `stage` leaves, as the write's `view`
+    reads the round's log and the project's; none, with why in `unmade`, where they
+    can't be made."""
+    from . import findings, hand_in
+
+    try:
+        build = builds.current(view.state, stage)
+        handed = hand_in.of_build(view.state, build) if build is not None else []
+        owed = str(handed[-1].get("owed") or "").strip() if handed else ""
+        if owed.lower() == "none":
+            owed = ""
+        left = [one.key for one in (findings.of_build(view.state, build)
+                                    if build is not None else ())
+                if one.open and one.goes == findings.LATER]
+        return put_off.landed_entries(put_off.fold(view.project_events), name, stage,
+                                      owed=owed, left=left, machine=places.host())
+    except UnfencedTest:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- the item never holds the finish
+        unmade.append(f"what {stage} leaves could not be put on the list of "
+                      f"{folders.split(name)[0]} ({type(exc).__name__}: {exc}); add it: "
+                      f"moxi rounds later add {name} TEXT --until WAIT")
+        return []
 
 
 def _owed_item(state: states.State, build: builds.Build, tip: str, done: list[Action],
@@ -737,10 +782,11 @@ def finish_member(name: str, stage: str, *, tip: str, by: str, settings,
         _record_action(where, stage, tip, result, by=by, wait_s=wait_s, at=at, env=env)
         done.append(result)
     item = _owed_item(view.state, build, tip, done, root)
+    unmade: list[str] = []
     written, install = _record_done(
         where, name, stage, tip, at_tip, settings=settings, by=by, wait_s=wait_s, at=at,
         env=env, build=build, root=root, landed=_landed(done),
-        source_prefix=source_prefix, item=item)
+        source_prefix=source_prefix, item=item, unmade=unmade)
     cleaned = _clean_up(view.state, name, build, tip, done, root, settings=settings,
                         env=env)
     left = _record_kept(where, build, tip, cleaned, by=by, wait_s=wait_s, at=at, env=env)
@@ -752,7 +798,8 @@ def finish_member(name: str, stage: str, *, tip: str, by: str, settings,
                     unscanned=cleaned.unscanned, unrecorded=left.unrecorded,
                     started=_start_next(name, stage, written, by=by, settings=settings,
                                         env=env),
-                    owed=_owed_said(item, written), install=install)
+                    owed=_owed_said(item, written), install=install,
+                    later=unmade[0] if unmade else None)
 
 
 def _acts(recorded: list[str], done: list[Action], build: builds.Build,
