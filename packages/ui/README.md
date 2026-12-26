@@ -596,7 +596,7 @@ it.
 |---|---|
 | `on` | Present, it is on: its ground and edge `--moxi-text`, its knob in `--moxi-bg` at the right. Absent, it is off: `--moxi-bg-raised` edged in `--moxi-text-dim`, its knob at the left. |
 | `disabled` | It is no tab stop, carries `aria-disabled="true"`, is drawn at 0.6 opacity, and sends nothing. |
-| `label` | Its accessible name, as `aria-label`. Unset or blank, it sets none, and an `aria-label` or `aria-labelledby` the page gave it stands. |
+| `label` | Its accessible name, as `aria-label`. Unset or blank, it sets none, and an `aria-label` or `aria-labelledby` the page gave it stands: an `aria-label` that gave way to `label` comes back. |
 | `tone="danger"` | While on, its ground and edge are `--moxi-danger`; off, it changes nothing. Any other tone draws as unset. |
 | `hidden` | Hides it. |
 | `moxi-toggle-change` | Sent with `{on}`, the state asked for, for a click, or Space or Enter pressed once with no modifier. It bubbles and crosses shadow roots. The page sets or takes away `on`; left as it is, the toggle stays as it is. |

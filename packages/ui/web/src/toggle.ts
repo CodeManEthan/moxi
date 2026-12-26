@@ -9,7 +9,8 @@
 // `moxi-toggle-change` with the state asked for; the page sets or takes away `on`.
 //
 // The element itself is the switch: it carries `role="switch"`, `aria-checked`, the name
-// from `label` and the one tab stop, so a page's own attributes stand beside the role.
+// from `label` and the one tab stop, so a page's own attributes stand beside the role. An
+// `aria-label` the page gave gives way to `label` and comes back once `label` is gone.
 // `disabled` takes the tab stop away, marks it `aria-disabled` and sends nothing. The parts
 // that need no document are in `toggle-model.ts`.
 
@@ -40,11 +41,15 @@ export function defineToggle(): void {
 
   class MoxiToggle extends HTMLElement {
     #internals = this.attachInternals();
-    /** The `aria-label` this element set from `label`, so it takes away only its own. */
-    #named: string | null = null;
+    /** The `aria-label` the page gave, which stands while there is no `label`. */
+    #own: string | null = null;
+    /** Whether `aria-label` carries the name from `label`. */
+    #named = false;
+    /** The `aria-label` this element is writing now, so it isn't taken for the page's. */
+    #writing: string | null | undefined = undefined;
 
     static get observedAttributes(): string[] {
-      return [...TOGGLE_ATTRIBUTES];
+      return [...TOGGLE_ATTRIBUTES, "aria-label"];
     }
 
     constructor() {
@@ -67,7 +72,11 @@ export function defineToggle(): void {
       this.#render();
     }
 
-    attributeChangedCallback(): void {
+    attributeChangedCallback(attribute: string, _old: string | null, value: string | null): void {
+      if (attribute === "aria-label") {
+        if (value === this.#writing) return;
+        this.#own = value;
+      }
       this.#render();
     }
 
@@ -92,17 +101,24 @@ export function defineToggle(): void {
       }
       const name = toggleNameOf(this.getAttribute("label"));
       if (name !== null) {
-        if (this.getAttribute("aria-label") !== name) this.setAttribute("aria-label", name);
-        this.#named = name;
-      } else if (this.#named !== null) {
-        if (this.getAttribute("aria-label") === this.#named) this.removeAttribute("aria-label");
-        this.#named = null;
+        this.#named = true;
+        if (this.getAttribute("aria-label") !== name) this.#write(name);
+      } else if (this.#named) {
+        this.#named = false;
+        this.#write(this.#own);
       }
       const states = this.#internals.states;
       if (on) states.add("on");
       else states.delete("on");
       if (toggleToneOf(this.getAttribute("tone")) === "danger") states.add("danger");
       else states.delete("danger");
+    }
+
+    #write(name: string | null): void {
+      this.#writing = name;
+      if (name === null) this.removeAttribute("aria-label");
+      else this.setAttribute("aria-label", name);
+      this.#writing = undefined;
     }
 
     #key(event: KeyboardEvent): void {

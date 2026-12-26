@@ -124,11 +124,64 @@ def test_a_blank_label_names_nothing_and_leaves_the_pages_own_name(ui_page):
     toggle = _toggle(ui_page, {"aria-label": "Own name"})
     toggle.evaluate("(node) => { node.setAttribute('label', ''); node.removeAttribute('label'); }")
     expect(toggle).to_have_attribute("aria-label", "Own name")
-    # A label it set is taken away with the label.
-    toggle.evaluate("(node) => node.setAttribute('label', 'Loud')")
+
+
+#: Takes the label away, or leaves it blank.
+_CLEARED = {"cleared": "(node) => node.removeAttribute('label')",
+            "emptied": "(node) => node.setAttribute('label', '')",
+            "blanked": "(node) => node.setAttribute('label', ' ')"}
+
+
+@pytest.mark.parametrize("clear", _CLEARED.values(), ids=_CLEARED.keys())
+def test_the_pages_own_name_comes_back_once_the_label_is_gone(ui_page, clear):
+    def label(toggle, name: str) -> None:
+        toggle.evaluate("(node, name) => node.setAttribute('label', name)", name)
+        expect(toggle).to_have_attribute("aria-label", name)
+
+    # A name that came only from the label goes with it.
+    toggle = _toggle(ui_page, {"label": "Loud"})
+    expect(toggle).to_have_attribute("aria-label", "Loud")
+    toggle.evaluate(clear)
+    assert toggle.get_attribute("aria-label") is None
+    # The page's own name, also one equal to the label, comes back, and does so again.
+    for own in ("Own name", "Loud"):
+        toggle = _toggle(ui_page, {"aria-label": own})
+        for name in ("Loud", "Quiet", "Loud"):
+            label(toggle, name)
+        toggle.evaluate(clear)
+        expect(ui_page.get_by_role("switch", name=own, exact=True)).to_have_count(1)
+        label(toggle, "Loud")
+        toggle.evaluate(clear)
+        expect(toggle).to_have_attribute("aria-label", own)
+    # So does one the page gives while the label stands, and one it takes away stays away.
+    for own in ("Own name", "Loud"):
+        toggle = _toggle(ui_page, {"label": "Loud", "aria-label": own})
+        expect(toggle).to_have_attribute("aria-label", "Loud")
+        toggle.evaluate(clear)
+        expect(toggle).to_have_attribute("aria-label", own)
+    label(toggle, "Loud")
+    toggle.evaluate("(node) => node.removeAttribute('aria-label')")
+    expect(toggle).to_have_attribute("aria-label", "Loud")
+    toggle.evaluate(clear)
+    assert toggle.get_attribute("aria-label") is None
+
+
+@pytest.mark.parametrize("order", [("label", "aria-label"), ("aria-label", "label")],
+                         ids=["label-first", "own-name-first"])
+@pytest.mark.parametrize("own", ["Own name", "Loud"])
+def test_a_toggle_that_had_both_names_before_it_was_a_switch_keeps_the_pages_own(ui_page, order, own):
+    # Made in a document with no elements of ours, as a page's HTML is read before client.js
+    # runs, it becomes a switch with every attribute there.
+    ui_page.evaluate("""(attrs) => {
+      const toggle = document.implementation.createHTMLDocument("").createElement("moxi-ui-toggle");
+      toggle.id = "tg";
+      for (const [name, value] of attrs) toggle.setAttribute(name, value);
+      document.getElementById("moxi-panel").replaceChildren(toggle);
+    }""", [[name, {"label": "Loud", "aria-label": own}[name]] for name in order])
+    toggle = ui_page.locator("#tg")
     expect(toggle).to_have_attribute("aria-label", "Loud")
     toggle.evaluate("(node) => node.removeAttribute('label')")
-    assert toggle.get_attribute("aria-label") is None
+    expect(toggle).to_have_attribute("aria-label", own)
 
 
 @pytest.mark.parametrize("scheme", ["light", "dark"])
