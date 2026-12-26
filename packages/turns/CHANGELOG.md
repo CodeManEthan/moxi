@@ -19,6 +19,15 @@
 - The phone is no longer sent what a tool printed, which could hold a secret: a chat tool
   row's `content` is null there, as `whole_content` is. It still gets the kind of call and
   its status, your messages and the agent's own replies. The desk is sent all it was.
+- Live sessions reports a failed read even when a newer update arrived during the read.
+- Home and Live sessions keep the latest request update when a read arrives late.
+  Requests follow their owning endpoint even when harnesses return the same session id.
+- A session that holds a request open says so on Home and on Live sessions. A new Home row,
+  `asks`, counts each waiting session once at `needs` 20, names it and says what it asks
+  (`asks: git push`, or `has several requests`) since when, a second after the request
+  opened. turns' Home facts say `waiting on you` with the request's time and `yours: true`.
+  On Live sessions a waiting row's time is its oldest request's, no longer its turn's
+  start, and its news leads with the request. The phone gets none of these words.
 - The start count: `start_parts(PreviewRequest(...))` asks each package's preview in the
   new group `moxi.turns.start_previews` what it would give an agent at its start
   (`StartPart`s of text, tools and skills), and `start_cost(parts, off=(), reached=True)`

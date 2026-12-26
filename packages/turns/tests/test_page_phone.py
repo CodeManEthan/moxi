@@ -132,6 +132,8 @@ def test_no_byte_the_phone_is_sent_holds_a_tools_input_and_the_desk_has_it_all(h
         assert SECRET not in json.dumps(what)
     assert pushed["interactions"] == [sent]
     assert pushed["chat"][0]["items"] == chats["phone"]["items"]
+    assert seen["session_key"]
+    assert sent["session_key"] is None
 
     assert sent["title"] == "Run a command" and sent["detail"]["kind"] == "execute"
     assert [(one["option"], one["kind"]) for one in sent["options"]] == [
@@ -140,7 +142,7 @@ def test_no_byte_the_phone_is_sent_holds_a_tools_input_and_the_desk_has_it_all(h
     assert (ran["tool_kind"], ran["status"]) == ("execute", "completed")
     assert (edited["tool_kind"], edited["status"]) == ("edit", "completed")
     [asked] = [one for one in chats["phone"]["items"] if one["interaction"]]
-    assert asked["interaction"] == sent
+    assert asked["interaction"] == {key: value for key, value in sent.items() if key != "session_key"}
 
     assert seen["detail"]["title"] == CALL["title"]
     assert json.loads(seen["detail"]["rawInput"]) == CALL["rawInput"]

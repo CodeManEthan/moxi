@@ -225,8 +225,12 @@ def _chat_row(value: dict[str, Any]) -> dict[str, Any]:
             "turn_self_started": value.get("turn_self_started") is True}
 
 
+def _open_interaction_row(record: dict[str, Any]) -> dict[str, Any]:
+    return {**_interaction_row(record), "session_key": record["session_key"]}
+
+
 def interactions(call: Any) -> dict[str, Any]:
-    return {"interactions": [_interaction_row(row) for row in _reader().interactions()]}
+    return {"interactions": [_open_interaction_row(row) for row in _reader().interactions()]}
 
 
 def chat(call: Any) -> dict[str, Any]:
@@ -455,7 +459,7 @@ class _Feed:
         return [_chat_row(row) for row in self.reader.chats()]
 
     async def _gather_interactions(self) -> list[dict[str, Any]]:
-        return [_interaction_row(row) for row in self.reader.interactions()]
+        return [_open_interaction_row(row) for row in self.reader.interactions()]
 
     def _on_changed(self) -> None:
         # From a reader thread.
