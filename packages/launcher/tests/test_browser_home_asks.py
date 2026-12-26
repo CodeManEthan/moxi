@@ -98,6 +98,8 @@ def _tile(page, name: str):
 def _facts(page, facts: list[dict]) -> None:
     """peer's facts component reports `facts` to Home, which hands them to the boxes and
     the Agents row."""
+    # An event sent before the component's script has loaded is heard by nobody.
+    expect(_home(page).locator("moxi-peer-facts:defined")).to_be_attached()
     page.evaluate("facts => window.dispatchEvent(new CustomEvent('peer-facts', {detail: {facts}}))", facts)
 
 
