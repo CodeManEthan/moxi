@@ -10,8 +10,8 @@ project's, `leads.of`), the name of the flow it follows now and the steps record
 it, the checklist marks it made and where they come from (the opening or a frozen
 version, `checklist.marks_of`) when it marked any or a project it is weighed against has
 a checklist (`checklist.is_said`), the skips that stand, the newest frozen version of its
-design with what that version took away, and its stages, with each one on hold
-(`on_hold.of`: whose mark holds it and its pointer, the stage's own or its project's;
+design with what that version took away, and its stages, with each one parked
+(`parked.of`: whose mark parks it and its pointer, the stage's own or its project's;
 none of a finished stage, and none at all once the round has ended); then its records,
 a section for each kind: its questions by state, each with who asked it and when; its
 own rulings, each with its pointer, the operator's words kept with it, the question or
@@ -95,8 +95,8 @@ from moxi import store, times
 
 from . import (answering, builds, checking, checklist, ci, closing, decisions,
                done_when, drift, findings, finish_actions, folders, hand_in,
-               index, leads, levels, log, needs, numbers, on_hold,
-               open_builds, places, queue_file, queue_log, queue_read, questions, sizing,
+               index, leads, levels, log, needs, numbers,
+               open_builds, parked, places, queue_file, queue_log, queue_read, questions, sizing,
                skips, small_fixes, step_workers,
                steps, switches, tracing, versions, waits, workers)
 from . import settings as own
@@ -694,7 +694,7 @@ def _level_of(found: Shown, build: builds.Build,
     open_now = (question is not None and questions.current(
         question, found.state, on_closed=found.on_closed) == questions.OPEN)
     kept = None if facts["record"] is None else levels.kept_words(configured, record)
-    never = facts["level"] is not None and facts["as_set"].get("runs") == on_hold.NEVER
+    never = facts["level"] is not None and facts["as_set"].get("runs") == parked.NEVER
     return {"level": facts["level"], "kind": facts["kind"], "rank": facts["rank"],
             "as_set": facts["as_set"], "configured": kept is None,
             "agreed": record.get("agreed"), "asked": asked if open_now else None,
@@ -1559,7 +1559,7 @@ def _stages(state: states.State) -> list[dict]:
 
 
 def _on_hold(found: Shown) -> list[dict]:
-    """Each stage on hold, in the plan's order, as `Hold.data` with its `stage`, as the
+    """Each parked stage, in the plan's order, as `Hold.data` with its `stage`, as the
     list gives them: a stage whose build finished waits for nothing and is left out,
     and a round that has ended shows none. With the project's log unreadable only a
     stage's own mark is known."""
@@ -1568,9 +1568,9 @@ def _on_hold(found: Shown) -> list[dict]:
         return []
     rows = []
     for stage_id, _ in versions.stages(state):
-        if on_hold.finished(state, stage_id):
+        if parked.finished(state, stage_id):
             continue
-        hold = on_hold.of(state, found.register, stage_id)
+        hold = parked.of(state, found.register, stage_id)
         if hold is not None:
             rows.append({"stage": stage_id, **hold.data()})
     return rows
@@ -1815,7 +1815,7 @@ def as_text(found: Shown) -> str:
                            shown_as["threads"], shown_as["trace"], format_times=True)
     lines += [f"stage {stage_line(one)}" for one in shown_as["stages"]]
     if shown_as["on_hold"]:
-        lines.append(f"{on_hold.WORDS}: {on_hold.listed_said(shown_as['on_hold'])}")
+        lines.append(f"{parked.WORDS}: {parked.listed_said(shown_as['on_hold'])}")
     lines += [f"step worker {step_worker_line(one)}"
               for one in shown_as["step_workers"]]
     lines += [f"step claim {step_claim_line(one, format_times=True)}"

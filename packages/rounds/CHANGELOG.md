@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A stage that waits on purpose is called parked in every view: `next` prints `parked:
+  own mark, record PTR` (a stage's own mark is `own mark`, the project's stays
+  `project's mark`), and the list, `show`, the self-start's line, the driver and the
+  Rounds page say the same. The module is `parked` now; `on_hold` gives the same names.
+  A self-start that passes over a parked stage gives the outcome `passed over`. The list
+  names each parked stage whose open build still stands at a level that runs, with the
+  mark that parks its build too (`parked, but its build still runs: B1 (moxi rounds mark
+  ROUND B1 --park --reason TEXT)`), and its JSON row has `parked_running`. The JSON field
+  `on_hold` of `list`, `show`, `next` and the page's feed keeps its name.
 - A lane no longer refuses every check of a project after its first one there was cut off
   while git made the lane's repository. The repository is now made beside its name and
   renamed once it is whole, and one left half made earlier is made anew at the next check.

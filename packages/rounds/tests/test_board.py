@@ -15,7 +15,7 @@ from test_switch_shown import install as install_switch
 from test_switch_shown import shown as switch_shown
 
 from moxi_rounds import (board, checking, closing, commissioning, drift, events, freezing,
-                         index, listing, log, next_step, on_hold, opening, render_step,
+                         index, listing, log, next_step, opening, parked, render_step,
                          ruling, showing, steps, step_workers, switches, verdicts, workers)
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
@@ -1174,14 +1174,14 @@ def test_a_round_serves_its_parked_stages_with_what_parks_each(kit):
            as_set={"runs": "never", "lands_while_paused": False, "side": "after"},
            rank=0, reason="later work", by="operator")
     made = part()
-    held = [{"stage": one, **on_hold.of(made.state, None, one).data()}
+    held = [{"stage": one, **parked.of(made.state, None, one).data()}
             for one in ("B1", "B2")]
 
     value = board.round_value(made, board.columns([made.state.steps]), board.Items(),
                               step=None, counts={}, on_hold=held)
 
     assert [(one["stage"], one["whose"], one["said"]) for one in value["on_hold"]] == [
-        ("B1", "stage", "stage's mark, record comms:9"),
+        ("B1", "stage", "own mark, record comms:9"),
         ("B2", "level", "level parked, kind backlog, reason later work")]
 
 
@@ -1200,7 +1200,7 @@ def test_a_round_s_value_is_handed_what_needs_every_round_without_its_log(kit):
                           [{"step": "their-own-step", "kind": "user", "command": "x"}]])
     known = workers.read({made.name: made.state.history})
     listed = {"counts": {"open": 2}, "stalls": [{"stage": "B1", "days": 3}],
-              "on_hold": [{"stage": "B2", **on_hold.of(made.state, None, "B2").data()}]}
+              "on_hold": [{"stage": "B2", **parked.of(made.state, None, "B2").data()}]}
     bare = board.round_value(made, own, board.Items(), step=None, counts={},
                              known=workers.read({}))
     builds_ = board.line_builds(made, bare)

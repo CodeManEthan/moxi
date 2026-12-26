@@ -76,7 +76,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds fix group PROJECT [--open]` | the groups the list would make, and each waiting fix left out with why; with `--open`, make them: one round each in the flow `fix`, its note of the fixes, and its one stage commissioned |
 | `moxi rounds fix back PROJECT NAME --reason TEXT` | send a fix of a group back to wait, before the group's build has finished |
 | `moxi rounds fix off PROJECT NAME --reason TEXT` | take a waiting fix off the list |
-| `moxi rounds next [ROUND] [--json]` | what is done next: the step the round is at, then the first step not done of each other stage (and a stage's re-check that is ready while its check waits) and each other step of the round's own that is ready, each with who does it, what they read, the command that completes it and what it waits for, and for a stage with an open build the launcher's queue jobs of its step, its level where it is not plain and, for a held stage, the command that releases it (see In the views, under Urgency levels and kinds); with no round, in a build's worktree, the round of the open build on the branch checked out there |
+| `moxi rounds next [ROUND] [--json]` | what is done next: the step the round is at, then the first step not done of each other stage (and a stage's re-check that is ready while its check waits) and each other step of the round's own that is ready, each with who does it, what they read, the command that completes it and what it waits for, and for a stage with an open build the launcher's queue jobs of its step, its level where it is not plain and, for a parked stage, the command that releases it (see In the views, under Urgency levels and kinds); with no round, in a build's worktree, the round of the open build on the branch checked out there |
 | `moxi rounds queue [--repo KEY] [--resume \| --drop-undelivered] [--since WHEN] [--json]` | show each queue project's queue, its lander, a pause, the lander's failed passes in a row (see A pass that fails), the running batch, members and unresolved notice sources; start a lander where a member waits and none runs; with `--resume`, lift a pause; with `--drop-undelivered`, explicitly resolve every listed notice by appending dropped records without deleting the log; under each queue, how many of the repo's builds aren't completed, started or not, and in how many rounds, the started ones by step, and how many are new, landed and dropped since `--since` (6 hours back by default); each member says its level, kind and rank where it is not plain, and the builds out of the queue that keep a level ahead of the plain one are listed; `--json` prints those figures and the queue's levels, as data (see Builds not completed) |
 | `moxi rounds line --first ROUND STAGE [--as NAME]` | raise a waiting check ticket's priority above its peers, the tickets of its own level and rank, and record who set it; while a part of that build's pre-check holds a place, its run's next ticket takes the priority, and where none follows the raise is refused |
 | `moxi rounds line --hold REPO --name NAME [--workers N] [--wait-s S] -- COMMAND...` | run a command of your own in one place of the machine's check line, in this folder, and exit as it did; with `--wait-s`, give up after that many seconds in line, with nothing run and exit code 3 (see The machine's check lock) |
@@ -153,7 +153,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds switch ROUND (--key MODULE:KEY \| --what TEXT) --how TEXT --needs lead\|operator [--stage B<n>]`, `switch ROUND N<n> [--stage B<n>] [--how TEXT] [--needs lead\|operator]` | record a switch, something that must be done after landing before the work runs as built, and print its id; with `N<n>`, attach a stage or say `how` or `needs` again (see Switches) |
 | `moxi rounds installed` | close the install steps this environment carries: when its source record's state is done, mark done each open install step of every open round whose prefix and host are this environment's and whose landing the record carries; prints each step closed, or `nothing closed` (see Switches) |
 | `moxi rounds show ROUND [--json]` | one round: status, lead, flow, the step it is at, what its close waits for, its design and stages, its switches, its builds (for a build not finished, where it was started, its workers and the newest record of each finish action at its head, with its state and landing; for every build, what its finish left behind, each as `kept worktree`, `kept scratch`, `kept shots`, `kept branch` or `kept merge checkout` with where it is, why and its line, and in `--json` under the build's `kept`; and its open findings the checker left for later, under `left for later`, in `--json` the build's `later`; for an open build, its level and the changes to it, what the merge queue takes it at and the launcher's jobs tied to it, see In the views, under Urgency levels and kinds), questions by state, rulings, verdicts and history |
-| `moxi rounds list [PROJECT] [--closed] [--lead NAME] [--json]` | the open rounds, each with its step and its counts, or with `--closed` the ended ones, each with how and when it ended; `--lead` keeps it to the rounds NAME leads (its own lead, else its project's, any `@scope` left off); an open round's line also names its stalls, its held jobs, its stages ready with nobody on them for `ready_notice_days` (see the ready list, under the round notice timer), its builds' levels, the kinds ruled open to it and its holds; each row of `--json` also has the round's `lead`, `ready_stages`, `levels` and `kinds_ruled` |
+| `moxi rounds list [PROJECT] [--closed] [--lead NAME] [--json]` | the open rounds, each with its step and its counts, or with `--closed` the ended ones, each with how and when it ended; `--lead` keeps it to the rounds NAME leads (its own lead, else its project's, any `@scope` left off); an open round's line also names its stalls, its held jobs, its stages ready with nobody on them for `ready_notice_days` (see the ready list, under the round notice timer), its builds' levels, the kinds ruled open to it, its parked stages and those of them whose build still runs; each row of `--json` also has the round's `lead`, `ready_stages`, `levels`, `kinds_ruled` and `parked_running` |
 | `moxi rounds list [PROJECT] --waiting [--json]` | what waits on the operator, the operator's own items first, then agents' work (see What waits on the operator) |
 | `moxi rounds list [PROJECT] --waiting --summary [--json]` | one line that counts the operator's own items, by kind and by project, or `Nothing waits on you.`; reads no git |
 | `moxi rounds list [PROJECT] --numbers [--json]` | the numbers of the closed rounds, summed key by key; a dropped round's are not summed |
@@ -594,7 +594,7 @@ refused, whichever key it sets. Turning the rule on is not.
 
 **By itself.** Where `notices.timer` runs, its pass looks at each `"grouped"` project's
 list, makes each due group as `--open` does, and tells the project's lead which fixes
-are in it, once for each round. It makes none for a project on hold, one with no lead,
+are in it, once for each round. It makes none for a parked project, one with no lead,
 or one whose log can't be read, and never a second group of a package while an earlier
 one is open. A message to the lead that failed is tried again at the next pass. So a fix
 goes on the list, and a group comes out of it. While `notices.timer` is off nothing makes
@@ -941,16 +941,23 @@ with no open build that a park mark covers reads at the level that never runs in
 API's `build_levels`, unless its build finished: a finished stage, like the list, reads
 at none whatever mark covers it.
 
-`next` says `on hold: stage's mark, record PTR`, `project's mark`, or `level parked`
-for a build parked by its level (`reason TEXT` where the mark gave no pointer), and under
-it `release:` the command that releases it: `moxi rounds mark ROUND B<n> --level LEVEL
---reason TEXT` for a level, `--release --record PTR` for a mark. The list
-groups held stages on the round's line, and `show` gives the same line under the round's
-stages. The list's JSON row and `show --json` have `on_hold`, a list of `stage`,
+`next` says `parked: own mark, record PTR` for the stage's own mark, `project's mark`,
+or `level parked` for a build parked by its level (`reason TEXT` where the mark gave no
+pointer), and under it `release:` the command that releases it: `moxi rounds mark ROUND
+B<n> --level LEVEL --reason TEXT` for a level, `--release --record PTR` for a mark. The
+list groups parked stages on the round's line (`parked: B1 (own mark, record PTR); B2
+(project's mark, record PTR)`), and `show` gives the same line under the round's stages.
+A project's mark, or a stage's mark from an older log, can cover a stage whose open build
+stands at a level that runs, so the lander and the launcher still take that build; the
+list names each such stage after the parked part, with the mark that parks its build too
+(`parked, but its build still runs: B1 (moxi rounds mark ROUND B1 --park --reason
+TEXT)`), and its JSON row has `parked_running`, a list of `stage` and `command`, empty
+for a round with none. The list's JSON row, `show --json` and `next --json` keep the
+field name `on_hold`, a list of `stage`,
 `whose` (`stage`, `project` or `level`), `record`, `by`, `at`, `reason`, and for a level
 its `level` and the build's `kind`. The Rounds page says these stages are parked, with
 the same words, one line for each thing that parks them (`B1, B3 parked (project's mark,
-record PTR)`), under the round and in the phone sheet; its history says `park marked` for
+record PTR)`, `B4 parked (own mark, record PTR)`), under the round and in the phone sheet; its history says `park marked` for
 each mark, a `hold.marked` from an older log included. The page's feed keeps the field
 name `on_hold`. This mark is separate from a launcher's `job held` and a merge
 queue member that is held; those keep their own words.
@@ -1064,11 +1071,12 @@ commission block to `commission.txt` in the build's scratch folder; and tells th
 lead once, by comms. Where the lead gave a body with `mark --start-queued --brief FILE`,
 it also writes the builder's brief, `brief-build.md` beside the block (the block, then
 the body), and marks the build step `--queued` with it, so the queue starts the build. A
-stage `on hold` is passed over before any of this, including the rest of a self-start
-cut off after its commission. The self-start's own commission reads the hold again under
-the round's and the project's locks, and its later queued mark does the same, so a hold
-marked during the pass still stands. If the project's log can't be read, the pass starts
-nothing in that project and goes on with the others. Once the hold is released, the next
+parked stage is passed over before any of this, including the rest of a self-start cut
+off after its commission (`ROUND B2 is parked: own mark, record PTR`). The self-start's
+own commission reads the park again under the round's and the project's locks, and its
+later queued mark does the same, so a park marked during the pass still stands. If the
+project's log can't be read, the pass starts nothing in that project and goes on with
+the others. Once the park is released, the next
 pass starts the stage; a commission or queued mark by hand still works. A refusal at
 any step is told to the lead once per step and code, and leaves what was done standing:
 a stage commissioned stays commissioned. A
@@ -3553,7 +3561,7 @@ nothing left waiting, is told to the same names once. Each repo's count is its o
 **The ready list.** A stage that reads ready and that nobody has taken up is named
 once, in a list. Such a stage is in an open round's plan, its `commission` reads
 ready, and it has no build, no recorded start, no open queue job (running, waiting or
-held) and no hold, its own or its project's (see Putting work on hold). A stage that
+held) and no park mark, its own or its project's (see Parking work). A stage that
 stands for a child round is never in it. A pass that first finds a stage so begins its
 wait, as a `ready` row in `stalls.jsonl`; the wait ends when a pass finds it not so,
 and goes on over a gap with no pass, such as a computer that is off at night. A stage
@@ -3566,7 +3574,7 @@ named to each recipient once, for good: a later wait of the same stage is shown 
 told again. Each recipient gets at most one list in 24 hours, so a stage that comes due
 within them waits for the next list. The list is written down and sent as the stalls
 are, with no heads-up. At 0 days no list is sent, and `moxi rounds list` still shows
-each such stage from its first day. To keep a stage out on purpose, put it on hold:
+each such stage from its first day. To keep a stage out on purpose, park it:
 
 ```text
 2 stages are ready and nobody has started them.
@@ -3582,7 +3590,7 @@ line names the kind, and adds `--unblocks REF` when the kind names what it unblo
 
 `moxi rounds list` shows every such stage on its round's line, with how long it has
 been ready (`B4 ready since DATE (8 days), not started`), from the record of the last
-pass, less a stage the index already knows to be on hold or to have a build; its JSON
+pass, less a stage the index already knows to be parked or to have a build; its JSON
 row has `ready_stages`, a list of `name`, `scope` and `since`.
 
 `moxi-rounds-notices --ready-list` prints the lists a pass would send now, each with its
@@ -5959,7 +5967,7 @@ KIND (given by C<n>), level LEVEL`, with `agreed by` the ruling that agreed to i
 the questions put or named.
 
 **A kind owed.** While a round has a stage not yet commissioned (one built here with no
-build open or finished: never commissioned, its build dropped, on hold or waiting) and no
+build open or finished: never commissioned, its build dropped, parked or waiting) and no
 ruling that names a kind stands, `moxi rounds rule` refuses a plain ruling of the round
 that gives no `--build-kind`, with nothing written and exit 3, listing the kinds
 configured in the config's order, each with its level and doc, and the command:
@@ -6156,7 +6164,7 @@ line of `show` where the merge queue holds it at another level.
   ruling a `kind ruled: KIND` part; both read from the index, which rebuilds them from
   the log where it is stale. Its count of parked questions is `parked questions: N`.
 - `next` gives a stage with an open build that is not plain a `level:` line under its
-  head, unless the level holds it, and a held stage the `release:` line under `on hold:`.
+  head, unless the level parks it, and a parked stage the `release:` line under `parked:`.
 - `queue` says each member's level after its tip where it is not plain, an old urgent
   member as before (`urgent (by NAME)`), `in batch N at LEVEL until it ends` for a
   member whose batch was built at another level, and `not taken until released` for a

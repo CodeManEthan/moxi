@@ -16,12 +16,12 @@ build in its `needs` finished, no question holding it, the design verified. A st
 that waits is not touched and nothing is told; the one wait told is a need that can
 never be met (`needs-gone`), once per need.
 
-**On hold.** A stage on hold (`on_hold`) is passed over: the pass says so and tells
-nobody, and a later pass starts it once the hold is off. The pass reads the hold first,
-and `commission` reads it again under the locks its write holds, so a hold marked
-between the two stands. A start that was cut off is read again just before it is taken
-up. Where the project's log can't be read a hold may be there unseen, so nothing of that
-project is started or taken up. A project with no log yet has no hold.
+**Parked.** A parked stage (`parked`) is passed over (`PASSED_OVER`): the pass says so
+and tells nobody, and a later pass starts it once the park is off. The pass reads the
+park first, and `commission` reads it again under the locks its write holds, so a park
+marked between the two stands. A start that was cut off is read again just before it is
+taken up. Where the project's log can't be read a park may be there unseen, so nothing
+of that project is started or taken up. A project with no log yet has no park.
 
 **How**, in order, each step through the verb that owns it:
 
@@ -54,7 +54,7 @@ question on the record, so a later yes raises the build.
 is queued. The block is written and the lead is told once, under the key
 `("started", round, stage, build, "parked")`, that nothing builds it until a lead
 releases it. `DONE_FILE` is not written, so the first pass after the release does steps
-2 to 4 as for a start cut off. A pass before that says it is on hold, and tells the
+2 to 4 as for a start cut off. A pass before that says it is parked, and tells the
 parked line again under the same key while the build stands at the level its commission
 gave it, so a start cut off before its tell is told too.
 
@@ -99,7 +99,7 @@ from pathlib import Path
 from moxi import files
 
 from . import (acts, briefing, commissioning, ending, flows, folders, kind_guards,
-               leads, level_asks, levels, needs, on_hold, places, pointers, questions,
+               leads, level_asks, levels, needs, parked, places, pointers, questions,
                showing, sizing, stages, start_kinds, step_workers, steps, telling,
                verdicts, write)
 from . import settings as own
@@ -144,6 +144,8 @@ TAKEN = "taken"
 NOT_STARTED = "refused"
 GONE = "needs-gone"
 PARKED = "parked"
+#: A parked stage the pass passed over, which it did not commission.
+PASSED_OVER = "passed over"
 
 
 @dataclass(frozen=True)
@@ -194,7 +196,7 @@ class SetStart:
 class Start:
     """What the self-start did with one stage: the round's `name`, the `stage`, its
     `outcome` (`QUEUED`, `READY`, `PARKED`, `TAKEN`, `NOT_STARTED`, `GONE` or
-    `on_hold.WORDS`), the `lead` told (None when the round has none), the `step` and
+    `PASSED_OVER`), the `lead` told (None when the round has none), the `step` and
     `code` of a refusal, the `build` id and the `block` and `brief` files written, and
     `line`, what it said."""
 
@@ -511,7 +513,7 @@ def _run(rounds: Iterable[tuple[str, showing.Shown]], *, by: str, settings, comm
                 if cut_off is not None:
                     done.append(_resume(ctx, cut_off))
                 continue
-            hold = on_hold.of(state, shown.register, stage.id)
+            hold = parked.of(state, shown.register, stage.id)
             if hold is not None:
                 done.append(_held(ctx, hold))
                 continue
@@ -540,17 +542,17 @@ class _Context:
     say: Callable[[str], None] | None
 
 
-def _held(ctx: _Context, hold: on_hold.Hold) -> Start:
+def _held(ctx: _Context, hold: parked.Hold) -> Start:
     """Say why the self-start passed over the stage, without telling anyone."""
-    line = (f"{ctx.name} {ctx.stage} is {on_hold.WORDS}: "
-            f"{on_hold.said(hold.data())}")
+    line = (f"{ctx.name} {ctx.stage} is {parked.WORDS}: "
+            f"{parked.said(hold.data())}")
     if ctx.say is not None:
         ctx.say(line)
-    return Start(ctx.name, ctx.stage, on_hold.WORDS, line, lead=ctx.lead)
+    return Start(ctx.name, ctx.stage, PASSED_OVER, line, lead=ctx.lead)
 
 
 def _unread(ctx: _Context, log_name: str, unreadable: Unreadable) -> Start:
-    """Say that the log `log_name` could not be read for a hold, so the stage was not
+    """Say that the log `log_name` could not be read for a park, so the stage was not
     started, without telling anyone."""
     line = (f"{ctx.name} {ctx.stage} was not started: {log_name} could not be read "
             f"({unreadable.file} line {unreadable.line} {unreadable.problem})")
@@ -602,9 +604,9 @@ def _start(ctx: _Context, ahead: Given | None) -> Start:
         return _refused(ctx, COMMISSION, None, [exc.reason])
     lines = list(made.block.lines) if made.block is not None else []
     if _never_runs(made.event):
-        parked = _parked(ctx, build=made.build, scratch=made.scratch, lines=lines,
-                         commissioned=made.event)
-        return parked if parked.outcome == PARKED else _ended(parked, made.scratch)
+        kept = _parked(ctx, build=made.build, scratch=made.scratch, lines=lines,
+                       commissioned=made.event)
+        return kept if kept.outcome == PARKED else _ended(kept, made.scratch)
     return _ended(_carry(ctx, ahead, build=made.build, scratch=made.scratch, lines=lines,
                          marked=False, goes_in=_goes_in(ctx, made.event, made.level)),
                   made.scratch)
@@ -612,7 +614,7 @@ def _start(ctx: _Context, ahead: Given | None) -> Start:
 
 def _never_runs(commissioned: dict) -> bool:
     """Whether the commission gave the build a level that never runs."""
-    return (commissioned.get("as_set") or {}).get("runs") == on_hold.NEVER
+    return (commissioned.get("as_set") or {}).get("runs") == parked.NEVER
 
 
 def _kind_words(ctx: _Context, commissioned: dict) -> str | None:
@@ -695,8 +697,8 @@ def _cut_off(state: states.State, stage_id: str) -> dict | None:
 
 def _resume(ctx: _Context, commissioned: dict) -> Start:
     """Do again the steps after a self-start's commission that were cut off, unless the
-    stage is on hold. The logs are read again here: a pass reads every round before it
-    acts on the first, so a hold may have been marked since."""
+    stage is parked. The logs are read again here: a pass reads every round before it
+    acts on the first, so a park may have been marked since."""
     scratch = Path(places.expand_home(commissioned["scratch"]))
     build = commissioned.get("build")
     try:
@@ -712,9 +714,9 @@ def _resume(ctx: _Context, commissioned: dict) -> Start:
     newest = levels.recorded(state, ctx.stage)
     later = None if newest is None or (first is not None and newest["n"] == first["n"]) \
         else newest
-    hold = on_hold.of(state, shown.register, ctx.stage)
+    hold = parked.of(state, shown.register, ctx.stage)
     if hold is not None:
-        if hold.whose == on_hold.LEVEL and _never_runs(commissioned) and later is None:
+        if hold.whose == parked.LEVEL and _never_runs(commissioned) and later is None:
             # Parked by the level its commission gave it: the tell may have been cut off.
             _tell_parked_again(ctx, commissioned, scratch=scratch, build=build)
         return _held(ctx, hold)
@@ -755,10 +757,10 @@ def _tell_parked_again(ctx: _Context, commissioned: dict, *, scratch: Path,
 
 def _ended(start: Start, scratch: Path) -> Start:
     """Leave `DONE_FILE` in the build's scratch folder: the steps after the commission
-    ended, so no later pass takes them up. A held stage or unreadable project log has
-    not ended these steps and leaves no file. A file that can't be written leaves them
+    ended, so no later pass takes them up. A stage passed over or an unreadable project
+    log has not ended these steps and leaves no file. A file that can't be written leaves them
     to the next pass, whose tells comms sends no second time."""
-    if start.outcome == on_hold.WORDS or (start.outcome == NOT_STARTED
+    if start.outcome == PASSED_OVER or (start.outcome == NOT_STARTED
                                           and start.step is None):
         return start
     try:
@@ -898,5 +900,6 @@ def _tell(ctx: _Context, key: tuple[str, ...], text: str) -> None:
 __all__ = ["EVENT", "SETTING", "STARTED", "REFUSED", "NEEDS_GONE", "PARKED_KEY",
            "COMMISSION", "BRIEF",
            "MARK", "BLOCK_FILE", "BRIEF_FILE", "DONE_FILE", "QUEUED", "READY", "TAKEN", "NOT_STARTED",
-           "GONE", "PARKED", "Given", "SetStart", "Start", "given", "set_start", "is_on",
+           "GONE", "PARKED", "PASSED_OVER", "Given", "SetStart", "Start", "given", "set_start",
+           "is_on",
            "start_ready", "start_round", "after_finish", "code_of"]
