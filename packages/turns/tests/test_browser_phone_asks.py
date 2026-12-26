@@ -83,9 +83,8 @@ def test_on_the_phone_the_asks_row_reads_nothing_and_no_word_of_the_request_show
         context.on("request", lambda request: asked.append(request.url))
         page = pair_page(context, shell)
         entry = page.locator(".entry[data-row='turns.asks']")
-        expect(entry).to_be_attached()
+        expect(entry.locator("moxi-turns-asks")).to_be_attached()
         expect(entry).to_be_hidden()
-        page.wait_for_timeout(1500)
         assert page.evaluate("() => window.__asks") == []
         assert not [url for url in asked if "/m/turns/api/" in url], asked
         assert COMMAND not in page.content()

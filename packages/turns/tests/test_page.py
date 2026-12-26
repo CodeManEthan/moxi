@@ -445,6 +445,7 @@ def test_the_phone_shapes_redact_whatever_holds_a_tools_input():
         "interactions[].detail.rawInput": "redact",
         "interactions[].options[].name": "redact",
         "interactions[].schema": "scrub",
+        "interactions[].session_key": "redact",
     }
     chat = _marks(routes["/api/chat"]["returns"])
     for key in ("input", "title", "whole_content", "locations[].path",

@@ -222,7 +222,11 @@ _INTERACTION_FIELDS = {
     "how": _MAYBE,
     "by": _MAYBE,
 }
-INTERACTION = lb.Out("table", items=_INTERACTION_FIELDS)
+#: The desk's open interaction list also names the owning endpoint.
+INTERACTION = lb.Out("table", items={
+    **_INTERACTION_FIELDS,
+    "session_key": lb.Out("string", mark="redact"),
+})
 
 #: One chat item. A tool call's `content` holds only its output's text; when the agent's
 #: content holds anything else (an edit's diff, a block written before the call ran),

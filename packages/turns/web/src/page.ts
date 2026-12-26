@@ -341,9 +341,11 @@ export class TurnsPage extends LitElement {
     if (frame === null || frame.state === "gone") return nothing;
     const reading = readingLine(frame, this.#waited.waitedMs());
     const now = Date.now() / 1000;
-    const home = this.#feed?.value?.home ?? null;
-    const launches = launchesOf(this.#readsLauncher() ? this.#running : null, this.#feed?.value?.sessions ?? []);
-    const asks = asksBySession(this.#records?.records ?? []);
+    const list = this.#feed?.value;
+    const home = list?.home ?? null;
+    const sessions = list?.sessions ?? [];
+    const launches = launchesOf(this.#readsLauncher() ? this.#running : null, sessions);
+    const asks = asksBySession(this.#records?.records ?? [], sessions);
     return html`<div class="moxi-page" data-state=${frame.state}>
       ${this.#header(frame)}
       ${reading !== null ? html`<p class="reading" data-line="reading" role="status">${reading}</p>` : nothing}
@@ -403,7 +405,7 @@ export class TurnsPage extends LitElement {
       ${repeat(group.sessions, (session) => session.key,
                (session) => this.#row(session, group.group, openKey, acts, now, home,
                                       launches.get(session.key) ?? null,
-                                      (session.session_id && asks.get(session.session_id)) || []))}
+                                      asks.get(session.key) ?? []))}
     </div>`;
   }
 

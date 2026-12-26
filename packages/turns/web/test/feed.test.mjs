@@ -115,6 +115,22 @@ test("a topic event replaces the value while the last read succeeded", async () 
   assert.equal(reads.length, 1);
 });
 
+test("the feed drops an older read and still runs a queued refresh after a topic event", async () => {
+  const old = Promise.withResolvers();
+  const fresh = Promise.withResolvers();
+  const answers = [{ status: 200, data: UP }, old.promise, fresh.promise];
+  const seen = [];
+  const feed = new Feed(async () => answers.shift(), parseList, () => seen.push(feed.value.sessions.length));
+  await feed.refresh();
+  const pending = feed.refresh();
+  feed.refresh();
+  feed.topic({ listed: true, detail: null, sessions: [] });
+  old.resolve({ status: 200, data: UP });
+  fresh.resolve({ status: 200, data: UP });
+  await pending;
+  assert.deepEqual(seen, [1, 0, 1]);
+});
+
 test("a topic event that isn't the shape reads the route again", async () => {
   const { feed, reads } = feedOf([{ status: 200, data: UP }, { status: 200, data: UP }]);
   await feed.refresh();

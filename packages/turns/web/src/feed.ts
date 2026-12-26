@@ -160,6 +160,52 @@ export function failureWhy(status: number): string {
 type Wait = (ms: number) => Promise<void>;
 const sleep: Wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
+/** Runs one read at a time and coalesces calls made during a read. An accepted topic
+ * event makes a read already in flight obsolete. */
+export class Refresh {
+  #read: (current: () => boolean) => Promise<void>;
+  #running: Promise<void> | null = null;
+  #again = false;
+  #closed = false;
+  #topicRevision = 0;
+
+  constructor(read: (current: () => boolean) => Promise<void>) {
+    this.#read = read;
+  }
+
+  get closed(): boolean {
+    return this.#closed;
+  }
+
+  close(): void {
+    this.#closed = true;
+  }
+
+  supersede(): void {
+    this.#topicRevision += 1;
+  }
+
+  run(): Promise<void> {
+    if (this.#closed) return Promise.resolve();
+    if (this.#running) {
+      this.#again = true;
+      return this.#running;
+    }
+    this.#running = (async () => {
+      try {
+        do {
+          this.#again = false;
+          const revision = this.#topicRevision;
+          await this.#read(() => !this.#closed && revision === this.#topicRevision);
+        } while (this.#again && !this.#closed);
+      } finally {
+        this.#running = null;
+      }
+    })();
+    return this.#running;
+  }
+}
+
 /**
  * The data the panel shows, kept current. `refresh()` reads the route; `topic()` takes a
  * topic event. `onChange` is called after every change.
@@ -170,8 +216,9 @@ const sleep: Wait = (ms) => new Promise((done) => setTimeout(done, ms));
  * - Every other answer (any other status, a network failure, a body that isn't JSON or
  *   isn't the route's shape) is a failure. The last value is kept, and the next topic
  *   event or `refresh()` reads the route again.
- * - A topic event replaces the value at once while the last read succeeded; otherwise it
- *   reads the route again, which also sets the clock's offset.
+ * - A topic event replaces the value at once while the last read succeeded and
+ *   supersedes a read already in flight. Otherwise the feed reads the route again,
+ *   which also sets the clock's offset.
  */
 export class Feed<V> {
   /** The last value read, or null before the first. */
@@ -193,9 +240,7 @@ export class Feed<V> {
   #onChange: () => void;
   #wait: Wait;
   #clock: () => number;
-  #running: Promise<void> | null = null;
-  #again = false;
-  #closed = false;
+  #refresh = new Refresh((current) => this.#once(current));
 
   constructor(read: () => Promise<ApiResult>, parse: (data: unknown) => V | null,
               onChange: () => void,
@@ -214,49 +259,36 @@ export class Feed<V> {
 
   /** Stops every change: a later answer or event is dropped. */
   close(): void {
-    this.#closed = true;
+    this.#refresh.close();
   }
 
   /** Reads the route; a call while a read runs makes one more read after it. */
   refresh(): Promise<void> {
-    if (this.#running) {
-      this.#again = true;
-      return this.#running;
-    }
-    this.#running = (async () => {
-      try {
-        do {
-          this.#again = false;
-          await this.#once();
-        } while (this.#again && !this.#closed);
-      } finally {
-        this.#running = null;
-      }
-    })();
-    return this.#running;
+    return this.#refresh.run();
   }
 
   /** One topic event. */
   topic(data: unknown): void {
-    if (this.#closed) return;
+    if (this.#refresh.closed) return;
     const value = this.#parse(data);
     if (value === null || this.offset === null || this.failure !== null || this.gone) {
       void this.refresh();
       return;
     }
+    this.#refresh.supersede();
     this.value = value;
     this.readAt = this.now();
     this.#onChange();
   }
 
-  async #once(): Promise<void> {
+  async #once(current: () => boolean): Promise<void> {
     let answer = await this.#read();
-    for (let tries = 0; answer.status === 503 && tries < RETRIES && !this.#closed; tries += 1) {
+    for (let tries = 0; answer.status === 503 && tries < RETRIES && current(); tries += 1) {
       await this.#wait(RETRY_MS);
-      if (this.#closed) return;
+      if (!current()) return;
       answer = await this.#read();
     }
-    if (this.#closed) return;
+    if (!current()) return;
     const at = this.#clock();
     this.loading = false;
     const data = answer.data as Record<string, unknown> | null;

@@ -603,9 +603,9 @@ class Reader:
                 "reach": reach, "sessions": rows}
 
     def interactions(self) -> list[dict[str, Any]]:
-        """Every open interaction, oldest first."""
+        """Every open interaction with its owning endpoint's key, oldest first."""
         with self._lock:
-            rows = [dict(row) for held in self._held.values()
+            rows = [dict(row, session_key=held.key) for held in self._held.values()
                     for row in held.interactions if row.get("closed_at") is None]
         rows.sort(key=lambda row: (row.get("opened_at") or 0, row.get("interaction") or ""))
         return rows

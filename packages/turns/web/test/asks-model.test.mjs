@@ -17,9 +17,11 @@ const NOW = at("14:30");
 const A = "aaaaaaaa-1111-4111-8111-111111111111";
 const B = "bbbbbbbb-2222-4222-8222-222222222222";
 const C = "cccccccc-3333-4333-8333-333333333333";
+const KEYS = new Map([[A, "grok-a"], [B, "grok-b"], [C, "grok-c"]]);
 
 const ask = (interaction, session_id, opened, own = "git push", title = "Run a command") => ({
-  interaction, session_id, agent_id: null, kind: "permission", title, detail: { title: own, kind: "execute",
+  interaction, session_id, session_key: KEYS.get(session_id) ?? null, agent_id: null,
+  kind: "permission", title, detail: { title: own, kind: "execute",
   locations: [], rawInput: null }, options: [], schema: null, turn_id: null, opened_at: opened, closed_at: null,
   how: null, by: null });
 const session = (key, id, extra = {}) => ({
@@ -63,16 +65,17 @@ test("the route's and the topic's values both parse, and a closed or broken reco
   assert.equal(parseInteractions(null), null);
 });
 
-test("requests group by session, oldest first; with a time, only those open a second", () => {
+test("requests group by their endpoint, oldest first; with a time, only those open a second", () => {
   assert.equal(SHOW_AFTER_S, 1);
   const records = [ask("i3", B, at("14:10")), ask("i2", A, at("14:05")), ask("i1", A, at("14:02")),
                    ask("i4", null, at("14:01"))];
-  const all = asksBySession(records);
-  assert.deepEqual([...all.keys()], [A, B]);
-  assert.deepEqual(all.get(A).map((one) => one.interaction), ["i1", "i2"]);
+  const sessions = [session("grok-a", A), session("grok-b", B)];
+  const all = asksBySession(records, sessions);
+  assert.deepEqual([...all.keys()], ["grok-a", "grok-b"]);
+  assert.deepEqual(all.get("grok-a").map((one) => one.interaction), ["i1", "i2"]);
   const fresh = at("14:10");
-  assert.deepEqual([...asksBySession(records, fresh + 0.5).keys()], [A]);
-  assert.deepEqual([...asksBySession(records, fresh + 1).keys()], [A, B]);
+  assert.deepEqual([...asksBySession(records, sessions, fresh + 0.5).keys()], ["grok-a"]);
+  assert.deepEqual([...asksBySession(records, sessions, fresh + 1).keys()], ["grok-a", "grok-b"]);
   assert.equal(nextShowAt(records, fresh + 0.5), fresh + 1);
   assert.equal(nextShowAt(records, fresh + 1), null);
 });
@@ -137,6 +140,18 @@ test("a waiting session's fact keeps its mark, says waiting on you since its old
   assert.deepEqual(homeFacts(list([session("grok-a", A)]), null, NOW).facts[0].words, "working");
 });
 
+test("the count and facts join only the endpoint that owns a shared session id", () => {
+  const sessions = [session("grok-a", A), session("opencode-a", A, { harness: "opencode" })];
+  const owned = ask("i1", A, at("14:02"));
+  const records = parseInteractions([owned]);
+  assert.deepEqual(row(sessions, records).items.map((item) => item.key), [`grok/${A}`]);
+  assert.deepEqual(homeFacts(list(sessions), records, NOW).facts.filter((fact) => fact.yours)
+    .map((fact) => fact.key), [`grok/${A}`]);
+  const unknown = parseInteractions([{ ...owned, session_key: undefined }, { ...owned, session_id: B }]);
+  assert.equal(row(sessions, unknown), null);
+  assert.equal(homeFacts(list(sessions), unknown, NOW).facts.some((fact) => fact.yours), false);
+});
+
 // -- the reader ------------------------------------------------------------------------------
 
 test("the reader keeps the last good read and the topic's list, and a failed read is null", async () => {
@@ -155,3 +170,19 @@ test("the reader keeps the last good read and the topic's list, and a failed rea
   records.topic([ask("i3", B, 3)]);
   assert.equal(records.records, null);
 });
+
+for (const staleHasAsk of [true, false]) {
+  test(`the topic can ${staleHasAsk ? "close" : "open"} a request while an older HTTP read is held`, async () => {
+    const one = ask("i1", A, 1);
+    const { promise, resolve } = Promise.withResolvers();
+    let changes = 0;
+    const records = new Records(() => promise, () => { changes += 1; });
+    const pending = records.refresh();
+    records.topic(staleHasAsk ? [] : [one]);
+    assert.equal(records.answered, true);
+    resolve({ status: 200, data: { interactions: staleHasAsk ? [one] : [] } });
+    await pending;
+    assert.deepEqual(records.records.map((record) => record.interaction), staleHasAsk ? [] : ["i1"]);
+    assert.equal(changes, 1);
+  });
+}

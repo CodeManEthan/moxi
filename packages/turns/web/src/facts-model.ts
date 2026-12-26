@@ -145,12 +145,12 @@ export function homeFacts(list: SessionList | null, records: readonly Interactio
                           now: number | null = null): HomeReport | null {
   if (list === null || !list.listed) return null;
   const byClaim = new Map(list.sessions.map((session) => [claimOf(session), session]));
-  const asks = records === null || now === null ? new Map<string, Interaction[]>() : asksBySession(records, now);
+  const asks = records === null || now === null ? null : asksBySession(records, list.sessions, now);
   const stamp = (at: number): string => new Date(at * 1000).toISOString(); // noqa: MX7 -- a machine stamp in Home's facts
   const facts = Object.entries(liveOf(list)).map(([key, live]): HomeFact => {
     const mark = live.in_turn ? "working" : "idle";
     const session = byClaim.get(key);
-    const open = session?.session_id ? asks.get(session.session_id) : undefined;
+    const open = session === undefined ? undefined : asks?.get(session.key);
     if (open !== undefined) return { key, mark, words: WAITING_ON_YOU, since: stamp(open[0].opened_at), yours: true };
     const fact: HomeFact = { key, mark, words: live.state };
     const at = session === undefined ? null : sinceOf(session, live.in_turn);

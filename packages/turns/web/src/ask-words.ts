@@ -11,12 +11,17 @@
 
 import type { ApiResult } from "/m/ui/client.js";
 
+import { Refresh } from "./feed.ts";
+import type { Session } from "./feed.ts";
+
 /** One open request, as `/api/interactions` and its topic carry it. The desk reads
  * `detail.title`, the agent's own title; `title` is the kind of call in plain words for a
  * permission, the question for a question. */
 export interface Interaction {
   interaction: string;
   session_id: string | null;
+  /** The owning endpoint's key, from the desk's interactions list. */
+  session_key: string | null;
   title: string;
   detail: { title: string | null };
   /** When the request opened, epoch seconds on the server's clock. */
@@ -56,11 +61,12 @@ export function askWords(records: readonly Interaction[]): string | null {
 /** One request as the route or the topic gives it, or null when it isn't one or is closed. */
 function parseOne(row: unknown): Interaction | null {
   if (typeof row !== "object" || row === null) return null;
-  const { interaction, session_id, title, detail, opened_at, closed_at } = row as Record<string, unknown>;
+  const { interaction, session_id, session_key, title, detail, opened_at, closed_at } = row as Record<string, unknown>;
   if (!isText(interaction) || typeof opened_at !== "number" || !Number.isFinite(opened_at)) return null;
   if (closed_at !== null && closed_at !== undefined) return null;
   const own = typeof detail === "object" && detail !== null ? (detail as Record<string, unknown>).title : null;
   return { interaction, session_id: isText(session_id) ? session_id : null,
+           session_key: isText(session_key) ? session_key : null,
            title: typeof title === "string" ? title : "", detail: { title: typeof own === "string" ? own : null },
            opened_at };
 }
@@ -75,18 +81,21 @@ export function parseInteractions(data: unknown): Interaction[] | null {
   return rows.map(parseOne).filter((one): one is Interaction => one !== null);
 }
 
-/** Each session's open requests by session id, the oldest first (ties by id). With
- * `now`, only those open `SHOW_AFTER_S` or more by then; a request with no session id is
- * left out, as no row can show it. */
-export function asksBySession(records: readonly Interaction[], now: number | null = null): Map<string, Interaction[]> {
+/** Open requests by owning endpoint, oldest first (ties by request id). A request
+ * belongs to a row only while that endpoint lists the session the request names.
+ * With `now`, include only requests open for at least `SHOW_AFTER_S`. */
+export function asksBySession(records: readonly Interaction[], sessions: readonly Session[],
+                              now: number | null = null): Map<string, Interaction[]> {
   const found = new Map<string, Interaction[]>();
+  const sessionIds = new Map(sessions.map((session) => [session.key, session.session_id]));
   const sorted = [...records].sort((a, b) => a.opened_at - b.opened_at
     || (a.interaction < b.interaction ? -1 : a.interaction > b.interaction ? 1 : 0));
   for (const record of sorted) {
-    if (record.session_id === null) continue;
+    const key = record.session_key;
+    if (key === null || record.session_id === null || sessionIds.get(key) !== record.session_id) continue;
     if (now !== null && now < record.opened_at + SHOW_AFTER_S) continue;
-    const held = found.get(record.session_id);
-    if (held === undefined) found.set(record.session_id, [record]);
+    const held = found.get(key);
+    if (held === undefined) found.set(key, [record]);
     else held.push(record);
   }
   return found;
@@ -98,7 +107,7 @@ export function nextShowAt(records: readonly Interaction[], now: number): number
   let next: number | null = null;
   for (const record of records) {
     const at = record.opened_at + SHOW_AFTER_S;
-    if (record.session_id !== null && at > now && (next === null || at < next)) next = at;
+    if (record.session_key !== null && record.session_id !== null && at > now && (next === null || at < next)) next = at;
   }
   return next;
 }
@@ -107,7 +116,7 @@ export function nextShowAt(records: readonly Interaction[], now: number): number
  * The open requests, kept current: `refresh()` reads `/api/interactions`, `topic()` takes
  * the topic's whole list. `records` is null before the first good read and after a read
  * that failed, until the next good one or a topic event. `onChange` is called after every
- * change. One read runs at a time, and a call meanwhile makes one more after it.
+ * change. The latest topic list takes precedence over a read already in flight.
  */
 export class Records {
   records: Interaction[] | null = null;
@@ -115,9 +124,7 @@ export class Records {
   answered = false;
   #read: () => Promise<ApiResult>;
   #onChange: () => void;
-  #running: Promise<void> | null = null;
-  #again = false;
-  #closed = false;
+  #refresh = new Refresh((current) => this.#once(current));
 
   constructor(read: () => Promise<ApiResult>, onChange: () => void) {
     this.#read = read;
@@ -126,44 +133,35 @@ export class Records {
 
   /** Stops every change: a later answer or event is dropped. */
   close(): void {
-    this.#closed = true;
+    this.#refresh.close();
   }
 
   refresh(): Promise<void> {
-    if (this.#running) {
-      this.#again = true;
-      return this.#running;
-    }
-    this.#running = (async () => {
-      try {
-        do {
-          this.#again = false;
-          let answer: ApiResult;
-          try {
-            answer = await this.#read();
-          } catch {
-            answer = { status: 0, data: null };
-          }
-          if (this.#closed) return;
-          this.records = answer.status === 200 ? parseInteractions(answer.data) : null;
-          this.answered = true;
-          this.#onChange();
-        } while (this.#again && !this.#closed);
-      } finally {
-        this.#running = null;
-      }
-    })();
-    return this.#running;
+    return this.#refresh.run();
   }
 
   topic(data: unknown): void {
-    if (this.#closed) return;
+    if (this.#refresh.closed) return;
     const records = parseInteractions(data);
     if (records === null) {
       void this.refresh();
       return;
     }
+    this.#refresh.supersede();
     this.records = records;
+    this.answered = true;
+    this.#onChange();
+  }
+
+  async #once(current: () => boolean): Promise<void> {
+    let answer: ApiResult;
+    try {
+      answer = await this.#read();
+    } catch {
+      answer = { status: 0, data: null };
+    }
+    if (!current()) return;
+    this.records = answer.status === 200 ? parseInteractions(answer.data) : null;
     this.answered = true;
     this.#onChange();
   }

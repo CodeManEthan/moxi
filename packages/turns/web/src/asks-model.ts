@@ -68,7 +68,7 @@ export function asksRow(list: SessionList | null, records: readonly Interaction[
                         facts: Readonly<Record<string, Named>>, now: number, times: Times,
                         { hasSessions }: { hasSessions: boolean }): Row | null {
   if (list === null || !list.listed || records === null) return null;
-  const asks = asksBySession(records, now);
+  const asks = asksBySession(records, list.sessions, now);
   const counts = new Map<string, number>();
   for (const session of list.sessions) {
     const claim = claimOf(session);
@@ -77,7 +77,7 @@ export function asksRow(list: SessionList | null, records: readonly Interaction[
   const waiting = [];
   for (const session of list.sessions) {
     const claim = claimOf(session);
-    const open = session.session_id === null ? undefined : asks.get(session.session_id);
+    const open = asks.get(session.key);
     if (claim === null || counts.get(claim) !== 1 || open === undefined) continue;
     const named = Object.hasOwn(facts, claim) ? facts[claim]?.name : undefined;
     const title = session.typed_name || (oneLine(named) ? named : null) || nameOf(session, now, times);

@@ -1876,8 +1876,10 @@ the panel.
   the session did not answer in time`). News leads with what a waiting session asks:
   `asks: git push`, the first line of the agent's own title for its request, cut at 80
   characters, or `has several requests`; the panel reads the requests (`/api/interactions`
-  and its topic) for it, and a read that fails leaves the word `waiting` alone. Then it is
-  what is busy: `1 subagent busy`, `1
+  and its topic) for it, and a read that fails leaves the word `waiting` alone. On the
+  desk each request in that list carries `session_key`, the owning endpoint's `key` in
+  `/api/sessions`. The phone gets null for that key. Home and Live sessions match the
+  key and the session id together. News then lists what is busy: `1 subagent busy`, `1
   teammate busy`, `<n> shells running`, `draft not sent` for a Claude Code session with
   text in its prompt box. An agent's own description is not on the row; the opened row's
   `Agents` line has it. Harness is the harness's name (`Claude Code`).

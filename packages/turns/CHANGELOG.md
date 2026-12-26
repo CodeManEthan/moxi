@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Home and Live sessions keep the latest request update when a read arrives late.
+  Requests follow their owning endpoint even when harnesses return the same session id.
 - A session that holds a request open says so on Home and on Live sessions. A new Home row,
   `asks`, counts each waiting session once at `needs` 20, names it and says what it asks
   (`asks: git push`, or `has several requests`) since when, a second after the request
