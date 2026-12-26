@@ -1,0 +1,17 @@
+{
+  "tip": "b090ca1e4e4294d793309a45379ee9522cd98f55",
+  "base": "1afbf46ad78a2779ab75ac8dcc86e404dcb077c9",
+  "command": "uv run --locked moxi-dev check --base 1afbf46ad78a2779ab75ac8dcc86e404dcb077c9",
+  "exit": 0,
+  "packages": {
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 8
+  },
+  "duration_s": 1044,
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy; older than 2.54). Playwright chromium 1248 symlinked to preinstalled 1243; browser launch ok. launcher: 13927 passed, 8 skipped."
+}
