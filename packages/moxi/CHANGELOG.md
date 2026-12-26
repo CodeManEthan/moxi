@@ -32,6 +32,19 @@
   `fix`; the doctor's row for it names the command that clears it. `moxi doctor --json`
   adds `problem`, `fix_words` and `fix_command` to a row that carries them, and the plain
   report prints a row's problem before its detail.
+- An announcement may give `SHORT_SUMMARY`, a few words that read on from the module's
+  name, and `SHOWN_ON`, for a module with no page, the modules whose pages show its work
+  with the words read before each page's title; neither needs a raised `ANNOUNCES`, and
+  `Found` carries both as `short_summary` and `shown_on`. An empty or multi-line
+  `SHORT_SUMMARY`, or a `SHOWN_ON` that is no table of module names to one line each,
+  makes the module broken with the reason. `moxi.modules.CORE_SHORT_SUMMARY` is the
+  core's own line, which `moxi modules --json` gives as its top-level `short_summary`.
+  A catalogue row may give `requires`, the modules it needs besides the core
+  (`catalogue.Entry.requires`, None when the row doesn't say); `parse` refuses one that is
+  no list of module names, names one twice or names its own module. The shipped
+  catalogue, now version 15, gives every row's. Each row of `moxi modules --available
+  --json` gains `brings`, what installing it would add beside it
+  (`catalogue.Catalogue.brings`), null when that is unknown.
 - Announcement schema 6 adds a `DAEMONS` or `TIMERS` entry's words for a person, each
   optional and one line: `title` (at most 40 characters), `purpose` (at most 160) and,
   for a daemon only, `needed_by` (at most 160). A module that gives one without
