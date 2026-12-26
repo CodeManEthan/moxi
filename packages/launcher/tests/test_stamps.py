@@ -109,6 +109,7 @@ def test_a_launch_without_stamps_records_none(work, harness, spawned):
     ("MOXI_TURNS_COMMANDS", "the launch stamps itself"),
     ("OTHER_NAME", "no module's variable"),
     ("MOXI_MEMORY_SOMETHING_ELSE", "not in memory's SESSION_ENV"),
+    ("MOXI_COMMS_OPERATOR", "the operator's own stamp"),
 ])
 def test_a_stamp_outside_its_owners_prefix_is_refused_with_nothing_written(
         work, harness, spawned, memory_lists, name, said):
