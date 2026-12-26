@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The live chat's note that the agent started work on its own stands in from the box's edge,
+  as everything around it does.
 - On the phone, a chat tool row no longer shows what the tool printed, which could hold a
   secret. A call that has run, or may have, says that any output is hidden there and can be
   read at the desk.

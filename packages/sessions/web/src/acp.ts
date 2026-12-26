@@ -247,7 +247,8 @@ export class SessionsChat extends InteractionsElement {
     .composer { display: grid; gap: 7px; padding: 10px 12px; border-top: 1px solid var(--moxi-border); }
     textarea { box-sizing: border-box; width: 100%; min-height: 68px; resize: vertical; }
     .controls { display: flex; flex-wrap: wrap; gap: 7px; }
-    .phone-note { margin: 0; padding: 8px 12px; border-top: 1px solid var(--moxi-border); }
+    .phone-note, .own-work { margin: 0; padding: 8px 12px; }
+    .phone-note { border-top: 1px solid var(--moxi-border); }
   `];
 
   static properties = { session: { type: String }, harness: { type: String } };
@@ -431,7 +432,7 @@ export class SessionsChat extends InteractionsElement {
         ? repeat(items, (item) => item.id, (item) => this.#item(item, live?.agents ?? []))
         : html`<li class="dim">No live chat yet.</li>`}</ol>
       ${noPhoneActs ? html`<p class="phone-note dim">Requests can be shown here, but you can answer them only at the desk.</p>` : nothing}
-      ${acts.release ? html`<p class="dim">The agent started work on its own, and Moxi can't see that work end.</p>` : nothing}
+      ${acts.release ? html`<p class="own-work dim">The agent started work on its own, and Moxi can't see that work end.</p>` : nothing}
       ${this.#pickers.length ? html`<div class="pickers" aria-label="Session options">${this.#pickers.map((picker) => html`<label>${picker.name}
         <select @change=${(event: Event) => void this.#setPicker(picker, (event.target as HTMLSelectElement).value, event.target as HTMLSelectElement)}>
           ${picker.options.map((option) => html`<option value=${JSON.stringify(option.value)}
