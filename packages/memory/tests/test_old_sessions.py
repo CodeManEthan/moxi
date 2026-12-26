@@ -2565,6 +2565,55 @@ def test_it_says_when_there_is_nothing_to_take_out(remove, moment_past, spawned)
     assert spawned == [] and removal() is None
 
 
+def damaged_and_built_again(moment):
+    """What the index held of an old session is lost; its entry stays."""
+    chat = Chat("claude", moment - 9000).say("oldword")
+    run()
+    turn_switch(on=False)
+    with damaged_now():
+        run("rebuild")
+    return chat.sid
+
+
+def started_and_never_read(moment):
+    sc = state.connect()
+    table.write_start(sc, "claude", "s1", "a project", now=moment - 60)
+    sc.close()
+    return "s1"
+
+
+@pytest.mark.parametrize("left", [damaged_and_built_again, started_and_never_read])
+def test_an_old_session_only_the_table_holds_is_taken_out_too(left, remove, moment_past,
+                                                              monkeypatch, capsys):
+    sid = left(moment_past)
+    children = Children(monkeypatch)
+    turn_switch(on=False)
+    said = memory(capsys, "old-sessions", "disable")[1]
+    assert "the list of sessions still names 1 session from before then. To take" in said
+    assert "searched" not in said
+    code, out, _ = remove()
+    assert code == 1 and "That is 1 entry in the list of sessions, with its name" in out
+    assert "no file" not in out and table_sessions() == {sid}
+    code, out, _ = remove("--yes")
+    assert code == 0 and out.endswith(STARTED)
+    children.run()
+    assert table_sessions() == set() and removal() is None
+    assert "Memory holds nothing from before" in remove("--yes")[1]
+    assert children.left == [] and removal() is None
+
+
+def test_both_commands_tell_the_sessions_with_lines_from_those_only_listed(
+        moment_past, spawned, capsys):
+    old_gone_and_new(moment_past)
+    started_and_never_read(moment_past)
+    turn_switch(on=False)
+    said = memory(capsys, "old-sessions", "disable")[1]
+    assert (" 2 sessions read earlier can still be searched, and the list of sessions still "
+            "names 1 more from before then. To take them out") in said
+    said = memory(capsys, "old-sessions", "remove")[1]
+    assert "That is 2 sessions, some only in part. The list of sessions names 1 more, " in said
+
+
 def test_it_doesnt_say_nothing_is_there_while_the_last_index_is(moment_past, spawned, capsys):
     newer_without_file(moment_past)
     with index.open_read():

@@ -344,7 +344,8 @@ off; `disable --remove` turns them off and takes them out. Your session files st
 are. It first says how many sessions hold something old, and how many of those have no file
 memory can read now (it is gone, compressed, or in a folder that doesn't answer or that
 memory may not open), so that `enable` couldn't bring them back while that is so. Then it
-asks. Where no person is at a terminal it needs `--yes`.
+asks. Where no person is at a terminal it needs `--yes`. The names and folders in the list
+of sessions go too, also of an old session the index holds nothing of.
 
 It builds a new index in the background from your newer sessions and switches to it. Until
 then a search still finds the old ones, and `moxi memory status` shows how far it is. If the

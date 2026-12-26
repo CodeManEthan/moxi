@@ -2582,12 +2582,6 @@ def _is_called_off(sc, is_on: Callable[[], bool]) -> bool:
     return is_on() or state.read_removal(sc) is None
 
 
-def _old_sessions(sc, not_before: float) -> set[tuple[str, str]]:
-    """Each session of the table whose newest time is before `not_before`."""
-    return set(sc.execute("SELECT harness, session_id FROM sessions WHERE newest < ?",
-                          (not_before,)))
-
-
 def _rebuild(w, *, env, relabel: bool, config, launcher, not_before: float | None,
              is_on: Callable[[], bool], removing: bool = False) -> Report:
     """Build a new generation from every source of every folder that answers, under the
@@ -2685,10 +2679,10 @@ def _rebuild(w, *, env, relabel: bool, config, launcher, not_before: float | Non
                         (h, s) for h, s in every_session
                         if h in keep or h not in job.harnesses}
                     if job.keeps_old:
-                        seen |= _old_sessions(sc, not_before)
+                        seen |= table.older(sc, not_before)
                 dropped = 0
                 if removing:
-                    old_ones = _old_sessions(sc, not_before) - held
+                    old_ones = table.older(sc, not_before) - held
                     # Its read of one may have written the row, which `remove_unseen` keeps.
                     dropped = sum(table.remove(sc, *key) for key in old_ones & job.begun)
                     seen -= old_ones

@@ -65,7 +65,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from . import index, rows, settings, state
+from . import index, rows, settings, state, table
 
 #: The config key of the switch.
 KEY = "ingest.old_sessions"
@@ -222,6 +222,9 @@ class Taken(NamedTuple):
     #: The newer Codex ones that hold a line no file can give again and nothing tells from an
     #: old one.
     untold: frozenset[tuple[str, str]]
+    #: Those of the session table whose newest time is old and of which the index holds no
+    #: line: only their name and folder.
+    entries: frozenset[tuple[str, str]]
 
 
 def count_kept(moment: float, env: Mapping[str, str] | None = None) -> int:
@@ -233,17 +236,39 @@ def count_kept(moment: float, env: Mapping[str, str] | None = None) -> int:
 def to_take_out(moment: float, env: Mapping[str, str] | None = None) -> Taken:
     """What taking old sessions out would take now, by the rule for a stored row
     (`is_surely_new`). A session whose rows only lack what tells their age counts where no
-    file gives it again, since a file does tell. Empty with no index. Raises
-    `index.IndexUnreadable` when the index can't be read now."""
+    file gives it again, since a file does tell. With no index only the session table counts.
+    Raises `index.IndexUnreadable` when the index or that table can't be read now."""
+    listed = _old_entries(moment, env)
     try:
         reader = index.open_read(env)
     except index.IndexMissing:
-        return Taken(frozenset(), frozenset())
+        return Taken(frozenset(), frozenset(), frozenset(listed))
     with reader:
         old, untold = _old_in(reader.conn, moment)
         lost = without_file(untold, reader.conn)
+        held = set(reader.conn.execute("SELECT harness, session_id FROM rows UNION "
+                                       "SELECT harness, session_id FROM tails"))
     codex = {key for key in lost if key[0] == "codex"}
-    return Taken(frozenset(old | lost - codex), frozenset(codex))
+    return Taken(frozenset(old | lost - codex), frozenset(codex), frozenset(listed - held))
+
+
+def _old_entries(moment: float, env) -> set[tuple[str, str]]:
+    """Each session of the table whose newest time is before `moment`."""
+    import sqlite3
+
+    from moxi.store import StoreError
+
+    if not state.path(env).exists():
+        return set()
+    try:
+        sc = state.connect(env, create=False)
+        try:
+            return table.older(sc, moment)
+        finally:
+            sc.close()
+    except (OSError, StoreError, sqlite3.Error, state.Late) as exc:
+        raise index.IndexUnreadable(f"memory's session table can't be read now: {exc}"
+                                    ) from None
 
 
 def holds_old(conn, moment: float) -> bool:

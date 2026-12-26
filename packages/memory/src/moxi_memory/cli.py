@@ -743,13 +743,16 @@ def _take_out(moment: float, args, out) -> int:
         if not any(taken):
             _say_nothing_old(moment, out)
             return codes.OK
-        with index.open_read() as reader:
-            lost = len(old_sessions.without_file(taken.old, reader.conn))
+        lost = 0
+        if taken.old:
+            with index.open_read() as reader:
+                lost = len(old_sessions.without_file(taken.old, reader.conn))
     except (index.IndexMissing, index.IndexUnreadable) as exc:
         raise _CantRead(f"nothing was started. {exc}") from None
     for line in _others_with_old(moment):
         print(line, file=out)
-    question = " ".join(_removal_words(moment, len(taken.old), lost, len(taken.untold)))
+    question = " ".join(_removal_words(moment, len(taken.old), lost, len(taken.untold),
+                                       len(taken.entries)))
     if args.yes:
         print(question.replace("Take", "Taking", 1).replace("memory?", "memory.", 1), file=out)
     elif moxi.terminal.person() is not True:
@@ -762,13 +765,22 @@ def _take_out(moment: float, args, out) -> int:
     return _start_removal(out)
 
 
-def _removal_words(moment: float, n: int, lost: int, untold: int) -> list[str]:
+def _removal_words(moment: float, n: int, lost: int, untold: int, entries: int) -> list[str]:
     """The question before a removal, and what goes: `n` sessions with something old, `lost`
-    of which no file gives again, and `untold` newer Codex ones."""
+    of which no file gives again, `untold` newer Codex ones, and `entries` old ones that only
+    the session table holds."""
     words = [f"Take everything from before {show(moment)} out of memory?"]
     if n:
         words.append(f"That is {n} session{'' if n == 1 else 's'}, some only in part."
                      if n > 1 else "That is 1 session, or a part of it.")
+    if entries and n:
+        words.append(f"The list of sessions names {entries} more, which "
+                     f"{'goes' if entries == 1 else 'go'} too.")
+    elif entries:
+        words.append("That is 1 entry in the list of sessions, with its name and folder; no "
+                     "line of it is held." if entries == 1 else
+                     f"That is {entries} entries in the list of sessions, with their names "
+                     "and folders; no line of them is held.")
     words.append("Your session files stay.")
     if lost:
         words.append(("It has" if n == 1 else
@@ -856,12 +868,18 @@ def _kept_words(moment: float) -> str:
     from . import index, old_sessions
 
     try:
-        n = old_sessions.count_kept(moment)
+        taken = old_sessions.to_take_out(moment)
     except index.IndexUnreadable:
         return " What was read earlier stays."
-    if n == 0:
+    n, entries = len(taken.old), len(taken.entries)
+    if n == entries == 0:
         return ""
-    kept = f" {n} session{'' if n == 1 else 's'} read earlier can still be searched"
+    listed = f"{entries} {'more' if n else 'session' if entries == 1 else 'sessions'}"
+    kept = " " + ", and ".join([
+        *([f"{n} session{'' if n == 1 else 's'} read earlier can still be searched"]
+          if n else []),
+        *([f"the list of sessions still names {listed} from before then"]
+          if entries else [])])
     if _is_removal_asked():
         return f"{kept} until they are taken out, as you asked. See how far it is: {WATCH}"
     return f"{kept}. To take them out: {old_sessions.REMOVE_LINE}"
