@@ -360,7 +360,8 @@ class Row:
     `board.line_builds`); its flow's `steps`, for the board's columns; its history cut to
     what the workers read (`claims`, `workers.READS`); its strip entries (`acts`,
     `board.strip_entries`); its `work` (`session_work.of_part`); what was read of its
-    open builds (`seen`); what the name read needs of it (`facts`, `by_name.facts`)."""
+    open builds (`seen`); what the name read needs of it (`facts`, `by_name.facts`);
+    and its build events of the last day (`day`, `board.day_acts`)."""
 
     name: str
     answers: tuple[Answer, ...]

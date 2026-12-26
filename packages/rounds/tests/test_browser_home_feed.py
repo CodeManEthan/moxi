@@ -4,8 +4,9 @@ side shows rounds' Live tile at 0 and the feed's empty line. Over `page_kit`'s r
 rounds sends its Live tile, the lines with an open build, and the feed's items: the
 counted questions and decisions and the build events of the last day, each with its kind
 and its link to the Rounds page; a build that moves while Home is open gives the feed its
-new item with no reload; and Home with the side open and closed, over long round names and
-a full day's feed, cuts off no text at any width (with `--ui-shots` the test shoots Home)."""
+new item with no reload. The open-side test checks clipping on Home with long round names
+and a full day's feed. The render test checks Home with the side closed and captures it
+once per shot run with `--ui-shots`."""
 
 from __future__ import annotations
 
@@ -169,13 +170,17 @@ def full_shell(ui_shells):
     return shell
 
 
-@pytest.mark.render
-@pytest.mark.parametrize("right_open", [True, False], ids=["open", "closed"])
-def test_home_with_the_right_side_over_a_full_day_cuts_off_no_text(full_shell, ui_contexts,
-                                                                   ui_render, right_open):
-    page = _home(full_shell, ui_contexts, right_open=right_open)
+def test_home_with_the_right_side_open_over_a_full_day_cuts_off_no_text(
+        full_shell, ui_contexts, ui_clip_check):
+    page = _home(full_shell, ui_contexts)
     sent = _last(page)
     assert len([one for one in sent["items"] if one["kind"] == "build"]) == 100, json.dumps(sent)[:400]
-    if right_open:
-        expect(page.locator("#moxi-side-right .moxi-feed-list > li").first).to_be_visible()
+    expect(page.locator("#moxi-side-right .moxi-feed-list > li").first).to_be_visible()
+    ui_clip_check(page)
+
+
+@pytest.mark.render
+def test_home_renders_with_the_right_side_closed(full_shell, ui_contexts, ui_render):
+    page = _home(full_shell, ui_contexts, right_open=False)
+    _last(page)
     ui_render(page, module="ui")
