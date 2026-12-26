@@ -25,6 +25,37 @@
 - The launcher's new `launch-names` component gives Home the name of each running launch by
   its session: its comms identity, else its launch name without its date and time. Home
   ranks saved session titles first, names typed in the harness second, and launch names third.
+- Home's Agents row puts the pinned agents first, in the order they were pinned, then the
+  rest as before; the pins are ui's (kind `agent`, the name as key and label), heard on
+  `ui.pins` with no request of their own. All agents has `<moxi-ui-pin>` beside each
+  agent's name, and New agent's `Pin it to Home`, ticked as it opens, pins the agent it
+  saves. A pinned name past the names one read gives is read once more with a wider
+  `limit`, no wider than the route takes, one such read at a time.
+- Launcher passes the lead to comms in one argument so names starting with a hyphen
+  reach the wrapper. The queue's `LaunchRequest.notify` field is keyword-only, preserving
+  the existing positional arguments.
+- A launch row `steered_by` (`anyone`, `director` or `nobody`; `--steered-by` for one
+  launch, a seat, a project preset or `[defaults]`) says whose messages may go into the
+  agent's running turn, and each launch with a comms name finds its lead (the agent in
+  whose session it was asked, as comms proves it, or a queued run's notified name; none
+  from Home or another machine), records it under `lead` in its values, and passes comms'
+  wrapper `--steered-by` and `--lead` (`--lead=` for none) where the wrapper takes them
+  (`STEERED_BY_WRAPPERS`). A resume or a relaunch keeps both; a fork keeps neither. Beside
+  an older comms, `anyone` and `nobody` are refused and `director` warns.
+- The start estimate counts a placed handoff skill even if the launch log is broken
+  when no start-list text reaches the launch. If the estimate needs the log, a
+  versioned log missing a required table makes the launcher's share unknown.
+- `moxi launcher preview` prints what a launch's agent would read at its start: turns'
+  count (interface 17) of every installed package's start preview, one row each, the
+  total in tokens at 4 characters a token, the start text's room, what is off for this
+  launch or every agent, and the person's own instruction files apart from the total;
+  `--json` adds `start_cost` and `start_cost_problem`. The launcher answers for its own
+  share in the group `moxi.turns.start_previews` (`start_preview`): its seat text, a
+  Codex or ACP session's start lines, the handoff lines read from the launch log opened
+  read-only, its helpers' instructions and lines, and its `moxi-handoff` skill.
+  `api.start_count` asks for the count; `api.preview`, `run`, the page and a relaunch
+  never count. The start context block that showed turns' plan for `parent_instructions`
+  is gone, and so is `Composition.start_kept`; the warnings and `start_plan` stay.
 - A queued job whose rounds line or round step names the role `judge` is counted among
   those that never commit: it ends `done` with no commit and no notice, and a commit it
   made is told "where none is expected".

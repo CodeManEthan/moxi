@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- An active timer with unknown enablement shows its known future run in the Services
+  list, alongside `can't tell`, while the timer is on and its last run did not fail.
+- The Services page says since when a down daemon is down and the code its last process
+  exited with (`down since 18:31`, `It exited with code 1 and is not running.`), and when
+  an armed timer runs next (`last ran 19:00 · next 20:00`); a timer whose last run failed
+  says when it runs again when opened. Each shows only where the supervisor says it, read
+  in the same status call as before, and the down rows rise oldest first. `/api/rows` and
+  `/api/row` give each row `ended`, `exit` and `next_run`, null when not known.
 - The warning before a Stop or Restart of slots' server names each session at the desk
   from launcher's running launches, with launcher installed: the one launch running in
   the session's slot gives its name, and with turns installed too, turns' sessions say

@@ -107,7 +107,12 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   no git there, a preflight line, with where it ran (a tree holds none of the private
   files a check brings; `_ran_words`). A far side whose answer doesn't say where its
   lines ran reads as one that ran them all in a scratch folder. It never fails: a lane
-  that is down costs only its own checks.
+  that is down costs only its own checks. The lanes are asked side by side, from the
+  first rows on, and the doctor reads their answers here in the order the projects name
+  them, waiting up to `LANES_WAIT_S` from when they were asked. Lanes still out give
+  their rows after small fixes, alongside leftovers as each is ready. The doctor stops
+  waiting for lanes `LANES_DEADLINE_S` after the check began. A lane still unanswered
+  when read gets a `warn` row of its own.
 - bookkeeping: `warn` for each project that still sets the legacy `drift_ignore`, which
   is read as more globs of its `bookkeeping.paths` (`bookkeeping.legacy_notes`), with
   the fix, moving its globs there; no row where none does.
@@ -121,7 +126,9 @@ be, with the right mode and size. These look at what rounds needs and keeps:
 - leftovers: the sweep's dry run (`sweeping.account`). `ok` when no folder of an ended
   build and no trash entry is left on this machine; else `warn` with each folder,
   whether it would go or the check that keeps it, and the command that removes what
-  would go. Like every row it only reads: it takes no lock and removes nothing.
+  would go. The scan starts on its own thread after the check lock row. If it is still
+  running after the late lane rows, the doctor waits for it then. Like every row it
+  only reads: it takes no lock and removes nothing.
 
 The doctor only reads. It writes nothing in a rounds folder and nothing in the index:
 an index that is behind is reported, and left for the command that brings it up.
@@ -135,17 +142,19 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 
 from moxi import config, proc, store
 from moxi import git as core_git
 from moxi.doctor import Row
 
-from . import folders, index, paths, trial, write
-from .errors import RoundsError
+from . import folders, index, paths, sending, trial, write
+from .errors import RoundsError, UnfencedTest
 
 MODULE = "rounds"
 #: The oldest git rounds runs with: `git worktree remove` is the newest call it makes,
@@ -155,12 +164,18 @@ GIT_FLOOR = (2, 17)
 GIT_TIMEOUT_S = 5.0
 #: The command that brings the index up to the logs.
 _REBUILD = "moxi rounds list"
+#: How long a lane has to answer to stand right after the check lock row.
+LANES_WAIT_S = 6.0
+#: When to stop waiting for lane answers, from the start of rounds' rows. The core
+#: gives the module 10 seconds in all.
+LANES_DEADLINE_S = 8.5
 #: How many logs one row names before it counts the rest.
 _NAMED = 10
 
 
 def rows() -> Iterator[Row]:
     """Every check's row."""
+    deadline = time.monotonic() + LANES_DEADLINE_S
     yield _git()
     try:
         homes, unresolved = folders.homes()
@@ -170,6 +185,8 @@ def rows() -> Iterator[Row]:
                   f"the projects and their rounds folders can't be read: {exc}",
                   getattr(exc, "fix", None))
         return
+    wait_until = min(deadline, time.monotonic() + LANES_WAIT_S)
+    asked = _ask_lanes()
     yield from _round_dirs(len(homes), unresolved)
     yield from _logs(homes)
     yield _index(homes)
@@ -178,11 +195,17 @@ def rows() -> Iterator[Row]:
     yield from _notice_timer()
     yield from _locks()
     yield _check_lock()
-    yield from _lanes()
+    scan = _Asked("leftovers", _leftovers)
+    late = []
+    for lane in asked:
+        if lane.answered(wait_until):
+            yield lane.row()
+        else:
+            late.append(lane)
     yield from _legacy()
     yield from _private_files()
     yield from _small_fixes()
-    yield from _leftovers()
+    yield from _as_they_answer(late, scan, deadline)
 
 
 # -- queues ------------------------------------------------------------------------------
@@ -730,28 +753,112 @@ def _ago(gone_s: float) -> str:
 
 # -- lanes ---------------------------------------------------------------------------------
 
-def _lanes() -> Iterator[Row]:
+class _Asked[T]:
+    """One row being worked out in a thread of its own. A daemon thread: the doctor's end
+    doesn't wait for it."""
+
+    def __init__(self, name: str, work: Callable[[], T]):
+        self.name = name
+        self._out: list[T | Exception] = []
+
+        def run() -> None:
+            found: T | Exception
+            try:
+                try:
+                    found = work()
+                except UnfencedTest:
+                    raise
+                except Exception as exc:
+                    found = exc
+            except UnfencedTest as exc:
+                # Pass the fence refusal across the thread boundary to the row reader.
+                found = exc
+            self._out.append(found)
+
+        self._thread = threading.Thread(target=run, daemon=True, name=f"rounds-doctor {name}")
+        self._thread.start()
+
+    def answered(self, until: float) -> bool:
+        """Wait up to `until` for an answer and report whether one is there."""
+        if not self._out:
+            self._thread.join(max(0.0, until - time.monotonic()))
+        return bool(self._out)
+
+    def succeeded(self) -> bool:
+        """Whether the work returned an answer without raising."""
+        return bool(self._out and not isinstance(self._out[0], Exception))
+
+    def row(self) -> T:
+        """The row, waited for; raises what working it out raised."""
+        if not self._out:
+            self._thread.join()
+        [found] = self._out
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    def unanswered(self) -> Row:
+        return Row(MODULE, self.name, "warn", "the probe had not answered yet when the "
+                   "doctor stopped waiting, so this run can't tell whether the lane works",
+                   "run moxi doctor rounds again. If the warning stays, check that "
+                   "ssh <host> works here")
+
+
+def _as_they_answer(asked: list[_Asked[Row]], scan: _Asked[Row | None] | None,
+                   deadline: float) -> Iterator[Row]:
+    """Read ready rows, finish the lanes at `deadline`, then wait for the scan."""
+    left = list(asked)
+    while left:
+        # A scan error is raised after the lane rows.
+        if scan is not None and scan.succeeded():
+            row = scan.row()
+            if row is not None:
+                yield row
+            scan = None
+        now = time.monotonic()
+        if now >= deadline:
+            for one in left:
+                yield one.row() if one.answered(deadline) else one.unanswered()
+            break
+        done = [one for one in left if one.answered(now)]
+        for one in done:
+            yield one.row()
+        left = [one for one in left if one not in done]
+        if left and not done:
+            left[0].answered(min(deadline, time.monotonic() + 0.1))
+    if scan is not None:
+        row = scan.row()
+        if row is not None:
+            yield row
+
+
+def _ask_lanes() -> list[_Asked[Row]]:
+    """Every lane a project names, asked side by side, in the order they are named; one
+    `lanes` row in their place where machines isn't installed."""
     from . import settings as own
 
     try:
         settings = own.load()
     except config.ConfigError:
         # The settings' own row says what is wrong with them.
-        return
+        return []
     named = _named_lanes(settings)
-    if not named:
-        return
-    if own.machines_api() is None:
-        yield Row(MODULE, "lanes", "warn", "machines isn't installed, so no lane is used "
-                  f"(the projects name {', '.join(named)})", "moxi install machines")
-        return
-    for name in named:
-        lane = own.lane(settings, name)
-        if lane is None:
-            reason, fix = own.lane_absent(settings, name) or ("it can't be used", "")
-            yield Row(MODULE, f"lane {name}", "warn", reason, fix)
-            continue
-        yield _lane(name, lane, _preflights(settings, name))
+    if named and own.machines_api() is None:
+        absent = Row(MODULE, "lanes", "warn", "machines isn't installed, so no lane is used "
+                     f"(the projects name {', '.join(named)})", "moxi install machines")
+        return [_Asked("lanes", lambda: absent)]
+    return [_Asked(f"lane {name}", partial(_lane_row, settings, name)) for name in named]
+
+
+def _lane_row(settings, name: str) -> Row:
+    """The lane `name`'s row: why its machine can't be used, else what its probe found."""
+    from . import settings as own
+
+    lane = own.lane(settings, name)
+    if lane is None:
+        reason, fix = own.lane_absent(settings, name) or ("it can't be used", "")
+        return Row(MODULE, f"lane {name}", "warn", reason, fix)
+    return _lane(name, lane, _preflights(settings, name))
 
 
 def _named_lanes(settings) -> list[str]:
@@ -782,8 +889,6 @@ def _preflights(settings, name: str) -> dict[str, list[str]]:
 
 def _lane(name: str, lane: dict, preflight: dict[str, list[str]]) -> Row:
     """The lane `name`'s row, by the doctor's probe."""
-    from . import sending
-
     from . import settings as own
 
     row, machine = f"lane {name}", lane["machine"]
@@ -977,7 +1082,7 @@ def _small_fixes() -> Iterator[Row]:
 
 # -- leftovers -------------------------------------------------------------------------------
 
-def _leftovers() -> Iterator[Row]:
+def _leftovers() -> Row | None:
     from . import settings as own
     from . import sweeping
 
@@ -985,17 +1090,14 @@ def _leftovers() -> Iterator[Row]:
         settings = own.load()
     except config.ConfigError:
         # The settings' own row says what is wrong with them.
-        return
+        return None
     try:
         swept = sweeping.account(settings=settings)
     except (RoundsError, OSError) as exc:
-        yield Row(MODULE, "leftovers", "warn", "the sweep's dry run could not read what "
-                  f"ended builds left: {getattr(exc, 'reason', exc)}")
-        return
+        return Row(MODULE, "leftovers", "warn", "the sweep's dry run could not read what "
+                   f"ended builds left: {getattr(exc, 'reason', exc)}")
     if swept.clear:
-        yield Row(MODULE, "leftovers", "ok",
-                  "no folder of an ended build is left on this machine")
-        return
+        return Row(MODULE, "leftovers", "ok", "no folder of an ended build is left on this machine")
     lines = swept.lines()
     more = len(lines) - _NAMED
     detail = "; ".join(lines[:_NAMED]) + (f"; and {more} more" if more > 0 else "")
@@ -1006,7 +1108,7 @@ def _leftovers() -> Iterator[Row]:
         fix = (sweeping.REMOVE if swept.armed else "read the dry run with "
                f"{sweeping.DRY_RUN}, set armed = true under [sweep] in rounds' config, "
                f"then: {sweeping.REMOVE}")
-    yield Row(MODULE, "leftovers", "warn", detail, fix)
+    return Row(MODULE, "leftovers", "warn", detail, fix)
 
 
 # -- git -----------------------------------------------------------------------------------

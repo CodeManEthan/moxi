@@ -97,6 +97,12 @@ export interface Row {
   pid: number | null;
   /** UTC, ISO 8601 with `Z`. */
   since: string | null;
+  /** When a daemon that is not running last stopped, UTC; null when not known. */
+  ended: string | null;
+  /** The code a daemon's last process exited with; null when not known. */
+  exit: number | null;
+  /** When a timer that will fire fires next, UTC; null when not known. */
+  next_run: string | null;
   detail: string | null;
   last_run: LastRun | null;
   checked: Checked | null;
@@ -264,6 +270,7 @@ export function parseRow(value: unknown): Row | null {
       || !isBool(v.launches_session) || !isBoolOrNull(v.flag) || !isStrOrNull(v.switch)
       || !isBool(v.has_switch) || verdict === null || !isStrOrNull(v.state) || !isBoolOrNull(v.enabled)
       || !isIntOrNull(v.pid) || !isStrOrNull(v.since) || !isStrOrNull(v.detail) || last === undefined
+      || !isStrOrNull(v.ended ?? null) || !isIntOrNull(v.exit ?? null) || !isStrOrNull(v.next_run ?? null)
       || checked === undefined || streak === undefined || timing === undefined
       || !isBool(v.ends_slots) || !isBool(v.has_settings) || !isWords(v.argv) || !isStrOrNull(v.cwd) || !isStrOrNull(v.unit)
       || !isStrOrNull(v.schedule) || !isWords(v.health) || !isStrOrNull(v.stopped)
@@ -272,7 +279,8 @@ export function parseRow(value: unknown): Row | null {
     id: v.id, module: v.module, name: v.name, form: v.form as Row["form"], kind: v.kind as Row["kind"],
     doc: v.doc, project: v.project, launches_session: v.launches_session, flag: v.flag,
     switch: v.switch, has_switch: v.has_switch, verdict, state: v.state, enabled: v.enabled,
-    pid: v.pid, since: v.since, detail: v.detail, last_run: last, checked, streak, timing,
+    pid: v.pid, since: v.since, ended: (v.ended ?? null) as string | null, exit: (v.exit ?? null) as number | null,
+    next_run: (v.next_run ?? null) as string | null, detail: v.detail, last_run: last, checked, streak, timing,
     ends_slots: v.ends_slots, has_settings: v.has_settings,
     argv: v.argv === null ? null : [...v.argv], cwd: v.cwd, unit: v.unit, schedule: v.schedule,
     health: v.health === null ? null : [...v.health], stopped: v.stopped, removing: v.removing,
