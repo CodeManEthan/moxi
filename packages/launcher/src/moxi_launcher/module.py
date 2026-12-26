@@ -61,7 +61,10 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: `requeues`, how many times the queue re-queued it for a reason not its work's fault.
 #: Interface 17 adds two more: `requeued`, whether the job waits because the queue
 #: re-queued it, for any cause, and `requeue_at`, the earliest time it may run again.
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17})
+#: Interface 18 adds `saved_asking`: what a harness's own settings files hold about asking
+#: (its values, its permission rules, and each file read or not), a project's files too,
+#: as a `SavedReading` of `SavedValue` and `SavedRule`.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"
