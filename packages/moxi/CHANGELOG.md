@@ -11,6 +11,11 @@
   without its teardown. A module that the receipt asks for by itself is not named.
   If an earlier `moxi uninstall` took turns away like that, its two plugins are still on
   in Claude Code: `moxi install turns`, then `moxi uninstall turns`, takes them out.
+- On Windows, a Moxi program (a daemon, a helper in a Claude Code session, a command)
+  could end by itself some seconds after something in it read the system's name, in an
+  access violation: Python asked WMI on a thread it then left running. The core's import
+  now has every such question answered without WMI in Moxi's own programs, whoever asks,
+  a library included. A program of yours that imports the core is left as it was.
 - `moxi.modules.extensions` takes `module`, the name of one module: it then reads the
   group's entries from that module's own distribution and opens no other, as
   `moxi.modules.load` does. A command that wants one module's entry starts quicker with it.
