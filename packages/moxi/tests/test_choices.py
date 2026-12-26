@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import subprocess
 import sys
 
 import pytest
 
-from moxi import (_choice_list, _questions, _settle, catalogue, choices, cli, config, modules,
-                  uninstall)
+from moxi import (_choice_list, _questions, _settle, catalogue, choices, cli, config, install,
+                  modules, uninstall)
 from moxi.choices import OFF, ON, Choice
 from moxi.units import _state
 
@@ -318,6 +320,73 @@ def test_a_module_whose_entries_fail_costs_no_other_line(machine, released, caps
         "sessions: its own entries can't be read: TypeError: 'not a line' is not a line of "
         "the list\nturns: its own entries can't be read: ZeroDivisionError: division by "
         "zero\n")
+
+
+#: A module's entries whose code prints every way it can: at its import, by `print`, by a
+#: stream it holds from before, to the descriptor, and from a program it starts.
+LOUD = """\
+import os
+import subprocess
+import sys
+
+from moxi.choices import Choice
+
+print("at import")
+held = sys.__stdout__
+
+
+def lines(env):
+    print("by print")
+    held.write("by a stream it holds\\n")
+    os.write(1, b"to the descriptor\\n")
+    subprocess.run([sys.executable, "-c", "print('by a program')"], check=True)
+    return [Choice("loud", "yours", "Your own page", "moxi loud page")]
+"""
+SAID = {"at import", "by print", "by a stream it holds", "to the descriptor", "by a program"}
+
+
+@pytest.fixture
+def loud(machine, monkeypatch):
+    """That module, where a fresh process finds it too."""
+    machine.module("loud", CHOICES="'moxi_loud.own:lines'")
+    machine.site.write("moxi_loud/own.py", LOUD)
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(machine.site.root), *sys.path]))
+
+
+@pytest.mark.parametrize("words", [["--json"], []], ids=["json", "text"])
+def test_what_a_module_prints_stays_out_of_the_plain_command(loud, words):
+    code = "import sys; from moxi.cli import main; sys.exit(main(sys.argv[1:]))"
+    done = subprocess.run([sys.executable, "-c", code, "modules", "--choices", "loud", *words],
+                          capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr
+    if words:
+        assert [row["words"] for row in json.loads(done.stdout)["choices"]] == ["Your own page"]
+    else:
+        assert done.stdout == ("Yours\n  loud      Your own page\n"
+                               "            change it: moxi loud page\n")
+    assert SAID <= set(done.stderr.splitlines())
+
+
+def test_what_a_module_prints_costs_an_install_no_list(loud):
+    before = install.choice_list(sys.executable, {"do": "begin"})["lines"]
+    assert ["loud", "yours", "Your own page"] in before
+    end = {"do": "end", "module": "loud", "installed": [], "before": []}
+    assert "Your own page" in install.choice_list(sys.executable, end)["text"]
+
+
+def test_a_list_is_read_without_standard_output_or_standard_error(loud):
+    code = ("import os, sys\nfrom moxi import _choice_list\n"
+            "for fd in map(int, sys.argv[1]):\n    os.close(fd)\n"
+            "with _choice_list._only_the_answer():\n    os.write(1, b'lost')\n"
+            "for fd in map(int, sys.argv[1]):\n"
+            "    try:\n        os.fstat(fd)\n"
+            "    except OSError:\n        continue\n"
+            "    os._exit(3)\n"
+            "os._exit(0)\n")
+    for closed in ("1", "2", "12"):
+        done = subprocess.run([sys.executable, "-c", code, closed], capture_output=True,
+                              text=True, check=False)
+        assert (done.returncode, done.stdout) == (0, ""), (closed, done.stderr)
 
 
 def test_a_modules_own_line_takes_the_place_of_the_cores(machine):

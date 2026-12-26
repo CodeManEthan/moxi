@@ -16,11 +16,13 @@ file waits for it, writes nothing.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import re
 import sys
 import textwrap
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -77,6 +79,50 @@ def note(kind: str, module: str, what: str) -> None:
     else:
         data[kind].setdefault(module, []).append(what)
     _keep(data)
+
+
+# -- what a module prints while it is read ---------------------------------------------------
+
+@contextlib.contextmanager
+def _only_the_answer() -> Iterator[None]:
+    """Keep standard output for the list: inside, what a module's own code prints goes to
+    standard error, and so does what a program it starts prints. That one writes to the
+    descriptor it inherits, so descriptor 1 is moved as well as `sys.stdout`; on Windows
+    moving it moves the console program's standard output handle too."""
+    streams = [stream for stream in dict.fromkeys((sys.stdout, sys.__stdout__)) if stream]
+
+    def is_open(fd: int) -> bool:
+        try:
+            os.fstat(fd)
+        except OSError:
+            return False
+        return True
+
+    def flush() -> None:
+        for stream in streams:
+            with contextlib.suppress(OSError, ValueError):
+                stream.flush()
+
+    flush()
+    # Either may be closed, and a descriptor opened here then takes its number.
+    had_output = is_open(1)
+    had_error = is_open(2)
+    aside = 2 if had_error else os.open(os.devnull, os.O_WRONLY)
+    kept = os.dup(1) if had_output else None
+    if aside != 1:
+        os.dup2(aside, 1)
+        if not had_error:
+            os.close(aside)
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            yield
+    finally:
+        flush()  # by code that holds the stream itself
+        if kept is None:
+            os.close(1)
+        else:
+            os.dup2(kept, 1)
+            os.close(kept)
 
 
 # -- the text -----------------------------------------------------------------------------
@@ -216,15 +262,17 @@ def _yours(lines: list[Choice], own: Mapping[str, str] | None
 
 def show(module: str | None, *, as_json: bool) -> int:
     """`moxi modules --choices [MODULE] [--json]`: every line of `module`, or of every
-    module here. What can't be read is said on standard error, and the exit is then 1."""
+    module here. What can't be read is said on standard error, and the exit is then 1.
+    What a module prints while it is read goes there too, so the list stands alone."""
     from . import catalogue, choices
 
-    lines, problems = choices.read(None if module is None else [module])
-    try:
-        offers, rest = choices.not_installed(module)
-    except (OSError, catalogue.CatalogueError) as exc:
-        offers, rest = [], []
-        problems.append(f"Moxi's catalogue can't be read: {exc}")
+    with _only_the_answer():
+        lines, problems = choices.read(None if module is None else [module])
+        try:
+            offers, rest = choices.not_installed(module)
+        except (OSError, catalogue.CatalogueError) as exc:
+            offers, rest = [], []
+            problems.append(f"Moxi's catalogue can't be read: {exc}")
     if as_json:
         new = _notes().get("new")
         new = new if isinstance(new, list) else []
@@ -258,10 +306,8 @@ def _same(line: Choice) -> list:
 def child() -> int:
     """Answer one request of `moxi install` (module text). What a module prints while it
     is read goes to standard error, so the answer stands alone."""
-    from contextlib import redirect_stdout
-
     request = json.load(sys.stdin)
-    with redirect_stdout(sys.stderr):
+    with _only_the_answer():
         answer = _begin() if request.get("do") == "begin" else {"text": _end(request)}
     print(json.dumps(answer))
     return 0
