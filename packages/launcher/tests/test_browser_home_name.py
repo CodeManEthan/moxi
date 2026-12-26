@@ -1,6 +1,6 @@
 """The session name in Home's Options panel in a browser, through a real shell that starts
 the launcher's real page server: the name the shipped template gives, which a model picked
-leaves as it is; a name typed over it, a change that reaches the launch; the template's
+leaves as it is; a name typed over it, a change that reaches that one launch; the template's
 editor rendering each edit unsaved, refusing a template the page server would refuse, and
 saving through the shell's own settings route, after which the next read names the saved
 template; the editor opened before the name is read, which opens on the template once it is; a folder inside a project named, and its template kept, as that project's; and
@@ -181,11 +181,15 @@ def test_the_name_is_the_shipped_templates_and_a_typed_name_is_a_change_until_th
     expect(note(panel)).to_have_text("Typed for this launch. Use the template")
     expect(piece.locator('[data-line="changed"] [data-change="name"]')).to_have_text("Session name")
     expect(piece.get_by_role("button", name="Options · 1")).to_be_visible()
+    # `Use the template` lets go of it.
+    note(panel).get_by_role("button", name="Use the template").click()
+    expect(name).to_have_value("")
+    expect(piece.locator('[data-line="changed"]')).to_have_count(0)
+    name.fill("orders-skeleton")
     body = launch(page, piece, "name this launch as typed")
     assert body["values"]["name"] == "orders-skeleton", body
     assert kit.newest_launch(shell).values["name"] == "orders-skeleton"
-    # `Use the template` lets go of it.
-    note(panel).get_by_role("button", name="Use the template").click()
+    # It names that one launch: once it starts the row is the template's again.
     expect(name).to_have_value("")
     expect(name).to_have_attribute("placeholder", re.compile(rf"^{stamps}-{work_dir.name}$"))
     expect(piece.locator('[data-line="changed"]')).to_have_count(0)
