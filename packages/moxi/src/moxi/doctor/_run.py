@@ -69,7 +69,8 @@ Module names restrict the rows to those modules; `moxi` names the core's own row
 `DOCTOR` target and a `moxi.doctor` entry run in a worker thread with `DOCTOR_SECONDS`
 each, a `HEALTH` target with `HEALTH_SECONDS`; one that overruns, raises or returns
 another type is a `fail` row naming it, and a thread that overran is left to finish on
-its own (a daemon thread, its result dropped).
+its own (a daemon thread, its result dropped). The rows a `DOCTOR` target or an entry gave
+before it overran are kept, above its `fail` row, which says how many came.
 
 The checks only read (the placements too: the doctor never places or removes one), with
 four exceptions: the refusal rows remove each note of a refused store upgrade that no
@@ -1358,25 +1359,39 @@ def doctor_rows(found) -> list[Row]:
 def _rows_of(target: str, load: Callable[[], Callable], module: str,
              label: str) -> list[Row]:
     """The rows a `DOCTOR` target or a `moxi.doctor` entry returns, or one `fail` row
-    naming it."""
+    naming it. One that overruns keeps the rows it gave in time, with the `fail` row after
+    them; a row it gives later is dropped."""
+    given: list[Row] = []
+
     def check():
         value = load()()
         if (isinstance(value, (Row, str, bytes, Mapping))
                 or not isinstance(value, Iterable)):
             raise _WrongType(f"returned {type(value).__name__}, not an iterable of "
                              "moxi.doctor.Row")
-        out = list(value)
-        for item in out:
+        for item in value:
             if not isinstance(item, Row):
                 raise _WrongType(f"returned a {type(item).__name__} among its rows, not a "
                                  "moxi.doctor.Row")
-        return out
+            given.append(item)
 
     outcome, value = _call(check, DOCTOR_SECONDS, f"{label} {module}")
-    if outcome != "ok":
-        return [Row(module, label, "fail", _failure(target, outcome, value,
-                                                     DOCTOR_SECONDS))]
-    return value
+    if outcome == "ok":
+        return given
+    # A copy: the thread that overran runs on, and may still add to `given`.
+    kept = list(given) if outcome == "overran" else []
+    failure = _failure(target, outcome, value, DOCTOR_SECONDS)
+    if outcome == "overran":
+        failure += _came(len(kept))
+    return [*kept, Row(module, label, "fail", failure)]
+
+
+def _came(count: int) -> str:
+    """What a check that overran had given, as the end of its `fail` row's detail."""
+    if count == 0:
+        return "; no row came in that time, so nothing it checks is shown"
+    rows = "1 row" if count == 1 else f"{count} rows"
+    return f"; {rows} came in that time, and the rest was not looked at"
 
 
 class _WrongType(Exception):

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi doctor` keeps the rows a module's check gave before its 10 seconds ran out. Before,
+  one slow row at the end lost them all. The row that says the check did not finish still
+  fails, and now says how many rows came and that the rest was not looked at.
 - `moxi.paths.socket_path` and `moxi.ipc.address` take `make=False` to resolve a short
   Unix socket address without creating its directory or changing its permissions.
 - Systemd timer schedules keep extra triggers and timing options in the native text.
