@@ -40,7 +40,7 @@ def test_an_empty_list_allows_nothing():
 def test_the_limits_that_are_not_about_tools():
     found = limits.read({"isolation": "worktree", "permissionMode": "plan", "maxTurns": 3,
                          "hooks": {"PreToolUse": []}, "model": "opus"})
-    assert found.others == ("isolation: worktree", "permissionMode: plan", "hooks", "maxTurns")
+    assert found.others == ("isolation: worktree", "permissionMode: plan", "hooks")
     assert limits.read({"permissionMode": "acceptEdits"}).others == ()
     assert limits.read({"hooks": {"Stop": [{}]}}).others == ("hooks",)
 
@@ -107,3 +107,11 @@ def test_what_the_file_takes_away_is_not_left():
     assert limits.beyond("opencode", source, everything) == []
     shell = [t for t in everything if t.denied_by != "bash"]
     assert limits.beyond("opencode", source, shell) == ["Bash(git:*)", "Bash"]
+
+
+def test_what_doesnt_hold_is_said_in_one_line():
+    assert limits.shortfall("codex", ["Edit", "Write", "MCP tools"], ["hooks"]) == (
+        "nothing in codex takes Edit, Write and MCP tools away from it, and hooks doesn't "
+        "hold in codex")
+    assert limits.shortfall("codex", [], ["isolation: worktree"]) == (
+        "isolation: worktree doesn't hold in codex")

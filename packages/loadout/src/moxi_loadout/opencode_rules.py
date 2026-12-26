@@ -9,6 +9,7 @@ rules for one command holds, whoever wrote it, as in Claude and Codex.
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator, Mapping
 from typing import NamedTuple
 
 #: The kind of an entry in OpenCode's `permission`, and where its shell rules are.
@@ -77,7 +78,7 @@ class Rule(NamedTuple):
     text: str
 
 
-def rules(permission: dict) -> list[Rule]:
+def rules(permission: Mapping) -> list[Rule]:
     """Every action in `permission`, in the order OpenCode reads them."""
     out = []
     for tool, value in permission.items():
@@ -170,15 +171,30 @@ def _deciding(one: list[Rule]) -> list[Rule]:
 
 
 def _lifts(rule: Rule, before: list[Rule], own: set) -> Rule | None:
-    """The limit `rule` lifts when it stands after `before`: the nearest one. One that a
+    """The limit `rule` lifts when it stands after `before`: the nearest one."""
+    return next(_all_lifted(rule, before, own), None)
+
+
+def _all_lifted(rule: Rule, before: list[Rule], own: set) -> Iterator[Rule]:
+    """Each limit `rule` lifts when it stands after `before`, the nearest first. One that a
     later rule of the person's for the whole tool decides over already is no limit."""
     for r in reversed(before):
         if undoes(rule, r):
-            return r
+            yield r
         if r.key not in own and r.pattern == "*" and (r.tool in ("*", rule.tool) or (
                 rule.tool == BASH[-1] and overlap(r.tool, rule.tool))):
-            return None
-    return None
+            return
+
+
+def lifted(own: list[Rule], standing: Mapping) -> list[tuple[Rule, Rule]]:
+    """Each rule of `own`, an agent's, that lifts a limit in the `permission` that stands,
+    `standing`, with that limit: an agent's rules come after all of those. One that a later
+    rule of `own` sets again isn't lifted."""
+    before = rules(standing)
+    return [(rule, limit) for i, rule in enumerate(own)
+            for limit in _all_lifted(rule, before, set())
+            if not any(r.rank >= limit.rank and covers(r.tool, limit.tool)
+                       and covers(r.pattern, limit.pattern) for r in own[i + 1:])]
 
 
 def _ordered(node: dict, own: set, *, shell: bool, after=frozenset()) -> list:

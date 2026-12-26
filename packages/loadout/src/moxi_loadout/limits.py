@@ -26,7 +26,7 @@ _LIMITING_MODES = ("dontAsk", "plan")
 class Limits:
     """An agent file's limits, each entry as the file spells it. `allowed` is None when it
     names no list, so that every tool is allowed. `others` are the limits that aren't
-    about tools, such as `isolation: worktree`."""
+    about tools and forbid something, such as `isolation: worktree`."""
 
     allowed: tuple[str, ...] | None = None
     denied: tuple[str, ...] = ()
@@ -44,7 +44,8 @@ def read(fields: Mapping) -> Limits:
         others.append(f"isolation: {fields['isolation']}")
     if fields.get("permissionMode") in _LIMITING_MODES:
         others.append(f"permissionMode: {fields['permissionMode']}")
-    others += [key for key in ("hooks", "maxTurns") if fields.get(key)]
+    if fields.get("hooks"):
+        others.append("hooks")
     return Limits(allowed, tuple(entries(fields.get("disallowedTools"))), tuple(others))
 
 
@@ -91,9 +92,14 @@ def refused(tool: takes.Tool, limits: Limits) -> list[str]:
 def unknown(limits: Limits) -> list[str]:
     """The denied entries that name no tool loadout knows: nothing says that they hold in
     another harness."""
+    return [entry for entry in limits.denied if is_unknown(entry)]
+
+
+def is_unknown(entry: str) -> bool:
+    """Whether `entry` names no tool of Claude's that loadout knows, nor an MCP one."""
     known = {name for row in takes.ROWS.values() for tool in row.tools for name in tool.claude}
     known |= takes.CLAUDE_ONLY | set(takes.CLAUDE_PARTS)
-    return [e for e in limits.denied if not is_mcp(e) and tool_of(e)[0] not in known]
+    return not is_mcp(entry) and tool_of(entry)[0] not in known
 
 
 def beyond(harness: str, limits: Limits, held: Collection[takes.Tool] = ()) -> list[str]:
@@ -110,5 +116,22 @@ def beyond(harness: str, limits: Limits, held: Collection[takes.Tool] = ()) -> l
     return list(dict.fromkeys(out + unknown(limits)))
 
 
+def shortfall(harness: str, tools: Collection[str], others: Collection[str]) -> str:
+    """The line that says what doesn't hold in `harness`: the `tools` its file takes from
+    nobody, as `beyond` names them, and the `others` of an agent's `Limits`."""
+    said = []
+    if tools:
+        said.append(f"nothing in {harness} takes {_listed(tools)} away from it")
+    if others:
+        said.append(f"{_listed(others)} {'does' if len(others) == 1 else 'do'}n't hold "
+                    f"in {harness}")
+    return ", and ".join(said)
+
+
+def _listed(words: Collection[str]) -> str:
+    *first, last = words
+    return f"{', '.join(first)} and {last}" if first else last
+
+
 __all__ = ["MCP_TOOLS", "Limits", "read", "entries", "tool_of", "is_mcp", "refused",
-           "unknown", "beyond"]
+           "unknown", "is_unknown", "beyond", "shortfall"]

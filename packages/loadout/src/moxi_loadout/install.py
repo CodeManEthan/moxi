@@ -367,9 +367,18 @@ def _plan(loadout_dir, resolver, git_seconds=None,
     found = manifest_mod.load(machine.source)
     data = ledger.read()
     absent = _absent(data)
-    plan = planner.build(found, machine, data, resolver=resolver, absent=absent, scope=scope)
-    return (planner.run(plan, git_seconds=git_seconds),
-            entries.plan(found, machine.source, data, scope=scope, absent=absent))
+    run = entries.plan(found, machine.source, data, scope=scope, absent=absent)
+    plan = planner.build(found, machine, data, resolver=resolver, absent=absent, scope=scope,
+                         planned=_planned(run, scope))
+    return planner.run(plan, git_seconds=git_seconds), run
+
+
+def _planned(run: entries.Run, scope: Scope) -> dict[str, bytes]:
+    """What `run` will leave in the harness file OpenCode's agent files depend on, by path:
+    the MCP servers and rules in it decide what they deny."""
+    file = str(hz.settings_file("opencode"))
+    return {path: then for path, (_, then) in
+            entries.preview(run, scope, files={file}).items()}
 
 
 def _absent(data: dict) -> frozenset[str]:
@@ -593,10 +602,16 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
 
     # A mode change removes the old mode's part first: the managed parts go before the
     # placer places a global file, and a placed one goes before the managed parts are
-    # written, so neither is ever written through the other.
+    # written, so neither is ever written through the other. An agent file for OpenCode
+    # denies the servers its settings file will hold, so those are worked out first.
+    planned = {}
     if found.global_mode != "managed":
         harness_entries()
-    plan = planner.build(found, machine, data, resolver=resolver, absent=absent, scope=scope)
+    else:
+        planned = _planned(entries.plan(found, machine.source, data, claims=dict(claims),
+                                        scope=scope, absent=absent), scope)
+    plan = planner.build(found, machine, data, resolver=resolver, absent=absent, scope=scope,
+                         planned=planned)
     in_scope = [w for w in plan.wants if scope.covers(w.scope, w.kind, w.name)]
     for want in in_scope:
         _write_generated(want, claims, say, keeper)
@@ -667,7 +682,7 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
                 if step.action != "keep":
                     verb = "updated" if step.action == "update" else "placed"
                     say(f"{verb} {want.label()} ({target})")
-                rows.append(planner.row(want, "ok", "") if want.commit is None
+                rows.append(planner.placed_row(want) if want.commit is None
                             else planner.row(want))
             else:
                 rows.append(planner.row(want, "missing", f"not placed at {target}", ERROR))

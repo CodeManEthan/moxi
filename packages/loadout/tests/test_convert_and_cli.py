@@ -18,7 +18,7 @@ from moxi_loadout.cli import main
 # -- conversions ---------------------------------------------------------------------------
 
 def test_codex_conversion_names_what_it_drops():
-    text, notes = convert.codex("helper", {"name": "helper", "description": "Helps.",
+    text, notes, *_ = convert.codex("helper", {"name": "helper", "description": "Helps.",
                                            "tools": "Read, Grep", "model": "opus"},
                                 "Be kind.\n", {"model": "o4"})
     data = tomllib.loads(text)
@@ -31,13 +31,13 @@ def test_codex_conversion_names_what_it_drops():
 def test_opencode_conversion_keeps_the_description_and_adds_its_keys():
     import yaml
 
-    text, notes = convert.opencode("helper", {"name": "helper", "description": "Helps.",
-                                              "tools": "Read"}, "Be kind.\n",
-                                   {"model": "anthropic/x"})
+    text, notes, *_ = convert.opencode("helper", {"name": "helper", "description": "Helps.",
+                                                  "color": "red"}, "Be kind.\n",
+                                       {"model": "anthropic/x"})
     head, _, body = text[4:].partition("\n---\n")
     fields = yaml.safe_load(head)
     assert fields == {"description": "Helps.", "mode": "subagent", "model": "anthropic/x"}
-    assert body.strip() == "Be kind." and notes == ["dropped tools"]
+    assert body.strip() == "Be kind." and notes == ["dropped color"]
 
 
 @pytest.mark.parametrize("text", ["plain toml = 1\n", "---\ndescription: x\n---\nbody\n"])

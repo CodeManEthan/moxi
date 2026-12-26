@@ -236,7 +236,7 @@ def instructions(shared: str | os.PathLike, home: str | os.PathLike,
     for name in OPENCODE_CONFIGS:
         config = Path(home) / name
         try:
-            data = json.loads(_plain_json(config.read_text(encoding="utf-8")))
+            data = json.loads(plain_json(config.read_text(encoding="utf-8")))
         except (OSError, UnicodeDecodeError, ValueError):
             continue
         entries = data.get("instructions") if isinstance(data, dict) else None
@@ -257,7 +257,7 @@ def _named(entry: str, home, user_home) -> set[str]:
     return {os.path.realpath(path)}
 
 
-def _plain_json(text: str) -> str:
+def plain_json(text: str) -> str:
     """`text` with JSONC's comments and trailing commas taken out, strings kept as they
     are."""
     out: list[str] = []
@@ -299,4 +299,4 @@ def _plain_json(text: str) -> str:
 __all__ = ["MARKER", "GENERATED_MARKER", "END", "part_path", "parts", "reads", "read", "assemble",
            "named", "block", "generated_path", "generated_bytes", "generated_state", "state_of",
            "is_generated", "mistyped", "Crossing", "crossed", "OPENCODE_CONFIGS",
-           "instructions"]
+           "instructions", "plain_json"]
