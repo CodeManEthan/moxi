@@ -26,6 +26,7 @@ from moxi.doctor import Row
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 
 from moxi_rounds import check_line, checking, doctor, frames, paths, sending, serving, sweeping
+from moxi_rounds.errors import UnfencedTest
 
 from lane_record import MachinesRecord
 
@@ -494,15 +495,18 @@ def test_all_other_rows_come_while_the_leftovers_scan_is_blocked(one_ready_lane,
     assert [row.name for row in rows] == ["leftovers"]
 
 
-def test_the_leftovers_scan_error_comes_after_the_late_lane(one_ready_lane, monkeypatch):
-    monkeypatch.setattr(sweeping, "account", Mock(side_effect=ValueError("scan broke")))
+@pytest.mark.parametrize("error", [ValueError, UnfencedTest])
+def test_the_leftovers_scan_error_comes_after_the_late_lane(one_ready_lane, monkeypatch, error):
+    failure = error("scan broke")
+    monkeypatch.setattr(sweeping, "account", Mock(side_effect=failure))
     rows = doctor.rows()
     while next(rows).name != "check lock":
         pass
 
     assert [next(rows).name for _ in range(3)] == ["lane second", "private files", "lane first"]
-    with pytest.raises(ValueError, match="scan broke"):
+    with pytest.raises(error) as raised:
         next(rows)
+    assert raised.value is failure
 
 
 def test_a_small_fixes_error_comes_after_the_rows_already_read(one_ready_lane, monkeypatch):
@@ -567,15 +571,24 @@ def test_the_core_doctor_keeps_rounds_rows_with_an_unanswered_lane(
     assert "had not answered yet" not in failed["detail"]
 
 
-def test_a_lane_whose_row_breaks_raises_where_its_row_stands(two_lanes, monkeypatch):
+@pytest.mark.parametrize("error", [ZeroDivisionError, UnfencedTest])
+def test_a_lane_whose_row_breaks_raises_where_its_row_stands(two_lanes, monkeypatch, error):
+    failure = error("second")
+
     def broken(name, lane, preflight):
-        raise ZeroDivisionError(name)
+        if name == "second":
+            raise failure
+        raise sending.Unreachable(name, f"lane {name} is down", "look at it")
 
     monkeypatch.setattr(sending, "probe", broken)
-    asked = doctor._ask_lanes()
+    rows = doctor.rows()
+    while next(rows).name != "check lock":
+        pass
 
-    with pytest.raises(ZeroDivisionError, match="first"):
-        asked[0].row()
+    assert next(rows).name == "lane first"
+    with pytest.raises(error) as raised:
+        next(rows)
+    assert raised.value is failure
 
 
 @pytest.fixture

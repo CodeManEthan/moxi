@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Rounds' doctor passes test fence refusals from lane and leftovers threads to the
+  reader of the affected row.
 - Rounds' doctor starts the leftovers scan after the check lock row and gives local
   checks and lane answers while the scan runs. After the lane wait ends, an answer
   already present still gives its lane's result.

@@ -154,7 +154,7 @@ from moxi import git as core_git
 from moxi.doctor import Row
 
 from . import folders, index, paths, sending, trial, write
-from .errors import RoundsError
+from .errors import RoundsError, UnfencedTest
 
 MODULE = "rounds"
 #: The oldest git rounds runs with: `git worktree remove` is the newest call it makes,
@@ -764,8 +764,14 @@ class _Asked[T]:
         def run() -> None:
             found: T | Exception
             try:
-                found = work()
-            except Exception as exc:  # raised again where the row is read
+                try:
+                    found = work()
+                except UnfencedTest:
+                    raise
+                except Exception as exc:
+                    found = exc
+            except UnfencedTest as exc:
+                # Pass the fence refusal across the thread boundary to the row reader.
                 found = exc
             self._out.append(found)
 
