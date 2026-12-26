@@ -17,6 +17,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from moxi import catalogue as core_catalogue
 from moxi import files, modules
 from moxi.paths import Layout
 from moxi_dev.testing import PROC_WAIT_S
@@ -1035,13 +1036,34 @@ def test_leave_out_takes_a_module_and_an_extra_out_of_every_read_the_page_joins(
         "gateway": False, "testing": True}
     states = {row["name"]: row["state"] for row in catalogue_value(view)["modules"]}
     assert states == {"cache": "absent", "comms": "present", "turns": "present", "ui": "present"}
-    brought = ModuleSnapshot(cwd=tmp_path, leave_out=["cache", "comms", "turns"],
-                             run=_fake_run(listing, {}, [], catalogue=catalogue)).read()
-    brings = {row["name"]: row["brings"] for row in catalogue_value(brought)["modules"]}
-    assert brings == {"cache": [], "comms": ["cache", "turns"], "turns": [], "ui": None}, (
-        "a left-out module brings the left-out ones it requires")
     whole = ModuleSnapshot(cwd=tmp_path, run=_fake_run(listing, {}, [], catalogue=catalogue))
     assert [m["name"] for m in whole.read().value["modules"]] == ["cache", "comms", "turns", "ui"]
+
+
+@pytest.mark.parametrize(("name", "brings"), [("alpha", ["beta"]), ("gamma", None)])
+def test_small_install_brings_uses_the_catalogue_for_absent_and_hidden_modules(
+        tmp_path, monkeypatch, name, brings):
+    from moxi_ui.snapshot import catalogue_value
+
+    entries = (
+        core_catalogue.Entry("alpha", "moxi-alpha", "Alpha", requires=("beta",)),
+        core_catalogue.Entry("beta", "moxi-beta", "Beta", requires=()),
+        core_catalogue.Entry("delta", "moxi-delta", "Delta"),
+        core_catalogue.Entry("gamma", "moxi-gamma", "Gamma", requires=("delta",)),
+    )
+    catalogue = core_catalogue.Catalogue(1, entries, "test")
+    monkeypatch.setattr(core_catalogue, "load", lambda env=None: catalogue)
+    installed = {"beta", "gamma"}
+    listing = {"modules": [_listed("beta", requires=[]), _listed("gamma", requires=["delta"])]}
+    answer = {"modules": [
+        {"name": entry.name, "state": "present" if entry.name in installed else "absent",
+         "brings": catalogue.brings(entry.name, installed)}
+        for entry in entries]}
+    snap = ModuleSnapshot(cwd=tmp_path, leave_out=["beta", "gamma"],
+                          run=_fake_run(listing, {}, [], catalogue=answer))
+    rows = {row["name"]: row for row in catalogue_value(snap.read())["modules"]}
+    assert rows[name]["state"] == "absent"
+    assert rows[name]["brings"] == brings
 
 
 def test_the_value_carries_the_cores_and_each_modules_short_line_and_where_its_work_shows(tmp_path):

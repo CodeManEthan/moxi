@@ -149,11 +149,11 @@ test("a fix in parts: the words, then the command alone to copy; words alone hav
 
 test("a fix given whole beside a sentence is drawn as it is, to copy, after any words", () => {
   const log = { module: "ui", name: "page:turns", state: "fail", detail: "its page server exited at start three times",
-                problem: "The Turns page won't start", fix: "/home/you/.local/state/moxi/ui/logs/shell.log" };
+                problem: "The Turns page won't start", fix: "logs/shell startup.log" };
   const [entry] = healthEntries(run([log]));
-  assert.deepEqual(fixView(entry), { words: null, code: "/home/you/.local/state/moxi/ui/logs/shell.log" });
+  assert.deepEqual(fixView(entry), { words: null, code: "logs/shell startup.log" });
   const [said] = healthEntries(run([{ ...log, fix_words: "Read the shell's log" }]));
-  assert.deepEqual(fixView(said), { words: "Read the shell's log", code: "/home/you/.local/state/moxi/ui/logs/shell.log" });
+  assert.deepEqual(fixView(said), { words: "Read the shell's log", code: "logs/shell startup.log" });
 });
 
 test("on the phone the new texts come as null, and the line reads the counts alone as today", () => {

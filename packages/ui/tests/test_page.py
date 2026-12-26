@@ -165,10 +165,10 @@ def test_the_page_rows_come_from_a_real_shells_servers_data(ui_shell):
 
 
 WORDED_ROWS = b"""[
-  {"module": "repo", "name": "hook", "state": "fail", "detail": "/home/you/x: a/b",
+  {"module": "repo", "name": "hook", "state": "fail", "detail": "code/docs: a/b",
    "problem": "A git hook names a check no installed module provides",
-   "fix_words": "Remove it", "fix_command": "moxi repo git-hooks remove /home/you/x a/b",
-   "fix": "Remove it. Run: moxi repo git-hooks remove /home/you/x a/b"},
+   "fix_words": "Remove it", "fix_command": "moxi repo git-hooks remove code/docs a/b",
+   "fix": "Remove it. Run: moxi repo git-hooks remove code/docs a/b"},
   {"module": "repo", "name": "old", "state": "warn", "detail": "stale", "fix": "moxi repo mend"},
   {"module": "repo", "name": "odd", "state": "warn", "detail": "x", "problem": 3,
    "fix_words": ["x"], "fix_command": null}
@@ -194,8 +194,8 @@ def test_the_doctor_route_carries_a_rows_sentence_and_fix_in_parts(tmp_path, mon
     words = [(r["problem"], r["fix_words"], r["fix_command"], r["fix"]) for r in answer["rows"]]
     assert words == [
         ("A git hook names a check no installed module provides", "Remove it",
-         "moxi repo git-hooks remove /home/you/x a/b",
-         "Remove it. Run: moxi repo git-hooks remove /home/you/x a/b"),
+         "moxi repo git-hooks remove code/docs a/b",
+         "Remove it. Run: moxi repo git-hooks remove code/docs a/b"),
         (None, None, None, "moxi repo mend"),
         (None, None, None, None)]
     shape = Out("table", items=page.DOCTOR_SHAPE)

@@ -25,11 +25,11 @@ OFFER = {"module": "ui", "name": "gateway", "state": "off",
          "fix": None, **NO_WORDS, "needs": "ui[gateway]"}
 #: A row with its sentence and its fix in parts, as a newer core gives it.
 WORDED = {"module": "repo", "name": "hook", "state": "fail",
-          "detail": "/home/you/code/docs: inkwell/prose-check",
-          "fix": "Remove it. Run: moxi repo git-hooks remove /home/you/code/docs inkwell/prose-check",
+          "detail": "code/docs: inkwell/prose-check",
+          "fix": "Remove it. Run: moxi repo git-hooks remove code/docs inkwell/prose-check",
           "problem": "A git hook in docs names a check no installed module provides",
           "fix_words": "Remove it",
-          "fix_command": "moxi repo git-hooks remove /home/you/code/docs inkwell/prose-check",
+          "fix_command": "moxi repo git-hooks remove code/docs inkwell/prose-check",
           "needs": None}
 
 

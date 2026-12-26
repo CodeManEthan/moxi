@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- In a simulated small install, Could add uses the core catalogue to include hidden
+  dependencies and leaves out the list when their requirements are unknown.
+
 - The Modules page and Home's Health lead each problem with its module's sentence when it
   gives one, the detail moving under it, and draw the fix's words before its command, whose
   `Copy` takes the command alone; words with no command have nothing to copy. Installed

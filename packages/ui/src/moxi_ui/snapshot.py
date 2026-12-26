@@ -53,7 +53,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from moxi import catalogue as core_catalogue
 from moxi import proc
+from moxi.modules import ABSENT
 from moxi.names import is_module_name
 from moxi.paths import python
 
@@ -675,9 +677,9 @@ class ModuleSnapshot:
     components. `leave_out` names installed modules, and as `<module>[<extra>]` extras,
     the snapshot leaves out (test shells only), from every read the Modules page and the
     catalogue join: a left-out module is out of the listing and of each module's
-    `requires`, and reads `absent` in the catalogue, where it brings the left-out modules
-    it requires, as far as the listing's `requires` reach; an extra named in the set, or named
-    for a left-out module, reads not installed in its module's `optional`.
+    `requires`, and reads `absent` in the catalogue. The core catalogue computes what each
+    absent module brings for the remaining installed set. An extra named in the set, or
+    named for a left-out module, reads not installed in its module's `optional`.
     `on_view(view)` runs on the loop after each refresh. `listed` is whether a refresh
     has read a listing without an error. `dirs`, `every`, `clock` and `run` are seams
     for tests.
@@ -853,21 +855,29 @@ class ModuleSnapshot:
                 else extra for extra in optional]}
         return item
 
-    def _left_brings(self, listing: Iterable[Mapping[str, Any]]) -> dict[str, list[str]]:
-        """What each left-out module's install would bring in this shell: the left-out
-        modules it requires, through the listing's `requires` of each."""
-        requires = {item["name"]: _requires(item) for item in listing}
-        out = {}
-        for name in self._left_modules:
-            found: set[str] = set()
-            todo = [name]
-            while todo:
-                for needed in requires.get(todo.pop(), ()):
-                    if needed in self._left_modules and needed != name and needed not in found:
-                        found.add(needed)
-                        todo.append(needed)
-            out[name] = sorted(found)
-        return out
+    def _catalogue_without_left_out(
+            self, rows: list[dict[str, Any]], listing: list[dict[str, Any]] | None,
+            env: Mapping[str, str] | None) -> tuple[dict[str, Any], ...]:
+        """Use the core's catalogue to answer for the test shell's installed set."""
+        if not self._left_modules:
+            return tuple(rows)
+        installed = {item["name"] for item in listing or () if item.get("state") != ABSENT}
+        installed -= self._left_modules
+        brings = None
+        if listing is not None:
+            try:
+                # Older cores don't provide dependency facts.
+                brings = getattr(core_catalogue.load(env), "brings", None)
+            except (OSError, core_catalogue.CatalogueError) as exc:
+                _log.warning("the small-install catalogue could not read dependencies: %s", exc)
+        found = []
+        for row in rows:
+            name = row["name"]
+            if row["state"] == ABSENT or name in self._left_modules:
+                row = {**row, "state": ABSENT,
+                       "brings": brings(name, installed) if brings is not None else None}
+            found.append(row)
+        return tuple(found)
 
     def read(self) -> View:
         """One refresh's commands and checks: blocking, so the shell runs it on a worker
@@ -886,9 +896,7 @@ class ModuleSnapshot:
             catalogue = previous.catalogue if previous is not None else ()
             catalogue_at = previous.catalogue_at if previous is not None else None
         else:
-            brings = self._left_brings(listing or ())
-            catalogue = tuple({**row, "state": "absent", "brings": brings[row["name"]]}
-                              if row["name"] in self._left_modules else row for row in rows)
+            catalogue = self._catalogue_without_left_out(rows, listing, env)
             catalogue_at = at
         read = {"catalogue": catalogue, "catalogue_at": catalogue_at,
                 "catalogue_error": catalogue_error}
