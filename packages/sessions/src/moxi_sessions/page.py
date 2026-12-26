@@ -79,8 +79,9 @@ The filters, each optional, are the same on `/api/list` and `/api/more`: `harnes
 number; `folder`, an absolute path a session's own record names (compared as written,
 but for the slashes at its end); `find`, text of 2 characters or more that a session's
 id starts with, or that the last segment of its folder or the row's `name` (the name
-typed for it in the harness) contains, without regard to case; not what was said in
-it; `project`, a project's key, for the sessions whose folder that project holds, as
+typed for it in the harness) contains, without regard to case, and, with `typed=1`, a
+session in which a person typed a prompt that holds every word of it (below); without
+`typed=1`, not what was said in it; `project`, a project's key, for the sessions whose folder that project holds, as
 `/api/projects` folds them (one `for_paths` call to projects over the distinct folders).
 `/api/folders` takes them all but `folder`. `project` is refused with the reason when
 projects is not installed or offers no interface 2 (the sentence `/api/projects` gives
@@ -89,6 +90,19 @@ for `off`), and when projects can't answer (its `error` sentence). `folder`,
 server's life; so does `/api/projects`, and no other request. `find` also reads the last
 turn of each Claude Code session it has not matched by id or folder, for its name, and
 again only once the file has changed.
+
+*`typed=1`*, an optional key of `/api/list`, `/api/more` and `/api/folders` whose one
+value is `1`, asks for the prompts a person typed as well. The search is memory's (the
+entry point of `moxi.sessions.typed`, when memory is installed), asked through
+`moxi_sessions.typedfind`: one ask per text at a time, shared by the requests that want
+it, which wait 0.5 s at most and get the answer kept for the same text when theirs is
+late. The text asked is `find` without the blanks at its ends, in the case it was typed;
+`/api/list` without `find` asks the empty text, for `finds_typed`, and `/api/more` and
+`/api/folders` without `find` ask nothing. A `find` refused for its length is refused
+before anything is asked. Every other filter works on a prompt match as on any session,
+and so do the counts. Without `typed=1` none of the three carries a key named here for
+it, and nothing is asked. Where memory isn't installed, or can't search
+now, a read with `typed=1` finds no prompt.
 
 *A row* (`LIST_ROW`): `harness`, `session`, `path`, `held_in` (the kind of root that holds
 it, `source.HELD_IN`), `is_cloud` (true for a stored copy of a cloud Claude Code session,
@@ -111,7 +125,11 @@ session not started by a program that changed within the setting `list.recent_s`
 `now`) and `project` (the key of the project that holds the row's folder, as
 `/api/projects` folds it, from one `for_paths` call per answer; null where the folder
 was not read or no project holds it, and on every row when projects is not installed,
-offers no interface 2 or can't answer, which does not refuse the read).
+offers no interface 2 or can't answer, which does not refuse the read). With `typed=1`, a
+row of `/api/list` and `/api/more` also carries `typed`: `{at, text}`, the time of the
+session's newest prompt that holds the words of `find` and about 160 characters of it
+around the first word found, as plain text (runs of blanks read as one space, `…` at an
+end that was cut); null when no prompt of the session matched.
 
 *`/api/list`*: `now` (the time the answer was cut at), `today` (the server's local date,
 `YYYY-MM-DD`), `home` (the home folder of the account the page server runs as, so the
@@ -119,7 +137,10 @@ page can word a folder under it with `~`; null when the account has none), `all`
 both kinds; `unreadable` (compressed Codex rollouts left out, null when Codex's root was
 not listed); `roots` (`{harness, root, reason, parts}` per harness whose root was not
 read whole, below); `harnesses` (`{harness, count}` for each harness whose root was
-listed, under every filter but `harness`); and `groups`, in order.
+listed, under every filter but `harness`); and `groups`, in order. With `typed=1` it also
+answers `finds_typed`, true when the search of the typed prompts that returned last
+answered (false until one has, and while memory can't search), and `typed_late`, true when
+this read's answer didn't come in time and none was kept for its text.
 
 An item of `roots` is one of two. For a root that could not be listed, `reason` says why
 and `parts` is null; `root` is null when the config naming it could not be read. For a
@@ -150,22 +171,29 @@ The groups, without `find`:
   rows.
 
 With `find`, the one group is `{key: "found", count, rows, before}`: the matches of both
-kinds, the first 30 as rows. A `before` is the place to ask `/api/more` from, null when
+kinds, the first 30 as rows. With `typed=1` too, there are two groups, in this order:
+`found`, the sessions whose id, folder or name matches, then `{key: "typed", count, rows,
+before}`, those that matched by a prompt alone, each newest change first, the first 30
+as rows; a session stands in one of them only, and `typed` is there with `count` 0 too. A `before` is the place to ask `/api/more` from, null when
 the rows hold the whole group; `earlier`'s is where its first day starts. `total` is the
 sum of every `count` and every `program.count`.
 
-*`/api/more`* takes `group` (`recent`, `found`, a day's key, `undated` or `earlier`),
+*`/api/more`* takes `group` (`recent`, `found`, `typed` with `typed=1` and `find`, a day's
+key, `undated` or `earlier`),
 `kind` (`main`, the default, or `program`, which only a day has), `before` (a place an
 answer gave; left out, the group's start), `now`, and the filters. `now` is the `now` of
 the list answer the page is paging from, so the groups are cut where that list cut them;
 left out, the server's clock is used. It answers one of:
 
-* `recent`, a day, `found`: `{group, kind, rows, before}`, the next 30 rows; `kind` is
-  `main` for the sessions started in a terminal, `program` for the ones a program
-  started, and null for `found`, whose rows are of both.
+* `recent`, a day, `found`, `typed`: `{group, kind, rows, before}`, the next 30 rows;
+  `kind` is `main` for the sessions started in a terminal, `program` for the ones a
+  program started, and null for `found` and `typed`, whose rows are of both.
 * `earlier`: `{groups, before, left}`: the next older days, as many as hold 30 sessions
   between them, each in the list's day shape; `left` is how many sessions remain after
   them. Sessions with no change time come last, as the day `undated`.
+
+With `typed=1` it also answers `typed_late`, as the list's, so a page can tell a late
+answer from an empty one.
 
 A session that does not change between two calls is answered once and never skipped; one
 that changes moves to the front and is in the next `/api/list`.
@@ -198,7 +226,9 @@ an unknown one) is refused.
 `/api/projects` folds them, `count` and `changed` over its folders, newest change first)
 and `projects_detail`. `projects` is null when projects is not installed or offers no
 interface 2, and when it can't answer; `projects_detail` is then the sentence
-`/api/projects` gives for `off` or for `error`, else null. Neither refuses the read.
+`/api/projects` gives for `off` or for `error`, else null. Neither refuses the read. With
+`typed=1` and `find`, the folders and the projects count the prompt matches in, from one
+ask for both, and the answer carries `typed_late`, as the list's.
 
 *`/api/projects`* takes nothing and answers `now`, `today` and `home` as the list does,
 `recently_s` (the setting `list.recent_s` it was cut with), `state` and `detail`,
@@ -236,8 +266,8 @@ the name while the file stands. Nothing is refused: a session that cannot be rea
 name.
 
 A filter, group, kind or `before` that is not one, and a config that cannot be read, are
-refused with the reason. Text a person or model wrote, a typed name, a subagent's
-description and a root's reason are marked `redact`; folders, paths, roots and `home` are
+refused with the reason. Text a person or model wrote (a row's `typed.text` included), a
+typed name, a subagent's description and a root's reason are marked `redact`; folders, paths, roots and `home` are
 marked `path`; a claim and a project's key are ids, and carry no mark.
 
 The page's assets are what the repository's web build writes from `packages/sessions/web/`
@@ -279,6 +309,8 @@ FIND_MAX = 256
 WORK_DIR_MAX = 4096
 GROUP_MAX = 32
 PLACE_MAX = ID_MAX + 64
+#: The one value of the query key `typed`.
+TYPED_ASKED = "1"
 
 _TEXT = lb.Out("string")
 _MAYBE = lb.Out("string", nullable=True)
@@ -515,6 +547,10 @@ SAID = lb.Out("table", nullable=True,
 MESSAGE = lb.Out("table", nullable=True,
                  items={"at": _MAYBE_FLOAT, "text": _SAYS, "truncated": _BOOL})
 
+#: `{at, text}`: the time of a session's newest prompt that holds the words of `find`,
+#: and about 160 characters of it around the first word found, or null.
+TYPED = lb.Out("table", nullable=True, items={"at": _MAYBE_FLOAT, "text": _SAYS})
+
 #: `{since, until, found_at}`: turns a stored cloud copy misses, as the cloud list has them.
 GAP = lb.Out("table", items={"since": _MAYBE, "until": _MAYBE, "found_at": _MAYBE})
 
@@ -540,12 +576,12 @@ _ROW = {
     "project": _MAYBE,
 }
 
-#: One session of a list (see the module's "A row").
-LIST_ROW = lb.Out("table", items=_ROW)
+#: One session of a list (see the module's "A row"); `typed` only with `typed=1`.
+LIST_ROW = lb.Out("table", items={**_ROW, "typed": TYPED})
 _ROWS = lb.Out("list", items=LIST_ROW)
 
-#: One group of a list. Every group has `key`, `count` and `before`; `recent`, a day and
-#: `found` have `rows`; a day has `program`; `earlier` has `oldest`.
+#: One group of a list. Every group has `key`, `count` and `before`; `recent`, a day,
+#: `found` and `typed` have `rows`; a day has `program`; `earlier` has `oldest`.
 GROUP = lb.Out("table", items={
     "key": _TEXT,
     "count": _INT,
@@ -556,7 +592,7 @@ GROUP = lb.Out("table", items={
 })
 _GROUPS = lb.Out("list", items=GROUP)
 
-#: `/api/list` (see the module).
+#: `/api/list` (see the module); `finds_typed` and `typed_late` only with `typed=1`.
 LIST = {
     "shape": _INT,
     "harness_names": lb.Out("table", items={name: _TEXT for name in HARNESSES}),
@@ -571,11 +607,13 @@ LIST = {
         "parts": _MAYBE_INT})),
     "harnesses": lb.Out("list", items=lb.Out("table", items={
         "harness": _TEXT, "count": _INT})),
+    "finds_typed": _BOOL,
+    "typed_late": _BOOL,
     "groups": _GROUPS,
 }
 
-#: `/api/more`: `group`, `kind`, `rows` and `before` for `recent`, a day and `found`;
-#: `groups`, `before` and `left` for `earlier`.
+#: `/api/more`: `group`, `kind`, `rows` and `before` for `recent`, a day, `found` and
+#: `typed`; `groups`, `before` and `left` for `earlier`; `typed_late` only with `typed=1`.
 MORE = {
     "shape": _INT,
     "group": _TEXT,
@@ -584,6 +622,7 @@ MORE = {
     "groups": _GROUPS,
     "before": _MAYBE,
     "left": _INT,
+    "typed_late": _BOOL,
 }
 
 #: One subagent of an opened session.
@@ -622,7 +661,7 @@ SESSION = {
     "home": _MAYBE_PATH,
 }
 
-#: `/api/folders`.
+#: `/api/folders`; `typed_late` only with `typed=1`.
 WORK_DIRS = {
     "shape": _INT,
     "folders": lb.Out("list", items=lb.Out("table", items={
@@ -631,6 +670,7 @@ WORK_DIRS = {
     "projects": lb.Out("list", nullable=True, items=lb.Out("table", items={
         "key": _TEXT, "count": _INT, "changed": _MAYBE_FLOAT})),
     "projects_detail": _MAYBE,
+    "typed_late": _BOOL,
 }
 
 #: `/api/projects` (see the module).
@@ -674,13 +714,14 @@ SUBAGENTS_QUERY = {"harness": _HARNESS, "session": _ID}
 #: A time in a query: epoch seconds, written as a number. A query has no float, so it is
 #: a string the handler reads.
 _SECONDS = lb.Field("string", required=False, max=SECONDS_MAX)
-#: The list's filters but `folder`.
+#: The list's filters but `folder`, and `typed`, which asks for the prompt matches.
 _FILTERS = {
     "harness": lb.Field("enum", required=False, values=HARNESSES),
     "since": _SECONDS,
     "until": _SECONDS,
     "find": lb.Field("string", required=False, max=FIND_MAX),
     "project": lb.Field("string", required=False, max=ID_MAX),
+    "typed": lb.Field("enum", required=False, values=(TYPED_ASKED,)),
 }
 LIST_QUERY = {**_FILTERS, "folder": lb.Field("string", required=False, max=WORK_DIR_MAX)}
 MORE_QUERY = {
@@ -809,7 +850,10 @@ __all__ = ["AT", "BUDGET", "FIND_MAX", "WORK_DIRS", "WORK_DIRS_QUERY", "WORK_DIR
            "SAID", "SECONDS_MAX", "SESSION", "SESSION_QUERY", "SESSION_SUBAGENT", "SHELL",
            "SHELLS", "SHELLS_MAX", "SHELLS_QUERY", "START_HOOK",
            "SUBAGENT", "SUBAGENTS", "SUBAGENTS_QUERY", "TEXT_MAX", "TURNS_DEFAULT",
-           "TURNS_MAX", "UNREADABLE_PART",
+           "TURNS_MAX",
+           "TYPED",
+           "TYPED_ASKED",
+           "UNREADABLE_PART",
            "UPLOAD_CAP_BYTES", "UPLOAD_FILE_QUERY", "UPLOAD_FORMATS", "UPLOAD_OPENED",
            "UPLOAD_RUNS", "UPLOAD_RUN_BODY", "UPLOAD_SENT", "UPLOAD_STARTED",
            "WINDOW", "WINDOW_QUERY"]
